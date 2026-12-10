@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import closing
 import copy
+from functools import partial
 import hashlib
 import json
 import math
@@ -400,12 +401,16 @@ class DesktopProfileAdapter:
         """Keep the chosen storage root; no runtime data is loaded at construction."""
         self.config = config_manager
 
-    async def read(self, uid):
+    async def read(self, uid, *, import_candidate=None):
         """Resolve by immutable UID, never a copied name or card-local identifier."""
         characters = await self.config.aload_characters()
         for name, raw in characters.get("猫娘", {}).items():
             if isinstance(raw, dict) and get_character_uid(raw) == uid:
                 return export_profile(name, raw)
+        if import_candidate is not None:
+            # Check conflicts before requesting a grant. Recheck under the card lock at installation.
+            self._validate_import_target(characters, import_candidate)
+            return None
         raise ValueError("chat_sync_character_not_found")
 
     async def saved_default_version(self, uid, *, pending_only=False):
@@ -602,27 +607,36 @@ class DesktopProfileAdapter:
                 _host.clear_persona_runtime_unsynced(target["name"], unsynced_token)
         return True
 
-    async def import_new(self, uid, profile, commit):
+    @staticmethod
+    def _validate_import_target(characters, profile):
+        name = profile["name"]
+        if _profile_name_invalid(name):
+            raise ValueError("character_profile_name_invalid")
+        if name in characters.get("猫娘", {}):
+            raise ValueError("character_profile_name_conflict")
+        if any(field["key"] in {"昵称", "档案名"} for field in profile["fields"]):
+            raise ValueError("character_profile_unsupported_value")
+        return name
+
+    async def import_new(self, uid, profile, commit, *, default_version=None):
         """Explicit imports create once with the cloud UID and local avatar/voice defaults."""
         from config.character_defaults import DEFAULT_LANLAN_TEMPLATE
         from config.prompts.prompts_chara import detect_default_prompt_version
         from utils import api_config_loader
         from utils.character_memory import character_config_mutation_lock
-        from utils.config_manager import delete_reserved, set_reserved
+        from utils.config_manager import delete_reserved, get_reserved, set_reserved
         from utils.config_manager.reserved_schema import ensure_catgirl_character_id
 
         async with character_config_mutation_lock:
             characters = await self.config.aload_characters()
             for name, raw in characters.get("猫娘", {}).items():
                 if isinstance(raw, dict) and get_character_uid(raw) == uid:
+                    # A retry after the local save may see a newer cloud choice or a newer local tap.
+                    if default_version and not get_reserved(raw, "default_prompt_version_pending") and get_reserved(raw, "default_prompt_version") != default_version:
+                        set_reserved(raw, "default_prompt_version", default_version)
+                        await commit(self.config.save_characters, characters)
                     return name, True
-            name = profile["name"]
-            if _profile_name_invalid(name):
-                raise ValueError("character_profile_name_invalid")
-            if name in characters.get("猫娘", {}):
-                raise ValueError("character_profile_name_conflict")
-            if any(field["key"] in {"昵称", "档案名"} for field in profile["fields"]):
-                raise ValueError("character_profile_unsupported_value")
+            name = self._validate_import_target(characters, profile)
             raw = copy.deepcopy(next(iter(DEFAULT_LANLAN_TEMPLATE.values())))
             for key in list(raw):
                 if not key.startswith("_"):
@@ -633,6 +647,8 @@ class DesktopProfileAdapter:
             ensure_catgirl_character_id(raw)
             set_reserved(raw, "voice_id", api_config_loader.get_new_character_default_voice_id())
             set_reserved(raw, "system_prompt", profile["systemPrompt"])
+            if default_version is not None:
+                set_reserved(raw, "default_prompt_version", default_version)
             detected_base_version = detect_default_prompt_version(profile["systemPrompt"])
             if detected_base_version is not None:
                 set_reserved(raw, "persona_prompt_version", detected_base_version)
@@ -653,8 +669,6 @@ class DesktopProfileAdapter:
                 })
             characters.setdefault("猫娘", {})[name] = raw
             await commit(self.config.save_characters, characters)
-        # Do not mark a new-character greeting, select this role, or touch memory.
-        await _host.get_init_one_catgirl()(name, is_new=False)
         return name, False
 
 
@@ -765,18 +779,13 @@ class DesktopProfileSync:
             if binding and binding["owner_id"] != head["ownerId"]:
                 raise ValueError("chat_sync_account_mismatch")
             unfinished = await asyncio.to_thread(self.store.unfinished_import, domain)
-            try:
-                existing_profile = await self.adapter.read(uid)
-            except ValueError as exc:
-                if str(exc) != "chat_sync_character_not_found":
-                    raise
-                existing_profile = None
+            existing_profile = await self.adapter.read(uid, import_candidate=head["profile"])
             if existing_profile is not None and unfinished is None:
                 # Opening an existing UID shows its current consent state. It
                 # never duplicates the role or silently resumes a local pause.
                 return {"characterSyncId": uid, "displayName": existing_profile["name"], "existing": True,
                         "enabled": bool(binding and binding["enabled"]), "profileHash": _digest(encode_character_profile(existing_profile))}
-            async def commit(operation, *args):
+            async def commit(operation, *args, expected_binding=None):
                 """Before binding exists, pin creation to the same locally guarded account."""
                 await self.runtime._same_session(fingerprint)
                 def apply():
@@ -785,19 +794,48 @@ class DesktopProfileSync:
                         if self.runtime._closing:
                             raise ValueError("chat_sync_closing")
                         binding = self.runtime.state.binding(uid)
+                        if expected_binding is not None and binding != expected_binding:
+                            raise ValueError("chat_sync_binding_changed")
                         if binding and binding["owner_id"] != head["ownerId"]:
                             raise ValueError("chat_sync_account_mismatch")
                         return operation(*args)
                 return await asyncio.to_thread(apply)
             # prepare_binding provides the existing durable request ID and rejects
             # old-owner reuse before config creation or any cloud write.
-            await commit(self.runtime.state.prepare_binding, ChatDomain(head["ownerId"], uid))
+            prepared = await commit(self.runtime.state.prepare_binding, ChatDomain(head["ownerId"], uid))
             retained = await commit(self.store.import_intent, domain, head)
-            name, existing = await self.adapter.import_new(uid, retained["profile"], commit)
-            await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
+            name = retained["profile"]["name"]
+            existing = existing_profile is not None
+
+            async def current():
+                await self.runtime._same_session(fingerprint)
+                await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
+                if await asyncio.to_thread(self.runtime.state.binding, uid) != prepared:
+                    raise ValueError("chat_sync_binding_changed")
+
+            async def install(binding_id):
+                nonlocal name, existing
+                from services.chat_sync.runtime import ChatSyncServiceError
+                try:
+                    reply = await self.runtime._request("GET", f"/prototype/chat-sync/characters/{uid}/default-prompt-version",
+                                                        token, binding_id=binding_id, before_send=current)
+                except ChatSyncServiceError as exc:
+                    if exc.status_code != 404 or exc.character_deleted:
+                        raise
+                    version = None  # An older service has only the static profile.
+                else:
+                    if not isinstance(reply, dict) or "defaultPromptVersion" not in reply or reply["defaultPromptVersion"] not in (None, "v1", "v2"):
+                        raise ValueError("invalid_chat_sync_response")
+                    version = reply["defaultPromptVersion"]
+
+                name, existing = await self.adapter.import_new(uid, retained["profile"], partial(commit, expected_binding=prepared),
+                                                               default_version=version)
+
+            await self.runtime.enable(uid, name, expected_writer_epoch=writer_epoch, before_send=current, install_import=install)
             local = await self.local(uid)
             await commit(self.store.remote, domain, retained)
-            await self.runtime.enable(uid, name, expected_writer_epoch=writer_epoch)
+            # Initialize only after card and selector are durable, including when an interrupted import resumes.
+            await _host.get_init_one_catgirl()(name, is_new=False)
             await commit(self.store.complete_import, domain)
             return {"characterSyncId": uid, "displayName": name, "existing": existing, "enabled": True,
                     "profileHash": local["local_hash"]}

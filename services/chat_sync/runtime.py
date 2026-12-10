@@ -1477,7 +1477,7 @@ class DesktopChatSyncRuntime:
         finally:
             self.wake_scheduler()
 
-    async def enable(self, character_uid: str, display_name: str, *, expected_writer_epoch=None, before_send=None) -> dict:
+    async def enable(self, character_uid: str, display_name: str, *, expected_writer_epoch=None, before_send=None, install_import=None) -> dict:
         """Register the persisted desktop UID, then establish explicit consent."""
         if not isinstance(display_name, str) or not display_name:
             raise ValueError("invalid_chat_sync_display_name")
@@ -1513,6 +1513,9 @@ class DesktopChatSyncRuntime:
                 raise ValueError("invalid_chat_sync_binding")
             if before_send is not None:
                 await before_send()
+            if install_import is not None:
+                # The verified grant permits a selector read before the imported card becomes visible.
+                await install_import(receipt["bindingId"])
             async def activate(version=None):
                 return await asyncio.to_thread(self._activate, prepared, receipt["bindingId"], fingerprint, writer_epoch, version)
 
@@ -1522,7 +1525,7 @@ class DesktopChatSyncRuntime:
                 from utils.character_memory import character_config_mutation_lock
                 async with character_config_mutation_lock:
                     # Recovery rotates a previous grant. Only an outstanding edit may seed its replacement.
-                    binding = await activate(await read_version(character_uid, pending_only=prepared["generation"] != 1))
+                    binding = await activate(await read_version(character_uid, pending_only=install_import is not None or prepared["generation"] != 1))
             else:
                 binding = await activate()
             await self._recover_originals()

@@ -517,6 +517,65 @@ async def test_remote_rename_waits_for_explicit_confirmation_and_passes_real_com
 
 
 @pytest.mark.asyncio
+async def test_import_initializes_the_manager_with_the_cloud_selector(tmp_path, config, monkeypatch):
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    from utils.config_manager.persona_payload import _resolve_effective_character_prompt
+
+    config.data["猫娘"].pop("Synthetic")
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    monkeypatch.setattr("utils.api_config_loader.get_new_character_default_voice_id", lambda: "local")
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    service.versions[path] = "v1"
+    service.head = head({**PROFILE, "systemPrompt": get_lanlan_prompt(None, "v2"), "persona": None})
+    observed = []
+    async def initialize(name, **kwargs):
+        observed.append(_resolve_effective_character_prompt(config.data["猫娘"][name]))
+    config.init.side_effect = initialize
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
+        assert [prompt.strip() for prompt in observed] == [get_lanlan_prompt(None, "v1").strip()]
+        assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v1"
+        assert runtime.profiles.store.pending_default_version(runtime.state.binding(UID)["binding_id"]) is None
+        assert config.data["当前猫娘"] == "Other"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 503])
+async def test_import_selector_absence_or_transient_failure(tmp_path, config, monkeypatch, status):
+    """A legacy server can import. An outage must not expose an incorrectly initialized card."""
+    from services.chat_sync.runtime import ChatSyncServiceError
+
+    config.data["猫娘"].pop("Synthetic")
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    monkeypatch.setattr("utils.api_config_loader.get_new_character_default_voice_id", lambda: "local")
+    request = runtime._request
+    async def unavailable(method, path, *args, **kwargs):
+        if path.endswith("/default-prompt-version"):
+            raise ChatSyncServiceError(status)
+        return await request(method, path, *args, **kwargs)
+    try:
+        await runtime.configure("https://sync.test")
+        service.head = head()
+        monkeypatch.setattr(runtime, "_request", unavailable)
+        if status == 503:
+            with pytest.raises(ChatSyncServiceError):
+                await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
+            assert "Synthetic" not in config.data["猫娘"]
+            config.init.assert_not_awaited()
+            monkeypatch.setattr(runtime, "_request", request)
+        result = await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
+        assert result["enabled"]
+        config.init.assert_awaited_once_with("Synthetic", is_new=False)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_cloud_import_is_explicit_uid_stable_local_default_and_repeat_is_non_enabling(tmp_path, config, monkeypatch):
     config.data["猫娘"].pop("Synthetic")
     runtime, service, _ = setup_runtime(tmp_path, ProfileService())
@@ -553,15 +612,15 @@ async def test_import_config_binding_gap_recovers_same_reviewed_snapshot_after_c
     try:
         await runtime.configure("https://sync.test")
         service.head = head()
-        original_enable = runtime.enable
-        monkeypatch.setattr(runtime, "enable", AsyncMock(side_effect=ValueError("chat_sync_unavailable")))
+        original_activate = runtime._activate
+        monkeypatch.setattr(runtime, "_activate", MagicMock(side_effect=ValueError("chat_sync_unavailable")))
         with pytest.raises(ValueError, match="chat_sync_unavailable"):
             await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
         assert len(config.saves) == 1
         service.head = head({**copy.deepcopy(PROFILE), "systemPrompt": "not yet reviewed"}, 2)
         preview = await runtime.profiles.preview(UID)
         assert preview["revision"] == 1 and preview["profile"] == PROFILE
-        monkeypatch.setattr(runtime, "enable", original_enable)
+        monkeypatch.setattr(runtime, "_activate", original_activate)
         result = await runtime.profiles.import_role(UID, 1, preview["profileHash"])
         assert result["enabled"] and len(config.saves) == 1
         assert config.data["猫娘"]["Synthetic"]["_reserved"]["system_prompt"] == PROFILE["systemPrompt"]
@@ -583,7 +642,8 @@ async def test_import_name_collision_keeps_both_roles_without_overwrite(tmp_path
         with pytest.raises(ValueError, match="character_profile_name_conflict"):
             await runtime.profiles.import_role(UID, 1, service.head["profileHash"])
         assert config.data == before and not config.saves
-        assert not runtime.state.binding(UID)["enabled"]
+        assert not any(req.url.path.endswith("/bindings") for req in service.requests)
+        assert not (runtime.state.binding(UID) or {}).get("enabled")
     finally:
         await runtime.close()
 

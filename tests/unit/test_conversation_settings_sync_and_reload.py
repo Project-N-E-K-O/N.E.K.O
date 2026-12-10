@@ -459,6 +459,25 @@ async def test_persona_update_and_clear_mark_reload_pending_and_preserve_fast_re
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("at_start", [None, "v1"])
+async def test_active_manager_refresh_preserves_call_persona_after_switch(monkeypatch, at_start):
+    from app.main_server import character_runtime as cr
+
+    name = "Clara"
+    manager = SimpleNamespace(is_active=True, is_starting=False, websocket=None,
+                              lanlan_prompt="Call opening: the old postcard.", voice_id="old",
+                              lanlan_basic_config={name: {"_reserved": {"default_prompt_version": at_start}}})
+    state = SimpleNamespace(session_manager=manager, websocket_lock=asyncio.Lock(), sync_task=SimpleNamespace(done=lambda: False))
+    monkeypatch.setitem(cr.role_state, name, state)
+    monkeypatch.setattr(cr, "master_name", "Reader")
+    monkeypatch.setattr(cr, "lanlan_prompt", {name: "Next call: the new postcard."})
+    monkeypatch.setattr(cr, "lanlan_basic_config", {name: {"_reserved": {"default_prompt_version": "v2", "voice_id": "new"}}})
+    await cr._init_character_resources(name, False)
+    assert manager.voice_id == "new"
+    assert manager.lanlan_prompt == "Call opening: the old postcard."
+
+
+@pytest.mark.asyncio
 async def test_character_runtime_reload_pending_skips_inheriting_dying_ws(monkeypatch):
     """_init_character_resources and init_one_catgirl drop dying WS when reload_pending is set."""
     from app.main_server import character_runtime as cr
