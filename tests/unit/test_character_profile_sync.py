@@ -2687,7 +2687,8 @@ def test_classic_postcard_preset_projects_recognized_prompt_in_its_own_language(
 
 
 @pytest.mark.parametrize("starts_before_save", [True, False])
-async def test_native_postcard_two_classic_heads_wait_for_runtime_receipt(tmp_path, config, monkeypatch, starts_before_save):
+@pytest.mark.parametrize("cloud_reverts_to_disk", [None, "poll", "choose_cloud"])
+async def test_native_postcard_two_classic_heads_wait_for_runtime_receipt(tmp_path, config, monkeypatch, starts_before_save, cloud_reverts_to_disk):
     from config.prompts.prompts_chara import get_lanlan_prompt
     from services.chat_sync import host
     from utils.config_manager import get_reserved, set_reserved
@@ -2717,11 +2718,26 @@ async def test_native_postcard_two_classic_heads_wait_for_runtime_receipt(tmp_pa
         assert waiting["apply_pending"] and waiting["base_revision"] == 1
         assert (await runtime.profiles.local(UID))["apply_pending"]
         assert len(config.saves) == (1 if starts_before_save else 2)
+        if cloud_reverts_to_disk:
+            manager.is_active = True
+            disk_card = await adapter.read(UID)
+            service.head = head({**first, "nickname": "Moss"}, 3)
+            waiting = await runtime.profiles.step(UID, manual=True)
+            assert waiting["apply_pending"]
+            if cloud_reverts_to_disk == "choose_cloud":
+                runtime.profiles.store.choose_remote(waiting["domain"], waiting["local_hash"], 3, waiting["head_hash"])
+            service.head = head(disk_card, 4)
+            waiting = await runtime.profiles.step(UID, manual=True)
+            # Equal disk bytes prove convergence only when the previous change was never saved.
+            assert waiting["apply_pending"] is (not starts_before_save)
+            assert waiting["base_revision"] == (4 if starts_before_save else 1)
         manager.is_active = False
         config.init.return_value = True
         applied = await runtime.profiles.step(UID, manual=True)
-        assert applied["base_revision"] == 2 and not applied["apply_pending"] and len(config.saves) == 2
-        assert get_reserved(config.data["猫娘"]["YUI"], "persona_prompt_version") == "v2"
+        assert applied["base_revision"] == service.head["revision"] and not applied["apply_pending"]
+        stayed_on_first = starts_before_save and bool(cloud_reverts_to_disk)
+        assert len(config.saves) == (1 if stayed_on_first else 2)
+        assert get_reserved(config.data["猫娘"]["YUI"], "persona_prompt_version") == ("v1" if stayed_on_first else "v2")
         assert config.data["猫娘"]["YUI"]["Core Traits"] == card["Core Traits"]
     finally:
         await runtime.close()

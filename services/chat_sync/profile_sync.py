@@ -339,7 +339,8 @@ class ProfileStore:
                 # choice. Retain obsolete request bytes but unblock new consent.
                 conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','needs_modern','conflict')", (domain,))
             elif raw is not None and not previous["dirty"]:
-                conn.execute("UPDATE profile_state SET apply_pending=1 WHERE domain=?", (domain,))
+                # A different remote head cannot confirm the session has adopted an earlier disk save.
+                conn.execute("UPDATE profile_state SET apply_pending=MAX(apply_pending,1) WHERE domain=?", (domain,))
 
     def approve(self, domain, expected_hash, expected_revision, *, resolve=False, operation_id=None, head_hash=None, setup_profile=None):
         """Consent pins one exact local snapshot and CAS base; retries never re-read it."""
@@ -498,7 +499,7 @@ class ProfileStore:
                     or row["head"] is None or (head_hash is not None and row["head_hash"] != head_hash)):
                 raise StaleProfileChoice("character_profile_changed")
             conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','needs_modern','conflict')", (domain,))
-            conn.execute("UPDATE profile_state SET dirty=0,apply_pending=1 WHERE domain=?", (domain,))
+            conn.execute("UPDATE profile_state SET dirty=0,apply_pending=MAX(apply_pending,1) WHERE domain=?", (domain,))
 
     def await_runtime(self, domain, expected_hash, revision):
         """Preserve the apply intent across a crash between saving the card and rebuilding its session."""
