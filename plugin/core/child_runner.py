@@ -439,6 +439,13 @@ def resolve_child_plugin_external_vendor_dir(
         if isinstance(vendor_key, str) and vendor_key.strip()
         else os.environ.get("NEKO_PLUGIN_VENDOR_KEY", "").strip()
     )
+    # Precondition: host lifecycle exports the active storage layout via
+    # ``_refresh_child_storage_layout_env()`` before spawning and passes any
+    # bound ``vendor_key`` via ``startup_options["vendor_key"]``.  Under that
+    # contract, a child with no explicit ``vendor_key`` whose directory is
+    # outside ``user_exec_root`` (or when ``.v/`` does not exist) cannot have
+    # an external vendor dir and can skip importing ``code_catalog`` /
+    # ``plugin.settings``.
     if (
         not explicit_key
         and "plugin.server.application.plugins.code_catalog" not in sys.modules
@@ -964,6 +971,11 @@ async def _handle_config_update_command(
         res_sender.put(ret_payload, timeout=10.0)
     except Exception:
         logger.exception("[Plugin Process] Failed to send CONFIG_UPDATE response")
+
+
+def _call_handle_config_update_command(**kwargs: Any) -> Any:
+    """Dispatch CONFIG_UPDATE through ``plugin.core.host`` if monkeypatched."""
+    return _host_attr("_handle_config_update_command", _handle_config_update_command)(**kwargs)
 
 
 def _resolve_cancel_run_id(msg: Mapping[str, Any]) -> Optional[str]:
@@ -2180,7 +2192,7 @@ def _plugin_process_runner(
                     # until the update and its callbacks have completed.
                     ctx._downlink_ready.clear()
                     try:
-                        await _run_with_downlink(_handle_config_update_command(
+                        await _run_with_downlink(_call_handle_config_update_command(
                             msg=msg, ctx=ctx, events_by_type=events_by_type,
                             plugin_id=plugin_id, res_sender=res_sender,
                             logger=logger,
@@ -2326,6 +2338,7 @@ _ORIGINAL_HOST_BINDINGS.update({
     "ChildTransport": ChildTransport,
     "PluginContext": PluginContext,
     "_find_project_root": _find_project_root,
+    "_handle_config_update_command": _handle_config_update_command,
     "_import_plugin_module": _import_plugin_module,
     "_install_system_audit": _install_system_audit,
     "_prepare_child_current_plugin_import_root": _prepare_child_current_plugin_import_root,

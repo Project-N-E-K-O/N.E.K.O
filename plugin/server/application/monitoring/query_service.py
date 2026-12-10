@@ -93,18 +93,33 @@ def _aggregate_metrics_by_process(
                 if isinstance(row.get("plugin_id"), str) and row.get("plugin_id")
             }
         )
-        cpu_percent = max(_to_float(row.get("cpu_percent")) for row in group_rows)
-        memory_mb = max(_to_float(row.get("memory_mb")) for row in group_rows)
-        memory_percent = max(_to_float(row.get("memory_percent")) for row in group_rows)
-        num_threads = max(_to_int(row.get("num_threads")) for row in group_rows)
+        # Pick one coherent process snapshot from the newest timestamp cohort so
+        # stale and fresh ticks for co-located tenants never mix fields (e.g.
+        # max(old_cpu) with max(new_rss)).  Per-plugin pending_requests still
+        # sums across every tenant on the process.
+        timestamps = [
+            str(row.get("timestamp"))
+            for row in group_rows
+            if isinstance(row.get("timestamp"), str) and row.get("timestamp")
+        ]
+        if timestamps:
+            latest_ts = max(timestamps)
+            cohort = [row for row in group_rows if row.get("timestamp") == latest_ts]
+        else:
+            cohort = group_rows
+
+        representative = next(
+            (row for row in cohort if row.get("memory_uss_mb") is not None),
+            cohort[0],
+        )
+        cpu_percent = _to_float(representative.get("cpu_percent"))
+        memory_mb = _to_float(representative.get("memory_mb"))
+        memory_percent = _to_float(representative.get("memory_percent"))
+        num_threads = _to_int(representative.get("num_threads"))
         pending_requests = sum(_to_int(row.get("pending_requests")) for row in group_rows)
 
-        known_uss = [
-            _to_float(row.get("memory_uss_mb"))
-            for row in group_rows
-            if row.get("memory_uss_mb") is not None
-        ]
-        memory_uss_mb = round(max(known_uss), 2) if known_uss else None
+        raw_uss = representative.get("memory_uss_mb")
+        memory_uss_mb = round(_to_float(raw_uss), 2) if raw_uss is not None else None
 
         tenant_id: str | None = None
         for row in group_rows:

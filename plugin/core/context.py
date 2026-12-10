@@ -1499,8 +1499,11 @@ class PluginContext:
             already returned ``{"submitted": True}``, so the author's only trace
             is a throttled line in someone else's log.  Measuring the same
             expression here turns that into a synchronous verdict the caller can
-            branch on.  Both processes import the constant from plugin.settings,
-            so the CONSTANT cannot drift apart -- but the OBJECT being measured
+            branch on.  The host reads the limit from plugin.settings and spawned
+            child processes resolve the same env-backed default via
+            plugin.core.child_settings (verified in lockstep by
+            test_child_import_hygiene.py), so the CONSTANT cannot drift apart --
+            but the OBJECT being measured
             can, and does: the host normalizes the record before it writes the
             plane (``_forward_message`` fills ``message_id`` / rewrites a
             non-string ``time``, and ``fast_mode`` sends a float timestamp the

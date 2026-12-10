@@ -685,6 +685,7 @@ class PluginHost:
         if should_wait_for_startup:
             await self.comm_manager.prepare_startup_wait()
 
+        self.last_startup_ms = None
         startup_started_at = _perf_counter()
         start_task: asyncio.Task | None = None
         creation_cancelled = threading.Event()
@@ -800,7 +801,8 @@ class PluginHost:
                 f"process exited immediately (exitcode={exitcode})",
             )
         else:
-            self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
+            if not should_wait_for_startup:
+                self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
             self.logger.info(
                 "Plugin {} process is alive and running (pid: {})",
                 self.plugin_id,

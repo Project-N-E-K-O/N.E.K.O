@@ -639,3 +639,64 @@ def test_metrics_collector_samples_shared_pid_once_per_tick(
     assert by_id["alpha"]["isolation_mode"] == "shared"
     assert by_id["alpha"]["startup_ms"] == 120.5
     assert by_id["beta"]["startup_ms"] == 95.25
+    assert by_id["alpha"]["timestamp"] == by_id["beta"]["timestamp"]
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_shared_pid_aggregation_never_mixes_cross_tick_snapshots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Co-located tenants with different tick timestamps must use one coherent snapshot."""
+    rows = [
+        {
+            "plugin_id": "alpha",
+            "pid": 100,
+            "timestamp": "2026-12-10T04:00:00+00:00",
+            "tenant_id": "shared_pool",
+            "isolation_mode": "shared",
+            "cpu_percent": 90.0,
+            "memory_mb": 50.0,
+            "memory_uss_mb": 40.0,
+            "memory_percent": 0.5,
+            "num_threads": 5,
+            "pending_requests": 1,
+        },
+        {
+            "plugin_id": "beta",
+            "pid": 100,
+            "timestamp": "2026-12-10T04:00:05+00:00",
+            "tenant_id": "shared_pool",
+            "isolation_mode": "shared",
+            "cpu_percent": 10.0,
+            "memory_mb": 150.0,
+            "memory_uss_mb": 120.0,
+            "memory_percent": 1.5,
+            "num_threads": 8,
+            "pending_requests": 2,
+        },
+    ]
+    monkeypatch.setattr(module.metrics_collector, "get_current_metrics", lambda: rows)
+
+    payload = await module.MetricsQueryService().get_all_plugin_metrics()
+
+    assert payload["global"]["total_cpu_percent"] == 10.0
+    assert payload["global"]["total_memory_mb"] == 150.0
+    assert payload["global"]["total_memory_uss_mb"] == 120.0
+    assert payload["global"]["total_memory_percent"] == 1.5
+    assert payload["global"]["total_threads"] == 8
+    assert payload["processes"] == [
+        {
+            "pid": 100,
+            "tenant_id": "shared_pool",
+            "isolation_mode": "shared",
+            "plugin_ids": ["alpha", "beta"],
+            "plugin_count": 2,
+            "cpu_percent": 10.0,
+            "memory_mb": 150.0,
+            "memory_uss_mb": 120.0,
+            "memory_percent": 1.5,
+            "num_threads": 8,
+            "pending_requests": 3,
+        }
+    ]

@@ -76,6 +76,7 @@ def _read_uss_mb(ps_process: object) -> float | None:
 class _ProcessSample:
     """One psutil snapshot of an OS process shared within a single collection tick."""
 
+    timestamp: str
     cpu_percent: float
     memory_mb: float
     memory_uss_mb: float | None
@@ -202,6 +203,7 @@ class MetricsCollector:
                 if PLUGIN_LOG_SERVER_DEBUG:
                     logger.debug(f"Collecting metrics for {len(plugin_hosts)} plugins: {list(plugin_hosts.keys())}")
                 live_plugin_ids: set[str] = set()
+                round_entries: list[tuple[str, PluginMetrics]] = []
                 self._round_pid_samples = {}
                 try:
                     for plugin_id, host in plugin_hosts.items():
@@ -213,16 +215,7 @@ class MetricsCollector:
                                 ps_processes,
                             )
                             if metrics:
-                                with self._lock:
-                                    if plugin_id not in self._metrics_history:
-                                        self._metrics_history[plugin_id] = []
-                                    self._metrics_history[plugin_id].append(metrics)
-                                    self._history_version += 1
-                                    # Retain only the latest MAX_HISTORY_SIZE records.
-                                    if len(self._metrics_history[plugin_id]) > self.MAX_HISTORY_SIZE:
-                                        self._metrics_history[plugin_id].pop(0)
-                                    if PLUGIN_LOG_SERVER_DEBUG:
-                                        logger.debug(f"Successfully collected and stored metrics for plugin {plugin_id}")
+                                round_entries.append((plugin_id, metrics))
                                 live_plugin_ids.add(plugin_id)
                             else:
                                 # Record why metrics were not collected.
@@ -249,6 +242,17 @@ class MetricsCollector:
                             logger.warning(f"Exception while collecting metrics for plugin {plugin_id}: {e}", exc_info=True)
                 finally:
                     self._round_pid_samples = None
+                if round_entries:
+                    with self._lock:
+                        for plugin_id, metrics in round_entries:
+                            if plugin_id not in self._metrics_history:
+                                self._metrics_history[plugin_id] = []
+                            self._metrics_history[plugin_id].append(metrics)
+                            if len(self._metrics_history[plugin_id]) > self.MAX_HISTORY_SIZE:
+                                self._metrics_history[plugin_id].pop(0)
+                            if PLUGIN_LOG_SERVER_DEBUG:
+                                logger.debug(f"Successfully collected and stored metrics for plugin {plugin_id}")
+                        self._history_version += 1
                 self._publish_live_plugin_ids(live_plugin_ids)
                 
             except asyncio.CancelledError:
@@ -349,6 +353,7 @@ class MetricsCollector:
             memory_percent = ps_process.memory_percent()
             num_threads = ps_process.num_threads()
             sample: _ProcessSample | None = _ProcessSample(
+                timestamp=now_iso(),
                 cpu_percent=cpu_percent,
                 memory_mb=memory_mb,
                 memory_uss_mb=memory_uss_mb,
@@ -437,7 +442,7 @@ class MetricsCollector:
 
             return PluginMetrics(
                 plugin_id=plugin_id,
-                timestamp=now_iso(),
+                timestamp=sample.timestamp,
                 pid=pid,
                 cpu_percent=sample.cpu_percent,
                 memory_mb=sample.memory_mb,
