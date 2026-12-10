@@ -563,6 +563,7 @@ class _SharedWorkerRuntime:
         self._provisional_service_names: dict[str, tuple[int, str]] = {}
         self._active_watcher_gens: dict[str, int] = {}
         self._cold_start_gens: dict[str, int] = {}
+        self._internal_task_coros: set[int] = set()
 
     def install_shared_executor(
         self,
@@ -664,6 +665,19 @@ class _SharedWorkerRuntime:
                 with self._sync_owner_scope(owner, "watcher.callback", cold_start=True):
                     fn()
 
+    def _create_internal_task(self, coro: Any, *, name: str) -> asyncio.Task[Any]:
+        """Spawn a worker-internal task excluded from tenant wrapping and bg_tasks tracking.
+
+        Python 3.11's ``BaseEventLoop.create_task`` sets the task name *after* calling
+        the task factory, so internal tasks cannot be identified via ``kwargs['name']``.
+        """
+        coro_id = id(coro)
+        self._internal_task_coros.add(coro_id)
+        try:
+            return asyncio.create_task(coro, name=name)
+        finally:
+            self._internal_task_coros.discard(coro_id)
+
     def install_task_factory(self, loop: asyncio.AbstractEventLoop) -> None:
         """Tag and instrument any task spawned while a tenant contextvar is active."""
 
@@ -673,8 +687,7 @@ class _SharedWorkerRuntime:
             **kwargs: Any,
         ) -> asyncio.Task[Any]:
             tenant_id = _ACTIVE_TENANT_ID.get()
-            task_name = str(kwargs.get("name") or "")
-            is_internal = task_name.startswith("shared-")
+            is_internal = id(coro) in self._internal_task_coros
             tenant = self.tenants.get(tenant_id) if tenant_id else None
             provisional_entry = (
                 self._provisional_bg_tasks.get(tenant_id)
@@ -1018,7 +1031,7 @@ class _SharedWorkerRuntime:
                 if isinstance(msg, dict):
                     tenant.pending_downlink.append((ch, msg))
 
-        pump_task = asyncio.create_task(_pump(), name=f"shared-downlink-pump:{tenant.plugin_id}")
+        pump_task = self._create_internal_task(_pump(), name=f"shared-downlink-pump:{tenant.plugin_id}")
         pump_scope_fn = getattr(tenant.ctx, "_downlink_pump_scope", None)
         timed = _drive_timed_coro(
             awaitable,
@@ -1424,7 +1437,7 @@ class _SharedWorkerRuntime:
             # Launch lifecycle.startup / unfreeze + command loop asynchronously so
             # LOAD_PLUGIN returns right after import/init without holding pool locks
             # or blocking roommate loads when a plugin has a slow startup hook.
-            tenant.startup_task = asyncio.create_task(
+            tenant.startup_task = self._create_internal_task(
                 self._run_tenant_startup_and_loops(
                     tenant,
                     load_gen=load_gen,
@@ -1593,7 +1606,7 @@ class _SharedWorkerRuntime:
                 self._cold_start_gens.pop(plugin_id, None)
 
             self._start_tenant_background_events(tenant)
-            tenant.command_loop_task = asyncio.create_task(
+            tenant.command_loop_task = self._create_internal_task(
                 self._tenant_command_loop(tenant),
                 name=f"shared-tenant-loop:{plugin_id}",
             )
@@ -1627,7 +1640,7 @@ class _SharedWorkerRuntime:
             if mode == "interval":
                 seconds = getattr(meta, "extra", {}).get("seconds", 0)
                 if seconds and seconds > 0:
-                    task = asyncio.create_task(
+                    task = self._create_internal_task(
                         self._run_tenant_timer_interval(tenant, fn, float(seconds), eid),
                         name=f"shared-timer:{tenant.plugin_id}:{eid}",
                     )
@@ -1641,7 +1654,7 @@ class _SharedWorkerRuntime:
                 if not meta or not getattr(meta, "auto_start", False):
                     continue
                 if getattr(meta, "extra", {}).get("trigger_method", "auto") == "auto":
-                    task = asyncio.create_task(
+                    task = self._create_internal_task(
                         self._run_tenant_custom_auto(tenant, fn, eid, event_type),
                         name=f"shared-custom-auto:{tenant.plugin_id}:{event_type}:{eid}",
                     )
@@ -2079,7 +2092,7 @@ class _SharedWorkerRuntime:
                 if msg_type == "TRIGGER_CUSTOM":
                     req_id = str(msg.get("req_id") or uuid.uuid4())
                     task_key = f"custom:{req_id}"
-                    task = asyncio.create_task(
+                    task = self._create_internal_task(
                         self._handle_tenant_entry(tenant, msg),
                         name=f"shared-custom:{tenant.plugin_id}:{req_id}",
                     )
@@ -2092,7 +2105,7 @@ class _SharedWorkerRuntime:
                 if msg_type == "UI_CONTEXT":
                     req_id = str(msg.get("req_id") or uuid.uuid4())
                     task_key = f"ui_context:{req_id}"
-                    task = asyncio.create_task(
+                    task = self._create_internal_task(
                         self._handle_tenant_ui_context(tenant, msg),
                         name=f"shared-ui-ctx:{tenant.plugin_id}:{req_id}",
                     )
@@ -2104,7 +2117,7 @@ class _SharedWorkerRuntime:
 
                 if msg_type == "TRIGGER":
                     task_key = _resolve_trigger_task_key(msg)
-                    task = asyncio.create_task(
+                    task = self._create_internal_task(
                         self._handle_tenant_entry(tenant, msg),
                         name=f"shared-trigger:{tenant.plugin_id}:{task_key}",
                     )
@@ -2153,7 +2166,7 @@ class _SharedWorkerRuntime:
                 if cur is task:
                     self._unloading_tasks.pop(tenant.plugin_id, None)
 
-        task: asyncio.Task[dict[str, Any]] = asyncio.create_task(
+        task: asyncio.Task[dict[str, Any]] = self._create_internal_task(
             _runner(),
             name=f"shared-cleanup:{tenant.plugin_id}",
         )
@@ -2288,7 +2301,7 @@ class _SharedWorkerRuntime:
                             finally:
                                 self._active_sync_owner = prev_owner
                             if inspect.isawaitable(res):
-                                sd_task = asyncio.create_task(
+                                sd_task = self._create_internal_task(
                                     self._run_tenant_with_downlink(
                                         tenant,
                                         res,
@@ -2571,7 +2584,7 @@ class _SharedWorkerRuntime:
         )
         self.multi_auditor.register_host_thread(self._stall_monitor_thread)
         self._stall_monitor_thread.start()
-        self._watchdog_task = asyncio.create_task(
+        self._watchdog_task = self._create_internal_task(
             self._watchdog_loop(),
             name=f"shared-watchdog:{self.pool_id}",
         )
@@ -2626,7 +2639,7 @@ class _SharedWorkerRuntime:
                         except Exception:
                             pass
                     break
-                task = asyncio.create_task(
+                task = self._create_internal_task(
                     self._dispatch_control_command(msg),
                     name=f"shared-ctrl:{self.pool_id}:{cmd_type}",
                 )

@@ -2412,6 +2412,32 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         await runtime4._handle_unload_plugin({"plugin_id": "cap_tenant_a", "timeout": 1.0})
         assert not b_task.cancelled()
         assert not b_task.done()
+
+        # 15. Async shutdown hook blocking once emits EXACTLY ONE _record_sync_block (not 2!)
+        #     on Python 3.11 because _create_internal_task excludes shared-shutdown-hook from
+        #     task-factory double wrapping while still tracking child tasks spawned inside it.
+        sd_blocks: list[tuple[str, str]] = []
+        runtime4.soft_lag_ms = 5.0
+        runtime4._record_sync_block = lambda pid, h, ms, *, cold_start=False: sd_blocks.append((pid, h))  # type: ignore[method-assign]
+        sd_child_tasks: list[asyncio.Task] = []
+
+        def _sync_sleep_15ms() -> None:
+            time.sleep(0.015)
+
+        async def _blocking_shutdown_hook() -> None:
+            async def _child_from_sd() -> None:
+                await asyncio.sleep(60.0)
+
+            sd_child_tasks.append(asyncio.create_task(_child_from_sd()))
+            _sync_sleep_15ms()
+
+        tenant_b.events_by_type.setdefault("lifecycle", {})["shutdown"] = _blocking_shutdown_hook
+        b_refresh_release.set()
+        await asyncio.gather(*b_refresh_tasks, return_exceptions=True)
+        await runtime4._handle_unload_plugin({"plugin_id": "cap_tenant_b", "timeout": 2.0})
+        assert sd_blocks == [("cap_tenant_b", "lifecycle.shutdown")]
+        assert len(sd_child_tasks) == 1
+        assert sd_child_tasks[0].cancelled() or sd_child_tasks[0].done()
     finally:
         b_refresh_release.set()
         if b_refresh_tasks:
