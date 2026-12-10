@@ -1330,6 +1330,32 @@ async def test_v2_cold_replay_and_fork_reject_ungrounded_departure_quote_and_mis
             through_revision=committed.session.revision,
         )
 
+    # 7b. Tamper player_action_projection.schema on performance_history -> mismatch!
+    tampered_schema = deepcopy(baseline)
+    tampered_schema["session"]["performance_history"][-1]["player_action_projection"]["schema"] = "unknown.schema.v99"
+    path.write_text(json.dumps(tampered_schema, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.restore_session("v2-departure-integrity")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.fork_session_for_test(
+            "v2-departure-integrity",
+            session_id="v2-departure-fork-bad-schema",
+            through_revision=committed.session.revision,
+        )
+
+    # 7c. Tamper performance_history[-1]["input_text"] while leaving ledger_events[-1] intact -> mismatch!
+    tampered_input = deepcopy(baseline)
+    tampered_input["session"]["performance_history"][-1]["input_text"] = "我留在房间"
+    path.write_text(json.dumps(tampered_input, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.restore_session("v2-departure-integrity")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.fork_session_for_test(
+            "v2-departure-integrity",
+            session_id="v2-departure-fork-bad-input",
+            through_revision=committed.session.revision,
+        )
+
     # 8. Restore clean baseline -> restore and fork both succeed cleanly.
     path.write_text(json.dumps(baseline, ensure_ascii=False), encoding="utf-8")
     restored = await runtime.restore_session("v2-departure-integrity")
@@ -1646,3 +1672,246 @@ async def test_full_review_mode_enforces_blocked_handoff_audit_and_pauses_instea
     assert res_b.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
     assert "保管员接过剑匣" not in json.dumps(res_b.performance, ensure_ascii=False)
     assert "保管员接过剑匣" not in json.dumps(res_b.stored.session.performance_history[-1], ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# 13. Round-3 hardening: A->B target handoff, 180-char space, direct prepare_turn,
+#     full-Review reserve budget, and uncertain departure_scope handoff retention
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_180_char_quote_boundary_space_commit_restore_and_fork_idempotent(tmp_path):
+    engine = NumericV2Engine.from_mapping(_non_ending_story())
+    runtime = NumericV2Runtime(engine, tmp_path)
+    current = await runtime.start_session(
+        session_id="quote-180-space", catgirl_binding=_binding(), opening_performance=_opening(),
+    )
+    # 179 'a' + space at index 180 + trailing word -> _evidence truncates cleanly to 179 chars on first pass.
+    message = ("a" * 179) + " tailword"
+    prepared = runtime.prepare_turn(
+        current,
+        TurnRequestV2("q180", 0, message),
+        (),
+        departure_state="left_scene",
+        departure_quote=message,
+    )
+    assert prepared.ledger_event["player_action_projection"]["confirmed_actions"][0]["evidence_quote"] == "a" * 179
+    committed = await runtime.commit_turn(prepared, {"performance": "（目送）再见。", "suggested_inputs": []})
+    restored = await runtime.restore_session("quote-180-space")
+    assert restored == committed
+    forked = await runtime.fork_session_for_test(
+        "quote-180-space", session_id="quote-180-space-fork", through_revision=committed.session.revision,
+    )
+    assert forked.ledger_events[-1]["player_action_projection"]["confirmed_actions"][0]["evidence_quote"] == "a" * 179
+
+
+@pytest.mark.asyncio
+async def test_direct_prepare_turn_degrades_ungrounded_departure_quote_to_none(tmp_path):
+    engine = NumericV2Engine.from_mapping(_non_ending_story())
+    runtime = NumericV2Runtime(engine, tmp_path)
+    current = await runtime.start_session(
+        session_id="direct-ungrounded-dep", catgirl_binding=_binding(), opening_performance=_opening(),
+    )
+    prepared = runtime.prepare_turn(
+        current,
+        TurnRequestV2("ungrounded-1", 0, "我留在这里。"),
+        (),
+        departure_state="left_scene",
+        departure_quote="我走了",
+    )
+    assert "player_departure_state" not in prepared.ledger_event
+    assert "player_departure_quote" not in prepared.ledger_event
+    proj = prepared.ledger_event["player_action_projection"]
+    assert proj["player_left_current_scene"] is False
+    assert proj["confirmed_actions"] == []
+
+
+@pytest.mark.asyncio
+async def test_transition_a_to_b_protects_target_scene_b_handoff_items(tmp_path, monkeypatch):
+    from tests.unit.test_theater_numeric_v2_fact_discovery import KEY as START_KEY, TARGET_KEY
+
+    story = _non_ending_story(last=True)
+    # Mark TARGET_KEY (which belongs ONLY to target scene B 'ending_leave') as player_handoff_item.
+    story["fact_contract"]["facts"][TARGET_KEY]["player_handoff_item"] = ["金钥匙"]
+    engine = NumericV2Engine.from_mapping(story)
+    runtime = NumericV2Runtime(engine, tmp_path)
+    current = await runtime.start_session(
+        session_id="a-to-b-target-handoff", catgirl_binding=_binding(), opening_performance=_opening(),
+    )
+    prep = runtime.prepare_turn(
+        current,
+        TurnRequestV2("finish-a", 0, "A幕准备好了。"),
+        (),
+        fact_operations=({"op": "set", "key": START_KEY, "value": True, "visibility": "public"},),
+    )
+    current = await runtime.commit_turn(prep, {"performance": "（点头）要不要进B场景？", "suggested_inputs": []})
+    # Scene A itself has NO blocked handoff items.
+    assert engine.blocked_player_handoffs(current.session) == {}
+
+    seen_actor_blocked: list = []
+    seen_contract_blocked: list = []
+
+    async def fake_eval(self, **kwargs):
+        return ev.NumericV2EvaluationResult(
+            (), True, transition_intent="initiate", public_destination_quote="要不要进B场景",
+            confirmed_player_handoffs=(),
+        )
+
+    async def fake_generate(self, **kwargs):
+        seen_actor_blocked.append(kwargs.get("blocked_player_handoffs"))
+        idx = len(seen_actor_blocked)
+        return engine.finalize_transition_performance(
+            kwargs["outcome"],
+            {
+                "source_scene_narration": "两人起身出发。",
+                "source_performance": "（微笑）我们过去吧。",
+                "bridge_scene_narration": "穿过走廊来到门口。",
+                "target_scene_narration": "守卫接过金钥匙。" if idx == 1 else "守卫收下了金钥匙。",
+                "target_performance": "（看着守卫）交给他了。",
+                "suggested_inputs": [],
+            },
+            target_opening="走廊尽头站着守卫。",
+            bridge_required=True,
+        )
+
+    async def fake_contract(self, **kwargs):
+        seen_contract_blocked.append(kwargs.get("blocked_player_handoffs"))
+        if kwargs.get("diagnostics") is not None:
+            kwargs["diagnostics"]["player_handoff_unverified"] = True
+        return ("玩家尚未亲自递交受保护物品（金钥匙）",)
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", fake_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "温和。")
+
+    result = await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime,
+        current=current,
+        turn=TurnRequestV2("enter-b", current.session.revision, "好，我们去B场景吧。"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert seen_actor_blocked == [{TARGET_KEY: ["金钥匙"]}, {TARGET_KEY: ["金钥匙"]}]
+    assert seen_contract_blocked == [{TARGET_KEY: ["金钥匙"]}, {TARGET_KEY: ["金钥匙"]}]
+    assert result.diagnostics["safe_delivery_fallback"] is True
+    assert result.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
+    assert result.stored.session.current_node_id == "start"
+    for forbidden in ("守卫接过金钥匙。", "守卫收下了金钥匙。"):
+        assert forbidden not in json.dumps(result.performance, ensure_ascii=False)
+        assert forbidden not in json.dumps(result.stored.session.performance_history[-1], ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_full_review_guarded_turn_reserves_budget_for_both_handoff_audit_and_full_review(
+    tmp_path, monkeypatch,
+):
+    runtime, current = await _start_handoff(tmp_path, "剑匣", [])
+    observed_reserves: list[float] = []
+    real_retry_helper = wf._generate_actor_turn_with_output_retry
+
+    async def spy_retry_helper(actor_obj, *args, **kwargs):
+        # Capture actual remaining reserve deducted from 60s model_deadline before Actor runs.
+        gen_deadline = kwargs.get("generation_deadline")
+        assert isinstance(gen_deadline, float)
+        # Turn started moments ago, so (now + TURN_MODEL_BUDGET - gen_deadline) approximates reserve.
+        observed_reserves.append(wf.time.monotonic() + wf.NUMERIC_V2_TURN_MODEL_BUDGET_SECONDS - gen_deadline)
+        return {"performance": "（指了指木架）你决定放哪里都行。", "suggested_inputs": [], "fact_candidates": []}
+
+    async def fake_eval(self, **kwargs):
+        return ev.NumericV2EvaluationResult((), False, confirmed_player_handoffs=())
+
+    async def fake_contract(self, **kwargs):
+        return ()
+
+    async def fake_review(self, **kwargs):
+        return ev.NumericV2TransitionOfferReview(
+            offer_present=False, valid=False, unsafe_suggestion_indexes=(), body_violations=(), failure_reason="",
+        )
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", True)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf, "_generate_actor_turn_with_output_retry", spy_retry_helper)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", fake_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "validate_transition_offer", fake_review)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "温和。")
+
+    await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime,
+        current=current,
+        turn=TurnRequestV2("reserve-check", current.session.revision, "剑匣放哪里？"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    expected_min_reserve = (
+        wf.NUMERIC_V2_TURN_REVIEW_RESERVE_SECONDS
+        + 2 * wf.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS
+    )
+    assert observed_reserves and observed_reserves[0] >= expected_min_reserve - 1.0
+    assert real_retry_helper is not None
+
+
+@pytest.mark.asyncio
+async def test_uncertain_departure_scope_preserves_independent_handoff_violation(tmp_path, monkeypatch):
+    runtime, current = await _start_handoff(tmp_path, "剑匣", [])
+    engine = runtime.engine
+    session = current.session
+    blocked = {HANDOFF_KEY: ["剑匣"]}
+
+    class _UncertainScopeWithHandoffLLM:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def ainvoke(self, messages, **_kwargs):
+            data = prompt_payload(messages[1].content)
+            handoff_idx = next(
+                int(item["rule_index"])
+                for item in data["author_boundaries"]
+                if "受保护物品" in str(item.get("text") or "")
+            )
+            return SimpleNamespace(content=json.dumps({
+                "violations": [{
+                    "rule_index": handoff_idx,
+                    "candidate_ref": "c0",
+                    "quote": "保管员接过剑匣。",
+                    "prior_ref": "",
+                }],
+                "player_authority": {"c0": "none"},
+                "departure_scope": [{
+                    "scope": "uncertain",
+                    "candidate_ref": "c0",
+                    "quote": "保管员接过剑匣。",
+                }],
+            }, ensure_ascii=False))
+
+    async def _fake_cfg(_cm):
+        return {"model": "test", "base_url": "http://localhost", "api_key": "k"}
+
+    async def _fake_create(*_a, **_k):
+        return _UncertainScopeWithHandoffLLM()
+
+    monkeypatch.setattr(ev, "_model_config", _fake_cfg)
+    monkeypatch.setattr(ev, "create_chat_llm_async", _fake_create)
+    monkeypatch.setattr(ev, "response_format_for", lambda *a, **kw: None)
+    evaluator = ev.NumericV2MetricEvaluator(object())
+    diag: dict = {}
+    problems = await evaluator.verify_contract_boundaries(
+        node=engine.nodes["start"],
+        actor_performance={"performance": "保管员接过剑匣。"},
+        player_input="（我推门离开）明天见。",
+        cast_scope={"player": ["你"], "active_catgirl": ["小岚"]},
+        session=session,
+        single_pass=False,
+        exit_mismatch_reason="本幕必交结果尚未满足，运行时本轮仍留来源幕。",
+        departure_blocker="completion_pending",
+        departure_attempt_observed=True,
+        diagnostics=diag,
+        blocked_player_handoffs=blocked,
+    )
+    assert diag.get("departure_scope") == "uncertain"
+    assert diag.get("player_handoff_unverified") is True
+    assert any("受保护物品" in p for p in problems)
+    assert len(problems) == 2

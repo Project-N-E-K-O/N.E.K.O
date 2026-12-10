@@ -1189,6 +1189,15 @@ async def _verify_contract_boundaries(
                 if diagnostics is not None:
                     diagnostics["departure_scope"] = departure_scope or "uncertain"
                 if departure_scope is None:
+                    handoff_hits = [
+                        finding for finding in findings
+                        if handoff_rule and finding.get("rule") == handoff_rule
+                    ]
+                    if handoff_hits:
+                        if diagnostics is not None:
+                            diagnostics["player_handoff_unverified"] = True
+                            diagnostics["findings"] = handoff_hits
+                        return (required[route_rule_index], handoff_rule)
                     return (required[route_rule_index],)
             if not findings:
                 return publish_discovery(())

@@ -223,6 +223,27 @@ async def _execute_numeric_v2_turn_impl(
     blocked_handoffs = runtime.engine.blocked_player_handoffs(
         current.session, ledger_events=current.ledger_events,
     )
+
+    def effective_blocked_handoffs(turn_outcome=None) -> dict[str, list[str]]:
+        merged = dict(blocked_handoffs)
+        if turn_outcome is not None and turn_outcome.session.current_node_id != current.session.current_node_id:
+            # Transition turns also render target scene opening/performance;
+            # protect unsatisfied target-scene player_handoff_item targets too.
+            for key, names in runtime.engine.blocked_player_handoffs(turn_outcome.session).items():
+                merged.setdefault(key, names)
+        return merged
+
+    def effective_review_reserve(turn_outcome=None) -> float:
+        if (module_options.get("review") and module_options.get("review_contract")
+                and effective_blocked_handoffs(turn_outcome)):
+            # Reserve budget for both the dedicated handoff contract audit and full Review
+            # so Actor generation cannot starve full Review on guarded turns.
+            return (
+                _wf.NUMERIC_V2_TURN_REVIEW_RESERVE_SECONDS
+                + 2 * _wf.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS
+                + 0.5
+            )
+        return required_review_reserve
     source_node = runtime.engine.nodes[current.session.current_node_id]
     source_completion = source_node.get("completion_contract", {})
     routes = source_node.get("route_gates", ())
@@ -852,7 +873,9 @@ async def _execute_numeric_v2_turn_impl(
                 generation_kwargs["progress_direction"] = progress_direction
                 if current_scene_task:
                     generation_kwargs["current_scene_task"] = current_scene_task
-            remaining = model_deadline - _wf.time.monotonic() - required_review_reserve
+            active_blocked = effective_blocked_handoffs(outcome)
+            review_reserve = effective_review_reserve(outcome)
+            remaining = model_deadline - _wf.time.monotonic() - review_reserve
             if remaining <= 0:
                 raise _wf.NumericV2ActorError("numeric_v2_actor_timeout")
             try:
@@ -861,8 +884,8 @@ async def _execute_numeric_v2_turn_impl(
                         actor,
                         **generation_kwargs,
                         retry_hint=retry_hint,
-                        generation_deadline=model_deadline - required_review_reserve,
-                        blocked_player_handoffs=blocked_handoffs,
+                        generation_deadline=model_deadline - review_reserve,
+                        blocked_player_handoffs=active_blocked,
                         # Ordinary validation and semantic repair spend the same turn allowance.
                         remaining_attempts=_wf.NUMERIC_V2_MAX_ACTOR_DRAFTS_PER_TURN - diagnostics["actor_generation_attempts"],
                         allow_output_retry=bool(module_options.get("actor_retry")) and not completion_repair
@@ -1988,12 +2011,13 @@ async def _execute_numeric_v2_turn_impl(
             # Keep this zero-call signal diagnostic; the semantic contract decides rejection.
         # A retained invitation is history, not a new draft with routing
         # consequences. Recheck edits only after a real contract check.
+        active_blocked = effective_blocked_handoffs(outcome)
         requires_contract_check = (
             changed or candidate.get("transition_offer_presented") or candidate.get("_published_transition_offer")
             or (candidate.get("transition_offered") and not current.session.transition_offered)
             or candidate.get("fact_candidates") or candidate.get("scene_narration")
             or candidate.get("fixed_narrations") or proposed or contract_verdicts or unconfirmed_stage_claim
-            or claimed_completion_results or (not changed and bool(blocked_handoffs))
+            or claimed_completion_results or bool(active_blocked)
         )
         author_boundaries_only = (
             not requires_contract_check and (blocked_route is not None or bool(contract_boundary_items(source))
@@ -2001,7 +2025,7 @@ async def _execute_numeric_v2_turn_impl(
             and bool(_wf.performance_content_blocks(candidate))
         )
         handoff_contract_audit_for_review = bool(
-            module_options.get("review") and module_options.get("review_contract") and blocked_handoffs
+            module_options.get("review") and module_options.get("review_contract") and active_blocked
         )
         if (
             (module_options.get("review_contract") and not module_options.get("review")
@@ -2075,7 +2099,7 @@ async def _execute_numeric_v2_turn_impl(
                        if changed and reviewed_transition_player_absence else {}),
                     **({"player_fact_evidence": player_fact_evidence} if player_fact_evidence else {}),
                     **({"proposed_offer": proposed} if proposed is not None else {}),
-                    **({"blocked_player_handoffs": blocked_handoffs} if blocked_handoffs else {}))
+                    **({"blocked_player_handoffs": active_blocked} if active_blocked else {}))
                 if check_diagnostics.get("player_handoff_unverified") is True:
                     contract_handoff_violations.add(key)
                 if handoff_contract_audit_for_review:
@@ -2631,7 +2655,7 @@ async def _execute_numeric_v2_turn_impl(
         _wf.trace_event("review.fixed_content_rejected", phase="ordinary")
         raise _wf.NumericV2ActorOutputError("numeric_v2_transition_review_failed")
     if (module_options.get("review") and module_options.get("review_contract")
-            and blocked_handoffs and contract_key(performance) not in contract_verdicts):
+            and effective_blocked_handoffs(outcome) and contract_key(performance) not in contract_verdicts):
         # Full Review may rewrite the draft for another reason; re-audit the
         # resulting draft against the dedicated blocked-handoff guard before commit.
         handoff_problems = await delivery_contract_problems(performance)

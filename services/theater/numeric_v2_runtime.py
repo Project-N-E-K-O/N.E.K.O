@@ -1674,6 +1674,8 @@ class NumericV2Engine:
             if (departure_state != "none" and isinstance(departure_quote, str))
             else ""
         )
+        if cleaned_departure_quote and cleaned_departure_quote not in request.message:
+            cleaned_departure_quote = ""
         effective_departure_state = departure_state if cleaned_departure_quote else "none"
         # Generate this projection only from Evaluator-confirmed departure state with verbatim quote
         # and Runtime-confirmed route/fact outcomes; Actor, clients, and author goals cannot

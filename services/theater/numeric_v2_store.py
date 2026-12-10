@@ -15,6 +15,7 @@ from weakref import WeakValueDictionary
 
 import portalocker
 
+from .numeric_v2_action_projection import PLAYER_ACTION_PROJECTION_SCHEMA
 from .numeric_v2_archive import _retry_windows_permission_error
 from .numeric_v2_context import pending_transition_record
 from .numeric_v2_storage_transaction import discard_temporary_file, run_storage_mutation
@@ -59,6 +60,8 @@ class NumericV2StoredSession:
 def _v2_departure_projection_view(projection: Any) -> dict[str, Any] | None:
     """Extract the deterministic departure-related slice of a v2 player_action_projection for replay verification."""
     if not isinstance(projection, Mapping):
+        return None
+    if projection.get("schema") != PLAYER_ACTION_PROJECTION_SCHEMA:
         return None
     left_scene = projection.get("player_left_current_scene")
     departure_pending = projection.get("player_departure_pending")
@@ -1396,6 +1399,8 @@ class NumericV2SessionStore:
                     raise NumericV2StoreError("numeric_ledger_replay_mismatch")
             if is_v2_handoff:
                 if event.get("handoff_authorized_keys") != expected_event.get("handoff_authorized_keys"):
+                    raise NumericV2StoreError("numeric_ledger_replay_mismatch")
+                if performance.get("input_text") != event.get("input_text"):
                     raise NumericV2StoreError("numeric_ledger_replay_mismatch")
                 expected_departure_view = _v2_departure_projection_view(
                     expected_event.get("player_action_projection")

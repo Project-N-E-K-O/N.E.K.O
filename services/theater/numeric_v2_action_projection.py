@@ -17,7 +17,7 @@ _MAX_ROWS = 8
 
 
 def _evidence(text: Any) -> str:
-    return " ".join(str(text or "").strip().split())[:_MAX_EVIDENCE_CHARS]
+    return " ".join(str(text or "").strip().split())[:_MAX_EVIDENCE_CHARS].rstrip()
 
 
 def normalize_player_departure_state(value: Any) -> str:
