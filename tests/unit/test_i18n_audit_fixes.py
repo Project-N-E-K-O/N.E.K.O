@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -98,6 +99,13 @@ def _tokenize_ts_object_source(source: str) -> list[tuple[str, str]]:
     return tokens
 
 
+@dataclass(frozen=True)
+class _TsIdentifierRef:
+    """Sentinel representing an unresolved identifier or member-access reference in TS."""
+
+    name: str
+
+
 def _parse_ts_default_export_object(source: str) -> dict[str, object]:
     """Parse the `export default { ... }` object literal of a TS locale pack into nested dicts."""
     tokens = _tokenize_ts_object_source(source)
@@ -157,17 +165,58 @@ def _parse_ts_default_export_object(source: str) -> dict[str, object]:
                 parts.append(tokens[cursor + 1][1])
                 cursor += 2
             return "".join(parts), cursor
-        if kind in ("IDENT", "NUMBER"):
+        if kind == "NUMBER":
+            return (float(val) if "." in val else int(val)), cursor + 1
+        if kind == "IDENT":
             expr = [val]
             cursor += 1
             while cursor + 1 < len(tokens) and tokens[cursor][0] == "DOT" and tokens[cursor + 1][0] == "IDENT":
                 expr.append(tokens[cursor + 1][1])
                 cursor += 2
-            return ".".join(expr), cursor
+            if len(expr) == 1:
+                if val == "true":
+                    return True, cursor
+                if val == "false":
+                    return False, cursor
+                if val in ("null", "undefined"):
+                    return None, cursor
+            return _TsIdentifierRef(".".join(expr)), cursor
         raise AssertionError(f"Unexpected value token at {cursor}: {tokens[cursor]}")
 
     parsed, _ = parse_object(pos)
     return parsed
+
+
+def test_ts_locale_parser_preserves_non_string_types():
+    """TS locale parser must keep numbers, booleans, nullish literals, and identifier refs non-str."""
+    parsed = _parse_ts_default_export_object(
+        """
+        export default {
+          strVal: 'hello',
+          concatVal: 'foo' + 'bar',
+          intVal: 123,
+          floatVal: 3.14,
+          boolTrue: true,
+          boolFalse: false,
+          nullVal: null,
+          undefVal: undefined,
+          refVal: importedMessages,
+          memberVal: importedMessages.sub,
+        }
+        """
+    )
+    assert parsed["strVal"] == "hello"
+    assert parsed["concatVal"] == "foobar"
+    assert parsed["intVal"] == 123 and not isinstance(parsed["intVal"], str)
+    assert parsed["floatVal"] == 3.14 and not isinstance(parsed["floatVal"], str)
+    assert parsed["boolTrue"] is True and not isinstance(parsed["boolTrue"], str)
+    assert parsed["boolFalse"] is False and not isinstance(parsed["boolFalse"], str)
+    assert parsed["nullVal"] is None
+    assert parsed["undefVal"] is None
+    assert parsed["refVal"] == _TsIdentifierRef("importedMessages")
+    assert not isinstance(parsed["refVal"], str)
+    assert parsed["memberVal"] == _TsIdentifierRef("importedMessages.sub")
+    assert not isinstance(parsed["memberVal"], str)
 
 
 def test_voice_migration_notice_emits_stable_code_and_english_fallback_only(monkeypatch):
