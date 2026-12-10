@@ -145,5 +145,7 @@ defineExpose({ load })
 <style scoped>
 .block { margin: 8px 0; }
 .mode { width: 148px; }
+/* Longer words: cut short, "ask the first time" and "ask every time" would read alike. */
+.mode:not(:lang(zh)):not(:lang(ja)):not(:lang(ko)) { width: 232px; }
 .mode--deny :deep(.el-select__selected-item) { color: var(--nk-danger); }
 </style>

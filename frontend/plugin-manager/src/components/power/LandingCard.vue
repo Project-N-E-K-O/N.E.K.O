@@ -114,6 +114,7 @@ onMounted(async () => {
 .say { margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .warn { color: var(--nk-warn); }
 .pick { width: 148px; }
+.pick:not(:lang(zh)):not(:lang(ja)):not(:lang(ko)) { width: 216px; }
 </style>
 
 <style>

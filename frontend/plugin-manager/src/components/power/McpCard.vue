@@ -137,6 +137,7 @@ onMounted(load)
 .notice + .setting-row { border-top: 1px solid var(--nk-line); }
 .none { margin: 0; padding: var(--nk-s-4) 0 var(--nk-s-2); border-top: 1px solid var(--nk-line); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .choice { width: 188px; }
+.choice:not(:lang(zh)):not(:lang(ja)):not(:lang(ko)) { width: 232px; }
 .choice--deny :deep(.el-select__selected-item) { color: var(--nk-danger); }
 .list { padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); border-radius: var(--nk-r-mark); }
 .list:hover { text-decoration: underline; text-underline-offset: 3px; }

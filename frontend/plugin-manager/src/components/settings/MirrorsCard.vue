@@ -97,7 +97,7 @@ onMounted(() => {
 
 <style scoped>
 .block { margin: 8px 0; }
-.pick { width: 240px; }
+.pick { width: 264px; }
 .after { margin-top: 10px; }
 .sub { margin: 0 0 var(--nk-s-3) var(--nk-s-6); padding-inline-start: var(--nk-s-5); box-shadow: inset 1.5px 0 0 var(--nk-line); }
 </style>

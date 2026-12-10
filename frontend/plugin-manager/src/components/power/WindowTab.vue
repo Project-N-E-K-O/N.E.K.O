@@ -164,7 +164,7 @@ defineExpose({ load })
 .number { width: 132px; }
 .number--short { width: 84px; }
 .unit { color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.unit-pick { width: 104px; }
+.unit-pick { width: 116px; }
 .sub { margin: 0 0 var(--nk-s-3) var(--nk-s-6); padding-inline-start: var(--nk-s-5); box-shadow: inset 1.5px 0 0 var(--nk-line); }
 .sub--off { opacity: .6; }
 .end { display: flex; align-items: center; gap: var(--nk-s-3); padding: var(--nk-s-3) 0 4px; border-top: 1px solid var(--nk-line); }
