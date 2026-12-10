@@ -6,7 +6,7 @@ import shutil
 import zipfile
 
 from .inspect import PackageInspector
-from .install_targets import contained_target
+from .install_targets import check_target, create_target
 from .models import InstalledPlugin, InstallResult
 from .archive_utils import read_metadata, safe_archive_path
 
@@ -69,10 +69,17 @@ class PackageInstaller:
                 plugins_root_path,
                 on_conflict=on_conflict,
             )
-            # Inspection still validates and hashes the entire payload,
-            # including package profiles. Runtime configuration comes from
-            # plugin files and the independent state root, not these exports.
-            self.extract_plugins(archive, folder_mapping)
+            # All targets are checked first, so a conflict on a later plugin
+            # leaves nothing behind. Each directory is then created before any
+            # member is written, which closes the gap where a link could replace
+            # a checked target.
+            self.create_target_dirs(folder_mapping, plugins_root_path)
+            try:
+                self.extract_plugins(archive, folder_mapping)
+            except BaseException:
+                for target_dir in folder_mapping.values():
+                    shutil.rmtree(target_dir, ignore_errors=True)
+                raise
 
         return InstallResult(
             package_path=package_path,
@@ -122,7 +129,13 @@ class PackageInstaller:
     ) -> Path:
         if reserved_names is not None and target_dir.name in reserved_names:
             raise FileExistsError(f"plugin target already exists: {target_dir.name}")
-        return contained_target(target_dir, target_dir.parent, label="plugin target")
+        return check_target(target_dir, target_dir.parent, label="plugin target")
+
+    @staticmethod
+    def create_target_dirs(folder_mapping: dict[str, Path], plugins_root: Path) -> None:
+        """Create every planned target, refusing one that appeared since it was checked."""
+        for target_dir in folder_mapping.values():
+            create_target(target_dir, plugins_root, label="plugin target")
 
     def extract_plugins(self, archive: zipfile.ZipFile, folder_mapping: dict[str, Path]) -> None:
         for name in archive.namelist():

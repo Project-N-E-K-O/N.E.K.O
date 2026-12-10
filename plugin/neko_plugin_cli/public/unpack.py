@@ -7,7 +7,7 @@ import zipfile
 from .models import UnpackedPlugin, UnpackResult
 from ..core.fs_links import is_link
 from ..core.install import PackageInstaller
-from ..core.install_targets import contained_target
+from ..core.install_targets import check_target, create_target
 from .archive_utils import (
     collect_plugin_folders,
     compute_archive_payload_hash,
@@ -71,14 +71,24 @@ class PackageUnpacker:
                 package_id=package_id,
                 on_conflict=on_conflict,
             )
-            self.extract_plugins(archive, folder_mapping)
-            profile_dir = self.extract_profiles(
-                archive,
-                profiles_root=profiles_root_path,
-                package_id=package_id,
-                on_conflict=on_conflict,
-                preflighted_target=profile_dir,
-            )
+            PackageInstaller.create_target_dirs(folder_mapping, plugins_root_path)
+            created_profile_dir: Path | None = None
+            try:
+                self.extract_plugins(archive, folder_mapping)
+                created_profile_dir = self.extract_profiles(
+                    archive,
+                    profiles_root=profiles_root_path,
+                    package_id=package_id,
+                    on_conflict=on_conflict,
+                    preflighted_target=profile_dir,
+                )
+                profile_dir = created_profile_dir
+            except BaseException:
+                # Anything left on disk makes the retry fail with "already
+                # exists". Only directories this unpack created are removed, so
+                # a profile directory that already existed is never touched.
+                self.remove_created_targets(folder_mapping, created_profile_dir)
+                raise
 
         return UnpackResult(
             package_path=package_path,
@@ -117,7 +127,7 @@ class PackageUnpacker:
 
     @staticmethod
     def resolve_plugin_target_dir(target_dir: Path) -> Path:
-        return contained_target(target_dir, target_dir.parent, label="plugin target")
+        return check_target(target_dir, target_dir.parent, label="plugin target")
 
     def extract_plugins(self, archive: zipfile.ZipFile, folder_mapping: dict[str, Path]) -> None:
         for name in archive.namelist():
@@ -172,6 +182,9 @@ class PackageUnpacker:
             profiles_root / package_id,
             on_conflict=on_conflict,
         )
+        # Created before the first member is written, so a link cannot replace
+        # the checked target in between.
+        create_target(target_dir, profiles_root, label="profile target")
         for name in profile_names:
             path = safe_archive_path(name)
             relative_parts = path.parts[2:]
@@ -192,7 +205,7 @@ class PackageUnpacker:
 
     def resolve_target_dir(self, desired: Path, *, on_conflict: str) -> Path:
         if on_conflict == "fail":
-            return contained_target(desired, desired.parent, label="profile target")
+            return check_target(desired, desired.parent, label="profile target")
         if on_conflict == "rename":
             return self.resolve_unique_dir(desired)
         raise ValueError(f"unsupported conflict strategy: {on_conflict}")
@@ -206,7 +219,16 @@ class PackageUnpacker:
         while candidate.exists() and not is_link(candidate):
             counter += 1
             candidate = desired.with_name(f"{desired.name}_{counter}")
-        return contained_target(candidate, root, label="profile target")
+        return check_target(candidate, root, label="profile target")
+
+    @staticmethod
+    def remove_created_targets(folder_mapping: dict[str, Path], profile_dir: Path | None) -> None:
+        """Remove what this unpack created, so a failed attempt leaves nothing behind."""
+        targets = list(folder_mapping.values())
+        if profile_dir is not None:
+            targets.append(profile_dir)
+        for target_dir in targets:
+            shutil.rmtree(target_dir, ignore_errors=True)
 
     def require_string(self, data: dict[str, object], key: str) -> str:
         value = data.get(key)

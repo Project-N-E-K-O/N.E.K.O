@@ -182,3 +182,83 @@ def test_unpack_rename_refuses_link_on_any_suffix(tmp_path):
         )
 
     assert not (outside / "default.toml").exists()
+
+def _failing_profile_unpack(monkeypatch):
+    """Make the profile step fail after the plugin trees were extracted."""
+    def fail(self, archive, **kwargs):
+        raise OSError("profile step failed")
+    monkeypatch.setattr(PackageUnpacker, "extract_profiles", fail)
+
+
+def test_unpack_removes_its_own_plugin_dirs_when_a_later_step_fails(tmp_path, monkeypatch):
+    """A failed unpack must not leave plugin trees that block the retry."""
+    plugins_root = tmp_path / "plugins"
+    plugins_root.mkdir()
+    profiles_root = tmp_path / "profiles"
+    profiles_root.mkdir()
+    package = tmp_path / "test.neko-plugin"
+    write_package(package)
+    _failing_profile_unpack(monkeypatch)
+
+    with pytest.raises(OSError, match="profile step failed"):
+        PackageUnpacker().unpack_package(package, plugins_root=plugins_root, profiles_root=profiles_root)
+
+    assert list(plugins_root.iterdir()) == []
+    monkeypatch.undo()
+    result = PackageUnpacker().unpack_package(package, plugins_root=plugins_root, profiles_root=profiles_root)
+    assert (result.installed_plugins[0].target_dir / "evil.txt").read_bytes() == b"payload-bytes"
+
+
+def test_unpack_keeps_profile_dir_it_did_not_create(tmp_path):
+    """An existing profile directory is reported as a conflict and must survive."""
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    plugins_root.mkdir()
+    profiles_root.mkdir()
+    existing = profiles_root / "testpkg"
+    existing.mkdir()
+    (existing / "user.toml").write_text("keep me")
+    package = tmp_path / "test.neko-plugin"
+    write_package(package, with_profile=True)
+
+    with pytest.raises(FileExistsError):
+        PackageUnpacker().unpack_package(package, plugins_root=plugins_root, profiles_root=profiles_root)
+
+    assert (existing / "user.toml").read_text() == "keep me"
+    assert list(plugins_root.iterdir()) == []
+
+
+def test_install_removes_its_dirs_when_extraction_fails(tmp_path, monkeypatch):
+    plugins_root = tmp_path / "plugins"
+    plugins_root.mkdir()
+    package = tmp_path / "test.neko-plugin"
+    write_package(package)
+
+    def fail(self, archive, folder_mapping):
+        raise OSError("disk full")
+    monkeypatch.setattr(PackageInstaller, "extract_plugins", fail)
+
+    with pytest.raises(OSError, match="disk full"):
+        PackageInstaller().install_package(package, plugins_root=plugins_root)
+
+    assert list(plugins_root.iterdir()) == []
+
+
+def test_install_refuses_target_created_after_the_check(tmp_path, monkeypatch):
+    """A directory that appears between planning and creation is not written through."""
+    plugins_root = tmp_path / "plugins"
+    plugins_root.mkdir()
+    package = tmp_path / "test.neko-plugin"
+    write_package(package)
+    original = PackageInstaller.resolve_plugin_target_dir
+
+    def plant_after_check(target_dir, *, reserved_names=None):
+        resolved = original(target_dir, reserved_names=reserved_names)
+        plant_link(target_dir, tmp_path / "escape-target")
+        return resolved
+    monkeypatch.setattr(PackageInstaller, "resolve_plugin_target_dir", staticmethod(plant_after_check))
+
+    with pytest.raises(FileExistsError):
+        PackageInstaller().install_package(package, plugins_root=plugins_root)
+
+    assert not (tmp_path / "escape-target").exists()
