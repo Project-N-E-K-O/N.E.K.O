@@ -93,7 +93,7 @@ def test_main_frontend_audited_keys_and_templates_are_localized():
     template_assertions = {
         "templates/emote_maker.html": [
             'data-i18n-aria="emoteMaker.previewTitle"',
-            'data-i18n-aria="emoteMaker.canvasToolsAria"',
+            'class="workspace-tools" role="group" data-i18n-aria="emoteMaker.canvasToolsAria"',
             'data-i18n-aria="emoteMaker.previewCanvasAria"',
             'data-i18n-aria="emoteMaker.animatedPreviewCanvasAria"',
             'data-i18n-aria="emoteMaker.zoomOut"',
@@ -114,12 +114,12 @@ def test_main_frontend_audited_keys_and_templates_are_localized():
             'data-step="4" data-i18n-aria="voiceIdentity.step4Aria"',
         ],
         "templates/badminton_demo.html": [
-            'id="game-audio-controls" data-i18n-aria="badminton.audio.controls"',
+            'id="game-audio-controls" role="group" data-i18n-aria="badminton.audio.controls"',
         ],
         "templates/soccer_demo.html": [
-            'data-i18n-aria="soccer.debugControls.moodRow"',
-            'data-i18n-aria="soccer.debugControls.difficultyRow"',
-            'data-i18n-aria="soccer.debugControls.controlRow"',
+            'class="mood-debug-row" role="group" data-i18n-aria="soccer.debugControls.moodRow"',
+            'class="mood-debug-row" role="group" data-i18n-aria="soccer.debugControls.difficultyRow"',
+            'class="mood-debug-row" role="group" data-i18n-aria="soccer.debugControls.controlRow"',
         ],
         "templates/live2d_parameter_editor.html": [
             'src="/static/icons/reminder_icon.png?v=1" alt="" aria-hidden="true"',
