@@ -3,9 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from plugin.core.shared_host import SharedHostManager, get_shared_host_manager
 from plugin.core.state import state
 from plugin.logging_config import get_logger
 from plugin.server.application.monitoring import MetricsQueryService
@@ -22,6 +21,9 @@ from plugin.server.infrastructure.tenant_policy import (
     WatchdogSensitivity,
     get_tenant_policy_store,
 )
+
+if TYPE_CHECKING:
+    from plugin.core.shared_host import SharedHostManager
 
 logger = get_logger("server.application.runtime.scheduler")
 
@@ -82,7 +84,11 @@ class RuntimeSchedulerService:
 
     @property
     def shared_manager(self) -> SharedHostManager:
-        return self._shared_manager or get_shared_host_manager()
+        if self._shared_manager is not None:
+            return self._shared_manager
+        from plugin.core.shared_host import get_shared_host_manager
+
+        return get_shared_host_manager()
 
     def _evaluate_plugin_sync(
         self,
