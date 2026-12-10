@@ -1905,8 +1905,9 @@ def test_partial_fact_time_uses_the_timestamp_imported_by_the_native_row(tmp_pat
 
 
 @pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("local_has_time", [True, False])
 @pytest.mark.asyncio
-async def test_partial_handoff_preserves_exact_clocks_and_aliases(tmp_path, legacy):
+async def test_partial_handoff_preserves_exact_clocks_and_aliases(tmp_path, legacy, local_has_time):
     import hashlib
     from memory.long_term_sync import (_portable_partial_receipt, export_document, import_document,
                                       iso, matches_mobile_partial_synthesis, read_views)
@@ -1931,8 +1932,10 @@ async def test_partial_handoff_preserves_exact_clocks_and_aliases(tmp_path, lega
     packet = {'schemaVersion': 3, 'completedAt': 100, 'entries': [*original, reflection],
               'progress': {'a': [], 'b': []}, 'evidence': {'retirements': [], 'confirmations': []}}
     # A receiver already has its own spelling for the same chat.
-    local = import_document({**packet, 'entries': [{**original[0], 'metadata': {
-        **original[0]['metadata'], 'sourceMessageIds': [alias]}}]}, read_views(tmp_path / CHAR))
+    local_meta = {**original[0]['metadata'], 'sourceMessageIds': [alias]}
+    if not local_has_time:
+        del local_meta['sourceCreatedAt']
+    local = import_document({**packet, 'entries': [{**original[0], 'metadata': local_meta}]}, read_views(tmp_path / CHAR))
     installed = import_document(packet, local, merged=True, published=packet)
     cited = next(f for f in installed['facts'] if f['id'] == 'f0')
     assert set(cited['source_message_ids']) == {old_chat, alias}

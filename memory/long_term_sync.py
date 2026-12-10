@@ -16,7 +16,7 @@ from memory._reflection.schema import incomplete_synthesis_topics, matches_synth
 from memory import cold_store
 from memory.evidence import count_fact_sources, reinforcement_change, vote_message_identity, vote_message_ids
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
-from memory.long_term_merge import COLD_MAX, coldened, crossing_fact_vote_settlement, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
+from memory.long_term_merge import COLD_MAX, coldened, complete_fact_source_time, crossing_fact_vote_settlement, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
 from memory.scopes import is_legacy_private_entry
 from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head, retired_wording_id, validate_permanent_suppression
 from utils.recent_memory_protocol import canonical
@@ -186,7 +186,7 @@ def _fact_clock(fact, native, portable):
     return timestamp(value)
 
 
-def merge_fact_source_evidence(previous, incoming):
+def merge_fact_source_evidence(previous, incoming, *, sync_metadata=None):
     """Keep complete local proof; a bounded snapshot is not an evidence deletion."""
     old_ids = previous.get('source_message_ids', [])
     new_ids = incoming.get('source_message_ids', [])
@@ -199,14 +199,15 @@ def merge_fact_source_evidence(previous, incoming):
         except (ValueError, OverflowError, OSError):
             times.append(None)
     old_time, new_time = times
-    if set(new_ids).issubset(old_ids) and old_time is not None:
-        latest = old_time
-    elif set(old_ids).issubset(new_ids):
-        latest = new_time
-    else:
-        latest = max(old_time, new_time) if old_time is not None and new_time is not None else None
-    return {'source_message_ids': list(dict.fromkeys([*old_ids, *new_ids])),
-            **({'source_created_at': iso(latest)} if latest is not None else {})}
+    ids = list(dict.fromkeys([*old_ids, *new_ids]))
+    latest = complete_fact_source_time(ids, old_ids, old_time, new_ids, new_time,
+                                       old_time if old_time is not None else new_time)
+    if sync_metadata is not None:
+        if latest is None:
+            sync_metadata.pop('sourceCreatedAt', None)
+        else:
+            sync_metadata['sourceCreatedAt'] = latest
+    return {'source_message_ids': ids, **({'source_created_at': iso(latest)} if latest is not None else {})}
 
 
 def private(entry):
@@ -1637,7 +1638,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                     native['hash'] = previous['hash']
             if (previous.get('text') == native['text'] and previous.get('source_message_ids')
                     and (previous.get('source', 'user_observation') == 'ai_disclosure') == (native['source'] == 'ai_disclosure')):
-                proof = merge_fact_source_evidence(previous, native)
+                proof = merge_fact_source_evidence(previous, native, sync_metadata=native['_sync_metadata'])
                 native.pop('source_created_at', None)
                 native.update(proof)
             if meta.get('eventAt') is not None:

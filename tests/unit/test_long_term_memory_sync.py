@@ -147,6 +147,92 @@ def test_source_projection_preserves_only_compatible_local_evidence(change):
     assert native['facts'][0] == previous
 
 
+
+def _source_time_packet(refs, clock, **metadata):
+    sources = []
+    for ref in refs:
+        prefix, letter = ref.split(':')
+        sources.append(letter * 32 if prefix == 'bare' else f'{prefix}:{letter * 32}')
+    meta = {'sourceMessageIds': sources, **metadata}
+    if clock is not None:
+        meta['sourceCreatedAt'] = clock
+    return document({'schemaVersion': 3, 'completedAt': 100, 'progress': {'a': [], 'b': []},
+                     'evidence': {'retirements': [], 'confirmations': []}, 'entries': [
+                         {'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'Tea', 'metadata': meta}]})
+
+
+@pytest.mark.parametrize('local_ids,local_time,peer_ids,peer_time,expected', [
+    (['sync:a', 'sync:b'], 1001, ['recent:a'], None, 1001),
+    (['sync:a', 'sync:b'], 1001, ['sync:a'], 1000, 1001),
+    (['sync:a'], 1001, ['sync:b'], 1000, 1001),
+    (['sync:a'], None, ['sync:b'], 1001, None),
+    (['sync:a'], 1001, ['sync:b'], None, None),
+])
+def test_merged_fact_time_roundtrips_with_its_complete_evidence(tmp_path, local_ids, local_time, peer_ids, peer_time, expected):
+    from memory.long_term_sync import _portable_partial_receipt, matches_mobile_partial_synthesis
+
+    local, remote = _source_time_packet(local_ids, local_time), _source_time_packet(peer_ids, peer_time)
+    existing = import_document(local, read_views(tmp_path))
+    stored = import_document(remote, existing, merged=True, published=remote)
+    retained = list(dict.fromkeys([*local_ids, *peer_ids]))
+    complete = _source_time_packet(retained, expected)['entries']
+    marker = _portable_partial_receipt(complete)
+    for _ in range(2):
+        atomic_write_json(tmp_path / FILES['facts'], stored['facts'])
+        native = read_views(tmp_path)
+        fact = native['facts'][0]
+        assert fact['source_message_ids'] == complete[0]['metadata']['sourceMessageIds']
+        assert fact['_sync_metadata'].get('sourceCreatedAt') == expected
+        assert ('source_created_at' in fact) == (expected is not None)
+        assert matches_mobile_partial_synthesis(native['facts'], marker)
+        echoed = export_document(native, 110)
+        assert echoed['entries'][0]['metadata'].get('sourceCreatedAt') == expected
+        stored = import_document(echoed, native, merged=True, published=echoed)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('with_base', [False, True])
+@pytest.mark.parametrize('peer_ids,peer_time,expected', [
+    (['recent:a'], None, 1001), (['recent:a', 'sync:b'], None, None),
+    (['sync:b'], None, None), (['sync:b'], 1002, 1002), (['bare:a'], None, None),
+])
+def test_three_way_fact_clock_proves_all_originals_before_receipt_replay(tmp_path, peer_ids, peer_time, expected, with_base, reverse):
+    from memory.long_term_sync import _portable_partial_receipt, matches_mobile_partial_synthesis
+
+    base_packet = _source_time_packet([], None)
+    left = _source_time_packet(['sync:a'], 1001, createdAt=100)
+    right = _source_time_packet(peer_ids, peer_time, updatedAt=200)
+    if reverse:
+        left, right = right, left
+    prior = {'document': base_packet, 'nativeEntries': base_packet['entries']} if with_base else None
+    installed = import_document(left, read_views(tmp_path))
+    merged = merge_documents(prior, left, right, 200)
+    meta = merged['entries'][0]['metadata']
+    assert meta.get('sourceCreatedAt') == expected
+    original = _source_time_packet(['sync:a', *peer_ids], 1001)
+    assert set(meta['sourceMessageIds']) == set(original['entries'][0]['metadata']['sourceMessageIds'])
+    marker = _portable_partial_receipt(original['entries'])
+    for remote in (right, merged):
+        installed = import_document(merged, installed, merged=True, published=remote, base_document=base_packet if with_base else None)
+        atomic_write_json(tmp_path / FILES['facts'], installed['facts'])
+        installed = read_views(tmp_path)
+        assert matches_mobile_partial_synthesis(installed['facts'], marker) == (expected == 1001)
+        merged = export_document(installed, 300)
+        assert merged['entries'][0]['metadata'].get('sourceCreatedAt') == expected
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('also_changed', [False, True])
+def test_existing_complete_clock_survives_one_peer_omitting_it(reverse, also_changed):
+    base = _source_time_packet(['sync:a'], 1001)
+    local = _source_time_packet(['sync:a'], 1001, **({'importance': 8} if also_changed else {}))
+    remote = _source_time_packet(['recent:a'], None)
+    if reverse:
+        local, remote = remote, local
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, local, remote, 300)
+    assert merged['entries'][0]['metadata'].get('sourceCreatedAt') == 1001
+
+
 @pytest.mark.parametrize('milliseconds', [1000, 1234])
 def test_epoch_day_roundtrip_avoids_windows_naive_timestamp_limit(monkeypatch, milliseconds):
     from memory import long_term_sync

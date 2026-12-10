@@ -358,6 +358,25 @@ def crossing_fact_vote_settlement(base_local, local, base_remote, remote):
     return score, max(0, cap - expected[1])
 
 
+def complete_fact_source_time(selected, left, left_time, right, right_time, preferred):
+    """An aggregate time is valid only for the original chats it actually covers."""
+    from memory.evidence import vote_message_ids
+    kept, mine, theirs = vote_message_ids(selected), vote_message_ids(left), vote_message_ids(right)
+    if not (mine or theirs):
+        return preferred
+    if not kept:
+        return None
+    if mine == kept == theirs and left_time is not None and right_time is not None:
+        return preferred
+    if mine == kept and left_time is not None:
+        return left_time
+    if theirs == kept and right_time is not None:
+        return right_time
+    if mine and theirs and kept == mine | theirs and left_time is not None and right_time is not None:
+        return max(left_time, right_time)
+    return None
+
+
 def _merge_entry(base_local, local, base_remote, remote, shared_seed=0):
     """Both sides hold the entry and at least one field differs on each."""
     has_base = base_local is not None or base_remote is not None
@@ -615,6 +634,17 @@ def merge_documents(base, local, remote, completed_at, *, report=None, crossing_
                 if 'signalVotes' in ours['metadata'] or 'signalVotes' in yours['metadata']:
                     entries[key]['metadata']['signalVotes'] = deepcopy(proofs)
             if ours and yours:
+                if key[0] == 'fact' and ours['text'] == yours['text']:
+                    left, right, selected = ours['metadata'], yours['metadata'], entries[key]['metadata']
+                    if (('sourceCreatedAt' in left or 'sourceCreatedAt' in right)
+                            and (left.get('source') == 'ai_disclosure') == (right.get('source') == 'ai_disclosure')):
+                        clock = complete_fact_source_time(
+                            selected.get('sourceMessageIds', ()), left.get('sourceMessageIds', ()), left.get('sourceCreatedAt'),
+                            right.get('sourceMessageIds', ()), right.get('sourceCreatedAt'), selected.get('sourceCreatedAt'))
+                        if clock is None:
+                            selected.pop('sourceCreatedAt', None)
+                        else:
+                            selected['sourceCreatedAt'] = clock
                 _apply_vote_withdrawals(entries[key], old_ours, ours, old_yours, yours)
             # An older peer can change the wording without knowing the pin field.
             if key[0] == 'persona' and 'userPinned' not in chosen['metadata'] and ours and yours:
