@@ -1495,7 +1495,7 @@ def test_character_card_manager_cloudsave_button_uses_icon_badge():
     for expected in (
         ".sidebar-cloudsave-icon",
         ".sidebar-cloudsave-btn:focus-visible",
-        "[data-theme=\"dark\"] .sidebar-cloudsave-icon",
+        "var(--nk-primary-soft)",
     ):
         assert expected in css_source
 

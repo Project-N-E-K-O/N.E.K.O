@@ -1496,22 +1496,26 @@ def test_master_add_field_prompt_keeps_fade_out_final_frame_until_removal(
             overlay.querySelector('.modal-input').value = 'Stable Field';
 
             let delayedRemoval = false;
+            let resolveCloseScheduled;
+            const closeScheduled = new Promise(resolve => { resolveCloseScheduled = resolve; });
             window.setTimeout = (callback, delay, ...args) => {
                 if (!delayedRemoval && delay === 200) {
                     delayedRemoval = true;
-                    return nativeSetTimeout(callback, 350, ...args);
+                    resolveCloseScheduled();
+                    return nativeSetTimeout(callback, 420, ...args);
                 }
                 return nativeSetTimeout(callback, delay, ...args);
             };
 
             overlay.querySelector('.modal-btn-primary').click();
-            await wait(230);
+            await closeScheduled;
+            await wait(280);
             const opacityAfterFadeOut = getComputedStyle(overlay).opacity;
             const connectedAfterFadeOut = overlay.isConnected;
             const closingFillMode = getComputedStyle(overlay).animationFillMode;
 
             window.setTimeout = originalSetTimeout;
-            await wait(150);
+            await wait(200);
 
             return {
                 opacityAfterFadeOut,

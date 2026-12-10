@@ -11,791 +11,461 @@
          playAnimation 的舞蹈 VMD），期望满帧预览，不应被空闲地板压到 30fps -->
     <script>window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ = true;</script>
     <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/common_dialogs.js"></script>
-    <link rel="stylesheet" href="/static/css/character_card_manager.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/common_dialogs.js?v={{ static_asset_version | default('0') }}"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/character_card_manager.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/character_personality_onboarding.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
-    <style>
-        /* 标题栏按钮容器 */
-        .title-bar-buttons {
-            display: flex;
-            gap: 2px;
-            align-items: center;
-            -webkit-app-region: no-drag;
-        }
-
-        /* 我的档案补充样式 */
-        .master-profile-section {
-            border: 2px solid #b3e5fc;
-            border-radius: 16px;
-            background: linear-gradient(145deg, rgba(249, 253, 255, 0.96), rgba(232, 247, 255, 0.94));
-            padding: 10px 12px;
-            margin-top: 8px;
-            position: relative;
-            z-index: 10;
-            box-shadow: 0 5px 16px rgba(64, 197, 241, 0.08);
-            transition: border-color 0.28s ease, box-shadow 0.28s ease, background 0.28s ease;
-        }
-        .master-profile-section:has(.master-profile-header.open) {
-            border-color: rgba(64, 197, 241, 0.72);
-            background: linear-gradient(145deg, rgba(252, 254, 255, 0.98), rgba(225, 246, 255, 0.96));
-            box-shadow: 0 12px 30px rgba(64, 197, 241, 0.18);
-        }
-        .master-profile-header {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            cursor: pointer;
-            color: #40C5F1;
-            font-weight: 600;
-            font-size: 0.95rem;
-            user-select: none;
-            background: none;
-            border: none;
-            padding: 0;
-            appearance: none;
-            -webkit-appearance: none;
-            width: 100%;
-            text-align: left;
-            min-height: 26px;
-        }
-        .master-profile-backdrop {
-            position: fixed;
-            inset: 0;
-            z-index: 998;
-            background: rgba(18, 72, 102, 0.2);
-            backdrop-filter: blur(3px);
-            opacity: 0;
-            pointer-events: none;
-            transition: opacity 0.22s ease;
-        }
-        .master-profile-backdrop.open {
-            opacity: 1;
-            pointer-events: auto;
-        }
-        .master-profile-content {
-            position: fixed;
-            left: 50%;
-            top: 50%;
-            z-index: 999;
-            display: flex;
-            flex-direction: column;
-            width: min(920px, calc(100vw - 48px));
-            height: min(720px, calc(100vh - 80px));
-            min-width: 0;
-            min-height: 0;
-            max-width: 920px;
-            max-height: 720px;
-            margin: 0;
-            padding: 0;
-            overflow: hidden;
-            background: linear-gradient(145deg, rgba(252, 254, 255, 0.99), rgba(230, 247, 255, 0.98));
-            border: 1px solid rgba(128, 213, 245, 0.86);
-            border-radius: 20px;
-            box-shadow: 0 30px 80px rgba(25, 106, 150, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.98);
-            opacity: 0;
-            transform: translate(-50%, -48%) scale(0.975);
-            pointer-events: none;
-            will-change: opacity, transform;
-            transition:
-                opacity 0.2s ease,
-                transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
-        }
-        .master-profile-content.open {
-            opacity: 1;
-            transform: translate(-50%, -50%) scale(1);
-            pointer-events: auto;
-        }
-        .master-profile-dialog-header {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            flex: 0 0 auto;
-            min-height: 58px;
-            padding: 12px 16px 12px 18px;
-            color: #2ab6e8;
-            background: linear-gradient(135deg, rgba(255, 255, 255, 0.94), rgba(222, 246, 255, 0.9));
-            border-bottom: 1px solid rgba(128, 213, 245, 0.54);
-        }
-        .master-profile-dialog-title {
-            flex: 1;
-            min-width: 0;
-            font-size: 1rem;
-            font-weight: 700;
-            letter-spacing: 0.02em;
-        }
-        .master-profile-dialog-close {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 34px;
-            height: 34px;
-            padding: 0;
-            color: #40C5F1;
-            background: rgba(255, 255, 255, 0.82);
-            border: 1px solid rgba(128, 213, 245, 0.66);
-            border-radius: 11px;
-            cursor: pointer;
-            font-size: 23px;
-            line-height: 1;
-            transition: color 0.18s ease, background 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
-        }
-        .master-profile-dialog-close:hover {
-            color: #fff;
-            background: #40C5F1;
-            box-shadow: 0 5px 12px rgba(64, 197, 241, 0.24);
-            transform: translateY(-1px);
-        }
-        .master-profile-dialog-body {
-            flex: 1 1 auto;
-            min-width: 0;
-            min-height: 0;
-            overflow-x: hidden;
-            overflow-y: auto;
-            overscroll-behavior: contain;
-            scrollbar-gutter: stable;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(64, 197, 241, 0.55) transparent;
-        }
-        .master-profile-dialog-footer.settings-form-layout.panel-tab-settings {
-            flex: 0 0 auto;
-            padding: 10px 28px 14px;
-            background: rgba(244, 252, 255, 0.96);
-            border-top: 1px solid rgba(128, 213, 245, 0.46);
-            box-shadow: 0 -8px 22px rgba(64, 197, 241, 0.07);
-        }
-        .master-profile-dialog-footer .settings-toolbar-row {
-            margin: 0 !important;
-        }
-        body.master-profile-dialog-open .layout-container {
-            overflow-y: hidden;
-        }
-        @media (prefers-reduced-motion: reduce) {
-            .master-profile-backdrop,
-            .master-profile-content,
-            .master-profile-section {
-                transition: none;
-            }
-        }
-        /* 页面全局滚动条样式 */
-        ::-webkit-scrollbar {
-            width: 8px;
-            height: 8px;
-        }
-        ::-webkit-scrollbar-track {
-            background: transparent;
-        }
-        ::-webkit-scrollbar-thumb {
-            background-color: rgba(64, 197, 241, 0.55);
-            border-radius: 4px;
-        }
-        ::-webkit-scrollbar-thumb:hover {
-            background-color: rgba(64, 197, 241, 0.75);
-        }
-        @media (max-width: 620px) {
-            .master-profile-content {
-                width: calc(100vw - 20px);
-                height: calc(100vh - 20px);
-                max-width: none;
-                max-height: none;
-                border-radius: 16px;
-            }
-            .master-profile-dialog-footer.settings-form-layout.panel-tab-settings {
-                padding: 10px 16px 12px;
-            }
-        }
-        /* 已隐藏猫娘补充样式 */
-        .hidden-catgirl-area {
-            margin-top: 8px;
-            padding: 10px;
-            border: 2px dashed #b3e5fc;
-            border-radius: 16px;
-            background: rgba(179, 229, 252, 0.15);
-        }
-        .hidden-catgirl-header-btn {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            cursor: pointer;
-            color: #40C5F1;
-            font-weight: 600;
-            font-size: 0.95rem;
-            padding: 6px;
-            background: transparent;
-            border: none;
-            width: 100%;
-            text-align: left;
-        }
-        .hidden-catgirl-arrow {
-            font-size: 12px;
-            color: #40C5F1;
-            transition: transform 0.3s ease;
-            display: inline-block;
-        }
-        .hidden-catgirl-arrow.expanded {
-            transform: rotate(90deg);
-        }
-        .hidden-catgirl-list {
-            margin-top: 6px;
-        }
-        .hidden-catgirl-item {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 6px 10px;
-            background: #fff;
-            border-radius: 8px;
-            margin-bottom: 6px;
-            border: 1px solid #b3e5fc;
-        }
-        .hidden-catgirl-item .catgirl-name {
-            color: #40C5F1;
-            font-weight: 600;
-            font-size: 0.9rem;
-        }
-        /* 隐藏按钮 */
-        .card-hide-btn, .list-hide-btn {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            background: transparent;
-            border: none;
-            color: #40C5F1;
-            cursor: pointer;
-            padding: 4px;
-            border-radius: 4px;
-            transition: background 0.2s;
-        }
-        .card-hide-btn:hover, .list-hide-btn:hover {
-            background: rgba(64, 197, 241, 0.12);
-        }
-        /* 卡片左上角隐藏按钮 */
-        .card-hide-corner {
-            position: absolute;
-            top: 8px;
-            left: 8px;
-            z-index: 10;
-            width: 22px;
-            height: 22px;
-            border-radius: 6px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background: rgba(255, 255, 255, 0.9);
-            border: 1px solid #b3e5fc;
-            border-radius: 8px;
-            color: #40C5F1;
-            cursor: pointer;
-            padding: 0;
-            transition: background 0.2s, transform 0.15s, box-shadow 0.2s;
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
-        }
-        .card-hide-corner:hover {
-            background: #fff;
-            transform: scale(1.1);
-            box-shadow: 0 2px 8px rgba(64, 197, 241, 0.25);
-            border-color: #40C5F1;
-        }
-        .chara-card-item.hidden-catgirl-card .card-hide-corner {
-            color: #888;
-            border-color: #ddd;
-        }
-        /* toolbar 显示已隐藏按钮 */
-        .toggle-hidden-btn {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 6px 14px;
-            background: #fff;
-            color: #40C5F1;
-            border: 1.5px solid #40C5F1;
-            border-radius: 20px;
-            font-size: 13px;
-            font-weight: 600;
-            cursor: pointer;
-            white-space: nowrap;
-            transition: background 0.2s, color 0.2s, transform 0.15s;
-            flex-shrink: 0;
-        }
-        .toggle-hidden-btn:hover {
-            background: #40C5F1;
-            color: #fff;
-            transform: translateY(-1px);
-        }
-        .toggle-hidden-btn.active {
-            background: #40C5F1;
-            color: #fff;
-        }
-        @media (max-width: 520px) {
-            body .page-title-bar {
-                gap: 8px;
-                padding: 14px clamp(8px, 3vw, 18px);
-            }
-            .page-title-bar h1,
-            .page-title-bar h2 {
-                flex: 1 1 auto;
-                min-width: 0;
-                overflow: hidden;
-            }
-            .title-bar-buttons {
-                flex: 0 0 auto;
-                gap: 2px;
-            }
-        }
-    </style>
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version|default('0', true) }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 
-<body>
+<body class="nk nk-standalone-page character-card-manager-page">
     <!-- 页面标题栏 - 支持拖动窗口 -->
-    <div class="page-title-bar">
-        <h2 data-i18n="steam.workshopManager" data-text="Character Card Manager - Project N.E.K.O.">Character Card Manager - Project N.E.K.O.</h2>
+    <header class="page-title-bar nk-page-header">
+        <h2 class="nk-page-header__title" data-i18n="steam.workshopManager" data-text="Character Card Manager - Project N.E.K.O.">Character Card Manager - Project N.E.K.O.</h2>
         <div class="title-bar-buttons neko-window-controls">
             <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
                 <span class="neko-window-pin-icon" aria-hidden="true"></span>
             </button>
-            <button class="neko-window-control-btn minimize-btn" id="minimizeBtn" onclick="minimizeWindow()" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
+            <button type="button" class="neko-window-control-btn minimize-btn" id="minimizeBtn" onclick="minimizeWindow()" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
                 <span class="neko-window-minimize-icon minimize-icon"></span>
             </button>
-            <button class="neko-window-control-btn maximize-btn" id="maximizeBtn" onclick="toggleMaximize()" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
+            <button type="button" class="neko-window-control-btn maximize-btn" id="maximizeBtn" onclick="toggleMaximize()" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
                 <span class="neko-window-maximize-icon maximize-icon"></span>
             </button>
-            <button class="neko-window-control-btn close-btn" onclick="window.close(); window.history.back();" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
+            <button type="button" class="neko-window-control-btn close-btn" onclick="window.close(); window.history.back();" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
                 <img src="/static/icons/close_button.png" data-i18n-alt="common.close" draggable="false">
             </button>
         </div>
-    </div>
+    </header>
 
-    <!-- 侧边栏 -->
-    <!-- 布局容器 -->
-    <div class="layout-container" style="margin-top: 0; padding-top: 0;">
+    <!-- 布局容器：左导轨 + 右工作台 -->
+    <div class="layout-container">
         <!-- 侧边栏 -->
-        <div id="sidebar">
-            <!-- 主要操作组 -->
-            <div class="menu-section">
-                <!-- 标签切换按钮组 -->
-                <div class="tabs compact" id="workshop-tabs">
-                     <button class="tab active" onclick="switchTab('character-cards-content', event)" data-i18n="steam.characterCards">角色卡</button>
-                     <button class="tab" onclick="switchTab('subscriptions-content', event)" data-i18n="steam.subscriptions">订阅内容</button>
-                  </div>
-                
-                <!-- 修复的自定义tooltip实现 -->
-                
-</div>
+        <aside id="sidebar">
+            <!-- 导航切换组 -->
+            <div class="menu-section sidebar-nav-section">
+                <div class="tabs compact" id="workshop-tabs" role="tablist">
+                    <button type="button" class="tab active" role="tab" aria-selected="true" onclick="switchTab('character-cards-content', event)" data-i18n="steam.characterCards">角色卡</button>
+                    <button type="button" class="tab" role="tab" aria-selected="false" onclick="switchTab('subscriptions-content', event)" data-i18n="steam.subscriptions">订阅内容</button>
+                </div>
+            </div>
 
+            <!-- 我的档案入口 -->
+            <div class="menu-section master-profile-section" id="master-profile-section">
+                <button type="button" class="master-profile-header nk-btn nk-btn--secondary" id="master-profile-header" onclick="toggleMasterSection()" aria-haspopup="dialog" aria-controls="master-profile-content">
+                    <span class="sidebar-entry-icon sidebar-profile-icon" aria-hidden="true"></span>
+                    <span data-i18n="character.masterProfileTitle">我的档案</span>
+                </button>
+            </div>
 
+            <!-- 云存档管理入口 -->
+            <div class="menu-section sidebar-cloudsave-section">
+                <button type="button" class="btn sm sidebar-cloudsave-btn nk-btn nk-btn--secondary" id="open-cloudsave-manager-btn" data-i18n-title="character.openCloudsaveManager" title="云存档管理">
+                    <span class="sidebar-cloudsave-icon" aria-hidden="true">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 17.5A4.5 4.5 0 0 0 18 8.8h-1.2A7 7 0 1 0 4.5 16.6"/><path d="M12 12.5v6"/><path d="m9.5 16 2.5 2.5 2.5-2.5"/></svg>
+                    </span>
+                    <span data-i18n="character.openCloudsaveManager">云存档管理</span>
+                </button>
+            </div>
 
-<!-- 关于创意工坊集成说明 -->
-<div class="menu-section workshop-integration-info">
-<div class="info-text">
-<p data-i18n="steam.pageDescription">通过此页面，您可以浏览、修改、上传、导入导出角色卡和管理Steam创意工坊中的Live2D模型和声音</p>
-</div>
-<button type="button" class="btn sm sidebar-cloudsave-btn" id="open-cloudsave-manager-btn" data-i18n-title="character.openCloudsaveManager" title="云存档管理">
-    <span class="sidebar-cloudsave-icon" aria-hidden="true">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 17.5A4.5 4.5 0 0 0 18 8.8h-1.2A7 7 0 1 0 4.5 16.6"/><path d="M12 12.5v6"/><path d="m9.5 16 2.5 2.5 2.5-2.5"/></svg>
-    </span>
-    <span data-i18n="character.openCloudsaveManager">云存档管理</span>
-</button>
-</div>
+            <!-- 角色卡封面图展示区域 -->
+            <div class="menu-section character-card-cover-section">
+                <div id="character-card-cover" class="character-card-cover nk-card">
+                    <div class="cover-image-stack">
+                        <img class="cover-bg-bottom" src="/static/icons/sidebar_logo2.png" alt="背景底层" data-i18n-alt="steam.coverBgBottom">
+                        <img id="character-card-cover-img" src="/static/icons/default_character_card.png" alt="角色卡封面" data-i18n-alt="steam.characterCardCover">
+                        <img class="cover-bg-top" src="/static/icons/sidebar_logo1.png" alt="背景顶层" data-i18n-alt="steam.coverBgTop">
+                    </div>
+                    <div id="character-card-cover-placeholder" class="cover-placeholder">
+                        <p data-i18n="steam.selectCharacterForCover">请选择角色查看封面</p>
+                    </div>
+                </div>
+            </div>
 
-<!-- 我的档案区域 -->
-<div class="menu-section master-profile-section" id="master-profile-section">
-    <button type="button" class="master-profile-header" id="master-profile-header" onclick="toggleMasterSection()" aria-haspopup="dialog" aria-controls="master-profile-content">
-        <span data-i18n="character.masterProfileTitle">我的档案</span>
-    </button>
-</div>
+            <!-- 关于创意工坊集成说明与进阶入口（反平铺：默认折叠，不抢占首屏） -->
+            <div class="menu-section workshop-integration-info">
+                <details class="sidebar-guide-note">
+                    <summary class="sidebar-guide-summary" data-i18n="steam.description">描述</summary>
+                    <div class="info-text">
+                        <p data-i18n="steam.pageDescription">通过此页面，您可以浏览、修改、上传、导入导出角色卡和管理Steam创意工坊中的Live2D模型和声音</p>
+                        <button type="button" class="api-key-toolbar-btn sidebar-api-key-btn nk-btn nk-btn--secondary" id="api-key-settings-btn" data-i18n-title="character.apiKeySettings" title="API Key" aria-label="API Key" data-i18n-aria="character.apiKeySettings">
+                            <svg class="key-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.8 12.2 8.2-8.2"/><path d="m16 7 2 2"/><path d="m19 4 2 2"/></svg>
+                            <span data-i18n="character.apiKeySettings">API Key</span>
+                        </button>
+                    </div>
+                </details>
+            </div>
+        </aside>
 
-<div class="master-profile-backdrop" id="master-profile-backdrop" style="display:none;" aria-hidden="true" onclick="toggleMasterSection()"></div>
-<div class="master-profile-content" id="master-profile-content" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="master-profile-dialog-title" aria-hidden="true" inert>
-    <div class="master-profile-dialog-header">
-        <span class="master-profile-dialog-title" id="master-profile-dialog-title" data-i18n="character.masterProfileTitle">我的档案</span>
-        <button type="button" class="master-profile-dialog-close" onclick="toggleMasterSection()" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
-            <span aria-hidden="true">×</span>
-        </button>
+        <!-- 我的档案弹窗 -->
+        <div class="master-profile-backdrop" id="master-profile-backdrop" style="display:none;" aria-hidden="true" onclick="toggleMasterSection()"></div>
+        <div class="master-profile-content" id="master-profile-content" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="master-profile-dialog-title" aria-hidden="true" inert>
+            <div class="master-profile-dialog-header">
+                <span class="master-profile-dialog-title" id="master-profile-dialog-title" data-i18n="character.masterProfileTitle">我的档案</span>
+                <button type="button" class="master-profile-dialog-close" onclick="toggleMasterSection()" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
+                    <span aria-hidden="true">×</span>
+                </button>
+            </div>
+            <div class="master-profile-dialog-body panel-tab-settings settings-form-layout">
+                <form id="master-form" onsubmit="event.preventDefault();">
+                    <!-- 由 JS 动态渲染 -->
+                </form>
+            </div>
+            <div class="master-profile-dialog-footer panel-tab-settings settings-form-layout" id="master-profile-dialog-footer"></div>
+        </div>
+
+        <!-- 主内容区域 -->
+        <main class="main-content">
+            <div class="tab-contents">
+                <!-- 订阅内容标签页 -->
+                <div id="subscriptions-content" class="tab-content">
+                    <div class="subscription-view-area chara-cards-view-area">
+                        <div class="chara-cards-header-bg subscription-header-bg">
+                            <div class="chara-cards-header-row subscription-header-row">
+                                <div class="card-info-title-area subscription-title-area">
+                                    <div class="card-info-header-text">
+                                        <span class="section-star-mark" aria-hidden="true"></span>
+                                        <span data-i18n="steam.mySubscriptions">我的订阅</span>
+                                    </div>
+                                    <img src="/static/icons/paw_ui.png" class="card-info-paw" alt="" aria-hidden="true">
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="filter-controls">
+                            <div class="filter-group search-group">
+                                <div class="search-input-wrapper">
+                                    <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                                    <input type="text" id="search-subscription" class="control-input nk-input" placeholder="" onkeyup="filterSubscriptions(this.value)" data-i18n-placeholder="steam.searchPlaceholder" aria-label="搜索订阅内容" data-i18n-aria="steam.searchAriaLabel">
+                                </div>
+                            </div>
+                            <div class="filter-group action-group">
+                                <div class="select-input-wrapper sort-wrapper">
+                                    <select id="sort-subscription" class="control-select" onchange="applySort(this.value)" aria-label="排序方式" data-i18n-aria="steam.sortAriaLabel">
+                                        <option value="name_asc" data-i18n="steam.sort.nameAsc">名称（升序）</option>
+                                        <option value="name_desc" data-i18n="steam.sort.nameDesc">名称（降序）</option>
+                                        <option value="date_asc" data-i18n="steam.sort.dateAsc">订阅日期（升序）</option>
+                                        <option value="date_desc" data-i18n="steam.sort.dateDesc">订阅日期（降序）</option>
+                                        <option value="size_asc" data-i18n="steam.sort.sizeAsc">文件大小（升序）</option>
+                                        <option value="size_desc" data-i18n="steam.sort.sizeDesc">文件大小（降序）</option>
+                                        <option value="update_asc" data-i18n="steam.sort.updateAsc">更新时间（升序）</option>
+                                        <option value="update_desc" data-i18n="steam.sort.updateDesc">更新时间（降序）</option>
+                                    </select>
+                                    <svg class="select-arrow-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                                </div>
+                                <div class="refresh-button-wrapper">
+                                    <button type="button" class="btn btn-primary nk-btn nk-btn--primary" onclick="loadSubscriptions()">
+                                        <svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                                        <span data-i18n="steam.refresh">刷新订阅内容</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="subscriptions-result">
+                            <div id="subscriptions-list" class="cards-container">
+                                <div class="empty-state">
+                                    <p id="loading-text"></p>
+                                    <button type="button" class="btn btn-secondary nk-btn nk-btn--secondary" onclick="loadSubscriptions()" id="reload-button"></button>
+                                </div>
+                            </div>
+
+                            <div class="pagination">
+                                <div class="pagination-btn-wrapper">
+                                    <button type="button" class="btn nk-btn nk-btn--secondary" onclick="goToPrevPage()" disabled data-i18n="common.prevPage">上一页</button>
+                                </div>
+                                <span data-i18n="steam.pagination" data-i18n-options='{"currentPage": 1, "totalPages": 1}'>第 1 页，共 1 页</span>
+                                <div class="pagination-btn-wrapper">
+                                    <button type="button" class="btn nk-btn nk-btn--secondary" onclick="goToNextPage()" disabled data-i18n="common.nextPage">下一页</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 角色卡标签页 -->
+                <div id="character-cards-content" class="tab-content active">
+                    <div class="chara-cards-view-area">
+                        <div class="chara-cards-header-bg">
+                            <div class="chara-cards-header-row">
+                                <div class="card-info-title-area">
+                                    <div class="card-info-header-text">
+                                        <span class="section-star-mark" aria-hidden="true"></span>
+                                        <span data-i18n="steam.characterCardsList">角色卡列表</span>
+                                    </div>
+                                    <img src="/static/icons/paw_ui.png" class="card-info-paw" alt="" aria-hidden="true">
+                                </div>
+
+                                <div class="chara-cards-toggle-bar">
+                                    <div class="chara-search-wrapper">
+                                        <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                                        <input type="text" id="chara-search-input" class="control-input nk-input" placeholder="搜索角色卡..." oninput="filterCharaCards(this.value)" data-i18n-placeholder="steam.searchCharacterCards" aria-label="搜索角色卡" data-i18n-aria="steam.searchCharacterCards">
+                                    </div>
+                                    <div class="chara-cards-toolbar-right">
+                                        <button type="button" class="toggle-hidden-btn nk-btn nk-btn--secondary" id="toggle-hidden-btn" onclick="toggleShowHiddenCatgirls()" style="display:none;" data-i18n-title="character.showHidden" title="显示已隐藏">
+                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                                            <span data-i18n="character.showHidden">显示已隐藏</span>
+                                        </button>
+                                        <div class="chara-cards-view-toggle">
+                                            <button type="button" class="view-toggle-btn active" id="chara-view-card-btn" onclick="switchCharaCardsView('card')" title="卡片视图" data-i18n-title="steam.cardView" aria-label="卡片视图" data-i18n-aria="steam.cardView">
+                                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                                            </button>
+                                            <button type="button" class="view-toggle-btn" id="chara-view-list-btn" onclick="switchCharaCardsView('list')" title="列表视图" data-i18n-title="steam.listView" aria-label="列表视图" data-i18n-aria="steam.listView">
+                                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <span class="chara-toolbar-sep" aria-hidden="true"></span>
+                                    <div class="chara-cards-toolbar-left">
+                                        <button type="button" class="chara-import-btn nk-btn nk-btn--secondary" id="chara-import-btn" title="导入角色" data-i18n-title="character.importCard">
+                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 8 12 3 17 8"/><path d="M5 21h14"/></svg>
+                                            <span data-i18n="character.importCard">导入角色</span>
+                                        </button>
+                                        <input type="file" id="chara-import-input" accept="image/png,.nekocfg" style="display:none">
+                                        <!-- Cloud role creation remains a deliberate action, separate from card import. -->
+                                        <button type="button" class="chara-import-btn nk-btn nk-btn--secondary" onclick="window.nekoCharacterProfileSync.cloudImport()" data-i18n="chatSync.cloudImport">从云端新建</button>
+                                        <button type="button" class="chara-add-btn nk-btn nk-btn--primary" onclick="openNewCatgirlPanel()" title="新增角色" data-i18n-title="steam.addNewCatgirl">
+                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                                            <span data-i18n="steam.addNewCatgirl">新增角色</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="chara-cards-container" id="chara-cards-container">
+                            <!-- 角色卡片/列表由JS动态渲染 -->
+                            <div class="empty-state">
+                                <p data-i18n="steam.loadingCharacterCards">正在加载角色卡...</p>
+                            </div>
+
+                            <!-- 已隐藏猫娘区域 -->
+                            <div id="hidden-catgirl-area" class="hidden-catgirl-area" style="display:none;">
+                                <button type="button" class="hidden-catgirl-header-btn" onclick="toggleHiddenCatgirlsHeader()" aria-controls="hidden-catgirl-list" aria-expanded="false">
+                                    <span class="hidden-catgirl-arrow" id="hidden-catgirl-arrow">▶</span>
+                                    <span id="hidden-catgirl-count" data-i18n="character.hiddenCatgirls">已隐藏猫娘</span>
+                                </button>
+                                <div id="hidden-catgirl-list" class="hidden-catgirl-list" style="display:none;"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 上传内容标签页 -->
+                <div id="upload-content" class="tab-content">
+                    <!-- 已移除重复的上传页面，统一使用本地物品标签页中的上传功能 -->
+                </div>
+            </div>
+        </main>
     </div>
-    <div class="master-profile-dialog-body panel-tab-settings settings-form-layout">
-        <form id="master-form" onsubmit="event.preventDefault();">
-            <!-- 由 JS 动态渲染 -->
-        </form>
+
+    <!-- 物品详情模态框 -->
+    <div id="itemDetailsModal" class="modal" onclick="closeModalOnOutsideClick(event)">
+        <div class="modal-content" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 class="modal-title" id="modalTitle" data-i18n="steam.itemDetails">物品详情</h3>
+                <button type="button" class="modal-close" onclick="closeModal()" aria-label="关闭">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div id="itemDetailContent" class="item-detail-container">
+                    <div class="empty-state">
+                        <p data-i18n="steam.loadingItemDetails">正在加载物品详情...</p>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary nk-btn nk-btn--ghost" data-nk-ghost-exit="true" onclick="closeModal()" data-i18n="steam.close">关闭</button>
+            </div>
+        </div>
     </div>
-    <div class="master-profile-dialog-footer panel-tab-settings settings-form-layout" id="master-profile-dialog-footer"></div>
-</div>
 
-<!-- 角色卡封面图展示区域 -->
-<div class="menu-section character-card-cover-section">
-<div id="character-card-cover" class="character-card-cover">
-<!-- 三张图片组合模块 -->
-<div class="cover-image-stack">
-<img class="cover-bg-bottom" src="/static/icons/sidebar_logo2.png" alt="背景底层" data-i18n-alt="steam.coverBgBottom">
-<img id="character-card-cover-img" src="/static/icons/default_character_card.png" alt="角色卡封面" data-i18n-alt="steam.characterCardCover">
-<img class="cover-bg-top" src="/static/icons/sidebar_logo1.png" alt="背景顶层" data-i18n-alt="steam.coverBgTop">
-</div>
-<div id="character-card-cover-placeholder" class="cover-placeholder">
-<p data-i18n="steam.selectCharacterForCover">请选择角色查看封面</p>
-</div>
-</div>
-</div>
+    <!-- 全局非模态通知必须位于页面顶层，避免被任一隐藏的模态框连带隐藏。 -->
+    <div id="message-area"></div>
 
-</div>
+    <!-- 上传到创意工坊模态框 -->
+    <div id="uploadToWorkshopModal" class="modal" onclick="closeUploadModalOnOutsideClick(event)" style="display: none;">
+        <div class="modal-content ccm-modal-wide" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 class="modal-title" data-i18n="steam.uploadToWorkshop">上传到创意工坊</h3>
+                <button type="button" class="modal-close" onclick="closeUploadModal()" aria-label="关闭">&times;</button>
+            </div>
+            <div class="modal-body ccm-modal-body">
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.title">标题</div>
+                    <div id="item-title" class="control-input ccm-readonly-box"></div>
+                </div>
 
-<!-- 主内容区域 -->
-<div class="main-content">
-<!-- 标题已移除 -->
-        
-<!-- 标签内容容器 -->
-<div class="tab-contents">
-<!-- 订阅内容标签页 -->
-<div id="subscriptions-content" class="tab-content">
-<div class="subscription-view-area chara-cards-view-area">
-<div class="chara-cards-header-bg subscription-header-bg">
-<div class="chara-cards-header-row subscription-header-row">
-<div class="card-info-title-area subscription-title-area">
-<div class="card-info-header-text">
-<svg width="15" height="15" viewBox="0 0 24 24" fill="#40C5F1" xmlns="http://www.w3.org/2000/svg"><path d="M12 2 L14.5 9.5 L22 12 L14.5 14.5 L12 22 L9.5 14.5 L2 12 L9.5 9.5 Z" stroke="#7EC8E3" stroke-width="2" stroke-linejoin="round" fill="#40C5F1"/></svg>
-<span data-i18n="steam.mySubscriptions">我的订阅</span>
-</div>
-<img src="/static/icons/paw_ui.png" class="card-info-paw" alt="">
-</div>
-</div>
-</div>
-                    
-<div class="filter-controls">
-<div class="filter-group search-group">
-<!--<div class="filter-label" data-i18n="steam.search">搜索：</div>-->
-<div class="search-input-wrapper">
-    <input type="text" id="search-subscription" class="control-input" placeholder="" onkeyup="filterSubscriptions(this.value)" data-i18n-placeholder="steam.searchPlaceholder" aria-label="搜索订阅内容" data-i18n-aria="steam.searchAriaLabel">
-    <img src="/static/icons/search_icon.png" class="search-icon" alt="" aria-hidden="true">
-</div>
-</div>
-<div class="filter-group action-group">
-<div class="select-input-wrapper sort-wrapper">
-<select id="sort-subscription" class="control-select" onchange="applySort(this.value)" aria-label="排序方式" data-i18n-aria="steam.sortAriaLabel">
-<option value="name_asc" data-i18n="steam.sort.nameAsc">名称（升序）</option>
-<option value="name_desc" data-i18n="steam.sort.nameDesc">名称（降序）</option>
-<option value="date_asc" data-i18n="steam.sort.dateAsc">订阅日期（升序）</option>
-<option value="date_desc" data-i18n="steam.sort.dateDesc">订阅日期（降序）</option>
-<option value="size_asc" data-i18n="steam.sort.sizeAsc">文件大小（升序）</option>
-<option value="size_desc" data-i18n="steam.sort.sizeDesc">文件大小（降序）</option>
-<option value="update_asc" data-i18n="steam.sort.updateAsc">更新时间（升序）</option>
-<option value="update_desc" data-i18n="steam.sort.updateDesc">更新时间（降序）</option>
-</select>
-<img src="/static/icons/drop_down_arrow_icon.png" class="select-arrow-icon" alt="" aria-hidden="true">
-</div>
-<div class="refresh-button-wrapper">
-<button class="btn btn-primary" onclick="loadSubscriptions()" data-i18n="steam.refresh">刷新订阅内容</button>
-<img src="/static/icons/roload_icon.png" class="refresh-icon" alt="" aria-hidden="true">
-</div>
-</div>
-</div>
-                
-<div id="subscriptions-result">
-<!-- 卡片容器 -->
-<div id="subscriptions-list" class="cards-container">
-<!-- 空状态 -->
-<div class="empty-state">
-<p id="loading-text"></p>
-<button class="btn btn-secondary" onclick="loadSubscriptions()" id="reload-button"></button>
-</div>
-</div>
-                    
-<div class="pagination">
-<div class="pagination-btn-wrapper">
-<button class="btn" onclick="goToPrevPage()" disabled data-i18n="common.prevPage">上一页</button>
-</div>
-<span data-i18n="steam.pagination" data-i18n-options='{"currentPage": 1, "totalPages": 1}'>第 1 页，共 1 页</span>
-<div class="pagination-btn-wrapper">
-<button class="btn" onclick="goToNextPage()" disabled data-i18n="common.nextPage">下一页</button>
-</div>
-</div>
-</div>
-</div>
-</div>
-<!-- 角色卡标签页 -->
-<div id="character-cards-content" class="tab-content active">
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.description">描述</div>
+                    <div id="item-description" class="control-input ccm-readonly-box ccm-readonly-box--tall"></div>
+                </div>
 
-<!-- 角色卡列表区域 -->
-<div class="chara-cards-view-area">
-<div class="chara-cards-header-bg">
-<div class="chara-cards-header-row">
-<div class="card-info-title-area">
-<div class="card-info-header-text">
-<svg width="15" height="15" viewBox="0 0 24 24" fill="#40C5F1" xmlns="http://www.w3.org/2000/svg"><path d="M12 2 L14.5 9.5 L22 12 L14.5 14.5 L12 22 L9.5 14.5 L2 12 L9.5 9.5 Z" stroke="#7EC8E3" stroke-width="2" stroke-linejoin="round" fill="#40C5F1"/></svg>
-<span data-i18n="steam.characterCardsList">角色卡列表</span>
-</div>
-<img src="/static/icons/paw_ui.png" class="card-info-paw" alt="">
-</div>
-</div>
-</div>
-<div class="chara-cards-toggle-bar">
-<div class="chara-cards-toolbar-left">
-<button class="chara-add-btn" onclick="openNewCatgirlPanel()" title="新增猫娘" data-i18n-title="steam.addNewCatgirl">
-<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-<span data-i18n="steam.addNewCatgirl">新增猫娘</span>
-</button>
-<button class="chara-import-btn" id="chara-import-btn" type="button" title="导入角色卡" data-i18n-title="character.importCard">
-<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><polyline points="7 8 12 3 17 8"/><path d="M5 21h14"/></svg>
-<span data-i18n="character.importCard">导入角色卡</span>
-</button>
-<input type="file" id="chara-import-input" accept="image/png,.nekocfg" style="display:none">
-<!-- Cloud role creation remains a deliberate action, separate from card import. -->
-<button class="chara-import-btn" type="button" onclick="window.nekoCharacterProfileSync.cloudImport()" data-i18n="chatSync.cloudImport"></button>
-<div class="chara-search-wrapper">
-<input type="text" id="chara-search-input" class="control-input" placeholder="搜索角色卡..." oninput="filterCharaCards(this.value)" data-i18n-placeholder="steam.searchCharacterCards" aria-label="搜索角色卡" data-i18n-aria="steam.searchCharacterCards">
-<img src="/static/icons/search_icon.png" class="search-icon" alt="">
-</div>
-</div>
-<div class="chara-cards-toolbar-right">
-<button type="button" class="toggle-hidden-btn" id="toggle-hidden-btn" onclick="toggleShowHiddenCatgirls()" style="display:none;" data-i18n-title="character.showHidden" title="显示已隐藏">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-    <span data-i18n="character.showHidden">显示已隐藏</span>
-</button>
-<button type="button" class="api-key-toolbar-btn" id="api-key-settings-btn" data-i18n-title="character.apiKeySettings" title="API 设置" aria-label="API 设置" data-i18n-aria="character.apiKeySettings">
-<img src="/static/icons/key.png" alt="" class="key-icon">
-<span data-i18n="character.apiKeySettings">API 设置</span>
-</button>
-<div class="chara-cards-view-toggle">
-<button class="view-toggle-btn active" id="chara-view-card-btn" onclick="switchCharaCardsView('card')" title="卡片视图" data-i18n-title="steam.cardView" aria-label="卡片视图" data-i18n-aria="steam.cardView">
-<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-</button>
-<button class="view-toggle-btn" id="chara-view-list-btn" onclick="switchCharaCardsView('list')" title="列表视图" data-i18n-title="steam.listView" aria-label="列表视图" data-i18n-aria="steam.listView">
-<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-</button>
-</div>
-</div>
-</div>
-<div class="chara-cards-container" id="chara-cards-container">
-<!-- 角色卡片/列表由JS动态渲染 -->
-<div class="empty-state">
-<p data-i18n="steam.loadingCharacterCards">正在加载角色卡...</p>
-</div>
+                <!-- Content Folder Path 已隐藏，但保留元素供 JS 使用 -->
+                <input type="hidden" id="content-folder">
 
-<!-- 已隐藏猫娘区域 -->
-<div id="hidden-catgirl-area" class="hidden-catgirl-area" style="display:none;">
-    <button type="button" class="hidden-catgirl-header-btn" onclick="toggleHiddenCatgirlsHeader()" aria-controls="hidden-catgirl-list" aria-expanded="false">
-        <span class="hidden-catgirl-arrow" id="hidden-catgirl-arrow">▶</span>
-        <span id="hidden-catgirl-count" data-i18n="character.hiddenCatgirls">已隐藏猫娘</span>
-    </button>
-    <div id="hidden-catgirl-list" class="hidden-catgirl-list" style="display:none;"></div>
-</div>
-</div>
-</div>
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.previewImagePath">预览图片路径 *</div>
+                    <div class="ccm-input-row">
+                        <input type="text" id="preview-image" class="control-input nk-input" placeholder="从本地物品中获取的预览图片路径" data-i18n-placeholder="steam.previewImagePlaceholder">
+                        <input type="file" id="preview-image-file" accept="image/*" style="display: none;">
+                        <button type="button" class="btn btn-secondary nk-btn nk-btn--secondary" onclick="selectPreviewImage()" data-i18n="common.selectFile">选择文件</button>
+                    </div>
+                    <div class="control-hint ccm-hint" id="preview-image-size-hint" data-i18n="steam.previewImageSizeHint">提示：预览图片大小需要小于1MB；选择本地图片请点击「选择文件」</div>
+                </div>
 
-</div>
-            
-<!-- 上传内容标签页 -->
-<div id="upload-content" class="tab-content">
-<!-- 已移除重复的上传页面，统一使用本地物品标签页中的上传功能 -->
-</div>
-</div>
-</div>
-</div>
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.voiceReferenceOptional">参考语音（可选）</div>
+                    <div class="ccm-input-row ccm-input-row--wrap">
+                        <input type="file" id="voice-reference-file" accept=".wav,.mp3,audio/wav,audio/mpeg" style="display: none;">
+                        <button class="btn btn-secondary nk-btn nk-btn--secondary" type="button" onclick="selectReferenceAudio()" data-i18n="common.selectFile">选择文件</button>
+                        <button class="btn btn-secondary nk-btn nk-btn--secondary" type="button" onclick="clearReferenceAudioSelection()" data-i18n="common.clear">清空</button>
+                        <span id="voice-reference-file-name" class="control-hint ccm-hint ccm-hint--inline" data-i18n="steam.voiceReferenceNoFileSelected">未选择文件</span>
+                    </div>
+                    <div class="control-hint ccm-hint" data-i18n="steam.voiceReferenceHint">订阅者会在语音克隆页自动带入这段样本，但不会自动注册音色。</div>
+                </div>
 
-<!-- 物品详情模态框 -->
-<div id="itemDetailsModal" class="modal" onclick="closeModalOnOutsideClick(event)">
-<div class="modal-content" onclick="event.stopPropagation()">
-<div class="modal-header">
-<h3 class="modal-title" id="modalTitle" data-i18n="steam.itemDetails">物品详情</h3>
-<button class="modal-close" onclick="closeModal()">&times;</button>
-</div>
-<div class="modal-body">
-<div id="itemDetailContent" class="item-detail-container">
-<!-- 物品详情内容将通过JavaScript动态加载 -->
-<div class="empty-state">
-<p data-i18n="steam.loadingItemDetails">正在加载物品详情...</p>
-</div>
-</div>
-</div>
-<div class="modal-footer">
-<button class="btn btn-secondary" onclick="closeModal()" data-i18n="steam.close">关闭</button>
-</div>
-</div>
-</div>
+                <div class="ccm-form-grid">
+                    <div class="control-group ccm-control-group--compact">
+                        <div class="control-label" data-i18n="steam.voiceReferenceDisplayName">参考语音展示名</div>
+                        <input type="text" id="voice-reference-display-name" class="control-input nk-input" placeholder="例如：猫娘柔和中文" data-i18n-placeholder="steam.voiceReferenceDisplayNamePlaceholder">
+                    </div>
+                    <div class="control-group ccm-control-group--compact">
+                        <div class="control-label" data-i18n="steam.voiceReferencePrefix">默认前缀</div>
+                        <input type="text" id="voice-reference-prefix" class="control-input nk-input" placeholder="英文字母和数字，最多10位" data-i18n-placeholder="steam.voiceReferencePrefixPlaceholder">
+                    </div>
+                    <div class="control-group ccm-control-group--compact">
+                        <div class="control-label" data-i18n="steam.voiceReferenceLanguage">参考语音语言</div>
+                        <select id="voice-reference-language" class="control-select">
+                            <option value="ch" data-i18n="voice.lang.ch">中文</option>
+                            <option value="en" data-i18n="voice.lang.en">英语</option>
+                            <option value="fr" data-i18n="voice.lang.fr">法语</option>
+                            <option value="de" data-i18n="voice.lang.de">德语</option>
+                            <option value="ja" data-i18n="voice.lang.ja">日语</option>
+                            <option value="ko" data-i18n="voice.lang.ko">韩语</option>
+                            <option value="ru" data-i18n="voice.lang.ru">俄语</option>
+                        </select>
+                    </div>
+                    <div class="control-group ccm-control-group--compact">
+                        <div class="control-label" data-i18n="steam.voiceReferenceProviderHint">服务商建议</div>
+                        <select id="voice-reference-provider-hint" class="control-select">
+                            <option value="cosyvoice" data-i18n="voice.provider.cosyvoice">阿里百炼 CosyVoice</option>
+                            <option value="cosyvoice_intl" data-i18n="voice.provider.cosyvoice_intl">阿里国际版 CosyVoice</option>
+                            <option value="minimax" data-i18n="voice.provider.minimax">MiniMax（国服）</option>
+                            <option value="minimax_intl" data-i18n="voice.provider.minimax_intl">MiniMax（国际服）</option>
+                        </select>
+                    </div>
+                </div>
 
-<!-- 全局非模态通知必须位于页面顶层，避免被任一隐藏的模态框连带隐藏。 -->
-<div id="message-area"></div>
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.tags">标签</div>
+                    <input type="hidden" id="item-tags">
+                    <div id="tags-container" class="tags-container"></div>
+                </div>
 
-<!-- 上传到创意工坊模态框 -->
-<div id="uploadToWorkshopModal" class="modal" onclick="closeUploadModalOnOutsideClick(event)" style="display: none;">
-<div class="modal-content" onclick="event.stopPropagation()" style="max-width: 900px;">
-<div class="modal-header">
-<h3 class="modal-title" data-i18n="steam.uploadToWorkshop">上传到创意工坊</h3>
-<button class="modal-close" onclick="closeUploadModal()">&times;</button>
-</div>
-<div class="modal-body" style="padding: 20px;">
-<div class="control-group">
-<div class="control-label" data-i18n="steam.title">标题</div>
-<div id="item-title" class="control-input" style="background-color: #f5f5f5; padding: 8px 12px; border-radius: 4px; min-height: 20px;"></div>
-</div>
-                
-<div class="control-group">
-<div class="control-label" data-i18n="steam.description">描述</div>
-<div id="item-description" class="control-input" style="background-color: #f5f5f5; padding: 8px 12px; border-radius: 4px; min-height: 60px; white-space: pre-wrap;"></div>
-</div>
-                
-<!-- Content Folder Path 已隐藏，但保留元素供 JS 使用 -->
-<input type="hidden" id="content-folder">
-                
-<div class="control-group">
-<div class="control-label" data-i18n="steam.previewImagePath">预览图片路径 *</div>
-<div style="display: flex; gap: 8px; align-items: center;">
-<input type="text" id="preview-image" class="control-input" placeholder="从本地物品中获取的预览图片路径" data-i18n-placeholder="steam.previewImagePlaceholder">
-<input type="file" id="preview-image-file" accept="image/*" style="display: none;">
-<button class="btn btn-secondary" onclick="selectPreviewImage()" data-i18n="common.selectFile">选择文件</button>
-</div>
-<div class="control-hint" id="preview-image-size-hint" style="color: #333; font-size: 14px;" data-i18n="steam.previewImageSizeHint">提示：预览图片大小需要小于1MB；选择本地图片请点击「选择文件」</div>
-</div>
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.visibility">可见性</div>
+                    <select id="visibility" class="control-select">
+                        <option value="public" data-i18n="steam.visibilityPublic">公开</option>
+                        <option value="friends" data-i18n="steam.visibilityFriends">仅好友可见</option>
+                        <option value="private" data-i18n="steam.visibilityPrivate">私有</option>
+                    </select>
+                </div>
 
-<div class="control-group">
-<div class="control-label" data-i18n="steam.voiceReferenceOptional">参考语音（可选）</div>
-<div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-<input type="file" id="voice-reference-file" accept=".wav,.mp3,audio/wav,audio/mpeg" style="display: none;">
-<button class="btn btn-secondary" type="button" onclick="selectReferenceAudio()" data-i18n="common.selectFile">选择文件</button>
-<button class="btn btn-secondary" type="button" onclick="clearReferenceAudioSelection()" data-i18n="common.clear">清空</button>
-<span id="voice-reference-file-name" class="control-hint" style="margin: 0; color: #555;" data-i18n="steam.voiceReferenceNoFileSelected">未选择文件</span>
-</div>
-<div class="control-hint" style="color: #555; font-size: 14px;" data-i18n="steam.voiceReferenceHint">订阅者会在语音克隆页自动带入这段样本，但不会自动注册音色。</div>
-</div>
+                <div class="control-group">
+                    <div class="checkbox-container">
+                        <input type="checkbox" id="allow-comments" class="control-checkbox" checked>
+                        <label for="allow-comments" class="checkbox-label" data-i18n="steam.allowComments">允许评论</label>
+                    </div>
+                </div>
 
-<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px;">
-<div class="control-group" style="margin-bottom: 0;">
-<div class="control-label" data-i18n="steam.voiceReferenceDisplayName">参考语音展示名</div>
-<input type="text" id="voice-reference-display-name" class="control-input" placeholder="例如：猫娘柔和中文" data-i18n-placeholder="steam.voiceReferenceDisplayNamePlaceholder">
-</div>
-<div class="control-group" style="margin-bottom: 0;">
-<div class="control-label" data-i18n="steam.voiceReferencePrefix">默认前缀</div>
-<input type="text" id="voice-reference-prefix" class="control-input" placeholder="英文字母和数字，最多10位" data-i18n-placeholder="steam.voiceReferencePrefixPlaceholder">
-</div>
-<div class="control-group" style="margin-bottom: 0;">
-<div class="control-label" data-i18n="steam.voiceReferenceLanguage">参考语音语言</div>
-<select id="voice-reference-language" class="control-select">
-<option value="ch" data-i18n="voice.lang.ch">中文</option>
-<option value="en" data-i18n="voice.lang.en">英语</option>
-<option value="fr" data-i18n="voice.lang.fr">法语</option>
-<option value="de" data-i18n="voice.lang.de">德语</option>
-<option value="ja" data-i18n="voice.lang.ja">日语</option>
-<option value="ko" data-i18n="voice.lang.ko">韩语</option>
-<option value="ru" data-i18n="voice.lang.ru">俄语</option>
-</select>
-</div>
-<div class="control-group" style="margin-bottom: 0;">
-<div class="control-label" data-i18n="steam.voiceReferenceProviderHint">服务商建议</div>
-<select id="voice-reference-provider-hint" class="control-select">
-<option value="cosyvoice" data-i18n="voice.provider.cosyvoice">阿里百炼 CosyVoice</option>
-<option value="cosyvoice_intl" data-i18n="voice.provider.cosyvoice_intl">阿里国际版 CosyVoice</option>
-<option value="minimax" data-i18n="voice.provider.minimax">MiniMax（国服）</option>
-<option value="minimax_intl" data-i18n="voice.provider.minimax_intl">MiniMax（国际服）</option>
-</select>
-</div>
-</div>
-                
-<div class="control-group">
-<div class="control-label" data-i18n="steam.tags">标签</div>
-<!-- 标签输入框已隐藏，标签通过 tags-container 显示 -->
-<input type="hidden" id="item-tags">
-<div id="tags-container" class="tags-container"></div>
-</div>
-                
-<div class="control-group">
-<div class="control-label" data-i18n="steam.visibility">可见性</div>
-<select id="visibility" class="control-select">
-<option value="public" data-i18n="steam.visibilityPublic">公开</option>
-<option value="friends" data-i18n="steam.visibilityFriends">仅好友可见</option>
-<option value="private" data-i18n="steam.visibilityPrivate">私有</option>
-</select>
-</div>
-                
-<div class="control-group">
-<div class="checkbox-container">
-<input type="checkbox" id="allow-comments" class="control-checkbox" checked>
-<label for="allow-comments" class="checkbox-label" data-i18n="steam.allowComments">允许评论</label>
-</div>
-</div>
-                
-<div class="help-text" style="margin-top: 10px; font-size: 12px; color: #666;" data-i18n="steam.workshopAgreementText">
-点击"上传"即表示您同意 Steam 创意工坊服务条款，包括创意工坊法律协议：
-<a href="https://steamcommunity.com/sharedfiles/workshoplegalagreement" target="_blank" rel="noopener noreferrer" style="color: #44b7fe;">https://steamcommunity.com/sharedfiles/workshoplegalagreement</a>
-</div>
-</div>
-<div class="modal-footer">
-<button class="btn btn-primary" onclick="uploadItem()">
-<span data-i18n="steam.uploadToWorkshop">上传到创意工坊</span>
-</button>
-<button class="btn btn-secondary" onclick="closeUploadModal()" data-i18n="steam.close">关闭</button>
-</div>
-</div>
-</div>
+                <div class="help-text" data-i18n="steam.workshopAgreementText">
+                    点击"上传"即表示您同意 Steam 创意工坊服务条款，包括创意工坊法律协议：
+                    <a href="https://steamcommunity.com/sharedfiles/workshoplegalagreement" target="_blank" rel="noopener noreferrer" class="ccm-link">https://steamcommunity.com/sharedfiles/workshoplegalagreement</a>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary nk-btn nk-btn--ghost" data-nk-ghost-exit="true" onclick="closeUploadModal()" data-i18n="steam.close">关闭</button>
+                <button type="button" class="btn btn-primary nk-btn nk-btn--primary" onclick="uploadItem()">
+                    <span data-i18n="steam.uploadToWorkshop">上传到创意工坊</span>
+                </button>
+            </div>
+        </div>
+    </div>
 
-<!-- Workshop 快照查看模态框 -->
-<div id="workshopSnapshotModal" class="modal" onclick="closeWorkshopSnapshotModal(event)" style="display: none;">
-<div class="modal-content" onclick="event.stopPropagation()" style="max-width: 600px;">
-<div class="modal-header">
-<h3 class="modal-title" data-i18n="steam.uploadedVersionSnapshot">已上传版本快照</h3>
-<button class="modal-close" onclick="closeWorkshopSnapshotModal()">&times;</button>
-</div>
-<div class="modal-body" style="padding: 20px;">
-<div class="control-group">
-<div class="control-label" data-i18n="steam.snapshotDescription">描述</div>
-<div id="snapshot-description" style="background-color: #f5f5f5; padding: 10px; border-radius: 4px; min-height: 60px; white-space: pre-wrap;"></div>
-</div>
-                
-<div class="control-group">
-<div class="control-label" data-i18n="steam.snapshotTags">标签</div>
-<div id="snapshot-tags-container" style="display: flex; flex-wrap: wrap; gap: 5px; padding: 10px; background-color: #f5f5f5; border-radius: 4px; min-height: 30px;"></div>
-</div>
-                
-<div class="control-group">
-<div class="control-label" data-i18n="steam.snapshotModel">使用的模型</div>
-<div id="snapshot-model" style="background-color: #f5f5f5; padding: 10px; border-radius: 4px;"></div>
-</div>
-                
-<div id="snapshot-diff-area" style="display: none; margin-top: 15px; padding: 12px; background-color: #fff3cd; border: 1px solid #ffc107; border-radius: 4px;">
-<strong style="color: #856404;">⚠️ <span data-i18n="steam.diffWithCurrent">与当前版本的差异</span></strong>
-<ul id="snapshot-diff-list" style="margin: 10px 0 0 0; padding-left: 20px; color: #856404;"></ul>
-</div>
-</div>
-<div class="modal-footer">
-<button class="btn btn-secondary" onclick="closeWorkshopSnapshotModal()" data-i18n="steam.close">关闭</button>
-</div>
-</div>
-</div>
+    <!-- Workshop 快照查看模态框 -->
+    <div id="workshopSnapshotModal" class="modal" onclick="closeWorkshopSnapshotModal(event)" style="display: none;">
+        <div class="modal-content ccm-modal-medium" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 class="modal-title" data-i18n="steam.uploadedVersionSnapshot">已上传版本快照</h3>
+                <button type="button" class="modal-close" onclick="closeWorkshopSnapshotModal()" aria-label="关闭">&times;</button>
+            </div>
+            <div class="modal-body ccm-modal-body">
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.snapshotDescription">描述</div>
+                    <div id="snapshot-description" class="ccm-readonly-box ccm-readonly-box--tall"></div>
+                </div>
 
-<!-- 取消上传确认模态框 -->
-<div id="cancelUploadModal" class="modal" onclick="closeCancelUploadModalOnOutsideClick(event)" style="display: none;">
-<div class="modal-content" onclick="event.stopPropagation()" style="max-width: 500px;">
-<div class="modal-header">
-<h3 class="modal-title" data-i18n="steam.cancelUpload">取消上传</h3>
-<button class="modal-close" onclick="closeCancelUploadModal()">&times;</button>
-</div>
-<div class="modal-body" style="padding: 20px;">
-<p data-i18n="steam.cancelUploadConfirm">确定要取消上传吗？取消后将删除临时文件。</p>
-</div>
-<div class="modal-footer">
-<button class="btn btn-primary" onclick="confirmCancelUpload()" data-i18n="steam.confirmCancel">确定取消</button>
-<button class="btn btn-secondary" onclick="closeCancelUploadModal()" data-i18n="steam.continueUpload">继续上传</button>
-</div>
-</div>
-</div>
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.snapshotTags">标签</div>
+                    <div id="snapshot-tags-container" class="ccm-readonly-box ccm-snapshot-tags"></div>
+                </div>
 
-<!-- 重复上传提示模态框 -->
-<div id="duplicateUploadModal" class="modal" onclick="closeDuplicateUploadModalOnOutsideClick(event)" style="display: none;">
-<div class="modal-content" onclick="event.stopPropagation()" style="max-width: 500px;">
-<div class="modal-header">
-<h3 class="modal-title" data-i18n="steam.characterCardAlreadyUploaded">角色卡已上传</h3>
-<button class="modal-close" onclick="closeDuplicateUploadModal()">&times;</button>
-</div>
-<div class="modal-body" style="padding: 20px;">
-<p id="duplicate-upload-message"></p>
-<p style="margin-top: 15px; color: #5bb8d9; font-size: 14px;" data-i18n="steam.createNewCharacterCardHint">如有需要请创建新的角色卡</p>
-</div>
-<div class="modal-footer">
-<button class="btn btn-primary" onclick="closeDuplicateUploadModal()" data-i18n="common.confirm">确定</button>
-</div>
-</div>
-</div>
+                <div class="control-group">
+                    <div class="control-label" data-i18n="steam.snapshotModel">使用的模型</div>
+                    <div id="snapshot-model" class="ccm-readonly-box"></div>
+                </div>
+
+                <div id="snapshot-diff-area" class="ccm-snapshot-diff" style="display: none;">
+                    <div class="ccm-snapshot-diff-title"><span data-i18n="steam.diffWithCurrent">与当前版本的差异</span></div>
+                    <ul id="snapshot-diff-list" class="ccm-snapshot-diff-list"></ul>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary nk-btn nk-btn--ghost" data-nk-ghost-exit="true" onclick="closeWorkshopSnapshotModal()" data-i18n="steam.close">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 取消上传确认模态框 -->
+    <div id="cancelUploadModal" class="modal" onclick="closeCancelUploadModalOnOutsideClick(event)" style="display: none;">
+        <div class="modal-content ccm-modal-narrow" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 class="modal-title" data-i18n="steam.cancelUpload">取消上传</h3>
+                <button type="button" class="modal-close" onclick="closeCancelUploadModal()" aria-label="关闭">&times;</button>
+            </div>
+            <div class="modal-body ccm-modal-body">
+                <p class="ccm-modal-text" data-i18n="steam.cancelUploadConfirm">确定要取消上传吗？取消后将删除临时文件。</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary nk-btn nk-btn--secondary" onclick="closeCancelUploadModal()" data-i18n="steam.continueUpload">继续上传</button>
+                <button type="button" class="btn btn-primary nk-btn nk-btn--danger" onclick="confirmCancelUpload()" data-i18n="steam.confirmCancel">确定取消</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 重复上传提示模态框 -->
+    <div id="duplicateUploadModal" class="modal" onclick="closeDuplicateUploadModalOnOutsideClick(event)" style="display: none;">
+        <div class="modal-content ccm-modal-narrow" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 class="modal-title" data-i18n="steam.characterCardAlreadyUploaded">角色卡已上传</h3>
+                <button type="button" class="modal-close" onclick="closeDuplicateUploadModal()" aria-label="关闭">&times;</button>
+            </div>
+            <div class="modal-body ccm-modal-body">
+                <p id="duplicate-upload-message" class="ccm-modal-text"></p>
+                <p class="ccm-modal-accent-hint" data-i18n="steam.createNewCharacterCardHint">如有需要请创建新的角色卡</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-primary nk-btn nk-btn--primary" onclick="closeDuplicateUploadModal()" data-i18n="common.confirm">确定</button>
+            </div>
+        </div>
+    </div>
 
 
     <!-- Live2D SDK 核心库 -->
@@ -803,7 +473,7 @@
     <script src="/static/libs/live2dcubismcore.min.js"></script>
     <script src="/static/libs/live2d.min.js"></script>
     <script src="/static/libs/index.min.js"></script>
-    
+
     <!-- Live2D功能模块 -->
     <script src="/static/live2d/live2d-core.js"></script>
     <script src="/static/live2d/live2d-model.js"></script>
@@ -828,7 +498,7 @@
     <script src="/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js"></script>
     <script src="/static/live2d/live2d-ui-buttons.js"></script>
     <script src="/static/live2d/live2d-init.js"></script>
-    
+
     <script src="/static/js/reserved_fields_utils.js"></script>
     <script src="/static/js/voice_display_utils.js"></script>
     <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version | default('0') }}"></script>
