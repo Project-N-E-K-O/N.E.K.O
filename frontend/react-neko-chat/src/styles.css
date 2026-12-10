@@ -12979,3 +12979,2424 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   background: rgba(240, 114, 126, 0.12);
   color: #f7c3c8;
 }
+
+/* =====================================================================
+   ===== full 聊天窗主体与功能卡：晴窗 / 星辉（开始） =====
+   承接上方 full 形态输入区（#4680）的统一写法：
+   - 不改上方遗留规则，避免破坏 Theme Studio 旧路径与既有正则单测；不碰任何 avatar-tool-*。
+   - 颜色、圆角、字号七档（--nk-fs-*）、字重（<=500）、描边、阴影与时长全部走 --nk-* 变量，
+     绝不写 [data-theme="dark"] 与硬编码色值，晴窗 / 星辉 / 黑金三套配色自动生效。
+   - 保留 Theme Studio 的 --nts-* / --chat-theme-* 优先覆盖与 --neko-chat-opacity-factor 乘数。
+   - 选择器前置 :root（必要处 :root:root）压过上方旧夜间规则及 index.html 晚加载的 dark-mode.css。
+   ===================================================================== */
+
+/* ---------- 1. full 聊天窗外壳与宿主顶栏按钮 ---------- */
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+  border-radius: var(--nts-shell-radius, var(--nk-r-card));
+  border: var(--nk-stroke) solid var(--nts-panel-border-color, var(--nk-line-strong));
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):not(.is-dragging) {
+  box-shadow: var(--nts-shadow, var(--nk-shadow-2));
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions {
+  top: 11px;
+  right: 12px;
+  gap: var(--nk-s-1);
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nts-topbar-text, var(--nk-ink-sky));
+  font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+  box-shadow: none;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button img {
+  filter: none;
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > #reactChatWindowCloseButton:hover:not(:disabled) {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm));
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* ---------- 2. full 聊天窗主体、顶栏与消息流容器 ---------- */
+:root .chat-window.chat-surface-mode-full {
+  color: var(--nk-ink);
+  font-family: var(--nk-font);
+  font-weight: var(--nk-fw-text);
+  border-radius: var(--nts-shell-radius, var(--nk-r-card));
+}
+
+:root .chat-window.chat-surface-mode-full ::selection {
+  background-color: var(--nts-highlight, var(--nk-primary-soft));
+  color: var(--nk-ink);
+}
+
+/* 顶栏：晴空 / 夜空玻璃，渐变两端按界面不透明度缩放，主题包优先 */
+:root .chat-window.chat-surface-mode-full .window-topbar {
+  min-height: 54px;
+  padding: var(--nk-s-2) var(--nk-s-4);
+  gap: var(--nk-s-3);
+  border-bottom: var(--nk-stroke) solid var(--nk-line);
+  background: var(
+    --chat-theme-topbar-fill,
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--nk-sky-a) calc(94% * var(--neko-chat-opacity-factor, 1)), transparent) 0%,
+      color-mix(in srgb, var(--nk-sky-b) calc(94% * var(--neko-chat-opacity-factor, 1)), transparent) 100%
+    )
+  );
+  color: var(--nts-topbar-text, var(--nk-ink-sky));
+  box-shadow: var(--nk-shadow-1);
+  --nk-ink: var(--nk-ink-sky);
+  --nk-ink-2: var(--nk-ink-sky-2);
+  --nk-ink-3: var(--nk-ink-sky-2);
+}
+
+:root .chat-window.chat-surface-mode-full .window-title-group {
+  gap: var(--nk-s-2);
+  padding-inline-end: 136px;
+}
+
+:root .chat-window.chat-surface-mode-full .window-title-group::after {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: var(--nk-star-corner);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+:root .chat-window.chat-surface-mode-full .window-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-glass-raise);
+  border: var(--nk-stroke) solid var(--nk-orb-edge);
+  box-shadow: var(--nk-shadow-1);
+  color: var(--nk-ink-sky);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
+}
+
+:root .chat-window.chat-surface-mode-full .window-avatar-image {
+  width: 22px;
+  height: 22px;
+  filter: none;
+}
+
+:root .chat-window.chat-surface-mode-full .window-title {
+  color: var(--nts-topbar-text, var(--nk-ink-sky));
+  font: var(--nk-fw-title-strong) var(--nk-fs-lg)/1.25 var(--nk-font-display);
+  letter-spacing: var(--nk-type-page-title-track);
+}
+
+:root .chat-window.chat-surface-mode-full .topbar-action-btn {
+  height: 30px;
+  padding: 0 var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .topbar-action-btn:hover:not(:disabled) {
+  background: var(--nk-surface-2);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  filter: var(--nk-hover);
+  transform: none;
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root .chat-window.chat-surface-mode-full .topbar-action-btn.is-active {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+}
+
+:root .chat-window.chat-surface-mode-full .topbar-action-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* 聊天主体：冰晶 / 暗玻璃，与底部 full 输入区（#4680）无缝衔接，保留主题包图/色与不透明度乘数 */
+:root .chat-window.chat-surface-mode-full .chat-body {
+  --chat-body-native-background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--nk-bg) 42%, var(--nk-surface-solid)) calc(96% * var(--neko-chat-opacity-factor, 1)),
+    transparent
+  );
+  background-color: var(--chat-theme-body-fill, var(--chat-body-native-background));
+  background-image:
+    var(--chat-theme-tint, none),
+    var(--chat-theme-image-shade, none),
+    var(--nts-chat-bg-image, none),
+    var(
+      --nts-chat-gradient,
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--nk-surface-solid) calc(46% * var(--neko-chat-opacity-factor, 1)), transparent) 0%,
+        color-mix(in srgb, var(--nk-bg) calc(32% * var(--neko-chat-opacity-factor, 1)), transparent) 100%
+      )
+    );
+  color: var(--nk-ink);
+}
+
+:root .chat-window.chat-surface-mode-full .message-list {
+  padding: 46px var(--nk-s-5) var(--nk-s-4) var(--nk-s-4);
+  gap: var(--nk-s-3);
+}
+
+:root .chat-window.chat-surface-mode-full .message-list-scroll-thumb {
+  background: var(--nts-scrollbar-thumb, var(--nk-line-strong));
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .message-empty-state {
+  padding: var(--nk-s-2) var(--nk-s-4);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-card-edge);
+  background: var(--nk-card);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ---------- 3. 消息行、头像与气泡（含 .nk-voice 她说的话字体规则） ---------- */
+:root .chat-window.chat-surface-mode-full .message-row {
+  gap: var(--nk-s-2);
+}
+
+:root .chat-window.chat-surface-mode-full .message-row-assistant {
+  animation: slideFromLeft var(--nk-t-base) var(--nk-ease) both;
+}
+
+:root .chat-window.chat-surface-mode-full .message-row-user {
+  animation: slideFromRight var(--nk-t-fast) var(--nk-ease) both;
+}
+
+:root .chat-window.chat-surface-mode-full .avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .avatar-assistant {
+  color: var(--nk-on-lit);
+  background: var(--nk-lit);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root .chat-window.chat-surface-mode-full .avatar-user {
+  color: var(--nk-ink-2);
+  background: var(--nk-surface-2);
+  border: var(--nk-stroke) solid var(--nk-line);
+}
+
+:root :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .avatar-tool {
+  color: var(--nk-ink-sky);
+  background: var(--nk-glass-sky);
+  border: var(--nk-stroke) solid var(--nk-orb-edge);
+}
+
+:root .chat-window.chat-surface-mode-full .message-stack {
+  max-width: min(84%, 520px);
+  gap: var(--nk-s-1);
+}
+
+:root .chat-window.chat-surface-mode-full .message-meta {
+  align-items: baseline;
+  gap: var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root .chat-window.chat-surface-mode-full .message-author {
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+:root .chat-window.chat-surface-mode-full .message-time {
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.3 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-3);
+}
+
+:root .chat-window.chat-surface-mode-full .message-delivery {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  color: var(--nk-primary-ink-base);
+  background: var(--nk-primary-soft);
+}
+
+:root .chat-window.chat-surface-mode-full .message-delivery-failed {
+  color: var(--nk-danger);
+  background: var(--nk-danger-soft);
+}
+
+:root .chat-window.chat-surface-mode-full .message-bubble {
+  padding: var(--nk-s-3) var(--nk-s-4);
+  gap: var(--nk-s-2);
+  border-radius: var(--nts-bubble-radius, var(--nk-r-card) var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark));
+  border: var(--chat-theme-bubble-border-width, var(--nk-stroke)) solid var(--nk-line);
+  box-shadow: var(--nk-shadow-1);
+  font-size: var(--nk-fs-md);
+  line-height: 1.6;
+}
+
+/* 她说的话：纸面气泡（对齐 .nk-bubble），边框走 --nk-line-strong，字体走 .nk-voice 手写体 / 圆体 */
+:root .chat-window.chat-surface-mode-full .message-bubble-assistant {
+  --chat-theme-bubble-border: var(--nts-ai-bubble-border, var(--nts-glass-rim));
+  --chat-theme-bubble-border-width: var(--nts-ai-bubble-border-width);
+  --chat-theme-markdown-text: var(--nts-ai-bubble-text);
+  border-color: var(--nts-ai-bubble-border, var(--nts-glass-rim, var(--nk-line-strong)));
+  background: var(
+    --chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none),
+    var(--nts-ai-bubble-gradient, none),
+    var(--nts-ai-bubble-bg, var(--nk-surface-solid))
+  );
+  color: var(--nts-ai-bubble-text, var(--nk-ink));
+}
+
+:root .chat-window.chat-surface-mode-full .message-bubble-assistant > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-hand));
+  font-weight: var(--nk-fw-text);
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.65);
+  letter-spacing: var(--nk-track);
+}
+
+:root[data-nk-avatar="pngtuber"] .chat-window.chat-surface-mode-full .message-bubble-assistant > :is(.message-block-text, .message-block-markdown),
+:root [data-nk-avatar="pngtuber"] .chat-window.chat-surface-mode-full .message-bubble-assistant > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-round));
+}
+
+:root[data-neko-chat-font-preset="system"] .chat-window.chat-surface-mode-full .message-bubble-assistant > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+}
+
+/* 用户气泡：晴空 / 夜空轻玻璃底，界面的正文黑体，清晰区分双方 */
+:root .chat-window.chat-surface-mode-full .message-bubble-user {
+  --chat-theme-bubble-border: var(--nts-user-bubble-border, var(--nts-glass-rim));
+  --chat-theme-bubble-border-width: var(--nts-user-bubble-border-width);
+  --chat-theme-markdown-text: var(--nts-user-bubble-text);
+  border-radius: var(--nts-bubble-radius, var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark) var(--nk-r-card));
+  border-color: var(--nts-user-bubble-border, var(--nts-glass-rim, var(--nk-line-strong)));
+  background: var(
+    --chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none),
+    var(--nts-user-bubble-gradient, none),
+    var(
+      --nts-user-bubble-bg,
+      linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--nk-sky-a) 72%, var(--nk-surface-solid)) 0%,
+        color-mix(in srgb, var(--nk-sky-b) 76%, var(--nk-line-strong)) 100%
+      )
+    )
+  );
+  color: var(--nts-user-bubble-text, var(--nk-ink));
+}
+
+:root .chat-window.chat-surface-mode-full .message-bubble-user > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+  font-weight: var(--nk-fw-text);
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.58);
+  letter-spacing: var(--nk-track);
+}
+
+/* 串门访客 / 工具气泡：次级柔面与清晰描边区分，压过 index.css 的 #react-chat-window-root .message-bubble-tool */
+:root :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool {
+  --chat-theme-markdown-text: var(--nts-tool-bubble-text);
+  border-color: var(--nk-line-strong);
+  background: var(--nts-tool-bubble-bg, var(--nk-surface-2));
+  color: var(--nts-tool-bubble-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-hand));
+  font-weight: var(--nk-fw-text);
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.62);
+}
+
+:root[data-nk-avatar="pngtuber"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown),
+:root [data-nk-avatar="pngtuber"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-round));
+}
+
+:root[data-neko-chat-font-preset="system"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+}
+
+:root .chat-window.chat-surface-mode-full .message-bubble-system {
+  border-color: var(--nk-card-edge);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+}
+
+/* 独立功能卡独占气泡时去掉双层边框（反平铺） */
+:root .chat-window.chat-surface-mode-full .message-bubble-assistant:has(> :is(.proactive-recommendation-card, .music-recommendation-card, .task-outcome, .nekopower-ask):only-child) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ---------- 4. Markdown、代码块、图片、语音、链接、状态、系统条、预告气泡与反应 ---------- */
+:root .chat-window.chat-surface-mode-full .message-block-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--nk-font-display);
+  font-weight: var(--nk-fw-title-strong);
+  color: var(--chat-theme-markdown-text, var(--nk-ink));
+  letter-spacing: var(--nk-type-row-track);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown h1 {
+  font-size: var(--nk-fs-lg);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown :is(h2, h3, h4, h5, h6) {
+  font-size: var(--nk-fs-md);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown blockquote {
+  border-left: var(--nk-lit-stroke) solid var(--nk-primary);
+  color: var(--chat-theme-markdown-text, var(--nk-ink-2));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown a {
+  color: var(--nts-link, var(--nk-primary-ink-base));
+  text-underline-offset: 3px;
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown a:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root .chat-window.chat-surface-mode-full .message-markdown-inline-code,
+:root .chat-window.chat-surface-mode-full .message-block-markdown :not(pre) > code {
+  border-radius: var(--nk-r-mark);
+  background: var(--nts-code-bg, var(--nk-surface-sunken));
+  color: var(--nts-code-text, var(--nk-ink));
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  font-weight: var(--nk-fw-text);
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-block,
+:root .compact-export-history-anchor .message-code-block {
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nts-code-bg, var(--nk-surface-sunken));
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-header,
+:root .compact-export-history-anchor .message-code-header {
+  padding: var(--nk-s-1) var(--nk-s-2) var(--nk-s-1) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-language,
+:root .compact-export-history-anchor .message-code-language {
+  color: var(--nts-code-text, var(--nk-ink-3));
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-copy-button,
+:root .compact-export-history-anchor .message-code-copy-button {
+  min-height: 24px;
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-copy-button:hover,
+:root .compact-export-history-anchor .message-code-copy-button:hover {
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  filter: var(--nk-hover);
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-copy-button.is-copied,
+:root .compact-export-history-anchor .message-code-copy-button.is-copied {
+  border-color: transparent;
+  background: var(--nk-ok-soft);
+  color: var(--nk-ok);
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-copy-button:focus-visible,
+:root .compact-export-history-anchor .message-code-copy-button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root .chat-window.chat-surface-mode-full .message-markdown-pre,
+:root .compact-export-history-anchor .message-markdown-pre {
+  padding: var(--nk-s-3);
+  color: var(--nts-code-text, var(--nk-ink));
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown :is(th, td) {
+  border: 1px solid var(--nk-line);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
+  font-weight: var(--nk-fw-text);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown th {
+  color: var(--nk-ink);
+  font-weight: 500;
+  background: var(--nk-surface-2);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown hr {
+  border-top: 1px solid var(--nk-line);
+}
+
+/* 表情反应胶囊 */
+:root:root .message-reactions {
+  padding: 2px var(--nk-s-2);
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font-size: var(--nk-fs-md);
+}
+
+/* 图片块 */
+:root .chat-window.chat-surface-mode-full .message-block-image,
+:root .compact-export-history-anchor .message-block-image {
+  border-radius: var(--nts-card-radius, var(--nk-r-ctl));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-image img[data-neko-image-load-failed-sticker="true"],
+:root .compact-export-history-anchor .message-block-image img[data-neko-image-load-failed-sticker="true"] {
+  background: var(--nk-surface-solid);
+}
+
+:root .chat-window.chat-surface-mode-full .message-image-save,
+:root .compact-export-history-anchor .message-image-save {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-icon);
+  box-shadow: var(--nk-shadow-1);
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .message-image-save:hover:not([aria-disabled="true"]),
+:root .compact-export-history-anchor .message-image-save:hover:not([aria-disabled="true"]) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root .chat-window.chat-surface-mode-full .message-image-save:focus-visible,
+:root .compact-export-history-anchor .message-image-save:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .message-image-save-error {
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
+
+/* 语音消息块 */
+:root:root .message-audio-block {
+  --audio-ink: var(--nk-ink);
+  --audio-muted: var(--nk-ink-3);
+  --audio-outline: var(--nk-line);
+  --audio-surface: var(--nk-surface-sunken);
+  --audio-hover: var(--nk-primary-soft);
+  --audio-action: var(--nk-lit);
+  --audio-action-hover: var(--nk-lit);
+  --audio-progress: var(--nk-primary-ink);
+  --audio-recording: var(--nk-danger);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
+}
+
+:root:root .message-audio-block .message-audio-play,
+:root:root .message-audio-block .message-audio-more {
+  color: var(--nk-ink);
+}
+
+:root:root .message-audio-block .message-audio-more {
+  font-size: var(--nk-fs-lg);
+}
+
+:root:root .message-audio-block .message-audio-play:focus-visible,
+:root:root .message-audio-block .message-audio-more:focus-visible,
+:root:root .message-audio-block .message-audio-menu button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .message-audio-block .message-audio-play-disc {
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root:root .message-audio-block .audio-message-track {
+  background: var(--nk-groove);
+}
+
+:root:root .message-audio-block .audio-message-track > span {
+  background: var(--nk-lit);
+}
+
+:root:root .message-audio-block .message-audio-duration {
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--nk-ink-2);
+}
+
+:root:root .message-audio-block .message-audio-menu {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+}
+
+:root:root .message-audio-block .message-audio-menu button {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  border-radius: var(--nk-r-row);
+}
+
+:root:root .message-audio-block .message-audio-menu button:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .message-audio-block .message-audio-transcript {
+  margin: var(--nk-s-2) 0 0;
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .message-audio-block [role="alert"] {
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
+
+/* 链接卡、状态条、消息动作按钮 */
+:root .chat-window.chat-surface-mode-full .message-block-link,
+:root .compact-export-history-anchor .message-block-link {
+  padding: var(--nk-s-3);
+  gap: var(--nk-s-2);
+  border-radius: var(--nts-card-radius, var(--nk-r-ctl));
+  border: var(--nk-stroke) solid var(--nk-card-edge);
+  background: var(--nk-card);
+  color: var(--nk-ink);
+  transition: border-color var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-link:hover,
+:root .compact-export-history-anchor .message-block-link:hover {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+}
+
+:root .chat-window.chat-surface-mode-full .message-link-thumb,
+:root .compact-export-history-anchor .message-link-thumb {
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+}
+
+:root .chat-window.chat-surface-mode-full .message-link-title,
+:root .compact-export-history-anchor .message-link-title {
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink);
+}
+
+:root .chat-window.chat-surface-mode-full .message-link-description,
+:root .compact-export-history-anchor .message-link-description {
+  font: var(--nk-type-note);
+  color: var(--nk-ink-2);
+}
+
+:root .chat-window.chat-surface-mode-full .message-link-url,
+:root .compact-export-history-anchor .message-link-url {
+  font: var(--nk-type-note);
+  color: var(--nts-link, var(--nk-primary-ink-base));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status,
+:root .compact-export-history-anchor .message-block-status {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status.tone-info,
+:root .compact-export-history-anchor .message-block-status.tone-info {
+  color: var(--nts-status-text, var(--nk-primary-ink-base));
+  background: var(--nts-status-bg, var(--nk-primary-soft));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status.tone-success,
+:root .compact-export-history-anchor .message-block-status.tone-success {
+  color: var(--nts-status-text, var(--nk-ok));
+  background: var(--nts-status-bg, var(--nk-ok-soft));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status.tone-warning,
+:root .compact-export-history-anchor .message-block-status.tone-warning {
+  color: var(--nts-status-text, var(--nk-warn));
+  background: var(--nts-status-bg, var(--nk-warn-soft));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status.tone-error,
+:root .compact-export-history-anchor .message-block-status.tone-error {
+  color: var(--nts-status-text, var(--nk-danger));
+  background: var(--nts-status-bg, var(--nk-danger-soft));
+}
+
+/* 消息内动作按钮：对齐 .nk-btn 角色 */
+:root:root .message-action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 var(--nk-s-3);
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.25 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .message-action-button:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .message-action-button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .message-action-button.variant-primary {
+  background: var(--nk-lit);
+  border-color: transparent;
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .message-action-button.variant-primary:hover:not(:disabled) {
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .message-action-button.variant-secondary,
+:root:root .system-chip .message-action-button.variant-secondary,
+:root:root .compact-export-history-message.is-system .message-action-button.variant-secondary {
+  background: var(--nk-surface-2);
+  border-color: var(--nk-edge);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .message-action-button.variant-secondary:hover:not(:disabled),
+:root:root .system-chip .message-action-button.variant-secondary:hover:not(:disabled),
+:root:root .compact-export-history-message.is-system .message-action-button.variant-secondary:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .message-action-button.variant-danger,
+:root:root .system-chip .message-action-button.variant-danger,
+:root:root .compact-export-history-message.is-system .message-action-button.variant-danger {
+  background: var(--nk-danger-soft);
+  border-color: transparent;
+  color: var(--nk-danger);
+}
+
+:root:root .message-action-button.variant-danger:hover:not(:disabled),
+:root:root .system-chip .message-action-button.variant-danger:hover:not(:disabled),
+:root:root .compact-export-history-message.is-system .message-action-button.variant-danger:hover:not(:disabled) {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  box-shadow: var(--nk-hover-ring);
+}
+
+/* 系统提示条与话题预告气泡 */
+:root .chat-window.chat-surface-mode-full .system-chip {
+  gap: var(--nk-s-2);
+  padding: 6px var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nts-chip-bg, var(--nk-surface-solid));
+  color: var(--nts-chip-text, var(--nk-ink-2));
+  box-shadow: var(--nk-shadow-1);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root .chat-window.chat-surface-mode-full .system-chip.system-chip-card {
+  width: min(100%, 560px);
+  padding: 0;
+  gap: var(--nk-s-1) var(--nk-s-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root .chat-window.chat-surface-mode-full .system-chip-time {
+  color: var(--nk-ink-3);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.3 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .system-chip-source {
+  padding: 1px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  opacity: 1;
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root .chat-window.chat-surface-mode-full .topic-hint-chip {
+  padding: 6px var(--nk-s-4);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.5 var(--nk-font-voice-hand);
+  font-style: normal;
+  letter-spacing: var(--nk-track);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root[data-nk-avatar="pngtuber"] .chat-window.chat-surface-mode-full .topic-hint-chip,
+:root [data-nk-avatar="pngtuber"] .chat-window.chat-surface-mode-full .topic-hint-chip {
+  font-family: var(--nk-font-voice-round);
+}
+
+:root[data-neko-chat-font-preset="system"] .chat-window.chat-surface-mode-full .topic-hint-chip {
+  font-family: var(--nk-font);
+}
+
+/* 清屏轻工具按钮 */
+:root:root .chat-clear-screen-button {
+  --clear-ink: var(--nk-icon);
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-pill);
+  color: var(--nk-icon);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .chat-clear-screen-button:hover:not(:disabled),
+:root:root .chat-clear-screen-button:focus-visible {
+  background: color-mix(in srgb, var(--nk-surface-solid) calc(94% * var(--neko-chat-opacity-factor, 1)), transparent);
+  border-color: var(--nk-line-strong);
+  color: var(--nk-primary-ink-base);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root:root .chat-clear-screen-button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+:root:root .chat-clear-screen-button[data-cleared="true"] {
+  background: var(--nk-ok-soft);
+  border-color: transparent;
+  color: var(--nk-ok);
+}
+
+/* 凝神思考点 */
+:root:root .focus-thinking-dot {
+  background: var(--nk-primary);
+}
+
+/* full 串门工具条 */
+:root .chat-window.chat-surface-mode-full .full-visit-bar {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-card-edge);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-badge {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar:is(.is-waiting, .is-warning) .full-visit-bar-badge {
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-detail {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action {
+  min-height: 30px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action[aria-pressed="true"] {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action.is-danger {
+  margin-inline-start: auto;
+  border-color: transparent;
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action.is-danger:hover:not(:disabled) {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* 悬浮提示条：实底纸面，透明桌面窗内禁用 backdrop-filter 避免合成器伪影 */
+:root:root .neko-chat-tooltip {
+  border-radius: var(--nk-r-row);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root:root .neko-chat-tooltip::after {
+  border-color: var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+}
+
+/* ---------- 5. 聊天记录与导出面板（CompactExportHistoryPanel） ---------- */
+:root:root .compact-export-history-resize-bar::after,
+:root:root .compact-export-history-scrollbar-hit::before {
+  background: var(--nk-line-strong);
+}
+
+:root:root .compact-export-history-bubble {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card) var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  transition:
+    border-color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .compact-export-history-bubble:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root:root .compact-export-history-message.is-assistant .compact-export-history-content > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-hand));
+  font-weight: var(--nk-fw-text);
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.58);
+}
+
+:root[data-nk-avatar="pngtuber"] .compact-export-history-message.is-assistant .compact-export-history-content > :is(.message-block-text, .message-block-markdown),
+:root [data-nk-avatar="pngtuber"] .compact-export-history-message.is-assistant .compact-export-history-content > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-round));
+}
+
+:root[data-neko-chat-font-preset="system"] .compact-export-history-message.is-assistant .compact-export-history-content > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+}
+
+:root:root .compact-export-history-message.is-user .compact-export-history-bubble {
+  border-radius: var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark) var(--nk-r-card);
+  border-color: var(--nk-line-strong);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--nk-sky-a) 72%, var(--nk-surface-solid)) 0%,
+    color-mix(in srgb, var(--nk-sky-b) 76%, var(--nk-line-strong)) 100%
+  );
+  color: var(--nk-ink);
+}
+
+:root:root .compact-export-history-message.is-user .compact-export-history-content > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+  font-weight: var(--nk-fw-text);
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.55);
+}
+
+:root:root .compact-export-history-message.is-visit-peer .compact-export-history-bubble {
+  border-color: var(--nk-line-strong);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+}
+
+:root:root .compact-export-history-message.is-visit-peer .compact-export-history-meta {
+  color: var(--nk-ink-2);
+}
+
+:root:root .compact-export-history-message.is-system .compact-export-history-bubble {
+  border-color: var(--nk-line);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root:root .compact-export-history-message.is-system .compact-export-history-meta {
+  color: var(--nk-ink-3);
+}
+
+:root:root .compact-export-history-message.is-selected .compact-export-history-bubble {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 2px var(--nk-primary-soft), var(--nk-shadow-1);
+}
+
+/* 选中徽章：点亮底 + 肉垫印记（与样式库勾选格同源） */
+:root:root .compact-export-history-check {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+  transition: opacity var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .compact-export-history-check::before {
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border: 0;
+  transform: translate(-50%, -50%);
+  background-color: var(--nk-on-lit-mark);
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+  mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+:root:root .compact-export-history-meta {
+  align-items: baseline;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .compact-export-history-author {
+  font-weight: 500;
+  color: var(--nk-ink-2);
+}
+
+:root:root .compact-export-history-time {
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+:root:root .compact-export-history-status {
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-3);
+}
+
+:root:root .compact-export-history-content {
+  font-size: var(--nk-fs-md);
+  line-height: 1.55;
+}
+
+:root:root .compact-export-history-empty {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  box-shadow: var(--nk-shadow-1);
+}
+
+/* 历史勾选控制栏：晴空 / 夜空玻璃胶囊条 */
+:root:root .compact-export-history-controls {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-glass-sky);
+  color: var(--nk-ink-sky);
+  box-shadow: var(--nk-shadow-2);
+}
+
+:root:root .compact-export-history-count {
+  color: var(--nk-ink-sky);
+  font: var(--nk-type-value);
+  font-variant-numeric: tabular-nums;
+}
+
+:root:root .compact-export-history-control {
+  padding: 0 var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .compact-export-history-control:hover:not(:disabled) {
+  background: var(--nk-surface-solid);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .compact-export-history-control:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .compact-export-history-control:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .compact-export-history-control.compact-export-history-export {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .compact-export-history-control.compact-export-history-export:hover:not(:disabled) {
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+/* 导出预览面板：冰晶 / 暗玻璃卡片 */
+:root:root .compact-export-preview-region {
+  padding: var(--nk-s-3);
+  gap: var(--nk-s-2);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-glass-ice);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
+}
+
+:root:root .compact-export-preview-title {
+  color: var(--nk-ink);
+  font: var(--nk-fw-title-strong) var(--nk-fs-md)/1.3 var(--nk-font-display);
+  letter-spacing: var(--nk-type-row-track);
+}
+
+:root:root .compact-export-preview-subtitle {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-value);
+  font-variant-numeric: tabular-nums;
+}
+
+:root:root .compact-export-preview-back {
+  width: 30px;
+  height: 30px;
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-icon);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .compact-export-preview-back:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+:root:root .compact-export-preview-back:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm));
+}
+
+:root:root .compact-export-preview-back:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .compact-export-preview-chip {
+  height: 28px;
+  padding: 0 var(--nk-s-3);
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .compact-export-preview-chip:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .compact-export-preview-chip.is-active {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .compact-export-preview-chip:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .compact-export-preview-stage {
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  box-shadow: none;
+}
+
+:root:root .compact-export-preview-stage.is-fallback {
+  border: 0;
+  background: transparent;
+}
+
+:root:root .compact-export-preview-empty,
+:root:root .compact-export-preview-placeholder {
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .compact-export-preview-action {
+  min-height: 32px;
+  height: auto;
+  padding: 0 var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .compact-export-preview-action:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .compact-export-preview-action:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .compact-export-preview-action:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .compact-export-preview-action.compact-export-preview-action-primary {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .compact-export-preview-action.compact-export-preview-action-primary:hover:not(:disabled) {
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .compact-export-preview-error {
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
+
+:root:root .compact-export-preview-bubble {
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: none;
+}
+
+:root:root .compact-export-preview-message.is-user .compact-export-preview-bubble {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--nk-sky-a) 72%, var(--nk-surface-solid)) 0%,
+    color-mix(in srgb, var(--nk-sky-b) 76%, var(--nk-line-strong)) 100%
+  );
+  color: var(--nk-ink);
+}
+
+:root:root .compact-export-preview-message.is-visit-peer .compact-export-preview-bubble {
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+}
+
+:root:root .compact-export-preview-message.is-system .compact-export-preview-bubble {
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+}
+
+:root:root .compact-export-preview-meta {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+}
+
+/* 剧场历史顶条 */
+:root:root .compact-theater-history-header {
+  border-bottom: 1px solid var(--nk-line);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}
+
+:root:root .compact-theater-history-header button {
+  padding: 0 var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+}
+
+:root:root .compact-theater-history-header button:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+}
+
+:root:root .compact-theater-history-header button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .compact-theater-history-error {
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
+
+/* ---------- 6. 使魔询问卡片（NekoPowerAskBlock & CompactNekoPowerAskPrompt） ----------
+   告别大面积黄底铺满：以纸面卡片承载内容，肉垫标（--nk-pink）与徽标传达身份与风险，按钮按五档分工。 */
+:root:root .compact-music-recommendation-prompt,
+:root:root .compact-nekopower-ask-prompt,
+:root:root .compact-proactive-recommendation-prompt:has(> .proactive-recommendation-bubble) {
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card) var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark);
+  background: var(--nts-rec-bg, var(--nk-surface-solid));
+  color: var(--nts-rec-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-2);
+}
+
+:root:root .nekopower-ask {
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .nekopower-ask.nekopower-ask-bubble {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--nk-fs-sm);
+}
+
+:root:root .nekopower-ask.nekopower-ask-answered,
+:root:root .nekopower-ask.nekopower-ask-closed {
+  border-color: var(--nk-card-edge);
+  background: var(--nk-card);
+  box-shadow: none;
+}
+
+:root:root .nekopower-ask-head {
+  align-items: baseline;
+  gap: var(--nk-s-1) var(--nk-s-2);
+  font: var(--nk-type-note);
+}
+
+:root:root .nekopower-ask-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 var(--nk-fs-xs)/1.35 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .nekopower-ask-head strong::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background-color: var(--nk-pink);
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+  mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+:root:root .nekopower-ask:is(.nekopower-ask-answered, .nekopower-ask-closed) .nekopower-ask-head strong {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask:is(.nekopower-ask-answered, .nekopower-ask-closed) .nekopower-ask-head strong::before {
+  background-color: var(--nk-ink-3);
+}
+
+:root:root .nekopower-ask-head span {
+  color: var(--nk-ink-2);
+  opacity: 1;
+  font-size: var(--nk-fs-xs);
+}
+
+:root:root .nekopower-ask-line {
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
+  line-height: 1.55;
+}
+
+:root:root .nekopower-ask-cwd {
+  color: var(--nk-ink-3);
+  opacity: 1;
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.45 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root:root .nekopower-ask-whole {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.55 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root:root .nekopower-ask-setting {
+  gap: var(--nk-s-2);
+}
+
+:root:root .nekopower-ask-setting-meta {
+  gap: var(--nk-s-2);
+  font: var(--nk-type-note);
+}
+
+:root:root .nekopower-ask-setting-key {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+:root:root .nekopower-ask-setting-badge {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
+}
+
+:root:root .nekopower-ask-setting-badge.is-persona {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root:root .nekopower-ask-setting-badge.is-low {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .nekopower-ask-setting-warning {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 0;
+  border-inline-start: var(--nk-lit-stroke) solid var(--nk-warn);
+  border-radius: var(--nk-r-mark);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  font: var(--nk-type-note);
+}
+
+:root:root .nekopower-ask-setting-diffs {
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  font-size: var(--nk-fs-xs);
+}
+
+:root:root .nekopower-ask-setting-diff-field {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+:root:root .nekopower-ask-setting-diff-before small,
+:root:root .nekopower-ask-setting-diff-after small {
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-setting-diff-before code,
+:root:root .nekopower-ask-setting-diff-after code {
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.45 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root:root .nekopower-ask-setting-diff-before code {
+  color: var(--nk-ink-2);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-setting-diff-after code {
+  font-weight: 500;
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .nekopower-ask-setting-diff-arrow {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+/* 使魔询问选项与动作按钮 */
+:root:root .nekopower-ask-row,
+:root:root .nekopower-ask-options {
+  gap: var(--nk-s-2);
+}
+
+:root:root .nekopower-ask-option {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .nekopower-ask-option:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .nekopower-ask-option:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .nekopower-ask-option b {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+:root:root .nekopower-ask-option span {
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-option.is-on {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+}
+
+:root:root .nekopower-ask-option.is-on b {
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .nekopower-ask-button {
+  min-height: 32px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .nekopower-ask-button:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .nekopower-ask-button:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+/* 主动作按钮：确认、发送、默认单次允许 */
+:root:root .nekopower-ask-button.is-solid,
+:root:root .nekopower-ask-button[data-confirm="yes"],
+:root:root .nekopower-ask-button[data-choice="once"] {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .nekopower-ask-button:is(.is-solid, [data-confirm="yes"], [data-choice="once"]):hover:not(:disabled) {
+  border-color: transparent;
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+/* 展开全文 / 查看详情：轻次级或幽灵 */
+:root:root .nekopower-ask-button.is-plain {
+  border-color: var(--nk-line);
+  background: transparent;
+  color: var(--nk-ink-2);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-button.is-plain:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  filter: none;
+  box-shadow: none;
+}
+
+:root:root .nekopower-ask-button.nekopower-ask-detail-link {
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+}
+
+/* 拒绝按钮：危险淡底，退至行尾 */
+:root:root .nekopower-ask-button.is-deny {
+  margin-inline-start: auto;
+  border-color: transparent;
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root:root .nekopower-ask-button.is-deny:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .nekopower-ask-button:focus-visible,
+:root:root .nekopower-ask-option:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .nekopower-ask-say input {
+  min-height: 32px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.4 var(--nk-font);
+  transition: border-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .nekopower-ask-say input::placeholder {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-say input:focus-visible {
+  outline: none;
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+:root:root .nekopower-ask-hint {
+  color: var(--nk-ink-3);
+  opacity: 1;
+  font: var(--nk-type-note);
+}
+
+:root:root .nekopower-ask-hint-button {
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+}
+
+:root:root .nekopower-ask-result {
+  font: 500 var(--nk-fs-xs)/1.45 var(--nk-font);
+  color: var(--nk-ok);
+}
+
+:root:root .nekopower-ask-result.is-gone {
+  font-weight: var(--nk-fw-text);
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .nekopower-ask-notice {
+  font: var(--nk-type-note);
+  color: var(--nk-warn);
+}
+
+/* ---------- 7. 推荐图标、小游戏邀请、音乐推荐、主动推荐、任务结果与 HTML 卡 ---------- */
+:root:root .neko-recommendation-icon {
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
+}
+
+:root:root .neko-recommendation-icon .recommendation-neko-artwork {
+  filter: none;
+  stroke: var(--nk-on-lit);
+}
+
+:root:root .neko-recommendation-icon .recommendation-neko-cutout {
+  fill: var(--nk-on-lit);
+}
+
+/* 小游戏 / 一起看 / 小剧场邀请卡 */
+:root:root .mini-game-invite {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font-family: var(--nk-font);
+}
+
+:root:root .mini-game-invite.mini-game-invite-card {
+  padding: var(--nk-s-4);
+  border-radius: var(--nk-r-card);
+}
+
+:root:root .mini-game-invite.mini-game-invite-bubble {
+  padding: var(--nk-s-3);
+  border-radius: var(--nk-r-card) var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark);
+}
+
+:root:root .mini-game-invite-icon {
+  background: var(--nk-primary-soft);
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .mini-game-invite-heading strong {
+  font: var(--nk-fw-title-strong) var(--nk-fs-md)/1.35 var(--nk-font-display);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+}
+
+:root:root .mini-game-invite-heading p {
+  color: var(--nk-ink-2);
+  opacity: 1;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .mini-game-invite-action {
+  min-height: 34px;
+  padding: 6px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+@container (max-width: 310px) {
+  :root:root .mini-game-invite-card .mini-game-invite-actions {
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+:root:root .mini-game-invite-action:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="accept"] {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="accept"]:hover:not(:disabled) {
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="later"]:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="decline"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--nk-ink-2);
+}
+
+:root:root .mini-game-invite-action[data-invite-choice="decline"]:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  filter: none;
+  box-shadow: none;
+}
+
+:root:root .mini-game-invite-action:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+@keyframes stellar-mini-game-invite-pick {
+  from { box-shadow: 0 0 0 0 transparent; }
+  to { box-shadow: 0 0 0 2px var(--nk-primary-soft); }
+}
+
+:root:root .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected {
+  box-shadow: 0 0 0 2px var(--nk-primary-soft);
+  animation: stellar-mini-game-invite-pick var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected:not([data-invite-choice="accept"]) {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .mini-game-invite-resolved {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* 音乐推荐卡 */
+:root:root .music-recommendation-card {
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-4);
+  border: var(--chat-theme-recommendation-border, var(--nk-stroke, 1px) solid var(--nk-line-strong, transparent));
+  border-radius: var(--nts-rec-radius, var(--nk-r-card));
+  background: var(--nts-rec-bg, var(--nk-surface-solid));
+  color: var(--nts-rec-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-1);
+  font-family: var(--nk-font);
+}
+
+:root:root .music-recommendation-track img {
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+}
+
+:root:root .music-recommendation-label {
+  margin-bottom: var(--nk-s-1);
+  color: var(--nk-ink-3);
+  opacity: 1;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .music-recommendation-track strong {
+  font: 500 var(--nk-fs-md)/1.4 var(--nk-font);
+  color: var(--nk-ink);
+}
+
+:root:root .music-recommendation-track strong + div {
+  font: var(--nk-type-note);
+  color: var(--nk-ink-2);
+  opacity: 1;
+}
+
+:root:root .music-recommendation [role="status"] {
+  font: var(--nk-type-note);
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .music-recommendation-icon {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  border-radius: var(--nk-r-pill);
+}
+
+:root:root .music-recommendation-btn-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+:root:root .music-recommendation .message-action-button.variant-secondary {
+  border-color: transparent;
+  background: transparent;
+  color: var(--nk-ink-2);
+}
+
+:root:root .music-recommendation .message-action-button.variant-secondary:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  filter: none;
+  box-shadow: none;
+}
+
+:root:root .music-recommendation-countdown {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+}
+
+:root:root .music-recommendation-countdown-track {
+  height: 4px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-groove);
+}
+
+:root:root .music-recommendation-countdown-fill {
+  background: var(--nk-lit);
+}
+
+/* 主动推荐卡 */
+:root:root .proactive-recommendation {
+  --recommendation-text: var(--nts-rec-text, var(--nk-ink));
+  --recommendation-muted: var(--nk-ink-3);
+  --recommendation-accent: var(--nk-primary-ink-base);
+  --recommendation-tint: var(--nts-accent-bg, var(--nk-primary-soft));
+  --recommendation-line: var(--nk-line-strong);
+  font-family: var(--nk-font);
+}
+
+:root:root .proactive-recommendation.proactive-recommendation-card {
+  padding: var(--nk-s-4);
+  border: var(--chat-theme-recommendation-border, var(--nk-stroke, 1px) solid var(--nk-line-strong, transparent));
+  border-radius: var(--nts-rec-radius, var(--nk-r-card));
+  background: var(--nts-rec-bg, var(--nk-surface-solid));
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-icon {
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-icon.neko-recommendation-icon {
+  border-radius: var(--nk-r-pill);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-meta {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-heading strong {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-md)/1.5 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .proactive-recommendation-bubble .proactive-recommendation-heading strong {
+  font-size: var(--nk-fs-sm);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-action {
+  min-height: 32px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-accept {
+  background: var(--nk-primary-soft);
+  border-color: transparent;
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-accept:hover:not(:disabled) {
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-hover-filter, none);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-skip {
+  background: transparent;
+  border-color: transparent;
+  color: var(--nk-ink-2);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-skip:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  filter: none;
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-action:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .proactive-recommendation [role="status"] {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+}
+
+:root:root .proactive-recommendation [role="alert"] {
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
+
+:root:root .proactive-recommendation .proactive-recommendation-link,
+:root:root .proactive-recommendation .proactive-recommendation-preview-toggle {
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+}
+
+/* 任务结果卡：干净纸面 + 状态小胶囊与状态圆点，不用大块红绿黄底铺满卡片 */
+:root:root .task-outcome,
+:root:root .task-outcome.is-completed,
+:root:root .task-outcome.is-failed,
+:root:root .task-outcome.is-blocked,
+:root:root .task-outcome.is-cancelled {
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-radius: var(--nk-r-card);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.5 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .task-outcome.task-outcome-bubble {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  font-size: var(--nk-fs-sm);
+}
+
+:root:root .task-outcome-head {
+  align-items: baseline;
+  font: var(--nk-type-note);
+}
+
+:root:root .task-outcome-familiar-name {
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  color: var(--nk-ink);
+}
+
+:root:root .task-outcome-familiar-preset {
+  font: var(--nk-type-note);
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+:root:root .task-outcome-level {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+:root:root .task-outcome-level.is-leveled {
+  background: var(--nk-lit);
+  border: 0;
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow);
+}
+
+:root:root .task-outcome-status {
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root:root .task-outcome-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: var(--nk-r-pill);
+  background: currentColor;
+  flex: none;
+}
+
+:root:root .task-outcome-status.is-completed {
+  background: var(--nk-ok-soft);
+  color: var(--nk-ok);
+}
+
+:root:root .task-outcome-status.is-completed::before {
+  background: var(--nk-dot-ok);
+}
+
+:root:root .task-outcome-status.is-failed {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root:root .task-outcome-status.is-blocked {
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
+}
+
+:root:root .task-outcome-status.is-blocked::before {
+  background: var(--nk-dot-warn);
+}
+
+:root:root .task-outcome-status.is-cancelled {
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-3);
+}
+
+:root:root .task-outcome-status.is-cancelled::before {
+  background: var(--nk-dot-off);
+}
+
+:root:root .task-outcome-title {
+  font: 500 var(--nk-fs-md)/1.4 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink);
+}
+
+:root:root .task-outcome-chip {
+  padding: 3px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}
+
+:root:root .task-outcome-artifact-caption {
+  color: var(--nk-ink-3);
+  opacity: 1;
+  font: var(--nk-type-note);
+}
+
+:root:root .task-outcome-artifact-file,
+:root:root .task-outcome-detail-button {
+  min-height: 30px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .task-outcome-artifact-file:hover:not(:disabled),
+:root:root .task-outcome-detail-button:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  background: var(--nk-surface-2);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .task-outcome-artifact-file:active:not(:disabled),
+:root:root .task-outcome-detail-button:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .task-outcome-artifact-file:focus-visible,
+:root:root .task-outcome-detail-button:focus-visible,
+:root:root .task-outcome-error-toggle:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .task-outcome-error-toggle {
+  min-height: 28px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid transparent;
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+}
+
+:root:root .task-outcome-error-toggle:hover:not(:disabled) {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+}
+
+:root:root .task-outcome-error-body {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid color-mix(in srgb, var(--nk-danger) 28%, transparent);
+  background: var(--nk-danger-soft);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.5 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+/* HTML 插件卡 */
+:root:root .message-block-html-card {
+  overflow: hidden;
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font);
+}
+
+:root:root .message-block-html-card > iframe {
+  background: transparent;
+  color-scheme: inherit;
+}
+
+:root:root .message-card-feedback {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}
+
+/* ---------- 8. 窄屏（手机模式）适配 ---------- */
+@media (max-width: 768px) {
+  :root body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+    border-radius: var(--nts-shell-radius, var(--nk-r-ctl));
+  }
+
+  :root .chat-window.chat-surface-mode-full .window-topbar {
+    min-height: 50px;
+    padding: var(--nk-s-2) var(--nk-s-3);
+  }
+
+  :root .chat-window.chat-surface-mode-full .window-title-group {
+    padding-inline-end: 112px;
+  }
+
+  :root .chat-window.chat-surface-mode-full .window-title {
+    font-size: var(--nk-fs-md);
+  }
+
+  :root .chat-window.chat-surface-mode-full .message-list {
+    padding: 42px var(--nk-s-3) var(--nk-s-3);
+    gap: var(--nk-s-2);
+  }
+
+  :root .chat-window.chat-surface-mode-full .message-stack {
+    max-width: min(88%, 100%);
+  }
+
+  :root .chat-window.chat-surface-mode-full .system-chip.system-chip-card {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  :root:root .proactive-recommendation.proactive-recommendation-card {
+    width: min(100%, 288px);
+  }
+}
+
+/* ---------- 9. 减少动效 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root .chat-window.chat-surface-mode-full .message-row-assistant,
+  :root .chat-window.chat-surface-mode-full .message-row-user,
+  :root:root .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected {
+    animation: none !important;
+  }
+
+  :root .chat-window.chat-surface-mode-full :is(.topbar-action-btn, .message-block-link, .message-code-copy-button, .message-image-save, .full-visit-bar-action),
+  :root #react-chat-window-shell[data-chat-surface-mode="full"] #react-chat-window-header-actions > button,
+  :root:root :is(.message-action-button, .chat-clear-screen-button, .compact-export-history-bubble, .compact-export-history-check, .compact-export-history-control, .compact-export-preview-back, .compact-export-preview-chip, .compact-export-preview-action, .nekopower-ask-option, .nekopower-ask-button, .nekopower-ask-say input, .mini-game-invite-action, .proactive-recommendation-action, .task-outcome-artifact-file, .task-outcome-detail-button) {
+    transition-duration: 0s !important;
+  }
+}
+/* ===== full 聊天窗主体与功能卡：晴窗 / 星辉（结束） ===== */
