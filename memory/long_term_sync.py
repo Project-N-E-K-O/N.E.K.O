@@ -355,7 +355,7 @@ def _project_fact_chats(native, metadata, source_evidence):
         else: metadata.pop('sourceCreatedAt', None)
 
 
-def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=None, published=None, base=None, verified_base=False):
+def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=None, published=None, base=None, verified_base=False, withdrawals=None):
     scoped = {}
     for group in (views['facts'], views['archive'], (views.get('coldStubs') or {}).get('fact', [])):
         for fact in group:
@@ -419,6 +419,8 @@ def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=Non
             if kept:
                 filtered.append({**vote, 'sourceMessageIds': kept})
                 retained[token] = kept
+        if withdrawals is not None and filtered != meta['signalVotes']:
+            withdrawals[target['kind'], target['subject'], target['id'], target['text']] = (meta['signalVotes'], filtered)
         meta['signalVotes'] = filtered
     return retained
 
@@ -1059,7 +1061,7 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None, crossin
     return result
 
 
-def acknowledge_fact_votes(views, remote, repriced=None, base_document=None, retained_document=None):
+def acknowledge_fact_votes(views, remote, repriced=None, base_document=None, retained_document=None, scoped_withdrawals=None):
     from memory.long_term_merge import merge_signal_votes
     previous = {(r['kind'], r['subject'], r['id']): r['metadata'] for r in (base_document or {}).get('entries', [])}
     completed_votes = _target_vote_receipts(remote, _judged_ids(remote), previous)
@@ -1083,7 +1085,11 @@ def acknowledge_fact_votes(views, remote, repriced=None, base_document=None, ret
         finished_scopes = {(receipts[fid].get('subject') or target_key[1], receipts[fid]['id']) for fid in finished}
         finished_ids = {fid for _, fid in finished_scopes}
         accepted = [fid for fid in reported.get(target_key, []) if fid in finished_ids]
-        accepted_proofs = [v for v in proofs.get(target_key, []) if (v['subject'], v['factId']) in finished_scopes]
+        retained_proofs = proofs.get(target_key, [])
+        changed = (scoped_withdrawals or {}).get((*target_key, target.get('text')))
+        if changed is not None:
+            retained_proofs = changed[1]
+        accepted_proofs = [v for v in retained_proofs if (v['subject'], v['factId']) in finished_scopes]
         if accepted or accepted_proofs:
             meta = target.setdefault('_sync_metadata', {})
             if accepted:
@@ -1220,7 +1226,7 @@ def _mobile_recovery_proofs(published):
             if matches.get(marker := r['metadata']['synthesisBatchId'])}
 
 
-def import_document(incoming, existing, *, merged=False, source_evidence=None, keep_unpublished_retirements=True, published=None, base_document=None, base_seeds=None, merged_seeds=None, reflection_aliases=None, binding_key=None):
+def import_document(incoming, existing, *, merged=False, source_evidence=None, keep_unpublished_retirements=True, published=None, base_document=None, base_seeds=None, merged_seeds=None, reflection_aliases=None, binding_key=None, scoped_withdrawals=None):
     """Write a portable document into native views.
 
     merged says the document already contains what this device holds (the
@@ -1321,7 +1327,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         verified_base = binding_key is None or binding_key == previous_state.get('scopedVoteBinding')
         updated = _filter_scoped_vote_sources(result, incoming['entries'], visible, grants, binding_key=binding_key,
                                               published=peer, base=prior if verified_base else None,
-                                              verified_base=verified_base)
+                                              verified_base=verified_base, withdrawals=scoped_withdrawals)
         if updated:
             result['sync']['scopedVoteSources'] = updated
     pending = set()

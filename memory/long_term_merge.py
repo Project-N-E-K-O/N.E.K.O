@@ -170,6 +170,8 @@ def _merge_changed_signal_votes(base_local, local, base_remote, remote):
                            | (vote_message_ids(before_remote.get(key, ())) - vote_message_ids(theirs)))
                 # Only explicitly voted sources participate. Both writers keep the same bounded set.
                 kept = sorted(mid for mid in set(ours) | set(theirs) if removed.isdisjoint(vote_message_ids([mid])))[-200:]
+                if removed and not kept:
+                    continue
             vote = {**vote, 'sourceMessageIds': kept}
         merged.append(vote)
     return merged

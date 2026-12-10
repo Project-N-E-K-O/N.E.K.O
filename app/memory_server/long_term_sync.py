@@ -987,24 +987,36 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             if len(merged['entries']) > MAX_ENTRIES:
                 raise LongTermMemoryCapacityExceeded()
             unpublished = not same_content(merged, remote['document'])
-            if unpublished:
-                _unpublished_after_apply.add(name)
+            withdrawals = {}
             base_seeds = base.get('synthesisSeeds') if base else None
             views = import_document(merged, existing, merged=True, source_evidence=source_evidence,
                                     published=remote['document'], base_document=base_document, base_seeds=base_seeds, binding_key=vote_binding,
-                                    merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'))
-            acknowledge_fact_votes(views, remote['document'], repriced, base_document=base_document, retained_document=merged)
+                                    scoped_withdrawals=withdrawals, merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'))
+            acknowledge_fact_votes(views, remote['document'], repriced, base_document=base_document,
+                                   retained_document=merged, scoped_withdrawals=withdrawals)
             # The base keeps the published entries as this device would export them,
             # so whatever the merge kept from this device still differs from it and
             # the next capture uploads it; so do retirements the remote does not
             # carry as superseded yet.
-            published_seeds = {}
+            published_seeds, published_withdrawals = {}, {}
             native_entries = export_document(import_document(
                 remote['document'], existing, merged=True, source_evidence=source_evidence,
-                keep_unpublished_retirements=False, published=remote['document'], base_document=base_document, base_seeds=base_seeds, binding_key=vote_binding,
+                keep_unpublished_retirements=False, published=remote['document'], base_document=base_document, base_seeds=base_seeds,
+                binding_key=vote_binding, scoped_withdrawals=published_withdrawals,
                 merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'),
             ), remote['completedAt'], source_evidence=source_evidence, projected_seeds=published_seeds,
                 base_document=remote['document'], binding_key=vote_binding)['entries']
+            # Keep the sender's explicit proofs in the comparison base until it accepts our scoped withdrawal.
+            if published_withdrawals:
+                explicit = {(r['kind'], r['subject'], r['id'], r['text']) for r in remote['document']['entries']
+                            if 'signalVotes' in r['metadata']}
+                for entry in native_entries:
+                    key = entry['kind'], entry['subject'], entry['id'], entry['text']
+                    if key in explicit and key in published_withdrawals:
+                        entry['metadata']['signalVotes'] = published_withdrawals[key][0]
+                        unpublished |= key in withdrawals
+            if unpublished:
+                _unpublished_after_apply.add(name)
             from memory.archive_shards import (
                 FACT_ARCHIVE_DIRNAME,
                 MIGRATION_SENTINEL_FILENAME,

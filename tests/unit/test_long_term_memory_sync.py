@@ -3847,6 +3847,71 @@ async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, mon
     receive(3, packet(3000, [] if next_peer == 'cleared' else None, () if next_peer == 'removed' else ('f',)))
     assert capture() == (proof if expected else [])
 
+
+def _withdrawal_packet(*messages, score=1):
+    proof = {'subject': 'master', 'factId': 'f', 'sourceMessageIds': list(messages)}
+    return document({'schemaVersion': 3, 'completedAt': 1000, 'progress': {'a': [], 'b': []},
+                     'evidence': {'retirements': [], 'confirmations': []},
+                     'entries': [{'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Tea',
+                                  'metadata': {'disputation': score, 'signalFactIds': ['f'], 'signalVotes': [proof]}}]})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pending_vote,scoped', [(False, True), (True, True), (False, False)])
+async def test_normal_receive_acknowledges_and_publishes_the_actual_scope_withdrawal(owner, pending_vote, scoped):
+    from memory.evidence import fact_vote_covered, recorded_fact_votes
+    a = 'sync:' + 'a' * 32
+    if scoped:
+        atomic_write_json(owner.directory / FILES['facts'], [
+            {'id': 'f', 'entity': 'master', 'text': 'Scoped observation', 'scope': 'group:one', 'source_message_ids': [a]}])
+    if pending_vote:
+        atomic_write_json(owner.directory / FILES['reflections'], [{
+            'id': 'r', 'entity': 'master', 'text': 'Tea', 'disputation': 1, '_local_fact_votes': {'master:f': {
+                'id': 'f', 'subject': 'master', 'field': 'disputation', 'amount': 1, 'at': 100, 'sourceMessageIds': [a]}}}])
+    fingerprint = (await owner.runtime._session())[1]
+    def receive(revision, packet):
+        head = {'ownerId': OWNER, 'characterSyncId': UID, 'revision': revision,
+                'completedAt': packet['completedAt'], 'document': packet}
+        assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(owner.runtime.writer.epoch()),
+                                                    'sessionFingerprint': fingerprint, 'head': head})
+    receive(1, _withdrawal_packet(a))
+    native = read_views(owner.directory)['reflections'][0]
+    assert '_local_fact_votes' not in native
+    if not scoped:
+        assert fact_vote_covered(recorded_fact_votes(native), 'master', 'f', [a])
+        assert not local_state(owner)['republish']
+        assert not owner.native._capture('Neko', False)
+        return
+    assert not fact_vote_covered(recorded_fact_votes(native), 'master', 'f', [a])
+    assert local_state(owner)['republish'] is True
+    assert owner.native._capture('Neko', False)
+    outgoing = local_state(owner)['pending']['document']
+    assert len(outgoing['entries']) == 1 and outgoing['entries'][0]['metadata']['signalVotes'] == []
+    receive(2, outgoing)
+    assert not owner.native._capture('Neko', False)
+    assert local_state(owner)['pending'] is None
+
+
+@pytest.mark.parametrize('swap', [False, True])
+def test_concurrent_last_source_withdrawals_release_the_fact_without_erasing_legacy_receipts(tmp_path, swap):
+    from memory.evidence import fact_vote_covered, recorded_fact_votes
+    a, b = ('sync:' + char * 32 for char in 'ab')
+    base = _withdrawal_packet(a, b, score=2)
+    left, right = _withdrawal_packet(a), _withdrawal_packet(b)
+    if swap:
+        left, right = right, left
+    def merge(prior, mine, other):
+        return merge_documents({'document': prior, 'nativeEntries': prior['entries']}, mine, other, 2000)
+    merged = merge(base, left, right)
+    assert merged['entries'][0]['metadata']['signalVotes'] == []
+    views = import_document(merged, read_views(tmp_path), merged=True, published=right, base_document=base)
+    assert not fact_vote_covered(recorded_fact_votes(views['reflections'][0]), 'master', 'f', [a])
+    legacy = _withdrawal_packet()
+    retained = merge(legacy, legacy, _withdrawal_packet(score=2))
+    protected = import_document(retained, read_views(tmp_path), merged=True, published=retained)
+    assert fact_vote_covered(recorded_fact_votes(protected['reflections'][0]), 'master', 'f', [a])
+
+
 def test_old_peer_can_add_one_proven_vote_without_reviving_a_withdrawn_one():
     def vote(fid):
         return {'subject': 'master', 'factId': fid, 'sourceMessageIds': ['chat-' + fid]}
