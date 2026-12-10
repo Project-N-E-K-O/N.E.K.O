@@ -166,8 +166,116 @@ def check_python_packages(plugin_dir: Path) -> dict:
     return snapshot
 
 
-_PROJECT_HEADER = re.compile(r"(?m)^[ \t]*\[[ \t]*(?:project|\"project\"|'project')[ \t]*\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)")
-_DEPENDENCIES_KEY = re.compile(r"(?m)^[ \t]*(?:dependencies|\"dependencies\"|'dependencies')[ \t]*=[ \t]*")
+_PROJECT_TABLE_NAME = re.compile(r'^[ \t]*\[[ \t]*(?:project|"project"|\'project\')[ \t]*\][ \t]*$')
+_DEPENDENCIES_KEY_AT_LINE = re.compile(r'(?:dependencies|"dependencies"|\'dependencies\')[ \t]*=[ \t]*')
+
+
+def _skip_toml_string(text: str, pos: int) -> int:
+    quote_char = text[pos]
+    multiline = text.startswith(quote_char * 3, pos)
+    quote = quote_char * (3 if multiline else 1)
+    pos += len(quote)
+    while pos < len(text):
+        if quote_char == '"' and text[pos] == "\\":
+            pos += 2
+            continue
+        if text.startswith(quote, pos):
+            if multiline:
+                # TOML multiline strings allow up to two unescaped quotes immediately
+                # before the closing triple-quote delimiter (e.g. `"""a "b""""`).
+                while pos + 3 < len(text) and text[pos + 3] == quote_char:
+                    pos += 1
+            return pos + len(quote)
+        pos += 1
+    return len(text)
+
+
+def _locate_project_dependencies(text: str) -> tuple[int | None, int | None]:
+    """Return `(project_header_end, dependencies_value_start)` in a validated TOML document.
+
+    Skips TOML strings (including multiline basic/literal strings), comments, and
+    bracket/brace value nesting so `[...]` lines inside multiline strings or nested
+    arrays under `[project]` are never mistaken for the next table header.
+    """
+    pos = 0
+    nesting = 0
+    at_line_start = True
+    in_project = False
+    project_header_end: int | None = None
+    deps_value_start: int | None = None
+
+    while pos < len(text):
+        char = text[pos]
+        if char in {" ", "\t"}:
+            pos += 1
+            continue
+        if char == "#":
+            newline_pos = text.find("\n", pos)
+            if newline_pos < 0:
+                break
+            pos = newline_pos + 1
+            at_line_start = True
+            continue
+        if char == "\r":
+            pos += 1
+            continue
+        if char == "\n":
+            pos += 1
+            at_line_start = True
+            continue
+
+        if at_line_start and nesting == 0 and char == "[":
+            # At line start with zero value nesting, `[` is guaranteed to be a
+            # top-level table or array-of-tables header in valid TOML.
+            header_start = pos
+            is_array_table = text.startswith("[[", pos)
+            cursor = pos + (2 if is_array_table else 1)
+            while cursor < len(text):
+                c = text[cursor]
+                if c in {'"', "'"}:
+                    cursor = _skip_toml_string(text, cursor)
+                    continue
+                if is_array_table and text.startswith("]]", cursor):
+                    cursor += 2
+                    break
+                if not is_array_table and c == "]":
+                    cursor += 1
+                    break
+                cursor += 1
+            header_token = text[header_start:cursor]
+            line_end = text.find("\n", cursor)
+            header_line_end = len(text) if line_end < 0 else line_end + 1
+
+            if in_project:
+                break
+            if not is_array_table and _PROJECT_TABLE_NAME.match(header_token):
+                in_project = True
+                project_header_end = header_line_end
+            pos = header_line_end
+            at_line_start = True
+            continue
+
+        if at_line_start and nesting == 0 and in_project and deps_value_start is None:
+            key_match = _DEPENDENCIES_KEY_AT_LINE.match(text, pos)
+            if key_match is not None:
+                deps_value_start = key_match.end()
+                pos = deps_value_start
+                at_line_start = False
+                continue
+
+        at_line_start = False
+        if char in {'"', "'"}:
+            pos = _skip_toml_string(text, pos)
+        elif char in {"[", "{"}:
+            nesting += 1
+            pos += 1
+        elif char in {"]", "}"}:
+            nesting = max(0, nesting - 1)
+            pos += 1
+        else:
+            pos += 1
+
+    return project_header_end, deps_value_start
 
 
 def _scan_dependency_array(text: str, start: int) -> tuple[int, list[str]]:
@@ -184,16 +292,7 @@ def _scan_dependency_array(text: str, start: int) -> tuple[int, list[str]]:
             comments.append(text[pos:end].rstrip("\r"))
             pos = end
         elif char in "\"'":
-            quote = char * (3 if text.startswith(char * 3, pos) else 1)
-            pos += len(quote)
-            while pos < len(text):
-                if char == '"' and text[pos] == "\\":
-                    pos += 2
-                elif text.startswith(quote, pos):
-                    pos += len(quote)
-                    break
-                else:
-                    pos += 1
+            pos = _skip_toml_string(text, pos)
         elif char == "]":
             return pos + 1, comments
         else:
@@ -204,24 +303,18 @@ def _scan_dependency_array(text: str, start: int) -> tuple[int, list[str]]:
 def _edit_requirements(text: str, data: dict, requirements: list[str]) -> str:
     newline = "\r\n" if "\r\n" in text else "\n"
     value = "[" + ", ".join(json.dumps(item, ensure_ascii=False) for item in requirements) + "]"
-    header = _PROJECT_HEADER.search(text)
-    if header:
-        # Header-looking text inside multiline strings is harmless: the
-        # semantic comparison below rejects edits outside the actual field.
-        next_table = re.search(r"(?m)^[ \t]*\[", text[header.end():])
-        # The first array line may itself start with '['; locate the key first.
-        match = _DEPENDENCIES_KEY.search(text, header.end())
-        if match and (next_table is None or match.start() < header.end() + next_table.start()):
-            start = match.end()
-            end, comments = _scan_dependency_array(text, start)
+    project_header_end, deps_value_start = _locate_project_dependencies(text)
+    if project_header_end is not None:
+        if deps_value_start is not None:
+            end, comments = _scan_dependency_array(text, deps_value_start)
             # Keep comments from within a multiline array as standalone comments.
             replacement = value
             if comments:
                 replacement += newline + newline.join(comments)
-            return text[:start] + replacement + text[end:]
+            return text[:deps_value_start] + replacement + text[end:]
         if "dependencies" not in data.get("project", {}):
-            separator = "" if text[:header.end()].endswith("\n") else newline
-            return text[:header.end()] + separator + f"dependencies = {value}{newline}" + text[header.end():]
+            separator = "" if text[:project_header_end].endswith("\n") else newline
+            return text[:project_header_end] + separator + f"dependencies = {value}{newline}" + text[project_header_end:]
     elif "project" not in data:
         separator = "" if not text or text.endswith("\n") else newline
         return text + separator + f"{newline}[project]{newline}dependencies = {value}{newline}"
