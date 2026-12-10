@@ -89,11 +89,13 @@
         </div>
 
         <main class="app-main" data-yui-guide-id="plugin-main">
-          <!-- One entry gives way to another as whole pages (PageSwap); its tabs swap under its head. -->
+          <!-- One entry gives way to another as whole pages (PageSwap); its tabs swap under its head.
+               Under the head the leaving tab's parent does not scroll: `@leave` (after the motion's own,
+               which pins it) sends the main area back to the top, holding the leaving tab where it was seen. -->
           <router-view v-slot="{ Component, route: currentRoute }">
             <PageSwap>
               <ConsolePage :key="pageKeyOf(currentRoute)" :route="currentRoute">
-                <MotionTransition preset="page">
+                <MotionTransition preset="page" @leave="backToTopKeepingFrame">
                   <component :is="Component" :key="currentRoute.path" />
                 </MotionTransition>
               </ConsolePage>
@@ -114,6 +116,7 @@ import TitlebarPower from './TitlebarPower.vue'
 import ConsolePage from './ConsolePage.vue'
 import PageSwap from './PageSwap.vue'
 import { pageKeyOf } from './consoleNav'
+import { backToTopKeepingFrame } from './tabScroll'
 import { useReconnectRefresh } from '@/composables/useReconnectRefresh'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
