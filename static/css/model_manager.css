@@ -87,7 +87,12 @@ body.model-manager-page .mm-page-header {
 .mm-status-pill .nk-status-dot {
   width: 7px;
   height: 7px;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nk-status-dot-color, var(--nk-dot-off)) 22%, transparent);
+}
+
+.mm-status-pill .nk-status-dot--error {
+  --nk-status-dot-color: var(--nk-danger);
+  background: var(--nk-danger);
 }
 
 .mm-status-pill .reminder-icon {
@@ -994,7 +999,6 @@ body.model-manager-page .mm-page-header {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  right: 0;
   z-index: var(--nk-z-popover);
   max-height: 228px;
   overflow-y: auto;
@@ -1004,6 +1008,12 @@ body.model-manager-page .mm-page-header {
   border: 1px solid var(--nk-line-strong);
   box-shadow: var(--nk-shadow-2);
   animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 仅对选择器包装器内的下拉铺满右缘，避免挂在 body 上的 PNGTuber 导入菜单被拉宽至窗口右缘 */
+.mm-select-wrapper > .mm-dropdown,
+.mm-select-wrapper > .model-type-dropdown {
+  right: 0;
 }
 
 .dropdown-item {
@@ -1430,6 +1440,24 @@ body.model-manager-page .mm-page-header {
   background: transparent;
 }
 
+#pngtuber-container .pngtuber-image {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  max-width: 80vw;
+  max-height: 92vh;
+  object-fit: contain;
+  transform-origin: center center;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+body.model-manager-page #pngtuber-container .pngtuber-image {
+  transform: translate(-50%, -50%);
+}
+
 #live2d-container.dragging,
 #vrm-container.dragging,
 #mmd-container.dragging,
@@ -1726,10 +1754,276 @@ body.model-manager-page .mm-modal-overlay .mm-modal-card .modal-footer {
   background: transparent;
 }
 
+/* ---------- 17b. 伴生浮窗（触摸动画配置与新手引导跳过钮）晴窗/星辉/黑金变量适配 ---------- */
+body.model-manager-page .touch-config-overlay {
+  background: var(--nk-scrim);
+}
+
+body.model-manager-page .touch-config-window {
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
+}
+
+body.model-manager-page .touch-config-header {
+  background: var(--nk-surface-2);
+  border-bottom: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-card) var(--nk-r-card) 0 0;
+  box-shadow: none;
+}
+
+body.model-manager-page .touch-config-header h3 {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-lg)/1.35 var(--nk-font-display);
+  letter-spacing: var(--nk-track);
+}
+
+body.model-manager-page .touch-config-header h3::before,
+body.model-manager-page .touch-config-header h3::after {
+  content: none;
+}
+
+body.model-manager-page .touch-config-content {
+  color: var(--nk-ink);
+  scrollbar-color: var(--nk-line-strong) transparent;
+}
+
+body.model-manager-page .touch-config-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+body.model-manager-page .touch-config-content::-webkit-scrollbar-thumb {
+  background: var(--nk-line-strong);
+}
+
+body.model-manager-page .touch-config-content::-webkit-scrollbar-thumb:hover {
+  background: var(--nk-ink-3);
+}
+
+body.model-manager-page .touch-config-window .hitarea-item {
+  background: var(--nk-surface-2);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+}
+
+body.model-manager-page .touch-config-window .hitarea-item::before {
+  background: var(--nk-primary);
+}
+
+body.model-manager-page .touch-config-window .hitarea-title {
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-md);
+  font-weight: 500;
+}
+
+body.model-manager-page .touch-config-window .hitarea-label {
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+
+body.model-manager-page .touch-config-window .multiselect-header {
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  color: var(--nk-ink);
+}
+
+body.model-manager-page .touch-config-window .multiselect-header:hover {
+  border-color: var(--nk-primary);
+}
+
+body.model-manager-page .touch-config-window .multiselect-header::after {
+  background-image: none;
+  background-color: var(--nk-ink-3);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+}
+
+body.model-manager-page .touch-config-window .multiselect-options {
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  box-shadow: var(--nk-shadow-2);
+  scrollbar-color: var(--nk-line-strong) transparent;
+}
+
+body.model-manager-page .touch-config-window .multiselect-options::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+body.model-manager-page .touch-config-window .multiselect-options::-webkit-scrollbar-thumb {
+  background: var(--nk-line-strong);
+}
+
+body.model-manager-page .touch-config-window .multiselect-item {
+  color: var(--nk-ink);
+}
+
+body.model-manager-page .touch-config-window .multiselect-item:hover {
+  background: var(--nk-primary-soft);
+}
+
+body.model-manager-page .touch-config-window .multiselect-item input[type="checkbox"] {
+  accent-color: var(--nk-primary);
+}
+
+body.model-manager-page .touch-config-window .selected-tag {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-line);
+}
+
+body.model-manager-page .touch-config-window .multiselect-header .selected-count {
+  background: var(--nk-primary);
+  color: var(--nk-on-lit);
+}
+
+body.model-manager-page .touch-config-window .hitarea-btn {
+  border-radius: var(--nk-r-pill);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+}
+
+body.model-manager-page .touch-config-window .hitarea-btn-primary {
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+}
+
+body.model-manager-page .touch-config-window .hitarea-btn-secondary {
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  border: 1px solid var(--nk-line-strong);
+}
+
+body.model-manager-page .touch-config-window .hitarea-btn-secondary:hover {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+}
+
+body.model-manager-page .touch-config-window .hitarea-btn-danger {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  border: 1px solid var(--nk-danger);
+}
+
+body.model-manager-page .touch-config-window .hitarea-btn-danger:hover {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink);
+}
+
+body.model-manager-page .touch-config-window .hitarea-icon-btn,
+body.model-manager-page .touch-config-window .touch-custom-name-input {
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line-strong);
+  color: var(--nk-ink);
+}
+
+body.model-manager-page .touch-config-window .hitarea-icon-btn:hover {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+}
+
+body.model-manager-page .touch-config-window .hitarea-icon-btn-danger {
+  color: var(--nk-danger);
+}
+
+body.model-manager-page .touch-config-window .touch-confirm-message {
+  color: var(--nk-ink);
+}
+
+body.model-manager-page .touch-config-window .touch-custom-name-input:focus {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+body.model-manager-page .touch-config-window .touch-custom-preview-wrap {
+  border-color: var(--nk-line-strong);
+  background-color: var(--nk-surface-2);
+  background-image:
+    linear-gradient(var(--nk-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--nk-line) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+body.model-manager-page .touch-config-window .touch-custom-model-bounds {
+  border-color: var(--nk-primary);
+}
+
+body.model-manager-page .touch-config-window .touch-custom-selection {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+  box-shadow: inset 0 0 0 1px var(--nk-highlight);
+}
+
+body.model-manager-page .touch-config-window .touch-custom-hover-label {
+  background: var(--nk-surface-solid);
+  border-color: var(--nk-line-strong);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
+}
+
+body.model-manager-page .touch-config-window .touch-custom-resize-handle {
+  background: var(--nk-surface-solid);
+  border-color: var(--nk-primary);
+}
+
+body.model-manager-page .touch-config-window .touch-custom-status {
+  color: var(--nk-danger);
+}
+
+body.model-manager-page #touch-set-save-indicator {
+  background: var(--nk-ok);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-shadow-2);
+}
+
+body.nk.model-manager-page #neko-tutorial-skip-btn,
+body.nk.model-manager-page #neko-page-tutorial-skip-btn {
+  background: var(--nk-surface-solid) !important;
+  color: var(--nk-ink);
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
+  font-weight: 500;
+}
+
+body.nk.model-manager-page #neko-tutorial-skip-btn:hover,
+body.nk.model-manager-page #neko-page-tutorial-skip-btn:hover {
+  background: var(--nk-surface-2) !important;
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-primary);
+}
+
 /* ---------- 18. 窄屏响应与无障碍 ---------- */
 @media (max-width: 720px) {
+  body.model-manager-page .mm-page-header {
+    padding: 0 12px;
+    gap: var(--nk-s-2);
+  }
+
+  .mm-header-lead,
+  .mm-header-actions {
+    gap: var(--nk-s-2);
+  }
+
+  body.model-manager-page .nk-page-header__title {
+    flex: 0 1 auto;
+    max-width: 34%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .mm-status-pill {
-    display: none;
+    flex: 1 1 auto;
+    max-width: none;
+    height: 28px;
+    padding: 0 9px;
+    gap: 6px;
   }
 }
 

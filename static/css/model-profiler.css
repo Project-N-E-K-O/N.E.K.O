@@ -176,26 +176,14 @@
   --nk-btn-r: 13px;
 }
 
-/* 调试可视化状态点（纯语义 token，不写死彩虹色） */
+/* 调试可视化状态点（刚体按钮通过 JS 写入 --profiler-dot，与 3D 线框共用单一颜色来源） */
 .profiler-debug-btn::before {
   content: "";
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--nk-ink-3);
+  background: var(--profiler-dot, var(--nk-ink-3));
   flex: none;
-}
-
-.profiler-debug-btn[data-debug="physics-kinematic"]::before {
-  background: var(--nk-warn);
-}
-
-.profiler-debug-btn[data-debug="physics-dynamic"]::before {
-  background: var(--nk-danger);
-}
-
-.profiler-debug-btn[data-debug="physics-mixed"]::before {
-  background: var(--nk-primary);
 }
 
 .profiler-debug-btn[data-debug="ik"]::before {
@@ -216,7 +204,8 @@
 }
 
 .profiler-btn.profiler-debug-active::before {
-  background: currentColor !important;
+  background: var(--profiler-dot, currentColor);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--nk-on-lit) 75%, transparent);
 }
 
 /* ── 区块 ── */
@@ -404,10 +393,12 @@
 
 .profiler-rating-label {
   color: var(--nk-ink-2);
-  flex-shrink: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .profiler-rating-value {
+  flex-shrink: 0;
   font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num);
   font-variant-numeric: tabular-nums;
 }

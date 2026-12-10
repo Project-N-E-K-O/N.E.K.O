@@ -123,6 +123,7 @@ def _mount_model_manager(
 
         if path == "/api/config/page_config":
             payload = {
+                "success": True,
                 "lanlan_name": "小葵",
                 "language": "zh-CN",
                 "autostart_csrf_token": "stellar-csrf-token",
@@ -642,16 +643,29 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
     """Verify all 8 real locale files render with zero truncation or overflow inside the compact sidebar."""
     locales = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
     _mount_model_manager(page, theme="light", model_workshop_enabled=True, viewport=(1280, 820))
+    page.wait_for_function("() => Boolean(window.i18next && window.i18next.isInitialized)", timeout=10000)
 
     failures: dict[str, list] = {}
     for loc in locales:
         report = page.evaluate(
             """async (locale) => {
-                if (window.i18next && window.i18next.language !== locale) {
+                const i18nInitialized = Boolean(window.i18next && window.i18next.isInitialized);
+                if (i18nInitialized && window.i18next.language !== locale) {
                     await window.i18next.changeLanguage(locale);
                 }
+                const hasBundle = Boolean(
+                    i18nInitialized
+                    && typeof window.i18next.hasResourceBundle === 'function'
+                    && window.i18next.hasResourceBundle(locale, 'translation')
+                );
+                const activeLang = i18nInitialized
+                    ? (window.i18next.resolvedLanguage || window.i18next.language)
+                    : null;
                 document.documentElement.lang = locale;
                 if (typeof window.updatePageTexts === 'function') window.updatePageTexts();
+                if (window._profilerUI && typeof window._profilerUI._refreshI18n === 'function') {
+                    window._profilerUI._refreshI18n();
+                }
                 const ec = document.getElementById('emotion-config-group');
                 if (ec) ec.style.display = 'flex';
                 const save = document.getElementById('save-position-btn');
@@ -731,13 +745,18 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
                     issues.push({ label: 'profiler-title-height', height: Math.round(pTitle.height) });
                 }
 
-                // Expand profiler and verify toolbar buttons never clip or exit sidebar
+                // Expand profiler and verify ALL visible primary + debug buttons never clip or exit sidebar
                 const profPanel = document.querySelector('#profiler-mount .profiler-panel');
                 const wasCollapsed = profPanel && profPanel.classList.contains('collapsed');
                 if (wasCollapsed) document.querySelector('#profiler-mount .profiler-header').click();
-                document.querySelectorAll('#profiler-mount .profiler-controls:first-child .profiler-btn').forEach((b) => {
+                let profilerPrimaryMeasured = 0;
+                let profilerDebugMeasured = 0;
+                document.querySelectorAll('#profiler-mount .profiler-btn').forEach((b) => {
                     const r = b.getBoundingClientRect();
-                    if (b.scrollWidth > b.clientWidth + 1 || r.right > sr.right + 1) {
+                    if (r.width < 1 || r.height < 1) return;
+                    if (b.classList.contains('profiler-debug-btn')) profilerDebugMeasured += 1;
+                    else profilerPrimaryMeasured += 1;
+                    if (b.scrollWidth > b.clientWidth + 1 || r.right > sr.right + 1 || r.left < sr.left - 1) {
                         issues.push({ label: 'profiler-btn', text: b.textContent.trim(), sw: Math.round(b.scrollWidth), cw: Math.round(b.clientWidth) });
                     }
                 });
@@ -783,11 +802,389 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
                 vrmLight.style.display = prevLight;
                 mmdSec.style.display = prevMmd;
 
-                return { issues };
+                return {
+                    i18nInitialized,
+                    hasBundle,
+                    activeLang,
+                    profilerPrimaryMeasured,
+                    profilerDebugMeasured,
+                    issues,
+                };
             }""",
             loc,
         )
+        assert report["i18nInitialized"] is True, f"i18next not initialized for {loc}"
+        assert report["hasBundle"] is True, f"missing translation resource bundle for {loc}"
+        assert report["activeLang"] == loc, f"expected active language {loc}, got {report['activeLang']}"
+        assert report["profilerPrimaryMeasured"] >= 4, f"expected >=4 primary profiler buttons measured for {loc}"
+        assert report["profilerDebugMeasured"] >= 6, f"expected >=6 debug profiler buttons measured for {loc}"
         if report["issues"]:
             failures[loc] = report["issues"]
 
     assert failures == {}, f"i18n compact layout issues: {failures}"
+
+
+@pytest.mark.frontend
+def test_model_manager_dark_theme_touch_config_and_skip_button(page: Page) -> None:
+    """Verify touch-config modal and tutorial skip button follow dark and blackgold tokens instead of staying white."""
+    _mount_model_manager(page, theme="dark", model_workshop_enabled=True)
+
+    def _parse_rgba(css_color: str) -> tuple[int, int, int, float]:
+        nums = [float(x) for x in re.findall(r"[\d.]+", css_color)]
+        if css_color.startswith("color("):
+            a = nums[3] if len(nums) > 3 else 1.0
+            return (round(nums[0] * 255), round(nums[1] * 255), round(nums[2] * 255), a)
+        a = nums[3] if len(nums) > 3 else 1.0
+        return (int(nums[0]), int(nums[1]), int(nums[2]), a)
+
+    page.evaluate(
+        """() => {
+            createTouchConfigFloatingWindow({ title: 'Touch Config', content: '<div class="hitarea-item"><div class="hitarea-title">Head</div></div>' });
+            const skipBtn = document.createElement('button');
+            skipBtn.id = 'neko-tutorial-skip-btn';
+            skipBtn.textContent = 'Skip';
+            document.body.appendChild(skipBtn);
+        }"""
+    )
+    page.wait_for_selector(".touch-config-window", state="visible", timeout=5000)
+
+    for palette_id in (None, "blackgold"):
+        if palette_id:
+            page.evaluate("(id) => window.nekoTheme.palettes.set(id)", palette_id)
+            page.wait_for_timeout(80)
+        colors = page.evaluate(
+            """() => {
+                const win = document.querySelector('.touch-config-window');
+                const hdr = document.querySelector('.touch-config-header');
+                const skip = document.getElementById('neko-tutorial-skip-btn');
+                return {
+                    winBg: getComputedStyle(win).backgroundColor,
+                    hdrBg: getComputedStyle(hdr).backgroundColor,
+                    skipBg: getComputedStyle(skip).backgroundColor,
+                };
+            }"""
+        )
+        win_r, win_g, win_b, win_a = _parse_rgba(colors["winBg"])
+        assert win_a >= 0.7 and max(win_r, win_g, win_b) < 120, f"{palette_id or 'xinghui'} winBg should be dark surface, got {colors['winBg']}"
+        skip_r, skip_g, skip_b, skip_a = _parse_rgba(colors["skipBg"])
+        assert skip_a >= 0.7 and max(skip_r, skip_g, skip_b) < 120, f"{palette_id or 'xinghui'} skipBg should be dark surface, got {colors['skipBg']}"
+        # Header sits over the dark touch-config-window: either dark solid or low-alpha tint (--nk-surface-2).
+        hdr_r, hdr_g, hdr_b, hdr_a = _parse_rgba(colors["hdrBg"])
+        comp_r = round(hdr_r * hdr_a + win_r * (1 - hdr_a))
+        comp_g = round(hdr_g * hdr_a + win_g * (1 - hdr_a))
+        comp_b = round(hdr_b * hdr_a + win_b * (1 - hdr_a))
+        assert max(comp_r, comp_g, comp_b) < 120, f"{palette_id or 'xinghui'} composited hdrBg should be dark, got {colors['hdrBg']} over {colors['winBg']}"
+
+
+@pytest.mark.frontend
+def test_model_manager_live2d_tutorial_reveals_persistent_disclosure(page: Page) -> None:
+    """Verify Live2D tutorial expands #persistent-disclosure before filtering steps so step 4 is never skipped."""
+    _mount_model_manager(page, theme="light", model_workshop_enabled=True)
+    result = page.evaluate(
+        """() => {
+            const disclosure = document.getElementById('persistent-disclosure');
+            const initiallyOpen = Boolean(disclosure && disclosure.open);
+            let capturedSteps = [];
+            let destroyHandler = null;
+            window.driver = function FakeDriver() {
+                return {
+                    currentStep: 0,
+                    setSteps(steps) { capturedSteps = steps; },
+                    on(evt, fn) { if (evt === 'destroy') destroyHandler = fn; },
+                    start() {},
+                    destroy() { if (destroyHandler) destroyHandler(); },
+                    refresh() {},
+                };
+            };
+            const mgr = window.pageTutorialManager || new window.PageTutorialManager();
+            mgr.currentPage = 'model_manager';
+            mgr.isTutorialRunning = false;
+            window.isInTutorial = false;
+            const started = mgr.startTutorial();
+            const openDuringTutorial = Boolean(disclosure && disclosure.open);
+            const selectors = capturedSteps.map((s) => s.element);
+            mgr.handleTutorialEnd('complete');
+            const openAfterTutorial = Boolean(disclosure && disclosure.open);
+            return { initiallyOpen, started, openDuringTutorial, selectors, openAfterTutorial };
+        }"""
+    )
+    assert result["initiallyOpen"] is False
+    assert result["started"] is True
+    assert result["openDuringTutorial"] is True
+    assert "#persistent-expression-select-btn" in result["selectors"]
+    assert result["openAfterTutorial"] is False
+
+
+@pytest.mark.frontend
+def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: Page) -> None:
+    """Verify keyboard listbox, duplicate selection, delete modal focus/Escape layering, close guard, profiler legend/chart, narrow status, and PNGTuber constraints."""
+    _mount_model_manager(page, theme="light", model_workshop_enabled=True, viewport=(1280, 820))
+
+    # 1. Duplicate-named Live2D vs Steam options highlight only the actual selectedIndex option,
+    #    and keyboard navigation selects options + restores focus to trigger button.
+    dropdown_check = page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.innerHTML = '';
+            const opt1 = document.createElement('option');
+            opt1.value = 'mao_pro';
+            opt1.textContent = 'mao_pro';
+            const opt2 = document.createElement('option');
+            opt2.value = 'mao_pro';
+            opt2.textContent = 'mao_pro (Steam)';
+            opt2.dataset.itemId = '12345';
+            const opt3 = document.createElement('option');
+            opt3.value = 'xiaokui_custom';
+            opt3.textContent = 'xiaokui_custom';
+            sel.append(opt1, opt2, opt3);
+            sel.selectedIndex = 1;
+            const btn = document.getElementById('live2d-model-select-btn');
+            btn.focus();
+            btn.click();
+            const dd = document.getElementById('live2d-model-dropdown');
+            const items = Array.from(dd.querySelectorAll('.dropdown-item'));
+            const selectedFlags = items.map((el) => el.getAttribute('aria-selected'));
+            const role = dd.getAttribute('role');
+            const focusedIdxAfterOpen = items.indexOf(document.activeElement);
+            return { role, selectedFlags, focusedIdxAfterOpen };
+        }"""
+    )
+    assert dropdown_check["role"] == "listbox"
+    assert dropdown_check["selectedFlags"] == ["false", "true", "false"]
+    assert dropdown_check["focusedIdxAfterOpen"] == 1
+
+    # ArrowDown moves to option 2, Enter selects it and restores focus to trigger button
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    after_select = page.evaluate(
+        """() => ({
+            value: document.getElementById('model-select').value,
+            selectedIndex: document.getElementById('model-select').selectedIndex,
+            dropdownHidden: document.getElementById('live2d-model-dropdown').style.display === 'none',
+            activeId: document.activeElement?.id,
+        })"""
+    )
+    assert after_select == {
+        "value": "xiaokui_custom",
+        "selectedIndex": 2,
+        "dropdownHidden": True,
+        "activeId": "live2d-model-select-btn",
+    }
+
+    # ArrowDown on trigger opens dropdown; Escape closes and returns focus to trigger
+    page.keyboard.press("ArrowDown")
+    page.wait_for_selector("#live2d-model-select-wrapper.is-open #live2d-model-dropdown", state="visible")
+    page.keyboard.press("Escape")
+    after_esc = page.evaluate(
+        """() => ({
+            dropdownHidden: document.getElementById('live2d-model-dropdown').style.display === 'none',
+            activeId: document.activeElement?.id,
+        })"""
+    )
+    assert after_esc == {"dropdownHidden": True, "activeId": "live2d-model-select-btn"}
+
+    # 2. Delete modal focus management & Escape layering with common_dialogs confirm overlay
+    page.locator("#delete-model-btn").focus()
+    page.locator("#delete-model-btn").click()
+    page.wait_for_selector("#delete-model-modal.show .model-item", state="visible", timeout=5000)
+    assert page.evaluate("() => document.getElementById('delete-model-modal').contains(document.activeElement)") is True
+    page.locator('#user-model-list .model-item input[type="checkbox"]').first.click(force=True)
+    page.locator("#confirm-delete-btn").click()
+    page.wait_for_selector(".modal-overlay", state="visible", timeout=5000)
+    # Pressing Escape closes ONLY the top-level confirm dialog, keeping delete-model-modal open and selection intact
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".modal-overlay", state="detached", timeout=5000)
+    assert page.evaluate(
+        """() => ({
+            deleteModalStillOpen: document.getElementById('delete-model-modal').classList.contains('show'),
+            confirmStillEnabled: !document.getElementById('confirm-delete-btn').disabled,
+        })"""
+    ) == {"deleteModalStillOpen": True, "confirmStillEnabled": True}
+    # Pressing Escape again closes delete-model-modal and restores focus to #delete-model-btn
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => !document.getElementById('delete-model-modal').classList.contains('show')", timeout=3000)
+    assert page.evaluate("() => document.activeElement?.id") == "delete-model-btn"
+
+    # 3. Header close button routes through unsaved-changes guard and blocks close on cancel
+    page.evaluate(
+        """() => {
+            window._closeHostCalls = 0;
+            window.nekoHost = { closeWindow: async () => { window._closeHostCalls += 1; return { ok: true }; } };
+            window.hasUnsavedChanges = true;
+            window._savedModelSnapshot = null;
+        }"""
+    )
+    page.locator('[data-neko-window-control="close"]').click()
+    page.wait_for_selector(".modal-overlay", state="visible", timeout=5000)
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".modal-overlay", state="detached", timeout=5000)
+    assert page.evaluate("() => ({ hostCalls: window._closeHostCalls, stillDirty: window.hasUnsavedChanges })") == {
+        "hostCalls": 0,
+        "stillDirty": True,
+    }
+    page.evaluate("() => { window.hasUnsavedChanges = false; }")
+
+    # 4. Profiler chart width fits container content box & rigidbody debug dots match 3D wireframe colors
+    page.locator("#profiler-mount .profiler-header").click()
+    page.wait_for_selector("#profiler-mount .profiler-panel:not(.collapsed) .profiler-body", state="visible")
+    profiler_checks = page.evaluate(
+        """() => {
+            window._profilerUI._resizeChart();
+            const container = document.querySelector('#profiler-mount .profiler-chart-container');
+            const canvas = document.querySelector('#profiler-mount .profiler-chart');
+            const cs = getComputedStyle(container);
+            const contentW = container.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+            const canvasCssW = parseFloat(canvas.style.width);
+            const dotChecks = Object.entries(ModelProfilerUI.PHYSICS_DEBUG_COLORS).map(([key, entry]) => {
+                const btn = document.querySelector(`#profiler-mount [data-debug="${key}"]`);
+                const idleBg = getComputedStyle(btn, '::before').backgroundColor;
+                btn.classList.add('profiler-debug-active');
+                const activeBg = getComputedStyle(btn, '::before').backgroundColor;
+                btn.classList.remove('profiler-debug-active');
+                const probe = document.createElement('span');
+                probe.style.color = entry.css;
+                document.body.appendChild(probe);
+                const expected = getComputedStyle(probe).color;
+                probe.remove();
+                return { key, idleMatch: idleBg === expected, activeMatch: activeBg === expected };
+            });
+            return { canvasFitsContent: canvasCssW <= contentW + 0.5 && canvasCssW >= contentW - 1.5, dotChecks };
+        }"""
+    )
+    assert profiler_checks["canvasFitsContent"] is True
+    for item in profiler_checks["dotChecks"]:
+        assert item["idleMatch"] is True and item["activeMatch"] is True, item
+
+    # 4b. Russian profiler rating labels wrap cleanly inside 2-column rating grid without overflow
+    rating_wrap = page.evaluate(
+        """() => {
+            const box = document.querySelector('#profiler-mount [data-section="assessment"]');
+            const prev = box.innerHTML;
+            box.innerHTML = '<div class="profiler-rating-grid">'
+                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Граней (треугольники)</span><span class="profiler-rating-value">OK</span></div>'
+                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Материалы</span><span class="profiler-rating-value">12</span></div>'
+                + '</div>';
+            const card = box.querySelector('.profiler-rating-item');
+            const lbl = card.querySelector('.profiler-rating-label');
+            const cr = card.getBoundingClientRect();
+            const lr = lbl.getBoundingClientRect();
+            const flexShrink = getComputedStyle(lbl).flexShrink;
+            const noOverflow = card.scrollWidth <= card.clientWidth + 1 && lr.right <= cr.right + 1;
+            box.innerHTML = prev;
+            return { flexShrink, noOverflow };
+        }"""
+    )
+    assert rating_wrap["flexShrink"] != "0"
+    assert rating_wrap["noOverflow"] is True
+    page.locator("#profiler-mount .profiler-header").click()
+
+    # 4c. Voice-mode rejection keeps active tab on live2d, restores focus on arrow-key switch, and warns via status dot
+    voice_mode_hits = 0
+
+    def _voice_mode_blocked(route):
+        nonlocal voice_mode_hits
+        voice_mode_hits += 1
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"success": True, "is_voice_mode": True, "is_current": True}),
+        )
+
+    page.route("**/api/characters/catgirl/*/voice_mode_status", _voice_mode_blocked)
+    page.locator('[data-model-type-tab="live2d"]').focus()
+    page.keyboard.press("ArrowRight")
+    page.wait_for_function("() => document.querySelector('#status .nk-status-dot')?.classList.contains('nk-status-dot--warn')", timeout=3000)
+    rejected_tab_state = page.evaluate(
+        """() => {
+            const l2d = document.querySelector('[data-model-type-tab="live2d"]');
+            const l3d = document.querySelector('[data-model-type-tab="live3d"]');
+            return {
+                l2dSelected: l2d.getAttribute('aria-selected'),
+                l3dSelected: l3d.getAttribute('aria-selected'),
+                activeTab: document.activeElement?.dataset?.modelTypeTab || null,
+                warnDot: Boolean(document.querySelector('#status .nk-status-dot--warn')),
+            };
+        }"""
+    )
+    assert voice_mode_hits >= 1
+    assert rejected_tab_state == {
+        "l2dSelected": "true",
+        "l3dSelected": "false",
+        "activeTab": "live2d",
+        "warnDot": True,
+    }
+    page.unroute("**/api/characters/catgirl/*/voice_mode_status", _voice_mode_blocked)
+
+    # 4d. Out-of-order voice-mode check responses must not let an earlier live3d switch overwrite a later pngtuber choice
+    pending_voice_routes = []
+
+    def _voice_mode_deferred(route):
+        pending_voice_routes.append(route)
+
+    page.route("**/api/characters/catgirl/*/voice_mode_status", _voice_mode_deferred)
+    page.locator('[data-model-type-tab="live2d"]').focus()
+    page.keyboard.press("ArrowRight")  # triggers live3d (route 0)
+    page.keyboard.press("ArrowRight")  # triggers pngtuber (route 1)
+    page.wait_for_timeout(120)
+    assert len(pending_voice_routes) == 2
+    # Resolve the LATER pngtuber check first, then the EARLIER live3d check
+    pending_voice_routes[1].fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps({"success": True, "is_voice_mode": False, "is_current": False}),
+    )
+    page.wait_for_function("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')", timeout=5000)
+    pending_voice_routes[0].fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps({"success": True, "is_voice_mode": False, "is_current": False}),
+    )
+    page.wait_for_timeout(160)
+    assert page.locator('[data-model-type-tab="pngtuber"]').get_attribute("aria-selected") == "true"
+    assert page.evaluate("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')") is True
+    page.unroute("**/api/characters/catgirl/*/voice_mode_status", _voice_mode_deferred)
+
+    # 5. PNGTuber image viewport constraints & standalone import menu compact width
+    pngtuber_check = page.evaluate(
+        """() => {
+            const img = document.createElement('img');
+            img.className = 'pngtuber-image';
+            document.getElementById('pngtuber-container').appendChild(img);
+            const cs = getComputedStyle(img);
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const maxW = parseFloat(cs.maxWidth);
+            const maxH = parseFloat(cs.maxHeight);
+            img.remove();
+
+            const menu = document.createElement('div');
+            menu.className = 'model-type-dropdown';
+            menu.style.display = 'block';
+            menu.style.position = 'absolute';
+            menu.style.left = '20px';
+            menu.style.top = '100px';
+            menu.style.minWidth = '270px';
+            document.body.appendChild(menu);
+            const mr = menu.getBoundingClientRect();
+            menu.remove();
+            return {
+                imgMaxWOk: Math.abs(maxW - vw * 0.8) <= 2,
+                imgMaxHOk: Math.abs(maxH - vh * 0.92) <= 2,
+                menuCompact: mr.width < 400 && mr.right < vw - 200,
+            };
+        }"""
+    )
+    assert pngtuber_check == {"imgMaxWOk": True, "imgMaxHOk": True, "menuCompact": True}
+
+    # 6. Narrow viewport (<=720px) keeps status live-region visible
+    page.set_viewport_size({"width": 640, "height": 760})
+    page.wait_for_timeout(80)
+    narrow_status = page.evaluate(
+        """() => {
+            const el = document.getElementById('status');
+            const cs = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return { visible: cs.display !== 'none' && r.width > 20 && r.height > 10 };
+        }"""
+    )
+    assert narrow_status["visible"] is True

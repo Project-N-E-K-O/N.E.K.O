@@ -74,6 +74,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (_earlyBackBtn) {
         _earlyBackBtn.addEventListener('click', _earlyBackHandler);
     }
+    window.nekoBeforeWindowClose = () => {
+        if (isModelManagerSettingsWaiting()) {
+            setModelManagerStatusText(getModelManagerSettingsWaitingMessage());
+            return false;
+        }
+        return true;
+    };
 
   try {
     // 更新i18n翻译
@@ -88,11 +95,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         // i18next更新后，重新保护按钮结构（延迟执行，确保函数已定义）
         setTimeout(() => {
             // 保护状态文本结构（如果被 i18n 覆盖）
-            const statusDiv = document.getElementById('status');
-            const statusTextSpan = document.getElementById('status-text');
-            if (!statusTextSpan && statusDiv) {
-                const currentText = statusDiv.textContent || '正在初始化...';
-                statusDiv.innerHTML = `<span class="nk-status-dot nk-status-dot--ok" aria-hidden="true"></span><img src="/static/icons/reminder_icon.png?v=1" alt="" class="reminder-icon"><span id="status-text">${currentText}</span>`;
+            if (typeof ensureStatusDom === 'function') {
+                ensureStatusDom();
             }
             if (typeof updateBackToMainButtonText === 'function') {
                 updateBackToMainButtonText();
@@ -122,13 +126,51 @@ document.addEventListener('DOMContentLoaded', async () => {
     const statusDiv = document.getElementById('status');
     const statusTextSpan = document.getElementById('status-text');
 
-    // 初始化状态文本（保留状态圆点结构）
-    const updateStatusText = (text) => {
-        const currentSpan = document.getElementById('status-text');
-        if (currentSpan) {
-            currentSpan.textContent = text;
-        } else if (statusDiv) {
-            statusDiv.innerHTML = `<span class="nk-status-dot nk-status-dot--ok" aria-hidden="true"></span><img src="/static/icons/reminder_icon.png?v=1" alt="" class="reminder-icon"><span id="status-text">${text}</span>`;
+    const ensureStatusDom = () => {
+        if (!statusDiv) return { dot: null, textSpan: null };
+        let currentSpan = document.getElementById('status-text');
+        let dot = statusDiv.querySelector('.nk-status-dot');
+        if (!currentSpan || !dot) {
+            const fallbackText = (currentSpan ? currentSpan.textContent : statusDiv.textContent) || '正在初始化...';
+            statusDiv.replaceChildren();
+            dot = document.createElement('span');
+            dot.className = 'nk-status-dot nk-status-dot--ok';
+            dot.setAttribute('aria-hidden', 'true');
+            const icon = document.createElement('img');
+            icon.src = '/static/icons/reminder_icon.png?v=1';
+            icon.alt = '';
+            icon.className = 'reminder-icon';
+            currentSpan = document.createElement('span');
+            currentSpan.id = 'status-text';
+            currentSpan.textContent = fallbackText;
+            statusDiv.append(dot, icon, currentSpan);
+        }
+        return { dot, textSpan: currentSpan };
+    };
+
+    const setStatusDotTone = (tone) => {
+        const { dot } = ensureStatusDom();
+        if (!dot) return;
+        dot.classList.remove('nk-status-dot--ok', 'nk-status-dot--warn', 'nk-status-dot--error', 'nk-status-dot--primary');
+        if (tone === 'error') {
+            dot.classList.add('nk-status-dot--error');
+        } else if (tone === 'warn' || tone === 'warning') {
+            dot.classList.add('nk-status-dot--warn');
+        } else if (tone === 'neutral') {
+            // 保留基础 .nk-status-dot 中性色
+        } else {
+            dot.classList.add('nk-status-dot--ok');
+        }
+    };
+
+    // 初始化状态文本（保留状态圆点结构，全程用 textContent 避免 HTML 注入）
+    const updateStatusText = (text, tone) => {
+        const { textSpan } = ensureStatusDom();
+        if (textSpan) {
+            textSpan.textContent = String(text ?? '');
+        }
+        if (tone) {
+            setStatusDotTone(tone);
         }
     };
     // 增强本页所有 .nk-slider 滑块，确保 --p / --p-inv 随交互与程序赋值实时同步
@@ -138,6 +180,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     const modelTypeSeg = document.getElementById('model-type-seg');
+    let modelTypeSwitchSeq = 0;
     const syncModelTypeTabs = (type) => {
         if (!modelTypeSeg) return;
         const normalized = type === 'vrm' || type === 'mmd' ? 'live3d' : (type || 'live2d');
@@ -147,6 +190,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             tab.setAttribute('aria-selected', active ? 'true' : 'false');
             tab.tabIndex = active ? 0 : -1;
         });
+    };
+    const restoreModelTypeTabSelection = () => {
+        syncModelTypeTabs(currentModelType);
+        if (modelTypeSeg && document.activeElement && modelTypeSeg.contains(document.activeElement)) {
+            const activeTab = modelTypeSeg.querySelector('[data-model-type-tab].active');
+            if (activeTab && activeTab !== document.activeElement && typeof activeTab.focus === 'function') {
+                activeTab.focus({ preventScroll: true });
+            }
+        }
     };
     const setUploadStatusTone = (tone) => {
         if (!uploadStatus) return;
@@ -547,8 +599,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const tabs = Array.from(modelTypeSeg.querySelectorAll('[data-model-type-tab]'));
                 const activateTab = (tab) => {
                     const targetType = tab?.dataset?.modelTypeTab;
-                    if (!targetType || targetType === currentModelType) return;
-                    syncModelTypeTabs(targetType);
+                    if (!targetType) return;
+                    if (targetType === currentModelType) {
+                        // 取消任何仍在等待语音检查的旧模型类型切换请求，恢复与当前已提交类型一致的状态
+                        modelTypeSwitchSeq++;
+                        if (modelTypeSelect) modelTypeSelect.value = currentModelType;
+                        syncModelTypeTabs(currentModelType);
+                        return;
+                    }
+                    // 不提前同步活动标签：仅在 switchModelDisplay 真正提交切换后才更新
                     if (modelTypeManager && typeof modelTypeManager.selectItem === 'function') {
                         modelTypeManager.selectItem(targetType);
                     } else if (modelTypeSelect) {
@@ -1119,14 +1178,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     };
 
-    const showStatus = (msg, duration = 0) => {
-        // 更新状态文本（保持图标结构）
-        updateStatusText(msg);
+    const showStatus = (msg, duration = 0, tone = 'ok') => {
+        // 更新状态文本与圆点语义色（保持图标结构）
+        updateStatusText(msg, tone);
         if (duration > 0) {
             setTimeout(() => {
                 if (currentModelInfo) {
                     const modelMsg = t('live2d.currentModel', `当前模型: ${currentModelInfo.name}`, { model: currentModelInfo.name });
-                    updateStatusText(modelMsg);
+                    updateStatusText(modelMsg, 'ok');
                 }
             }, duration);
         }
@@ -1134,7 +1193,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const showSettingsWaitingNotice = () => {
         const message = getModelManagerSettingsWaitingMessage();
-        showStatus(message, 0);
+        showStatus(message, 0, 'warning');
         showModelManagerToast(message, 0, 'loading');
     };
 
@@ -1223,12 +1282,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
 
         if (waiting) {
+            if (typeof DropdownManager !== 'undefined' && typeof DropdownManager.hideAll === 'function') {
+                DropdownManager.hideAll();
+            }
             document.querySelectorAll('#sidebar [id$="-dropdown"]').forEach(dropdown => {
                 if (dropdown instanceof HTMLElement) {
                     dropdown.style.display = 'none';
+                    const wrapper = dropdown.parentElement;
+                    wrapper?.classList.remove('is-open');
+                    const trigger = wrapper?.querySelector('.mm-select-trigger');
+                    trigger?.setAttribute('aria-expanded', 'false');
                 }
             });
-            showStatus(waitingMessage, 0);
+            showStatus(waitingMessage, 0, 'warning');
             showModelManagerToast(waitingMessage, 0, 'loading');
         } else {
             restoreStatusAfterSettingsWaiting();
@@ -1253,7 +1319,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (pixiError) {
         console.error('[模型管理] PIXI 初始化失败:', pixiError);
         const errMsg = (pixiError && typeof pixiError.message === 'string') ? pixiError.message : String(pixiError ?? 'Unknown error');
-        showStatus(t('live2d.pixiInitFailed', `PIXI 初始化失败: ${errMsg}`, { error: errMsg }));
+        showStatus(t('live2d.pixiInitFailed', `PIXI 初始化失败: ${errMsg}`, { error: errMsg }), 0, 'error');
     }
 
     function normalizeLive2DSelectionPath(value) {
@@ -2371,7 +2437,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             sidebar.classList.toggle('mode-vrm', type === 'live3d');
             sidebar.classList.toggle('mode-pngtuber', type === 'pngtuber');
         }
-        syncModelTypeTabs(type);
+        if (typeof syncModelTypeTabs === 'function') {
+            syncModelTypeTabs(type);
+        }
 
         // 更新模型类型按钮文字
         if (modelTypeManager) {
@@ -3108,6 +3176,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let modelTypeChangeHandler = null;
     if (modelTypeSelect) {
         modelTypeChangeHandler = async (e) => {
+            const switchSeq = ++modelTypeSwitchSeq;
             const type = e.target.value;
 
             // 关键修复：自定义下拉会手动 dispatch change，即使值未变也会触发。
@@ -3116,6 +3185,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (modelTypeManager) {
                     modelTypeManager.updateButtonText();
                 }
+                syncModelTypeTabs(currentModelType);
                 return;
             }
 
@@ -3125,21 +3195,42 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (modelTypeManager) {
                     modelTypeManager.updateButtonText();
                 }
+                restoreModelTypeTabSelection();
                 return;
             }
 
-            // 检查语音模式状态
+            // 检查语音模式状态（用 switchSeq 防止早发晚到的异步检查覆盖更新的选择）
             const voiceStatus = await checkVoiceModeStatus();
-            if (voiceStatus.isCurrent && voiceStatus.isVoiceMode) {
-                showStatus(t('live2d.cannotChangeModelInVoiceMode', '语音模式下无法切换模型类型，请先停止语音对话'), 3000);
-                // 恢复之前的选择
+            if (switchSeq !== modelTypeSwitchSeq) {
+                return;
+            }
+            if (savingInProgress) {
                 e.target.value = currentModelType;
+                if (modelTypeManager) {
+                    modelTypeManager.updateButtonText();
+                }
+                restoreModelTypeTabSelection();
+                return;
+            }
+            if (voiceStatus.isCurrent && voiceStatus.isVoiceMode) {
+                showStatus(t('live2d.cannotChangeModelInVoiceMode', '语音模式下无法切换模型类型，请先停止语音对话'), 3000, 'warning');
+                // 恢复之前的选择与活动标签/焦点
+                e.target.value = currentModelType;
+                if (modelTypeManager) {
+                    modelTypeManager.updateButtonText();
+                }
+                restoreModelTypeTabSelection();
                 return;
             }
 
             // 切换时恢复 live3d 子类型（如有保存）
             const restoredSubType = (type === 'live3d') ? (localStorage.getItem('live3dSubType') || '') : '';
-            await switchModelDisplay(type, restoredSubType);
+            const switched = await switchModelDisplay(type, restoredSubType, {
+                isStale: () => switchSeq !== modelTypeSwitchSeq
+            });
+            if (!switched || switchSeq !== modelTypeSwitchSeq) {
+                return;
+            }
 
             // 模型类型本身也是角色模型配置的一部分。切换到 PNGTuber（或从
             // PNGTuber 切走）后，即使自动选中的模型与下拉框当前值相同，仍需
@@ -3316,16 +3407,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateVRMModelDropdown() {
         if (!vrmModelDropdown || !vrmModelSelect) return;
         vrmModelDropdown.innerHTML = '';
-        const options = vrmModelSelect.querySelectorAll('option');
-        options.forEach((option) => {
+        const selectedOption = vrmModelSelect.options[vrmModelSelect.selectedIndex] || null;
+        const options = Array.from(vrmModelSelect.options);
+        options.forEach((option, optionIndex) => {
             // 跳过空值选项（"选择模型"）
             if (!option.value) return;
 
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
             item.setAttribute('role', 'option');
-            item.setAttribute('aria-selected', option.value === vrmModelSelect.value ? 'true' : 'false');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -3358,12 +3453,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const value = item.dataset.value;
-                vrmModelSelect.value = value;
+                vrmModelSelect.selectedIndex = optionIndex;
                 vrmModelSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmModelDropdown.style.display = 'none';
                 vrmModelSelectBtn?.parentElement?.classList.remove('is-open');
                 vrmModelSelectBtn?.setAttribute('aria-expanded', 'false');
+                vrmModelSelectBtn?.focus?.({ preventScroll: true });
             });
             vrmModelDropdown.appendChild(item);
         });
@@ -4444,13 +4539,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateVRMAnimationDropdown() {
         if (!vrmAnimationDropdown || !vrmAnimationSelect) return;
         vrmAnimationDropdown.innerHTML = '';
-        const options = vrmAnimationSelect.querySelectorAll('option');
-        options.forEach((option) => {
+        const selectedOption = vrmAnimationSelect.options[vrmAnimationSelect.selectedIndex] || null;
+        Array.from(vrmAnimationSelect.options).forEach((option, optionIndex) => {
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
             item.setAttribute('role', 'option');
-            item.setAttribute('aria-selected', option.value === vrmAnimationSelect.value ? 'true' : 'false');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -4459,12 +4557,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             item.appendChild(textSpan);
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const value = item.dataset.value;
-                vrmAnimationSelect.value = value;
+                vrmAnimationSelect.selectedIndex = optionIndex;
                 vrmAnimationSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmAnimationDropdown.style.display = 'none';
                 vrmAnimationSelectBtn?.parentElement?.classList.remove('is-open');
                 vrmAnimationSelectBtn?.setAttribute('aria-expanded', 'false');
+                vrmAnimationSelectBtn?.focus?.({ preventScroll: true });
             });
             vrmAnimationDropdown.appendChild(item);
         });
@@ -4723,16 +4821,33 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    function hideMMDModelDropdown({ restoreFocus = false } = {}) {
+        if (!mmdModelDropdown) return;
+        const wasOpen = mmdModelDropdown.style.display === 'block';
+        mmdModelDropdown.style.display = 'none';
+        mmdModelSelectBtn?.parentElement?.classList.remove('is-open');
+        mmdModelSelectBtn?.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && wasOpen && mmdModelSelectBtn && !mmdModelSelectBtn.disabled) {
+            mmdModelSelectBtn.focus({ preventScroll: true });
+        }
+    }
+
     function updateMMDModelDropdown() {
         if (!mmdModelDropdown || !mmdModelSelect) return;
         mmdModelDropdown.innerHTML = '';
-        mmdModelSelect.querySelectorAll('option').forEach(option => {
+        const selectedOption = mmdModelSelect.options[mmdModelSelect.selectedIndex] || null;
+        let hasFocusable = false;
+        Array.from(mmdModelSelect.options).forEach((option, optionIndex) => {
             if (!option.value) return;
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
             item.setAttribute('role', 'option');
-            item.setAttribute('aria-selected', option.value === mmdModelSelect.value ? 'true' : 'false');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
+            if (isSelected) hasFocusable = true;
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -4751,14 +4866,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                mmdModelSelect.value = item.dataset.value;
+                mmdModelSelect.selectedIndex = optionIndex;
                 mmdModelSelect.dispatchEvent(new Event('change', { bubbles: true }));
-                mmdModelDropdown.style.display = 'none';
-                mmdModelSelectBtn?.parentElement?.classList.remove('is-open');
-                mmdModelSelectBtn?.setAttribute('aria-expanded', 'false');
+                hideMMDModelDropdown({ restoreFocus: true });
             });
             mmdModelDropdown.appendChild(item);
         });
+        if (!hasFocusable) {
+            const firstItem = mmdModelDropdown.querySelector('.dropdown-item[role="option"]');
+            if (firstItem) firstItem.tabIndex = 0;
+        }
     }
 
     function updateMMDModelSelectButtonText() {
@@ -4832,12 +4949,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateMMDAnimationDropdown() {
         if (!mmdAnimationDropdown || !mmdAnimationSelect) return;
         mmdAnimationDropdown.innerHTML = '';
-        mmdAnimationSelect.querySelectorAll('option').forEach(option => {
+        const selectedOption = mmdAnimationSelect.options[mmdAnimationSelect.selectedIndex] || null;
+        Array.from(mmdAnimationSelect.options).forEach((option, optionIndex) => {
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
             item.setAttribute('role', 'option');
-            item.setAttribute('aria-selected', option.value === mmdAnimationSelect.value ? 'true' : 'false');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -4846,11 +4967,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             item.appendChild(textSpan);
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                mmdAnimationSelect.value = item.dataset.value;
+                mmdAnimationSelect.selectedIndex = optionIndex;
                 mmdAnimationSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 mmdAnimationDropdown.style.display = 'none';
                 mmdAnimationSelectBtn?.parentElement?.classList.remove('is-open');
                 mmdAnimationSelectBtn?.setAttribute('aria-expanded', 'false');
+                mmdAnimationSelectBtn?.focus?.({ preventScroll: true });
             });
             mmdAnimationDropdown.appendChild(item);
         });
@@ -4859,6 +4981,79 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateMMDAnimationSelectButtonText() {
         if (mmdAnimationManager) {
             mmdAnimationManager.updateButtonText();
+        }
+    }
+
+    // ======================== 删除对话框焦点与叠层管理 ========================
+    const deleteModalTriggerMap = new WeakMap();
+
+    function hasTopLevelOverlayModal() {
+        return Boolean(document.querySelector('.modal-overlay'));
+    }
+
+    function getDeleteModalFocusables(modal) {
+        if (!modal || typeof modal.querySelectorAll !== 'function') return [];
+        const selector = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+        return Array.from(modal.querySelectorAll(selector)).filter((el) => {
+            if (!el || el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+            if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false;
+            return true;
+        });
+    }
+
+    function focusDeleteModal(modal) {
+        if (!modal) return;
+        const focusables = getDeleteModalFocusables(modal);
+        const target = focusables[0] || modal.querySelector?.('.mm-modal-card') || modal;
+        if (target && typeof target.focus === 'function') {
+            target.focus({ preventScroll: true });
+        }
+    }
+
+    function ensureDeleteModalFocus(modal) {
+        if (!modal || !modal.classList?.contains('show') || hasTopLevelOverlayModal()) return;
+        const active = document.activeElement;
+        if (active && modal.contains(active) && !active.disabled) return;
+        focusDeleteModal(modal);
+    }
+
+    function openDeleteModalFocus(modal, fallbackTrigger) {
+        if (!modal) return;
+        const active = document.activeElement;
+        if (!deleteModalTriggerMap.has(modal)) {
+            const trigger = (active && active !== document.body && !modal.contains(active))
+                ? active
+                : (fallbackTrigger || null);
+            if (trigger) deleteModalTriggerMap.set(modal, trigger);
+        }
+        focusDeleteModal(modal);
+    }
+
+    function closeDeleteModalFocus(modal, fallbackTrigger, wasOpen = true) {
+        if (!modal) return;
+        const savedTrigger = deleteModalTriggerMap.get(modal) || fallbackTrigger || null;
+        deleteModalTriggerMap.delete(modal);
+        if (!wasOpen || hasTopLevelOverlayModal()) return;
+        const candidates = [savedTrigger, fallbackTrigger];
+        for (const el of candidates) {
+            if (
+                el
+                && el.isConnected !== false
+                && !el.disabled
+                && typeof el.focus === 'function'
+            ) {
+                el.focus({ preventScroll: true });
+                return;
+            }
+        }
+    }
+
+    function syncDeleteModalFocusAfterConfirm(modal, fallbackTrigger) {
+        if (!modal) return;
+        if (modal.classList?.contains('show')) {
+            ensureDeleteModalFocus(modal);
+        } else {
+            closeDeleteModalFocus(modal, fallbackTrigger, true);
         }
     }
 
@@ -4878,15 +5073,18 @@ document.addEventListener('DOMContentLoaded', async () => {
             deleteMMDModelModal.classList.add('show');
             selectedDeleteMMDModels.clear();
             updateConfirmDeleteMMDButton();
+            openDeleteModalFocus(deleteMMDModelModal, deleteMMDModelBtn);
             loadMMDUserModels();
         }
     }
 
     function hideDeleteMMDModelModal() {
         if (deleteMMDModelModal) {
+            const wasOpen = deleteMMDModelModal.classList.contains('show');
             deleteMMDModelModal.classList.remove('show');
             deleteMMDModelModal.style.removeProperty('display');
             selectedDeleteMMDModels.clear();
+            closeDeleteModalFocus(deleteMMDModelModal, deleteMMDModelBtn, wasOpen);
         }
     }
 
@@ -4972,7 +5170,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             '删除MMD模型',
             { danger: true }
         );
-        if (!confirmDelete) return;
+        if (!confirmDelete) {
+            syncDeleteModalFocusAfterConfirm(deleteMMDModelModal, deleteMMDModelBtn);
+            return;
+        }
 
         if (confirmDeleteMMDBtn) {
             confirmDeleteMMDBtn.disabled = true;
@@ -5007,10 +5208,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         await loadMMDModels();
 
         if (successCount > 0) {
-            showStatus(`成功删除 ${successCount} 个MMD模型${failCount > 0 ? `，${failCount} 个失败` : ''}`, 3000);
+            showStatus(`成功删除 ${successCount} 个MMD模型${failCount > 0 ? `，${failCount} 个失败` : ''}`, 3000, failCount > 0 ? 'warning' : 'ok');
         } else if (failCount > 0) {
-            showStatus(`删除失败: ${failCount} 个模型`, 3000);
+            showStatus(`删除失败: ${failCount} 个模型`, 3000, 'error');
         }
+        syncDeleteModalFocusAfterConfirm(deleteMMDModelModal, deleteMMDModelBtn);
     }
 
     if (deleteMMDModelBtn) {
@@ -5041,15 +5243,18 @@ document.addEventListener('DOMContentLoaded', async () => {
             deleteMMDAnimationModal.classList.add('show');
             selectedDeleteMMDAnimations.clear();
             updateConfirmDeleteMMDAnimationButton();
+            openDeleteModalFocus(deleteMMDAnimationModal, deleteMmdAnimationBtn);
             loadMMDUserAnimations();
         }
     }
 
     function hideDeleteMMDAnimationModal() {
         if (deleteMMDAnimationModal) {
+            const wasOpen = deleteMMDAnimationModal.classList.contains('show');
             deleteMMDAnimationModal.classList.remove('show');
             deleteMMDAnimationModal.style.removeProperty('display');
             selectedDeleteMMDAnimations.clear();
+            closeDeleteModalFocus(deleteMMDAnimationModal, deleteMmdAnimationBtn, wasOpen);
         }
     }
 
@@ -5123,7 +5328,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             t('live2d.mmdAnimation.deleteConfirmTitle', '删除VMD动画'),
             { danger: true }
         );
-        if (!confirmDelete) return;
+        if (!confirmDelete) {
+            syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal, deleteMmdAnimationBtn);
+            return;
+        }
 
         if (confirmDeleteMMDAnimationBtn) {
             confirmDeleteMMDAnimationBtn.disabled = true;
@@ -5191,10 +5399,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             const msg = failCount > 0 
                 ? t('live2d.mmdAnimation.deletePartialSuccess', '成功删除 {{count}} 个VMD动画，{{failed}} 个失败', { count: successCount, failed: failCount })
                 : t('live2d.mmdAnimation.deleteSuccess', '成功删除 {{count}} 个VMD动画', { count: successCount });
-            showStatus(msg, 3000);
+            showStatus(msg, 3000, failCount > 0 ? 'warning' : 'ok');
         } else if (failCount > 0) {
-            showStatus(t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount }), 3000);
+            showStatus(t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount }), 3000, 'error');
         }
+        syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal, deleteMmdAnimationBtn);
     }
 
     if (deleteMmdAnimationBtn) {
@@ -5688,12 +5897,117 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // MMD 模型下拉按钮点击事件
-    if (mmdModelSelectBtn) {
-        mmdModelSelectBtn.addEventListener('click', () => {
-            if (!mmdModelDropdown) return;
-            const isOpen = mmdModelDropdown.style.display !== 'none';
-            mmdModelDropdown.style.display = isOpen ? 'none' : 'block';
+    // MMD 模型下拉按钮点击与键盘交互（同步 .is-open / aria-expanded 与 DropdownManager 互斥）
+    if (mmdModelSelectBtn && mmdModelDropdown) {
+        mmdModelSelectBtn.setAttribute('aria-haspopup', 'listbox');
+        mmdModelSelectBtn.setAttribute('aria-expanded', 'false');
+        if (mmdModelDropdown.id) {
+            mmdModelSelectBtn.setAttribute('aria-controls', mmdModelDropdown.id);
+        }
+        mmdModelDropdown.setAttribute('role', 'listbox');
+        if (mmdModelSelectBtn.id) {
+            mmdModelDropdown.setAttribute('aria-labelledby', mmdModelSelectBtn.id);
+        }
+
+        const focusMmdOptionAt = (items, index) => {
+            if (!items.length) return;
+            const normalized = ((index % items.length) + items.length) % items.length;
+            items.forEach((el, i) => { el.tabIndex = i === normalized ? 0 : -1; });
+            items[normalized].focus({ preventScroll: true });
+            items[normalized].scrollIntoView?.({ block: 'nearest' });
+        };
+
+        const openMmdModelDropdown = (focusTarget = 'selected') => {
+            if (mmdModelSelectBtn.disabled) return;
+            DropdownManager.hideAll();
+            updateMMDModelDropdown();
+            mmdModelDropdown.style.display = 'block';
+            mmdModelSelectBtn.parentElement?.classList.add('is-open');
+            mmdModelSelectBtn.setAttribute('aria-expanded', 'true');
+            const items = Array.from(mmdModelDropdown.querySelectorAll('.dropdown-item[role="option"]'));
+            if (items.length) {
+                let idx = 0;
+                if (focusTarget === 'last') {
+                    idx = items.length - 1;
+                } else if (focusTarget === 'selected') {
+                    const sel = items.findIndex((el) => el.getAttribute('aria-selected') === 'true');
+                    idx = sel >= 0 ? sel : 0;
+                }
+                focusMmdOptionAt(items, idx);
+            }
+        };
+
+        mmdModelSelectBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (mmdModelSelectBtn.disabled) return;
+            const isOpen = mmdModelDropdown.style.display === 'block';
+            if (isOpen) {
+                hideMMDModelDropdown({ restoreFocus: true });
+            } else {
+                openMmdModelDropdown('selected');
+            }
+        });
+
+        mmdModelSelectBtn.addEventListener('keydown', (e) => {
+            if (mmdModelSelectBtn.disabled) return;
+            const isOpen = mmdModelDropdown.style.display === 'block';
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                openMmdModelDropdown(e.key === 'ArrowUp' ? 'last' : 'selected');
+            } else if (e.key === 'Escape' && isOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                hideMMDModelDropdown({ restoreFocus: true });
+            }
+        });
+
+        mmdModelDropdown.addEventListener('keydown', (e) => {
+            const items = Array.from(mmdModelDropdown.querySelectorAll('.dropdown-item[role="option"]'));
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                hideMMDModelDropdown({ restoreFocus: true });
+                return;
+            }
+            if (e.key === 'Tab') {
+                hideMMDModelDropdown({ restoreFocus: false });
+                return;
+            }
+            if (!items.length) return;
+            const idx = items.indexOf(document.activeElement);
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                e.stopPropagation();
+                focusMmdOptionAt(items, idx >= 0 ? idx + 1 : 0);
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                focusMmdOptionAt(items, idx >= 0 ? idx - 1 : items.length - 1);
+            } else if (e.key === 'Home') {
+                e.preventDefault();
+                e.stopPropagation();
+                focusMmdOptionAt(items, 0);
+            } else if (e.key === 'End') {
+                e.preventDefault();
+                e.stopPropagation();
+                focusMmdOptionAt(items, items.length - 1);
+            } else if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                const target = idx >= 0 ? items[idx] : items[0];
+                if (target) target.click();
+            }
+        });
+
+        if (typeof DropdownManager !== 'undefined' && typeof DropdownManager.registerExternalHide === 'function') {
+            DropdownManager.registerExternalHide(() => hideMMDModelDropdown({ restoreFocus: false }));
+        }
+
+        document.addEventListener('click', (e) => {
+            if (!mmdModelSelectBtn.contains(e.target) && !mmdModelDropdown.contains(e.target)) {
+                hideMMDModelDropdown({ restoreFocus: false });
+            }
         });
     }
 
@@ -5742,13 +6056,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     function updateVRMExpressionDropdown() {
         if (!vrmExpressionDropdown || !vrmExpressionSelect) return;
         vrmExpressionDropdown.innerHTML = '';
-        const options = vrmExpressionSelect.querySelectorAll('option');
-        options.forEach((option) => {
+        const selectedOption = vrmExpressionSelect.options[vrmExpressionSelect.selectedIndex] || null;
+        Array.from(vrmExpressionSelect.options).forEach((option, optionIndex) => {
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
             item.setAttribute('role', 'option');
-            item.setAttribute('aria-selected', option.value === vrmExpressionSelect.value ? 'true' : 'false');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -5757,12 +6074,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             item.appendChild(textSpan);
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const value = item.dataset.value;
-                vrmExpressionSelect.value = value;
+                vrmExpressionSelect.selectedIndex = optionIndex;
                 vrmExpressionSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmExpressionDropdown.style.display = 'none';
                 vrmExpressionSelectBtn?.parentElement?.classList.remove('is-open');
                 vrmExpressionSelectBtn?.setAttribute('aria-expanded', 'false');
+                vrmExpressionSelectBtn?.focus?.({ preventScroll: true });
             });
             vrmExpressionDropdown.appendChild(item);
         });
@@ -8280,7 +8597,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             }
 
-            const features = buildEmotionManagerWindowFeatures();
+            const features = typeof buildEmotionManagerWindowFeatures === 'function'
+                ? buildEmotionManagerWindowFeatures()
+                : 'width=760,height=640,resizable=yes,scrollbars=yes';
             if (winName === 'vrmEmotionManager') {
                 openVrmEmotionManagerWindow(url, winName, features);
             } else if (typeof window.openOrFocusWindow === 'function') {
@@ -8291,16 +8610,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // 返回主页/关闭按钮 — 移除早期安全网处理器，由完整逻辑接管
+    // 返回主页/关闭按钮 — 移除早期安全网处理器，由完整逻辑接管（与页头关闭按钮共用未保存更改守卫）
     if (_earlyBackBtn && _earlyBackHandler) {
         _earlyBackBtn.removeEventListener('click', _earlyBackHandler);
     }
-    backToMainBtn.addEventListener('click', async () => {
+
+    async function confirmLeaveModelManager() {
         if (isModelManagerSettingsWaiting()) {
             const message = getModelManagerSettingsWaitingMessage();
-            showStatus(message, 0);
+            showStatus(message, 0, 'warning');
             showModelManagerToast(message, 0, 'loading');
-            return;
+            return false;
         }
         // 退出前：比对当前设置和已保存快照，完全一致则视为无更改
         if (window.hasUnsavedChanges && window._savedModelSnapshot && !window._modelManagerParameterEditedSinceSave) {
@@ -8313,13 +8633,16 @@ document.addEventListener('DOMContentLoaded', async () => {
             const title = t('dialogs.confirmLeave', '确认离开');
             const confirmLeave = await showConfirm(message, title, { danger: true });
             if (!confirmLeave) {
-                return; // 用户取消，不离开
+                return false; // 用户取消，不离开
             }
             // 用户确认离开，重置未保存状态，避免被 beforeunload 拦截
             window.hasUnsavedChanges = false;
             await clearPendingParameterEditorSaveState();
         }
+        return true;
+    }
 
+    async function prepareModelManagerExit() {
         // 如果处于全屏状态，先退出全屏
         if (isFullscreen()) {
             try {
@@ -8330,37 +8653,68 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        // 根据窗口类型执行不同的操作
-        const isPopupWindow = isModelManagerPopupWindow();
-        if (isPopupWindow) {
-            // 如果是弹出窗口：只有在本页确实保存过设置时才刷新主界面模型
-            // 否则不触发重载，避免“退出即复位/回默认模型”
-            if (window._modelManagerHasSaved) {
-                // 发送前确保 lanlan_name 已解析并缓存，避免主界面按角色过滤时因空值丢弃消息
-                if (!window._modelManagerLanlanName || window._modelManagerLanlanName.trim() === '') {
-                    try {
-                        const resolvedLanlanName = await getLanlanName();
-                        if (resolvedLanlanName && resolvedLanlanName.trim() !== '') {
-                            window._modelManagerLanlanName = resolvedLanlanName;
-                        }
-                    } catch (e) {
-                        console.warn('[模型管理] 获取 lanlan_name 失败，跳过缓存:', e);
+        // 如果是弹出窗口：只有在本页确实保存过设置时才刷新主界面模型
+        // 否则不触发重载，避免“退出即复位/回默认模型”
+        if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
+            // 发送前确保 lanlan_name 已解析并缓存，避免主界面按角色过滤时因空值丢弃消息
+            if (!window._modelManagerLanlanName || window._modelManagerLanlanName.trim() === '') {
+                try {
+                    const resolvedLanlanName = await getLanlanName();
+                    if (resolvedLanlanName && resolvedLanlanName.trim() !== '') {
+                        window._modelManagerLanlanName = resolvedLanlanName;
                     }
-                }
-
-                if (window._modelManagerLanlanName && window._modelManagerLanlanName.trim() !== '') {
-                    sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerLanlanName || '' });
-                } else {
-                    console.warn('[模型管理] lanlan_name 为空，跳过 reload_model 通知以避免主界面过滤失败');
+                } catch (e) {
+                    console.warn('[模型管理] 获取 lanlan_name 失败，跳过缓存:', e);
                 }
             }
-            // 延迟一点确保消息发送
-            setTimeout(() => {
-                window.close();
-            }, 100);
-        } else {
-            // 如果是主窗口跳转，直接跳转即可，新页面会自动加载最新配置
-            window.location.href = '/';
+
+            if (window._modelManagerLanlanName && window._modelManagerLanlanName.trim() !== '') {
+                sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerLanlanName || '' });
+            } else {
+                console.warn('[模型管理] lanlan_name 为空，跳过 reload_model 通知以避免主界面过滤失败');
+            }
+        }
+    }
+
+    let _closeGuardInFlight = false;
+    window.nekoBeforeWindowClose = async () => {
+        if (_closeGuardInFlight) return false;
+        _closeGuardInFlight = true;
+        try {
+            if (!(await confirmLeaveModelManager())) {
+                return false;
+            }
+            await prepareModelManagerExit();
+            if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            return true;
+        } finally {
+            _closeGuardInFlight = false;
+        }
+    };
+
+    backToMainBtn.addEventListener('click', async () => {
+        if (_closeGuardInFlight) return;
+        _closeGuardInFlight = true;
+        try {
+            if (!(await confirmLeaveModelManager())) {
+                return;
+            }
+            await prepareModelManagerExit();
+
+            // 根据窗口类型执行不同的操作
+            if (isModelManagerPopupWindow()) {
+                // 延迟一点确保消息发送
+                setTimeout(() => {
+                    window.close();
+                }, 100);
+            } else {
+                // 如果是主窗口跳转，直接跳转即可，新页面会自动加载最新配置
+                window.location.href = '/';
+            }
+        } finally {
+            _closeGuardInFlight = false;
         }
     });
 
@@ -9153,6 +9507,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             deleteModelModal.classList.add('show');
             selectedDeleteModels.clear();
             updateConfirmDeleteButton();
+            if (typeof openDeleteModalFocus === 'function') {
+                openDeleteModalFocus(deleteModelModal, typeof deleteModelBtn !== 'undefined' ? deleteModelBtn : null);
+            }
             return loadUserModels(generation);
         }
     }
@@ -9160,8 +9517,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     function hideDeleteModelModal() {
         deleteModelModalGeneration++;
         if (deleteModelModal) {
+            const wasOpen = deleteModelModal.classList.contains('show');
             deleteModelModal.classList.remove('show');
             selectedDeleteModels.clear();
+            if (typeof closeDeleteModalFocus === 'function') {
+                closeDeleteModalFocus(deleteModelModal, typeof deleteModelBtn !== 'undefined' ? deleteModelBtn : null, wasOpen);
+            }
         }
     }
 
@@ -9419,7 +9780,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         const title = t('live2d.deleteModelTitle', '删除已导入模型');
         const confirmedModels = [...selectedDeleteModels];
         const confirmDelete = await showConfirm(message, title, { danger: true });
-        if (!confirmDelete || generation !== deleteModelModalGeneration) return;
+        if (!confirmDelete || generation !== deleteModelModalGeneration) {
+            if (!confirmDelete && generation === deleteModelModalGeneration && typeof syncDeleteModalFocusAfterConfirm === 'function') {
+                syncDeleteModalFocusAfterConfirm(typeof deleteModelModal !== 'undefined' ? deleteModelModal : null, typeof deleteModelBtn !== 'undefined' ? deleteModelBtn : null);
+            }
+            return;
+        }
 
         confirmDeleteBtn.disabled = true;
         confirmDeleteBtn.textContent = t('live2d.deleting', '删除中...');
@@ -9610,6 +9976,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 全部被拦下：不弹「失败 0 个」误报，但弹窗是唯一持久的结果反馈
             await showAlert(skippedMessage);
         }
+        if (typeof syncDeleteModalFocusAfterConfirm === 'function') {
+            syncDeleteModalFocusAfterConfirm(typeof deleteModelModal !== 'undefined' ? deleteModelModal : null, typeof deleteModelBtn !== 'undefined' ? deleteModelBtn : null);
+        }
     }
 
     if (deleteModelBtn) {
@@ -9650,10 +10019,41 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     document.addEventListener('keydown', (e) => {
-        if (e.key !== 'Escape') return;
-        if (deleteModelModal?.classList.contains('show')) hideDeleteModelModal();
-        if (deleteMMDModelModal?.classList.contains('show')) hideDeleteMMDModelModal();
-        if (deleteMMDAnimationModal?.classList.contains('show')) hideDeleteMMDAnimationModal();
+        // 共享二次确认/提示弹窗（common_dialogs .modal-overlay）在最顶层时，由它独占 Escape 与 Tab
+        if (hasTopLevelOverlayModal()) return;
+        const activeDeleteModal = [
+            { modal: deleteModelModal, hide: hideDeleteModelModal },
+            { modal: deleteMMDModelModal, hide: hideDeleteMMDModelModal },
+            { modal: deleteMMDAnimationModal, hide: hideDeleteMMDAnimationModal },
+        ].find((entry) => entry.modal?.classList.contains('show'));
+        if (!activeDeleteModal) return;
+
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            activeDeleteModal.hide();
+            return;
+        }
+        if (e.key === 'Tab') {
+            const focusables = getDeleteModalFocusables(activeDeleteModal.modal);
+            if (!focusables.length) {
+                e.preventDefault();
+                focusDeleteModal(activeDeleteModal.modal);
+                return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (!activeDeleteModal.modal.contains(active)) {
+                e.preventDefault();
+                (e.shiftKey ? last : first).focus({ preventScroll: true });
+            } else if (e.shiftKey && active === first) {
+                e.preventDefault();
+                last.focus({ preventScroll: true });
+            } else if (!e.shiftKey && active === last) {
+                e.preventDefault();
+                first.focus({ preventScroll: true });
+            }
+        }
     });
 
     // 更新常驻表情选择框

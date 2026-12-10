@@ -13,6 +13,13 @@
  */
 
 class ModelProfilerUI {
+    // 刚体调试按钮图例色点与 3D 线框共用单一颜色来源，确保激活/未激活态都与场景线框一一对应
+    static PHYSICS_DEBUG_COLORS = Object.freeze({
+        'physics-kinematic': Object.freeze({ hex: 0xFF6B35, css: '#FF6B35' }),
+        'physics-dynamic': Object.freeze({ hex: 0xE040FB, css: '#E040FB' }),
+        'physics-mixed': Object.freeze({ hex: 0x448AFF, css: '#448AFF' }),
+    });
+
     /**
      * @param {object} opts
      * @param {HTMLElement} opts.container - 挂载容器
@@ -272,6 +279,10 @@ class ModelProfilerUI {
         `;
 
         this.container.appendChild(panel);
+        Object.entries(ModelProfilerUI.PHYSICS_DEBUG_COLORS).forEach(([debugType, entry]) => {
+            const btn = panel.querySelector(`[data-debug="${debugType}"]`);
+            if (btn) btn.style.setProperty('--profiler-dot', entry.css);
+        });
         this._elements.panel = panel;
         this._elements.badge = panel.querySelector('.profiler-badge');
         this._elements.toggleBtn = panel.querySelector('.profiler-toggle-btn');
@@ -399,8 +410,8 @@ class ModelProfilerUI {
                     return;
                 }
                 const modeMap = { 'physics-kinematic': 0, 'physics-dynamic': 1, 'physics-mixed': 2 };
-                const colorMap = { 'physics-kinematic': 0xFF6B35, 'physics-dynamic': 0xE040FB, 'physics-mixed': 0x448AFF };
-                helper = this._createPhysicsWireframes(mmd, modeMap[type], colorMap[type]);
+                const colorEntry = ModelProfilerUI.PHYSICS_DEBUG_COLORS[type];
+                helper = this._createPhysicsWireframes(mmd, modeMap[type], colorEntry ? colorEntry.hex : 0x448AFF);
             } else if (type === 'ik') {
                 const anim = manager.animationModule;
                 if (anim?.ikSolver?.createHelper) {
@@ -809,9 +820,14 @@ class ModelProfilerUI {
         if (!this._chartCanvas) return;
         const container = this._chartCanvas.parentElement;
         if (!container) return;
-        const rect = container.getBoundingClientRect();
+        const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(container) : null;
+        const padLeft = style ? (parseFloat(style.paddingLeft) || 0) : 0;
+        const padRight = style ? (parseFloat(style.paddingRight) || 0) : 0;
+        const contentWidth = container.clientWidth > 0
+            ? (container.clientWidth - padLeft - padRight)
+            : (container.getBoundingClientRect().width - padLeft - padRight);
         const dpr = window.devicePixelRatio || 1;
-        const w = Math.floor(rect.width - 8); // 减去 padding
+        const w = Math.floor(contentWidth);
         const h = 120;
         if (w > 0) {
             this._chartCanvas.width = w * dpr;
