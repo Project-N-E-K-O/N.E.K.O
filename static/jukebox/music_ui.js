@@ -1648,9 +1648,7 @@
                 if (volumeFill) volumeFill.style.height = (per * 100) + '%';
                 if (volumeHandle) volumeHandle.style.bottom = (per * 100) + '%';
                 if (volumeBtn) {
-                    if (per === 0) volumeBtn.textContent = '🔇';
-                    else if (per < 0.5) volumeBtn.textContent = '🔉';
-                    else volumeBtn.textContent = '🔊';
+                    volumeBtn.innerHTML = getVolumeIconSvg(per);
                 }
             };
             const adjustVolume = (clientY) => {

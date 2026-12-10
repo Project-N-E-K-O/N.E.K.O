@@ -77,7 +77,7 @@
     box-sizing: border-box;
     flex-shrink: 0;
     position: relative;
-    animation: musicBarSlideIn var(--nk-t-base) var(--nk-ease) both;
+    animation: musicBarSlideIn var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 /* 挂载在 React 聊天窗口 composer-panel 内的专用挂载点时，宽度撑满 */

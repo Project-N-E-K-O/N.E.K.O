@@ -245,10 +245,20 @@
             return true;
         }
 
+        function _insertBeforeThemePackage(node) {
+            if (!node) return;
+            var themeLink = document.getElementById('neko-theme-package');
+            if (themeLink && themeLink.parentNode === document.head) {
+                document.head.insertBefore(node, themeLink);
+            } else {
+                document.head.appendChild(node);
+            }
+        }
+
         function _promoteStellarManagerStylesheet() {
             var link = document.getElementById('jukebox-manager-css');
             if (link && link.parentNode === document.head) {
-                document.head.appendChild(link);
+                _insertBeforeThemePackage(link);
             }
         }
 
@@ -343,7 +353,7 @@
             // 注入管理器样式
             var style = document.createElement('style');
             style.textContent = SAM.getStyles();
-            document.head.appendChild(style);
+            _insertBeforeThemePackage(style);
 
             // SAM.getStyles() 在本模板样式之后注入；standalone 需要最后再声明一次
             // 标题栏整块原生拖动和交互元素 no-drag，避免 PC 窗口命中区域被通用样式覆盖。
@@ -413,7 +423,7 @@
                 '  -webkit-app-region: no-drag !important;',
                 '}'
             ].join('\n');
-            document.head.appendChild(standaloneStyle);
+            _insertBeforeThemePackage(standaloneStyle);
             _enhanceStellarManagerWindow(panel);
             _enableManagerBridgeCursorDrag(panel);
 

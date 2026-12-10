@@ -20,7 +20,7 @@ from playwright.sync_api import Page
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = jinja2.Environment(
-    loader=jinja2.FileSystemLoader(str(ROOT / "templates")),
+    loader=jinja2.FileSystemLoader([str(ROOT / "templates"), str(ROOT)]),
     autoescape=jinja2.select_autoescape(["html"]),
 )
 
@@ -243,9 +243,13 @@ IN_PAGE_MUSIC_HARNESS_HTML = """<!DOCTYPE html>
 """
 
 
-def _render_template(template_name: str) -> str:
+def _render_template(template_name: str, *, with_theme_package: bool = False) -> str:
     template = TEMPLATES.get_template(template_name)
-    return template.render(static_asset_version="stellar-test")
+    ctx: dict[str, object] = {"static_asset_version": "stellar-test"}
+    if with_theme_package:
+        ctx["theme_packages_available"] = lambda _req: True
+        ctx["request"] = object()
+    return template.render(**ctx)
 
 
 def _install_common_routes(page: Page, *, html_routes: dict[str, str]) -> None:
@@ -278,6 +282,14 @@ def _install_common_routes(page: Page, *, html_routes: dict[str, str]) -> None:
                 )
                 return
             route.fulfill(status=404, body="not found")
+            return
+
+        if path == "/api/theme-packages/active.css":
+            route.fulfill(
+                status=200,
+                content_type="text/css; charset=utf-8",
+                body="/* test theme package */\n",
+            )
             return
 
         if path in ("/api/jukebox/config", "/api/jukebox/manager/data"):
@@ -670,7 +682,8 @@ def test_jukebox_window_stellar_tokens_and_themes(page: Page, theme: str, palett
                 toolbarSortText: toolbarSortBtn ? toolbarSortBtn.textContent.trim() : null,
                 toolbarSortHasSvg: Boolean(toolbarSortBtn && toolbarSortBtn.querySelector('svg')),
                 toolbarSortAriaLabel: toolbarSortBtn ? (toolbarSortBtn.getAttribute('aria-label') || '').trim() : '',
-                toolbarSortTitle: toolbarSortBtn ? (toolbarSortBtn.getAttribute('title') || '').trim() : '',
+                toolbarSortTooltip: toolbarSortBtn ? (toolbarSortBtn.getAttribute('data-tooltip') || '').trim() : '',
+                toolbarSortNativeTitle: toolbarSortBtn ? toolbarSortBtn.getAttribute('title') : null,
                 toolbarSortWidth: sortRect ? Math.round(sortRect.width) : 0,
                 toolbarSortHeight: sortRect ? Math.round(sortRect.height) : 0,
             };
@@ -683,7 +696,8 @@ def test_jukebox_window_stellar_tokens_and_themes(page: Page, theme: str, palett
     assert chrome["toolbarSortText"] == ""
     assert chrome["toolbarSortHasSvg"] is True
     assert chrome["toolbarSortAriaLabel"] != ""
-    assert chrome["toolbarSortTitle"] != ""
+    assert chrome["toolbarSortTooltip"] != ""
+    assert chrome["toolbarSortNativeTitle"] is None
     assert chrome["toolbarSortWidth"] <= 26 and chrome["toolbarSortHeight"] <= 26
     assert len(chrome["winbtns"]) == 2
     for btn in chrome["winbtns"]:
@@ -725,9 +739,10 @@ def test_jukebox_window_interactions_and_blackgold_shift(page: Page):
     assert first_row.evaluate("row => row.draggable") is False
     assert sort_btn.inner_text().strip() == ""
     locked_aria = (sort_btn.get_attribute("aria-label") or "").strip()
-    locked_title = (sort_btn.get_attribute("title") or "").strip()
+    locked_tooltip = (sort_btn.get_attribute("data-tooltip") or "").strip()
     locked_svg = sort_btn.inner_html()
-    assert locked_aria != "" and locked_title != ""
+    assert locked_aria != "" and locked_tooltip != ""
+    assert sort_btn.get_attribute("title") is None
     # Bidirectional sort arrows (no padlock body rect).
     assert "<rect" not in locked_svg and "M8 6v12" in locked_svg
 
@@ -737,9 +752,10 @@ def test_jukebox_window_interactions_and_blackgold_shift(page: Page):
     assert first_row.evaluate("row => row.draggable") is True
     assert sort_btn.inner_text().strip() == ""
     unlocked_aria = (sort_btn.get_attribute("aria-label") or "").strip()
-    unlocked_title = (sort_btn.get_attribute("title") or "").strip()
+    unlocked_tooltip = (sort_btn.get_attribute("data-tooltip") or "").strip()
     unlocked_svg = sort_btn.inner_html()
-    assert unlocked_aria != locked_aria and unlocked_title != locked_title
+    assert unlocked_aria != locked_aria and unlocked_tooltip != locked_tooltip
+    assert sort_btn.get_attribute("title") is None
     assert unlocked_svg != locked_svg
     assert "<rect" not in unlocked_svg and "M5 13l4 4L19 7" in unlocked_svg
 
@@ -770,6 +786,120 @@ def test_jukebox_window_interactions_and_blackgold_shift(page: Page):
     )
     assert relocked_content == "none"
 
+    # Progress and volume fill CSS variables track non-drag updates (playback timer, volume sync, mute).
+    sync_fills = page.evaluate(
+        """() => {
+            const progressSlider = document.getElementById('jukebox-progress-slider');
+            const volumeTrack = document.querySelector('.jukebox-volume-track');
+            const fakePlayer = { audio: { currentTime: 80, duration: 200, volume: 0.3 } };
+            const origGetPlayer = window.Jukebox.getPlayer;
+            window.Jukebox.getPlayer = () => fakePlayer;
+            try {
+                window.Jukebox._updateProgressDisplay();
+                const progressAfterTick = progressSlider.style.getPropertyValue('--jb-progress').trim();
+
+                window.Jukebox.initVolumeSlider();
+                const volAfterInit = volumeTrack.style.getPropertyValue('--jb-volume').trim();
+
+                window.Jukebox.State.isMuted = false;
+                window.Jukebox.toggleMute();
+                const volAfterMute = volumeTrack.style.getPropertyValue('--jb-volume').trim();
+
+                window.Jukebox.toggleMute();
+                const volAfterUnmute = volumeTrack.style.getPropertyValue('--jb-volume').trim();
+
+                return { progressAfterTick, volAfterInit, volAfterMute, volAfterUnmute };
+            } finally {
+                window.Jukebox.getPlayer = origGetPlayer;
+            }
+        }"""
+    )
+    assert sync_fills["progressAfterTick"] == "40.00%"
+    assert sync_fills["volAfterInit"] == "30.0%"
+    assert sync_fills["volAfterMute"] == "0.0%"
+    assert sync_fills["volAfterUnmute"] == "30.0%"
+
+    # Error styling survives unrelated list/sort updates and clears only on playback status transitions.
+    error_lifecycle = page.evaluate(
+        """() => {
+            const statusEl = document.getElementById('jukebox-status-text');
+            window.Jukebox.showError('Test error');
+            const hasAfterShow = statusEl.classList.contains('is-error');
+            window.Jukebox.updateSongSortLockControls();
+            const hasAfterUnrelated = statusEl.classList.contains('is-error');
+            window.Jukebox.updateStoppedStatus();
+            const hasAfterStop = statusEl.classList.contains('is-error');
+            return { hasAfterShow, hasAfterUnrelated, hasAfterStop };
+        }"""
+    )
+    assert error_lifecycle == {
+        "hasAfterShow": True,
+        "hasAfterUnrelated": True,
+        "hasAfterStop": False,
+    }
+
+    # Folded notice preview updates when language changes dynamically (embedded / non-reload refreshLocale path).
+    preview_before = page.locator(".jukebox-notice-preview").inner_text().strip()
+    page.evaluate(
+        """async () => {
+            const prevStandalone = window.__NEKO_JUKEBOX_STANDALONE__;
+            window.__NEKO_JUKEBOX_STANDALONE__ = false;
+            try {
+                if (typeof window.changeLanguage === 'function') {
+                    await window.changeLanguage('en');
+                }
+            } finally {
+                window.__NEKO_JUKEBOX_STANDALONE__ = prevStandalone;
+            }
+        }"""
+    )
+    page.wait_for_timeout(120)
+    preview_after = page.locator(".jukebox-notice-preview").inner_text().strip()
+    assert preview_after != "" and preview_after != preview_before
+    assert "MMD" in preview_after and "Songs" in page.locator("#jukebox-now-artist").inner_text()
+
+
+@pytest.mark.frontend
+def test_jukebox_and_manager_keep_theme_package_last(page: Page):
+    """Verify stylesheet promotion keeps page CSS after injected legacy styles and before #neko-theme-package."""
+    _install_common_routes(
+        page,
+        html_routes={
+            "/jukebox": _render_template("jukebox.html", with_theme_package=True),
+            "/jukebox/manager": _render_template("jukebox_manager.html", with_theme_package=True),
+        },
+    )
+
+    page.set_viewport_size({"width": 660, "height": 580})
+    page.goto("http://neko.test/jukebox", wait_until="domcontentloaded")
+    page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=10000)
+    jb_order = page.evaluate(
+        """() => {
+            const headChildren = Array.from(document.head.children);
+            const injectedIdx = headChildren.indexOf(document.getElementById('jukebox-styles'));
+            const pageIdx = headChildren.indexOf(document.getElementById('jukebox-window-css'));
+            const themeIdx = headChildren.indexOf(document.getElementById('neko-theme-package'));
+            return { injectedIdx, pageIdx, themeIdx };
+        }"""
+    )
+    assert jb_order["injectedIdx"] >= 0
+    assert jb_order["injectedIdx"] < jb_order["pageIdx"] < jb_order["themeIdx"], f"Unexpected /jukebox head order: {jb_order}"
+
+    page.set_viewport_size({"width": 860, "height": 720})
+    page.goto("http://neko.test/jukebox/manager", wait_until="domcontentloaded")
+    page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
+    mgr_order = page.evaluate(
+        """() => {
+            const headChildren = Array.from(document.head.children);
+            const pageIdx = headChildren.indexOf(document.getElementById('jukebox-manager-css'));
+            const themeIdx = headChildren.indexOf(document.getElementById('neko-theme-package'));
+            const lastStyleIdx = headChildren.reduce((acc, el, idx) => (el.tagName === 'STYLE' ? idx : acc), -1);
+            return { lastStyleIdx, pageIdx, themeIdx };
+        }"""
+    )
+    assert mgr_order["lastStyleIdx"] >= 0
+    assert mgr_order["lastStyleIdx"] < mgr_order["pageIdx"] < mgr_order["themeIdx"], f"Unexpected /jukebox/manager head order: {mgr_order}"
+
 
 @pytest.mark.frontend
 @pytest.mark.parametrize(
@@ -787,6 +917,16 @@ def test_jukebox_manager_stellar_tokens_anti_flat_and_tabs(page: Page, theme: st
     for tab_name in ("songs", "actions", "bindings"):
         page.locator(f'.sam-tab[data-tab="{tab_name}"]').click()
         page.wait_for_timeout(80)
+        aria_states = page.evaluate(
+            """() => Array.from(document.querySelectorAll('.sam-tab')).map((tab) => ({
+                tab: tab.dataset.tab,
+                active: tab.classList.contains('active'),
+                selected: tab.getAttribute('aria-selected'),
+            }))"""
+        )
+        for entry in aria_states:
+            expected = "true" if entry["tab"] == tab_name else "false"
+            assert entry["selected"] == expected, f"tab aria-selected mismatch on {tab_name}: {aria_states}"
         audit = _audit_typography_and_theme(page, theme=theme, root_selector=".jukebox-sam-panel")
         assert audit["fontIssues"] == [], f"/jukebox/manager[{tab_name}] typography ({theme}/{palette}): {audit['fontIssues']}"
         assert audit["colorIssues"] == [], f"/jukebox/manager[{tab_name}] colors ({theme}/{palette}): {audit['colorIssues']}"
@@ -926,6 +1066,7 @@ def test_in_page_music_ui_stellar_tokens_and_interactions(page: Page, theme: str
                 closeBg: closeCs.backgroundColor,
                 closeBorder: parseFloat(closeCs.borderTopWidth),
                 volumeExpanded: bar.querySelector('.music-bar-volume-container').classList.contains('expanded'),
+                animationFillMode: getComputedStyle(bar).animationFillMode,
                 apPlayedBg: getComputedStyle(bar.querySelector('.aplayer-inline-audit .aplayer-played')).backgroundImage,
             };
         }"""
@@ -940,7 +1081,10 @@ def test_in_page_music_ui_stellar_tokens_and_interactions(page: Page, theme: str
     assert _is_transparent_color(details["closeBg"]), f"expected transparent close bg, got {details['closeBg']}"
     assert details["closeBorder"] == 0
     assert details["volumeExpanded"] is True
+    assert details["animationFillMode"] == "backwards"
     assert "linear-gradient" in details["apPlayedBg"]
+    music_ui_src = (ROOT / "static/jukebox/music_ui.js").read_text(encoding="utf-8")
+    assert "volumeBtn.textContent = '🔇'" not in music_ui_src
 
     # Toggle play/pause and verify visual state transitions cleanly.
     page.locator(".music-bar-play").click()
@@ -995,14 +1139,16 @@ def test_jukebox_and_manager_8_locale_no_overflow(page: Page):
                     clipped,
                     sortFits: sr.right <= toolbar.right + 1 && Math.round(sr.width) <= 26 && Math.round(sr.height) <= 26,
                     sortAria: (sortBtn.getAttribute('aria-label') || '').trim(),
-                    sortTitle: (sortBtn.getAttribute('title') || '').trim(),
+                    sortTooltip: (sortBtn.getAttribute('data-tooltip') || '').trim(),
+                    sortNativeTitle: sortBtn.getAttribute('title'),
                 };
             }"""
         )
         assert jb_check["overflow"] is False, f"/jukebox horizontal overflow in {locale}"
         assert jb_check["clipped"] == 0, f"/jukebox header buttons clipped in {locale}"
         assert jb_check["sortFits"] is True, f"/jukebox sort button geometry failed in {locale}: {jb_check}"
-        assert jb_check["sortAria"] != "" and jb_check["sortTitle"] != "", f"/jukebox missing localized label in {locale}"
+        assert jb_check["sortAria"] != "" and jb_check["sortTooltip"] != "", f"/jukebox missing localized label in {locale}"
+        assert jb_check["sortNativeTitle"] is None, f"/jukebox sort button should not set duplicate native title in {locale}"
 
         # 2. /jukebox/manager at narrow desktop width (760x680)
         page.set_viewport_size({"width": 760, "height": 680})
