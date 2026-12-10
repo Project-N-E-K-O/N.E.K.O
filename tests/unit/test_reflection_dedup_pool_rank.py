@@ -2134,3 +2134,32 @@ async def test_synthesis_recovery_only_uses_receipts_from_the_current_scope(tmp_
     assert created[0]['id'] != old['id']
     retained = next(row for row in await engine.aload_reflections(CHAR) if row['id'] == old['id'])
     assert retained['text'] == old['text'] and entry_matches_subject(retained, foreign)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('private_target', [True, False])
+@pytest.mark.parametrize('same_scope', [False, True])
+async def test_only_the_current_scopes_legacy_batch_breaks_a_tie_at_the_synthesis_limit(tmp_path, private_target, same_scope):
+    from config import REFLECTION_SYNTHESIS_FACTS_MAX as limit
+    from memory._reflection.schema import reflection_id_from_facts
+    from memory.scopes import MemorySubject
+
+    group = MemorySubject.group_chat('qq', 'paper')
+    target, foreign = (None, group) if private_target else (group, None)
+    facts = _facts(limit + 1, **(target.as_entry_fields() if target else {}))
+    for index, f in enumerate(facts):
+        f['id'] = f'fact-{limit-index:02}'
+    legacy = reflection_id_from_facts([f['id'] for f in facts[:limit]])
+    receipt_scope = target if same_scope else foreign
+    old = _reflection(legacy, 'Previous batch', status='pending', **(receipt_scope.as_entry_fields() if receipt_scope else {}))
+    _write_json(str(tmp_path), 'facts.json', facts)
+    _write_json(str(tmp_path), 'reflections.json', [old])
+    _, _, engine = _install(str(tmp_path))
+    with _patch_vectors(_FakeEmbeddingService()), _llm({'reflection': 'New local impression', 'entity': 'relationship'}, []):
+        created = await engine.synthesize_reflections(CHAR, subject=target)
+    if same_scope:
+        assert not created
+        rows = _read_json(str(tmp_path), 'facts.json')
+        assert sorted(r['id'] for r in rows if r.get('absorbed')) == sorted(f['id'] for f in facts[:limit])
+    else:
+        assert len(created) == 1 and created[0]['source_fact_ids'] == sorted(f['id'] for f in facts)[:limit]

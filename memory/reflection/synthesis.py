@@ -541,7 +541,7 @@ class SynthesisMixin:
                 # Desktop batches saved before source proofs used insertion order for ties.
                 legacy_id = _reflection_id_from_facts([f['id'] for f in unabsorbed])
                 if not any(isinstance(r, dict) and legacy_id in (r.get('id'), r.get('synthesis_batch_id'))
-                           for r in existing_reflections):
+                           for r in scoped_receipts(existing_reflections)):
                     unabsorbed = sorted(ranked, key=lambda f: (*priority(f), f['id']))[:limit]
         # Sort once, aligning disk fields with _reflection_id_from_facts' sorted input,
         # eliminating sorted-hash/unsorted-storage asymmetry.

@@ -953,7 +953,8 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None, crossin
                     peer_score = min(EVIDENCE_REINFORCEMENT_CAP, peer_meta.get(field, 0))
                     room = (math.inf if min(previous, current_score) > EVIDENCE_REINFORCEMENT_CAP
                             else max(0, EVIDENCE_REINFORCEMENT_CAP - peer_score - other_delta))
-                    crossing = crossing_fact_vote_settlement(old, meta, prior_target, peer_meta)
+                    crossing = (crossing_fact_vote_settlement(old, meta, prior_target, peer_meta)
+                                if key in before and key in shared else None)
                     if crossing is not None:
                         room = crossing[1]
                         if removed and crossing_scores is not None:

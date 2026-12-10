@@ -1213,3 +1213,26 @@ def test_new_chat_on_an_existing_published_vote_deduplicates_a_parallel_fact():
         meta = _find_by_id(merged['entries'], 'r')['metadata']
         assert meta['userFactReinforceCount'] == expected
         assert meta['reinforcement'] == (1 if expected == 2 else 2)
+
+
+def test_absent_vote_target_cannot_settle_a_crossing_from_an_assumed_zero_base():
+    from memory.long_term_sync import merge_reconciled_fact_votes
+
+    def snapshot(fid, points):
+        return {'schemaVersion': 3, 'completedAt': 100, 'evidence': {'retirements': [], 'confirmations': []},
+                'progress': {'a': [], 'b': []}, 'entries': [
+                    {'kind': 'fact', 'subject': 'master', 'id': fid, 'text': fid,
+                     'metadata': {'signalJudged': True, 'sourceMessageIds': ['same-turn']}},
+                    {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Tea',
+                     'metadata': {'reinforcement': points, 'userFactReinforceCount': 1, 'signalFactIds': [fid],
+                                  'signalVotes': [{'subject': 'master', 'factId': fid, 'sourceMessageIds': ['same-turn']}]}}]}
+
+    mine, peer = snapshot('local', 2), snapshot('peer', 4)
+    empty = {**mine, 'entries': []}
+    base = {'document': empty, 'nativeEntries': []}
+    vote = {'id': 'local', 'field': 'reinforcement', 'amount': .5, 'at': 2, 'order': 1, 'sourceMessageIds': ['same-turn']}
+    views = {'persona': {}, 'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': {'master:local': vote}}]}
+    merged = merge_reconciled_fact_votes(mine, views, base, peer, 101)
+    target = _find_by_id(merged['entries'], 'r')['metadata']
+    assert target['reinforcement'] == 4
+    assert target['userFactReinforceCount'] == 1
