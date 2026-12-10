@@ -2590,6 +2590,9 @@ async def update_catgirl(name: str, request: Request):
                     'available_voices': available_voices
                 }, status_code=400)
 
+        # Preserve the original card evidence before the editor turns its native lists into text.
+        from services.chat_sync.builtin_yui import remember_native_identity
+        remember_native_identity(name, characters['猫娘'][name])
         # Update only submitted ordinary fields, deleting omitted ones; dedicated endpoints always manage reserved fields.
         removed_fields = []
         for k in characters['猫娘'][name]:

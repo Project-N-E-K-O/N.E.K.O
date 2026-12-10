@@ -199,17 +199,15 @@ _PERSONA_SOURCES_WITHOUT_SHORTCUT = frozenset({"chat_sync", "self_settings"})
 # restarting an active session. Same-value shortcuts are disabled for them until
 # a refresh recreates the manager. In-process only: a restart rebuilds from config.
 _PERSONA_RUNTIME_UNSYNCED: set[str] = set()
-_PERSONA_RUNTIME_UNSYNCED_TOKENS: dict[str, int] = {}
+_PERSONA_RUNTIME_UNSYNCED_TOKENS: dict[str, tuple[int, bool]] = {}
 _PERSONA_RUNTIME_UNSYNCED_SEQ = 0
 
 
-def _mark_persona_runtime_unsynced(name: str) -> int | None:
+def _mark_persona_runtime_unsynced(name: str, *, profile_pull: bool = False) -> int | None:
     """Record that ``name``'s live runtime may not match its saved persona.
 
-    Returns a monotonic token when this call transitioned ``name`` from synced
-    to unsynced so the same caller can clear only its own mark after confirming
-    a manager rebuild. Returns ``None`` when ``name`` was already unsynced,
-    preventing a pull refresh from erasing a pre-existing unsynced mark.
+    A pull may clear its own generation after a confirmed refresh, including on retry.
+    Other persona operations retain ownership of any pre-existing mark.
     """
     global _PERSONA_RUNTIME_UNSYNCED_SEQ
     if not name:
@@ -218,8 +216,17 @@ def _mark_persona_runtime_unsynced(name: str) -> int | None:
     _PERSONA_RUNTIME_UNSYNCED.add(name)
     _PERSONA_RUNTIME_UNSYNCED_SEQ += 1
     token = _PERSONA_RUNTIME_UNSYNCED_SEQ
-    _PERSONA_RUNTIME_UNSYNCED_TOKENS[name] = token
-    return None if was_unsynced else token
+    previous = _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name)
+    owned_by_pull = profile_pull and (not was_unsynced or (previous is not None and previous[1]))
+    _PERSONA_RUNTIME_UNSYNCED_TOKENS[name] = (token, owned_by_pull)
+    return token if not was_unsynced or owned_by_pull else None
+
+
+def _pending_persona_pull_token(name: str, *, create: bool = False) -> int | None:
+    if create:
+        return _mark_persona_runtime_unsynced(name, profile_pull=True)
+    mark = _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name)
+    return mark[0] if mark and mark[1] else None
 
 
 def _discard_persona_runtime_unsynced(name: str) -> None:
@@ -234,13 +241,15 @@ def _clear_persona_runtime_unsynced(name: str, token: int | None) -> None:
     """Clear ``name``'s unsynced mark only if ``token`` still matches the latest mark."""
     if not name or token is None:
         return
-    if _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name) == token:
+    current = _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name)
+    if current is not None and current[0] == token:
         _PERSONA_RUNTIME_UNSYNCED.discard(name)
         _PERSONA_RUNTIME_UNSYNCED_TOKENS.pop(name, None)
 
 
 _chat_sync_host.install_persona_runtime_unsynced_marker(
     mark_persona_runtime_unsynced=lambda name: _mark_persona_runtime_unsynced(name),
+    pending_persona_pull_token=_pending_persona_pull_token,
     clear_persona_runtime_unsynced=lambda name, token: _clear_persona_runtime_unsynced(name, token),
 )
 

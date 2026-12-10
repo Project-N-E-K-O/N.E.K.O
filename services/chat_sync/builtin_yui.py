@@ -76,6 +76,10 @@ def runtime_base_version(profile):
     from config.prompts.prompts_chara import detect_default_prompt_version
     if profile.get("defaultPromptVersion") and (not profile["systemPrompt"] or portable_default(profile)):
         return profile["defaultPromptVersion"]
+    if (not profile["systemPrompt"] and profile["persona"] is None and profile["fields"]
+            and portable_default(profile)):
+        # Historical classic projections omitted the v2 frame when the full factory fields were present.
+        return "v2"
     return detect_default_prompt_version(profile["systemPrompt"])
 
 
@@ -86,6 +90,8 @@ def _known_slot(name, raw, *, complete_factory=False):
     identity = get_reserved(raw, "builtin_yui_identity")
     if isinstance(identity, bool):
         return identity
+    if identity == "factory_fields":
+        return complete_factory  # A renamed, flattened factory card can relay versions while the full card matches.
     if get_reserved(raw, "synced_yui_template"):
         return True
     if not _is_default_yui_character(name, raw):
@@ -105,6 +111,9 @@ def remember_native_identity(name, raw):
         return
     if _known_slot(name, raw):
         set_reserved(raw, "builtin_yui_identity", True)
+    elif native_identity(name, raw):
+        # Full text equivalence is sufficient for relaying, but never for replacing authored Notes.
+        set_reserved(raw, "builtin_yui_identity", "factory_fields")
 
 
 def native_identity(name, raw):

@@ -2379,21 +2379,27 @@ def test_duplicate_postcard_prompt_label_shows_both_values():
     assert card["systemPrompt"] in text and "Sign it Rain." in text
 
 
-async def test_selector_only_modern_postcard_preserves_native_fields_through_classic(config):
+@pytest.mark.parametrize(("version", "with_preset", "with_fields"), [("v2", False, False), ("v1", True, False), ("v2", True, False),
+                                                                      ("v1", True, True), ("v2", True, True), ("v2", False, True)])
+async def test_selector_only_modern_postcard_preserves_native_fields_through_classic(config, version, with_preset, with_fields):
     from services.chat_sync.profile_sync import _classic_profile
-    from utils.config_manager import set_reserved
+    from utils.config_manager import get_reserved, set_reserved
     card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     set_reserved(card, "character_uid", UID)
+    set_reserved(card, "persona_prompt_version", "v1" if version == "v2" else "v2")
     config.data["猫娘"] = {"YUI": card}
     adapter = DesktopProfileAdapter(config)
     seed = await adapter.read(UID)
-    typed = {**seed, "fields": [], "defaultPromptVersion": "v2", "nickname": "Rain"}
+    overlay = {"presetId": "classic_genki", "promptGuidance": "Keep the blue umbrella.", "fields": []} if with_preset else None
+    typed = {**seed, "fields": seed["fields"] if with_fields else [], "defaultPromptVersion": version, "nickname": "Rain", "persona": overlay}
     classic = _classic_profile(typed)
     async def commit(fn, *args):
         return fn(*args)
     assert await adapter.apply(UID, {"local_hash": head(seed)["profileHash"], "head": classic}, commit)
     assert config.data["猫娘"]["YUI"]["Core Traits"] == card["Core Traits"]
     assert (await adapter.read(UID))["nickname"] == "Rain"
+    assert get_reserved(config.data["猫娘"]["YUI"], "persona_prompt_version") == version
+    assert (await adapter.read(UID))["persona"] == overlay
 
 
 async def test_explicit_preset_switch_updates_imported_postcard_reference(config, monkeypatch):
@@ -2470,12 +2476,17 @@ async def test_unsent_plain_postcard_can_follow_verified_classic_base_after_roll
         await runtime.close()
 
 
-@pytest.mark.parametrize("remote_renamed", [False, True])
-async def test_postcard_starting_during_typed_apply_retries_runtime_without_resaving(tmp_path, config, monkeypatch, remote_renamed):
+@pytest.mark.parametrize(("remote_renamed", "newer_mark"), [(False, False), (True, False), (False, True)])
+async def test_postcard_starting_during_typed_apply_retries_runtime_without_resaving(tmp_path, config, monkeypatch, remote_renamed, newer_mark):
+    from main_routers.characters_router import persona
+    from tests.unit.test_character_persona_router import _DummyRequest
     from services.chat_sync import host
     from utils.config_manager import set_reserved
     card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     set_reserved(card, "character_uid", UID)
+    set_reserved(card, "persona_override", {"preset_id": "classic_genki", "prompt_guidance": "Blue umbrella.", "profile": {}, "source": "chat_sync"})
+    monkeypatch.setattr(persona, "_PERSONA_RUNTIME_UNSYNCED", set())
+    monkeypatch.setattr(persona, "_PERSONA_RUNTIME_UNSYNCED_TOKENS", {})
     config.data["猫娘"] = {"Synthetic": card}
     runtime, service, _ = await bound(tmp_path, config)
     manager = SimpleNamespace(is_starting=False, is_active=False)
@@ -2488,7 +2499,7 @@ async def test_postcard_starting_during_typed_apply_retries_runtime_without_resa
         service.versioned = True
         service.head = head(local)
         await runtime.profiles.step(UID, manual=True)
-        service.head = head({**local, "defaultPromptVersion": "v1"}, 2)
+        service.head = head({**local, "defaultPromptVersion": "v1", "persona": None}, 2)
         def save(document):
             Config.save_characters(config, document)
             manager.is_starting = True
@@ -2500,12 +2511,24 @@ async def test_postcard_starting_during_typed_apply_retries_runtime_without_resa
         if remote_renamed:
             service.head = head({**service.head["profile"], "nickname": "Moss"}, 3)
             config.save_characters = lambda document: Config.save_characters(config, document)
+        assert "Synthetic" in persona._PERSONA_RUNTIME_UNSYNCED
+        if newer_mark:
+            persona._mark_persona_runtime_unsynced("Synthetic")
         manager.is_starting = False
         config.init.side_effect = lambda *a, **k: managers.update(Synthetic=SimpleNamespace(is_active=False))
         done = await runtime.profiles.step(UID, manual=True)
         assert not done["apply_pending"] and done["base_revision"] == service.head["revision"]
         assert len(config.saves) == (2 if remote_renamed else 1)
         assert await adapter.read(UID) == service.head["profile"]
+        assert ("Synthetic" in persona._PERSONA_RUNTIME_UNSYNCED) is newer_mark
+        if not newer_mark:
+            history = AsyncMock()
+            monkeypatch.setattr(persona, "get_config_manager", lambda: config)
+            monkeypatch.setattr(persona, "_has_pending_self_settings_change", AsyncMock(return_value=False))
+            monkeypatch.setattr(persona, "_clear_character_recent_history_with_snapshot", history)
+            result = await persona.update_character_persona_prompt_version("Synthetic", _DummyRequest({"prompt_version": "v1"}))
+            assert result["success"]
+            history.assert_not_awaited()
     finally:
         await runtime.close()
 
@@ -2549,3 +2572,91 @@ async def test_legacy_offline_postcard_setup_keeps_approved_bytes(tmp_path, conf
             assert state["local"] == typed
     finally:
         await runtime.close()
+
+async def test_flattened_factory_postcard_renames_without_granting_destructive_recovery(tmp_path, monkeypatch):
+    from services.chat_sync.builtin_yui import recovery_preview
+    from tests.unit.test_visit_lifecycle_guard import _backfilled_manager, _rename
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card.update({key: ",".join(v) for key, v in card.items() if isinstance(v, list)})
+    card["Nickname"] = "Mint"
+    cm, _ = _backfilled_manager(tmp_path, {"Current": {"昵称": "Current"}, "YUI": card})
+    monkeypatch.setattr("utils.config_manager._config_manager", cm)
+    initial = export_profile("YUI", cm.load_characters()["猫娘"]["YUI"])
+    assert initial["schemaVersion"] == 2
+    status, result = await _rename(cm, "YUI", "Postcard")
+    assert status == 200 and result["success"]
+    saved = cm.load_characters()["猫娘"]["Postcard"]
+    assert export_profile("Postcard", saved) == {**initial, "name": "Postcard"}
+    saved["Notes"] = "My blue umbrella."
+    assert recovery_preview("Postcard", saved) is None
+
+
+@pytest.mark.parametrize(("initial_modern", "advance"), [(True, False), (False, True), (True, True)])
+async def test_approved_typed_postcard_survives_service_rollback_and_cloud_progress(tmp_path, config, initial_modern, advance):
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        service.versioned = initial_modern
+        if advance:
+            service.head = head(PROFILE)
+        state = await runtime.profiles.step(UID, manual=True)
+        typed = {**PROFILE, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": "v1",
+                 "systemPrompt": "", "fields": [{"key": "Notes", "value": "P" * 65000 if advance else "Blue umbrella."}]}
+        runtime.profiles.adapter.read = AsyncMock(return_value=typed)
+        local = await runtime.profiles.local(UID)
+        await runtime.profiles.approve(UID, local["local_hash"], state["head_revision"])
+        service.versioned = False
+        if advance:
+            with pytest.raises(ValueError, match="character_profile_update_required"):
+                await runtime.profiles.step(UID, manual=True)
+            service.versioned = True
+            service.head = head({**PROFILE, "nickname": "Rain"}, 2)
+            runtime.test_clock[0] += 600_000
+            conflict = await runtime.profiles.step(UID, manual=True)
+            assert conflict["conflict"] and conflict["head"]["nickname"] == "Rain" and conflict["local"] == typed
+            assert not [r for r in service.profile_requests if r.method == "PUT"]
+            runtime.profiles.store.approve(local["domain"], local["local_hash"], 2, resolve=True)
+        await runtime.profiles.step(UID, manual=True)
+        assert service.head["profile"]["fields"] == typed["fields"]
+        assert service.head["revision"] == (3 if advance else 1)
+        assert service.head["profile"]["schemaVersion"] == (2 if advance else 1)
+    finally:
+        await runtime.close()
+
+
+async def test_historical_classic_factory_postcard_empty_frame_replaces_v1(config):
+    from utils.config_manager import get_reserved, set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    set_reserved(card, "character_uid", UID)
+    set_reserved(card, "persona_prompt_version", "v1")
+    config.data["猫娘"] = {"YUI": card}
+    adapter = DesktopProfileAdapter(config)
+    initial = await adapter.read(UID)
+    legacy = {k: v for k, v in initial.items() if k not in ("defaultPromptVersion", "templateId")}
+    legacy.update(schemaVersion=1, nickname="Rain", systemPrompt="", persona=None)
+    async def commit(fn, *args):
+        return fn(*args)
+    assert await adapter.apply(UID, {"local_hash": head(initial)["profileHash"], "head": legacy}, commit)
+    saved = config.data["猫娘"]["YUI"]
+    assert get_reserved(saved, "persona_prompt_version") == "v2" and saved["Core Traits"] == card["Core Traits"]
+
+
+async def test_native_postcard_editor_nickname_then_archive_rename_keeps_recovery(tmp_path, monkeypatch):
+    from main_routers.characters_router import crud
+    from services.chat_sync.builtin_yui import recovery_preview
+    from tests.unit.test_character_persona_router import _DummyRequest
+    from tests.unit.test_visit_lifecycle_guard import _backfilled_manager, _rename
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    cm, _ = _backfilled_manager(tmp_path, {"Current": {"昵称": "Current"}, "YUI": card})
+    monkeypatch.setattr("utils.config_manager._config_manager", cm)
+    monkeypatch.setattr(crud, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(crud, "_refresh_catgirl_context_after_profile_change", AsyncMock(return_value={"session_restarted": False}))
+    fields = {key: ",".join(value) if isinstance(value, list) else value for key, value in card.items()
+              if not key.startswith("_") and key not in ("live2d", "voice_id")}
+    updated = await crud.update_catgirl("YUI", _DummyRequest({**fields, "Nickname": "Mint"}))
+    assert updated["success"]
+    status, renamed = await _rename(cm, "YUI", "Postcard")
+    assert status == 200 and renamed["success"]
+    saved = cm.load_characters()["猫娘"]["Postcard"]
+    assert export_profile("Postcard", saved)["schemaVersion"] == 2
+    saved["Notes"] = "Keep my blue umbrella."
+    assert saved["Notes"] in recovery_preview("Postcard", saved)["text"]

@@ -2649,6 +2649,12 @@ async def _init_character_resources(
         # lets the old manager finish startup in the background and leave OmniRealtimeClient / TTS threads /
         # message_handler_task running without anyone calling end_session, leaking resources.
         mgr = rs.session_manager
+        if mgr is not None and not mgr.is_active and not mgr.is_starting:
+            from .voice_identity_runtime import unregister_voice_identity_manager
+
+            # Startup can begin on the old manager while its voice registration is being removed.
+            # Sample again after this await; keep and re-register it if it now owns a session.
+            await unregister_voice_identity_manager(mgr)
         has_active_session = mgr is not None and mgr.is_active
         has_starting_session = mgr is not None and mgr.is_starting and not mgr.is_active
 
@@ -2707,15 +2713,12 @@ async def _init_character_resources(
             old_user_language = None
             old_user_language_explicit = False
             if rs.session_manager is not None:
-                from .voice_identity_runtime import unregister_voice_identity_manager
-
                 old_user_language = getattr(rs.session_manager, "user_language", None)
                 old_user_language_explicit = getattr(
                     rs.session_manager,
                     "_user_language_explicit",
                     False,
                 )
-                await unregister_voice_identity_manager(rs.session_manager)
                 try:
                     rs.session_manager.shutdown()
                 except Exception as e:

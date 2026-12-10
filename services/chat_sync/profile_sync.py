@@ -198,8 +198,8 @@ def _classic_profile(profile):
         return profile
     from config.prompts.prompts_chara import get_lanlan_prompt
     legacy = {k: v for k, v in profile.items() if k not in ("templateId", "defaultPromptVersion")}
-    if not profile["systemPrompt"] and not profile["persona"] and (profile["defaultPromptVersion"] == "v1" or not profile["fields"]):
-        # A selector-only reference needs a recognizable frame on a classic receiver.
+    if not profile["systemPrompt"]:
+        # Classic receivers need the actual base even when fields or a separate preset are also present.
         legacy["systemPrompt"] = get_lanlan_prompt(lang="en", version=profile["defaultPromptVersion"])
     return {**legacy, "schemaVersion": 1}
 
@@ -227,9 +227,9 @@ def equivalent_local_upgrade(previous, profile):
     detected = detect_default_prompt_info(previous["systemPrompt"])
     if (detected[0] if detected else "v2") != profile["defaultPromptVersion"] or (previous["systemPrompt"] and not detected):
         return False
+    if previous["fields"] == profile["fields"]:
+        return True  # Historical v2 views could omit the frame even for unchanged authored fields.
     old = {f["key"]: f["value"] for f in previous["fields"]}
-    if not old:
-        return not profile["fields"]  # Historical selector-only v2 cards also used an empty classic frame.
     normalized = native_fields(old)
     return normalized is not None and len(normalized) == len(old) and normalized == profile["fields"]
 
@@ -418,12 +418,13 @@ class ProfileStore:
                     raise ValueError("character_profile_update_required")
                 if (view == 2 and not versioned) or (view == 1 and current["status"] == "needs_modern"):
                     # A cached view is a CAS hint. Switch an unsent operation only against a verified common base.
-                    state = conn.execute("SELECT head_revision,head_hash FROM profile_state WHERE domain=?", (operation["domain"],)).fetchone()
+                    state = conn.execute("SELECT head_revision,head_hash,head FROM profile_state WHERE domain=?", (operation["domain"],)).fetchone()
                     if (verified_head is None or state["head_revision"] != body["baseRevision"]
                             or verified_head["revision"] != body["baseRevision"]
                             or (verified_head["profileHash"] != state["head_hash"]
-                                and not _matches_legacy_head(verified_head["profile"], state["head_hash"]))
-                            or (not versioned and body["profile"]["schemaVersion"] != 1)):
+                                and not _matches_legacy_head(verified_head["profile"], state["head_hash"])
+                                and not (state["head"] and _matches_legacy_head(
+                                    decode_character_profile(bytes(state["head"])), verified_head["profileHash"])))):
                         raise ValueError("character_profile_update_required")
                     view = 2 if versioned else 1
                 if view == 1:
@@ -590,7 +591,7 @@ class DesktopProfileAdapter:
                 return False
             if resume_refresh:
                 # A retry needs only the runtime refresh. The approved card and its identity are already on disk.
-                token = _host.mark_persona_runtime_unsynced(target["name"])
+                token = _host.pending_persona_pull_token(target["name"])
                 confirmed = await self._refresh_runtime(target["name"], manager)
                 if confirmed:
                     _host.clear_persona_runtime_unsynced(target["name"], token)
@@ -672,7 +673,7 @@ class DesktopProfileAdapter:
             if builtin:
                 # Keep the PC's typed native card; only the explicit selector belongs in its runtime.
                 version = target.get("defaultPromptVersion") or detected_base_version or get_reserved(previous_raw, "persona_prompt_version") or "v2"
-                if not target.get("defaultPromptVersion") and target["persona"] and get_reserved(previous_raw, "persona_prompt_version") in ("v1", "v2"):
+                if not target.get("defaultPromptVersion") and not detected_base_version and target["persona"] and get_reserved(previous_raw, "persona_prompt_version") in ("v1", "v2"):
                     version = get_reserved(previous_raw, "persona_prompt_version")
                 set_reserved(raw, "system_prompt", "")
                 set_reserved(raw, "persona_prompt_version", version)
@@ -696,12 +697,16 @@ class DesktopProfileAdapter:
             await commit(self.config.save_characters, characters)
             unsynced_token = None
             if cleared_persona_state:
-                unsynced_token = _host.mark_persona_runtime_unsynced(target["name"])
+                unsynced_token = (_host.pending_persona_pull_token(target["name"], create=True) if typed
+                                  else _host.mark_persona_runtime_unsynced(target["name"]))
                 manager = (_host.get_session_manager() or {}).get(target["name"])
+            elif typed:
+                # A newer cloud revision may finish the same previously deferred runtime refresh.
+                unsynced_token = _host.pending_persona_pull_token(target["name"])
         # Existing conversations retain their histories. A typed apply needs a confirmed runtime refresh.
         if typed or cleared_persona_state:
             confirmed = await self._refresh_runtime(target["name"], manager)
-            if confirmed and cleared_persona_state:
+            if confirmed and unsynced_token is not None:
                 _host.clear_persona_runtime_unsynced(target["name"], unsynced_token)
             return confirmed if typed else True
         await _host.get_init_one_catgirl()(target["name"], is_new=False)
@@ -954,14 +959,19 @@ class DesktopProfileSync:
                         modern = not getattr(self.runtime, "_profile_legacy_origin", None)
                         verified_head = None
                         if operation["unsealed"] and (
-                            (operation["pinned_view"] == 2 and not modern and json.loads(operation["body"])["profile"]["schemaVersion"] == 1)
+                            (operation["pinned_view"] == 2 and not modern)
                             or (operation["pinned_view"] == 1 and modern and operation["status"] == "needs_modern")
                         ):
                             verified_head = self._head(uid, binding["owner_id"], await request("GET", path, None))
-                        operation = await commit(self.store.seal, operation, modern, verified_head)
-                        classic_retry = operation["view"] == 1 and getattr(self.runtime, "_profile_format_origin", None)
-                        receipt = await request("PUT", path + ("?profileView=1" if classic_retry else ""), operation["wire"])
-                        await commit(self.store.ack, state["domain"], operation, receipt)
+                        if verified_head and verified_head["revision"] > operation["base_revision"]:
+                            # Retain the newer verified card so the user can choose it or approve a new local base.
+                            await commit(self.store.remote, state["domain"], verified_head)
+                            await commit(self.store.conflict, operation["operation_id"])
+                        else:
+                            operation = await commit(self.store.seal, operation, modern, verified_head)
+                            classic_retry = operation["view"] == 1 and getattr(self.runtime, "_profile_format_origin", None)
+                            receipt = await request("PUT", path + ("?profileView=1" if classic_retry else ""), operation["wire"])
+                            await commit(self.store.ack, state["domain"], operation, receipt)
                     except ValueError as exc:
                         if not getattr(exc, "profile_conflict", False):
                             raise
