@@ -1,6 +1,6 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type CDPSession, type Page, type Route } from '@playwright/test'
 import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
-import { colonyDebug, colonyReady, colonySettled, groupMiddle, pickUp, quietColony } from './colony-review-helpers'
+import { bodyPoint, colonyDebug, colonyReady, colonySettled, groupMiddle, pickUp, quietColony } from './colony-review-helpers'
 
 // The colony of the home page in a real browser: what a pointer does there goes through the
 // browser's own events and the frame loop, which a made-up DOM does not have.
@@ -242,4 +242,71 @@ test('with reduced motion a drag still counts, everything lands at once, and the
   const after = await groupMiddle(page, 'project:Blog')
   expect(((after.x - before.x) * dir) / far).toBeGreaterThan(0.6)
   await expect.poll(async () => (await colonyDebug(page)).running).toBe(false)
+})
+
+/** A finger pressed at `from`, moved by (dx, dy) in steps; lifted unless told to keep holding. */
+async function finger(cdp: CDPSession, from: { x: number; y: number }, dx: number, dy: number, lift = true) {
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y, id: 1 }] })
+  for (let i = 1; i <= 12; i += 1) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + (dx * i) / 12, y: from.y + (dy * i) / 12, id: 1 }] })
+    await new Promise((resolve) => setTimeout(resolve, 16))
+  }
+  if (lift) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+}
+
+test('on a touch screen a swipe from the bare ground scrolls the page, and familiars and pads are still dragged', async ({ browser }) => {
+  // Lower than the page: it scrolls (as it does where a narrow window grows the canvas higher).
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 1000, height: 620 } })
+  const page = await context.newPage()
+  try {
+    await setup(page, both)
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await colonyReady(page)
+    await quietColony(page)
+    const cdp = await context.newCDPSession(page)
+    const scroller = (to?: number) => page.locator('[data-testid="colony-field"]').evaluate((el, top) => {
+      let box = el.parentElement
+      while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement
+      const scrolls = box ?? document.scrollingElement!
+      if (typeof top === 'number') scrolls.scrollTop = top
+      return scrolls.scrollTop
+    }, to)
+    // A point of the canvas that is no familiar, pad, tag or button.
+    const ground = await page.locator('[data-testid="colony-field"]').evaluate((field) => {
+      const box = field.getBoundingClientRect()
+      for (let j = 1; j < 30; j += 1) {
+        for (let i = 1; i < 30; i += 1) {
+          const x = box.left + (box.width * i) / 30
+          const y = box.top + (Math.min(box.height, window.innerHeight - 40 - box.top) * j) / 30
+          const hit = document.elementFromPoint(x, y)
+          if (hit && field.contains(hit) && !hit.closest('.cc-cat, .cc-pad, .cc-tag, .cc-ask, .cc-mark, button')) return { x, y }
+        }
+      }
+      return null
+    })
+    expect(ground).toBeTruthy()
+    expect(await scroller()).toBe(0)
+    await finger(cdp, ground!, 0, -180)
+    await expect.poll(() => scroller()).toBeGreaterThan(40)
+    await scroller(0)
+
+    // A familiar pressed and moved: it is carried, and the page stays where it is.
+    const lead = await bodyPoint(page, 'lead')
+    await finger(cdp, lead, -60, 10, false)
+    expect((await colonyDebug(page)).cats.find((cat) => cat.id === 'lead')!.held).toBe(true)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    expect(await scroller()).toBe(0)
+    await colonySettled(page, 20_000)
+    expect((await colonyDebug(page)).manual).toBe(true)
+
+    // A pad pressed and moved: the whole group goes along.
+    const at = (await padPoint(page, 'project:Notes'))!
+    expect(at).toBeTruthy()
+    const was = (await colonyDebug(page)).pads['project:Notes']!
+    await finger(cdp, at, 0, -50)
+    expect(await scroller()).toBe(0)
+    await expect.poll(async () => Math.round(was.cy - (await colonyDebug(page)).pads['project:Notes']!.cy), { timeout: 10_000 }).toBeGreaterThan(20)
+  } finally {
+    await context.close()
+  }
 })

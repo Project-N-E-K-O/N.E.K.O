@@ -18,7 +18,7 @@
       <path
         v-for="pad in padList" :key="pad.key" :ref="el => keep(padEls, pad.key, el)"
         class="cc-pad" :class="[`cc-pad--${pad.kind}`, { 'is-leaving': pad.leaving }]" :data-pad="pad.key"
-        @pointerdown="engine?.padDown(pad.key, $event)"
+        @pointerdown="engine?.padDown(pad.key, $event)" @touchstart="holdTouch"
       />
       <!-- While one is held: lines to whom it has to do with. -->
       <g ref="lines" class="cc-lines" data-testid="colony-lines" />
@@ -214,6 +214,8 @@ const world = ref<HTMLElement | null>(null)
 const lines = ref<SVGGElement | null>(null)
 const tip = ref<HTMLElement | null>(null)
 const bubbleFrame = ref<HTMLElement | null>(null)
+/** How large the bubble was when its room was last made (`relayout`). */
+let bubbleSize = ''
 const catEls = new Map<string, HTMLElement>()
 const padEls = new Map<string, SVGPathElement>()
 const tagEls = new Map<string, HTMLElement>()
@@ -229,6 +231,11 @@ function keepHang(id: string, kind: string, el: Element | ComponentPublicInstanc
   else mine.delete(kind)
   if (mine.size) hangEls.set(id, mine)
   else hangEls.delete(id)
+}
+
+/** A touch that starts on a pad drags it, never scrolls the page (the pointer events go on as they do). */
+function holdTouch(e: TouchEvent) {
+  if (e.cancelable && engine && !props.replaying) e.preventDefault()
 }
 
 const ready = ref(false)
@@ -349,6 +356,7 @@ function relayout() {
   const groups = groupsFor()
   const frame = bubbleFrame.value
   const bubbleW = frame?.offsetWidth || 280
+  bubbleSize = frame ? `${frame.offsetWidth}x${frame.offsetHeight}` : ''
   // Room is kept for the bubble beside its familiar; where that would take most of the canvas's width, under its group.
   const ask = asker.value && frame
     ? { id: asker.value.id, w: bubbleW, h: frame.offsetHeight || 150, place: bubbleW <= W * BUBBLE_SHARE ? 'side' as const : 'below' as const }
@@ -555,6 +563,23 @@ watch(groupsNow, (now, before) => {
   for (const key of [...leavingGroups.keys()]) if (still.has(key)) leavingGroups.delete(key)
 })
 watch(signature, () => relayout(), { flush: 'post' })
+// The bubble grew or shrank (another question of the same familiar, an error said in it): its room is made anew.
+watch(bubbleFrame, (el, _, onCleanup) => {
+  if (!el || typeof ResizeObserver === 'undefined') return
+  const watcher = new ResizeObserver(() => {
+    if (unmounted || `${el.offsetWidth}x${el.offsetHeight}` === bubbleSize) return
+    relayout()
+  })
+  watcher.observe(el)
+  onCleanup(() => watcher.disconnect())
+}, { flush: 'post' })
+// What hangs on a familiar (a mark, what it said) came or changed with nothing else changing: put where it belongs
+// at once, also while the loop stands still (reduced motion, nothing moving) or is not there yet.
+const hanging = computed(() => [...marks.value.map(mark => mark.id), '|', ...saids.value.map(said => `${said.id}:${said.text}`)].join(','))
+watch(hanging, () => {
+  if (engine) engine.kick()
+  else if (scene) paintStill(scene)
+}, { flush: 'post' })
 watch(() => props.replaying, frozen => { engine?.setFrozen(frozen); if (scene) relayout() })
 watch(placesLoaded, loaded => { if (loaded && (!memory.manual || movedEarly.size)) relayout() })
 // A held one that went (its project put away elsewhere) is let go: nothing is said of the gate any more.
@@ -680,8 +705,9 @@ export function resetColonyMemory() {
 }
 /* What is pressed and dragged is the familiar's body, not its whole square. */
 .cc-cat::before { content: ""; position: absolute; left: 16%; top: 38%; width: 68%; height: 52%; border-radius: 50%; pointer-events: auto; cursor: grab; }
-/* Only what is dragged keeps touches for itself; the ground between scrolls the page (a narrow window's canvas grows higher). */
-.cc-cat, .cc-pad { touch-action: none; }
+/* Only what is dragged keeps touches for itself; the ground between scrolls the page (a narrow window's canvas grows higher).
+   A pad is an SVG shape, which touch-action does not reach: a touch that starts on one is kept by `holdTouch`. */
+.cc-cat { touch-action: none; }
 .cc-cat--unborn::before { cursor: pointer; }
 .cc.is-replaying .cc-cat::before { cursor: pointer; }
 .cc-cat:focus-visible::before { box-shadow: 0 0 0 calc(var(--nk-stroke) * 2) var(--nk-primary); }

@@ -446,6 +446,49 @@ describe('the colony canvas', () => {
     expect(said.open).toBeUndefined()
   })
 
+  it('makes room for the bubble anew when it grows (another question of the same familiar)', async () => {
+    sized()
+    let tall = 150
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc-ask') ? 260 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc-ask') ? tall : 0 })
+    const watched: Array<{ el: Element; tell: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(el: Element) { watched.push({ el, tell: () => this.callback([], this as unknown as ResizeObserver) }) }
+      disconnect() {}
+      unobserve() {}
+    })
+    const ask = { id: 'q1', kind: 'permission', category: 'run_command', detail: { command: 'npm run q1' }, options: ['once', 'deny'] }
+    const lands = [territory([
+      member(), member({ id: 'kid', name: 'Kid', avatar: 'worker', leader: false, parent: 'lead', look: 'waiting_user', ask, commission: 'c1' }),
+    ])]
+    await mount(ColonyCanvas, canvas(lands, { askId: 'kid' }).props)
+    const frame = document.querySelector('[data-ask-of="kid"]') as HTMLElement
+    const before = frame.style.transform
+    expect(before).toContain('translate')
+    // The same one asks something longer: the bubble is higher, and stands where that fits.
+    tall = 420
+    for (const each of watched.filter(item => item.el === frame)) each.tell()
+    await flush()
+    expect(frame.style.transform).not.toBe(before)
+  })
+
+  it('puts what one says where it belongs at once, while the loop stands still with reduced motion', async () => {
+    sized()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }))
+    const { props } = canvas([pair()])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    await frames()
+    expect(colonyEngine()!.running).toBe(false)
+    const now = pair()
+    now.members[0]!.said = 'finished the draft'
+    state.props = { ...state.props, lands: [now] }
+    await flush()
+    await frames()
+    expect((document.querySelector('[data-said="lead"]') as HTMLElement | null)?.style.transform).toContain('translate')
+  })
+
   it('carries a familiar that is dragged, draws whom it has to do with while it is held, and opens nothing with the click that ends it', async () => {
     sized()
     const { props, said } = canvas([pair()], { links: { lead: ['other'] } })
