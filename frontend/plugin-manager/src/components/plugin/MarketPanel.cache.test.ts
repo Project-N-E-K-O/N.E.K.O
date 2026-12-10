@@ -26,11 +26,13 @@ const installTask = vi.hoisted(() => ({
   stored: vi.fn(() => null as unknown),
   reserve: vi.fn(() => true),
   release: vi.fn(),
+  stillKnown: vi.fn(async (_taskId: string) => true),
   events: [] as string[],
 }))
 vi.mock('@/stores/marketInstallTask', () => ({
   useMarketInstallTaskStore: () => installTask,
   storedMarketTask: () => installTask.stored(),
+  storedTaskStillKnown: (taskId: string) => installTask.stillKnown(taskId),
 }))
 vi.mock('@/api/marketBridge', () => ({
   fetchBridge: vi.fn(),
@@ -334,6 +336,46 @@ describe('an install that was running when the window was reloaded', () => {
     } finally {
       installTask.stored.mockReturnValue(null)
     }
+  })
+
+  it('kept over an hour ago, is asked about first: picked up while the server still has it, left alone once it is gone', async () => {
+    const context = { pluginId: '1', name: 'Demo', mode: 'install' }
+    installTask.stored.mockReturnValue({ taskId: 'old', context, old: true })
+    try {
+      installTask.stillKnown.mockResolvedValueOnce(false)
+      mount()
+      await flush()
+      expect(installTask.stillKnown).toHaveBeenCalledWith('old')
+      expect(installTask.reserve).not.toHaveBeenCalled()
+      expect(installTask.track).not.toHaveBeenCalled()
+      cleanup()
+
+      // The page left while the server was asked: the answer comes to nothing.
+      let answer!: (known: boolean) => void
+      installTask.stillKnown.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+      mount()
+      await flush()
+      cleanup()
+      answer(true)
+      await flush()
+      expect(installTask.reserve).not.toHaveBeenCalled()
+
+      installTask.stillKnown.mockResolvedValueOnce(true)
+      mount()
+      await flush()
+      expect(installTask.track).toHaveBeenCalledWith('old', context, 'panel')
+    } finally {
+      installTask.stored.mockReturnValue(null)
+    }
+  })
+
+  it('a recent one is picked up without asking first', async () => {
+    const context = { pluginId: '1', name: 'Demo', mode: 'install' }
+    installTask.stored.mockReturnValueOnce({ taskId: 'kept', context })
+    mount()
+    await flush()
+    expect(installTask.stillKnown).not.toHaveBeenCalled()
+    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel')
   })
 
   it('is left for later when another install holds the slot', async () => {

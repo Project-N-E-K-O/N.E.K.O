@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 
 import { fetchBridge } from '@/api/marketBridge'
 import * as i18nModule from '@/i18n'
-import { storedMarketTask, useMarketInstallTaskStore, type MarketInstallContext } from './marketInstallTask'
+import { storedMarketTask, storedTaskStillKnown, useMarketInstallTaskStore, type MarketInstallContext } from './marketInstallTask'
 
 vi.mock('@/api/marketBridge', () => ({
   fetchBridge: vi.fn(),
@@ -1016,18 +1016,25 @@ describe('market install task store — kept across a reload of the window', () 
     expect(storedMarketTask()).toBeNull()
   })
 
-  it('lets a task go once the server would have forgotten it (an hour), instead of telling of a lost install', () => {
+  it('asks the server about a task kept over an hour ago, and lets it go quietly only when it is gone', async () => {
     const minute = 60 * 1000
     const kept = (savedAt: unknown) => JSON.stringify({ taskId: 't', context: context(), savedAt })
     sessionStorage.setItem('neko_market_install_task', kept(Date.now() - 59 * minute))
+    expect(storedMarketTask()).toEqual({ taskId: 't', context: context() })
+    // Kept longer ago (or at an unknown time): it may have ended only lately and still be there.
+    for (const savedAt of [Date.now() - 61 * minute, undefined, 'soon']) {
+      sessionStorage.setItem('neko_market_install_task', kept(savedAt))
+      expect(storedMarketTask()).toEqual({ taskId: 't', context: context(), old: true })
+    }
+
+    vi.mocked(fetchBridge).mockResolvedValueOnce(task({ task_id: 't', status: 'completed', stage: 'completed' }) as never)
+    await expect(storedTaskStillKnown('t')).resolves.toBe(true)
     expect(storedMarketTask()?.taskId).toBe('t')
-    sessionStorage.setItem('neko_market_install_task', kept(Date.now() - 61 * minute))
-    expect(storedMarketTask()).toBeNull()
+    vi.mocked(fetchBridge).mockRejectedValueOnce(new TypeError('offline'))
+    await expect(storedTaskStillKnown('t')).resolves.toBe(true)
+    expect(storedMarketTask()?.taskId).toBe('t')
+    vi.mocked(fetchBridge).mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}) } as never)
+    await expect(storedTaskStillKnown('t')).resolves.toBe(false)
     expect(sessionStorage.getItem('neko_market_install_task')).toBeNull()
-    // Kept without a time (or a broken one): its age is unknown, so it is not picked up either.
-    sessionStorage.setItem('neko_market_install_task', kept(undefined))
-    expect(storedMarketTask()).toBeNull()
-    sessionStorage.setItem('neko_market_install_task', kept('soon'))
-    expect(storedMarketTask()).toBeNull()
   })
 })

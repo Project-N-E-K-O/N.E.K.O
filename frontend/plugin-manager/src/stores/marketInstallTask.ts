@@ -178,15 +178,18 @@ interface ByteSample {
  */
 const STORED_TASK_KEY = 'neko_market_install_task'
 /**
- * How long a kept task is worth picking up: the server forgets a finished task an hour after it
- * ended (plugin/server/routes/market_bridge.py `_TASK_TTL_SECONDS`). Picked up later, the poll would
- * only find it gone and tell of a lost install that most likely finished; the list says how it went.
+ * The server forgets a finished task an hour after it ended (plugin/server/routes/market_bridge.py
+ * `_TASK_TTL_SECONDS`). A task kept longer ago than that may be gone, or may have ended only lately
+ * and still be there: it is asked about first (`storedTaskStillKnown`), so a task the server let go
+ * is not told of as a lost install (it most likely finished; the list says how it went).
  */
 const STORED_TASK_MAX_AGE_MS = 60 * 60 * 1000
 
 export interface StoredMarketTask {
   taskId: string
   context: MarketInstallContext
+  /** Kept over an hour ago (or at an unknown time): the server may have let it go by now. */
+  old?: true
 }
 
 function rememberTask(taskId: string, context: MarketInstallContext): void {
@@ -220,13 +223,29 @@ export function storedMarketTask(): StoredMarketTask | null {
       || typeof context.pluginId !== 'string' || typeof context.name !== 'string'
       || !['install', 'upgrade', 'reinstall', 'override_builtin'].includes(String(context.mode))) return null
     if (typeof value.savedAt !== 'number' || !(Date.now() - value.savedAt < STORED_TASK_MAX_AGE_MS)) {
-      sessionStorage.removeItem(STORED_TASK_KEY)
-      return null
+      return { taskId: value.taskId, context, old: true }
     }
     return { taskId: value.taskId, context }
   } catch {
     return null
   }
+}
+
+/**
+ * Whether the server still has a kept task (asked before an old one is picked up). Gone, the record
+ * goes without a word; anything else (still there, the bridge not answering) is left to the poll.
+ */
+export async function storedTaskStillKnown(taskId: string): Promise<boolean> {
+  try {
+    const res = await fetchBridge(`/market/tasks/${taskId}`, undefined, { throwOnTransportError: true })
+    if (res?.status === 404) {
+      forgetTask(taskId)
+      return false
+    }
+  } catch {
+    // Not answering now: the poll keeps asking.
+  }
+  return true
 }
 
 function sleep(ms: number): Promise<void> {

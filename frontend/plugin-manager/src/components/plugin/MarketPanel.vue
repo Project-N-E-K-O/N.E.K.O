@@ -142,6 +142,7 @@ import { fetchBridge, ensureBridgeToken, MARKET_AUTH_CHANGED_EVENT, readErrorCod
 import { fetchMarketFeedback } from '@/api/marketFeedback'
 import {
   storedMarketTask,
+  storedTaskStillKnown,
   useMarketInstallTaskStore,
   type MarketInstallContext,
   type MarketInstallMode,
@@ -1005,6 +1006,11 @@ async function resumeStoredTask(): Promise<void> {
   if (disposed) return
   const stored = storedMarketTask()
   if (!stored || marketInstallBusy.value) return
+  // Kept over an hour ago: the server may have let it go since, and then there is nothing to tell.
+  if (stored.old) {
+    if (!(await storedTaskStillKnown(stored.taskId))) return
+    if (disposed || marketInstallBusy.value || storedMarketTask()?.taskId !== stored.taskId) return
+  }
   // Held like an install from a card: the finished task is kept until its outcome was told and the
   // list caught up (with the slot free, the page would let the finished task go at once).
   if (!installTask.reserve('panel')) return
