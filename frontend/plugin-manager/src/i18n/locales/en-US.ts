@@ -87,6 +87,8 @@ export default {
     familiarsStatus: 'They get things done for you and ask when unsure',
     familiarsStatusOff: 'NekoPower is off, so everyone is asleep',
     pluginsStatus: '{count} installed, {running} running',
+    pluginsStatusFailed: '{count} installed, {running} running, {failed} stopped by an error',
+    pluginsHaveUpdates: 'updates available',
     knowledgeStatus: 'What she can look things up in while you chat',
     settingsStatus: 'How familiars and plugins go about their work',
     developerStatus: 'Pages for writing plugins and tracking down problems',
@@ -548,7 +550,7 @@ export default {
     updateAll: 'Update all',
     updateAllProgress: 'Updating {done}/{total}',
     updateSucceeded: 'Updated: {name}',
-    manualRequired: 'Update this one from the Plugin Market page',
+    manualRequired: 'Update this one from the Market tab',
     bundleUpgradeUnavailable: 'The Plugin Market can only upgrade single-plugin packages in place.',
     previewTitle: 'Upgrade preview',
     previewVersions: 'Version {from} → {to}',
@@ -567,7 +569,7 @@ export default {
     previewPythonMismatch: 'The new version declares Python {required}. This device runs N.E.K.O on {current}.',
     previewLockPythonUnknown: 'Could not check the Python requirement in the dependency lockfile.',
     previewConfirm: 'Confirm upgrade',
-    previewUnavailable: 'This upgrade cannot be previewed. Check its release on the Plugin Market page.',
+    previewUnavailable: 'This upgrade cannot be previewed. Check its release on the Market tab.',
     previewExpired: 'The upgrade preview expired. Start the update again to review it.',
     previewConfirmFailed: 'Could not confirm the upgrade. Check its status and try again.',
   },
@@ -1407,28 +1409,24 @@ export default {
         body: 'Here you can check the SDK version, plugin count, and update time to confirm the service is healthy.'
       },
       plugins: {
-        title: 'Plugin List',
-        body: 'Go to Plugin Management on the left to start, stop, configure plugins, or inspect plugin logs.'
+        title: 'Plugins',
+        body: 'Go to Plugins on the left to start, stop, configure plugins, or inspect plugin logs.'
       },
       pluginWorkbench: {
-        title: 'Plugin Workbench',
-        body: 'This is the main workspace for plugins and adapters.'
+        title: 'Installed Plugins',
+        body: 'One card per plugin: its switch decides whether it is used, and the card opens its details.'
       },
       pluginFilters: {
         title: 'Search and Filters',
-        body: 'Filter plugins by name, state, type, or advanced rules when the list gets busy.'
-      },
-      pluginLayout: {
-        title: 'View Layout',
-        body: 'Switch between list, single, double, and compact layouts to fit your screen.'
+        body: 'Search plugins by name, and filter them by state next to it when the list gets busy.'
       },
       pluginContextMenu: {
-        title: 'Right-click Actions',
-        body: 'Right-click a plugin to open details, config, logs, or run common start, stop, and reload actions.'
+        title: 'More Actions',
+        body: 'A card’s “More” button (or a right-click on the card) opens details, config, logs, and starts, stops, or reloads it.'
       },
       packageManager: {
-        title: 'Plugin Packaging',
-        body: 'Plugin packaging reuses your current filters and selections for building, inspecting, verifying, and installing.'
+        title: 'Packaging',
+        body: 'Pick plugins here to build, inspect, verify, and install plugin packages.'
       },
       packageOperations: {
         title: 'Packaging Operations',

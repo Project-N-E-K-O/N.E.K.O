@@ -2,7 +2,7 @@
  * 路由配置
  */
 import { createRouter, createWebHistory } from 'vue-router'
-import type { RouteRecordRaw } from 'vue-router'
+import type { RouteLocationNormalized, RouteRecordRaw } from 'vue-router'
 import { ensurePluginConsentMessages, i18n, withinConsentGate } from '@/i18n'
 import { watch } from 'vue'
 
@@ -51,7 +51,6 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/PluginList.vue'),
         meta: {
           section: 'plugins',
-          fill: true,
           titleKey: 'nav.plugins',
           pluginConsent: true
         }
@@ -210,10 +209,24 @@ const routes: RouteRecordRaw[] = [
   }
 ]
 
+/**
+ * Packaging was a drawer of the old plugin list (`/plugins?tab=packages`); it is a page of its own
+ * now. Checked on every navigation, so a link that only changes the query while the list is open
+ * leads there too.
+ */
+export function packagesRedirect(to: { name?: RouteLocationNormalized['name'] | null; query: RouteLocationNormalized['query'] }) {
+  if (to.name !== 'PluginList' || to.query.tab !== 'packages') return true
+  const query = { ...to.query }
+  delete query.tab
+  return { path: '/packages', query }
+}
+
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes
 })
+
+router.beforeEach(packagesRedirect)
 
 // 路由守卫
 router.beforeEach((to, from, next) => {

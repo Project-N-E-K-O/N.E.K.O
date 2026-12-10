@@ -40,8 +40,8 @@
         type="button"
         class="nav-item"
         :class="{ 'nav-item--active nk-starcorner': current === section.id }"
-        :aria-label="t(section.label)"
-        :title="effectiveCollapsed ? t(section.label) : undefined"
+        :aria-label="labelOf(section)"
+        :title="effectiveCollapsed ? labelOf(section) : undefined"
         :aria-current="current === section.id ? 'page' : undefined"
         :data-section="section.id"
         :data-yui-guide-id="section.guideId || null"
@@ -49,6 +49,8 @@
       >
         <NavIcon class="nav-item__icon" :name="section.icon" />
         <span class="nav-item__label">{{ t(section.label) }}</span>
+        <!-- Updates wait: a small dot instead of a list popping up by itself. -->
+        <span v-if="dotted(section)" class="nav-item__dot" data-testid="nav-updates-dot" aria-hidden="true" />
       </button>
     </div>
 
@@ -81,6 +83,7 @@ import { useSidebarState } from '@/composables/useSidebarState'
 import { sidebarGuideRevealActive } from '@/composables/useSidebarRuntimeState'
 import NavIcon from './NavIcon.vue'
 import { SECTIONS, placeOf, type ConsoleSection } from './consoleNav'
+import { pendingPluginUpdates } from './pluginUpdateSignal'
 
 const emit = defineEmits<{ 'collapse-change': [collapsed: boolean] }>()
 const sidebar = ref<HTMLElement | null>(null)
@@ -107,6 +110,10 @@ watch(effectiveCollapsed, (value) => {
 }, { immediate: true })
 
 const current = computed(() => placeOf(route).section)
+const dotted = (section: ConsoleSection) => section.id === 'plugins' && pendingPluginUpdates.value > 0
+const labelOf = (section: ConsoleSection) => (
+  dotted(section) ? `${t(section.label)} · ${t('console.pluginsHaveUpdates')}` : t(section.label)
+)
 
 let openSeq = 0
 /**
@@ -206,6 +213,12 @@ onMounted(() => {
 .nav-item__icon { width: 22px; height: 22px; color: var(--nk-icon); transition: color var(--nk-t-base); }
 .nav-item:not(.nav-item--active):hover .nav-item__icon { color: var(--nk-ink); }
 .nav-item--active .nav-item__icon { color: var(--nk-on-lit); }
+.nav-item__dot {
+  flex: none; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--nk-primary); box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+.nav-item--active .nav-item__dot { background: var(--nk-on-lit); box-shadow: none; }
+.sidebar--collapsed .nav-item__dot { position: absolute; top: 9px; right: 9px; }
 .nav-item__label { min-width: 0; flex: 1; line-height: 1.4; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }
 
 /* The developer center: a small, quieter way in at the foot of the sidebar. */

@@ -87,6 +87,8 @@ export default {
     familiarsStatus: '대신 일을 처리하고, 헷갈리면 물어보러 와요',
     familiarsStatusOff: '냥파워가 꺼져 있어 모두 자고 있어요',
     pluginsStatus: '{count}개 설치됨, {running}개 실행 중',
+    pluginsStatusFailed: '{count}개 설치됨, {running}개 실행 중, {failed}개 오류로 멈춤',
+    pluginsHaveUpdates: '업데이트 있음',
     knowledgeStatus: '대화하면서 그녀가 찾아볼 수 있는 자료',
     settingsStatus: '사역마와 플러그인이 일하는 방식',
     developerStatus: '플러그인을 만들고 문제를 살펴보는 페이지',
@@ -548,7 +550,7 @@ export default {
     updateAll: '모두 업데이트',
     updateAllProgress: '업데이트 중 {done}/{total}',
     updateSucceeded: '업데이트 완료: {name}',
-    manualRequired: '이 플러그인은 마켓 페이지에서 업데이트하세요',
+    manualRequired: '이 플러그인은 ‘마켓’ 탭에서 업데이트하세요',
     bundleUpgradeUnavailable: '마켓에서는 단일 플러그인 패키지만 덮어써서 업데이트할 수 있습니다.',
     previewTitle: '업그레이드 미리보기',
     previewVersions: '버전 {from} → {to}',
@@ -567,7 +569,7 @@ export default {
     previewPythonMismatch: '새 버전의 Python 요구 사항은 {required}입니다. 이 기기의 N.E.K.O는 {current}을 사용합니다.',
     previewLockPythonUnknown: '의존성 잠금 파일에서 Python 요구 사항을 확인할 수 없습니다.',
     previewConfirm: '업그레이드 확인',
-    previewUnavailable: '이 업그레이드를 미리 볼 수 없습니다. 마켓 페이지에서 릴리스를 확인하세요.',
+    previewUnavailable: '이 업그레이드를 미리 볼 수 없습니다. ‘마켓’ 탭에서 릴리스를 확인하세요.',
     previewExpired: '미리보기 시간이 만료되었습니다. 업데이트를 다시 시작하세요.',
     previewConfirmFailed: '업그레이드를 확인할 수 없습니다. 상태를 확인한 뒤 다시 시도하세요.',
   },
@@ -1407,28 +1409,24 @@ export default {
         body: 'SDK 버전, 플러그인 수, 업데이트 시간을 확인해서 서비스 상태를 볼 수 있어.'
       },
       plugins: {
-        title: '플러그인 목록',
-        body: '플러그인 시작, 정지, 설정, 로그 확인은 왼쪽의 플러그인 관리에서 하면 된다냥.'
+        title: '플러그인',
+        body: '플러그인 시작, 정지, 설정, 로그 확인은 왼쪽의 ‘플러그인’에서 하면 된다냥.'
       },
       pluginWorkbench: {
-        title: '플러그인 관리 작업대',
-        body: '여기에서 플러그인과 어댑터를 한곳에서 관리할 수 있어.'
+        title: '설치된 플러그인',
+        body: '플러그인마다 카드가 하나씩 있어. 스위치로 쓸지 말지 정하고, 카드를 누르면 상세가 열려.'
       },
       pluginFilters: {
         title: '검색과 필터',
-        body: '이름, 상태, 유형, 고급 규칙으로 플러그인을 빠르게 찾을 수 있어.'
-      },
-      pluginLayout: {
-        title: '보기 레이아웃',
-        body: '목록, 한 줄, 두 줄, 콤팩트 표시를 화면에 맞게 바꿀 수 있어.'
+        body: '이름으로 플러그인을 검색하고, 옆에서 상태별로 골라 볼 수 있어. 플러그인이 많을 때 특히 편해.'
       },
       pluginContextMenu: {
-        title: '우클릭 작업',
-        body: '플러그인을 우클릭하면 상세, 설정, 로그를 열거나 시작, 정지, 리로드를 실행할 수 있어.'
+        title: '작업 더 보기',
+        body: '카드의 ‘더 보기’ 버튼(또는 카드 우클릭)으로 상세, 설정, 로그를 열고 시작, 정지, 리로드도 할 수 있어.'
       },
       packageManager: {
-        title: '플러그인 패키징',
-        body: '플러그인 패키징은 현재 필터와 선택을 재사용해서 빌드, 검사, 검증, 설치를 할 수 있어.'
+        title: '패키징',
+        body: '여기서 플러그인을 골라 플러그인 패키지를 빌드, 검사, 검증, 설치할 수 있어.'
       },
       packageOperations: {
         title: '패키징 작업',

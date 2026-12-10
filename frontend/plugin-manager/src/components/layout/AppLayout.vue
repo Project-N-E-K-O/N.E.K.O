@@ -82,11 +82,8 @@
           </div>
         </div>
 
-        <!-- A zero-height anchor keeps updates below the connection banner
-             without reserving a separate row above the page. -->
-        <div class="update-float-anchor">
-          <PluginUpdateFloatWindow v-if="updateFloatWindowLoaded" />
-        </div>
+        <!-- The list of updates, a drawer: loaded the first time it is opened, then kept. -->
+        <PluginUpdateDrawer v-if="updateDrawerLoaded" />
 
         <main class="app-main" data-yui-guide-id="plugin-main">
           <!-- One entry gives way to another as whole pages (PageSwap); its tabs swap under its head.
@@ -96,7 +93,7 @@
           <router-view v-slot="{ Component, route: currentRoute }">
             <PageSwap>
               <ConsolePage :key="pageKeyOf(currentRoute)" :route="currentRoute">
-                <MotionTransition preset="page" @before-leave="rememberFrame" @leave="backToTopKeepingFrame">
+                <MotionTransition preset="page" :side="tabSide" @before-leave="rememberFrame" @leave="backToTopKeepingFrame">
                   <component :is="Component" :key="currentRoute.path" />
                 </MotionTransition>
               </ConsolePage>
@@ -116,11 +113,13 @@ import Header from './Header.vue'
 import TitlebarPower from './TitlebarPower.vue'
 import ConsolePage from './ConsolePage.vue'
 import PageSwap from './PageSwap.vue'
-import { pageKeyOf } from './consoleNav'
+import { pageKeyOf, placeOf, sectionById } from './consoleNav'
+import { pendingPluginUpdates } from './pluginUpdateSignal'
 import { backToTopKeepingFrame, rememberFrame } from './tabScroll'
 import { useReconnectRefresh } from '@/composables/useReconnectRefresh'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { useConnectionStore } from '@/stores/connection'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
@@ -129,6 +128,19 @@ import { ElMessage } from 'element-plus'
 
 const { t } = useI18n()
 const connectionStore = useConnectionStore()
+
+// Which way one tab's page gives way to another under its entry's head: the new page comes in
+// from the side its tab is on (the head and the row of tabs stay; the line under the tabs slides).
+const route = useRoute()
+const tabSide = ref(0)
+let lastPlace = placeOf(route)
+watch(() => placeOf(route), (place) => {
+  const before = lastPlace
+  lastPlace = place
+  if (!place.section || place.section !== before.section || !place.tab || !before.tab) return
+  const tabs = sectionById(place.section).tabs
+  tabSide.value = Math.sign(tabs.findIndex((tab) => tab.id === place.tab) - tabs.findIndex((tab) => tab.id === before.tab))
+}, { flush: 'sync' })
 useReconnectRefresh()
 const { focused: workspaceFocused } = useWorkspaceFocus()
 const sidebarCollapsed = ref(false)
@@ -151,14 +163,17 @@ watch(displayConfirmation, (confirmation) => {
   )
 }, { immediate: true })
 
-// The update check, its popup and the install-progress UI stay off the
+// The update check, its list and the install-progress UI stay off the
 // cold-start path (payload-budget e2e): the store is imported when the boot
-// check fires, and the popup is fetched the first time it opens, then kept
-// mounted so its close-time cleanup still runs on every later close.
-const PluginUpdateFloatWindow = defineAsyncComponent(
-  () => import('@/components/plugin/PluginUpdateFloatWindow.vue'),
+// check fires, and the list is fetched the first time it opens, then kept
+// mounted so its close-time cleanup still runs on every later close. The check
+// opens nothing: what it finds shows as a dot on the sidebar's plugins entry
+// and a line on the Installed tab.
+const PluginUpdateDrawer = defineAsyncComponent(
+  () => import('@/components/plugin/PluginUpdateDrawer.vue'),
 )
-const updateFloatWindowLoaded = ref(false)
+const updateDrawerLoaded = ref(false)
+let stopUpdateCountWatch: WatchStopHandle | null = null
 let stopUpdatePopupWatch: WatchStopHandle | null = null
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
 let updateCheckDisposed = false
@@ -167,10 +182,12 @@ async function startUpdateCheck(): Promise<void> {
   const { usePluginUpdatesStore } = await import('@/stores/pluginUpdates')
   if (updateCheckDisposed) return
   const pluginUpdatesStore = usePluginUpdatesStore()
-  // `immediate` also catches a popup the plugin list's toolbar button opened
-  // before this module finished loading.
+  // `immediate` also catches a list the Installed tab opened before this module finished loading.
   stopUpdatePopupWatch = watch(() => pluginUpdatesStore.popupOpen, (open) => {
-    if (open) updateFloatWindowLoaded.value = true
+    if (open) updateDrawerLoaded.value = true
+  }, { immediate: true })
+  stopUpdateCountWatch = watch(() => pluginUpdatesStore.candidates.length, (count) => {
+    pendingPluginUpdates.value = count
   }, { immediate: true })
   await pluginUpdatesStore.checkOnBoot()
 }
@@ -322,6 +339,7 @@ onBeforeUnmount(() => {
   updateCheckDisposed = true
   if (updateCheckTimer !== null) clearTimeout(updateCheckTimer)
   stopUpdatePopupWatch?.()
+  stopUpdateCountWatch?.()
 })
 </script>
 
@@ -363,7 +381,6 @@ onBeforeUnmount(() => {
 .app-sidebar { grid-column: 1; grid-row: 2; position: relative; z-index: 10; width: var(--sidebar-width); min-height: 0; transition: width var(--nk-t-base) var(--nk-ease); --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky); }
 .app-sidebar--collapsed { width: var(--sidebar-collapsed-width); }
 .app-body { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.update-float-anchor { position: relative; z-index: 900; flex-shrink: 0; }
 /* Pages of all lengths come and go here. Its scrollbar is the library's floating one (main.ts loads
    virtual:neko-floatbar.js): it floats over the content padding and takes no width, so nothing
    shifts sideways when a page starts or stops scrolling, and no gutter is kept for it. */
