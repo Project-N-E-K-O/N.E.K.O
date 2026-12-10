@@ -1790,6 +1790,24 @@ class GlobalState:
                     return False
             return self._bus_subscriptions[b].pop(sid, None) is not None
 
+    def remove_bus_subscriptions_for_plugin(self, plugin_id: str) -> int:
+        """Remove every host-side bus subscription owned by ``plugin_id``."""
+        target = str(plugin_id or "").strip()
+        if not target:
+            return 0
+        removed = 0
+        with self._bus_subscriptions_lock:
+            for subs in self._bus_subscriptions.values():
+                stale = [
+                    sid
+                    for sid, info in subs.items()
+                    if isinstance(info, dict) and info.get("from_plugin") == target
+                ]
+                for sid in stale:
+                    if subs.pop(sid, None) is not None:
+                        removed += 1
+        return removed
+
     def get_bus_subscriptions(self, bus: str) -> Dict[str, Dict[str, Any]]:
         b = str(bus).strip()
         if b not in self._bus_subscriptions:

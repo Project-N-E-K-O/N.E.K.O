@@ -1,6 +1,7 @@
 """Unit tests for multi-tenant singleton refactors (logging, bus rev, audit, shared ZMQ contexts)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from pathlib import Path
@@ -232,12 +233,11 @@ def test_child_transport_preserves_shared_zmq_contexts_on_close() -> None:
         shared_sync.term()
 
 
-def test_plugin_log_service_name_avoids_lossy_normalization_collisions() -> None:
+def test_plugin_log_service_name_preserves_legacy_dedicated_naming() -> None:
     from plugin.logging_layout import plugin_log_service_name, sanitize_log_identifier
 
     assert plugin_log_service_name("alpha") == "Plugin_alpha"
-    assert plugin_log_service_name("_alpha") != plugin_log_service_name("alpha")
-    assert plugin_log_service_name("alpha_") != plugin_log_service_name("_alpha")
+    assert plugin_log_service_name("abc-") == "Plugin_abc"
     long_id = "a" * 70
     assert plugin_log_service_name(long_id) == f"Plugin_{sanitize_log_identifier(long_id)}"
 
@@ -254,22 +254,51 @@ def test_unregister_plugin_watchers_stops_plain_bus_list_watcher() -> None:
         def stop(self) -> None:
             stopped.append("stopped")
 
-    rev._watcher_set("plain-sub-1", _PlainWatcher(), plugin_id="alpha")
-    assert rev.active_watcher_count("alpha") == 1
-    assert rev.unregister_plugin_watchers("alpha") == 1
-    assert stopped == ["stopped"]
-    assert rev.active_watcher_count("alpha") == 0
+    try:
+        rev._watcher_set("plain-sub-1", _PlainWatcher(), plugin_id="alpha")
+        assert rev.active_watcher_count("alpha") == 1
+        assert rev.unregister_plugin_watchers("alpha") == 1
+        assert stopped == ["stopped"]
+        assert rev.active_watcher_count("alpha") == 0
+    finally:
+        rev._watcher_pop("plain-sub-1")
 
 
-def test_multi_auditor_excludes_shared_executor_threads_from_tenant_zombies(tmp_path: Path) -> None:
+def test_bus_list_watcher_inherits_owner_from_shared_tenant_scope() -> None:
+    from plugin.core.bus import rev
+    from plugin.core.bus.watchers import BusListWatcher
+
+    class _OpaqueReplayCtx:
+        pass
+
+    watcher = BusListWatcher.__new__(BusListWatcher)
+    watcher._ctx = _OpaqueReplayCtx()
+    try:
+        with rev.bus_watcher_owner_scope("tenant_scoped"):
+            watcher._watcher_set("scoped-sub-1")
+        assert rev.active_watcher_count("tenant_scoped") == 1
+        assert rev.unregister_plugin_watchers("tenant_scoped") == 1
+        assert rev.active_watcher_count("tenant_scoped") == 0
+    finally:
+        rev._watcher_pop("scoped-sub-1")
+
+
+def test_multi_auditor_tracks_executor_by_identity_not_mutable_name(tmp_path: Path) -> None:
     from plugin.core import system_audit
+    from plugin.core.child_runner import _ContextCopyingThreadPoolExecutor
 
     previous_installed = system_audit._installed
     multi = system_audit.MultiPluginSystemAuditor(project_root=tmp_path)
     system_audit._installed = multi
     system_audit._wrap_thread_creation()
-    started_exec = threading.Event()
-    stop_exec = threading.Event()
+    executor = _ContextCopyingThreadPoolExecutor(
+        max_workers=1,
+        thread_name_prefix="neko-shared-exec",
+        initializer=multi.register_host_thread,
+    )
+    multi.register_shared_executor(executor)
+    started_tenant = threading.Event()
+    stop_tenant = threading.Event()
     try:
         dir_a = tmp_path / "alpha"
         dir_a.mkdir()
@@ -281,21 +310,31 @@ def test_multi_auditor_excludes_shared_executor_threads_from_tenant_zombies(tmp_
         )
         multi.register("alpha", auditor_a)
 
-        def _worker() -> None:
-            started_exec.set()
-            stop_exec.wait(5.0)
+        # Real shared executor thread initialized under alpha scope must NOT be blamed.
+        with system_audit.plugin_audit_scope("alpha"):
+            fut = executor.submit(lambda: threading.current_thread().name)
+            exec_name = fut.result(timeout=5.0)
+        assert exec_name not in multi.live_threads_for_plugin("alpha")
+
+        # Tenant thread that renames itself to mimic the shared executor prefix MUST still be caught!
+        def _sneaky_tenant_worker() -> None:
+            threading.current_thread().name = "neko-shared-exec_spoofed"
+            started_tenant.set()
+            stop_tenant.wait(5.0)
 
         with system_audit.plugin_audit_scope("alpha"):
-            exec_thread = threading.Thread(
-                target=_worker,
-                name="neko-shared-exec_0",
+            leaked = threading.Thread(
+                target=_sneaky_tenant_worker,
+                name="alpha-bg",
                 daemon=True,
             )
-            exec_thread.start()
-        assert started_exec.wait(2.0)
-        assert "neko-shared-exec_0" not in multi.live_threads_for_plugin("alpha")
+            leaked.start()
+        assert started_tenant.wait(2.0)
+        assert "neko-shared-exec_spoofed" in multi.live_threads_for_plugin("alpha")
     finally:
-        stop_exec.set()
+        stop_tenant.set()
+        multi.register_shared_executor(None)
+        executor.shutdown(wait=True, cancel_futures=True)
         multi.close()
         system_audit._installed = previous_installed
 
@@ -337,3 +376,323 @@ def test_shared_plugin_host_fork_credential_scrub_and_proxy_compat(tmp_path: Pat
         assert mgr.get_pool("builtin_shared") is None
     finally:
         sh.transport.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_worker_fences_blocked_startup_sender_thread_on_unload(tmp_path: Path) -> None:
+    """An already-started to_thread startup sender must not emit ready after UNLOAD_PLUGIN."""
+    from unittest.mock import MagicMock
+
+    from plugin.core.shared_worker import _SharedPluginTenant, _SharedWorkerRuntime
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+
+    entered_sender = threading.Event()
+    release_sender = threading.Event()
+    sent_payloads: list[dict] = []
+
+    class _BlockingCtx:
+        def get_effective_config_copy(self):
+            entered_sender.set()
+            release_sender.wait(5.0)
+            return {"k": "v"}
+
+        def close(self):
+            pass
+
+    class _FakeSender:
+        def put(self, payload, timeout=None):
+            sent_payloads.append(payload)
+
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    runtime = _SharedWorkerRuntime(
+        pool_id="builtin_shared",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    tenant = _SharedPluginTenant(
+        plugin_id="alpha",
+        service_name="Plugin_alpha",
+        entry_point="x:Y",
+        config_path=tmp_path / "plugin.toml",
+        logger=MagicMock(),
+        ctx=_BlockingCtx(),  # type: ignore[arg-type]
+        instance=object(),
+        child_transport=MagicMock(),
+        res_sender=_FakeSender(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="off",
+        executor=MagicMock(),
+        load_gen=1,
+    )
+    runtime.tenants["alpha"] = tenant
+    runtime._load_gen["alpha"] = 1
+
+    sender_task = asyncio.create_task(
+        asyncio.to_thread(
+            runtime._send_tenant_startup_result,
+            tenant,
+            load_gen=1,
+            startup_error=None,
+            startup_config_fingerprint="fp1",
+        )
+    )
+    assert await asyncio.to_thread(entered_sender.wait, 2.0)
+
+    # Trigger UNLOAD_PLUGIN while the sender thread is actively running before put().
+    unload_reply = await runtime._handle_unload_plugin({"plugin_id": "alpha", "timeout": 2.0})
+    assert unload_reply["success"] is True
+
+    # Release the blocked sender thread and confirm it exits WITHOUT emitting ready.
+    release_sender.set()
+    sent = await sender_task
+    assert sent is False
+    assert sent_payloads == []
+    multi.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_worker_preserves_completed_unclean_unload_and_pending_load_cancel(
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from plugin.core.shared_worker import _SharedWorkerRuntime
+    from plugin.core.system_audit import MultiPluginSystemAuditor, SystemAuditor
+
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    runtime = _SharedWorkerRuntime(
+        pool_id="builtin_shared",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    try:
+        # 1. Completed unclean cleanup (e.g. freeze/self-stop) is preserved until host collects it.
+        runtime._completed_unload_results["alpha"] = (
+            1,
+            {
+                "unloaded": True,
+                "plugin_id": "alpha",
+                "pool_id": "builtin_shared",
+                "lingering_threads": ["zombie-1"],
+                "unclean_tasks_count": 0,
+                "clean": False,
+                "unload_ms": 12.0,
+            },
+        )
+        first = await runtime._handle_unload_plugin({"plugin_id": "alpha", "timeout": 1.0})
+        assert first["data"]["clean"] is False
+        assert first["data"]["lingering_threads"] == ["zombie-1"]
+        # Subsequent unload for already-collected/unloaded plugin returns empty clean result.
+        second = await runtime._handle_unload_plugin({"plugin_id": "alpha", "timeout": 1.0})
+        assert second["data"]["clean"] is True
+        assert second["data"]["lingering_threads"] == []
+
+        # 2. If an in-flight LOAD_PLUGIN ignores cancellation past budget, report unclean!
+        entered_load = asyncio.Event()
+        release_load = asyncio.Event()
+
+        async def _stubborn_load() -> None:
+            entered_load.set()
+            while not release_load.is_set():
+                try:
+                    await release_load.wait()
+                except asyncio.CancelledError:
+                    await asyncio.sleep(0.05)
+
+        load_task = asyncio.create_task(_stubborn_load())
+        await entered_load.wait()
+        runtime._load_gen["beta"] = 1
+        runtime._loading_tasks["beta"] = (1, load_task)
+        try:
+            res = await runtime._handle_unload_plugin({"plugin_id": "beta", "timeout": 0.25})
+            assert res["data"]["unloaded"] is False
+            assert res["data"]["clean"] is False
+            assert res["data"]["unclean_tasks_count"] >= 1
+        finally:
+            release_load.set()
+            await asyncio.wait({load_task}, timeout=1.0)
+
+        # 3. Scoped auditor unregister must not remove a replacement auditor instance.
+        dir_c = tmp_path / "gamma"
+        dir_c.mkdir()
+        old_aud = SystemAuditor(plugin_dir=dir_c, exempt_dirs=(), project_root=tmp_path, sender=lambda _m: None)
+        new_aud = SystemAuditor(plugin_dir=dir_c, exempt_dirs=(), project_root=tmp_path, sender=lambda _m: None)
+        multi.register("gamma", old_aud)
+        multi.register("gamma", new_aud)
+        multi.unregister("gamma", expected_auditor=old_aud)
+        assert multi.get("gamma") is new_aud
+    finally:
+        multi.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_pool_recycles_tainted_worker_even_when_auto_demote_disabled_or_locked(
+    tmp_path: Path,
+) -> None:
+    """Unclean unload must recycle tainted worker & recover roommates regardless of demotion policy."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.shared_host import SharedHostManager, SharedPluginHost
+    from plugin.server.infrastructure.tenant_policy import (
+        BUILTIN_SHARED_POOL_ID,
+        TenantPolicyStore,
+    )
+
+    for scenario in ("auto_demote_off", "locked_assignment"):
+        store = TenantPolicyStore(path=tmp_path / f"policy_{scenario}.json")
+        if scenario == "auto_demote_off":
+            store.update_pool(BUILTIN_SHARED_POOL_ID, auto_demote=False)
+        else:
+            store.set_assignment(
+                "offender",
+                target_mode="shared",
+                pool_id=BUILTIN_SHARED_POOL_ID,
+                lock_assignment=True,
+            )
+
+        recovered: list[tuple[str, str]] = []
+        mgr = SharedHostManager(policy_store=store)
+
+        async def _migrate(pid: str, reason: str) -> None:
+            recovered.append((pid, reason))
+
+        mgr.set_migration_handler(_migrate)
+        pool = mgr.get_or_create_pool(BUILTIN_SHARED_POOL_ID)
+
+        cfg = tmp_path / f"plugin_{scenario}.toml"
+        cfg.write_text('[plugin]\nid = "offender"\nentry = "x:Y"\n', encoding="utf-8")
+        offender = SharedPluginHost(
+            "offender", "x:Y", cfg, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr, plugin_version="1.0.0"
+        )
+        roommate = SharedPluginHost(
+            "roommate", "x:Y", cfg, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr, plugin_version="1.0.0"
+        )
+        try:
+            fake_proc = MagicMock()
+            fake_proc.is_alive.return_value = True
+            fake_proc.exitcode = None
+            pool._process = fake_proc
+            pool._control_transport = MagicMock()
+            pool._worker_gen = 1
+            pool._tenants["offender"] = offender
+            pool._tenants["roommate"] = roommate
+            offender._loaded = True
+            offender._worker_gen = 1
+            roommate._loaded = True
+            roommate._worker_gen = 1
+
+            pool._send_control_request = AsyncMock(
+                return_value={
+                    "success": True,
+                    "data": {
+                        "unloaded": True,
+                        "lingering_threads": ["leaked-t"],
+                        "unclean_tasks_count": 0,
+                        "clean": False,
+                    },
+                }
+            )
+            pool._stop_worker_locked = AsyncMock()
+
+            await pool.unload_tenant(offender, timeout=1.0)
+            if pool._background_tasks:
+                await asyncio.gather(*list(pool._background_tasks), return_exceptions=True)
+
+            # Policy forbade demotion, so no demotion is recorded...
+            assert store.get_active_demotion("offender", "1.0.0") is None
+            # ...yet the tainted worker WAS recycled and the roommate WAS scheduled for recovery!
+            pool._stop_worker_locked.assert_awaited_once()
+            assert ("roommate", "worker_recycle_recovery") in recovered
+        finally:
+            offender.transport.close()
+            roommate.transport.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_host_capacity_rejection_skips_remote_unload_and_clears_local_state(
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from plugin.core.shared_host import (
+        PoolCapacityFullError,
+        SharedHostManager,
+        SharedPluginHost,
+    )
+    from plugin.core.state import state
+    from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID, TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "cap_policy.json")
+    mgr = SharedHostManager(policy_store=store)
+    pool = mgr.get_or_create_pool(BUILTIN_SHARED_POOL_ID)
+    pool.load_tenant = AsyncMock(side_effect=PoolCapacityFullError("cap_reject", BUILTIN_SHARED_POOL_ID, 1))
+    pool.unload_tenant = AsyncMock()
+
+    cfg = tmp_path / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "cap_reject"\nentry = "x:Y"\nversion = "1.0.0"\n', encoding="utf-8")
+    sh = SharedPluginHost(
+        "cap_reject", "x:Y", cfg, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr
+    )
+    state.add_bus_subscription("messages", "sub-cap-1", {"from_plugin": "cap_reject"})
+    try:
+        with pytest.raises(PoolCapacityFullError):
+            await sh.start(startup_timeout=5.0)
+        pool.unload_tenant.assert_not_awaited()
+        assert sh._model_gateway_token == ""
+        assert "sub-cap-1" not in state.get_bus_subscriptions("messages")
+    finally:
+        state.remove_bus_subscriptions_for_plugin("cap_reject")
+        sh.transport.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_pool_policy_update_deferred_during_worker_startup_and_cold_start_deadline(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    from plugin.core.shared_host import SharedHostManager
+    from plugin.server.infrastructure.tenant_policy import (
+        BUILTIN_SHARED_POOL_ID,
+        PoolPolicy,
+        TenantPolicyStore,
+    )
+
+    store = TenantPolicyStore(path=tmp_path / "start_window_policy.json")
+    mgr = SharedHostManager(policy_store=store)
+    pool = mgr.get_or_create_pool(BUILTIN_SHARED_POOL_ID)
+
+    # 1. Policy update arriving during worker startup window must NOT claim applied=True.
+    pool._starting_worker = True
+    strict_policy = PoolPolicy(pool_id=BUILTIN_SHARED_POOL_ID, watchdog_sensitivity="strict")
+    res = await pool.apply_policy_update(strict_policy)
+    assert res["applied"] is False
+    assert res["pending_sync"] is True
+    assert pool._pending_policy_sync is True
+    assert pool._pending_policy == strict_policy
+    pool._starting_worker = False
+
+    # 2. Cold-start deadline tracking scopes strictly to the current worker generation.
+    pool._worker_gen = 3
+    future_dl = time.monotonic() + 20.0
+    pool.register_cold_start_deadline("slow_p", 3, future_dl)
+    pool.register_cold_start_deadline("stale_gen", 2, future_dl + 10.0)
+    assert pool._active_cold_start_deadline(3, time.monotonic()) == pytest.approx(future_dl)
+    assert pool._active_cold_start_deadline(2, time.monotonic()) == 0.0
+    pool.clear_cold_start_deadline("slow_p", 3)
+    assert pool._active_cold_start_deadline(3, time.monotonic()) == 0.0

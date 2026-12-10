@@ -15,12 +15,4 @@ def sanitize_log_identifier(plugin_id: str, max_len: int = 64) -> str:
 
 
 def plugin_log_service_name(plugin_id: str) -> str:
-    raw = str(plugin_id)
-    safe = sanitize_log_identifier(raw)
-    stripped = "".join(c if c.isalnum() or c in "-_" else "_" for c in raw).strip("_-")
-    if stripped and len(raw) <= 64 and stripped != raw:
-        digest = hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:8]
-        max_base = 64 - 9
-        base = safe[:max_base].rstrip("_-") or safe[:max_base]
-        return f"Plugin_{base}_{digest}"
-    return f"Plugin_{safe}"
+    return f"Plugin_{sanitize_log_identifier(plugin_id)}"

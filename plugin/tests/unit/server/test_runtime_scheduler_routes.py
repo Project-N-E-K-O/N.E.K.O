@@ -360,6 +360,142 @@ async def test_delete_pool_preserves_worker_on_failed_migration_and_allows_retry
 
 
 @pytest.mark.asyncio
+async def test_delete_pool_retry_recovers_stopped_tenant_after_failed_restart(
+    tmp_path: Path,
+) -> None:
+    """When reload stops alpha (removing it from pool members) then fails start, retry still recovers alpha."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+    from plugin.server.application.runtime.tenant_planner import TenantPlanner
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "policy_stopped.json")
+    store.create_pool(pool_id="custom_b", max_plugins=4)
+    store.set_assignment("alpha", target_mode="shared", pool_id="custom_b")
+
+    live_members = ["alpha"]
+    fake_pool = MagicMock()
+    fake_pool.member_plugin_ids.side_effect = lambda: list(live_members)
+
+    shared_mgr = MagicMock()
+    shared_mgr.get_pool.side_effect = lambda pid: fake_pool if pid == "custom_b" and live_members else None
+    shared_mgr.shutdown_pool = AsyncMock()
+
+    reloaded_ids: list[str] = []
+
+    async def _reload(pid: str, *, only_if_running: bool = False):
+        reloaded_ids.append(pid)
+        if len(reloaded_ids) == 1:
+            # Stop half succeeded (alpha removed from live_members), then start half failed!
+            live_members.clear()
+            raise RuntimeError("startup failed after stop")
+        return {"success": True, "skipped": False}
+
+    lifecycle_svc = MagicMock()
+    lifecycle_svc.reload_plugin = AsyncMock(side_effect=_reload)
+
+    svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=TenantPlanner(policy_store=store),
+        shared_manager=shared_mgr,
+        lifecycle_service=lifecycle_svc,
+    )
+
+    first = await svc.delete_pool("custom_b", apply_now=True)
+    assert first["success"] is False
+    assert first["pending_drain"] is True
+    assert "alpha" in first["remaining_plugins"]
+
+    # On retry, live_members is already empty, yet delete_pool must NOT 404 and MUST recover alpha!
+    second = await svc.delete_pool("custom_b", apply_now=True)
+    assert second["success"] is True
+    assert second["already_deleted"] is True
+    assert second["pending_drain"] is False
+    assert second["migrated_plugins"] == ["alpha"]
+    assert reloaded_ids == ["alpha", "alpha"]
+
+
+@pytest.mark.asyncio
+async def test_clear_demotion_retry_recovers_failed_reload_and_avoids_capacity_one_self_count(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    import plugin.server.application.runtime.scheduler_service as sched_mod
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+    from plugin.server.application.runtime.tenant_planner import TenantPlanner
+    from plugin.server.infrastructure.tenant_policy import (
+        BUILTIN_SHARED_POOL_ID,
+        TenantPolicyStore,
+    )
+
+    store = TenantPolicyStore(path=tmp_path / "policy_clear.json")
+    store.update_pool(BUILTIN_SHARED_POOL_ID, max_plugins=1)
+    pdir = tmp_path / "alpha"
+    pdir.mkdir()
+    cfg = pdir / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "alpha"\nversion = "1.0.0"\nentry = "a:B"\n', encoding="utf-8")
+    (pdir / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+
+    fake_pool = MagicMock()
+    fake_pool.member_plugin_ids.return_value = ["alpha"]
+    shared_mgr = MagicMock()
+    shared_mgr.pool_member_counts.return_value = {BUILTIN_SHARED_POOL_ID: 1}
+    shared_mgr.get_pool.side_effect = lambda pid: fake_pool if pid == BUILTIN_SHARED_POOL_ID else None
+
+    lifecycle_svc = MagicMock()
+    lifecycle_svc.reload_plugin = AsyncMock(return_value={"success": True, "skipped": False})
+
+    planner = TenantPlanner(policy_store=store)
+    svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=planner,
+        shared_manager=shared_mgr,
+        lifecycle_service=lifecycle_svc,
+    )
+    monkeypatch.setattr(sched_mod, "_get_cached_capability_report_sync", lambda *a, **k: None)
+
+    # 1. Capacity-1 pool holding only alpha (already in builtin_shared, no demotion): must NOT reload!
+    host_alpha = SimpleNamespace(isolation_mode="shared", pool_id=BUILTIN_SHARED_POOL_ID)
+    meta_alpha = {"config_path": str(cfg), "name": "alpha", "version": "1.0.0"}
+    monkeypatch.setattr(
+        sched_mod,
+        "_snapshot_plugins_and_hosts_sync",
+        lambda: ({"alpha": meta_alpha}, {"alpha": host_alpha}),
+    )
+    real_eval = planner.resolve_placement
+    monkeypatch.setattr(
+        planner,
+        "resolve_placement",
+        lambda pid, path, **kw: real_eval(pid, path, install_channel="builtin", **kw),
+    )
+    res_same = await svc.clear_demotion("alpha", apply_now=True)
+    assert res_same["migrated"] is False
+    lifecycle_svc.reload_plugin.assert_not_awaited()
+
+    # 2. Host is None because previous reload stopped alpha then failed startup -> recover!
+    monkeypatch.setattr(
+        sched_mod,
+        "_snapshot_plugins_and_hosts_sync",
+        lambda: ({"alpha": meta_alpha}, {}),
+    )
+    monkeypatch.setattr(sched_mod, "plugin_needs_hot_reload_recovery", lambda pid: pid == "alpha")
+    res_recover = await svc.clear_demotion("alpha", apply_now=True)
+    assert res_recover["migrated"] is True
+    lifecycle_svc.reload_plugin.assert_awaited_once_with("alpha", only_if_running=True)
+
+    # 3. Explicitly stopped plugin (no pending hot-reload recovery): must stay stopped.
+    lifecycle_svc.reload_plugin.reset_mock()
+    monkeypatch.setattr(sched_mod, "plugin_needs_hot_reload_recovery", lambda _pid: False)
+    res_stopped = await svc.clear_demotion("alpha", apply_now=True)
+    assert res_stopped["migrated"] is False
+    lifecycle_svc.reload_plugin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_update_pool_surfaces_unacknowledged_live_watchdog_sync(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, MagicMock
 

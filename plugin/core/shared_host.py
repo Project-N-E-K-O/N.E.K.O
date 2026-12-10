@@ -268,16 +268,28 @@ class SharedPluginHost:
             return pool.exitcode if pool._worker_gen == self._worker_gen else -1
         return None
 
+    def _clear_host_bus_subscriptions(self) -> None:
+        """Clear host-side bus subscriptions owned by this unloaded host instance."""
+        try:
+            with state.acquire_plugin_hosts_read_lock():
+                current = state.plugin_hosts.get(self.plugin_id)
+            if current is None or current is self:
+                state.remove_bus_subscriptions_for_plugin(self.plugin_id)
+        except Exception:
+            pass
+
     def _mark_locally_stopped(self) -> None:
         self._stopped = True
         self._loaded = False
         self._worker_gen = None
         self._revoke_model_gateway_access()
         self._revoke_service_access()
+        self._clear_host_bus_subscriptions()
 
     def _on_tenant_exit(self) -> None:
         self._revoke_model_gateway_access()
         self._revoke_service_access()
+        self._clear_host_bus_subscriptions()
 
     def set_service_config(self, *, enabled: bool, websocket: bool = False) -> None:
         self._service_enabled = bool(enabled)
@@ -344,6 +356,7 @@ class SharedPluginHost:
 
         pool = self._pool_manager.get_or_create_pool(pool_id)
         self._pool = pool
+        load_dispatched = False
 
         try:
             from config.network import resolve_user_plugin_base
@@ -405,7 +418,13 @@ class SharedPluginHost:
                 "service_options": dict(self._service_options),
             }
             remaining = max(0.5, deadline - time.monotonic())
-            load_result = await pool.load_tenant(self, load_payload, timeout=remaining)
+            load_dispatched = True
+            load_result = await pool.load_tenant(
+                self,
+                load_payload,
+                timeout=remaining,
+                cold_start_deadline=deadline if should_wait_for_startup else None,
+            )
             if not isinstance(load_result, Mapping) or not load_result.get("success", False):
                 err = (
                     str(load_result.get("error") or "LOAD_PLUGIN failed")
@@ -417,13 +436,22 @@ class SharedPluginHost:
             self._loaded = True
             self._loaded_at = time.monotonic()
         except PoolCapacityFullError:
-            await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+            await self._abort_startup_after_failure(
+                timeout=PLUGIN_SHUTDOWN_TIMEOUT,
+                unload_remote=False,
+            )
             raise
         except asyncio.CancelledError:
-            await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+            await self._abort_startup_after_failure(
+                timeout=PLUGIN_SHUTDOWN_TIMEOUT,
+                unload_remote=load_dispatched,
+            )
             raise
         except Exception as exc:
-            await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+            await self._abort_startup_after_failure(
+                timeout=PLUGIN_SHUTDOWN_TIMEOUT,
+                unload_remote=load_dispatched,
+            )
             if isinstance(exc, PluginLifecycleError):
                 raise
             raise PluginLifecycleError(self.plugin_id, "startup", str(exc)) from exc
@@ -488,19 +516,29 @@ class SharedPluginHost:
         except Exception as exc:
             await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
             raise PluginLifecycleError(self.plugin_id, "startup", str(exc)) from exc
+        finally:
+            pool.clear_cold_start_deadline(self.plugin_id, self._worker_gen)
 
-    async def _abort_startup_after_failure(self, *, timeout: float) -> None:
+    async def _abort_startup_after_failure(
+        self,
+        *,
+        timeout: float,
+        unload_remote: bool = True,
+    ) -> None:
         self._revoke_model_gateway_access()
         self._revoke_service_access()
         self._loaded = False
         self._stopped = True
         pool = self._pool
         if pool is not None:
-            try:
-                await pool.unload_tenant(self, timeout=timeout)
-            except Exception:
-                pass
+            pool.clear_cold_start_deadline(self.plugin_id, self._worker_gen)
+            if unload_remote:
+                try:
+                    await pool.unload_tenant(self, timeout=timeout)
+                except Exception:
+                    pass
         state.remove_downlink_sender(self.plugin_id)
+        self._clear_host_bus_subscriptions()
         try:
             await self.comm_manager.shutdown(timeout=timeout)
         except Exception:
@@ -524,17 +562,20 @@ class SharedPluginHost:
             if pool is not None and was_loaded:
                 await pool.unload_tenant(self, timeout=timeout)
             elif pool is not None:
+                pool.clear_cold_start_deadline(self.plugin_id)
                 pool.detach_tenant(self.plugin_id)
         finally:
             try:
                 await self.comm_manager.shutdown(timeout=timeout)
             finally:
                 state.remove_downlink_sender(self.plugin_id)
+                self._clear_host_bus_subscriptions()
                 self.transport.close()
 
     def shutdown_sync(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         self._mark_locally_stopped()
         if self._pool is not None:
+            self._pool.clear_cold_start_deadline(self.plugin_id)
             self._pool.detach_tenant(self.plugin_id)
         if getattr(self, "comm_manager", None) is not None:
             ev = getattr(self.comm_manager, "_shutdown_event", None)
@@ -544,6 +585,7 @@ class SharedPluginHost:
                 except Exception:
                     pass
         state.remove_downlink_sender(self.plugin_id)
+        self._clear_host_bus_subscriptions()
         self.transport.close()
 
     async def trigger(
@@ -877,13 +919,56 @@ class SharedWorkerPool:
         self._uplink_task: asyncio.Task[Any] | None = None
         self._monitor_task: asyncio.Task[Any] | None = None
         self._stopping_worker = False
+        self._starting_worker = False
         self._last_lag_p95_ms: float = 0.0
         self._last_worker_heartbeat: float = 0.0
         self._effective_thresholds: dict[str, float | int] = dict(WATCHDOG_THRESHOLDS["standard"])
         self._effective_sensitivity: str = "standard"
         self._pending_policy_sync: bool = False
         self._pending_policy: PoolPolicy | None = None
+        self._cold_start_lock = threading.Lock()
+        self._cold_start_deadlines: dict[tuple[int, str], float] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
+
+    def register_cold_start_deadline(
+        self,
+        plugin_id: str,
+        worker_gen: int | None,
+        deadline: float,
+    ) -> None:
+        """Record an active cold-start deadline for ``plugin_id`` on ``worker_gen``."""
+        if worker_gen is None:
+            return
+        with self._cold_start_lock:
+            if worker_gen == self._worker_gen:
+                self._cold_start_deadlines[(worker_gen, str(plugin_id))] = float(deadline)
+
+    def clear_cold_start_deadline(
+        self,
+        plugin_id: str,
+        worker_gen: int | None = None,
+    ) -> None:
+        """Clear any tracked cold-start deadline for ``plugin_id``."""
+        pid = str(plugin_id)
+        with self._cold_start_lock:
+            if worker_gen is not None:
+                self._cold_start_deadlines.pop((worker_gen, pid), None)
+            else:
+                for key in [k for k in self._cold_start_deadlines if k[1] == pid]:
+                    self._cold_start_deadlines.pop(key, None)
+
+    def _active_cold_start_deadline(self, worker_gen: int, now: float) -> float:
+        """Return the furthest unexpired cold-start deadline for ``worker_gen``."""
+        furthest = 0.0
+        with self._cold_start_lock:
+            for key in [k for k in self._cold_start_deadlines if k[0] == worker_gen]:
+                dl = self._cold_start_deadlines.get(key, 0.0)
+                if dl > now:
+                    if dl > furthest:
+                        furthest = dl
+                else:
+                    self._cold_start_deadlines.pop(key, None)
+        return furthest
 
     def _get_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -989,11 +1074,13 @@ class SharedWorkerPool:
             if exclude_plugin_id is not None and pid == exclude_plugin_id:
                 continue
             self._tenants.pop(pid, None)
+            self.clear_cold_start_deadline(pid)
             host._loaded = False
             host._worker_gen = None
             host._crashed_exitcode = exitcode if exitcode is not None else -1
             host._revoke_model_gateway_access()
             host._revoke_service_access()
+            host._clear_host_bus_subscriptions()
             affected.append(host)
         return affected
 
@@ -1025,57 +1112,60 @@ class SharedWorkerPool:
                 name=f"shared-crash-handoff:{self.pool_id}",
             )
         self._stopping_worker = False
+        self._starting_worker = True
 
         loop = asyncio.get_running_loop()
         self._owner_loop = loop
-        transport = HostTransport()
-        context = multiprocessing
-        if sys.platform == "darwin" and multiprocessing.get_start_method() == "fork":
-            context = multiprocessing.get_context("spawn")
-        stop_event = context.Event()
-        policy = await asyncio.to_thread(self._pool_policy)
-        thresholds = WATCHDOG_THRESHOLDS.get(
-            policy.watchdog_sensitivity,
-            WATCHDOG_THRESHOLDS["standard"],
-        )
-        worker_options = {
-            "soft_lag_ms": float(thresholds["soft_lag_ms"]),
-            "severe_block_ms": float(thresholds["severe_block_ms"]),
-            "catastrophic_block_ms": float(thresholds["catastrophic_block_ms"]),
-        }
-        proc = context.Process(
-            target=_shared_worker_process_runner,
-            args=(
-                self.pool_id,
-                transport.downlink_endpoint,
-                transport.uplink_endpoint,
-                getattr(transport, "uplink_token", ""),
-                stop_event,
-                worker_options,
-            ),
-            kwargs={
-                "control_message_uplink_endpoint": transport.message_uplink_endpoint,
-            },
-            daemon=False,
-        )
-
-        self._worker_gen += 1
-        ready_future: asyncio.Future[Any] = loop.create_future()
-        self._pending_control[WORKER_READY_REQ_ID] = ready_future
-        self._control_transport = transport
-        self._stop_event = stop_event
-        self._process = proc
-        self._last_worker_heartbeat = time.monotonic()
-        self._uplink_task = asyncio.create_task(
-            self._consume_control_uplink(transport),
-            name=f"shared-pool-uplink:{self.pool_id}",
-        )
-        self._monitor_task = asyncio.create_task(
-            self._monitor_worker_process(proc),
-            name=f"shared-pool-monitor:{self.pool_id}",
-        )
-
+        transport: HostTransport | None = None
         try:
+            transport = HostTransport()
+            context = multiprocessing
+            if sys.platform == "darwin" and multiprocessing.get_start_method() == "fork":
+                context = multiprocessing.get_context("spawn")
+            stop_event = context.Event()
+            policy = await asyncio.to_thread(self._pool_policy)
+            thresholds = WATCHDOG_THRESHOLDS.get(
+                policy.watchdog_sensitivity,
+                WATCHDOG_THRESHOLDS["standard"],
+            )
+            worker_options = {
+                "soft_lag_ms": float(thresholds["soft_lag_ms"]),
+                "severe_block_ms": float(thresholds["severe_block_ms"]),
+                "catastrophic_block_ms": float(thresholds["catastrophic_block_ms"]),
+            }
+            proc = context.Process(
+                target=_shared_worker_process_runner,
+                args=(
+                    self.pool_id,
+                    transport.downlink_endpoint,
+                    transport.uplink_endpoint,
+                    getattr(transport, "uplink_token", ""),
+                    stop_event,
+                    worker_options,
+                ),
+                kwargs={
+                    "control_message_uplink_endpoint": transport.message_uplink_endpoint,
+                },
+                daemon=False,
+            )
+
+            self._worker_gen += 1
+            cur_gen = self._worker_gen
+            ready_future: asyncio.Future[Any] = loop.create_future()
+            self._pending_control[WORKER_READY_REQ_ID] = ready_future
+            self._control_transport = transport
+            self._stop_event = stop_event
+            self._process = proc
+            self._last_worker_heartbeat = time.monotonic()
+            self._uplink_task = asyncio.create_task(
+                self._consume_control_uplink(transport),
+                name=f"shared-pool-uplink:{self.pool_id}",
+            )
+            self._monitor_task = asyncio.create_task(
+                self._monitor_worker_process(proc, worker_gen=cur_gen),
+                name=f"shared-pool-monitor:{self.pool_id}",
+            )
+
             _refresh_child_storage_layout_env(self.logger)
             deadline = time.monotonic() + max(1.0, float(timeout))
             await asyncio.to_thread(process_creation.start, proc, deadline=deadline)
@@ -1090,9 +1180,28 @@ class SharedWorkerPool:
                 raise RuntimeError(err)
             self._effective_thresholds = dict(thresholds)
             self._effective_sensitivity = policy.watchdog_sensitivity
-            self._pending_policy_sync = False
-            self._pending_policy = None
             self._last_worker_heartbeat = time.monotonic()
+
+            # Reconcile any policy update that arrived while the worker was booting.
+            # Keep _starting_worker=True across the disk read so concurrent policy
+            # updates defer into _pending_policy instead of racing with latest_policy.
+            latest_policy = await asyncio.to_thread(self._pool_policy)
+            deferred_policy = (
+                self._pending_policy
+                if self._pending_policy_sync and self._pending_policy is not None
+                else (
+                    latest_policy
+                    if latest_policy.watchdog_sensitivity != self._effective_sensitivity
+                    else None
+                )
+            )
+            self._starting_worker = False
+            if deferred_policy is not None:
+                await self._apply_policy_update_on_owner_loop(deferred_policy)
+            else:
+                self._pending_policy_sync = False
+                self._pending_policy = None
+
             self.logger.info(
                 "Shared worker pool '{}' started (pid: {}, gen: {})",
                 self.pool_id,
@@ -1100,9 +1209,17 @@ class SharedWorkerPool:
                 self._worker_gen,
             )
         except Exception:
+            self._starting_worker = False
             self._pending_control.pop(WORKER_READY_REQ_ID, None)
+            if self._control_transport is None and transport is not None:
+                try:
+                    transport.close()
+                except Exception:
+                    pass
             await self._cleanup_worker_resources_locked(join_timeout=2.0)
             raise
+        finally:
+            self._starting_worker = False
 
     async def _send_control_request(
         self,
@@ -1119,12 +1236,11 @@ class SharedWorkerPool:
         fut: asyncio.Future[Any] = loop.create_future()
         self._pending_control[req_id] = fut
         wire = {"type": cmd_type, "req_id": req_id, **payload}
-        deadline = time.monotonic() + max(0.25, float(timeout))
+        budget = max(0.25, float(timeout))
         try:
-            send_budget = max(0.05, deadline - time.monotonic())
-            await asyncio.wait_for(transport.send_command(wire), timeout=send_budget)
-            recv_budget = max(0.05, deadline - time.monotonic())
-            result = await asyncio.wait_for(fut, timeout=recv_budget)
+            async with asyncio.timeout(budget):
+                await transport.send_command(wire)
+                result = await fut
             self._last_worker_heartbeat = time.monotonic()
             return dict(result) if isinstance(result, Mapping) else {"success": False, "error": "invalid reply"}
         finally:
@@ -1159,7 +1275,8 @@ class SharedWorkerPool:
                 elif msg_type == WATCHDOG_EVENT_TYPE:
                     self._handle_watchdog_event(payload)
 
-    async def _monitor_worker_process(self, proc: Any) -> None:
+    async def _monitor_worker_process(self, proc: Any, *, worker_gen: int | None = None) -> None:
+        proc_gen = self._worker_gen if worker_gen is None else worker_gen
         while self._process is proc and not self._stopping_worker:
             try:
                 await asyncio.sleep(0.25)
@@ -1182,15 +1299,20 @@ class SharedWorkerPool:
                     await self._handle_unexpected_worker_crash(proc, exitcode)
                 break
             # Out-of-loop heartbeat timeout failsafe: catches hung worker processes
-            # whose asyncio loop cannot make progress or send replies.
+            # whose asyncio loop cannot make progress or send replies, while
+            # respecting active cold-start startup budgets on the current worker gen.
             if self._tenants and self._last_worker_heartbeat > 0.0 and not self._recycle_in_progress:
+                now = time.monotonic()
+                cold_start_until = self._active_cold_start_deadline(proc_gen, now)
+                if now < cold_start_until:
+                    continue
                 cat_ms = float(self._effective_thresholds.get("catastrophic_block_ms", 1000.0))
                 stall_limit_s = max((cat_ms / 1000.0) * 3.0, 10.0)
-                if (time.monotonic() - self._last_worker_heartbeat) >= stall_limit_s:
+                if (now - self._last_worker_heartbeat) >= stall_limit_s:
                     self.logger.warning(
                         "Shared worker pool '{}' missed heartbeats for {:.1f}s; recycling hung worker",
                         self.pool_id,
-                        time.monotonic() - self._last_worker_heartbeat,
+                        now - self._last_worker_heartbeat,
                     )
                     await self._recycle_worker_and_recover(
                         reason="worker_stall_recovery",
@@ -1513,9 +1635,15 @@ class SharedWorkerPool:
         load_payload: dict[str, Any],
         *,
         timeout: float = _WORKER_START_TIMEOUT_SECONDS,
+        cold_start_deadline: float | None = None,
     ) -> dict[str, Any]:
         return await self._run_on_owner_loop(
-            lambda: self._load_tenant_on_owner_loop(host, load_payload, timeout=timeout)
+            lambda: self._load_tenant_on_owner_loop(
+                host,
+                load_payload,
+                timeout=timeout,
+                cold_start_deadline=cold_start_deadline,
+            )
         )
 
     async def _load_tenant_on_owner_loop(
@@ -1524,6 +1652,7 @@ class SharedWorkerPool:
         load_payload: dict[str, Any],
         *,
         timeout: float = _WORKER_START_TIMEOUT_SECONDS,
+        cold_start_deadline: float | None = None,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + max(1.0, float(timeout))
         async with self._get_lock():
@@ -1541,7 +1670,14 @@ class SharedWorkerPool:
                     incoming_plugin_id=host.plugin_id,
                 )
                 host._worker_gen = self._worker_gen
+                if cold_start_deadline is not None:
+                    self.register_cold_start_deadline(
+                        host.plugin_id,
+                        self._worker_gen,
+                        cold_start_deadline,
+                    )
             except Exception:
+                self.clear_cold_start_deadline(host.plugin_id)
                 host._worker_gen = None
                 self._tenants.pop(host.plugin_id, None)
                 if not self._tenants and self._active_unloads == 0:
@@ -1552,6 +1688,7 @@ class SharedWorkerPool:
         try:
             result = await self._send_control_request("LOAD_PLUGIN", load_payload, timeout=remaining)
         except Exception:
+            self.clear_cold_start_deadline(host.plugin_id)
             async with self._get_lock():
                 host._worker_gen = None
                 if self._tenants.get(host.plugin_id) is host:
@@ -1560,6 +1697,7 @@ class SharedWorkerPool:
                     await self._stop_worker_locked(timeout=2.0)
             raise
         if not result.get("success", False):
+            self.clear_cold_start_deadline(host.plugin_id)
             async with self._get_lock():
                 host._worker_gen = None
                 if self._tenants.get(host.plugin_id) is host:
@@ -1592,10 +1730,12 @@ class SharedWorkerPool:
 
         # Detach slot under lock and track active unload so concurrent shutdowns run in parallel
         # without stopping the shared worker while a roommate is still running UNLOAD_PLUGIN.
+        self.clear_cold_start_deadline(host.plugin_id)
         async with self._get_lock():
             if self._tenants.get(host.plugin_id) is host:
                 self._tenants.pop(host.plugin_id, None)
             host._worker_gen = None
+            unload_worker_gen = self._worker_gen
             should_send_unload = self.is_alive() and self._control_transport is not None
             if should_send_unload:
                 self._active_unloads += 1
@@ -1642,40 +1782,46 @@ class SharedWorkerPool:
                     unclean_tasks_count = raw_unclean
 
         unclean_unload = lingering_count > 0 or unclean_tasks_count > 0 or unload_timed_out
-        if unclean_unload and await asyncio.to_thread(self._can_auto_demote, host.plugin_id):
-            reason_code: DemotionReasonCode = (
-                "unclean_stop_threads" if lingering_count > 0 else "event_loop_blocking_demotion"
-            )
-            evidence: dict[str, Any] = {
-                "lingering_thread_count": lingering_count,
-                "unclean_tasks_count": unclean_tasks_count,
-                "unload_timed_out": unload_timed_out,
-            }
-            try:
-                await self._policy_store.arecord_demotion(
-                    host.plugin_id,
-                    plugin_version=host.plugin_version,
-                    reason_code=reason_code,
-                    pool_id=self.pool_id,
-                    evidence=evidence,
+        if unclean_unload:
+            if await asyncio.to_thread(self._can_auto_demote, host.plugin_id):
+                reason_code: DemotionReasonCode = (
+                    "unclean_stop_threads" if lingering_count > 0 else "event_loop_blocking_demotion"
                 )
-            except Exception as exc:
-                self.logger.warning(
-                    "Failed to persist unclean-unload demotion for '{}': {}",
-                    host.plugin_id,
-                    type(exc).__name__,
-                )
-            if host.install_channel == "market":
-                await self._record_fault_event_safe(
-                    plugin_id=host.plugin_id,
-                    plugin_version=host.plugin_version,
-                    event_code=reason_code,
-                    metrics_summary=evidence,
-                )
-            # Recycle the tainted worker process if roommates are still sharing it,
-            # then trigger clean recovery for every remaining roommate.
+                evidence: dict[str, Any] = {
+                    "lingering_thread_count": lingering_count,
+                    "unclean_tasks_count": unclean_tasks_count,
+                    "unload_timed_out": unload_timed_out,
+                }
+                try:
+                    await self._policy_store.arecord_demotion(
+                        host.plugin_id,
+                        plugin_version=host.plugin_version,
+                        reason_code=reason_code,
+                        pool_id=self.pool_id,
+                        evidence=evidence,
+                    )
+                except Exception as exc:
+                    self.logger.warning(
+                        "Failed to persist unclean-unload demotion for '{}': {}",
+                        host.plugin_id,
+                        type(exc).__name__,
+                    )
+                if host.install_channel == "market":
+                    await self._record_fault_event_safe(
+                        plugin_id=host.plugin_id,
+                        plugin_version=host.plugin_version,
+                        event_code=reason_code,
+                        metrics_summary=evidence,
+                    )
+            # Always recycle the tainted worker process if roommates are still
+            # sharing the same worker generation — even when auto-demotion is
+            # disabled or the tenant's assignment is locked.
             async with self._get_lock():
-                if self._tenants and self.is_alive():
+                if (
+                    self._worker_gen == unload_worker_gen
+                    and self._tenants
+                    and self.is_alive()
+                ):
                     remaining_roommates = self._detach_dead_tenants_locked(exitcode=-1)
                     await self._stop_worker_locked(timeout=min(float(timeout), 3.0))
             if remaining_roommates:
@@ -1742,6 +1888,17 @@ class SharedWorkerPool:
         )
 
     async def _apply_policy_update_on_owner_loop(self, policy: PoolPolicy) -> dict[str, Any]:
+        if self._starting_worker:
+            # Worker is booting with an earlier policy snapshot; defer live push
+            # until ready so the API does not falsely claim it was applied.
+            self._pending_policy_sync = True
+            self._pending_policy = policy
+            return {
+                "applied": False,
+                "live_worker": False,
+                "pending_sync": True,
+                "error": "shared worker is starting; policy sync deferred until ready",
+            }
         if not self.is_alive() or self._control_transport is None:
             self._pending_policy_sync = False
             self._pending_policy = None
@@ -1812,6 +1969,8 @@ class SharedWorkerPool:
 
     async def _cleanup_worker_resources_locked(self, *, join_timeout: float) -> None:
         self._stopping_worker = True
+        with self._cold_start_lock:
+            self._cold_start_deadlines.clear()
         for fut in list(self._pending_control.values()):
             if not fut.done():
                 fut.cancel()

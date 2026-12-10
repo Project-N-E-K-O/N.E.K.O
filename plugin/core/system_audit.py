@@ -77,6 +77,7 @@ import re
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -1006,9 +1007,25 @@ class MultiPluginSystemAuditor:
         self._auditors: dict[str, SystemAuditor] = {}
         # Immutable snapshot rebuilt only on register/unregister so hook() stays lock-free.
         self._dir_index: tuple[tuple[str, str], ...] = ()
-        self._shared_executor_prefixes: tuple[str, ...] = ("neko-shared-exec",)
+        self._host_threads: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
+        self._shared_executor: Any = None
         self._active = True
         self.errors = 0
+
+    def register_host_thread(self, thread: threading.Thread | None = None) -> None:
+        """Mark a real host/shared-executor thread by object identity rather than mutable name."""
+        target = thread if isinstance(thread, threading.Thread) else threading.current_thread()
+        with self._lock:
+            self._host_threads.add(target)
+        try:
+            setattr(target, _ORIGIN_ATTR, (_HOST, None, None))
+        except Exception:
+            pass
+
+    def register_shared_executor(self, executor: Any | None) -> None:
+        """Track the shared worker's default executor so its worker threads are host-owned."""
+        with self._lock:
+            self._shared_executor = executor
 
     def register(self, plugin_id: str, auditor: SystemAuditor) -> SystemAuditor:
         """Attach ``auditor`` for ``plugin_id`` and start its sender thread."""
@@ -1023,17 +1040,34 @@ class MultiPluginSystemAuditor:
         if previous is not None and previous is not auditor:
             previous.close()
         auditor.start()
+        if auditor._thread is not None:
+            self.register_host_thread(auditor._thread)
         return auditor
 
-    def unregister(self, plugin_id: str, *, timeout: float = 1.0) -> SystemAuditor | None:
-        """Detach and close only ``plugin_id``'s auditor while roommates keep running."""
+    def unregister(
+        self,
+        plugin_id: str,
+        *,
+        timeout: float = 1.0,
+        expected_auditor: SystemAuditor | None = None,
+    ) -> SystemAuditor | None:
+        """Detach and close only ``plugin_id``'s auditor while roommates keep running.
+
+        When ``expected_auditor`` is provided, only that exact auditor instance
+        can be detached so a late cleanup can never unregister a replacement load.
+        """
         pid = str(plugin_id).strip()
+        removed: SystemAuditor | None = None
         with self._lock:
-            removed = self._auditors.pop(pid, None)
-            if removed is not None:
-                self._rebuild_index_locked()
+            current = self._auditors.get(pid)
+            if current is not None and (expected_auditor is None or current is expected_auditor):
+                removed = self._auditors.pop(pid, None)
+                if removed is not None:
+                    self._rebuild_index_locked()
         if removed is not None:
             removed.close(timeout=timeout)
+        elif expected_auditor is not None:
+            expected_auditor.close(timeout=timeout)
         return removed
 
     def get(self, plugin_id: str) -> SystemAuditor | None:
@@ -1120,8 +1154,19 @@ class MultiPluginSystemAuditor:
     def _is_shared_executor_thread(self, target: object) -> bool:
         if not isinstance(target, threading.Thread):
             return False
-        name = str(getattr(target, "name", "") or "")
-        return bool(name) and name.startswith(self._shared_executor_prefixes)
+        with self._lock:
+            if target in self._host_threads:
+                return True
+            executor = self._shared_executor
+        if executor is not None:
+            threads = getattr(executor, "_threads", None)
+            if threads is not None:
+                try:
+                    if target in tuple(threads):
+                        return True
+                except Exception:
+                    pass
+        return False
 
     def note_origin(self, target: object) -> None:
         """Tag a thread or pool work item with ``(kind, handler, plugin_id)``.
@@ -1178,7 +1223,6 @@ class MultiPluginSystemAuditor:
                 continue
             if (
                 thread.ident in internal_ids
-                or thread.name == "neko-system-audit"
                 or self._is_shared_executor_thread(thread)
             ):
                 continue

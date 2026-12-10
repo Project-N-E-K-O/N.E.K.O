@@ -377,21 +377,29 @@ async def test_slow_startup_tenant_does_not_block_roommate_load_or_false_demote(
     store.update_pool(BUILTIN_SHARED_POOL_ID, watchdog_sensitivity="strict")
     manager = SharedHostManager(policy_store=store)
 
+    entered_file = tmp_path / "slow_entered.flag"
+    release_file = tmp_path / "slow_release.flag"
     slow_toml = _write_test_plugin(
         tmp_path,
         "slow_boot",
-        """
+        f"""
 import asyncio
+from pathlib import Path
 from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, plugin_entry
+
+ENTERED = Path({str(entered_file)!r})
+RELEASE = Path({str(release_file)!r})
 
 class TestPlugin(NekoPluginBase):
     @lifecycle(id="startup")
     async def on_startup(self):
-        await asyncio.sleep(1.5)
+        ENTERED.write_text("entered", encoding="utf-8")
+        while not RELEASE.exists():
+            await asyncio.sleep(0.05)
 
     @plugin_entry(id="ping", name="Ping", description="Ping")
     async def ping(self):
-        return Ok({"who": "slow_boot"})
+        return Ok({{"who": "slow_boot"}})
 """,
     )
     fast_toml = _write_test_plugin(
@@ -426,21 +434,21 @@ class TestPlugin(NekoPluginBase):
         install_channel="builtin",
     )
     try:
-        # Start slow_boot concurrently; wait a tiny moment so its async startup is in flight,
-        # then load fast_roommate and verify it becomes ready well before slow_boot finishes!
+        # Start slow_boot and wait until it deterministically signals entry into on_startup.
         slow_task = asyncio.create_task(host_slow.start(startup_timeout=25.0))
-        await asyncio.sleep(0.25)
+        wait_deadline = time.monotonic() + 15.0
+        while not entered_file.exists() and time.monotonic() < wait_deadline:
+            await asyncio.sleep(0.05)
+        assert entered_file.exists(), "slow_boot never entered lifecycle.startup"
 
-        t0 = time.monotonic()
+        # Load and ping fast_roommate BEFORE releasing slow_boot — serial startup cannot pass!
         await host_fast.start(startup_timeout=25.0)
-        fast_elapsed = time.monotonic() - t0
-        assert fast_elapsed < 1.3 or not slow_task.done(), (
-            f"fast_roommate waited for slow_boot startup ({fast_elapsed:.2f}s)"
-        )
         fast_raw = await host_fast.trigger("ping", {}, timeout=5.0)
         fast_res = fast_raw.get("data", fast_raw) if isinstance(fast_raw, dict) else fast_raw
         assert fast_res["who"] == "fast_roommate"
+        assert not slow_task.done(), "slow_boot finished before release_file was created"
 
+        release_file.write_text("go", encoding="utf-8")
         await slow_task
         assert host_slow.process.pid == host_fast.process.pid
         slow_raw = await host_slow.trigger("ping", {}, timeout=5.0)
@@ -450,6 +458,7 @@ class TestPlugin(NekoPluginBase):
         # Cold-start startup must not trigger watchdog demotion.
         assert store.get_active_demotion("slow_boot", "1.0.0") is None
     finally:
+        release_file.write_text("go", encoding="utf-8")
         await asyncio.gather(
             host_slow.shutdown(timeout=5.0),
             host_fast.shutdown(timeout=5.0),

@@ -563,7 +563,7 @@ class TenantPolicyStore:
         self._last_good_snapshot: TenantPolicySnapshot | None = None
         self._fault_dedup_seconds = max(0.0, float(fault_dedup_seconds))
         self._fault_dedup_seen: dict[tuple[str, str, str], float] = {}
-        self._fault_dispatched_seen: dict[tuple[str, str, str], float] = {}
+        self._fault_pending_persist: dict[tuple[str, str, str], tuple[float, MarketplaceFaultEvent]] = {}
         self._reputation_provider: MarketReputationProvider | None = None
         self._fault_reporter: MarketplaceFaultReporter | None = None
 
@@ -616,13 +616,15 @@ class TenantPolicyStore:
                     f"Refusing to mutate tenant policy while {target} cannot be read: {type(exc).__name__}"
                 ) from exc
             logger.warning(
-                "Failed to read tenant policy at {}; retaining last good snapshot without caching failure: {}",
+                "Failed to read tenant policy at {}; retaining last good snapshot or failing closed without caching: {}",
                 target,
                 type(exc).__name__,
             )
             if self._last_good_snapshot is not None and self._last_good_path == target:
                 return self._last_good_snapshot
-            return TenantPolicySnapshot()
+            # File exists (sig is not None) but is temporarily unreadable on cold start:
+            # fail closed (disable shared host) without caching so the next read retries.
+            return TenantPolicySnapshot(shared_host_enabled=False)
         self._cached_path = target
         self._cached_sig = sig
         self._snapshot = snap
@@ -995,45 +997,52 @@ class TenantPolicyStore:
                 return None
 
             snap = copy.deepcopy(self._load_locked(for_write=True))
-            neko_ver, sdk_ver = _resolve_versions()
-            event = MarketplaceFaultEvent(
-                plugin_id=pid,
-                plugin_version=ver,
-                event_code=event_code,
-                occurred_at=_utc_now_iso(),
-                neko_version=neko_ver,
-                sdk_version=sdk_ver,
-                os=platform.system().lower(),
-                arch=platform.machine().lower(),
-                metrics_summary=sanitize_desensitized_metrics(metrics_summary),
-                dispatched=False,
-            )
-            reporter = self._fault_reporter if snap.marketplace_fault_reporting_enabled else None
-            last_dispatched = self._fault_dispatched_seen.get(dedup_key)
-            already_dispatched = (
-                last_dispatched is not None and (now_mono - last_dispatched) < self._fault_dedup_seconds
-            )
-            dispatched = already_dispatched
-            if reporter is not None and not already_dispatched:
-                try:
-                    reporter(event)
-                    dispatched = True
-                    if len(self._fault_dispatched_seen) > 1024:
-                        self._fault_dispatched_seen.clear()
-                    self._fault_dispatched_seen[dedup_key] = now_mono
-                except Exception as exc:
-                    logger.debug(
-                        "Marketplace fault reporter failed for {}: {}",
-                        pid,
-                        type(exc).__name__,
-                    )
-            final_event = MarketplaceFaultEvent(
-                **{**event.to_dict(), "dispatched": dispatched}
-            )
+            pending = self._fault_pending_persist.get(dedup_key)
+            if pending is not None and (now_mono - pending[0]) < self._fault_dedup_seconds:
+                # Re-persist the exact original event that was already dispatched to
+                # the external reporter, without calling reporter again or marking a
+                # newer distinct fault as dispatched.
+                final_event = copy.deepcopy(pending[1])
+            else:
+                if pending is not None:
+                    self._fault_pending_persist.pop(dedup_key, None)
+                neko_ver, sdk_ver = _resolve_versions()
+                event = MarketplaceFaultEvent(
+                    plugin_id=pid,
+                    plugin_version=ver,
+                    event_code=event_code,
+                    occurred_at=_utc_now_iso(),
+                    neko_version=neko_ver,
+                    sdk_version=sdk_ver,
+                    os=platform.system().lower(),
+                    arch=platform.machine().lower(),
+                    metrics_summary=sanitize_desensitized_metrics(metrics_summary),
+                    dispatched=False,
+                )
+                reporter = self._fault_reporter if snap.marketplace_fault_reporting_enabled else None
+                dispatched = False
+                if reporter is not None:
+                    try:
+                        reporter(event)
+                        dispatched = True
+                    except Exception as exc:
+                        logger.debug(
+                            "Marketplace fault reporter failed for {}: {}",
+                            pid,
+                            type(exc).__name__,
+                        )
+                final_event = MarketplaceFaultEvent(
+                    **{**event.to_dict(), "dispatched": dispatched}
+                )
+                if dispatched:
+                    if len(self._fault_pending_persist) > 1024:
+                        self._fault_pending_persist.clear()
+                    self._fault_pending_persist[dedup_key] = (now_mono, copy.deepcopy(final_event))
             snap.fault_events.append(final_event)
             if len(snap.fault_events) > _MAX_FAULT_EVENTS:
                 snap.fault_events = snap.fault_events[-_MAX_FAULT_EVENTS:]
             self._persist_locked(snap)
+            self._fault_pending_persist.pop(dedup_key, None)
             if len(self._fault_dedup_seen) > 1024:
                 self._fault_dedup_seen.clear()
             self._fault_dedup_seen[dedup_key] = now_mono
@@ -1060,7 +1069,7 @@ class TenantPolicyStore:
             self._last_good_path = None
             self._last_good_snapshot = None
             self._fault_dedup_seen.clear()
-            self._fault_dispatched_seen.clear()
+            self._fault_pending_persist.clear()
 
 
 _GLOBAL_POLICY_STORE = TenantPolicyStore()

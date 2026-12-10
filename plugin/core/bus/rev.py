@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+import contextvars
+from contextlib import contextmanager, suppress
 from threading import Lock
-from typing import Dict, Optional, Protocol
+from typing import Dict, Iterator, Optional, Protocol
 
 __all__ = [
     "_watcher_set",
     "_watcher_pop",
     "active_watcher_count",
+    "bus_watcher_owner_scope",
+    "current_watcher_owner",
     "dispatch_bus_change",
     "unregister_plugin_watchers",
 ]
@@ -21,8 +24,28 @@ class _WatcherSink(Protocol):
 _WATCHER_REGISTRY: Dict[str, _WatcherSink] = {}
 _WATCHER_OWNERS: Dict[str, str] = {}
 _WATCHER_REGISTRY_LOCK = Lock()
+_WATCHER_OWNER_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_neko_bus_watcher_owner",
+    default=None,
+)
 _RECEIVER_LOOP: asyncio.AbstractEventLoop | None = None
 _READ_CAPACITY_NOTIFY_PENDING = False
+
+
+@contextmanager
+def bus_watcher_owner_scope(plugin_id: str | None) -> Iterator[None]:
+    """Bind the active shared-worker tenant ID for bus watcher ownership."""
+    owner = plugin_id.strip() if isinstance(plugin_id, str) and plugin_id.strip() else None
+    token = _WATCHER_OWNER_CTX.set(owner)
+    try:
+        yield
+    finally:
+        _WATCHER_OWNER_CTX.reset(token)
+
+
+def current_watcher_owner() -> str | None:
+    """Return the active shared-worker tenant ID for bus watcher registration, if any."""
+    return _WATCHER_OWNER_CTX.get()
 
 
 def _watcher_get(sub_id: str) -> Optional[_WatcherSink]:

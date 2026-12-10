@@ -12,6 +12,7 @@ from plugin.server.application.plugins.lifecycle_service import (
     PluginLifecycleService,
     _resolve_bound_vendor_key_sync,
     plugin_in_development,
+    plugin_needs_hot_reload_recovery,
 )
 from plugin.server.application.runtime.tenant_planner import (
     TenantPlanner,
@@ -80,6 +81,7 @@ class RuntimeSchedulerService:
         self._shared_manager = shared_manager
         self._metrics_service = metrics_service or MetricsQueryService()
         self._lifecycle_service = lifecycle_service or PluginLifecycleService()
+        self._pending_pool_drains: dict[str, set[str]] = {}
 
     @property
     def policy_store(self) -> TenantPolicyStore:
@@ -261,6 +263,7 @@ class RuntimeSchedulerService:
                 status_code=400,
                 details={"pool_id": pool_id},
             ) from exc
+        self._pending_pool_drains.pop(pool.pool_id, None)
         return {"success": True, "pool": pool.to_dict()}
 
     async def update_pool(
@@ -311,13 +314,14 @@ class RuntimeSchedulerService:
     async def delete_pool(self, pool_id: str, *, apply_now: bool = False) -> dict[str, Any]:
         live_pool = self.shared_manager.get_pool(pool_id)
         live_members = live_pool.member_plugin_ids() if live_pool is not None else []
+        pending_drain_ids = set(self._pending_pool_drains.get(pool_id, ()))
         already_deleted = False
         try:
             affected = await self.policy_store.adelete_pool(pool_id)
         except KeyError as exc:
-            if live_pool is not None and live_members:
+            if (live_pool is not None and live_members) or pending_drain_ids:
                 # Allow retrying drain/migration when policy entry was already deleted
-                # in a previous attempt that left live tenants behind.
+                # in a previous attempt that left live tenants or failed restarts behind.
                 affected = []
                 already_deleted = True
             else:
@@ -339,7 +343,8 @@ class RuntimeSchedulerService:
         failed_migrations: list[dict[str, str]] = []
         pool_shutdown = False
         if apply_now:
-            targets = sorted(set(affected) | set(live_members))
+            targets = sorted(set(affected) | set(live_members) | pending_drain_ids)
+            still_pending: set[str] = set()
             for pid in targets:
                 try:
                     res = await self._lifecycle_service.reload_plugin(pid, only_if_running=True)
@@ -348,12 +353,21 @@ class RuntimeSchedulerService:
                 except Exception as exc:
                     logger.warning("Failed to migrate '{}' after deleting pool '{}': {}", pid, pool_id, exc)
                     failed_migrations.append({"plugin_id": pid, "error": str(exc) or type(exc).__name__})
+                    still_pending.add(pid)
+            if still_pending:
+                self._pending_pool_drains[pool_id] = still_pending
+            else:
+                self._pending_pool_drains.pop(pool_id, None)
             current_pool = self.shared_manager.get_pool(pool_id)
             remaining = current_pool.member_plugin_ids() if current_pool is not None else []
             if not failed_migrations and not remaining:
                 await self.shared_manager.shutdown_pool(pool_id)
                 pool_shutdown = True
         else:
+            if already_deleted and pending_drain_ids and not live_members:
+                # Explicit apply_now=False on an already-deleted pool with no live members
+                # cancels pending drain recovery for that deleted pool.
+                self._pending_pool_drains.pop(pool_id, None)
             current_pool = self.shared_manager.get_pool(pool_id)
             remaining = current_pool.member_plugin_ids() if current_pool is not None else []
             if not remaining and current_pool is not None:
@@ -361,7 +375,8 @@ class RuntimeSchedulerService:
                 pool_shutdown = True
 
         current_pool_after = self.shared_manager.get_pool(pool_id)
-        remaining_after = current_pool_after.member_plugin_ids() if current_pool_after is not None else []
+        live_remaining = current_pool_after.member_plugin_ids() if current_pool_after is not None else []
+        remaining_after = sorted(set(live_remaining) | set(self._pending_pool_drains.get(pool_id, ())))
         pending_drain = bool(failed_migrations or remaining_after)
         return {
             "success": len(failed_migrations) == 0,
@@ -454,12 +469,19 @@ class RuntimeSchedulerService:
         should_reload = cleared
         if apply_now and not should_reload:
             # Support retrying apply_now=True after a previous clear persisted
-            # but its live reload failed (e.g. 409 PluginOperationBusy).
+            # but its live reload failed (either before stop or after stop).
             plugins_map, hosts_map = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
             host = hosts_map.get(plugin_id)
             meta = plugins_map.get(plugin_id)
             if host is not None and meta is not None:
-                member_counts = self.shared_manager.pool_member_counts()
+                member_counts = dict(self.shared_manager.pool_member_counts())
+                cur_mode = str(getattr(host, "isolation_mode", "dedicated") or "dedicated")
+                cur_pool = getattr(host, "pool_id", None)
+                if cur_mode == "shared" and isinstance(cur_pool, str) and cur_pool in member_counts:
+                    live_pool = self.shared_manager.get_pool(cur_pool)
+                    live_ids = live_pool.member_plugin_ids() if live_pool is not None else ()
+                    if isinstance(live_ids, (list, tuple, set)) and plugin_id in live_ids:
+                        member_counts[cur_pool] = max(0, member_counts[cur_pool] - 1)
                 evaluated = await asyncio.to_thread(
                     self._evaluate_plugin_sync,
                     plugin_id,
@@ -468,12 +490,12 @@ class RuntimeSchedulerService:
                 )
                 placement = evaluated.get("placement")
                 if isinstance(placement, dict):
-                    cur_mode = str(getattr(host, "isolation_mode", "dedicated") or "dedicated")
-                    cur_pool = getattr(host, "pool_id", None)
                     target_mode = str(placement.get("isolation_mode") or "dedicated")
                     target_pool = placement.get("pool_id")
                     if cur_mode != target_mode or cur_pool != target_pool:
                         should_reload = True
+            elif host is None and plugin_needs_hot_reload_recovery(plugin_id):
+                should_reload = True
         if apply_now and should_reload:
             res = await self._lifecycle_service.reload_plugin(plugin_id, only_if_running=True)
             migrated = not bool(res.get("skipped"))

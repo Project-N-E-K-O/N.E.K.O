@@ -140,7 +140,11 @@ def create_plugin_host(
     )
 
     bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
-    capability_report = get_cached_capability_report_sync(plugin_id, config_path)
+    capability_report = get_cached_capability_report_sync(
+        plugin_id,
+        config_path,
+        verify_revision=True,
+    )
     placement = get_tenant_planner().resolve_placement(
         plugin_id,
         config_path,
@@ -161,6 +165,44 @@ def create_plugin_host(
     return PluginProcessHost(
         plugin_id, entry_point, config_path, source_only=source_only
     )
+
+
+async def _configure_plugin_host_before_start(
+    host: PluginHostContract,
+    *,
+    plugin_id: str,
+    bound_vendor_key: str | None,
+    conf: Mapping[str, Any],
+    pdata: Mapping[str, Any],
+) -> None:
+    """Apply vendor key, initial permissions, manifest entries, and service config before ``start()``."""
+    if bound_vendor_key is not None:
+        set_vendor_key = getattr(host, "set_vendor_key", None)
+        if callable(set_vendor_key):
+            set_vendor_key(bound_vendor_key)
+        else:
+            startup_options = getattr(host, "_startup_options", None)
+            if isinstance(startup_options, dict):
+                startup_options["vendor_key"] = bound_vendor_key
+    # The child starts with its permission snapshot, so ctx.permissions
+    # is filled before plugin code runs.
+    set_initial_permissions = getattr(host, "set_initial_permissions", None)
+    if callable(set_initial_permissions):
+        set_initial_permissions(
+            await asyncio.to_thread(permission_snapshot, plugin_id)
+        )
+    # The plugin_entry ids the effective manifest declares: the child
+    # resolves plain methods only for these (see EntryExecutor).
+    set_manifest_entry_ids = getattr(host, "set_manifest_entry_ids", None)
+    if callable(set_manifest_entry_ids):
+        set_manifest_entry_ids(_manifest_entry_ids(conf, pdata))
+    set_service_config = getattr(host, "set_service_config", None)
+    if callable(set_service_config):
+        svc_cfg = _extract_plugin_service_config(conf, pdata)
+        set_service_config(
+            enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+            websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+        )
 
 
 def scan_plugin_metadata_isolated(
@@ -1557,33 +1599,13 @@ class PluginLifecycleService:
                 current_plugin_id,
                 config_path,
             )
-            if bound_vendor_key is not None:
-                set_vendor_key = getattr(created_host, "set_vendor_key", None)
-                if callable(set_vendor_key):
-                    set_vendor_key(bound_vendor_key)
-                else:
-                    startup_options = getattr(created_host, "_startup_options", None)
-                    if isinstance(startup_options, dict):
-                        startup_options["vendor_key"] = bound_vendor_key
-            # The child starts with its permission snapshot, so ctx.permissions
-            # is filled before plugin code runs.
-            set_initial_permissions = getattr(created_host, "set_initial_permissions", None)
-            if callable(set_initial_permissions):
-                set_initial_permissions(
-                    await asyncio.to_thread(permission_snapshot, current_plugin_id)
-                )
-            # The plugin_entry ids the effective manifest declares: the child
-            # resolves plain methods only for these (see EntryExecutor).
-            set_manifest_entry_ids = getattr(created_host, "set_manifest_entry_ids", None)
-            if callable(set_manifest_entry_ids):
-                set_manifest_entry_ids(_manifest_entry_ids(conf, pdata))
-            set_service_config = getattr(created_host, "set_service_config", None)
-            if callable(set_service_config):
-                svc_cfg = _extract_plugin_service_config(conf, pdata)
-                set_service_config(
-                    enabled=bool(svc_cfg and svc_cfg.get("enabled")),
-                    websocket=bool(svc_cfg and svc_cfg.get("websocket")),
-                )
+            await _configure_plugin_host_before_start(
+                created_host,
+                plugin_id=current_plugin_id,
+                bound_vendor_key=bound_vendor_key,
+                conf=conf,
+                pdata=pdata,
+            )
 
             dependencies = _parse_plugin_dependencies(conf, logger, current_plugin_id)
             for dep in dependencies:
@@ -1715,27 +1737,13 @@ class PluginLifecycleService:
                     config_path,
                     source_only=project_dir is not None,
                 )
-                if bound_vendor_key is not None:
-                    set_fb_vendor = getattr(fallback_host, "set_vendor_key", None)
-                    if callable(set_fb_vendor):
-                        set_fb_vendor(bound_vendor_key)
-                    else:
-                        fb_opts = getattr(fallback_host, "_startup_options", None)
-                        if isinstance(fb_opts, dict):
-                            fb_opts["vendor_key"] = bound_vendor_key
-                set_fb_perms = getattr(fallback_host, "set_initial_permissions", None)
-                if callable(set_fb_perms):
-                    set_fb_perms(await asyncio.to_thread(permission_snapshot, current_plugin_id))
-                set_fb_entries = getattr(fallback_host, "set_manifest_entry_ids", None)
-                if callable(set_fb_entries):
-                    set_fb_entries(_manifest_entry_ids(conf, pdata))
-                set_fb_svc = getattr(fallback_host, "set_service_config", None)
-                if callable(set_fb_svc):
-                    svc_cfg = _extract_plugin_service_config(conf, pdata)
-                    set_fb_svc(
-                        enabled=bool(svc_cfg and svc_cfg.get("enabled")),
-                        websocket=bool(svc_cfg and svc_cfg.get("websocket")),
-                    )
+                await _configure_plugin_host_before_start(
+                    fallback_host,
+                    plugin_id=current_plugin_id,
+                    bound_vendor_key=bound_vendor_key,
+                    conf=conf,
+                    pdata=pdata,
+                )
                 host_obj = fallback_host
                 created_host = fallback_host
                 if start_deadline is not None and startup_timeout_value is not None:

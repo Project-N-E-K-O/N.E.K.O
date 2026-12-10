@@ -198,7 +198,15 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
             )
 
     scanned = 0
-    for py_path in iter_plugin_python_files(plugin_dir):
+    py_iter = iter(iter_plugin_python_files(plugin_dir))
+    while True:
+        try:
+            py_path = next(py_iter)
+        except StopIteration:
+            break
+        except OSError as exc:
+            _add("incomplete_static_scan", ".", 0, type(exc).__name__)
+            break
         try:
             rel = py_path.relative_to(plugin_dir)
         except ValueError:
@@ -209,6 +217,7 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
         if scanned >= _MAX_AST_FILES:
             _add("incomplete_static_scan", rel_posix, 0, f"file_limit>{_MAX_AST_FILES}")
             break
+        scanned += 1
         try:
             file_size = py_path.stat().st_size
             if file_size > _MAX_AST_FILE_BYTES:
@@ -219,7 +228,6 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
         except (OSError, SyntaxError, ValueError) as exc:
             _add("incomplete_static_scan", rel_posix, 0, type(exc).__name__)
             continue
-        scanned += 1
 
         aliases: dict[str, str] = {}
         for node in ast.walk(tree):
@@ -424,6 +432,11 @@ def evaluate_shared_host_eligibility(
         hard_reasons.append("dev_source_only")
     if manifest_isolation == "dedicated":
         hard_reasons.append("manifest_dedicated")
+
+    from plugin.logging_layout import sanitize_log_identifier
+
+    if sanitize_log_identifier(plugin_id) != str(plugin_id):
+        hard_reasons.append("lossy_log_identifier")
 
     svc_sec = pdata.get("service") if isinstance(pdata.get("service"), Mapping) else {}
     if bool(svc_sec.get("enabled", False)):
@@ -698,6 +711,7 @@ def get_cached_capability_report_sync(
     config_path: Path,
     *,
     plugin_version: str = "",
+    verify_revision: bool = True,
 ) -> dict[str, Any] | None:
     """Return cached capability analysis report via ``analysis_service.report(...)``."""
     cfg_path = Path(config_path).expanduser().resolve(strict=False)
@@ -715,7 +729,7 @@ def get_cached_capability_report_sync(
             plugin_id,
             cfg_path.parent,
             version,
-            verify_revision=False,
+            verify_revision=verify_revision,
         )
         return dict(report) if isinstance(report, Mapping) else None
     except Exception:

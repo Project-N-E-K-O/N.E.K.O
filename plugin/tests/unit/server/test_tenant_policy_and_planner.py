@@ -536,6 +536,34 @@ def test_install_provenance_uses_real_snapshot_and_matches_directory_primary_key
     assert market_decision.isolation_mode == "shared"
     assert market_decision.pool_id == MARKET_SHARED_POOL_ID
 
+    # Verify package_sha256 from install provenance actually reaches market reputation lookup.
+    seen_shas: list[str | None] = []
+
+    def _sha_reputation_provider(
+        pid: str,
+        version: str | None = None,
+        package_sha256: str | None = None,
+    ) -> MarketReputationRecord | None:
+        if pid == "market_app":
+            seen_shas.append(package_sha256)
+            if package_sha256 == "a" * 64:
+                return MarketReputationRecord(
+                    plugin_id=pid,
+                    reputation_tier="restricted",
+                    shared_host_eligible=False,
+                )
+        return None
+
+    store.register_market_reputation_provider(_sha_reputation_provider)
+    try:
+        restricted_decision = planner.resolve_placement("market_app", market_toml)
+        assert seen_shas == ["a" * 64]
+        assert restricted_decision.eligibility.install_channel == "market"
+        assert restricted_decision.isolation_mode == "dedicated"
+        assert "market_reputation_restricted" in restricted_decision.eligibility.trust_blocked_reasons
+    finally:
+        store.register_market_reputation_provider(None)
+
     # Manual user override sharing plugin_id with a builtin MUST NOT inherit builtin channel!
     override_decision = planner.resolve_placement("shared_id", override_toml)
     assert override_decision.eligibility.install_channel == "manual"
@@ -546,3 +574,139 @@ def test_install_provenance_uses_real_snapshot_and_matches_directory_primary_key
     assert builtin_decision.eligibility.install_channel == "builtin"
     assert builtin_decision.isolation_mode == "shared"
     assert builtin_decision.pool_id == BUILTIN_SHARED_POOL_ID
+
+
+def test_policy_store_cold_start_unreadable_file_fails_closed_and_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import plugin.server.infrastructure.tenant_policy as tp_mod
+
+    policy_path = tmp_path / "policy.json"
+    writer = TenantPolicyStore(path=policy_path)
+    writer.set_shared_host_enabled(False)
+
+    # Cold-start reader encounters an existing file that is temporarily unreadable.
+    reader = TenantPolicyStore(path=policy_path)
+    real_read = tp_mod.read_json_tolerating_replace
+    should_fail = {"on": True}
+
+    def _flaky_read(path):
+        if should_fail["on"]:
+            raise PermissionError("temporary lock")
+        return real_read(path)
+
+    monkeypatch.setattr(tp_mod, "read_json_tolerating_replace", _flaky_read)
+    cold_snap = reader.snapshot()
+    assert cold_snap.shared_host_enabled is False
+
+    # Once readable again (without caching the failed sig), the true persisted value is loaded.
+    should_fail["on"] = False
+    writer.set_shared_host_enabled(True)
+    assert reader.snapshot().shared_host_enabled is True
+
+
+def test_fault_event_retry_persists_exact_original_dispatched_event(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = TenantPolicyStore(path=tmp_path / "fault_retry.json", fault_dedup_seconds=60.0)
+    store.set_fault_reporting_enabled(True)
+
+    dispatched_events: list[dict] = []
+    store.register_marketplace_fault_reporter(lambda ev: dispatched_events.append(ev.to_dict()))
+
+    real_persist = store._persist_locked
+    fail_once = {"on": True}
+
+    def _flaky_persist(snap):
+        if fail_once["on"]:
+            fail_once["on"] = False
+            raise OSError("disk temporarily full")
+        return real_persist(snap)
+
+    monkeypatch.setattr(store, "_persist_locked", _flaky_persist)
+
+    with pytest.raises(OSError):
+        store.record_fault_event(
+            plugin_id="market_x",
+            plugin_version="1.0.0",
+            event_code="crash_suspect",
+            metrics_summary={"exitcode": 1},
+        )
+    assert len(dispatched_events) == 1
+    assert dispatched_events[0]["metrics_summary"]["exitcode"] == 1
+
+    # Retry within dedup window with a different exitcode must persist the original
+    # dispatched event without calling reporter again or marking exitcode=2 dispatched.
+    saved = store.record_fault_event(
+        plugin_id="market_x",
+        plugin_version="1.0.0",
+        event_code="crash_suspect",
+        metrics_summary={"exitcode": 2},
+    )
+    assert saved is not None
+    assert len(dispatched_events) == 1
+    assert saved.dispatched is True
+    assert saved.metrics_summary["exitcode"] == 1
+    assert saved.occurred_at == dispatched_events[0]["occurred_at"]
+
+
+def test_static_scan_unreadable_subdir_file_cap_and_lossy_plugin_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import plugin.server.application.runtime.tenant_planner as planner_mod
+
+    store = TenantPolicyStore(path=tmp_path / "scan_policy.json")
+    planner = TenantPlanner(policy_store=store)
+
+    # 1. Directory enumeration OSError fails closed to dedicated with incomplete_static_scan.
+    toml_unreadable = _make_plugin(tmp_path, "unreadable_dir", code="x = 1\n")
+
+    def _boom_iter(_root: Path):
+        raise PermissionError("unreadable subdir")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(planner_mod, "iter_plugin_python_files", _boom_iter)
+    dec = planner.resolve_placement(
+        "unreadable_dir",
+        toml_unreadable,
+        install_channel="builtin",
+    )
+    assert dec.isolation_mode == "dedicated"
+    assert "incomplete_static_scan" in dec.eligibility.hard_blocked_reasons
+    monkeypatch.undo()
+
+    # 2. Invalid/unparseable files count toward _MAX_AST_FILES so the 201st is not parsed.
+    toml_cap = _make_plugin(tmp_path, "many_broken", code="x = 1\n")
+    cap_dir = toml_cap.parent
+    for idx in range(205):
+        (cap_dir / f"bad_{idx:03d}.py").write_text("def broken(:\n", encoding="utf-8")
+    parse_calls = {"n": 0}
+    real_parse = planner_mod.ast.parse
+
+    def _counting_parse(*args, **kwargs):
+        parse_calls["n"] += 1
+        return real_parse(*args, **kwargs)
+
+    monkeypatch.setattr(planner_mod.ast, "parse", _counting_parse)
+    cap_dec = planner.resolve_placement(
+        "many_broken",
+        toml_cap,
+        install_channel="builtin",
+    )
+    assert cap_dec.isolation_mode == "dedicated"
+    assert "incomplete_static_scan" in cap_dec.eligibility.hard_blocked_reasons
+    assert parse_calls["n"] <= planner_mod._MAX_AST_FILES
+    monkeypatch.undo()
+
+    # 3. Lossy plugin IDs (e.g. abc-, _alpha) stay dedicated so dedicated log naming stays intact.
+    toml_lossy = _make_plugin(tmp_path, "abc-", code="x = 1\n")
+    lossy_dec = planner.resolve_placement(
+        "abc-",
+        toml_lossy,
+        install_channel="builtin",
+    )
+    assert lossy_dec.isolation_mode == "dedicated"
+    assert "lossy_log_identifier" in lossy_dec.eligibility.hard_blocked_reasons
