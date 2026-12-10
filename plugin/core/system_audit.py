@@ -1104,14 +1104,16 @@ class MultiPluginSystemAuditor:
             for plugin_dir, pid in self._dir_index:
                 if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
                     return _PLUGIN, pid
-        if module.startswith("plugin.plugins."):
+        if module == "plugin.plugins" or module.startswith("plugin.plugins."):
             parts = module.split(".")
             if len(parts) >= 3 and parts[2] in self._auditors:
                 return _PLUGIN, parts[2]
-        elif module.startswith("plugins."):
+            return _OTHER, None
+        if module == "plugins" or module.startswith("plugins."):
             parts = module.split(".")
             if len(parts) >= 2 and parts[1] in self._auditors:
                 return _PLUGIN, parts[1]
+            return _OTHER, None
         if module.split(".", 1)[0] in _HOST_PACKAGES and (
             self._project_root is None
             or _FROZEN

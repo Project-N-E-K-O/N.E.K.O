@@ -834,10 +834,25 @@ _runtime_result: Any = None
 _runtime_owns_root = False
 _runtime_lock = threading.RLock()
 _runtime_lock_pid = os.getpid()
+_active_tenant_services: dict[str, str] = {}
+_active_tenant_services_pid: int = os.getpid()
 _PLUGIN_LOG_SERVICE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "_neko_plugin_log_service",
     default=None,
 )
+
+
+def _active_tenant_services_snapshot() -> dict[str, str]:
+    if _active_tenant_services_pid != os.getpid() or not _active_tenant_services:
+        return {}
+    return dict(_active_tenant_services)
+
+
+def _has_active_service_namespace(app_name: str, service_name: str) -> bool:
+    if _runtime_pid == os.getpid() and _runtime_service == service_name:
+        return True
+    candidate = logging.Logger.manager.loggerDict.get(f"{app_name}.{service_name}")
+    return isinstance(candidate, logging.Logger) and bool(candidate.handlers)
 
 
 @contextmanager
@@ -1068,8 +1083,12 @@ def setup_tenant_plugin_logging(
         mark_project_handler,
     )
 
+    global _active_tenant_services_pid
     service_name = plugin_log_service_name(plugin_id)
     with _process_lock():
+        if _active_tenant_services_pid != os.getpid():
+            _active_tenant_services.clear()
+            _active_tenant_services_pid = os.getpid()
         install_message_formatting()
         config = None
         base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
@@ -1100,6 +1119,7 @@ def setup_tenant_plugin_logging(
             _ensure_handler_output_redaction(existing_handler)
         _install_redacting_log_record_factory()
         install_httpx_filter()
+        _active_tenant_services[plugin_id] = service_name
 
     adapter = PluginLoggerAdapter(
         f"plugin.{plugin_id}",
@@ -1111,12 +1131,18 @@ def setup_tenant_plugin_logging(
 
 def close_tenant_plugin_logging(plugin_id: str) -> None:
     """Close and detach owned handlers for one tenant plugin namespace."""
+    global _active_tenant_services_pid
     from config import APP_NAME
     from plugin._logging_runtime import close_unbound_handlers
     from plugin.logging_layout import plugin_log_service_name
 
     service_name = plugin_log_service_name(plugin_id)
     with _process_lock():
+        if _active_tenant_services_pid == os.getpid():
+            _active_tenant_services.pop(plugin_id, None)
+        else:
+            _active_tenant_services.clear()
+            _active_tenant_services_pid = os.getpid()
         base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
         owned = [h for h in list(base_logger.handlers) if getattr(h, "_neko_owned", False)]
         for handler in owned:
@@ -1187,7 +1213,35 @@ class PluginLoggerAdapter:
             from config import APP_NAME as _app_name
         except Exception:
             _app_name = "N.E.K.O"
-        service_name = self._service_name or _service_name()
+        service_name: str | None = None
+        if self._service_name and _has_active_service_namespace(_app_name, self._service_name):
+            service_name = self._service_name
+        if not service_name:
+            scoped = _PLUGIN_LOG_SERVICE.get()
+            if scoped:
+                service_name = scoped
+        if not service_name:
+            active_tenants = _active_tenant_services_snapshot()
+            if active_tenants:
+                extra_pid = self._extra.get("plugin_id")
+                if isinstance(extra_pid, str):
+                    candidate = active_tenants.get(extra_pid)
+                    if candidate and _has_active_service_namespace(_app_name, candidate):
+                        service_name = candidate
+                if not service_name and self._component.startswith("plugin."):
+                    for pid, candidate in sorted(
+                        active_tenants.items(),
+                        key=lambda item: len(item[0]),
+                        reverse=True,
+                    ):
+                        if (
+                            self._component == f"plugin.{pid}"
+                            or self._component.startswith(f"plugin.{pid}.")
+                        ) and _has_active_service_namespace(_app_name, candidate):
+                            service_name = candidate
+                            break
+        if not service_name:
+            service_name = _service_name()
         return logging.getLogger(f"{_app_name}.{service_name}.{self._component}")
 
     # -- Internal dispatch --
@@ -1350,14 +1404,14 @@ def setup_logging(
     _ensure_sdk_logging()
 
 
-def get_logger(component: str) -> PluginLoggerAdapter:
+def get_logger(component: str, *, service_name: str | None = None) -> PluginLoggerAdapter:
     """Get component-namespaced loggers.
 
     Resolve the current explicit host identity when used, so module-level
     adapters follow later child bootstrap without freezing the parent namespace.
     """
     safe = component.strip(".") or "plugin"
-    return PluginLoggerAdapter(safe)
+    return PluginLoggerAdapter(safe, service_name=service_name)
 
 
 def configure_default_logger(level: str = "INFO") -> None:

@@ -6,18 +6,19 @@ from pathlib import Path
 import pytest
 
 from plugin.config.schema import PluginRuntimeSchema
-from plugin.server.application.runtime.tenant_planner import (
-    TenantPlanner,
-    evaluate_shared_host_eligibility,
-)
-from plugin.server.infrastructure.tenant_policy import (
-    BUILTIN_SHARED_POOL_ID,
-    MARKET_SHARED_POOL_ID,
-    ENV_SHARED_HOST_ENABLED,
-    MarketReputationRecord,
-    MarketplaceFaultEvent,
-    TenantPolicyStore,
-)
+from plugin.server.application.runtime import tenant_planner as planner_mod
+from plugin.server.infrastructure import host_state_store as hss_mod
+from plugin.server.infrastructure import tenant_policy as tp_mod
+from plugin.server.domain.errors import ServerDomainError
+
+TenantPlanner = planner_mod.TenantPlanner
+evaluate_shared_host_eligibility = planner_mod.evaluate_shared_host_eligibility
+BUILTIN_SHARED_POOL_ID = tp_mod.BUILTIN_SHARED_POOL_ID
+MARKET_SHARED_POOL_ID = tp_mod.MARKET_SHARED_POOL_ID
+ENV_SHARED_HOST_ENABLED = tp_mod.ENV_SHARED_HOST_ENABLED
+MarketReputationRecord = tp_mod.MarketReputationRecord
+MarketplaceFaultEvent = tp_mod.MarketplaceFaultEvent
+TenantPolicyStore = tp_mod.TenantPolicyStore
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -319,31 +320,29 @@ def test_policy_store_preserves_empty_builtin_description_and_guards_unreadable_
     assert reloaded.get_pool(BUILTIN_SHARED_POOL_ID).description == ""
     assert reloaded.snapshot().shared_host_enabled is False
 
-    # Simulate transient read failure on an existing policy file: must retain last
-    # good snapshot without caching defaults under sig, and refuse mutations.
-    from plugin.server.infrastructure import tenant_policy as tp_mod
-
+    # Simulate transient read failure on an existing host state file: must retain last
+    # good snapshot without caching corrupt_locked under file_sig, and refuse mutations.
     store.reset_cache()
     # Warm last_good_snapshot first, then force read error on a fresh sig check.
     assert store.snapshot().shared_host_enabled is False
-    store._cached_sig = None
+    store.host_state_store._file_sig = None
 
     def _boom(_path: Path):
         raise OSError("transient disk lock")
 
-    monkeypatch.setattr(tp_mod, "read_json_tolerating_replace", _boom)
+    monkeypatch.setattr(hss_mod, "read_json_tolerating_replace", _boom)
     assert store.snapshot().shared_host_enabled is False
-    assert store._cached_sig is None
-    with pytest.raises(OSError):
+    assert store.host_state_store.corrupt_locked is True
+    assert store.host_state_store._file_sig is None
+    with pytest.raises(ServerDomainError) as exc_info:
         store.update_pool(BUILTIN_SHARED_POOL_ID, max_plugins=8)
+    assert exc_info.value.code == hss_mod.HOST_STATE_READ_FAILED
 
 
 def test_fault_dedup_commits_after_persist_without_double_external_dispatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from plugin.server.infrastructure import tenant_policy as tp_mod
-
     store = TenantPolicyStore(path=tmp_path / "policy.json", fault_dedup_seconds=60.0)
     store.set_fault_reporting_enabled(True)
     dispatched: list[MarketplaceFaultEvent] = []
@@ -580,15 +579,13 @@ def test_policy_store_cold_start_unreadable_file_fails_closed_and_retries(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import plugin.server.infrastructure.tenant_policy as tp_mod
-
     policy_path = tmp_path / "policy.json"
     writer = TenantPolicyStore(path=policy_path)
     writer.set_shared_host_enabled(True)
 
     # Cold-start reader encounters an existing file that is temporarily unreadable.
     reader = TenantPolicyStore(path=policy_path)
-    real_read = tp_mod.read_json_tolerating_replace
+    real_read = hss_mod.read_json_tolerating_replace
     should_fail = {"on": True}
 
     def _flaky_read(path):
@@ -596,14 +593,16 @@ def test_policy_store_cold_start_unreadable_file_fails_closed_and_retries(
             raise PermissionError("temporary lock")
         return real_read(path)
 
-    monkeypatch.setattr(tp_mod, "read_json_tolerating_replace", _flaky_read)
+    monkeypatch.setattr(hss_mod, "read_json_tolerating_replace", _flaky_read)
     cold_snap = reader.snapshot()
     assert cold_snap.shared_host_enabled is False
+    assert reader.host_state_store.corrupt_locked is True
 
     # Restore readability WITHOUT modifying the file (unchanged signature) to prove
-    # the failed cold-start fallback was NOT cached under sig.
+    # the retryable read failure was NOT cached under file_sig.
     should_fail["on"] = False
     assert reader.snapshot().shared_host_enabled is True
+    assert reader.host_state_store.corrupt_locked is False
 
 
 def test_fault_event_retry_persists_exact_original_dispatched_event(
@@ -616,16 +615,16 @@ def test_fault_event_retry_persists_exact_original_dispatched_event(
     dispatched_events: list[dict] = []
     store.register_marketplace_fault_reporter(lambda ev: dispatched_events.append(ev.to_dict()))
 
-    real_persist = store._persist_locked
+    real_write_faults = store._write_fault_events_locked
     fail_once = {"on": True}
 
-    def _flaky_persist(snap):
+    def _flaky_write_faults(events):
         if fail_once["on"]:
             fail_once["on"] = False
             raise OSError("disk temporarily full")
-        return real_persist(snap)
+        return real_write_faults(events)
 
-    monkeypatch.setattr(store, "_persist_locked", _flaky_persist)
+    monkeypatch.setattr(store, "_write_fault_events_locked", _flaky_write_faults)
 
     with pytest.raises(OSError):
         store.record_fault_event(
@@ -656,8 +655,6 @@ def test_static_scan_unreadable_subdir_file_cap_and_lossy_plugin_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import plugin.server.application.runtime.tenant_planner as planner_mod
-
     store = TenantPolicyStore(path=tmp_path / "scan_policy.json")
     planner = TenantPlanner(policy_store=store)
 
@@ -744,8 +741,7 @@ def test_create_plugin_host_honors_effective_runtime_isolation_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """User runtime config can tighten auto->dedicated, never loosen manifest dedicated, and fails closed on error."""
-    import plugin.server.application.plugins.lifecycle_service as lc_mod
-    import plugin.server.application.runtime.tenant_planner as tp_mod
+    from plugin.server.application.plugins import lifecycle_service as lc_mod
     from plugin.core.host import PluginProcessHost
 
     toml_path = _make_plugin(tmp_path, "eff_demo")
@@ -757,12 +753,12 @@ def test_create_plugin_host_honors_effective_runtime_isolation_override(
         "plugin": {"id": "eff_demo", "version": "1.0.0", "entry": "plugins.eff_demo:Demo"},
         "plugin_runtime": {"isolation": "dedicated"},
     }
-    monkeypatch.setattr(tp_mod, "resolve_effective_plugin_config_sync", lambda _pid, _p: effective_override)
-    monkeypatch.setattr(tp_mod, "get_cached_capability_report_sync", lambda *a, **k: None)
-    monkeypatch.setattr(tp_mod, "get_tenant_planner", lambda: planner)
+    monkeypatch.setattr(planner_mod, "resolve_effective_plugin_config_sync", lambda _pid, _p: effective_override)
+    monkeypatch.setattr(planner_mod, "get_cached_capability_report_sync", lambda *a, **k: None)
+    monkeypatch.setattr(planner_mod, "get_tenant_planner", lambda: planner)
     monkeypatch.setattr(lc_mod, "_resolve_bound_vendor_key_sync", lambda _pid, _p: None)
     monkeypatch.setattr(
-        tp_mod,
+        planner_mod,
         "_resolve_install_provenance",
         lambda _pid, _p: ("builtin", None),
     )
@@ -798,7 +794,7 @@ def test_create_plugin_host_honors_effective_runtime_isolation_override(
 
     # 3. Effective config resolution failure fails closed to dedicated!
     monkeypatch.setattr(
-        tp_mod,
+        planner_mod,
         "resolve_effective_plugin_config_sync",
         lambda _pid, _p: (_ for _ in ()).throw(PermissionError("unreadable runtime config")),
     )
@@ -820,13 +816,11 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
     """Manifest re-read PermissionError and active profile read PermissionError both fail closed via real resolver."""
     from pathlib import Path as _Path
 
-    import plugin.server.application.plugins.lifecycle_service as lc_mod
-    import plugin.server.application.runtime.tenant_planner as tp_mod
+    from plugin.server.application.plugins import lifecycle_service as lc_mod
     from plugin.core.host import PluginProcessHost
     from plugin.core.shared_host import SharedPluginHost
-    from plugin.server.application.runtime.tenant_planner import (
-        resolve_effective_plugin_config_sync,
-    )
+
+    resolve_effective_plugin_config_sync = planner_mod.resolve_effective_plugin_config_sync
 
     store = TenantPolicyStore(path=tmp_path / "strict_profile_policy.json")
     planner = TenantPlanner(policy_store=store)
@@ -887,10 +881,10 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
         return orig_open(self, *args, **kwargs)
 
     monkeypatch.setattr(_Path, "open", _deny_profile_open)
-    monkeypatch.setattr(tp_mod, "get_cached_capability_report_sync", lambda *a, **k: None)
-    monkeypatch.setattr(tp_mod, "get_tenant_planner", lambda: planner)
+    monkeypatch.setattr(planner_mod, "get_cached_capability_report_sync", lambda *a, **k: None)
+    monkeypatch.setattr(planner_mod, "get_tenant_planner", lambda: planner)
     monkeypatch.setattr(lc_mod, "_resolve_bound_vendor_key_sync", lambda _pid, _p: None)
-    monkeypatch.setattr(tp_mod, "_resolve_install_provenance", lambda _pid, _p: ("builtin", None))
+    monkeypatch.setattr(planner_mod, "_resolve_install_provenance", lambda _pid, _p: ("builtin", None))
     with pytest.raises(PermissionError):
         resolve_effective_plugin_config_sync("prof_strict", prof_toml)
 
@@ -1301,3 +1295,305 @@ def test_plugin_section_isolation_dedicated_is_schema_validated_and_unified_with
         install_channel="builtin",
     )
     assert dec.isolation_mode == "dedicated"
+
+
+@pytest.mark.asyncio
+async def test_host_state_consolidation_schema_guard_uninstall_cleanup_and_fault_split(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify #4510 HostStateStore consolidation, schema_version>1 fail-closed, cloudsave fence,
+    atomic uninstall cleanup, and regenerable <STATE_ROOT>/runtime_fault_events.json split."""
+    import json
+
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions import (
+        PluginInstallationTransaction,
+    )
+    from utils.plugin_host_state import (
+        HOST_STATE_FILENAME,
+        make_empty_host_state,
+        make_install_key,
+    )
+
+    data_root = tmp_path / "data_root"
+    state_root = data_root / "state"
+    exec_root = tmp_path / "exec_root"
+    state_root.mkdir(parents=True, exist_ok=True)
+    exec_root.mkdir(parents=True, exist_ok=True)
+
+    host_state_file = data_root / HOST_STATE_FILENAME
+    fault_file = state_root / tp_mod.FAULT_EVENTS_FILENAME
+    host_store = hss_mod.HostStateStore(path=host_state_file)
+    policy_store = TenantPolicyStore(host_state_store=host_store, fault_events_path=fault_file)
+
+    # 1. Control-plane mutations write into plugin_host_state.json["runtime_policy"] (NOT config/).
+    policy_store.create_pool(pool_id="custom_hs", max_plugins=6)
+    policy_store.set_assignment(
+        "demo_uninstall",
+        target_mode="shared",
+        pool_id="custom_hs",
+        lock_assignment=True,
+    )
+    policy_store.record_demotion(
+        "demo_uninstall",
+        plugin_version="1.0.0",
+        reason_code="crash_suspect",
+        pool_id="custom_hs",
+    )
+    policy_store.set_market_reputation(
+        "demo_uninstall",
+        reputation_score=0.4,
+    )
+    assert host_state_file.is_file()
+    assert not (data_root / "config").exists()
+    raw_host_doc = json.loads(host_state_file.read_text(encoding="utf-8"))
+    assert "runtime_policy" in raw_host_doc
+    assert "fault_events" not in raw_host_doc["runtime_policy"]
+    assert "demo_uninstall" in raw_host_doc["runtime_policy"]["user_overrides"]
+    assert "demo_uninstall" in raw_host_doc["runtime_policy"]["watchdog_demotions"]
+    assert "demo_uninstall" in raw_host_doc["runtime_policy"]["market_reputations"]
+
+    # 2. High-frequency fault_events write ONLY to <STATE_ROOT>/runtime_fault_events.json and
+    #    corrupt fault telemetry is silently discarded & rebuilt without affecting control-plane state.
+    ev = policy_store.record_fault_event(
+        plugin_id="demo_uninstall",
+        plugin_version="1.0.0",
+        event_code="crash_suspect",
+        metrics_summary={"exitcode": 1},
+    )
+    assert ev is not None
+    assert fault_file.is_file()
+    raw_host_doc2 = json.loads(host_state_file.read_text(encoding="utf-8"))
+    assert "fault_events" not in raw_host_doc2["runtime_policy"]
+    fault_file.write_text("{not-valid-json", encoding="utf-8")
+    assert policy_store.list_fault_events() == []
+    assert policy_store.get_pool("custom_hs") is not None
+    ev2 = policy_store.record_fault_event(
+        plugin_id="demo_uninstall",
+        plugin_version="1.0.0",
+        event_code="unclean_stop_threads",
+        metrics_summary={"lingering_thread_count": 1},
+    )
+    assert ev2 is not None
+    assert len(policy_store.list_fault_events()) == 1
+
+    # 3. PluginInstallationTransaction.uninstall() atomically clears runtime_policy entries so
+    #    reinstalling the same plugin_id does NOT resurrect stale locks/demotions/reputations.
+    gen_dir = exec_root / ".g" / "abcd1234" / "demo_uninstall"
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    toml_path = gen_dir / "plugin.toml"
+    toml_path.write_text(
+        '[plugin]\nid = "demo_uninstall"\nname = "Demo"\nversion = "1.0.0"\nentry = "a:B"\n',
+        encoding="utf-8",
+    )
+    (gen_dir / "__init__.py").write_text("class B: pass\n", encoding="utf-8")
+
+    def _register_install(draft: dict) -> None:
+        inst_key = make_install_key("user", ".g/abcd1234/demo_uninstall")
+        draft["installs"][inst_key] = {
+            "root_id": "user",
+            "rel_code_path": ".g/abcd1234/demo_uninstall",
+            "plugin_id": "demo_uninstall",
+            "channel": "market",
+            "reason": "user_requested",
+            "removed": False,
+            "installed_at": "2026-12-10T00:00:00Z",
+            "updated_at": "2026-12-10T00:00:00Z",
+            "last_seen_at": "2026-12-10T00:00:00Z",
+        }
+
+    host_store.mutate(_register_install)
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin_empty",
+        host_state_store=host_store,
+    )
+    tx = PluginInstallationTransaction(
+        host_state_store=host_store,
+        catalog=catalog,
+        stop_plugin=lambda _pid: _async_noop(),
+        start_plugin=lambda _pid: _async_noop(),
+        is_running=lambda _pid: _async_false(),
+        refresh_registry=None,
+        forget_consent=lambda _pid: None,
+        forget_capability_analysis=lambda _pid: None,
+        check_root_separation=False,
+    )
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / ".op.lock"))
+    uninstall_res = await tx.uninstall(
+        "demo_uninstall",
+        plugin_dir=gen_dir,
+        config_path=toml_path,
+        verify_ownership=True,
+    )
+    assert uninstall_res.plugin_id == "demo_uninstall"
+    snap_after = policy_store.snapshot()
+    assert "demo_uninstall" not in snap_after.user_overrides
+    assert "demo_uninstall" not in snap_after.watchdog_demotions
+    assert "demo_uninstall" not in snap_after.market_reputations
+    # Custom pool itself remains intact.
+    assert "custom_hs" in snap_after.pools
+
+    # 4. schema_version > 1 inside runtime_policy triggers HostStateStore corrupt_locked fail-closed
+    #    and refuses any write without overwriting the future-version file!
+    future_file = tmp_path / "future_host_state.json"
+    future_doc = make_empty_host_state()
+    future_doc["runtime_policy"] = {
+        "schema_version": 99,
+        "shared_host_enabled": True,
+        "pools": {},
+        "user_overrides": {},
+        "watchdog_demotions": {},
+        "market_reputations": {},
+    }
+    future_text = json.dumps(future_doc, indent=2)
+    future_file.write_text(future_text, encoding="utf-8")
+    future_store = TenantPolicyStore(path=future_file)
+    assert future_store.snapshot().shared_host_enabled is False
+    assert future_store.host_state_store.corrupt_locked is True
+    with pytest.raises(ServerDomainError) as fut_exc:
+        future_store.set_shared_host_enabled(True)
+    assert fut_exc.value.code == hss_mod.HOST_STATE_UNSUPPORTED_VERSION
+    assert future_file.read_text(encoding="utf-8") == future_text
+
+    # 5. assert_cloudsave_writable fence on HostStateStore blocks policy writes when read-only.
+    fence_file = tmp_path / "fence_host_state.json"
+
+    class _ReadOnlyCloudSaveManager:
+        def assert_json_config_writable(self, target_name: str) -> None:
+            raise PermissionError(f"cloudsave read-only fence: {target_name}")
+
+    fenced_host_store = hss_mod.HostStateStore(
+        path=fence_file,
+        config_manager=_ReadOnlyCloudSaveManager(),
+    )
+    fenced_policy_store = TenantPolicyStore(host_state_store=fenced_host_store)
+    with pytest.raises(PermissionError, match="cloudsave read-only fence"):
+        fenced_policy_store.set_shared_host_enabled(False)
+
+
+async def _async_noop() -> None:
+    return None
+
+
+async def _async_false() -> bool:
+    return False
+
+
+def test_plugin_core_layering_and_slim_tenant_kernel_imports() -> None:
+    """AST guard: plugin/core/ shared-host modules never import plugin.server.*, and
+    tenant_kernel.py preserves #4700 slim child imports."""
+    import ast
+
+    repo_root = Path(__file__).resolve().parents[4]
+    no_server_files = (
+        repo_root / "plugin" / "core" / "shared_host.py",
+        repo_root / "plugin" / "core" / "tenant_policy_types.py",
+        repo_root / "plugin" / "core" / "tenant_kernel.py",
+    )
+    for file_path in no_server_files:
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith("plugin.server"), (
+                        f"{file_path.name} must not import {alias.name}"
+                    )
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                assert not mod.startswith("plugin.server"), (
+                    f"{file_path.name} must not import from {mod}"
+                )
+
+    kernel_path = repo_root / "plugin" / "core" / "tenant_kernel.py"
+    kernel_tree = ast.parse(kernel_path.read_text(encoding="utf-8"), filename=str(kernel_path))
+    forbidden_child_imports = (
+        "plugin.settings",
+        "plugin.core.host",
+        "plugin.core.communication",
+        "utils.config_manager",
+    )
+    for node in ast.walk(kernel_tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                for bad in forbidden_child_imports:
+                    assert alias.name != bad and not alias.name.startswith(bad + "."), (
+                        f"tenant_kernel.py must keep slim child imports; found {alias.name}"
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for bad in forbidden_child_imports:
+                assert mod != bad and not mod.startswith(bad + "."), (
+                    f"tenant_kernel.py must keep slim child imports; found from {mod}"
+                )
+
+
+def test_1b_static_scanner_covers_tests_dir_hidden_native_ext_and_local_alias_shadowing(
+    tmp_path: Path,
+) -> None:
+    """1B scan must inspect tests/ & .hidden/ subdirs and resist local alias shadowing."""
+    store = TenantPolicyStore(path=tmp_path / "scan_hardening.json")
+
+    # 1. tests/ and test/ subpackages are NOT skipped (runtime imports from .tests are legal).
+    in_tests = _make_plugin(tmp_path, "in_tests_pkg", code="from .tests import helper\n")
+    tests_dir = in_tests.parent / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "helper.py").write_text("import ctypes\n", encoding="utf-8")
+    elig_tests = evaluate_shared_host_eligibility(
+        "in_tests_pkg", in_tests, install_channel="builtin", policy_store=store
+    )
+    assert elig_tests.technically_eligible is False
+    assert "native_loader" in elig_tests.hard_blocked_reasons
+
+    # 2. Hidden subdirectories containing native extensions (.hidden/*.pyd / .secret/*.so) are caught.
+    hidden_ext = _make_plugin(tmp_path, "hidden_native_pkg", code="class Demo: pass\n")
+    hidden_dir = hidden_ext.parent / ".hidden_bin"
+    hidden_dir.mkdir()
+    (hidden_dir / "accel.pyd").write_bytes(b"MZ")
+    elig_hidden = evaluate_shared_host_eligibility(
+        "hidden_native_pkg", hidden_ext, install_channel="builtin", policy_store=store
+    )
+    assert elig_hidden.technically_eligible is False
+    assert "native_extension" in elig_hidden.hard_blocked_reasons
+
+    # 3. Local alias `from .helper import foo as os` or `from pkg import foo as os`
+    #    MUST NOT mask top-level `import os; os.environ[...] = ...` or `os.chdir(...)`!
+    shadowed_os = _make_plugin(
+        tmp_path,
+        "shadowed_os_pkg",
+        code=(
+            "import os\n"
+            "def mutate():\n"
+            "    os.environ['POISON'] = '1'\n"
+            "def decoy_rel():\n"
+            "    from .helper import foo as os\n"
+            "    return os\n"
+            "def decoy_abs():\n"
+            "    from safe_pkg import helper as os\n"
+            "    return os\n"
+        ),
+    )
+    elig_shadow_os = evaluate_shared_host_eligibility(
+        "shadowed_os_pkg", shadowed_os, install_channel="builtin", policy_store=store
+    )
+    assert elig_shadow_os.technically_eligible is False
+    assert "global_state_mutation" in elig_shadow_os.hard_blocked_reasons
+
+    # 4. Local alias shadowing bare `exec` MUST NOT mask top-level `exec(...)`.
+    shadowed_exec = _make_plugin(
+        tmp_path,
+        "shadowed_exec_pkg",
+        code=(
+            "def run(code):\n"
+            "    return exec(code)\n"
+            "def decoy():\n"
+            "    from safe_pkg import harmless as exec\n"
+            "    return exec\n"
+        ),
+    )
+    elig_shadow_exec = evaluate_shared_host_eligibility(
+        "shadowed_exec_pkg", shadowed_exec, install_channel="builtin", policy_store=store
+    )
+    assert elig_shadow_exec.technically_eligible is False
+    assert "dynamic_blind_spot" in elig_shadow_exec.hard_blocked_reasons

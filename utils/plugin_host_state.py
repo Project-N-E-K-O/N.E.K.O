@@ -37,6 +37,7 @@ from typing import Any, Literal
 
 HOST_STATE_FILENAME = "plugin_host_state.json"
 HOST_STATE_SCHEMA_VERSION = 1
+RUNTIME_POLICY_SCHEMA_VERSION = 1
 DEFAULT_EXEC_ROOT_SCOPE = "default"
 
 ENV_HOST_STATE_PATH = "NEKO_PLUGIN_HOST_STATE_PATH"
@@ -821,7 +822,78 @@ def validate_host_state_document(raw: Any) -> dict[str, Any]:
             field_name="install_source_meta.created_at",
         )
 
+    if "runtime_policy" in raw:
+        validate_runtime_policy_section(raw.get("runtime_policy"))
+
     return raw
+
+
+def validate_runtime_policy_section(runtime_policy: Any) -> None:
+    """Strictly validate the optional ``runtime_policy`` section of ``plugin_host_state.json``."""
+    import math as _math
+
+    if not isinstance(runtime_policy, dict):
+        raise InvalidHostStateSchemaError("runtime_policy must be an object")
+    if "fault_events" in runtime_policy:
+        raise InvalidHostStateSchemaError(
+            "runtime_policy.fault_events must live in state/runtime_fault_events.json, not plugin_host_state.json"
+        )
+    if "schema_version" in runtime_policy:
+        rp_ver = runtime_policy.get("schema_version")
+        if not is_strict_int(rp_ver):
+            raise InvalidHostStateSchemaError("runtime_policy.schema_version must be an integer")
+        if rp_ver > RUNTIME_POLICY_SCHEMA_VERSION:
+            raise UnsupportedHostStateSchemaError(
+                rp_ver,
+                supported=RUNTIME_POLICY_SCHEMA_VERSION,
+            )
+        if rp_ver != RUNTIME_POLICY_SCHEMA_VERSION:
+            raise InvalidHostStateSchemaError(f"Invalid runtime_policy.schema_version: {rp_ver}")
+    for bool_key in ("shared_host_enabled", "marketplace_fault_reporting_enabled"):
+        if bool_key in runtime_policy and not isinstance(runtime_policy.get(bool_key), bool):
+            raise InvalidHostStateSchemaError(f"runtime_policy.{bool_key} must be bool")
+    if "min_market_reputation_score" in runtime_policy:
+        score = runtime_policy.get("min_market_reputation_score")
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or not _math.isfinite(float(score))
+            or not (0.0 <= float(score) <= 100.0)
+        ):
+            raise InvalidHostStateSchemaError(
+                "runtime_policy.min_market_reputation_score must be a finite number in [0, 100]"
+            )
+    for map_key in ("pools", "user_overrides", "watchdog_demotions", "market_reputations"):
+        if map_key in runtime_policy:
+            table = runtime_policy.get(map_key)
+            if not isinstance(table, dict):
+                raise InvalidHostStateSchemaError(f"runtime_policy.{map_key} must be an object")
+            for k, v in table.items():
+                if not isinstance(k, str) or not k or not isinstance(v, dict):
+                    raise InvalidHostStateSchemaError(
+                        f"runtime_policy.{map_key} contains an invalid entry"
+                    )
+    _validate_optional_str(
+        runtime_policy.get("updated_at"),
+        field_name="runtime_policy.updated_at",
+    )
+
+
+def forget_runtime_policy_plugin_in_draft(draft: dict[str, Any], plugin_id: str) -> bool:
+    """Remove per-plugin scheduling overrides, demotions, and market reputations from a host-state draft."""
+    pid = str(plugin_id or "").strip()
+    if not pid:
+        return False
+    runtime_policy = draft.get("runtime_policy")
+    if not isinstance(runtime_policy, dict):
+        return False
+    changed = False
+    for section in ("user_overrides", "watchdog_demotions", "market_reputations"):
+        table = runtime_policy.get(section)
+        if isinstance(table, dict) and pid in table:
+            table.pop(pid, None)
+            changed = True
+    return changed
 
 
 def load_host_state_readonly(path: Path | str) -> HostStateReadResult:

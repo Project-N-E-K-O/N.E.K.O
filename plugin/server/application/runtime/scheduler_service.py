@@ -937,12 +937,181 @@ class RuntimeSchedulerService:
         new_value = await self.policy_store.aset_fault_reporting_enabled(bool(enabled))
         return {"success": True, "marketplace_fault_reporting_enabled": new_value}
 
-    async def set_shared_host_enabled(self, enabled: bool) -> dict[str, Any]:
-        snap = await self.policy_store.aset_shared_host_enabled(bool(enabled))
+    async def set_shared_host_enabled(
+        self,
+        enabled: bool,
+        *,
+        apply_now: bool = False,
+    ) -> dict[str, Any]:
+        """Toggle global shared-host admission and optionally drain live shared pools."""
+        update_task = asyncio.create_task(self.policy_store.aset_shared_host_enabled(bool(enabled)))
+        cancelled = False
+        while not update_task.done():
+            try:
+                await asyncio.shield(update_task)
+            except asyncio.CancelledError:
+                cancelled = True
+                continue
+            except Exception:
+                break
+        if cancelled:
+            if not update_task.cancelled():
+                update_task.exception()
+            raise asyncio.CancelledError()
+        snap = update_task.result()
+        effective_enabled = self.policy_store.effective_shared_host_enabled()
+
+        migrated: list[str] = []
+        failed_migrations: list[dict[str, str]] = []
+        shutdown_pools: list[str] = []
+        failed_pool_shutdowns: list[str] = []
+
+        if apply_now and not effective_enabled:
+            targets_by_pool: dict[str, set[str]] = {}
+            live_pool_ids: set[str] = set()
+            list_pools_fn = getattr(self.shared_manager, "list_pools", None)
+            if callable(list_pools_fn):
+                raw_pools = list_pools_fn()
+                if isinstance(raw_pools, (list, tuple, set)):
+                    for pool_obj in raw_pools:
+                        pid_pool = str(getattr(pool_obj, "pool_id", "") or "").strip()
+                        if not pid_pool:
+                            continue
+                        live_pool_ids.add(pid_pool)
+                        members = pool_obj.member_plugin_ids()
+                        if isinstance(members, (list, tuple, set)):
+                            targets_by_pool.setdefault(pid_pool, set()).update(
+                                str(member) for member in members if member
+                            )
+            for known_pool_id in snap.pools:
+                pool_obj = self.shared_manager.get_pool(known_pool_id)
+                if pool_obj is not None:
+                    live_pool_ids.add(known_pool_id)
+                    members = pool_obj.member_plugin_ids()
+                    if isinstance(members, (list, tuple, set)):
+                        targets_by_pool.setdefault(known_pool_id, set()).update(
+                            str(member) for member in members if member
+                        )
+
+            _, hosts_map = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
+            orphan_shared_targets: set[str] = set()
+            for plugin_id, host in hosts_map.items():
+                if getattr(host, "isolation_mode", None) != "shared":
+                    continue
+                host_pool = str(getattr(host, "pool_id", "") or "").strip()
+                if host_pool:
+                    live_pool_ids.add(host_pool)
+                    targets_by_pool.setdefault(host_pool, set()).add(plugin_id)
+                else:
+                    orphan_shared_targets.add(plugin_id)
+
+            reload_fn = self._lifecycle_service.reload_plugin
+            for norm_pool_id in sorted(live_pool_ids | set(targets_by_pool)):
+                async with self._pool_lock(norm_pool_id):
+                    live_pool = self.shared_manager.get_pool(norm_pool_id)
+                    pool_targets = set(targets_by_pool.get(norm_pool_id, ()))
+                    if live_pool is not None:
+                        live_members = live_pool.member_plugin_ids()
+                        if isinstance(live_members, (list, tuple, set)):
+                            pool_targets.update(str(member) for member in live_members if member)
+                    pool_had_failure = False
+                    for pid in sorted(pool_targets):
+                        cur_host = await asyncio.to_thread(_get_plugin_host_sync, pid)
+                        if cur_host is not None and getattr(cur_host, "isolation_mode", None) != "shared":
+                            continue
+                        try:
+                            res = await reload_fn(
+                                pid,
+                                only_if_running=True,
+                                only_if_in_pool=norm_pool_id,
+                            )
+                            if not res.get("skipped"):
+                                migrated.append(pid)
+                        except (asyncio.CancelledError, PluginOperationBusy):
+                            raise
+                        except Exception as exc:
+                            pool_had_failure = True
+                            logger.warning(
+                                "Failed to drain '{}' from pool '{}' while disabling shared host: {}",
+                                pid,
+                                norm_pool_id,
+                                exc,
+                            )
+                            failed_migrations.append(
+                                {"plugin_id": pid, "error": str(exc) or type(exc).__name__}
+                            )
+
+                    current_pool = self.shared_manager.get_pool(norm_pool_id)
+                    remaining = current_pool.member_plugin_ids() if current_pool is not None else []
+                    if not pool_had_failure and current_pool is not None and not remaining:
+                        wait_unloads = getattr(current_pool, "wait_for_active_unloads", None)
+                        drained = True
+                        if inspect.iscoroutinefunction(wait_unloads):
+                            drained = bool(await wait_unloads())
+                        if not drained:
+                            failed_pool_shutdowns.append(norm_pool_id)
+                        else:
+                            current_pool = self.shared_manager.get_pool(norm_pool_id)
+                            remaining = current_pool.member_plugin_ids() if current_pool is not None else []
+                            if current_pool is not None and not remaining:
+                                exited, shutdown_cancelled = await self._shutdown_pool_shielded(norm_pool_id)
+                                if exited:
+                                    shutdown_pools.append(norm_pool_id)
+                                else:
+                                    failed_pool_shutdowns.append(norm_pool_id)
+                                if shutdown_cancelled:
+                                    raise asyncio.CancelledError()
+
+            for pid in sorted(orphan_shared_targets):
+                cur_host = await asyncio.to_thread(_get_plugin_host_sync, pid)
+                if cur_host is not None and getattr(cur_host, "isolation_mode", None) != "shared":
+                    continue
+                try:
+                    res = await reload_fn(pid, only_if_running=True)
+                    if not res.get("skipped"):
+                        migrated.append(pid)
+                except (asyncio.CancelledError, PluginOperationBusy):
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to drain shared plugin '{}' while disabling shared host: {}",
+                        pid,
+                        exc,
+                    )
+                    failed_migrations.append(
+                        {"plugin_id": pid, "error": str(exc) or type(exc).__name__}
+                    )
+
+        remaining_shared: set[str] = set()
+        if apply_now and not effective_enabled:
+            list_pools_fn = getattr(self.shared_manager, "list_pools", None)
+            if callable(list_pools_fn):
+                raw_after = list_pools_fn()
+                if isinstance(raw_after, (list, tuple, set)):
+                    for pool_obj in raw_after:
+                        members = pool_obj.member_plugin_ids()
+                        if isinstance(members, (list, tuple, set)):
+                            remaining_shared.update(str(member) for member in members if member)
+            for known_pool_id in snap.pools:
+                pool_obj = self.shared_manager.get_pool(known_pool_id)
+                if pool_obj is not None:
+                    members = pool_obj.member_plugin_ids()
+                    if isinstance(members, (list, tuple, set)):
+                        remaining_shared.update(str(member) for member in members if member)
+            _, hosts_after = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
+            for plugin_id, host in hosts_after.items():
+                if getattr(host, "isolation_mode", None) == "shared":
+                    remaining_shared.add(plugin_id)
+
         return {
-            "success": True,
-            "shared_host_enabled": self.policy_store.effective_shared_host_enabled(),
+            "success": len(failed_migrations) == 0 and len(failed_pool_shutdowns) == 0,
+            "shared_host_enabled": effective_enabled,
             "policy_shared_host_enabled": snap.shared_host_enabled,
+            "migrated_plugins": migrated,
+            "failed_migrations": failed_migrations,
+            "shutdown_pools": shutdown_pools,
+            "failed_pool_shutdowns": failed_pool_shutdowns,
+            "remaining_shared_plugins": sorted(remaining_shared),
         }
 
 

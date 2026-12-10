@@ -39,12 +39,16 @@ from plugin.server.infrastructure.tenant_policy import (
     TenantPolicyStore,
     get_tenant_policy_store,
 )
-from plugin.utils.source_paths import iter_plugin_python_files
+from plugin.utils.source_paths import (
+    PYTHON_SOURCE_EXCLUDED_DIR_NAMES,
+    is_vendor_sync_path,
+    iter_plugin_python_files,
+)
 
 logger = get_logger("server.application.runtime.tenant_planner")
 
 _NATIVE_EXTENSION_SUFFIXES = frozenset({".pyd", ".so", ".dll", ".dylib"})
-_SKIP_SCAN_DIRS = frozenset({"__pycache__", ".git", ".venv", "venv", "node_modules", "tests", "test"})
+_SKIP_SCAN_DIRS = PYTHON_SOURCE_EXCLUDED_DIR_NAMES
 _NATIVE_LOADER_MODULES = frozenset({"ctypes", "_ctypes", "cffi", "_cffi_backend", "cython"})
 _DYNAMIC_EXEC_BUILTINS = frozenset({"exec", "eval", "compile", "__import__"})
 _ENVIRON_MUTATING_METHODS = frozenset({"setdefault", "update", "pop", "popitem", "clear"})
@@ -156,12 +160,18 @@ def _has_bundled_vendor(plugin_dir: Path) -> bool:
 def _find_native_extensions(plugin_dir: Path) -> list[str]:
     hits: list[str] = []
     try:
-        for root, dirs, files in os.walk(plugin_dir):
-            dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")]
+        for root, dirs, files in os.walk(plugin_dir, followlinks=False):
+            base = Path(root)
+            dirs[:] = [
+                d
+                for d in dirs
+                if d not in _SKIP_SCAN_DIRS
+                and not is_vendor_sync_path((base / d).relative_to(plugin_dir))
+            ]
             for name in files:
                 lower = name.lower()
                 if any(lower.endswith(ext) for ext in _NATIVE_EXTENSION_SUFFIXES):
-                    rel = (Path(root) / name).relative_to(plugin_dir).as_posix()
+                    rel = (base / name).relative_to(plugin_dir).as_posix()
                     hits.append(rel)
                     if len(hits) >= 10:
                         return sorted(hits)
@@ -170,17 +180,35 @@ def _find_native_extensions(plugin_dir: Path) -> list[str]:
     return sorted(hits)
 
 
-def _resolve_attr_chain(node: ast.AST, aliases: Mapping[str, str]) -> str:
+def _resolve_attr_chains(
+    node: ast.AST,
+    alias_candidates: Mapping[str, set[str]],
+) -> tuple[str, ...]:
+    """Return every conservative target chain for ``node`` under unioned import aliases.
+
+    Keeping a union of all import targets for an identifier across the file (plus
+    retaining bare dangerous builtin names) guarantees a local alias such as
+    ``from .helper import foo as os`` can never shadow a top-level ``import os``
+    mutation elsewhere in the same module.
+    """
     parts: list[str] = []
     cur: ast.AST | None = node
     while isinstance(cur, ast.Attribute):
         parts.append(cur.attr)
         cur = cur.value
-    if isinstance(cur, ast.Name):
-        root = aliases.get(cur.id, cur.id)
-        parts.append(root)
-        return ".".join(reversed(parts))
-    return ""
+    if not isinstance(cur, ast.Name):
+        return ()
+    suffix = list(reversed(parts))
+    roots: set[str] = set()
+    candidates = alias_candidates.get(cur.id)
+    if candidates:
+        roots.update(candidates)
+    if not candidates or cur.id in _DYNAMIC_EXEC_BUILTINS:
+        roots.add(cur.id)
+    if not suffix:
+        return tuple(sorted(roots))
+    tail = ".".join(suffix)
+    return tuple(sorted(f"{root}.{tail}" for root in roots))
 
 
 def _extract_literal_module_name(node: ast.Call) -> str | None:
@@ -250,28 +278,32 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
             _add("incomplete_static_scan", rel_posix, 0, type(exc).__name__)
             continue
 
-        aliases: dict[str, str] = {}
+        alias_candidates: dict[str, set[str]] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     top = alias.name.split(".", 1)[0]
                     bound = alias.asname or top
-                    aliases[bound] = alias.name if alias.asname else top
+                    target = alias.name if alias.asname else top
+                    alias_candidates.setdefault(bound, set()).add(target)
                     if top in _NATIVE_LOADER_MODULES:
                         _add("native_loader", rel_posix, node.lineno, alias.name)
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
-                top = mod.split(".", 1)[0]
-                if top in _NATIVE_LOADER_MODULES:
-                    _add("native_loader", rel_posix, node.lineno, mod)
+                level = getattr(node, "level", 0) or 0
+                if level == 0:
+                    top = mod.split(".", 1)[0]
+                    if top in _NATIVE_LOADER_MODULES:
+                        _add("native_loader", rel_posix, node.lineno, mod)
                 for alias in node.names:
                     if alias.name == "*":
                         continue
                     bound = alias.asname or alias.name
-                    if mod:
-                        aliases[bound] = f"{mod}.{alias.name}"
-                        if f"{mod}.{alias.name}".split(".", 1)[0] in _NATIVE_LOADER_MODULES:
-                            _add("native_loader", rel_posix, node.lineno, f"{mod}.{alias.name}")
+                    if level == 0 and mod:
+                        target = f"{mod}.{alias.name}"
+                        alias_candidates.setdefault(bound, set()).add(target)
+                        if target.split(".", 1)[0] in _NATIVE_LOADER_MODULES:
+                            _add("native_loader", rel_posix, node.lineno, target)
 
         for node in ast.walk(tree):
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
@@ -282,48 +314,56 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                 )
                 for target in targets:
                     if isinstance(target, ast.Subscript):
-                        chain = _resolve_attr_chain(target.value, aliases)
-                        if chain in {"os.environ", "sys.modules", "sys.path"}:
-                            _add("global_state_mutation", rel_posix, node.lineno, f"{chain}[]=")
+                        for chain in _resolve_attr_chains(target.value, alias_candidates):
+                            if chain in {"os.environ", "sys.modules", "sys.path"}:
+                                _add("global_state_mutation", rel_posix, node.lineno, f"{chain}[]=")
                     elif isinstance(target, ast.Attribute):
-                        chain = _resolve_attr_chain(target, aliases)
-                        if chain in {"sys.path", "sys.stdout", "sys.stderr", "sys.stdin", "sys.meta_path", "os.environ"}:
-                            _add("global_state_mutation", rel_posix, node.lineno, f"{chain}=")
+                        for chain in _resolve_attr_chains(target, alias_candidates):
+                            if chain in {
+                                "sys.path",
+                                "sys.stdout",
+                                "sys.stderr",
+                                "sys.stdin",
+                                "sys.meta_path",
+                                "os.environ",
+                            }:
+                                _add("global_state_mutation", rel_posix, node.lineno, f"{chain}=")
             elif isinstance(node, ast.Delete):
                 for target in node.targets:
                     if isinstance(target, ast.Subscript):
-                        chain = _resolve_attr_chain(target.value, aliases)
-                        if chain in {"os.environ", "sys.modules", "sys.path"}:
-                            _add("global_state_mutation", rel_posix, node.lineno, f"del {chain}[]")
+                        for chain in _resolve_attr_chains(target.value, alias_candidates):
+                            if chain in {"os.environ", "sys.modules", "sys.path"}:
+                                _add("global_state_mutation", rel_posix, node.lineno, f"del {chain}[]")
             elif isinstance(node, ast.Call):
-                chain = _resolve_attr_chain(node.func, aliases)
-                if not chain:
+                chains = _resolve_attr_chains(node.func, alias_candidates)
+                if not chains:
                     continue
-                if chain in {"__import__", "builtins.__import__", "importlib.import_module"}:
-                    literal_mod = _extract_literal_module_name(node)
-                    if literal_mod is not None:
-                        top = literal_mod.split(".", 1)[0]
-                        if top in _NATIVE_LOADER_MODULES:
-                            _add("native_loader", rel_posix, node.lineno, f"{chain}({literal_mod!r})")
-                        elif chain in {"__import__", "builtins.__import__"}:
+                for chain in chains:
+                    if chain in {"__import__", "builtins.__import__", "importlib.import_module"}:
+                        literal_mod = _extract_literal_module_name(node)
+                        if literal_mod is not None:
+                            top = literal_mod.split(".", 1)[0]
+                            if top in _NATIVE_LOADER_MODULES:
+                                _add("native_loader", rel_posix, node.lineno, f"{chain}({literal_mod!r})")
+                            elif chain in {"__import__", "builtins.__import__"}:
+                                _add("dynamic_blind_spot", rel_posix, node.lineno, chain)
+                        else:
                             _add("dynamic_blind_spot", rel_posix, node.lineno, chain)
-                    else:
+                    elif chain in _DYNAMIC_EXEC_BUILTINS or chain in {
+                        "builtins.exec",
+                        "builtins.eval",
+                        "builtins.compile",
+                    }:
                         _add("dynamic_blind_spot", rel_posix, node.lineno, chain)
-                elif chain in _DYNAMIC_EXEC_BUILTINS or chain in {
-                    "builtins.exec",
-                    "builtins.eval",
-                    "builtins.compile",
-                }:
-                    _add("dynamic_blind_spot", rel_posix, node.lineno, chain)
-                elif chain in _GLOBAL_MUTATING_CALLS:
-                    _add("global_state_mutation", rel_posix, node.lineno, chain)
-                elif isinstance(node.func, ast.Attribute):
-                    owner = _resolve_attr_chain(node.func.value, aliases)
+                    elif chain in _GLOBAL_MUTATING_CALLS:
+                        _add("global_state_mutation", rel_posix, node.lineno, chain)
+                if isinstance(node.func, ast.Attribute):
                     method = node.func.attr
-                    if owner in {"os.environ", "sys.modules"} and method in _ENVIRON_MUTATING_METHODS:
-                        _add("global_state_mutation", rel_posix, node.lineno, f"{owner}.{method}")
-                    elif owner in {"sys.path", "sys.meta_path"} and method in _SEQ_MUTATING_METHODS:
-                        _add("global_state_mutation", rel_posix, node.lineno, f"{owner}.{method}")
+                    for owner in _resolve_attr_chains(node.func.value, alias_candidates):
+                        if owner in {"os.environ", "sys.modules"} and method in _ENVIRON_MUTATING_METHODS:
+                            _add("global_state_mutation", rel_posix, node.lineno, f"{owner}.{method}")
+                        elif owner in {"sys.path", "sys.meta_path"} and method in _SEQ_MUTATING_METHODS:
+                            _add("global_state_mutation", rel_posix, node.lineno, f"{owner}.{method}")
 
     return reasons, findings
 

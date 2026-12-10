@@ -24,17 +24,14 @@ import asyncio
 import collections
 import concurrent.futures
 import contextvars
-import copy
 import functools
 import importlib
 import inspect
-import json
 import logging
 import os
 import sys
 import threading
 import time
-import uuid
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -50,7 +47,6 @@ from plugin.core.bus.rev import (
     active_watcher_count,
     allocate_watcher_generation,
     bus_watcher_owner_scope,
-    dispatch_bus_change,
     notify_receiver_ready,
     set_tenant_callback_executor,
     unregister_plugin_watchers,
@@ -79,21 +75,27 @@ from plugin.core.child_runner import (
 from plugin.core.child_settings import (
     STARTUP_RESULT_REQ_ID,
     get_builtin_plugin_config_root,
-    get_plugin_trigger_timeout,
     get_queue_get_timeout,
 )
-from plugin._types.events import EVENT_META_ATTR
-from plugin.core.config_fingerprint import fingerprint_config
 from plugin.core.context import PluginContext
-from plugin.core.entry_executor import EntryExecutor, execute_entry_command
+from plugin.core.entry_executor import EntryExecutor
 from plugin.core.entry_points import normalize_plugin_entry_point
-from plugin.core.json_sanitize import sanitize_json_value
-from plugin.core.rpc import request_deadline
 from plugin.core.system_audit import (
     MultiPluginSystemAuditor,
     SystemAuditor,
     install_multi,
     plugin_audit_scope,
+)
+from plugin.core.tenant_kernel import (
+    TenantCommandKernel,
+    apply_startup_config_snapshot,
+    build_entry_executor_for_tenant,
+    build_plugin_context,
+    build_startup_result_payload,
+    iter_autostart_custom_events,
+    iter_autostart_interval_timers,
+    rebuild_ui_context_map,
+    restore_frozen_plugin_state,
 )
 from plugin.core.zmq_transport import (
     CH_CMD,
@@ -112,17 +114,12 @@ from plugin.logging_config import (
     setup_tenant_plugin_logging,
 )
 from plugin.logging_layout import plugin_log_service_name
-from plugin.sdk import PERSIST_ATTR
-from plugin.sdk.plugin.ui import UI_ACTION_META_ATTR, UI_CONTEXT_META_ATTR
 from plugin.sdk.shared.core.base_runtime import (
     resolve_plugin_shared_dir,
     resolve_plugin_storage_dir,
 )
-from plugin.sdk.shared.core.call_chain_view import call_chain_scope
-from plugin.sdk.shared.core.finish import normalize_structured_data
-from plugin.sdk.shared.core.result_contract import model_schema_from_type
 from plugin.sdk.shared.core.router import PluginRouter
-from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE, PluginPermissions
+from plugin.sdk.shared.permissions.runtime import PluginPermissions
 
 WORKER_READY_REQ_ID = "__shared_worker_ready__"
 WATCHDOG_EVENT_TYPE = "WATCHDOG_EVENT"
@@ -700,14 +697,20 @@ class _SharedWorkerRuntime:
             self._internal_task_coros.discard(coro_id)
 
     def install_task_factory(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Tag and instrument any task spawned while a tenant contextvar is active."""
+        """Tag and instrument any task spawned for a tenant context (honoring explicit ``context=``)."""
 
         def _factory(
             target_loop: asyncio.AbstractEventLoop,
             coro: Any,
             **kwargs: Any,
         ) -> asyncio.Task[Any]:
-            tenant_id = _ACTIVE_TENANT_ID.get()
+            explicit_ctx = kwargs.get("context")
+            if explicit_ctx is not None:
+                tenant_id = explicit_ctx.get(_ACTIVE_TENANT_ID)
+                cold_start_active = bool(explicit_ctx.get(_ACTIVE_COLD_START))
+            else:
+                tenant_id = _ACTIVE_TENANT_ID.get()
+                cold_start_active = bool(_ACTIVE_COLD_START.get())
             is_internal = id(coro) in self._internal_task_coros
             tenant = self.tenants.get(tenant_id) if tenant_id else None
             provisional_entry = (
@@ -739,7 +742,7 @@ class _SharedWorkerRuntime:
                     # so protection ends automatically once startup completes.
                     active_cs_gen = (
                         self._cold_start_gens.get(tenant_id)
-                        if _ACTIVE_COLD_START.get()
+                        if cold_start_active
                         else None
                     )
                     coro = _drive_timed_coro(
@@ -987,27 +990,13 @@ class _SharedWorkerRuntime:
     ) -> bool:
         if self._is_tenant_startup_cancelled(tenant, load_gen):
             return False
-        startup_success = startup_error is None
-        startup_data: dict[str, Any] = {
-            "status": "ready" if startup_success else "failed",
-            "pool_id": self.pool_id,
-        }
-        current_cfg = tenant.ctx.get_effective_config_copy()
-        effective_fp = (
-            fingerprint_config(current_cfg)
-            if isinstance(current_cfg, Mapping)
-            else startup_config_fingerprint
+        payload = build_startup_result_payload(
+            tenant.ctx,
+            tenant.instance,
+            startup_error=startup_error,
+            fallback_fingerprint=startup_config_fingerprint,
         )
-        if effective_fp:
-            startup_data["config_fingerprint"] = effective_fp
-        if startup_error is not None:
-            startup_data["startup_error"] = startup_error
-        payload = {
-            "req_id": STARTUP_RESULT_REQ_ID,
-            "success": startup_success,
-            "data": startup_data,
-            "error": startup_error,
-        }
+        payload["data"]["pool_id"] = self.pool_id
         try:
             with tenant.startup_send_lock:
                 if self._is_tenant_startup_cancelled(tenant, load_gen):
@@ -1111,24 +1100,11 @@ class _SharedWorkerRuntime:
             return {"success": False, "error": "Shared worker rejects plugins with private vendor environments"}
 
         # Strict #4510 Host-SSoT config boundary: never fall back to reading disk.
-        initial_config = startup_options.get("initial_config")
-        if not isinstance(initial_config, Mapping):
+        if not isinstance(startup_options.get("initial_config"), Mapping):
             return {
                 "success": False,
                 "error": "Shared worker requires Host-SSoT initial_config snapshot",
             }
-        initial_config_rev = startup_options.get("initial_config_rev")
-        rev = (
-            int(initial_config_rev)
-            if isinstance(initial_config_rev, int)
-            and not isinstance(initial_config_rev, bool)
-            and initial_config_rev > 0
-            else 1
-        )
-        raw_fp = startup_options.get("initial_config_fingerprint")
-        startup_config_fingerprint = (
-            raw_fp if isinstance(raw_fp, str) and raw_fp else fingerprint_config(dict(initial_config))
-        )
         startup_failure_policy = str(startup_options.get("startup_failure") or "warn").strip().lower()
 
         service_name = plugin_log_service_name(plugin_id)
@@ -1323,39 +1299,25 @@ class _SharedWorkerRuntime:
                         f"Plugin '{plugin_id}' entry is a PluginRouter, not a NekoPluginBase."
                     )
 
-                ctx = PluginContext(
+                ctx = build_plugin_context(
+                    plugin_context_cls=PluginContext,
                     plugin_id=plugin_id,
                     logger=tenant_logger,
                     config_path=config_path,
-                    status_queue=status_sender,
-                    message_queue=message_sender,
-                    _plugin_comm_queue=comm_sender,
-                    _image_transport=child_transport,
-                    _entry_map=None,
-                    _instance=None,
-                    _model_gateway_base_url=str(model_gateway_options.get("base_url") or ""),
-                    _model_gateway_token=str(model_gateway_options.get("token") or ""),
-                    _service_enabled=bool(service_options.get("enabled", False)),
-                    _service_websocket=bool(service_options.get("websocket", False)),
-                    _service_token=str(service_options.get("token") or ""),
-                    _service_host_base_url=str(service_options.get("host_base_url") or ""),
-                    _service_public_path=str(service_options.get("public_path") or ""),
-                    _service_permission_checks_disabled=bool(
-                        service_options.get("permission_checks_disabled", False)
-                    ),
+                    status_sender=status_sender,
+                    message_sender=message_sender,
+                    comm_sender=comm_sender,
+                    child_transport=child_transport,
+                    launch_permissions=launch_permissions,
+                    model_gateway_options=model_gateway_options,
+                    service_options=service_options,
                 )
-                model_gateway_options.clear()
-                service_options.clear()
-                ctx._permissions = launch_permissions
-                ctx._downlink_ready = threading.Event()
                 setattr(ctx, "_shared_watcher_gen", watcher_gen)
 
-                effective_cfg = copy.deepcopy(dict(initial_config))
-                ctx._apply_config_snapshot(
-                    effective_cfg,
-                    config_rev=rev,
-                    allow_equal_rev=True,
-                    notify=False,
+                effective_cfg, startup_config_fingerprint = apply_startup_config_snapshot(
+                    ctx,
+                    startup_options,
+                    require_snapshot=True,
                 )
 
                 with self._sync_owner_scope(plugin_id, "init", cold_start=True):
@@ -1367,28 +1329,13 @@ class _SharedWorkerRuntime:
                 except Exception:
                     persist_mode = "off"
 
-                ctx._restored_from_freeze = False
-                if freezable_keys:
-                    state_persistence = getattr(instance, "_state_persistence", None) or getattr(
-                        instance, "_freeze_checkpoint", None
-                    )
-                    if state_persistence is not None:
-                        try:
-                            has_saved = await state_persistence.has_saved_state()
-                            if callable(getattr(has_saved, "is_ok", None)):
-                                has_saved = has_saved.value if has_saved.is_ok() else False
-                            if bool(has_saved):
-                                loaded = await state_persistence.load(instance)
-                                if callable(getattr(loaded, "is_ok", None)):
-                                    loaded = loaded.value if loaded.is_ok() else False
-                                if bool(loaded):
-                                    cleared = await state_persistence.clear()
-                                    if callable(getattr(cleared, "is_ok", None)):
-                                        cleared = cleared.value if cleared.is_ok() else False
-                                    if bool(cleared):
-                                        ctx._restored_from_freeze = True
-                        except Exception as exc:
-                            tenant_logger.warning("[SharedWorker] Failed to restore saved state: {}", exc)
+                await restore_frozen_plugin_state(
+                    instance,
+                    ctx,
+                    freezable_keys,
+                    logger=tenant_logger,
+                    log_prefix="[SharedWorker]",
+                )
 
                 entry_map: dict[str, Any] = {}
                 entry_meta_map: dict[str, Any] = {}
@@ -1403,40 +1350,22 @@ class _SharedWorkerRuntime:
                 ctx._entry_map = entry_map
                 ctx._instance = instance
 
-                def _rebuild_entry_map() -> None:
-                    new_entries, new_metadata, new_events = _collect_entry_tables(instance)
-                    entry_map.clear()
-                    entry_map.update(new_entries)
-                    entry_meta_map.clear()
-                    entry_meta_map.update(new_metadata)
-                    events_by_type.clear()
-                    events_by_type.update(new_events)
-                    ctx._entry_map = entry_map
+                async def _persist_tenant_state(inst: Any, keys: list[str], reason: str) -> None:
+                    await _persist_plugin_state(inst, keys, reason, log=tenant_logger)
 
-                def _should_persist(method: Any) -> bool:
-                    if not freezable_keys or persist_mode == "off":
-                        return False
-                    method_persist = getattr(method, PERSIST_ATTR, None)
-                    if method_persist is not None:
-                        return bool(method_persist)
-                    return persist_mode == "auto"
-
-                async def _save_plugin_state(reason: str) -> None:
-                    await _persist_plugin_state(instance, freezable_keys, reason, log=tenant_logger)
-
-                executor = EntryExecutor(
+                executor = build_entry_executor_for_tenant(
                     plugin_id=plugin_id,
-                    context=ctx,
+                    ctx=ctx,
                     instance=instance,
-                    entries=entry_map,
-                    metadata=entry_meta_map,
-                    events=events_by_type,
-                    default_timeout=get_plugin_trigger_timeout(),
-                    refresh=_rebuild_entry_map,
-                    should_persist=_should_persist,
-                    persist=_save_plugin_state,
+                    entry_map=entry_map,
+                    entry_meta_map=entry_meta_map,
+                    events_by_type=events_by_type,
+                    freezable_keys=freezable_keys,
+                    persist_mode=persist_mode,
+                    collect_entry_tables_fn=_collect_entry_tables,
+                    persist_state_fn=_persist_tenant_state,
                     logger=tenant_logger,
-                    maps_generation=initial_maps_generation,
+                    initial_maps_generation=initial_maps_generation,
                     manifest_entry_ids=startup_options.get("manifest_entry_ids"),
                 )
 
@@ -1464,7 +1393,11 @@ class _SharedWorkerRuntime:
                     watcher_gen=watcher_gen,
                     auditor=auditor,
                 )
-                self._rebuild_ui_context_map(tenant)
+                rebuild_ui_context_map(
+                    tenant.instance,
+                    tenant.ui_context_map,
+                    iter_methods=_iter_plugin_methods,
+                )
                 if _load_is_cancelled():
                     raise asyncio.CancelledError("LOAD_PLUGIN cancelled before activation")
                 self._clear_provisional_tracking(plugin_id, load_gen)
@@ -1656,34 +1589,19 @@ class _SharedWorkerRuntime:
                     await self._cleanup_tenant(tenant, run_shutdown_hook=False, timeout=2.0)
 
     def _start_tenant_background_events(self, tenant: _SharedPluginTenant) -> None:
-        timer_events = tenant.events_by_type.get("timer", {})
-        for eid, fn in timer_events.items():
-            meta = getattr(fn, EVENT_META_ATTR, None)
-            if not meta or not getattr(meta, "auto_start", False):
-                continue
-            mode = getattr(meta, "extra", {}).get("mode")
-            if mode == "interval":
-                seconds = getattr(meta, "extra", {}).get("seconds", 0)
-                if seconds and seconds > 0:
-                    task = self._create_internal_task(
-                        self._run_tenant_timer_interval(tenant, fn, float(seconds), eid),
-                        name=f"shared-timer:{tenant.plugin_id}:{eid}",
-                    )
-                    tenant.timer_tasks.append(task)
+        for eid, fn, seconds in iter_autostart_interval_timers(tenant.events_by_type):
+            task = self._create_internal_task(
+                self._run_tenant_timer_interval(tenant, fn, seconds, eid),
+                name=f"shared-timer:{tenant.plugin_id}:{eid}",
+            )
+            tenant.timer_tasks.append(task)
 
-        for event_type, events in tenant.events_by_type.items():
-            if event_type in ("plugin_entry", "lifecycle", "message", "timer"):
-                continue
-            for eid, fn in events.items():
-                meta = getattr(fn, EVENT_META_ATTR, None)
-                if not meta or not getattr(meta, "auto_start", False):
-                    continue
-                if getattr(meta, "extra", {}).get("trigger_method", "auto") == "auto":
-                    task = self._create_internal_task(
-                        self._run_tenant_custom_auto(tenant, fn, eid, event_type),
-                        name=f"shared-custom-auto:{tenant.plugin_id}:{event_type}:{eid}",
-                    )
-                    tenant.timer_tasks.append(task)
+        for event_type, eid, fn in iter_autostart_custom_events(tenant.events_by_type):
+            task = self._create_internal_task(
+                self._run_tenant_custom_auto(tenant, fn, eid, event_type),
+                name=f"shared-custom-auto:{tenant.plugin_id}:{event_type}:{eid}",
+            )
+            tenant.timer_tasks.append(task)
 
     async def _run_tenant_timer_interval(
         self,
@@ -1740,99 +1658,7 @@ class _SharedWorkerRuntime:
         except Exception:
             tenant.logger.exception("Custom event '{}' (type: {}) failed", fn_name, event_type)
 
-    # ── UI context & entry helpers ──────────────────────────────────
-
-    @staticmethod
-    def _get_meta_attr(member: Any, attr_name: str) -> dict[str, Any] | None:
-        candidates: list[Any] = [member]
-        if hasattr(member, "__func__"):
-            candidates.append(member.__func__)
-        current = getattr(member, "__wrapped__", None)
-        seen: set[int] = set()
-        while current is not None and id(current) not in seen:
-            seen.add(id(current))
-            candidates.append(current)
-            if hasattr(current, "__func__"):
-                candidates.append(current.__func__)
-            current = getattr(current, "__wrapped__", None)
-        for candidate in candidates:
-            meta = getattr(candidate, attr_name, None)
-            if isinstance(meta, dict):
-                return dict(meta)
-        return None
-
-    def _rebuild_ui_context_map(self, tenant: _SharedPluginTenant) -> None:
-        tenant.ui_context_map.clear()
-        for _name, member in _iter_plugin_methods(tenant.instance):
-            meta = self._get_meta_attr(member, UI_CONTEXT_META_ATTR)
-            if not meta:
-                continue
-            context_id = str(meta.get("id") or "main").strip() or "main"
-            tenant.ui_context_map[context_id] = member
-
-    def _collect_ui_actions(self, tenant: _SharedPluginTenant) -> list[dict[str, Any]]:
-        actions: list[dict[str, Any]] = []
-        for entry_id, handler in tenant.entry_map.items():
-            try:
-                entry_meta = tenant.entry_meta_map.get(entry_id)
-                if (getattr(entry_meta, "event_type", None) or "plugin_entry") != "plugin_entry":
-                    continue
-                ui_meta = self._get_meta_attr(handler, UI_ACTION_META_ATTR)
-                if not ui_meta:
-                    continue
-                action_id = str(ui_meta.get("id") or entry_id)
-                raw_schema = getattr(entry_meta, "input_schema", None)
-                actions.append(
-                    {
-                        "id": action_id,
-                        "entry_id": entry_id,
-                        "label": ui_meta.get("label") or getattr(entry_meta, "name", entry_id),
-                        "description": getattr(entry_meta, "description", ""),
-                        "input_schema": dict(raw_schema) if isinstance(raw_schema, dict) else {},
-                        "icon": ui_meta.get("icon"),
-                        "tone": ui_meta.get("tone") or "default",
-                        "group": ui_meta.get("group"),
-                        "order": int(ui_meta.get("order") or 0),
-                        "confirm": ui_meta.get("confirm") or False,
-                        "refresh_context": bool(ui_meta.get("refresh_context", True)),
-                    }
-                )
-            except Exception:
-                tenant.logger.exception("Skipping malformed UI action metadata for entry '{}'", entry_id)
-        actions.sort(
-            key=lambda item: (
-                str(item.get("group") or ""),
-                int(item.get("order") or 0),
-                str(item.get("label") or item.get("id")),
-            )
-        )
-        return json.loads(
-            json.dumps(
-                sanitize_json_value(normalize_structured_data(actions)),
-                default=str,
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-        )
-
-    @staticmethod
-    def _serialize_ui_context_result(result: Any) -> dict[str, Any]:
-        schema: dict[str, Any] | None = None
-        if callable(getattr(result, "model_dump", None)):
-            data = normalize_structured_data(result)
-            schema = model_schema_from_type(type(result))
-        elif isinstance(result, (dict, list)):
-            data = normalize_structured_data(result)
-        else:
-            data = {"value": normalize_structured_data(result)}
-        data = json.loads(
-            json.dumps(sanitize_json_value(data), default=str, ensure_ascii=False, allow_nan=False)
-        )
-        if schema is not None:
-            schema = json.loads(
-                json.dumps(sanitize_json_value(schema), default=str, ensure_ascii=False, allow_nan=False)
-            )
-        return {"state": data, "state_schema": schema}
+    # ── Shared single-tenant command kernel wiring ──────────────────
 
     @contextmanager
     def _sync_owner_scope(
@@ -1856,128 +1682,76 @@ class _SharedWorkerRuntime:
                 if elapsed_ms >= self.soft_lag_ms:
                     self._record_sync_block(plugin_id, handler, elapsed_ms, cold_start=cold_start)
 
-    async def _handle_tenant_entry(self, tenant: _SharedPluginTenant, msg: dict[str, Any]) -> None:
-        entry_label = str(msg.get("event_id") or msg.get("entry_id") or "entry")
-        with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
-            with call_chain_scope(tenant.plugin_id, msg.get("_call_chain")):
-                ret = await _drive_timed_coro(
-                    execute_entry_command(tenant.executor, msg),
-                    tenant.plugin_id,
-                    tenant.service_name,
-                    f"entry.{entry_label}",
-                    self,
-                )
-        try:
-            await asyncio.to_thread(tenant.res_sender.put, ret, timeout=10.0)
-        except Exception:
-            tenant.logger.exception("Failed to send response for req_id={}", msg.get("req_id"))
+    def _build_tenant_command_kernel(self, tenant: _SharedPluginTenant) -> TenantCommandKernel:
+        async def _persist_state(inst: Any, keys: list[str], reason: str) -> None:
+            await _persist_plugin_state(inst, keys, reason, log=tenant.logger)
 
-    async def _handle_tenant_ui_context(self, tenant: _SharedPluginTenant, msg: dict[str, Any]) -> None:
-        req_id = msg.get("req_id", "unknown")
-        context_id = str(msg.get("context_id") or "main")
-        ret: dict[str, Any] = {"req_id": req_id, "success": False, "data": None, "error": None}
-        actions: list[dict[str, Any]] = []
-        context_payload: dict[str, Any] = {"state": {}, "state_schema": None}
-        context_error: str | None = None
-        try:
-            with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
-                actions = self._collect_ui_actions(tenant)
-                if context_id == "__chat_card__":
-                    ret.update(success=True, data={"state": {}, "actions": actions})
-                    return
-                provider_budget = _ui_context_provider_budget(msg.get("timeout"))
-                deadline = request_deadline(msg, None)
-                if deadline is not None:
-                    remaining = deadline - time.monotonic()
-                    provider_budget = (
-                        min(provider_budget, _ui_context_provider_budget(remaining))
-                        if remaining >= _UI_CONTEXT_MIN_SENSIBLE_BUDGET
-                        else 0.0
-                    )
-                provider = tenant.ui_context_map.get(context_id)
-                if provider is None:
-                    try:
-                        self._rebuild_ui_context_map(tenant)
-                    except Exception:
-                        tenant.logger.exception("Failed to rebuild UI context map for '{}'", context_id)
-                    provider = tenant.ui_context_map.get(context_id)
-                if provider is None:
-                    context_error = f"UI context '{context_id}' not found"
-                else:
-                    try:
-                        with self._sync_owner_scope(
-                            tenant.plugin_id,
-                            f"ui_context.{context_id}",
-                        ):
-                            result = provider()
-                        completed = True
-                        if inspect.isawaitable(result):
-                            completed, result = await _await_within_budget(
-                                _drive_timed_coro(
-                                    result,
-                                    tenant.plugin_id,
-                                    tenant.service_name,
-                                    f"ui_context.{context_id}",
-                                    self,
-                                ),
-                                provider_budget,
-                            )
-                        if completed:
-                            context_payload = self._serialize_ui_context_result(result)
-                        else:
-                            context_error = f"UI context '{context_id}' timed out after {provider_budget}s"
-                    except Exception as exc:
-                        tenant.logger.exception("Failed to execute UI context '{}'", context_id)
-                        context_error = str(exc) or type(exc).__name__
-                ret["success"] = True
-                ret["data"] = {
-                    **context_payload,
-                    "actions": actions,
-                    "context_error": context_error,
-                }
-        except Exception as exc:
-            reason = str(exc) or type(exc).__name__
-            if actions:
-                ret["success"] = True
-                ret["data"] = {
-                    "state": {},
-                    "state_schema": None,
-                    "actions": actions,
-                    "context_error": reason,
-                }
-            else:
-                ret["error"] = reason
-        finally:
-            try:
-                await asyncio.to_thread(tenant.res_sender.put, ret, timeout=10.0)
-            except Exception:
-                tenant.logger.exception("Failed to send UI context response for req_id={}", req_id)
+        async def _run_downlink(awaitable: Any, handler_name: str) -> Any:
+            return await self._run_tenant_with_downlink(
+                tenant,
+                awaitable,
+                handler_name=handler_name,
+            )
+
+        async def _handle_cfg(msg: dict[str, Any]) -> Any:
+            return await _handle_config_update_command(
+                msg=msg,
+                ctx=tenant.ctx,
+                events_by_type=tenant.events_by_type,
+                plugin_id=tenant.plugin_id,
+                res_sender=tenant.res_sender,
+                logger=tenant.logger,
+            )
+
+        return TenantCommandKernel(
+            plugin_id=tenant.plugin_id,
+            ctx=tenant.ctx,
+            instance=tenant.instance,
+            logger=tenant.logger,
+            res_sender=tenant.res_sender,
+            entry_map=tenant.entry_map,
+            entry_meta_map=tenant.entry_meta_map,
+            events_by_type=tenant.events_by_type,
+            ui_context_map=tenant.ui_context_map,
+            freezable_keys=tenant.freezable_keys,
+            persist_mode=tenant.persist_mode,
+            executor=tenant.executor,
+            run_tasks=tenant.run_tasks,
+            iter_methods=_iter_plugin_methods,
+            ui_context_budget_fn=_ui_context_provider_budget,
+            await_within_budget_fn=_await_within_budget,
+            resolve_cancel_run_id_fn=_resolve_cancel_run_id,
+            resolve_trigger_task_key_fn=_resolve_trigger_task_key,
+            persist_state_fn=_persist_state,
+            run_with_downlink_fn=_run_downlink,
+            handle_config_update_fn=_handle_cfg,
+            spawn_task_fn=lambda coro, name: self._create_internal_task(coro, name=name),
+            execution_scope_fn=lambda: _tenant_execution_scope(tenant.plugin_id, tenant.service_name),
+            sync_owner_scope_fn=lambda handler: self._sync_owner_scope(tenant.plugin_id, handler),
+            wrap_awaitable_fn=lambda awaitable, handler: _drive_timed_coro(
+                awaitable,
+                tenant.plugin_id,
+                tenant.service_name,
+                handler,
+                self,
+            ),
+            notify_receiver_ready_plugin_id=tenant.plugin_id,
+            send_response_via_thread=True,
+            log_prefix="[SharedWorker]",
+        )
+
+    async def _handle_tenant_ui_context(
+        self,
+        tenant: _SharedPluginTenant,
+        msg: dict[str, Any],
+    ) -> None:
+        kernel = self._build_tenant_command_kernel(tenant)
+        await kernel.handle_ui_context(msg)
 
     async def _tenant_command_loop(self, tenant: _SharedPluginTenant) -> None:
         poll_ms = max(1, min(200, int(get_queue_get_timeout() * 1000)))
-        with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
-            on_start = getattr(tenant.instance, "_on_command_loop_start", None)
-            if callable(on_start):
-                try:
-                    with tenant.ctx._handler_scope("lifecycle.command_loop_start"):
-                        with self._sync_owner_scope(tenant.plugin_id, "lifecycle.command_loop_start"):
-                            res = on_start()
-                        if inspect.isawaitable(res):
-                            await _drive_timed_coro(
-                                res,
-                                tenant.plugin_id,
-                                tenant.service_name,
-                                "lifecycle.command_loop_start",
-                                self,
-                            )
-                except Exception:
-                    tenant.logger.exception("[SharedWorker] _on_command_loop_start failed")
-
-            try:
-                tenant.ctx._downlink_ready.set()
-                notify_receiver_ready(plugin_id=tenant.plugin_id)
-            except Exception:
-                tenant.logger.exception("[SharedWorker] failed to mark downlink ready")
+        kernel = self._build_tenant_command_kernel(tenant)
+        await kernel.on_command_loop_start()
 
         try:
             while not tenant.stop_requested and not self._shutdown_requested:
@@ -1996,149 +1770,10 @@ class _SharedWorkerRuntime:
                 if result is None:
                     continue
                 ch, msg = result
-                if ch == CH_RESP:
-                    if not tenant.ctx._dispatch_rpc_response(msg):
-                        tenant.logger.warning("Unknown plugin RPC response type")
-                    continue
-                if ch != CH_CMD or not isinstance(msg, dict):
-                    continue
-                msg_type = msg.get("type")
-                if not msg_type:
-                    continue
-
-                if msg_type == "STOP":
+                keep_running = await kernel.dispatch_message(ch, msg)
+                if not keep_running:
                     tenant.stop_requested = True
                     break
-
-                if msg_type == "CANCEL_RUN":
-                    run_id = _resolve_cancel_run_id(msg)
-                    task = tenant.run_tasks.get(run_id) if run_id else None
-                    if task and not task.done():
-                        task.cancel()
-                    continue
-
-                if msg_type == "FREEZE":
-                    req_id = msg.get("req_id", "unknown")
-                    tenant.ctx._image_uploads_blocked = True
-                    ret: dict[str, Any] = {"req_id": req_id, "success": False, "data": None, "error": None}
-                    try:
-                        with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
-                            freeze_fn = tenant.events_by_type.get("lifecycle", {}).get("freeze")
-                            if freeze_fn is not None:
-                                with tenant.ctx._handler_scope("lifecycle.freeze"):
-                                    with self._sync_owner_scope(tenant.plugin_id, "lifecycle.freeze"):
-                                        res = freeze_fn()
-                                    if inspect.isawaitable(res):
-                                        await self._run_tenant_with_downlink(
-                                            tenant,
-                                            res,
-                                            handler_name="lifecycle.freeze",
-                                        )
-                            if tenant.freezable_keys:
-                                await _persist_plugin_state(
-                                    tenant.instance,
-                                    tenant.freezable_keys,
-                                    "freeze",
-                                    log=tenant.logger,
-                                )
-                        ret["success"] = True
-                        ret["data"] = {"frozen": True, "freezable_keys": tenant.freezable_keys}
-                    except Exception as exc:
-                        ret["error"] = str(exc)
-                    await asyncio.to_thread(tenant.res_sender.put, ret, timeout=10.0)
-                    if ret["success"]:
-                        tenant.stop_requested = True
-                        break
-                    tenant.ctx._image_uploads_blocked = False
-                    continue
-
-                if msg_type == "BUS_CHANGE":
-                    try:
-                        bus_name = str(msg.get("bus") or "")
-                        with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
-                            with self._sync_owner_scope(
-                                tenant.plugin_id,
-                                f"bus_change.{bus_name or 'unknown'}",
-                            ):
-                                dispatch_bus_change(
-                                    sub_id=str(msg.get("sub_id") or ""),
-                                    bus=bus_name,
-                                    op=str(msg.get("op") or ""),
-                                    delta=msg.get("delta") if isinstance(msg.get("delta"), dict) else None,
-                                )
-                    except Exception as exc:
-                        tenant.logger.debug("Failed to dispatch bus change: {}", exc)
-                    continue
-
-                if msg_type == PERMISSIONS_UPDATE:
-                    try:
-                        with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
-                            with tenant.ctx._handler_scope("lifecycle.permissions_update"):
-                                with self._sync_owner_scope(tenant.plugin_id, "lifecycle.permissions_update"):
-                                    tenant.ctx.permissions.apply(msg)
-                    except Exception:
-                        tenant.logger.exception("[SharedWorker] failed to apply permission update")
-                    continue
-
-                if msg_type == "CONFIG_UPDATE":
-                    tenant.ctx._downlink_ready.clear()
-                    try:
-                        with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
-                            await self._run_tenant_with_downlink(
-                                tenant,
-                                _handle_config_update_command(
-                                    msg=msg,
-                                    ctx=tenant.ctx,
-                                    events_by_type=tenant.events_by_type,
-                                    plugin_id=tenant.plugin_id,
-                                    res_sender=tenant.res_sender,
-                                    logger=tenant.logger,
-                                ),
-                                handler_name="lifecycle.config_update",
-                            )
-                    finally:
-                        tenant.ctx._downlink_ready.set()
-                    continue
-
-                if msg_type == "TRIGGER_CUSTOM":
-                    req_id = str(msg.get("req_id") or uuid.uuid4())
-                    task_key = f"custom:{req_id}"
-                    task = self._create_internal_task(
-                        self._handle_tenant_entry(tenant, msg),
-                        name=f"shared-custom:{tenant.plugin_id}:{req_id}",
-                    )
-                    tenant.run_tasks[task_key] = task
-                    task.add_done_callback(
-                        lambda _t, key=task_key, t=tenant: t.run_tasks.pop(key, None)
-                    )
-                    continue
-
-                if msg_type == "UI_CONTEXT":
-                    req_id = str(msg.get("req_id") or uuid.uuid4())
-                    task_key = f"ui_context:{req_id}"
-                    task = self._create_internal_task(
-                        self._handle_tenant_ui_context(tenant, msg),
-                        name=f"shared-ui-ctx:{tenant.plugin_id}:{req_id}",
-                    )
-                    tenant.run_tasks[task_key] = task
-                    task.add_done_callback(
-                        lambda _t, key=task_key, t=tenant: t.run_tasks.pop(key, None)
-                    )
-                    continue
-
-                if msg_type == "TRIGGER":
-                    task_key = _resolve_trigger_task_key(msg)
-                    task = self._create_internal_task(
-                        self._handle_tenant_entry(tenant, msg),
-                        name=f"shared-trigger:{tenant.plugin_id}:{task_key}",
-                    )
-                    tenant.run_tasks[task_key] = task
-                    task.add_done_callback(
-                        lambda _t, key=task_key, t=tenant: (
-                            t.run_tasks.pop(key, None) if t.run_tasks.get(key) is _t else None
-                        )
-                    )
-                    continue
         finally:
             if (
                 not self._shutdown_requested

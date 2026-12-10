@@ -77,6 +77,7 @@ class RuntimeSettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     shared_host_enabled: StrictBool
+    apply_now: StrictBool = False
 
 
 @router.get("/overview")
@@ -195,7 +196,10 @@ async def clear_plugin_demotion(
 @mutation_router.put("/fault-reporting")
 async def update_fault_reporting(body: FaultReportingRequest) -> dict[str, object]:
     try:
-        return await runtime_scheduler_service.set_fault_reporting_enabled(body.enabled)
+        with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
+            return await runtime_scheduler_service.set_fault_reporting_enabled(body.enabled)
+    except PluginOperationBusy:
+        raise _busy_response()
     except ServerDomainError as error:
         raise_http_from_domain(error, logger=logger)
 
@@ -203,7 +207,13 @@ async def update_fault_reporting(body: FaultReportingRequest) -> dict[str, objec
 @mutation_router.put("/settings")
 async def update_runtime_settings(body: RuntimeSettingsRequest) -> dict[str, object]:
     try:
-        return await runtime_scheduler_service.set_shared_host_enabled(body.shared_host_enabled)
+        with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
+            return await runtime_scheduler_service.set_shared_host_enabled(
+                body.shared_host_enabled,
+                apply_now=body.apply_now,
+            )
+    except PluginOperationBusy:
+        raise _busy_response()
     except ServerDomainError as error:
         raise_http_from_domain(error, logger=logger)
 

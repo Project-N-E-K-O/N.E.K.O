@@ -80,12 +80,14 @@ from utils.plugin_host_state import (
     HOST_STATE_FILENAME,
     HOST_STATE_SCHEMA_VERSION,
     LEGAL_AUTOSTART_GATES,
+    RUNTIME_POLICY_SCHEMA_VERSION,
     InvalidHostStateSchemaError as _InvalidHostStateSchemaError,
     UnsupportedHostStateSchemaError as _UnsupportedSchemaVersionError,
     comparable_path_identity as _comparable_path_identity,
     compute_exec_root_scope,
     effective_exec_root_scope,
     find_install_by_rel_path_in_doc,
+    forget_runtime_policy_plugin_in_draft,
     get_install_record_in_doc,
     is_strict_int as _is_strict_int,
     iter_installs_in_doc,
@@ -100,6 +102,7 @@ from utils.plugin_host_state import (
     resolve_storage_policy_path,
     validate_host_state_document,
     validate_relative_path,
+    validate_runtime_policy_section,
 )
 
 logger = get_logger("server.infrastructure.host_state_store")
@@ -1046,9 +1049,11 @@ __all__ = [
     "HOST_STATE_WRITE_FAILED",
     "HostStateStore",
     "LEGAL_AUTOSTART_GATES",
+    "RUNTIME_POLICY_SCHEMA_VERSION",
     "build_host_state_error",
     "compute_exec_root_scope",
     "find_install_by_rel_path_in_doc",
+    "forget_runtime_policy_plugin_in_draft",
     "get_host_state_store",
     "get_install_record_in_doc",
     "iter_installs_in_doc",
@@ -1063,4 +1068,5 @@ __all__ = [
     "resolve_host_state_path",
     "validate_host_state_document",
     "validate_relative_path",
+    "validate_runtime_policy_section",
 ]

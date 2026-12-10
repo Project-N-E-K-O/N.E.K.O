@@ -2972,8 +2972,8 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         finally:
             monkeypatch.setattr(runtime4, "_record_sync_block", orig_rec_block)
 
-        # 27. Cross-loop pre-admission deadline expiry keeps _admission_rolled_back=True so start()
-        #     never blocks on release_reserved_slot() / pool._get_lock().
+        # 27. Real two-loop cross-loop pre-admission deadline expiry keeps _admission_rolled_back=True
+        #     so start() never blocks on release_reserved_slot() / pool._get_lock().
         store.create_pool(pool_id="xloop_preadmit_pool", max_plugins=4)
         pool_xlp = mgr.get_or_create_pool("xloop_preadmit_pool")
         host_xlp = SharedPluginHost("xlp_plug", "x:Y", cfg_r, pool_id="xloop_preadmit_pool", pool_manager=mgr)
@@ -2986,21 +2986,56 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
 
         monkeypatch.setattr(pool_xlp, "release_reserved_slot", _spy_xlp_release)
         monkeypatch.setattr(host_xlp, "_prepare_startup_config_snapshot", lambda: ({"plugin_runtime": {}}, 1, "fp"))
-        orig_run_on_owner = pool_xlp._run_on_owner_loop
 
-        async def _delay_then_run_on_owner(fn):
-            await asyncio.sleep(0.12)
-            return await orig_run_on_owner(fn)
+        xlp_owner_loop = asyncio.new_event_loop()
+        xlp_owner_ready = threading.Event()
+        xlp_lock_held = threading.Event()
+        xlp_submitted = threading.Event()
+        xlp_release_lock = threading.Event()
+        xlp_observed_loops: list[asyncio.AbstractEventLoop] = []
 
-        monkeypatch.setattr(pool_xlp, "_run_on_owner_loop", _delay_then_run_on_owner)
-        await pool_xlp._get_lock().acquire()
+        def _run_xlp_owner_loop() -> None:
+            asyncio.set_event_loop(xlp_owner_loop)
+            xlp_owner_ready.set()
+            xlp_owner_loop.run_forever()
+
+        xlp_thread = threading.Thread(target=_run_xlp_owner_loop, daemon=True)
+        xlp_thread.start()
+        assert xlp_owner_ready.wait(timeout=2.0)
+
+        async def _hold_xlp_pool_lock() -> None:
+            pool_xlp._owner_loop = xlp_owner_loop
+            await pool_xlp._get_lock().acquire()
+            xlp_lock_held.set()
+            try:
+                while not xlp_release_lock.is_set():
+                    await asyncio.sleep(0.01)
+            finally:
+                pool_xlp._get_lock().release()
+
+        orig_load_on_owner = pool_xlp._load_tenant_on_owner_loop
+
+        async def _spy_load_on_owner(host_arg, load_payload, **kwargs):
+            xlp_observed_loops.append(asyncio.get_running_loop())
+            xlp_submitted.set()
+            return await orig_load_on_owner(host_arg, load_payload, **kwargs)
+
+        monkeypatch.setattr(pool_xlp, "_load_tenant_on_owner_loop", _spy_load_on_owner)
+        xlp_lock_fut = asyncio.run_coroutine_threadsafe(_hold_xlp_pool_lock(), xlp_owner_loop)
+        assert xlp_lock_held.wait(timeout=2.0)
         try:
             with pytest.raises(PluginLifecycleError):
-                await asyncio.wait_for(host_xlp.start(startup_timeout=0.05), timeout=1.0)
+                await asyncio.wait_for(host_xlp.start(startup_timeout=0.08), timeout=2.0)
+            assert xlp_submitted.wait(timeout=1.0)
+            assert xlp_observed_loops and xlp_observed_loops[0] is xlp_owner_loop
             assert xlp_release_called == []
             assert host_xlp._admission_rolled_back is True
         finally:
-            pool_xlp._get_lock().release()
+            xlp_release_lock.set()
+            xlp_lock_fut.result(timeout=2.0)
+            xlp_owner_loop.call_soon_threadsafe(xlp_owner_loop.stop)
+            xlp_thread.join(timeout=2.0)
+            xlp_owner_loop.close()
             host_xlp.transport.close()
 
         # 28. wait_for_active_unloads loops within remaining budget instead of returning False
@@ -3298,3 +3333,354 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         rev.set_tenant_callback_executor(None)
         loop4.set_task_factory(prev_factory4)
         multi4.close()
+
+
+def test_multi_auditor_does_not_classify_shared_helper_module_as_host(tmp_path: Path) -> None:
+    """Bug #4: frames in plugin.plugins._shared.* unwind to the calling tenant instead of bypassing as _HOST."""
+    import types
+
+    from plugin.core import system_audit as sa_mod
+    from plugin.core.system_audit import MultiPluginSystemAuditor, SystemAuditor
+
+    alpha_dir = tmp_path / "alpha"
+    alpha_dir.mkdir()
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    alpha_auditor = SystemAuditor(
+        plugin_dir=alpha_dir,
+        sender=lambda _payload: None,
+        project_root=tmp_path,
+    )
+    multi.register("alpha", alpha_auditor)
+    try:
+        # Execute a helper function whose __name__ is plugin.plugins._shared.rapidocr
+        # invoked from a tenant frame in plugin.plugins.alpha.entry.
+        shared_ns: dict[str, object] = {"__name__": "plugin.plugins._shared.rapidocr"}
+        exec(
+            "def call_resolve(multi_auditor):\n"
+            "    return multi_auditor._resolve_attribution()\n",
+            shared_ns,
+        )
+        tenant_ns: dict[str, object] = {
+            "__name__": "plugin.plugins.alpha.entry",
+            "call_resolve": shared_ns["call_resolve"],
+        }
+        exec(
+            "def invoke_via_shared(multi_auditor):\n"
+            "    return call_resolve(multi_auditor)\n",
+            tenant_ns,
+        )
+        kind, pid, _origin = tenant_ns["invoke_via_shared"](multi)  # type: ignore[operator]
+        assert kind == sa_mod._PLUGIN
+        assert pid == "alpha"
+
+        # Verify _match_frame directly returns _OTHER (never _HOST) for plugin.plugins._shared.*
+        fake_frame = types.SimpleNamespace(
+            f_code=types.SimpleNamespace(co_name="run", co_filename=str(tmp_path / "plugin" / "plugins" / "_shared" / "rapidocr.py")),
+            f_globals={"__name__": "plugin.plugins._shared.rapidocr"},
+        )
+        assert multi._match_frame(fake_frame) == (sa_mod._OTHER, None)
+        assert alpha_auditor is multi.get("alpha")
+    finally:
+        multi.close()
+
+
+def test_plugin_spawned_thread_logging_routes_to_tenant_sink_not_shared_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bug #5: get_plugin_logger / PluginBase.get_logger / PluginFileLogger / get_logger('plugin.<id>.*')
+    called from a plugin-spawned threading.Thread must land in Plugin_<id>.log, NOT SharedWorker_<pool>.log."""
+    from plugin import logging_config
+    from plugin.core.plugin_logger import PluginFileLogger
+    from plugin.sdk.shared.logging import get_plugin_logger
+
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        "utils.logger_config._get_development_log_directory",
+        lambda: tmp_path / "application" / "logs",
+    )
+    monkeypatch.setattr(
+        "utils.logger_config._get_writable_application_directory",
+        lambda: tmp_path / "application",
+    )
+    monkeypatch.delenv("NEKO_PLUGIN_SERVICE_NAME", raising=False)
+    monkeypatch.setattr(logging_config, "_runtime_pid", None)
+    monkeypatch.setattr(logging_config, "_runtime_service", None)
+    monkeypatch.setattr(logging_config, "_runtime_result", None)
+
+    logging_config.setup_plugin_logging("SharedWorker_pool_t5", own_root=True)
+    _adapter, cfg = logging_config.setup_tenant_plugin_logging("thread_plug", log_level=logging.INFO)
+    assert cfg is not None
+
+    errors: list[BaseException] = []
+
+    def _bg_thread_work() -> None:
+        try:
+            # In a freshly spawned threading.Thread, _PLUGIN_LOG_SERVICE ContextVar is None!
+            assert logging_config._PLUGIN_LOG_SERVICE.get() is None
+            get_plugin_logger("thread_plug", "worker").info("bg-get-plugin-logger-marker")
+            PluginFileLogger("thread_plug", tmp_path).setup().info("bg-file-logger-marker")
+            logging_config.get_logger("plugin.thread_plug.raw").info("bg-raw-logger-marker")
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    try:
+        t = threading.Thread(target=_bg_thread_work)
+        t.start()
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+        assert not errors, errors
+
+        plugin_log_text = cfg.log_file.read_text(encoding="utf-8")
+        assert "bg-get-plugin-logger-marker" in plugin_log_text
+        assert "bg-file-logger-marker" in plugin_log_text
+        assert "bg-raw-logger-marker" in plugin_log_text
+
+        worker_logs = list((tmp_path / "logs").glob("N.E.K.O_SharedWorker_pool_t5_*.log"))
+        worker_text = "\n".join(p.read_text(encoding="utf-8") for p in worker_logs)
+        assert "bg-get-plugin-logger-marker" not in worker_text
+        assert "bg-file-logger-marker" not in worker_text
+        assert "bg-raw-logger-marker" not in worker_text
+    finally:
+        logging_config.close_tenant_plugin_logging("thread_plug")
+
+
+@pytest.mark.asyncio
+async def test_install_task_factory_honors_explicit_clean_context_argument(tmp_path: Path) -> None:
+    """Bug #6: loop.create_task(coro, context=contextvars.Context()) inside a tenant scope must NOT
+    be wrapped with tenant attribution or registered in tenant.bg_tasks."""
+    import contextvars
+    from unittest.mock import MagicMock
+
+    from plugin.core import shared_worker as sw_mod
+    from plugin.core.shared_worker import (
+        _ACTIVE_TENANT_ID,
+        _SharedPluginTenant,
+        _SharedWorkerRuntime,
+        _tenant_execution_scope,
+    )
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+
+    loop = asyncio.get_running_loop()
+    prev_factory = loop.get_task_factory()
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    runtime = _SharedWorkerRuntime(
+        pool_id="ctx_factory_pool",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    cfg = tmp_path / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "ctx_plug"\nversion = "1.0.0"\nentry = "x:Y"\n', encoding="utf-8")
+    tenant = _SharedPluginTenant(
+        plugin_id="ctx_plug",
+        service_name="Plugin_ctx_plug",
+        entry_point="x:Y",
+        config_path=cfg,
+        logger=MagicMock(),
+        ctx=MagicMock(),
+        instance=MagicMock(),
+        child_transport=MagicMock(),
+        res_sender=MagicMock(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="none",
+        executor=MagicMock(),
+        load_gen=1,
+    )
+    runtime.tenants["ctx_plug"] = tenant
+    runtime.install_task_factory(loop)
+    try:
+        seen_clean_tenant: list[str | None] = []
+        seen_inherited_tenant: list[str | None] = []
+        clean_release = asyncio.Event()
+
+        async def _clean_bg() -> str:
+            seen_clean_tenant.append(_ACTIVE_TENANT_ID.get())
+            await clean_release.wait()
+            return "clean-ok"
+
+        async def _inherited_bg() -> str:
+            seen_inherited_tenant.append(_ACTIVE_TENANT_ID.get())
+            return "inherited-ok"
+
+        with _tenant_execution_scope("ctx_plug", "Plugin_ctx_plug"):
+            clean_task = loop.create_task(_clean_bg(), context=contextvars.Context())
+            inherited_task = loop.create_task(_inherited_bg())
+            assert clean_task not in tenant.bg_tasks
+            assert inherited_task in tenant.bg_tasks
+
+        assert await asyncio.wait_for(inherited_task, timeout=2.0) == "inherited-ok"
+        assert seen_inherited_tenant == ["ctx_plug"]
+        assert not clean_task.done()
+        clean_release.set()
+        assert await asyncio.wait_for(clean_task, timeout=2.0) == "clean-ok"
+        assert seen_clean_tenant == [None]
+        assert sw_mod._ACTIVE_TENANT_ID.get() is None
+    finally:
+        loop.set_task_factory(prev_factory)
+        multi.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_host_coderabbit_round7_policy_cache_stale_gen_recycle_and_cross_loop_shutdown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify CodeRabbit Review 6281119392 fixes:
+    1) apply_policy_update syncs _last_known_policy so deleting the pool keeps auto_demote=False;
+    2) stale expected_worker_gen passed to _recycle_worker_and_recover leaves replacement worker intact;
+    3) worker recycle during roommate UNLOAD_PLUGIN resolves via _WorkerStoppedError (not CancelledError),
+       confirms old process exit, returns unloaded=True, and does NOT falsely demote the roommate;
+    4) shutdown_all() cancels and awaits foreign-loop recovery tasks on their owning loop without ValueError.
+    """
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.shared_host import SharedHostManager, SharedPluginHost
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "cr7_policy.json")
+    mgr = SharedHostManager(policy_store=store)
+    cfg = tmp_path / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "cr7_a"\nversion = "1.0.0"\nentry = "x:Y"\n', encoding="utf-8")
+
+    # 1. PUT auto_demote=False updates _last_known_policy so subsequent delete_pool cannot revert it.
+    store.create_pool(pool_id="cr7_cache_pool", max_plugins=4, auto_demote=True)
+    pool_c = mgr.get_or_create_pool("cr7_cache_pool")
+    assert pool_c._can_auto_demote("cr7_a") is True
+    updated_pol = store.update_pool("cr7_cache_pool", auto_demote=False)
+    await pool_c.apply_policy_update(updated_pol)
+    store.delete_pool("cr7_cache_pool")
+    assert pool_c._can_auto_demote("cr7_a") is False
+
+    # 2. Stale expected_worker_gen in _recycle_worker_and_recover does NOT touch replacement gen.
+    store.create_pool(pool_id="cr7_gen_pool", max_plugins=4)
+    pool_g = mgr.get_or_create_pool("cr7_gen_pool")
+    pool_g._worker_gen = 2
+    replacement_proc = MagicMock()
+    replacement_proc.is_alive.return_value = True
+    replacement_proc.exitcode = None
+    pool_g._process = replacement_proc
+    host_g = SharedPluginHost("cr7_g", "x:Y", cfg, pool_id="cr7_gen_pool", pool_manager=mgr)
+    host_g._worker_gen = 2
+    pool_g._tenants["cr7_g"] = host_g
+    stop_called_g: list[bool] = []
+
+    async def _spy_stop_g(*, timeout: float) -> bool:
+        del timeout
+        stop_called_g.append(True)
+        return True
+
+    monkeypatch.setattr(pool_g, "_stop_worker_locked", _spy_stop_g)
+    try:
+        await pool_g._recycle_worker_and_recover(
+            reason="worker_stall_recovery",
+            blamed_plugin_id=None,
+            blamed_reason=None,
+            blamed_evidence=None,
+            expected_worker_gen=1,
+        )
+        assert stop_called_g == []
+        assert "cr7_g" in pool_g._tenants
+        assert pool_g._process is replacement_proc
+    finally:
+        pool_g._tenants.clear()
+        pool_g._process = None
+        host_g.transport.close()
+
+    # 3. Concurrent roommate unload interrupted by worker recycle returns unloaded=True (not CancelledError)
+    #    and does NOT record a false watchdog demotion against the innocent roommate.
+    store.create_pool(pool_id="cr7_unload_pool", max_plugins=4)
+    pool_u = mgr.get_or_create_pool("cr7_unload_pool")
+    pool_u._worker_gen = 1
+    proc_u = MagicMock()
+    proc_alive = [True]
+    proc_u.is_alive.side_effect = lambda: proc_alive[0]
+    proc_u.exitcode = None
+    pool_u._process = proc_u
+    pool_u._control_transport = MagicMock()
+    host_b = SharedPluginHost("cr7_b", "x:Y", cfg, pool_id="cr7_unload_pool", pool_manager=mgr)
+    host_b._worker_gen = 1
+    pool_u._tenants["cr7_b"] = host_b
+
+    b_rpc_entered = asyncio.Event()
+
+    async def _send_control_b(cmd: str, payload: dict, *, timeout: float = 15.0):
+        del payload, timeout
+        assert cmd == "UNLOAD_PLUGIN"
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        pool_u._pending_control["req-b"] = fut
+        b_rpc_entered.set()
+        return await fut
+
+    def _term_u(proc: object, timeout: float) -> bool:
+        del proc, timeout
+        proc_alive[0] = False
+        proc_u.exitcode = 0
+        return True
+
+    monkeypatch.setattr(pool_u, "_send_control_request", _send_control_b)
+    monkeypatch.setattr(pool_u, "_terminate_process_sync", _term_u)
+    try:
+        unload_b_task = asyncio.create_task(pool_u.unload_tenant(host_b, timeout=2.0))
+        await asyncio.wait_for(b_rpc_entered.wait(), timeout=2.0)
+        # Simulate tenant A's unclean unload recycling the shared worker under the pool lock!
+        async with pool_u._get_lock():
+            await pool_u._cleanup_worker_resources_locked(join_timeout=1.0)
+        res_b = await asyncio.wait_for(unload_b_task, timeout=2.0)
+        assert isinstance(res_b, dict)
+        assert res_b["success"] is True
+        assert res_b["data"]["unloaded"] is True
+        assert res_b["data"]["worker_exited"] is True
+        assert res_b["data"]["clean"] is True
+        assert store.snapshot().watchdog_demotions.get("cr7_b") is None
+    finally:
+        host_b.transport.close()
+
+    # 4. shutdown_all() cancels and awaits foreign-loop recovery tasks on their owning loop cleanly.
+    foreign_loop = asyncio.new_event_loop()
+    foreign_ready = threading.Event()
+    foreign_task_started = threading.Event()
+    foreign_task_cancelled = threading.Event()
+
+    def _run_foreign() -> None:
+        asyncio.set_event_loop(foreign_loop)
+        foreign_ready.set()
+        foreign_loop.run_forever()
+
+    foreign_thread = threading.Thread(target=_run_foreign, daemon=True)
+    foreign_thread.start()
+    assert foreign_ready.wait(timeout=2.0)
+
+    async def _foreign_recovery() -> None:
+        foreign_task_started.set()
+        try:
+            await asyncio.sleep(60.0)
+        except asyncio.CancelledError:
+            foreign_task_cancelled.set()
+            raise
+
+    async def _spawn_on_foreign() -> asyncio.Task:
+        return mgr.spawn_recovery_task(_foreign_recovery(), name="foreign-recovery-test")
+
+    try:
+        spawn_fut = asyncio.run_coroutine_threadsafe(_spawn_on_foreign(), foreign_loop)
+        foreign_task = spawn_fut.result(timeout=2.0)
+        assert foreign_task_started.wait(timeout=2.0)
+        await asyncio.wait_for(mgr.shutdown_all(timeout=2.0), timeout=3.0)
+        assert foreign_task_cancelled.wait(timeout=2.0)
+        assert foreign_task.done()
+        assert foreign_task not in mgr._recovery_tasks
+    finally:
+        foreign_loop.call_soon_threadsafe(foreign_loop.stop)
+        foreign_thread.join(timeout=2.0)
+        foreign_loop.close()

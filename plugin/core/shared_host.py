@@ -14,8 +14,6 @@ import asyncio
 import collections
 import concurrent.futures
 import contextvars
-import copy
-import math
 import multiprocessing
 import os
 import sys
@@ -24,26 +22,17 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from plugin._types.exceptions import PluginLifecycleError
 from plugin.core.communication import PluginCommunicationResourceManager
-from plugin.core.model_gateway_access import model_gateway_access
 from utils import process_creation
 from plugin.core.host import (
     _PLUGIN_HOSTS,
-    _apply_live_config_state_on_target,
-    _commit_applied_config_on_target_sync,
-    _commit_persisted_config_revision_on_target_locked,
-    _read_live_config_on_target_locked,
+    PluginHostBase,
     _refresh_child_storage_layout_env,
-    _restore_live_config_on_target_sync,
-    merge_live_config_overlay,
 )
-from plugin.core.service_proxy_registry import plugin_service_registry
 from plugin.core.shared_worker import (
     WATCHDOG_EVENT_TYPE,
     WORKER_HEARTBEAT_TYPE,
@@ -51,15 +40,15 @@ from plugin.core.shared_worker import (
     _shared_worker_process_runner,
 )
 from plugin.core.state import state
-from plugin.core.zmq_transport import CH_RES, CH_STS, HostTransport
-from plugin.logging_config import get_logger
-from plugin.server.infrastructure.tenant_policy import (
+from plugin.core.tenant_policy_types import (
     WATCHDOG_THRESHOLDS,
     DemotionReasonCode,
     PoolPolicy,
-    TenantPolicyStore,
-    get_tenant_policy_store,
+    TenantPolicyStoreProtocol,
+    get_default_tenant_policy_store,
 )
+from plugin.core.zmq_transport import CH_RES, CH_STS, HostTransport
+from plugin.logging_config import get_logger
 from plugin.settings import (
     PLUGIN_SHUTDOWN_TIMEOUT,
     PLUGIN_TRIGGER_TIMEOUT,
@@ -101,6 +90,10 @@ class PoolUnavailableError(PluginLifecycleError):
             "startup",
             f"Shared worker pool '{pool_id}' is unavailable ({self.unavailable_reason})",
         )
+
+
+class _WorkerStoppedError(RuntimeError):
+    """Internal sentinel raised on pending control RPCs when the pool recycles/stops its worker."""
 
 
 @dataclass
@@ -205,7 +198,7 @@ def _startup_snapshot_requires_dedicated(effective_cfg: Mapping[str, Any]) -> bo
     return extract_isolation_preference(effective_cfg) == "dedicated"
 
 
-class SharedPluginHost:
+class SharedPluginHost(PluginHostBase):
     """Host proxy for one plugin running inside a ``SharedWorkerPool`` subprocess."""
 
     def __init__(
@@ -220,20 +213,17 @@ class SharedPluginHost:
         plugin_version: str = "",
         install_channel: str = "",
     ) -> None:
-        self.plugin_id = plugin_id
-        self.entry_point = entry_point
-        self.config_path = Path(config_path)
-        self.isolation_mode: str = "shared"
-        self.pool_id: str | None = pool_id
+        self._init_common_host_state(
+            plugin_id,
+            entry_point,
+            config_path,
+            isolation_mode="shared",
+            pool_id=pool_id,
+            host_logger=logger.bind(plugin_id=plugin_id, pool_id=pool_id, host=True),
+        )
         self._expected_pool_instance_id: str | None = pool_instance_id
         self.plugin_version: str = str(plugin_version or "").strip()
         self.install_channel: str = str(install_channel or "").strip().lower()
-        self.last_startup_ms: float | None = None
-        self.applied_config_fingerprint: str | None = None
-        self.applied_config_loaded_at: str | None = None
-        self._config_rev: int = 0
-        self._live_config: dict[str, Any] | None = None
-        self.logger = logger.bind(plugin_id=plugin_id, pool_id=pool_id, host=True)
 
         self._pool_manager = pool_manager or get_shared_host_manager()
         self._pool: SharedWorkerPool | None = None
@@ -249,17 +239,6 @@ class SharedPluginHost:
         self._in_flight_count = 0
         self._state_lock = threading.Lock()
 
-        self.transport = HostTransport()
-        self._startup_options: dict[str, Any] = {"startup_failure": "warn"}
-        self._model_gateway_token = ""
-        self._model_gateway_starting = False
-        self._model_gateway_options: dict[str, str] = {}
-        self._service_enabled = False
-        self._service_websocket = False
-        self._service_token = ""
-        self._service_starting = False
-        self._service_options: dict[str, Any] = {}
-
         self.process = _SharedProcessProxy(self)
         self.comm_manager = PluginCommunicationResourceManager(
             plugin_id=plugin_id,
@@ -274,13 +253,14 @@ class SharedPluginHost:
         self.comm_manager._host_instance_id = self._host_instance_id  # type: ignore[attr-defined]
         _PLUGIN_HOSTS.add(self)  # type: ignore[arg-type]
 
-    def clear_inherited_credentials(self, *, keep_launch_options: bool = False) -> None:
-        """Erase copied host secrets after fork in a child process."""
-        self._model_gateway_token = ""
-        self._service_token = ""
-        if not keep_launch_options:
-            self._model_gateway_options.clear()
-            self._service_options.clear()
+    def _runtime_is_alive(self) -> bool:
+        return self._tenant_is_alive()
+
+    def _health_process_info(self) -> tuple[bool, int | None, int | None]:
+        alive = self.is_alive()
+        exitcode = self._effective_exitcode()
+        pid = self._worker_pid() if alive else None
+        return alive, exitcode, pid
 
     def _worker_pid(self) -> int | None:
         pool = self._pool
@@ -342,36 +322,11 @@ class SharedPluginHost:
         self._revoke_service_access()
         self._clear_host_bus_subscriptions()
 
-    def set_service_config(self, *, enabled: bool, websocket: bool = False) -> None:
-        self._service_enabled = bool(enabled)
-        self._service_websocket = bool(enabled and websocket)
-
-    def set_initial_permissions(self, snapshot: dict[str, Any]) -> None:
-        self._startup_options["permissions"] = snapshot
-
-    def set_manifest_entry_ids(self, entry_ids: list[str]) -> None:
-        self._startup_options["manifest_entry_ids"] = [str(eid) for eid in entry_ids]
-
     def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None]:
         """Resolve mandatory Host-SSoT startup config snapshot under per-plugin lock."""
-        from plugin.core.config_locking import get_plugin_update_lock
-        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
-
-        with get_plugin_update_lock(self.plugin_id):
-            resolved = resolve_plugin_config_from_path(
-                self.plugin_id,
-                config_path=Path(self.config_path),
-                include_effective_config=True,
-                validate_schema=False,
-            )
-            effective = resolved.get("effective_config")
-            if not isinstance(effective, dict):
-                raise TypeError("Startup effective config must be a mapping")
-            fp_obj = resolved.get("config_fingerprint")
-            fingerprint = fp_obj if isinstance(fp_obj, str) and fp_obj else None
-            self._config_rev = 1
-            self._live_config = None
-            return copy.deepcopy(effective), 1, fingerprint
+        snapshot = self._prepare_startup_config_snapshot_core(fail_closed=True)
+        assert snapshot is not None
+        return snapshot
 
     async def start(
         self,
@@ -432,42 +387,7 @@ class SharedPluginHost:
             pool = self._pool_manager.get_or_create_pool(pool_id)
             self._pool = pool
 
-            from config.network import resolve_user_plugin_base
-
-            self._model_gateway_starting = True
-            self._model_gateway_token = model_gateway_access.issue(
-                self.plugin_id,
-                self._model_gateway_is_alive,
-            )
-            self._model_gateway_options.update(
-                {
-                    "base_url": f"{resolve_user_plugin_base()}/api/models/v1",
-                    "token": self._model_gateway_token,
-                }
-            )
-            if self._service_enabled:
-                from plugin.core.capability_policy import (
-                    checks_disabled as _permission_checks_disabled,
-                )
-
-                self._service_starting = True
-                self._service_token = plugin_service_registry.issue(
-                    self.plugin_id,
-                    self._service_is_alive,
-                    websocket_enabled=self._service_websocket,
-                )
-                self._service_options.clear()
-                self._service_options.update(
-                    {
-                        "enabled": True,
-                        "websocket": self._service_websocket,
-                        "token": self._service_token,
-                        "host_base_url": resolve_user_plugin_base(),
-                        "public_path": f"/plugin/{quote(self.plugin_id, safe='')}/service/",
-                        "permission_checks_disabled": bool(_permission_checks_disabled()),
-                    }
-                )
-
+            self._issue_launch_credentials()
             _refresh_child_storage_layout_env(self.logger)
             initial_cfg, initial_rev, initial_fp = await asyncio.to_thread(
                 self._prepare_startup_config_snapshot
@@ -546,13 +466,7 @@ class SharedPluginHost:
                 raise
             raise PluginLifecycleError(self.plugin_id, "startup", str(exc)) from exc
         finally:
-            self._model_gateway_starting = False
-            self._service_starting = False
-            self._model_gateway_options.clear()
-            self._service_options.clear()
-            self._startup_options.pop("initial_config", None)
-            self._startup_options.pop("initial_config_rev", None)
-            self._startup_options.pop("initial_config_fingerprint", None)
+            self._clear_launch_options()
 
         if not should_wait_for_startup:
             self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
@@ -580,15 +494,7 @@ class SharedPluginHost:
             ):
                 fingerprint = startup_result.get("config_fingerprint")
                 if isinstance(fingerprint, str) and fingerprint:
-                    def _record_startup_fp(fp: str) -> None:
-                        from plugin.core.config_locking import get_plugin_update_lock
-
-                        with get_plugin_update_lock(self.plugin_id):
-                            if int(getattr(self, "_config_rev", 0) or 0) <= 1:
-                                self.applied_config_fingerprint = fp
-                                self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
-
-                    await asyncio.to_thread(_record_startup_fp, fingerprint)
+                    await asyncio.to_thread(self._record_startup_config_fingerprint_sync, fingerprint)
                 self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
             return startup_result
         except asyncio.CancelledError:
@@ -720,9 +626,6 @@ class SharedPluginHost:
             with self._state_lock:
                 self._in_flight_count = max(0, self._in_flight_count - 1)
 
-    async def cancel_run(self, run_id: str) -> None:
-        await self.comm_manager.send_cancel_run(run_id)
-
     async def trigger_custom_event(
         self,
         event_type: str,
@@ -737,265 +640,6 @@ class SharedPluginHost:
         finally:
             with self._state_lock:
                 self._in_flight_count = max(0, self._in_flight_count - 1)
-
-    async def push_bus_change(
-        self,
-        *,
-        sub_id: str,
-        bus: str,
-        op: str,
-        delta: dict[str, Any] | None = None,
-    ) -> None:
-        await self.comm_manager.push_bus_change(sub_id=sub_id, bus=bus, op=op, delta=delta)
-
-    async def push_permissions(self, snapshot: dict[str, Any]) -> None:
-        await self.comm_manager.push_permissions(snapshot)
-
-    def apply_live_config_state(
-        self,
-        *,
-        mode: str,
-        full_snapshot: Mapping[str, Any],
-        config_rev: int | None = None,
-    ) -> tuple[int, dict[str, Any] | None]:
-        return _apply_live_config_state_on_target(
-            self,
-            mode=mode,
-            full_snapshot=full_snapshot,
-            config_rev=config_rev,
-        )
-
-    def restore_live_config_sync(
-        self,
-        *,
-        expected_rev: int,
-        prev_live_config: dict[str, Any] | None,
-    ) -> None:
-        _restore_live_config_on_target_sync(
-            plugin_id=self.plugin_id,
-            target=self,
-            expected_rev=expected_rev,
-            prev_live_config=prev_live_config,
-        )
-
-    def commit_applied_config_sync(
-        self,
-        *,
-        effective_config: Mapping[str, Any] | None = None,
-        snapshot_fingerprint: str | None = None,
-        effective_rev: int | None = None,
-        expected_start_rev: int | None = None,
-    ) -> None:
-        _commit_applied_config_on_target_sync(
-            plugin_id=self.plugin_id,
-            target=self,
-            effective_config=effective_config,
-            snapshot_fingerprint=snapshot_fingerprint,
-            effective_rev=effective_rev,
-            expected_start_rev=expected_start_rev,
-        )
-
-    def commit_persisted_config_revision_locked(self, fingerprint: str) -> int:
-        return _commit_persisted_config_revision_on_target_locked(self, fingerprint)
-
-    def read_live_config_locked(self) -> tuple[int, dict[str, Any] | None]:
-        return _read_live_config_on_target_locked(self)
-
-    def _prepare_direct_config_update_sync(
-        self,
-        updates: Mapping[str, Any],
-        *,
-        mode: str,
-        config_rev: int | None,
-    ) -> tuple[dict[str, Any], int, dict[str, Any] | None]:
-        from plugin.core.config_locking import get_plugin_update_lock
-        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
-
-        with get_plugin_update_lock(self.plugin_id):
-            if isinstance(self._live_config, dict):
-                base_snapshot: Mapping[str, Any] = self._live_config
-            else:
-                base_snapshot = {}
-                resolved = resolve_plugin_config_from_path(
-                    self.plugin_id,
-                    config_path=Path(self.config_path),
-                    include_effective_config=True,
-                    validate_schema=False,
-                )
-                eff = resolved.get("effective_config")
-                if isinstance(eff, Mapping):
-                    base_snapshot = eff
-            full_snapshot = merge_live_config_overlay(base_snapshot, updates)
-            next_rev, prev_live = self.apply_live_config_state(
-                mode=mode,
-                full_snapshot=full_snapshot,
-                config_rev=config_rev,
-            )
-            return full_snapshot, next_rev, prev_live
-
-    def _read_config_rev_sync(self) -> int:
-        from plugin.core.config_locking import get_plugin_update_lock
-
-        with get_plugin_update_lock(self.plugin_id):
-            return int(getattr(self, "_config_rev", 0) or 0)
-
-    async def send_config_update(
-        self,
-        config: dict[str, Any],
-        mode: str = "temporary",
-        profile: str | None = None,
-        timeout: float = 10.0,
-        replace: bool = False,
-        config_rev: int | None = None,
-    ) -> dict[str, Any]:
-        """Deliver a Host-SSoT ``CONFIG_UPDATE`` (always ``replace=True``) to the shared tenant."""
-        effective_config: dict[str, Any] = config
-        effective_rev = (
-            config_rev
-            if isinstance(config_rev, int) and not isinstance(config_rev, bool)
-            else None
-        )
-        merged_temporarily = False
-        prev_live: dict[str, Any] | None = None
-        start_rev: int | None = None
-        if not replace:
-            effective_config, effective_rev, prev_live = await asyncio.to_thread(
-                self._prepare_direct_config_update_sync,
-                config,
-                mode=mode,
-                config_rev=effective_rev,
-            )
-            merged_temporarily = mode == "temporary"
-        elif effective_rev is None:
-            start_rev = await asyncio.to_thread(self._read_config_rev_sync)
-
-        req_id = str(uuid.uuid4())
-        cmd: dict[str, Any] = {
-            "type": "CONFIG_UPDATE",
-            "req_id": req_id,
-            "config": effective_config,
-            "mode": mode,
-            "profile": profile,
-            "replace": True,
-        }
-        if effective_rev is not None:
-            cmd["config_rev"] = effective_rev
-        if (
-            isinstance(timeout, (int, float))
-            and not isinstance(timeout, bool)
-            and math.isfinite(timeout)
-        ):
-            cmd["timeout"] = float(timeout)
-        try:
-            result = await self.comm_manager._send_command_and_wait(
-                req_id, cmd, timeout, "CONFIG_UPDATE"
-            )
-        except TimeoutError:
-            raise
-        except Exception:
-            if merged_temporarily and effective_rev is not None:
-                await asyncio.to_thread(
-                    self.restore_live_config_sync,
-                    expected_rev=effective_rev,
-                    prev_live_config=prev_live,
-                )
-            raise
-        if (
-            merged_temporarily
-            and effective_rev is not None
-            and isinstance(result, Mapping)
-            and result.get("success") is False
-        ):
-            await asyncio.to_thread(
-                self.restore_live_config_sync,
-                expected_rev=effective_rev,
-                prev_live_config=prev_live,
-            )
-        is_failed = isinstance(result, Mapping) and result.get("success") is False
-        is_stale = isinstance(result, Mapping) and (
-            result.get("stale") is True
-            or (isinstance(result.get("data"), Mapping) and result["data"].get("stale") is True)
-        )
-        config_not_applied = isinstance(result, Mapping) and (
-            result.get("config_applied") is False
-            or (
-                isinstance(result.get("data"), Mapping)
-                and result["data"].get("config_applied") is False
-            )
-        )
-        handler_called = isinstance(result, Mapping) and (
-            result.get("handler_called") is True
-            or (
-                isinstance(result.get("data"), Mapping)
-                and result["data"].get("handler_called") is True
-            )
-        )
-        sync_without_handler = mode == "sync" and not handler_called
-        if not is_failed and not is_stale and not config_not_applied and not sync_without_handler:
-            await asyncio.to_thread(
-                self.commit_applied_config_sync,
-                effective_config=effective_config,
-                effective_rev=effective_rev,
-                expected_start_rev=start_rev,
-            )
-        return result
-
-    async def get_ui_context(self, context_id: str = "main", timeout: float = 5.0) -> Any:
-        return await self.comm_manager.get_ui_context(context_id=context_id, timeout=timeout)
-
-    def is_alive(self) -> bool:
-        alive = self._tenant_is_alive()
-        if not alive and not self._model_gateway_starting:
-            self._revoke_model_gateway_access()
-        if not alive and not self._service_starting:
-            self._revoke_service_access()
-        return alive
-
-    def _model_gateway_is_alive(self) -> bool:
-        return self._model_gateway_starting or self._tenant_is_alive()
-
-    def _revoke_model_gateway_access(self) -> None:
-        token = getattr(self, "_model_gateway_token", "")
-        self._model_gateway_token = ""
-        if token:
-            model_gateway_access.revoke(token)
-
-    def _service_is_alive(self) -> bool:
-        return self._service_starting or self._tenant_is_alive()
-
-    def _revoke_service_access(self) -> None:
-        token = getattr(self, "_service_token", "")
-        self._service_token = ""
-        if token:
-            plugin_service_registry.revoke(token)
-
-    def health_check(self) -> Any:
-        from plugin._types.models import HealthCheckResponse
-
-        alive = self.is_alive()
-        exitcode = self._effective_exitcode()
-        pid = self._worker_pid() if alive else None
-        if alive:
-            status = "running"
-        elif exitcode is None:
-            status = "not_started"
-        elif exitcode == 0:
-            status = "stopped"
-        else:
-            status = "crashed"
-        return HealthCheckResponse(
-            alive=alive,
-            exitcode=exitcode,
-            pid=pid,
-            status=status,
-            communication={
-                "pending_requests": self.comm_manager.get_pending_requests_count(),
-                "consumer_running": (
-                    self.comm_manager._uplink_consumer_task is not None
-                    and not self.comm_manager._uplink_consumer_task.done()
-                ),
-            },
-        )
 
     async def freeze(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> dict[str, Any]:
         result = await self.comm_manager.send_freeze_command(timeout=timeout)
@@ -1037,11 +681,11 @@ class SharedWorkerPool:
         pool_id: str,
         *,
         manager: "SharedHostManager",
-        policy_store: TenantPolicyStore | None = None,
+        policy_store: TenantPolicyStoreProtocol | None = None,
     ) -> None:
         self.pool_id = pool_id
         self._manager = manager
-        self._policy_store = policy_store or get_tenant_policy_store()
+        self._policy_store = policy_store or get_default_tenant_policy_store()
         self.logger = logger.bind(pool_id=pool_id)
 
         self._lifecycle_lock: asyncio.Lock | None = None
@@ -1736,6 +1380,7 @@ class SharedWorkerPool:
                             blamed_plugin_id=None,
                             blamed_reason=None,
                             blamed_evidence=None,
+                            expected_worker_gen=worker_gen if worker_gen is not None else self._worker_gen,
                         ),
                         name=f"shared-heartbeat-stall:{self.pool_id}",
                     )
@@ -1808,6 +1453,7 @@ class SharedWorkerPool:
                     blamed_plugin_id=None,
                     blamed_reason=None,
                     blamed_evidence=None,
+                    expected_worker_gen=self._worker_gen,
                 ),
                 name=f"shared-stall-recycle:{self.pool_id}",
             )
@@ -1842,6 +1488,7 @@ class SharedWorkerPool:
                     blamed_plugin_id=plugin_id,
                     blamed_reason="event_loop_blocking_demotion",
                     blamed_evidence=evidence,
+                    expected_worker_gen=self._worker_gen,
                 ),
                 name=f"shared-sustained-recycle:{self.pool_id}:{plugin_id}",
             )
@@ -1975,6 +1622,7 @@ class SharedWorkerPool:
         blamed_plugin_id: str | None,
         blamed_reason: DemotionReasonCode | None,
         blamed_evidence: dict[str, Any] | None,
+        expected_worker_gen: int | None = None,
     ) -> None:
         """Tear down a tainted or stalled worker and recover every active tenant."""
         if self._recycle_in_progress:
@@ -1985,6 +1633,8 @@ class SharedWorkerPool:
             blamed_channel = ""
             async with self._get_lock():
                 if self._stopping_worker:
+                    return
+                if expected_worker_gen is not None and self._worker_gen != expected_worker_gen:
                     return
                 if blamed_plugin_id:
                     blamed_version, blamed_channel = self._resolve_tenant_identity(blamed_plugin_id)
@@ -2584,6 +2234,7 @@ class SharedWorkerPool:
 
         unclean_reported = False
         unclean_unload = False
+        worker_stopped_during_unload = False
         try:
             if should_send_unload:
                 try:
@@ -2597,6 +2248,18 @@ class SharedWorkerPool:
                     unload_error = "UNLOAD_PLUGIN timed out"
                     self.logger.warning(
                         "UNLOAD_PLUGIN timed out for '{}' in pool '{}'",
+                        host.plugin_id,
+                        self.pool_id,
+                    )
+                except _WorkerStoppedError as exc:
+                    # Another roommate's unclean unload or pool recycle tore down the
+                    # shared worker while this tenant's UNLOAD_PLUGIN was in flight.
+                    # Do not masquerade as caller cancellation or falsely blame/demote
+                    # this roommate; confirm old process exit after acquiring the lock.
+                    worker_stopped_during_unload = True
+                    unload_error = str(exc) or type(exc).__name__
+                    self.logger.info(
+                        "UNLOAD_PLUGIN for '{}' in pool '{}' interrupted by worker stop/recycle",
                         host.plugin_id,
                         self.pool_id,
                     )
@@ -2617,7 +2280,12 @@ class SharedWorkerPool:
             # Evaluate unload cleanliness BEFORE releasing the pool lock in finally
             # so an unclean unload recycles the tainted worker atomically before any
             # pending admission in _pending_admissions can reuse it.
-            if should_send_unload and not unload_timed_out and not unload_failed:
+            if (
+                should_send_unload
+                and not unload_timed_out
+                and not unload_failed
+                and not worker_stopped_during_unload
+            ):
                 if not isinstance(result, Mapping) or result.get("success") is not True:
                     unload_failed = True
                     unload_error = (
@@ -2875,6 +2543,9 @@ class SharedWorkerPool:
         if sync_version is None:
             self._policy_sync_version += 1
             target_version = self._policy_sync_version
+            # Keep _last_known_policy synced with the newly committed policy immediately
+            # so deleting the pool later can never revert to a stale pre-PUT auto_demote flag.
+            self._last_known_policy = policy
             # Supersede any older failed/deferred policy record immediately without
             # marking this in-flight push as retryable yet (so concurrent /overview
             # refreshes do not send a duplicate command for the same version).
@@ -2889,6 +2560,7 @@ class SharedWorkerPool:
                     "pending_sync": self._pending_policy_sync,
                     "stale": True,
                 }
+            self._last_known_policy = policy
         if self._starting_worker:
             # Worker is booting with an earlier policy snapshot; defer live push
             # until ready so the API does not falsely claim it was applied.
@@ -3032,9 +2704,12 @@ class SharedWorkerPool:
         self._stopping_worker = True
         with self._cold_start_lock:
             self._cold_start_deadlines.clear()
+        stop_err = _WorkerStoppedError(
+            f"Shared worker pool '{self.pool_id}' stopped while control request was pending"
+        )
         for fut in list(self._pending_control.values()):
             if not fut.done():
-                fut.cancel()
+                fut.set_exception(stop_err)
         self._pending_control.clear()
 
         current_task = asyncio.current_task()
@@ -3092,7 +2767,7 @@ class SharedWorkerPool:
 class SharedHostManager:
     """Process-wide registry of active ``SharedWorkerPool`` instances."""
 
-    def __init__(self, policy_store: TenantPolicyStore | None = None) -> None:
+    def __init__(self, policy_store: TenantPolicyStoreProtocol | None = None) -> None:
         self._policy_store = policy_store
         self._lock = threading.RLock()
         self._pools: dict[str, SharedWorkerPool] = {}
@@ -3122,8 +2797,8 @@ class SharedHostManager:
         return task
 
     @property
-    def policy_store(self) -> TenantPolicyStore:
-        return self._policy_store or get_tenant_policy_store()
+    def policy_store(self) -> TenantPolicyStoreProtocol:
+        return self._policy_store or get_default_tenant_policy_store()
 
     def set_migration_handler(self, handler: MigrationHandler | None) -> None:
         with self._lock:
@@ -3147,6 +2822,10 @@ class SharedHostManager:
     def get_pool(self, pool_id: str) -> SharedWorkerPool | None:
         with self._lock:
             return self._pools.get(str(pool_id or "").strip())
+
+    def list_pools(self) -> list[SharedWorkerPool]:
+        with self._lock:
+            return list(self._pools.values())
 
     def pool_member_counts(self) -> dict[str, int]:
         with self._lock:
@@ -3220,10 +2899,56 @@ class SharedHostManager:
         with self._lock:
             recovery_tasks = list(set(recovery_tasks) | set(self._recovery_tasks))
         if recovery_tasks:
+            running_loop = asyncio.get_running_loop()
+            same_loop_tasks: list[asyncio.Task[Any]] = []
+            foreign_loop_tasks: list[tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]]] = []
             for task in recovery_tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*recovery_tasks, return_exceptions=True)
+                task_loop = task.get_loop()
+                if task_loop is running_loop:
+                    if not task.done():
+                        task.cancel()
+                    same_loop_tasks.append(task)
+                else:
+                    foreign_loop_tasks.append((task_loop, task))
+
+            async def _cancel_and_await_foreign(
+                task_loop: asyncio.AbstractEventLoop,
+                task: asyncio.Task[Any],
+            ) -> None:
+                if task.done() or task_loop.is_closed():
+                    return
+                done_fut: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+                def _cancel_and_hook() -> None:
+                    if not task.done():
+                        task.cancel()
+                    if task.done():
+                        if not done_fut.done():
+                            done_fut.set_result(None)
+                        return
+
+                    def _on_done(_finished: asyncio.Task[Any]) -> None:
+                        if not done_fut.done():
+                            done_fut.set_result(None)
+
+                    task.add_done_callback(_on_done)
+
+                try:
+                    task_loop.call_soon_threadsafe(_cancel_and_hook)
+                except RuntimeError:
+                    return
+                await asyncio.wait_for(
+                    asyncio.wrap_future(done_fut, loop=running_loop),
+                    timeout=max(float(timeout), 1.0),
+                )
+
+            awaitables: list[Awaitable[Any]] = list(same_loop_tasks)
+            awaitables.extend(
+                _cancel_and_await_foreign(task_loop, task)
+                for task_loop, task in foreign_loop_tasks
+            )
+            if awaitables:
+                await asyncio.gather(*awaitables, return_exceptions=True)
             with self._lock:
                 for task in recovery_tasks:
                     self._recovery_tasks.discard(task)

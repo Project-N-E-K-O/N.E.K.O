@@ -10,12 +10,14 @@ from fastapi import FastAPI
 
 from plugin.core.shared_host import SharedHostManager
 from plugin.core.state import state
-from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+from plugin.server.application.runtime import scheduler_service as sched_mod
 from plugin.server.application.runtime.tenant_planner import TenantPlanner
 from plugin.server.infrastructure import mutation_auth
 from plugin.server.infrastructure.exceptions import register_exception_handlers
 from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
 from plugin.server.routes import runtime_scheduler as routes_mod
+
+RuntimeSchedulerService = sched_mod.RuntimeSchedulerService
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -308,10 +310,6 @@ async def test_delete_pool_preserves_worker_on_failed_migration_and_allows_retry
 ) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
-    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
-    from plugin.server.application.runtime.tenant_planner import TenantPlanner
-    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
-
     store = TenantPolicyStore(path=tmp_path / "policy.json")
     store.create_pool(pool_id="custom_a", max_plugins=4)
     store.set_assignment("alpha", target_mode="shared", pool_id="custom_a")
@@ -369,17 +367,18 @@ async def test_delete_pool_preserves_worker_on_failed_migration_and_allows_retry
 @pytest.mark.asyncio
 async def test_delete_pool_retry_recovers_stopped_tenant_after_failed_restart(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """When reload stops alpha (removing it from pool members) then fails start, retry still recovers alpha."""
+    """Real reload_plugin: manually stopped plugin stays stopped, while failed-restart tenant recovers on retry."""
     from unittest.mock import AsyncMock, MagicMock
 
-    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
-    from plugin.server.application.runtime.tenant_planner import TenantPlanner
-    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+    from plugin.server.domain.errors import ServerDomainError
 
     store = TenantPolicyStore(path=tmp_path / "policy_stopped.json")
     store.create_pool(pool_id="custom_b", max_plugins=4)
     store.set_assignment("alpha", target_mode="shared", pool_id="custom_b")
+    store.set_assignment("beta_stopped", target_mode="shared", pool_id="custom_b")
 
     live_members = ["alpha"]
     fake_pool = MagicMock()
@@ -387,58 +386,96 @@ async def test_delete_pool_retry_recovers_stopped_tenant_after_failed_restart(
 
     shared_mgr = MagicMock()
     shared_mgr.get_pool.side_effect = lambda pid: fake_pool if pid == "custom_b" and live_members else None
-    shared_mgr.shutdown_pool = AsyncMock()
+    shared_mgr.list_pools.side_effect = lambda: [fake_pool] if live_members else []
+    shared_mgr.shutdown_pool = AsyncMock(return_value=True)
 
-    reloaded_ids: list[str] = []
+    real_lc = PluginLifecycleService()
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / ".op.lock"))
+    monkeypatch.setattr(
+        "plugin.server.application.plugin_project_commands.require_plugin_project_available",
+        lambda _pid: None,
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service._preflight_project_source",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service._clear_static_ui_config_sync",
+        lambda _pid: None,
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.capability_analysis_service.schedule_analysis",
+        lambda _pid: None,
+    )
 
-    async def _reload(
-        pid: str,
-        *,
-        only_if_running: bool = False,
-        only_if_in_pool: str | None = None,
-    ):
-        del only_if_running
-        assert only_if_in_pool == "custom_b"
-        reloaded_ids.append(pid)
-        if len(reloaded_ids) == 1:
-            # Stop half succeeded (alpha removed from live_members), then start half failed!
-            live_members.clear()
+    running_set = {"alpha"}
+    stopped_ids: list[str] = []
+    started_ids: list[str] = []
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service._plugin_is_running_sync",
+        lambda pid: pid in running_set,
+    )
+
+    async def _mock_stop(pid: str) -> dict:
+        stopped_ids.append(pid)
+        running_set.discard(pid)
+        if pid in live_members:
+            live_members.remove(pid)
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.pop(pid, None)
+        return {"success": True}
+
+    async def _mock_start(pid: str, *, persist_user_intent: bool = True) -> dict:
+        del persist_user_intent
+        started_ids.append(pid)
+        if pid == "alpha" and len(started_ids) == 1:
             raise RuntimeError("startup failed after stop")
+        running_set.add(pid)
         return {"success": True, "skipped": False}
 
-    lifecycle_svc = MagicMock()
-    lifecycle_svc.reload_plugin = AsyncMock(side_effect=_reload)
+    monkeypatch.setattr(real_lc, "stop_plugin", AsyncMock(side_effect=_mock_stop))
+    monkeypatch.setattr(real_lc, "start_plugin", AsyncMock(side_effect=_mock_start))
 
     svc = RuntimeSchedulerService(
         policy_store=store,
         planner=TenantPlanner(policy_store=store),
         shared_manager=shared_mgr,
-        lifecycle_service=lifecycle_svc,
+        lifecycle_service=real_lc,
     )
 
-    # First delete with trailing space must normalize pool_id when recording pending drain.
-    first = await svc.delete_pool("custom_b ", apply_now=True)
-    assert first["success"] is False
-    assert first["pool_id"] == "custom_b"
-    assert first["pending_drain"] is True
-    assert "alpha" in first["remaining_plugins"]
+    host_alpha = MagicMock(isolation_mode="shared", pool_id="custom_b")
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["alpha"] = host_alpha
+    try:
+        # First delete with trailing space must normalize pool_id when recording pending drain.
+        # beta_stopped is manually stopped -> real reload_plugin(only_if_running=True) skips it!
+        first = await svc.delete_pool("custom_b ", apply_now=True)
+        assert first["success"] is False
+        assert first["pool_id"] == "custom_b"
+        assert first["pending_drain"] is True
+        assert "alpha" in first["remaining_plugins"]
+        assert "beta_stopped" not in started_ids
+        assert "beta_stopped" not in stopped_ids
 
-    # Recreating same-named pool while pending drains remain must be rejected with 409!
-    from plugin.server.domain.errors import ServerDomainError
+        # Recreating same-named pool while pending drains remain must be rejected with 409!
+        with pytest.raises(ServerDomainError) as exc_info:
+            await svc.create_pool(pool_id="custom_b", max_plugins=4)
+        assert exc_info.value.code == "POOL_DRAIN_PENDING"
+        assert exc_info.value.status_code == 409
 
-    with pytest.raises(ServerDomainError) as exc_info:
-        await svc.create_pool(pool_id="custom_b", max_plugins=4)
-    assert exc_info.value.code == "POOL_DRAIN_PENDING"
-    assert exc_info.value.status_code == 409
-
-    # On retry with normalized pool_id (no trailing space), live_members is already empty,
-    # yet delete_pool must NOT 404 and MUST recover alpha!
-    second = await svc.delete_pool("custom_b", apply_now=True)
-    assert second["success"] is True
-    assert second["already_deleted"] is True
-    assert second["pending_drain"] is False
-    assert second["migrated_plugins"] == ["alpha"]
-    assert reloaded_ids == ["alpha", "alpha"]
+        # On retry with normalized pool_id, live_members is already empty, yet delete_pool must
+        # NOT 404, MUST recover alpha (via hot-reload recovery), and MUST still never start beta_stopped!
+        second = await svc.delete_pool("custom_b", apply_now=True)
+        assert second["success"] is True
+        assert second["already_deleted"] is True
+        assert second["pending_drain"] is False
+        assert second["migrated_plugins"] == ["alpha"]
+        assert started_ids == ["alpha", "alpha"]
+        assert "beta_stopped" not in started_ids
+    finally:
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.pop("alpha", None)
 
 
 @pytest.mark.asyncio
@@ -449,12 +486,8 @@ async def test_clear_demotion_retry_recovers_failed_reload_and_avoids_capacity_o
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
-    import plugin.server.application.runtime.scheduler_service as sched_mod
-    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
-    from plugin.server.application.runtime.tenant_planner import TenantPlanner
     from plugin.server.infrastructure.tenant_policy import (
         BUILTIN_SHARED_POOL_ID,
-        TenantPolicyStore,
     )
 
     store = TenantPolicyStore(path=tmp_path / "policy_clear.json")
@@ -524,9 +557,7 @@ async def test_clear_demotion_retry_recovers_failed_reload_and_avoids_capacity_o
 async def test_update_pool_surfaces_unacknowledged_live_watchdog_sync(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
-    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
-    from plugin.server.application.runtime.tenant_planner import TenantPlanner
-    from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID, TenantPolicyStore
+    from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID
 
     store = TenantPolicyStore(path=tmp_path / "policy.json")
     shared_mgr = MagicMock()
@@ -559,10 +590,7 @@ async def test_concurrent_create_pool_blocked_during_delete_drain_and_allowed_af
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
 
-    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
-    from plugin.server.application.runtime.tenant_planner import TenantPlanner
     from plugin.server.domain.errors import ServerDomainError
-    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
 
     store = TenantPolicyStore(path=tmp_path / "drain_race_policy.json")
     store.create_pool(pool_id="custom_drain", max_plugins=4)
@@ -761,10 +789,7 @@ async def test_round5_pool_lock_reclaim_budget_shielded_put_deferred_cancel_and_
         PluginOperationBusy,
         bounded_operation_wait,
     )
-    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
-    from plugin.server.application.runtime.tenant_planner import TenantPlanner
     from plugin.server.domain.errors import ServerDomainError
-    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
 
     store = TenantPolicyStore(path=tmp_path / "r5_sched.json")
     shared_mgr = MagicMock()
@@ -965,10 +990,7 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
     from unittest.mock import AsyncMock, MagicMock
 
     from plugin.core.state import state as plugin_state
-    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
-    from plugin.server.application.runtime.tenant_planner import TenantPlanner
     from plugin.server.domain.errors import ServerDomainError
-    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
 
     store = TenantPolicyStore(path=tmp_path / "r6_sched_policy.json")
     shared_mgr = MagicMock()
@@ -1215,9 +1237,9 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
     #        does NOT stop/start the plugin, and keeps the plugin in _pending_pool_drains for retry.
     #    8b) Cancelling AFTER reload acquired plugin_operation_lock shields the in-progress reload
     #        through completion, prunes it from _pending_pool_drains, and keeps unstarted targets.
+    from plugin.server.application.plugins import operation_lock as op_lock_mod
     from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
     from plugin.server.application.plugins.operation_lock import plugin_operation_lock
-    from plugin.server.application.runtime import scheduler_service as sched_mod
 
     real_lc = PluginLifecycleService()
     monkeypatch.setattr(
@@ -1256,6 +1278,16 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
     monkeypatch.setattr(real_lc, "start_plugin", q_start_spy)
     q_lock_held = asyncio.Event()
     q_lock_release = asyncio.Event()
+    q_reload_waiting = asyncio.Event()
+
+    orig_process_acquire = op_lock_mod._PROCESS_LOCK.acquire
+
+    async def _spy_process_acquire(deadline=None):
+        if q_lock_held.is_set():
+            q_reload_waiting.set()
+        return await orig_process_acquire(deadline)
+
+    monkeypatch.setattr(op_lock_mod._PROCESS_LOCK, "acquire", _spy_process_acquire)
 
     async def _hold_op_lock_q() -> None:
         async with plugin_operation_lock.hold():
@@ -1266,14 +1298,18 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
     with plugin_state.acquire_plugin_hosts_write_lock():
         plugin_state.plugin_hosts["plug_q"] = host_q
     q_holder = asyncio.create_task(_hold_op_lock_q())
+    t_q_del: asyncio.Task | None = None
     try:
         await asyncio.wait_for(q_lock_held.wait(), timeout=2.0)
         t_q_del = asyncio.create_task(real_svc.delete_pool("queued_cancel_pool", apply_now=True))
-        await asyncio.sleep(0.05)
+        # Wait deterministically until reload enters the real operation-lock wait path!
+        await asyncio.wait_for(q_reload_waiting.wait(), timeout=2.0)
         t_q_del.cancel()
-        # Cancels promptly WITHOUT waiting for q_lock_release!
+        # Use asyncio.wait (not wait_for) so timeout assertion stays independent of t_q_del exit.
+        done_q, _pending_q = await asyncio.wait({t_q_del}, timeout=0.5)
+        assert t_q_del in done_q, "DELETE did not cancel promptly while reload was queued on lock"
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(t_q_del, timeout=0.5)
+            t_q_del.result()
         q_lock_release.set()
         await asyncio.wait_for(q_holder, timeout=2.0)
         await asyncio.sleep(0.02)
@@ -1281,7 +1317,11 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
         q_start_spy.assert_not_awaited()
         assert real_svc._pending_pool_drains.get("queued_cancel_pool") == {"plug_q"}
     finally:
+        monkeypatch.setattr(op_lock_mod._PROCESS_LOCK, "acquire", orig_process_acquire)
         q_lock_release.set()
+        if t_q_del is not None and not t_q_del.done():
+            t_q_del.cancel()
+            await asyncio.gather(t_q_del, return_exceptions=True)
         if not q_holder.done():
             await asyncio.gather(q_holder, return_exceptions=True)
         with plugin_state.acquire_plugin_hosts_write_lock():
@@ -1316,6 +1356,7 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
     with plugin_state.acquire_plugin_hosts_write_lock():
         plugin_state.plugin_hosts["plug_1"] = host_p1
         plugin_state.plugin_hosts["plug_2"] = host_p2
+    t_mid_del: asyncio.Task | None = None
     try:
         t_mid_del = asyncio.create_task(real_svc.delete_pool("mid_rel_cancel_pool", apply_now=True))
         await asyncio.wait_for(p1_entered.wait(), timeout=2.0)
@@ -1329,6 +1370,9 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
         assert real_svc._pending_pool_drains.get("mid_rel_cancel_pool") == {"plug_2"}
     finally:
         p1_release.set()
+        if t_mid_del is not None and not t_mid_del.done():
+            t_mid_del.cancel()
+            await asyncio.gather(t_mid_del, return_exceptions=True)
         with plugin_state.acquire_plugin_hosts_write_lock():
             plugin_state.plugin_hosts.pop("plug_1", None)
             plugin_state.plugin_hosts.pop("plug_2", None)
@@ -1368,6 +1412,7 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
     with plugin_state.acquire_plugin_hosts_write_lock():
         plugin_state.plugin_hosts["lock_check_plug"] = host_in_a
     mig_holder = asyncio.create_task(_hold_op_lock_and_migrate())
+    t_del_a: asyncio.Task | None = None
     try:
         await asyncio.wait_for(mig_lock_held.wait(), timeout=2.0)
         t_del_a = asyncio.create_task(real_svc.delete_pool("pool_a", apply_now=True))
@@ -1388,7 +1433,151 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
         assert "pool_a" not in real_svc._pending_pool_drains
     finally:
         mig_lock_release.set()
+        if t_del_a is not None and not t_del_a.done():
+            t_del_a.cancel()
+            await asyncio.gather(t_del_a, return_exceptions=True)
         if not mig_holder.done():
             await asyncio.gather(mig_holder, return_exceptions=True)
         with plugin_state.acquire_plugin_hosts_write_lock():
             plugin_state.plugin_hosts.pop("lock_check_plug", None)
+
+
+@pytest.mark.asyncio
+async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PUT /fault-reporting & PUT /settings enforce bounded_operation_wait (409 on busy),
+    and PUT /settings(shared_host_enabled=false, apply_now=true) drains live shared pools."""
+    from unittest.mock import MagicMock
+
+    from plugin.server.application.plugins.operation_lock import (
+        PluginOperationBusy,
+        _wait_deadline,
+    )
+
+    store = TenantPolicyStore(path=tmp_path / "settings_drain_policy.json")
+    store.create_pool(pool_id="custom_drain_s", max_plugins=4)
+
+    live_builtin = ["plug_b1"]
+    live_custom = ["plug_c1"]
+
+    pool_b = MagicMock()
+    pool_b.pool_id = "builtin_shared"
+    pool_b.member_plugin_ids.side_effect = lambda: list(live_builtin)
+    pool_b.wait_for_active_unloads = AsyncMock(return_value=True)
+
+    pool_c = MagicMock()
+    pool_c.pool_id = "custom_drain_s"
+    pool_c.member_plugin_ids.side_effect = lambda: list(live_custom)
+    pool_c.wait_for_active_unloads = AsyncMock(return_value=True)
+
+    active_pools = {"builtin_shared": pool_b, "custom_drain_s": pool_c}
+    shutdown_called: list[str] = []
+
+    shared_mgr = MagicMock()
+    shared_mgr.list_pools.side_effect = lambda: list(active_pools.values())
+    shared_mgr.get_pool.side_effect = lambda pid: active_pools.get(pid)
+
+    async def _shutdown_pool(pid: str) -> bool:
+        shutdown_called.append(pid)
+        active_pools.pop(pid, None)
+        return True
+
+    shared_mgr.shutdown_pool = AsyncMock(side_effect=_shutdown_pool)
+
+    reloaded_calls: list[tuple[str, str | None]] = []
+
+    async def _drain_reload(
+        pid: str,
+        *,
+        only_if_running: bool = False,
+        only_if_in_pool: str | None = None,
+    ) -> dict:
+        assert only_if_running is True
+        assert _wait_deadline() is not None, "PUT /settings must set bounded_operation_wait budget"
+        reloaded_calls.append((pid, only_if_in_pool))
+        if pid in live_builtin:
+            live_builtin.remove(pid)
+        if pid in live_custom:
+            live_custom.remove(pid)
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[pid] = MagicMock(isolation_mode="dedicated", pool_id=None)
+        return {"success": True, "skipped": False}
+
+    lifecycle_svc = MagicMock()
+    lifecycle_svc.reload_plugin = AsyncMock(side_effect=_drain_reload)
+
+    svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=TenantPlanner(policy_store=store),
+        shared_manager=shared_mgr,
+        lifecycle_service=lifecycle_svc,
+    )
+    monkeypatch.setattr(routes_mod, "runtime_scheduler_service", svc)
+
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.include_router(routes_mod.router)
+
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["plug_b1"] = MagicMock(isolation_mode="shared", pool_id="builtin_shared")
+        state.plugin_hosts["plug_c1"] = MagicMock(isolation_mode="shared", pool_id="custom_drain_s")
+
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48912") as client:
+            # 1. PUT /settings with shared_host_enabled=false + apply_now=true drains every live pool!
+            resp = await client.put(
+                "/plugin/runtime/settings",
+                json={"shared_host_enabled": False, "apply_now": True},
+                headers=_trusted_headers(),
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["success"] is True
+            assert data["shared_host_enabled"] is False
+            assert sorted(data["migrated_plugins"]) == ["plug_b1", "plug_c1"]
+            assert sorted(data["shutdown_pools"]) == ["builtin_shared", "custom_drain_s"]
+            assert data["remaining_shared_plugins"] == []
+            assert sorted(reloaded_calls) == [
+                ("plug_b1", "builtin_shared"),
+                ("plug_c1", "custom_drain_s"),
+            ]
+            assert sorted(shutdown_called) == ["builtin_shared", "custom_drain_s"]
+
+            # 2. PUT /fault-reporting sets bounded_operation_wait and maps PluginOperationBusy -> 409!
+            saw_deadline = {"fault": False}
+
+            async def _busy_fault(_enabled: bool):
+                saw_deadline["fault"] = _wait_deadline() is not None
+                raise PluginOperationBusy("lock busy")
+
+            monkeypatch.setattr(svc, "set_fault_reporting_enabled", _busy_fault)
+            resp_busy_fault = await client.put(
+                "/plugin/runtime/fault-reporting",
+                json={"enabled": True},
+                headers=_trusted_headers(),
+            )
+            assert saw_deadline["fault"] is True
+            assert resp_busy_fault.status_code == 409
+            assert resp_busy_fault.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+
+            # 3. PUT /settings maps PluginOperationBusy -> 409!
+            async def _busy_settings(_enabled: bool, *, apply_now: bool = False):
+                del apply_now
+                assert _wait_deadline() is not None
+                raise PluginOperationBusy("lock busy")
+
+            monkeypatch.setattr(svc, "set_shared_host_enabled", _busy_settings)
+            resp_busy_settings = await client.put(
+                "/plugin/runtime/settings",
+                json={"shared_host_enabled": False, "apply_now": True},
+                headers=_trusted_headers(),
+            )
+            assert resp_busy_settings.status_code == 409
+            assert resp_busy_settings.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+    finally:
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.pop("plug_b1", None)
+            state.plugin_hosts.pop("plug_c1", None)
