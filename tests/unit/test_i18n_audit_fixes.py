@@ -120,6 +120,7 @@ def test_main_frontend_audited_keys_and_templates_are_localized():
             'class="mood-debug-row" role="group" data-i18n-aria="soccer.debugControls.moodRow"',
             'class="mood-debug-row" role="group" data-i18n-aria="soccer.debugControls.difficultyRow"',
             'class="mood-debug-row" role="group" data-i18n-aria="soccer.debugControls.controlRow"',
+            '<script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>',
         ],
         "templates/live2d_parameter_editor.html": [
             'src="/static/icons/reminder_icon.png?v=1" alt="" aria-hidden="true"',
