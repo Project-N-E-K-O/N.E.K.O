@@ -355,7 +355,7 @@ def _project_fact_chats(native, metadata, source_evidence):
         else: metadata.pop('sourceCreatedAt', None)
 
 
-def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=None, published=None, base=None):
+def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=None, published=None, base=None, verified_base=False):
     scoped = {}
     for group in (views['facts'], views['archive'], (views.get('coldStubs') or {}).get('fact', [])):
         for fact in group:
@@ -377,6 +377,11 @@ def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=Non
                 for target in (packet or {}).get('entries', ()) for vote in target['metadata'].get('signalVotes', ())
                 if ('fact', vote['subject'], vote['factId']) in scoped}
 
+    # An unacknowledged native vote on this target can also identify a private original.
+    private_votes = {(kind, subject, rid, row.get('text'), vote.get('subject') or subject, vote['id']):
+                     vote_message_ids(vote.get('sourceMessageIds', ()))
+                     for (kind, subject, rid), row in _vote_targets(views)
+                     for vote in row['_local_fact_votes'].values() if vote.get('id')}
     previous, peer = sources(base), sources(published)
     legacy = {(row['kind'], row['subject'], row['id'], row['text']): set(row['metadata'].get('signalFactIds', ()))
               for row in (published or {}).get('entries', ()) if 'signalVotes' not in row['metadata']}
@@ -396,13 +401,20 @@ def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=Non
             allowed = vote_message_ids(prior_grant)
             # A legacy peer retaining the bare fact can preserve a previously verified public spelling.
             legacy_ids = legacy.get((target['kind'], target['subject'], target['id'], target['text']), ())
-            spellings = prior_grant if published is None or vote['factId'] in legacy_ids else peer.get(token, ())
+            own = scoped[key] | private_votes.get((target['kind'], target['subject'], target['id'], target['text'],
+                                                   vote['subject'], vote['factId']), set())
+            spellings = peer.get(token, ())
+            if published is None or vote['factId'] in legacy_ids:
+                spellings = prior_grant or (previous.get(token, ()) if verified_base and own else ())
+            public_sources = vote_message_ids(spellings)
+            if not prior_grant and verified_base and not own.isdisjoint(public_sources):
+                allowed.update(public_sources)
             before = vote_message_ids(previous.get(token, ()))
             current = vote_message_ids(vote['sourceMessageIds'])
             # A new independent chat must be attested by the peer after this target withdrew its scoped originals.
             if before and (allowed or before - current):
                 allowed.update(vote_message_ids(spellings) - before)
-            allowed = (allowed & current) - scoped[key]
+            allowed = (allowed & current) - own
             kept = [mid for mid in spellings if not allowed.isdisjoint(vote_message_ids([mid]))]
             if kept:
                 filtered.append({**vote, 'sourceMessageIds': kept})
@@ -704,7 +716,8 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
             meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *judged]))[-1000:]
     binding_base = base_document if base_document and base_document.get('lineage', 0) == state.get('lineage', 0) else {}
     _filter_scoped_vote_sources(views, rows.values(), rows.keys() | cold_keys, state.get('scopedVoteSources', {}),
-                                binding_key=binding_key, published=binding_base)
+                                binding_key=binding_key, published=binding_base,
+                                verified_base=binding_key is None or binding_key == state.get('scopedVoteBinding'))
     if len(rows) > MAX_ENTRIES:
         raise LongTermMemoryCapacityExceeded()
     progress = state.get('progress') or {}
@@ -1298,13 +1311,17 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
     incoming = _freeze_legacy_votes(incoming, receipt_document, local_persona, local_reflections, base_document)
     same_lineage = incoming.get('lineage', 0) == previous_state.get('lineage', 0)
     grants = previous_state.get('scopedVoteSources', {}) if same_lineage else {}
+    if merged and published is not None and binding_key is not None:
+        result['sync']['scopedVoteBinding'] = binding_key
     if merged and (published is not None or grants):
         visible = {(row['kind'], row['subject'], row['id']) for row in incoming['entries']} | cold_keys
         lineage = incoming.get('lineage', 0)
         peer = {} if published is not None and published.get('lineage', 0) != lineage else published
         prior = base_document if base_document and base_document.get('lineage', 0) == lineage else None
-        updated = _filter_scoped_vote_sources(result, incoming['entries'], visible, grants,
-                                              binding_key=binding_key, published=peer, base=prior)
+        verified_base = binding_key is None or binding_key == previous_state.get('scopedVoteBinding')
+        updated = _filter_scoped_vote_sources(result, incoming['entries'], visible, grants, binding_key=binding_key,
+                                              published=peer, base=prior if verified_base else None,
+                                              verified_base=verified_base)
         if updated:
             result['sync']['scopedVoteSources'] = updated
     pending = set()

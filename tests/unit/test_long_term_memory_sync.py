@@ -3802,7 +3802,7 @@ def test_withdrawing_original_keeps_concurrent_message_on_same_fact(tmp_path, ol
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('next_peer,expected', [('legacy', True), ('cleared', False), ('removed', False), ('rebound', False)])
+@pytest.mark.parametrize('next_peer,expected', [('legacy', True), ('already-shared', True), ('cleared', False), ('removed', False), ('rebound', False)])
 async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, monkeypatch, next_peer, expected):
     a, b = ('sync:' + char * 32 for char in 'ab')
 
@@ -3828,12 +3828,12 @@ async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, mon
         assert 'scopedVoteSources' not in json.dumps(sent)
         return sent['entries'][0]['metadata']['signalVotes']
 
-    receive(1, packet(1000, [a]))
+    receive(1, packet(1000, [a, b] if next_peer == 'already-shared' else [a]))
     atomic_write_json(owner.directory / FILES['facts'], [{'id': 'f', 'entity': 'master', 'text': 'Scoped observation',
                       'scope': 'group:one', 'source_message_ids': ['recent:' + 'a' * 32]}])
-    assert capture() == []
-    receive(2, packet(2000, ['recent:' + 'a' * 32, b]))
     proof = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': [b]}]
+    assert capture() == (proof if next_peer == 'already-shared' else [])
+    receive(2, packet(2000, ['recent:' + 'a' * 32, b]))
     assert capture() == proof
     if next_peer == 'rebound':
         # Keep the same role, account, service, lineage and wording; the service returns a new binding.

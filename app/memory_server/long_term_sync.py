@@ -104,7 +104,8 @@ async def _auid(name):
 
 
 def _vote_binding_key(binding):
-    return [binding[key] for key in ('service_url', 'owner_id', 'character_uid', 'binding_id')]
+    identity = [binding[key] for key in ('service_url', 'owner_id', 'character_uid', 'binding_id')]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
 def _binding(uid):
