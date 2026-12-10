@@ -443,3 +443,36 @@ def test_source_cap_keeps_the_latest_spelling_and_treats_a_bare_id_separately():
                                    'metadata': {'sourceMessageIds': ids}}])
     merged = merge_documents(None, packet(['sync:' + suffix, suffix]), packet(['recent:' + suffix, *earlier]), 100)
     assert merged['entries'][0]['metadata']['sourceMessageIds'] == [*earlier[1:], 'sync:' + suffix, suffix]
+
+
+@pytest.mark.parametrize('independent', [198, 199, 200])
+def test_concurrent_vote_source_cap_counts_original_chats(tmp_path, independent):
+    from memory.evidence import fact_vote_covered, recorded_fact_votes
+    from memory.long_term_sync import export_document, import_document, read_views, view_files
+    from utils.file_utils import atomic_write_json
+
+    recent, sync = (prefix + 'a' * 32 for prefix in ('recent:', 'sync:'))
+    withdrawn = 'b' * 32
+    chats = sorted(f'chat-{i}' for i in range(independent))
+    def packet(ids):
+        vote = {'subject': 'master', 'factId': 'f', 'sourceMessageIds': ids}
+        return _document(entries=[{'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Tea',
+                                   'metadata': {'signalFactIds': ['f'], 'signalVotes': [vote]}}])
+
+    start = packet(['sync:' + withdrawn])
+    base = {'document': start, 'nativeEntries': start['entries']}
+    left, right = packet([recent, *chats[:100]]), packet(['recent:' + withdrawn, sync, *chats[100:]])
+    expected = [*chats, recent, sync] if independent == 198 else [*chats, sync][-200:]
+    for index, (mine, peer) in enumerate(((left, right), (right, left))):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        merged = merge_documents(base, mine, peer, 200)
+        assert merged['entries'][0]['metadata']['signalVotes'][0]['sourceMessageIds'] == expected
+        native = import_document(merged, read_views(directory), merged=True, published=peer, base_document=start)
+        for name, value in view_files(native).items():
+            atomic_write_json(directory / name, value)
+        reopened = read_views(directory)
+        assert export_document(reopened, 201)['entries'][0]['metadata']['signalVotes'][0]['sourceMessageIds'] == expected
+        recorded = recorded_fact_votes(reopened['reflections'][0])
+        assert fact_vote_covered(recorded, 'master', 'different-fact', ['chat-0']) == ('chat-0' in expected)
+        assert not fact_vote_covered(recorded, 'master', 'different-fact', ['recent:' + withdrawn])

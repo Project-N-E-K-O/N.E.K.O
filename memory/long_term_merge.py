@@ -136,18 +136,22 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def _bounded_chat_sources(sources):
+    limit = ID_LISTS['sourceMessageIds']
+    if len(sources) <= limit:
+        return sources
+    from memory.evidence import vote_message_identity
+    # Keep the last spelling and position in the caller's order when aliases compete for space.
+    distinct = {}
+    for source in reversed(sources):
+        distinct.setdefault(vote_message_identity(source), source)
+    return list(reversed(distinct.values()))[-limit:]
+
+
 def _merge_ids(name, base_local, local, base_remote, remote):
     removed = (set(base_local or ()) - set(local or ())) | (set(base_remote or ()) - set(remote or ()))
     merged = [item for item in dict.fromkeys([*(remote or ()), *(local or ())]) if item not in removed]
-    limit = ID_LISTS[name]
-    if name == 'sourceMessageIds' and len(merged) > limit:
-        from memory.evidence import vote_message_identity
-        # Keep the last occurrence when two spellings compete for one of the public slots.
-        distinct = {}
-        for source in reversed(merged):
-            distinct.setdefault(vote_message_identity(source), source)
-        merged = list(reversed(distinct.values()))
-    return merged[-limit:]
+    return _bounded_chat_sources(merged) if name == 'sourceMessageIds' else merged[-ID_LISTS[name]:]
 
 
 def merge_signal_votes(local, remote):
@@ -159,7 +163,7 @@ def merge_signal_votes(local, remote):
 
 
 def _merge_changed_signal_votes(base_local, local, base_remote, remote):
-    from memory.evidence import vote_message_ids
+    from memory.evidence import vote_message_identity, vote_message_ids
 
     def sources(votes):
         return {(v['subject'], v['factId']): v['sourceMessageIds'] for v in votes} if votes is not _ABSENT else {}
@@ -177,7 +181,8 @@ def _merge_changed_signal_votes(base_local, local, base_remote, remote):
                 removed = ((vote_message_ids(before_local.get(key, ())) - vote_message_ids(ours))
                            | (vote_message_ids(before_remote.get(key, ())) - vote_message_ids(theirs)))
                 # Only explicitly voted sources participate. Both writers keep the same bounded set.
-                kept = sorted(mid for mid in set(ours) | set(theirs) if removed.isdisjoint(vote_message_ids([mid])))[-200:]
+                kept = _bounded_chat_sources(sorted(mid for mid in set(ours) | set(theirs)
+                                                    if vote_message_identity(mid) not in removed))
                 if removed and not kept:
                     continue
             vote = {**vote, 'sourceMessageIds': kept}
