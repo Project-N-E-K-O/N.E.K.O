@@ -172,8 +172,8 @@ document.addEventListener('DOMContentLoaded', function () {
         updateModelSelectButtonText();
         updateModelDropdown();
         updateModelPlaceholder();
-        if (live2dModel && lastRenderedParamIsZh !== null && isChineseUiLocale() !== lastRenderedParamIsZh) {
-            displayParameters();
+        if (live2dModel && !isLoadingModel && lastRenderedParamLocale !== null && getCurrentUiLocale() !== lastRenderedParamLocale) {
+            displayParameters({ preserveSelection: true });
         }
     });
 
@@ -194,6 +194,7 @@ let parameterCatalogByIndex = new Map();
 
 // 加载序列号，用于防止异步加载乱序
 let loadSeq = 0;
+let isLoadingModel = false;
 
 // 参数名称中文翻译映射
 const parameterNameTranslations = {
@@ -426,13 +427,18 @@ let modelSelectControl = null;
 let activeCategoryMode = null; // 'all' | 'group' | null
 let activeParameterCategory = null;
 let allModeExpandedGroups = new Set();
-let lastRenderedParamIsZh = null;
+let currentGroupIdsByName = new Map();
+let lastRenderedParamLocale = null;
 
-function isChineseUiLocale() {
+function getCurrentUiLocale() {
     const lang = (window.i18next && window.i18next.language)
         || document.documentElement.lang
         || 'zh-CN';
-    return /^zh\b/i.test(String(lang).trim());
+    return String(lang).trim() || 'zh-CN';
+}
+
+function isChineseUiLocale() {
+    return /^zh\b/i.test(getCurrentUiLocale());
 }
 
 function getDisplayParameterName(rawName, isZh) {
@@ -867,6 +873,41 @@ function syncFallbackDropdownSelection() {
     });
 }
 
+function clearLoadedModelState() {
+    live2dModel = null;
+    currentModelInfo = null;
+    lastLoadedModelName = '';
+    hasSelectedModel = false;
+    parameterInfo = null;
+    parameterGroups = {};
+    draftParameters = {};
+    draftParameterIndexes = {};
+    parameterCatalog = [];
+    parameterCatalogByIndex = new Map();
+    activeCategoryMode = null;
+    activeParameterCategory = null;
+    allModeExpandedGroups = new Set();
+    currentGroupIdsByName = new Map();
+    lastRenderedParamLocale = null;
+
+    if (resetAllBtn) resetAllBtn.disabled = true;
+    if (saveBtn) saveBtn.disabled = true;
+    document.body.classList.remove('has-loaded-model');
+
+    if (parameterCategoryBar) parameterCategoryBar.hidden = true;
+    if (parameterCategoryTabs) parameterCategoryTabs.innerHTML = '';
+    if (parametersListHeaderText) parametersListHeaderText.hidden = false;
+    if (parametersList) {
+        parametersList.classList.remove('is-single-category');
+        parametersList.innerHTML = '';
+    }
+    if (modelSelect) {
+        modelSelect.value = '';
+        modelSelect.selectedIndex = -1;
+        updateModelSelectButtonText();
+    }
+}
+
 function restoreModelSelectionAfterFailure() {
     if (!modelSelect) return;
     const canRestorePrevious = Boolean(lastLoadedModelName)
@@ -1067,27 +1108,28 @@ function updateModelPlaceholder() {
     }
 }
 
-// 加载模型参数信息
+// 加载模型参数信息（只返回结果，不提前覆盖当前已加载模型的全局状态）
 async function loadParameterInfo(modelName) {
     try {
         const response = await fetch(`/api/live2d/model_parameters/${encodeURIComponent(modelName)}`);
         const data = await response.json();
         if (data.success) {
-            parameterInfo = data.parameters || [];
-            parameterGroups = data.parameter_groups || {};
-            return true;
-        } else {
-            console.warn('无法加载参数信息:', data.error);
-            parameterInfo = [];
-            parameterGroups = {};
-            return false;
+            return {
+                parameters: data.parameters || [],
+                parameterGroups: data.parameter_groups || {}
+            };
         }
+        console.warn('无法加载参数信息:', data.error);
+        return { parameters: [], parameterGroups: {} };
     } catch (error) {
         console.error('加载参数信息失败:', error);
-        parameterInfo = [];
-        parameterGroups = {};
-        return false;
+        return { parameters: [], parameterGroups: {} };
     }
+}
+
+function normalizeModelPathForMatch(modelPath) {
+    if (typeof modelPath !== 'string') return '';
+    return modelPath.split('#')[0].split('?')[0];
 }
 
 // 加载模型
@@ -1096,8 +1138,8 @@ async function loadModel(modelName) {
 
     // 增加加载序列号并捕获当前值
     const currentLoadSeq = ++loadSeq;
-    const prevParameterInfo = parameterInfo;
-    const prevParameterGroups = parameterGroups;
+    const previousModel = live2dModel;
+    isLoadingModel = true;
 
     showStatus(translateEditor('live2d.parameterEditor.loadingModel', '正在加载模型...'));
 
@@ -1110,8 +1152,8 @@ async function loadModel(modelName) {
         // 如果序列号已过期，则中断
         if (currentLoadSeq !== loadSeq) return;
 
-        // 加载参数信息
-        await loadParameterInfo(modelName);
+        // 加载参数信息（加载成功前不写入全局 parameterInfo / parameterGroups）
+        const loadedParamData = await loadParameterInfo(modelName);
         if (currentLoadSeq !== loadSeq) return;
 
         // 获取模型信息（优先使用缓存）
@@ -1172,18 +1214,29 @@ async function loadModel(modelName) {
             console.warn('加载用户偏好设置失败:', e);
         }
 
-        // 加载模型（会自动从模型目录加载parameters.json）
+        // 加载模型（会自动从模型目录加载parameters.json）；保留旧模型直到新模型就绪，防止中途失败触发默认模型回退
         await window.live2dManager.loadModel(modelConfig, {
             loadEmotionMapping: false,
             dragEnabled: true,
             wheelEnabled: true,
             preferences: modelPreferences,
             parameterEditingMode: true,
+            preservePreviousUntilLoaded: true,
             skipCloseWindows: true  // 参数编辑器页面不需要关闭其他窗口
         });
         
         if (currentLoadSeq !== loadSeq) return;
 
+        const stageModel = window.live2dManager.getCurrentModel();
+        const loadedPath = (window.live2dManager && window.live2dManager._lastLoadedModelPath)
+            || (stageModel && stageModel.internalModel && stageModel.internalModel.settings && stageModel.internalModel.settings.url)
+            || '';
+        if (!stageModel || (loadedPath && normalizeModelPathForMatch(loadedPath) !== normalizeModelPathForMatch(modelJsonUrl))) {
+            throw new Error(translateEditor('live2d.parameterEditor.cannotGetModelConfig', '无法获取模型配置'));
+        }
+
+        parameterInfo = loadedParamData.parameters;
+        parameterGroups = loadedParamData.parameterGroups;
         currentModelInfo = modelInfo;
         lastLoadedModelName = modelInfo.name;
         hasSelectedModel = true;
@@ -1191,7 +1244,7 @@ async function loadModel(modelName) {
             modelSelect.value = modelInfo.name;
             updateModelSelectButtonText();
         }
-        live2dModel = window.live2dManager.getCurrentModel();
+        live2dModel = stageModel;
 
         // 从已加载的有效覆盖项初始化编辑草稿。
         initializeParameterDraft();
@@ -1207,10 +1260,19 @@ async function loadModel(modelName) {
     } catch (error) {
         if (currentLoadSeq === loadSeq) {
             console.error('加载模型失败:', error);
-            parameterInfo = prevParameterInfo;
-            parameterGroups = prevParameterGroups;
-            restoreModelSelectionAfterFailure();
+            const stageModel = window.live2dManager && typeof window.live2dManager.getCurrentModel === 'function'
+                ? window.live2dManager.getCurrentModel()
+                : null;
+            if (previousModel && stageModel === previousModel) {
+                restoreModelSelectionAfterFailure();
+            } else {
+                clearLoadedModelState();
+            }
             showStatus(translateEditor('live2d.parameterEditor.modelLoadFailed', '加载模型失败: {{error}}', { error: error.message }), 0, 'danger');
+        }
+    } finally {
+        if (currentLoadSeq === loadSeq) {
+            isLoadingModel = false;
         }
     }
 }
@@ -1441,17 +1503,35 @@ function renderParameterCategoryChips(sortedGroups) {
 }
 
 // 显示参数列表（按分组，支持部位芯片栏聚焦与全部展开）
-function displayParameters() {
+function displayParameters({ preserveSelection = false } = {}) {
     if (!live2dModel || !live2dModel.internalModel || !live2dModel.internalModel.coreModel) {
         return;
     }
 
+    const prevMode = preserveSelection ? activeCategoryMode : null;
+    const prevSelectedGroupIds = (preserveSelection && prevMode === 'group' && activeParameterCategory)
+        ? new Set(currentGroupIdsByName.get(activeParameterCategory) || [])
+        : null;
+    const prevExpandedGroupIds = new Set();
+    if (preserveSelection && prevMode === 'all') {
+        for (const expandedName of allModeExpandedGroups) {
+            for (const gid of (currentGroupIdsByName.get(expandedName) || [])) {
+                prevExpandedGroupIds.add(gid);
+            }
+        }
+    }
+
     const coreModel = live2dModel.internalModel.coreModel;
     const isZh = isChineseUiLocale();
-    lastRenderedParamIsZh = isZh;
+    lastRenderedParamLocale = getCurrentUiLocale();
 
-    // 按分组组织参数
+    // 按分组组织参数（仅在确认模型存在对应参数后再创建分组，避免 0 参数空分组）
     const groupedParams = {};
+    const groupIdsByName = new Map();
+    const recordGroupId = (name, gid) => {
+        if (!groupIdsByName.has(name)) groupIdsByName.set(name, new Set());
+        groupIdsByName.get(name).add(gid);
+    };
 
     // 如果有参数信息，使用它；否则从模型读取
     if (parameterInfo && parameterInfo.length > 0) {
@@ -1497,13 +1577,13 @@ function displayParameters() {
                 groupName = translateEditor('live2d.parameterEditor.other', 'Other');
             }
 
-            if (!groupedParams[groupName]) {
-                groupedParams[groupName] = [];
-            }
-
             try {
                 const idx = coreModel.getParameterIndex(param.id);
                 if (idx >= 0) {
+                    if (!groupedParams[groupName]) {
+                        groupedParams[groupName] = [];
+                    }
+                    recordGroupId(groupName, groupId);
                     const parameter = parameterCatalogByIndex.get(idx);
                     groupedParams[groupName].push({
                         id: parameter?.key || param.id,
@@ -1531,6 +1611,7 @@ function displayParameters() {
                 if (!groupedParams[groupName]) {
                     groupedParams[groupName] = [];
                 }
+                recordGroupId(groupName, 'Other');
                 groupedParams[groupName].push({
                     id: paramId,
                     name: getDisplayParameterName(paramName, isZh),
@@ -1542,6 +1623,7 @@ function displayParameters() {
         }
     }
 
+    currentGroupIdsByName = groupIdsByName;
     parametersList.innerHTML = '';
     activeCategoryMode = null;
     activeParameterCategory = null;
@@ -1573,7 +1655,21 @@ function displayParameters() {
         return a.localeCompare(b);
     });
 
-    allModeExpandedGroups = new Set([sortedGroups[0]]);
+    if (preserveSelection && prevMode === 'all' && prevExpandedGroupIds.size > 0) {
+        const restoredExpanded = sortedGroups.filter((name) => {
+            const ids = groupIdsByName.get(name);
+            if (!ids) return false;
+            for (const gid of ids) {
+                if (prevExpandedGroupIds.has(gid)) return true;
+            }
+            return false;
+        });
+        allModeExpandedGroups = new Set(restoredExpanded);
+    } else if (preserveSelection && prevMode === 'all') {
+        allModeExpandedGroups = new Set();
+    } else {
+        allModeExpandedGroups = new Set([sortedGroups[0]]);
+    }
 
     sortedGroups.forEach((groupName, groupIndex) => {
         const shouldExpandInitially = groupIndex === 0;
@@ -1800,8 +1896,25 @@ function displayParameters() {
     if (parametersListHeaderText) parametersListHeaderText.hidden = true;
     if (parameterCategoryBar) parameterCategoryBar.hidden = false;
     renderParameterCategoryChips(sortedGroups);
-    const defaultCategory = pickDefaultParameterCategory(sortedGroups, groupedParams, priorityGroups);
-    selectParameterCategory(defaultCategory, { fromUser: false });
+
+    let initialSelection = null;
+    if (preserveSelection && prevMode === 'all') {
+        initialSelection = { mode: 'all', category: null };
+    } else if (preserveSelection && prevMode === 'group' && prevSelectedGroupIds && prevSelectedGroupIds.size > 0) {
+        const matchedName = sortedGroups.find((name) => {
+            const ids = groupIdsByName.get(name);
+            if (!ids) return false;
+            for (const gid of ids) {
+                if (prevSelectedGroupIds.has(gid)) return true;
+            }
+            return false;
+        });
+        if (matchedName) {
+            initialSelection = { mode: 'group', category: matchedName };
+        }
+    }
+    const targetCategory = initialSelection || pickDefaultParameterCategory(sortedGroups, groupedParams, priorityGroups);
+    selectParameterCategory(targetCategory, { fromUser: false });
 
     // 刷新新生成的元素的翻译
     updatePageTranslations();
@@ -1898,8 +2011,7 @@ if (resetAllBtn) {
 
         // 更新UI中的滑块和输入框值，不重新渲染整个列表
         updateParameterUIValues();
-        const resetTranslator = typeof translateEditor === 'function' ? translateEditor : t;
-        showStatus(resetTranslator('live2d.parameterEditor.resetAllParameters', '已重置所有参数'), 2000);
+        showStatus(translateEditor('live2d.parameterEditor.resetAllParameters', '已重置所有参数'), 2000);
     });
 }
 

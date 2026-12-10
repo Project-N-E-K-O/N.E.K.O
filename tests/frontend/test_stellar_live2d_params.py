@@ -1593,3 +1593,231 @@ def test_live2d_parameter_editor_fallback_dropdown_scroll_and_aria_expanded(page
     assert page.locator("#model-select-btn").get_attribute("aria-expanded") == "false"
     assert page.evaluate("() => document.getElementById('model-select').value") == "model_00"
 
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_clears_state_when_stage_loses_model_or_falls_back(page: Page) -> None:
+    """When loadModel unloads previous model before failing or returns a fallback model, editor must clear state and disable save."""
+    _mount_editor(page, theme="light", load_first_model=False)
+
+    page.evaluate(
+        """() => {
+            const origLoad = window.live2dManager.loadModel.bind(window.live2dManager);
+            const origGet = window.live2dManager.getCurrentModel.bind(window.live2dManager);
+            window.__loadOpts = [];
+            window.__stageFailureMode = 'ok';
+            window.live2dManager.getCurrentModel = () => window.__stageCurrentModel;
+            window.live2dManager.loadModel = async (cfg, opts) => {
+                window.__loadOpts.push(opts || {});
+                if (window.__stageFailureMode === 'unload-then-throw') {
+                    window.__stageCurrentModel = null;
+                    window.live2dManager._lastLoadedModelPath = null;
+                    throw new Error('corrupt physics');
+                }
+                if (window.__stageFailureMode === 'silent-fallback') {
+                    const fallbackModel = {
+                        x: 0,
+                        y: 0,
+                        scale: { x: 1, y: 1 },
+                        internalModel: {
+                            coreModel: origGet().internalModel.coreModel,
+                            settings: { url: '/static/yui-lolita/yui-lolita.model3.json' },
+                        },
+                    };
+                    window.__stageCurrentModel = fallbackModel;
+                    window.live2dManager._lastLoadedModelPath = '/static/yui-lolita/yui-lolita.model3.json';
+                    return fallbackModel;
+                }
+                const model = await origLoad(cfg, opts);
+                window.__stageCurrentModel = model;
+                window.live2dManager._lastLoadedModelPath = cfg && cfg.url ? cfg.url : null;
+                return model;
+            };
+        }"""
+    )
+
+    # 1) Load first model successfully and verify preservePreviousUntilLoaded: true is passed
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(0).click()
+    page.wait_for_selector(".parameter-group:not(.parameter-group-empty) .parameter-slider.nk-slider")
+    assert page.evaluate("() => window.__loadOpts[0]?.preservePreviousUntilLoaded") is True
+
+    # 2) Stage unloads previous model and throws -> editor must clear loaded state and disable save/reset
+    page.evaluate("() => { window.__stageFailureMode = 'unload-then-throw'; }")
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function("() => document.getElementById('save-btn').disabled === true", timeout=5000)
+
+    cleared_after_unload = page.evaluate(
+        """() => ({
+            saveDisabled: document.getElementById('save-btn').disabled,
+            resetDisabled: document.getElementById('reset-all-btn').disabled,
+            hasLoadedClass: document.body.classList.contains('has-loaded-model'),
+            selectValue: document.getElementById('model-select').value,
+            categoryBarHidden: document.getElementById('parameter-category-bar').hidden,
+        })"""
+    )
+    assert cleared_after_unload == {
+        "saveDisabled": True,
+        "resetDisabled": True,
+        "hasLoadedClass": False,
+        "selectValue": "",
+        "categoryBarHidden": True,
+    }
+
+    # 3) Re-load mao_pro, then trigger silent fallback model return for yui_star -> must reject & disable save
+    page.evaluate("() => { window.__stageFailureMode = 'ok'; }")
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(0).click()
+    page.wait_for_selector(".parameter-group:not(.parameter-group-empty) .parameter-slider.nk-slider")
+
+    page.evaluate("() => { window.__stageFailureMode = 'silent-fallback'; }")
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function("() => document.getElementById('save-btn').disabled === true", timeout=5000)
+
+    cleared_after_fallback = page.evaluate(
+        """() => ({
+            saveDisabled: document.getElementById('save-btn').disabled,
+            resetDisabled: document.getElementById('reset-all-btn').disabled,
+            hasLoadedClass: document.body.classList.contains('has-loaded-model'),
+            selectValue: document.getElementById('model-select').value,
+        })"""
+    )
+    assert cleared_after_fallback == {
+        "saveDisabled": True,
+        "resetDisabled": True,
+        "hasLoadedClass": False,
+        "selectValue": "",
+    }
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_skips_empty_groups_and_preserves_selection_across_locale_switches(page: Page) -> None:
+    """Empty metadata groups must not render 0-count chips, and locale switches (including en->ja) must preserve selection."""
+    html = TEMPLATES.get_template("live2d_parameter_editor.html").render(static_asset_version="stellar-locale-keep")
+    params_with_empty_and_other = {
+        "success": True,
+        "parameters": [
+            {"id": "ParamEyeLOpen", "name": "Eye L_Open", "groupId": "ParamGroupEye"},
+            {"id": "ParamMouthForm", "name": "Mouth_Form", "groupId": "ParamGroupMouth"},
+            {"id": "ParamBlush", "name": "Blush", "groupId": "Other"},
+            {"id": "ParamGhostMissing", "name": "Ghost_Missing", "groupId": "ParamGroupGhost"},
+        ],
+        "parameter_groups": {
+            "ParamGroupEye": {"id": "ParamGroupEye", "name": "Eyes"},
+            "ParamGroupMouth": {"id": "ParamGroupMouth", "name": "Mouth"},
+            "ParamGroupGhost": {"id": "ParamGroupGhost", "name": "Ghost"},
+        },
+    }
+
+    def route_handler(route):
+        path = urlparse(route.request.url).path
+        if path == "/live2d_parameter_editor":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path.startswith("/static/"):
+            if path.endswith(".model3.json"):
+                route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(MOCK_MODEL_CONFIG))
+                return
+            if path in (
+                "/static/libs/live2dcubismcore.min.js",
+                "/static/libs/live2d.min.js",
+                "/static/libs/pixi.min.js",
+                "/static/libs/index.min.js",
+                "/static/live2d/live2d-init.js",
+            ):
+                route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=b"/* mocked */")
+                return
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                if mime.startswith("text/") or mime in ("application/javascript", "application/json", "image/svg+xml"):
+                    mime = f"{mime}; charset=utf-8"
+                route.fulfill(status=200, content_type=mime, body=asset.read_bytes())
+                return
+            route.fulfill(status=404, body=b"")
+            return
+        if path == "/api/live2d/models":
+            payload = MOCK_MODELS
+        elif path.startswith("/api/live2d/model_parameters/"):
+            payload = params_with_empty_and_other
+        elif path.startswith("/api/live2d/model_files/"):
+            payload = {"success": True, "files": ["mao_pro.model3.json"]}
+        elif path == "/api/config/steam_language":
+            payload = {"success": True, "steam_language": "english", "i18n_language": "en"}
+        else:
+            payload = {"success": True, "ok": True}
+        route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(payload, ensure_ascii=False))
+
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.add_init_script(
+        """
+        localStorage.setItem('neko-dark-mode', 'false');
+        localStorage.setItem('i18nextLng', 'en');
+        localStorage.setItem('neko_tutorial_parameter_editor', 'true');
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto("http://neko.test/live2d_parameter_editor", wait_until="domcontentloaded")
+    page.wait_for_function("() => window.i18next && window.i18next.isInitialized", timeout=10000)
+    page.wait_for_function("() => document.querySelectorAll('#model-select option').length >= 2", timeout=10000)
+    page.evaluate(MOCK_LIVE2D_MANAGER_PATCH)
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").first.click()
+    page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
+
+    # Ghost group with 0 matching parameters must not appear
+    en_chips = page.evaluate(
+        "() => Array.from(document.querySelectorAll('#parameter-category-tabs .l2d-category-chip')).map((c) => c.textContent.trim())"
+    )
+    assert "Ghost" not in en_chips, en_chips
+    assert "Other" in en_chips, en_chips
+
+    # Select 'Other' in en, then switch en -> ja: chip & heading must update to Japanese and stay selected
+    page.locator("#parameter-category-tabs .l2d-category-chip", has_text="Other").click()
+    page.evaluate(
+        """async () => {
+            await window.i18next.changeLanguage('ja');
+            document.documentElement.lang = 'ja';
+            window.dispatchEvent(new CustomEvent('localechange', { detail: { language: 'ja' } }));
+        }"""
+    )
+    ja_other = json.loads((ROOT / "static/locales/ja.json").read_text(encoding="utf-8"))["live2d"]["parameterEditor"]["other"]
+    ja_state = page.evaluate(
+        """() => {
+            const sel = document.querySelector('#parameter-category-tabs .l2d-category-chip[aria-selected="true"]');
+            const visibleGroup = Array.from(document.querySelectorAll('.parameter-group:not(.parameter-group-empty)')).find((g) => !g.hidden);
+            return {
+                selectedChip: sel ? sel.textContent.trim() : null,
+                visibleHeading: visibleGroup ? visibleGroup.querySelector('.group-header-text').textContent.trim() : null,
+            };
+        }"""
+    )
+    assert ja_state == {"selectedChip": ja_other, "visibleHeading": ja_other}, ja_state
+
+    # Switch to All mode, expand Mouth group, then switch ja -> zh-CN: All mode and expanded Mouth group must stay preserved
+    page.locator("#parameter-category-all").click()
+    page.locator(".parameter-group[data-group-name='Mouth'] .group-header").click()
+    page.evaluate(
+        """async () => {
+            await window.i18next.changeLanguage('zh-CN');
+            document.documentElement.lang = 'zh-CN';
+            window.dispatchEvent(new CustomEvent('localechange', { detail: { language: 'zh-CN' } }));
+        }"""
+    )
+    zh_all_state = page.evaluate(
+        """() => ({
+            allSelected: document.getElementById('parameter-category-all').getAttribute('aria-selected'),
+            expandedGroups: Array.from(document.querySelectorAll('.parameter-group.expanded:not(.parameter-group-empty)')).map((g) => g.dataset.groupName),
+        })"""
+    )
+    assert zh_all_state["allSelected"] == "true", zh_all_state
+    assert "嘴巴" in zh_all_state["expandedGroups"], zh_all_state
+
+
