@@ -37,13 +37,20 @@ try:
 except ImportError:  # pragma: no cover
     zmq = None
 
-from plugin.core.rpc import RpcPeer
-from plugin.settings import (
-    EXPORT_INLINE_BINARY_MAX_BYTES,
-    PLUGIN_LOG_CTX_STATUS_UPDATE,
-    PLUGIN_LOG_SYNC_CALL_WARNINGS,
-    SYNC_CALL_IN_HANDLER_POLICY,
+from plugin.core.child_settings import (
+    get_export_inline_binary_max_bytes,
+    get_message_plane_payload_max_bytes,
+    get_message_plane_validate_payload_bytes,
+    get_plugin_log_ctx_status_update,
+    get_plugin_log_sync_call_warnings,
+    get_sync_call_in_handler_policy,
 )
+from plugin.core.rpc import RpcPeer
+
+EXPORT_INLINE_BINARY_MAX_BYTES = get_export_inline_binary_max_bytes()
+PLUGIN_LOG_CTX_STATUS_UPDATE = get_plugin_log_ctx_status_update()
+PLUGIN_LOG_SYNC_CALL_WARNINGS = get_plugin_log_sync_call_warnings()
+SYNC_CALL_IN_HANDLER_POLICY = get_sync_call_in_handler_policy()
 
 if TYPE_CHECKING:
     # Used only for type annotations on PluginContext.app; importing at runtime would pull all of fastapi/starlette into every plugin subprocess.
@@ -1492,8 +1499,11 @@ class PluginContext:
             already returned ``{"submitted": True}``, so the author's only trace
             is a throttled line in someone else's log.  Measuring the same
             expression here turns that into a synchronous verdict the caller can
-            branch on.  Both processes import the constant from plugin.settings,
-            so the CONSTANT cannot drift apart -- but the OBJECT being measured
+            branch on.  The host reads the limit from plugin.settings and spawned
+            child processes resolve the same env-backed default via
+            plugin.core.child_settings (verified in lockstep by
+            test_child_import_hygiene.py), so the CONSTANT cannot drift apart --
+            but the OBJECT being measured
             can, and does: the host normalizes the record before it writes the
             plane (``_forward_message`` fills ``message_id`` / rewrites a
             non-string ``time``, and ``fast_mode`` sends a float timestamp the
@@ -1535,12 +1545,7 @@ class PluginContext:
             # close a silent-loss hole is not a trade that needs thinking about.
             if ormsgpack is None:
                 return None
-            from plugin.settings import (
-                MESSAGE_PLANE_PAYLOAD_MAX_BYTES,
-                MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES,
-            )
-
-            if not bool(MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES):
+            if not get_message_plane_validate_payload_bytes():
                 return None
             try:
                 size = len(ormsgpack.packb(payload))
@@ -1550,7 +1555,7 @@ class PluginContext:
             # setting the limit below this overhead does not make everything get rejected.
             limit = max(
                 1,
-                int(MESSAGE_PLANE_PAYLOAD_MAX_BYTES) - _HOST_ENVELOPE_HEADROOM_BYTES,
+                get_message_plane_payload_max_bytes() - _HOST_ENVELOPE_HEADROOM_BYTES,
             )
             if size <= limit:
                 return None

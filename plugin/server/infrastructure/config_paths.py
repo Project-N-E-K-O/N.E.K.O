@@ -7,16 +7,42 @@ from pathlib import Path
 from plugin.server.infrastructure.error_mapping import http_exception
 
 from plugin.core.plugin_layout import PluginLayout, resolve_plugin_layout
-from plugin.core.state import state
 from plugin.logging_config import get_logger
 from plugin.server.infrastructure.config_access import get_config_access
 from plugin.server.infrastructure.config_locking import get_plugin_update_lock
 from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
 from plugin.server.infrastructure.config_storage import atomic_write_bytes
 from plugin.server.infrastructure.config_toml import dump_toml_bytes
-from plugin.settings import PLUGIN_CONFIG_ROOTS
 
 logger = get_logger("server.infrastructure.config_paths")
+
+
+def _get_state():
+    bound = globals().get("state")
+    if bound is not None:
+        return bound
+    from plugin.core.state import state as _state
+
+    globals()["state"] = _state
+    return _state
+
+
+def _get_plugin_config_roots():
+    bound = globals().get("PLUGIN_CONFIG_ROOTS")
+    if bound is not None:
+        return bound
+    from plugin.settings import PLUGIN_CONFIG_ROOTS as _roots
+
+    globals()["PLUGIN_CONFIG_ROOTS"] = _roots
+    return _roots
+
+
+def __getattr__(name: str):
+    if name == "state":
+        return _get_state()
+    if name == "PLUGIN_CONFIG_ROOTS":
+        return _get_plugin_config_roots()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _registered_plugin_config_candidates(plugin_id: str) -> tuple[object, ...]:
@@ -26,15 +52,16 @@ def _registered_plugin_config_candidates(plugin_id: str) -> tuple[object, ...]:
     """
     candidates: list[object] = []
 
-    with state.acquire_plugins_read_lock():
-        meta = state.plugins.get(plugin_id)
+    current_state = _get_state()
+    with current_state.acquire_plugins_read_lock():
+        meta = current_state.plugins.get(plugin_id)
         if isinstance(meta, dict):
             candidates.append(meta.get("config_path"))
         elif meta is not None:
             candidates.append(getattr(meta, "config_path", None))
 
-    with state.acquire_plugin_hosts_read_lock():
-        host = state.plugin_hosts.get(plugin_id)
+    with current_state.acquire_plugin_hosts_read_lock():
+        host = current_state.plugin_hosts.get(plugin_id)
         if host is not None:
             candidates.append(getattr(host, "config_path", None))
     return tuple(candidates)
@@ -83,7 +110,7 @@ def _catalogs_for_configured_roots() -> list:
     from plugin import settings as _settings
     from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 
-    configured = tuple(Path(root).resolve(strict=False) for root in PLUGIN_CONFIG_ROOTS)
+    configured = tuple(Path(root).resolve(strict=False) for root in _get_plugin_config_roots())
     if not configured:
         return []
     builtin_default = Path(_settings.BUILTIN_PLUGIN_CONFIG_ROOT).resolve(strict=False)
@@ -157,7 +184,7 @@ def get_plugin_config_path(plugin_id: str) -> Path:
                 return config_file
 
     # Directory-name fallback for manifests whose [plugin].id differs from directory name.
-    for root in PLUGIN_CONFIG_ROOTS:
+    for root in _get_plugin_config_roots():
         config_file = root / plugin_id / "plugin.toml"
         try:
             resolved_path = config_file.resolve()
