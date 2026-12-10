@@ -87,6 +87,8 @@ export default {
     familiarsStatus: '代わりに用事を片づけ、迷ったら聞きに来ます',
     familiarsStatusOff: 'にゃんパワーはオフ。みんな眠っています',
     pluginsStatus: '{count} 個インストール済み、{running} 個が実行中',
+    pluginsStatusFailed: '{count} 個インストール済み、{running} 個が実行中、{failed} 個がエラーで停止',
+    pluginsHaveUpdates: '更新があります',
     knowledgeStatus: '会話中に彼女が調べられる資料',
     settingsStatus: '使い魔とプラグインの働き方',
     developerStatus: 'プラグイン作りと問題の調査に使うページ',
@@ -548,7 +550,7 @@ export default {
     updateAll: 'すべて更新',
     updateAllProgress: '更新中 {done}/{total}',
     updateSucceeded: '更新しました：{name}',
-    manualRequired: 'このプラグインはマーケットページから更新してください',
+    manualRequired: 'このプラグインは「マーケット」タブから更新してください',
     bundleUpgradeUnavailable: 'マーケットで上書き更新できるのは、プラグインが1つのパッケージだけです。',
     previewTitle: 'アップグレードのプレビュー',
     previewVersions: 'バージョン {from} → {to}',
@@ -567,7 +569,7 @@ export default {
     previewPythonMismatch: '新しいバージョンの Python 要件は {required} です。この端末の N.E.K.O は {current} を使用しています。',
     previewLockPythonUnknown: '依存関係のロックファイルにある Python の要件を確認できませんでした。',
     previewConfirm: 'アップグレードを確定',
-    previewUnavailable: 'このアップグレードはプレビューできません。マーケットページでリリースを確認できます。',
+    previewUnavailable: 'このアップグレードはプレビューできません。「マーケット」タブでリリースを確認できます。',
     previewExpired: 'プレビューの有効期限が切れました。もう一度更新を開始してください。',
     previewConfirmFailed: 'アップグレードを確定できませんでした。状態を確認してから再試行してください。',
   },
@@ -1407,28 +1409,24 @@ export default {
         body: 'SDK バージョン、プラグイン数、更新時間を見て、サービスが正常か確認できるよ。'
       },
       plugins: {
-        title: 'プラグイン一覧',
-        body: '起動、停止、設定、ログ確認は左側のプラグイン管理から入ってね。'
+        title: 'プラグイン',
+        body: 'プラグインの起動、停止、設定、ログの確認は、左側の「プラグイン」から入ってね。'
       },
       pluginWorkbench: {
-        title: 'プラグイン管理ワークベンチ',
-        body: 'ここではプラグインとアダプターをまとめて確認できるよ。'
+        title: 'インストール済みのプラグイン',
+        body: 'プラグインごとにカードが1枚。スイッチで使うかどうかを決めて、カードを押すと詳細が開くよ。'
       },
       pluginFilters: {
         title: '検索とフィルター',
-        body: '名前、状態、種類、詳細ルールでプラグインを絞り込めるよ。'
-      },
-      pluginLayout: {
-        title: '表示レイアウト',
-        body: 'リスト、1列、2列、コンパクト表示を画面に合わせて切り替えられるよ。'
+        body: '名前でプラグインを検索できて、その横で状態ごとに絞り込めるよ。数が増えてきたときに便利だにゃ。'
       },
       pluginContextMenu: {
-        title: '右クリック操作',
-        body: '右クリックで詳細、設定、ログを開いたり、起動・停止・再読み込みができるよ。'
+        title: 'その他の操作',
+        body: 'カードの「その他」ボタン（またはカードを右クリック）で、詳細・設定・ログを開いたり、起動・停止・リロードができるよ。'
       },
       packageManager: {
-        title: 'パッケージ作成',
-        body: 'パッケージ作成では現在の絞り込みや選択を使って、ビルド、検査、検証、インストールができるよ。'
+        title: 'パッケージング',
+        body: 'ここでプラグインを選んで、プラグインパッケージのビルド、検査、検証、インストールができるよ。'
       },
       packageOperations: {
         title: 'パッケージ作成操作',

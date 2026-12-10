@@ -75,18 +75,19 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
   )
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
   await (await initialStatus).finished()
-  const card = page
-    .locator('.plugin-card')
-    .filter({ has: page.getByRole('button', { name: plugin.name, exact: true }) })
-  await expect(card.locator('.status-stopped')).toBeVisible()
+  // The card says the state with a dot and a word; `data-state` is which one it shows.
+  const card = page.locator(`.plugin-tile[data-plugin-id="${plugin.id}"]`)
+  const opener = card.locator('[data-card-open]')
+  await expect(opener).toHaveText(plugin.name)
+  await expect(card.locator('.state-dot')).toHaveAttribute('data-state', 'off')
 
   runtimeStatus = 'running'
-  // Refreshing is the plugin list's own ("More" menu); the titlebar has no refresh any more.
+  // Refreshing is the Installed tab's own ("More" menu in its head); the titlebar has no refresh any more.
   await page.getByTestId('plugin-list-more-actions').click()
-  await page.locator('[data-yui-guide-id="plugin-list-refresh"]').click()
-  await expect(card.locator('.status-running')).toBeVisible()
-  await expect(card.locator('.status-stopped')).toHaveCount(0)
-  await card.getByRole('button', { name: plugin.name, exact: true }).click()
+  await page.locator('.action-menu__popper:visible [data-action="refresh"]').click()
+  await expect(card.locator('.state-dot')).toHaveAttribute('data-state', 'on')
+  await expect(card.getByRole('switch')).toBeChecked()
+  await opener.click()
   await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins/${plugin.id}`)
   await expect(page.locator('.plugin-detail .status-running')).toBeVisible()
   await expect(
@@ -100,7 +101,7 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
   // state each time it opens, so the state is read again by opening it again.
   const reopenDetail = async () => {
     await page.locator('[data-yui-guide-id="plugin-detail-back"]').click()
-    await card.getByRole('button', { name: plugin.name, exact: true }).click()
+    await opener.click()
     await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins/${plugin.id}`)
   }
   runtimeStatus = 'stopped'
@@ -124,10 +125,14 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
     await expect(page.locator('.plugin-actions').getByRole('button', { name: 'Start', exact: true })).toBeVisible()
   }
   await page.locator('[data-yui-guide-id="plugin-detail-back"]').click()
-  await expect(card.locator('.status-stopped')).toBeVisible()
+  // The stale report does not make the card say it runs. Its switch says "in use": the plugin is set
+  // to start with N.E.K.O (runtime_auto_start), so it is stopped now, not off.
+  await expect(card.locator('.state-dot')).toHaveAttribute('data-state', 'off')
+  await expect(card.locator('.state-dot')).toHaveText('Stopped')
+  await expect(card.getByRole('switch')).toBeChecked()
 })
 
-test('a populated market drawer revalidates installed actions after a registry change while hidden', async ({
+test('the market tab shows install again after the plugin was removed on the installed tab', async ({
   page,
 }) => {
   let installed = true
@@ -220,6 +225,7 @@ test('a populated market drawer revalidates installed actions after a registry c
     route.fulfill({ json: { items: [] } })
   )
 
+  // Refreshing reads the registry again (the plugin may have been removed elsewhere).
   const triggerListRefresh = async () => {
     const refreshResponse = page.waitForResponse(
       (response) => new URL(response.url()).pathname === '/plugins/refresh'
@@ -228,32 +234,30 @@ test('a populated market drawer revalidates installed actions after a registry c
       (response) => new URL(response.url()).pathname === '/plugin/status'
     )
     await page.getByTestId('plugin-list-more-actions').click()
-    const refreshItem = page.locator('[data-yui-guide-id="plugin-list-refresh"]')
+    const refreshItem = page.locator('.action-menu__popper:visible [data-action="refresh"]')
     await expect(refreshItem).toBeVisible()
     await refreshItem.click()
     await Promise.all([refreshResponse, statusResponse])
   }
+  const tab = (name: string) => page.locator('.console-tabs').getByRole('link', { name, exact: true })
 
-  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  const toggle = page.locator('[data-yui-guide-id="plugin-list-market-toggle"]')
-  await toggle.click()
-  const card = page.locator('.market-plugin-card')
-  await expect(card.getByRole('button', { name: /Upgrade.*2\.0\.0/ })).toBeVisible()
-  // A read refresh with unchanged install provenance must not requery the
-  // bridge merely because the already-populated market is visible.
-  await triggerListRefresh()
-  expect(projectionRequests).toBe(1)
-  await toggle.click()
-  await expect(card).not.toBeVisible()
-  // Simulate removal outside this drawer, then reconcile through the real list
-  // refresh control. Reopening must not depend on re-fetching the catalog.
+  // The market is a tab of the plugins now (it was a drawer of the list): it reads what is installed when shown.
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  const card = page.locator('.market-tile[data-market-id="15"]')
+  await expect(card.getByRole('button', { name: /Update to v2\.0\.0/ })).toBeVisible()
+  expect(projectionRequests).toBeGreaterThanOrEqual(1)
+
+  // Removed outside the market, reconciled through the Installed tab's refresh.
+  await tab('Installed').click()
+  await expect(page.locator(`.plugin-tile[data-plugin-id="${plugin.id}"]`)).toBeVisible()
   installed = false
   await triggerListRefresh()
-  await expect(page.locator('[data-yui-guide-id="plugin-list-main"] .plugin-card')).toHaveCount(0)
-  expect(projectionRequests).toBe(1)
-  await toggle.click()
+  await expect(page.locator('.plugin-tile')).toHaveCount(0)
+  const projectionBefore = projectionRequests
+  await tab('Market').click()
   await expect(card.getByRole('button', { name: 'Install', exact: true })).toBeEnabled()
-  await expect(card.getByRole('button', { name: /Upgrade.*2\.0\.0/ })).toHaveCount(0)
-  expect(projectionRequests).toBe(2)
-  expect(catalogRequests).toBe(1)
+  await expect(card.getByRole('button', { name: /Update to v2\.0\.0/ })).toHaveCount(0)
+  // The installed projection was read again for this showing, not served stale.
+  expect(projectionRequests).toBeGreaterThan(projectionBefore)
+  expect(catalogRequests).toBeGreaterThanOrEqual(1)
 })

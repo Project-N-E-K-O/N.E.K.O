@@ -114,7 +114,7 @@ describe('the console page', () => {
   })
 
   it('counts the plugins once both what is installed and what runs were read', async () => {
-    let root = await mount('/market')
+    let root = await mount('/plugins')
     expect(root.querySelector('.console-head__title')?.textContent).toBe('nav.pluginsSection')
     expect(root.querySelector('[data-testid="console-status"]')).toBeNull()
     cleanup()
@@ -128,8 +128,44 @@ describe('the console page', () => {
     })
     expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe('console.pluginsStatus {"count":3,"running":2}')
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-tab')).toBe('privacy')
-    // The plugins keep the whole width on every tab, so their head does not move between them.
-    expect(root.querySelector('.console-page--wide')).not.toBeNull()
+    // The plugins are on the stage like every entry, so their head lines up with the others'.
+    expect(root.querySelector('.console-page--staged')).not.toBeNull()
+    expect(root.querySelector('.console-page--wide')).toBeNull()
+  })
+
+  it('adds the plugins that stopped by an error to the count, and says nothing on the market', async () => {
+    const plugins = () => {
+      const store = usePluginStore()
+      store.pluginSummaries = [
+        { id: 'a', type: 'plugin', status: 'running' }, { id: 'b', type: 'plugin', status: 'crashed' },
+        { id: 'c', type: 'plugin', status: 'load_failed' }, { id: 'd', type: 'plugin', status: 'stopped' },
+      ] as never
+      store.pluginSummarySnapshotLoaded = true
+      store.pluginStatusSnapshotLoaded = true
+    }
+    let root = await mount('/plugins', plugins)
+    expect(root.querySelector('[data-testid="console-status"]')?.textContent)
+      .toBe('console.pluginsStatusFailed {"count":4,"running":1,"failed":2}')
+    cleanup()
+    root = await mount('/market', plugins)
+    expect(root.querySelector('[data-testid="console-status"]')).toBeNull()
+  })
+
+  it('puts the tab’s own buttons in the head, and none on a tab without them', async () => {
+    let root = await mount('/plugins')
+    expect(root.querySelector('.console-head__actions')?.getAttribute('data-head-actions')).toBe('installed')
+    cleanup()
+    root = await mount('/market')
+    expect(root.querySelector('.console-head__actions')?.getAttribute('data-head-actions')).toBe('market')
+    cleanup()
+    // The place stays (a page may teleport its buttons there), empty and hidden.
+    root = await mount('/plugins/_privacy')
+    expect(root.querySelector('.console-head__actions')?.hasAttribute('data-head-actions')).toBe(false)
+    expect(root.querySelector('.console-head__actions')?.children).toHaveLength(0)
+    cleanup()
+    root = await mount('/familiars/commissions')
+    expect(root.querySelector('.console-head__actions')?.hasAttribute('data-head-actions')).toBe(false)
+    expect(root.querySelector('.console-head__actions')?.children).toHaveLength(0)
   })
 
   it('shows no row of tabs for an entry of one page', async () => {

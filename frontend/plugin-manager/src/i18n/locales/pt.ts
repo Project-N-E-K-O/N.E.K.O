@@ -87,6 +87,8 @@ export default {
     familiarsStatus: 'Fazem as coisas por você e perguntam quando têm dúvida',
     familiarsStatusOff: 'NekoPower está desativado: todos estão dormindo',
     pluginsStatus: '{count} instalados, {running} em execução',
+    pluginsStatusFailed: '{count} instalados, {running} em execução, {failed} parados por um erro',
+    pluginsHaveUpdates: 'há atualizações',
     knowledgeStatus: 'O que ela pode consultar enquanto conversa com você',
     settingsStatus: 'Como os familiares e os plugins trabalham',
     developerStatus: 'Páginas para criar plugins e investigar problemas',
@@ -548,7 +550,7 @@ export default {
     updateAll: 'Atualizar tudo',
     updateAllProgress: 'Atualizando {done}/{total}',
     updateSucceeded: 'Atualizado: {name}',
-    manualRequired: 'Atualize este plugin na página do mercado',
+    manualRequired: 'Atualize este plugin na aba “Mercado”',
     bundleUpgradeUnavailable: 'O mercado só pode atualizar no mesmo local pacotes com um único plugin.',
     previewTitle: 'Prévia da atualização',
     previewVersions: 'Versão {from} → {to}',
@@ -567,7 +569,7 @@ export default {
     previewPythonMismatch: 'A nova versão declara Python {required}. Neste dispositivo, o N.E.K.O usa {current}.',
     previewLockPythonUnknown: 'Não foi possível verificar o requisito do Python no arquivo de bloqueio de dependências.',
     previewConfirm: 'Confirmar atualização',
-    previewUnavailable: 'A prévia desta atualização está indisponível. Consulte a versão na página do mercado.',
+    previewUnavailable: 'A prévia desta atualização está indisponível. Consulte a versão na aba “Mercado”.',
     previewExpired: 'A prévia expirou. Inicie a atualização de novo para revisá-la.',
     previewConfirmFailed: 'Não foi possível confirmar a atualização. Verifique o estado e tente novamente.',
   },
@@ -1407,28 +1409,24 @@ export default {
         body: 'Aqui você vê a versão do SDK, a contagem de plugins e a hora da atualização para confirmar que o serviço está saudável.'
       },
       plugins: {
-        title: 'Lista de plugins',
-        body: 'Entre em Plugins à esquerda para iniciar, parar, configurar plugins ou verificar logs.'
+        title: 'Plugins',
+        body: 'Entre em “Plugins” à esquerda para iniciar, parar ou configurar plugins, ou para verificar os logs deles.'
       },
       pluginWorkbench: {
-        title: 'Área de plugins',
-        body: 'Aqui ficam plugins e adaptadores para a gestão do dia a dia.'
+        title: 'Plugins instalados',
+        body: 'Um cartão por plugin: o interruptor decide se ele é usado, e o cartão abre os detalhes.'
       },
       pluginFilters: {
         title: 'Busca e filtros',
-        body: 'Filtre por nome, estado, tipo ou regras avançadas quando a lista ficar grande.'
-      },
-      pluginLayout: {
-        title: 'Layout da visualização',
-        body: 'Alterne entre lista, uma coluna, duas colunas e modo compacto conforme sua tela.'
+        body: 'Busque plugins pelo nome e, logo ao lado, filtre por estado quando a lista ficar grande.'
       },
       pluginContextMenu: {
-        title: 'Ações com clique direito',
-        body: 'Clique com o botão direito em um plugin para abrir detalhes, configuração, logs ou ações comuns.'
+        title: 'Mais ações',
+        body: 'O botão “Mais” de um cartão (ou um clique direito nele) abre detalhes, configuração e logs, e permite iniciar, parar ou recarregar o plugin.'
       },
       packageManager: {
-        title: 'Empacotamento de plugins',
-        body: 'Reutiliza filtros e seleção atuais para construir, inspecionar, verificar ou instalar.'
+        title: 'Empacotamento',
+        body: 'Escolha plugins aqui para construir, inspecionar, verificar e instalar pacotes de plugins.'
       },
       packageOperations: {
         title: 'Operações de empacotamento',

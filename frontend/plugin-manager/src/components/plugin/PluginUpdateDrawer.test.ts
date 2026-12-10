@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 
-import PluginUpdateFloatWindow from './PluginUpdateFloatWindow.vue'
+import PluginUpdateDrawer from './PluginUpdateDrawer.vue'
 import type { MarketUpdateCandidate, usePluginUpdatesStore } from '@/stores/pluginUpdates'
 import type { MarketUpgradePreview } from '@/stores/marketInstallTask'
 
@@ -42,6 +42,10 @@ const installTask = reactive({
 })
 vi.mock('@/stores/marketInstallTask', () => ({
   useMarketInstallTaskStore: () => installTask,
+}))
+// The empty state's sleeping familiar loads its art on demand; its words are what matter here.
+vi.mock('@/components/console/ConsoleEmpty.vue', () => ({
+  default: defineComponent({ props: ['text'], setup: (props) => () => h('p', { class: 'stub-empty' }, props.text) }),
 }))
 
 function candidate(overrides: Partial<MarketUpdateCandidate> = {}): MarketUpdateCandidate {
@@ -107,58 +111,23 @@ function makeStore(overrides: Partial<FakeUpdatesStore> = {}): FakeUpdatesStore 
 
 let cleanup = () => {}
 
-/** happy-dom has no layout, so the drag maths is pinned to explicit geometry:
- *  a 380px-wide window anchored under a 92px-tall app header. */
-const FLOAT_HEIGHT = 247
-const PARENT_LEFT = 220
-const PARENT_TOP = 38
-
-function stubGeometry(
-  el: HTMLElement,
-  geometry: { left: number; top: number; width: number; headerBottom: number },
-): void {
-  el.getBoundingClientRect = () => ({
-    x: geometry.left,
-    y: geometry.top,
-    left: geometry.left,
-    top: geometry.top,
-    right: geometry.left + geometry.width,
-    bottom: geometry.top + FLOAT_HEIGHT,
-    width: geometry.width,
-    height: FLOAT_HEIGHT,
-    toJSON: () => ({}),
-  }) as DOMRect
-  Object.defineProperty(el, 'offsetLeft', {
-    value: geometry.left - PARENT_LEFT,
-    configurable: true,
-  })
-  Object.defineProperty(el, 'offsetTop', {
-    value: geometry.top - PARENT_TOP,
-    configurable: true,
-  })
-  Object.defineProperty(el, 'offsetParent', {
-    value: {
-      getBoundingClientRect: () => ({ bottom: geometry.headerBottom }),
-    },
-    configurable: true,
-  })
-}
-
-function floatElement(root: Element): HTMLElement {
-  const el = root.querySelector('[data-yui-guide-id="plugin-update-float"]')
-  expect(el).not.toBeNull()
-  return el as HTMLElement
-}
-
-function pointer(type: string, init: PointerEventInit): PointerEvent {
-  return new PointerEvent(type, { bubbles: true, cancelable: true, ...init })
-}
-
 function mount() {
   const root = document.createElement('div')
   document.body.append(root)
-  const app = createApp(PluginUpdateFloatWindow)
+  const app = createApp(PluginUpdateDrawer)
   app.component('ElIcon', defineComponent({ setup: (_, { slots }) => () => h('span', slots.default?.()) }))
+  // The drawer's layer: its content is there while it is open, gone while closed.
+  app.component('ElDrawer', defineComponent({
+    props: { modelValue: Boolean, closeOnClickModal: Boolean, beforeClose: Function },
+    emits: ['update:modelValue'],
+    setup: (props, { slots, emit }) => () => (props.modelValue
+      ? h('div', { class: 'stub-drawer', 'data-close-on-click-modal': String(props.closeOnClickModal) }, [
+        // Esc, as Element Plus handles it: through `before-close`.
+        h('button', { 'data-testid': 'stub-esc', onClick: () => (props.beforeClose ? props.beforeClose(() => emit('update:modelValue', false)) : emit('update:modelValue', false)) }),
+        slots.default?.(),
+      ])
+      : null),
+  }))
   app.component('ElTag', defineComponent({
     setup: (_, { slots }) => () => h('span', { class: 'stub-tag' }, slots.default?.()),
   }))
@@ -193,7 +162,7 @@ afterEach(() => {
   cleanup = () => {}
 })
 
-describe('plugin update float window', () => {
+describe('the list of updates (a drawer)', () => {
   it('only shows progress for a task this popup owns', () => {
     installTask.task = { task_id: 't', status: 'downloading', stage: 'download' }
     installTask.owner = 'panel'
@@ -205,7 +174,7 @@ describe('plugin update float window', () => {
     root = mount()
     // The progress component is stubbed out by the mocked store module, so
     // assert on the panel wrapper this component owns.
-    expect(root.querySelector('.update-float__progress-panel')).not.toBeNull()
+    expect(root.querySelector('.update-list__progress')).not.toBeNull()
 
     installTask.task = null
     installTask.owner = null
@@ -226,8 +195,8 @@ describe('plugin update float window', () => {
     expect(text(root)).toContain('plugins.installSource.channelLabels.beta')
     expect(text(root)).toContain('1.0.0')
     expect(text(root)).toContain('2.0.0')
-    // Title carries the count.
-    expect(text(root)).toContain('pluginUpdates.titleWithCount')
+    // The line under the title carries the count.
+    expect(root.querySelector('[data-testid="plugin-update-sub"]')?.textContent).toBe('updates.sub')
   })
 
   it('says everything is up to date only when nothing was left unchecked', () => {
@@ -573,8 +542,7 @@ describe('plugin update float window', () => {
   it('locks the header refresh while a check or upgrade is running', async () => {
     const store = makeStore({ candidates: [candidate()] })
     const root = mount()
-    const refresh = () => [...root.querySelectorAll('.update-float__icon-btn')]
-      .find((button) => (button as HTMLElement).title === 'pluginUpdates.refresh') as HTMLButtonElement
+    const refresh = () => root.querySelector('[data-testid="plugin-update-recheck"]') as HTMLButtonElement
 
     expect(refresh().disabled).toBe(false)
 
@@ -592,9 +560,8 @@ describe('plugin update float window', () => {
     const store = makeStore({ candidates: [candidate()] })
     const root = mount()
 
-    const close = [...root.querySelectorAll('.update-float__icon-btn')]
-      .find((button) => (button as HTMLElement).title === 'pluginUpdates.close')
-    expect(close).toBeDefined()
+    const close = root.querySelector('[data-drawer-close]')
+    expect(close).not.toBeNull()
     ;(close as HTMLButtonElement).click()
     await nextTick()
 
@@ -605,155 +572,37 @@ describe('plugin update float window', () => {
     const store = makeStore({ candidates: [candidate()] })
     const root = mount()
 
-    const refresh = [...root.querySelectorAll('.update-float__icon-btn')]
-      .find((button) => (button as HTMLElement).title === 'pluginUpdates.refresh')
-    expect(refresh).toBeDefined()
+    const refresh = root.querySelector('[data-testid="plugin-update-recheck"]')
+    expect(refresh).not.toBeNull()
     ;(refresh as HTMLButtonElement).click()
     await nextTick()
 
     expect(store.check).toHaveBeenCalledWith({ force: true })
   })
-})
 
-describe('plugin update float window — drag', () => {
-  const GEOMETRY = { left: 500, top: 101, width: 380, headerBottom: 92 }
-
-  function mountedWithGeometry() {
-    makeStore({ candidates: [candidate()] })
-    const root = mount()
-    const el = floatElement(root)
-    stubGeometry(el, GEOMETRY)
-    return { root, el, header: el.querySelector('.update-float__header') as HTMLElement }
-  }
-
-  function drag(header: HTMLElement, from: [number, number], to: [number, number]) {
-    header.dispatchEvent(pointer('pointerdown', { pointerId: 7, button: 0, clientX: from[0], clientY: from[1] }))
-    window.dispatchEvent(pointer('pointermove', { pointerId: 7, clientX: to[0], clientY: to[1] }))
-  }
-
-  it('starts anchored, without any inline position', () => {
-    const { el } = mountedWithGeometry()
-    expect(el.style.left).toBe('')
-    expect(el.style.top).toBe('')
-    expect(el.style.right).toBe('')
-  })
-
-  it('follows the pointer once the header is dragged', async () => {
-    const { el, header } = mountedWithGeometry()
-
-    drag(header, [520, 120], [440, 220]) // dx -80, dy +100
-    await nextTick()
-
-    // offsetLeft 280 → 280 + (420 - 500) = 200; offsetTop 63 → 63 + (201 - 101) = 163
-    expect(el.style.left).toBe('200px')
-    expect(el.style.top).toBe('163px')
-    expect(el.style.right).toBe('auto')
-  })
-
-  it('returns to the anchored corner when the viewport is resized', async () => {
-    const { el, header } = mountedWithGeometry()
-
-    drag(header, [520, 120], [440, 220])
-    window.dispatchEvent(pointer('pointerup', { pointerId: 7 }))
-    await nextTick()
-    expect(el.style.left).toBe('200px')
-
-    // Regression guard: offsets were only clamped while dragging, so a shrunk
-    // app window could leave the popup (and its close button) off-screen.
-    window.dispatchEvent(new Event('resize'))
-    await nextTick()
-    expect(el.style.left).toBe('')
-    expect(el.style.top).toBe('')
-  })
-
-  it('ends a drag in progress when the viewport is resized', async () => {
-    const { el, header } = mountedWithGeometry()
-
-    drag(header, [520, 120], [440, 220])
-    await nextTick()
-    expect(el.style.left).toBe('200px')
-
-    // Bounds were measured against the old viewport: the drag must stop and
-    // the window return to its anchor, not keep following stale limits.
-    window.dispatchEvent(new Event('resize'))
-    window.dispatchEvent(pointer('pointermove', { pointerId: 7, clientX: 300, clientY: 220 }))
-    await nextTick()
-    expect(el.style.left).toBe('')
-    expect(el.style.top).toBe('')
-  })
-
-  it('never lets the window be dragged over the app header', async () => {
-    const { el, header } = mountedWithGeometry()
-
-    drag(header, [520, 120], [520, -400])
-    await nextTick()
-
-    // Clamped to the header's bottom edge (92) → 63 + (92 - 101) = 54, i.e. the
-    // header's own height, so the titlebar controls stay reachable.
-    expect(el.style.top).toBe('54px')
-  })
-
-  it('keeps a sliver of the window inside the viewport', async () => {
-    const { el, header } = mountedWithGeometry()
-
-    header.dispatchEvent(pointer('pointerdown', { pointerId: 7, button: 0, clientX: 520, clientY: 120 }))
-    window.dispatchEvent(pointer('pointermove', { pointerId: 7, clientX: -9000, clientY: 120 }))
-    await nextTick()
-
-    // Left edge pinned to the 8px viewport inset: 280 + (8 - 500) = -212.
-    expect(el.style.left).toBe('-212px')
-  })
-
-  it('ignores a drag started on the header buttons', async () => {
-    const { el, header } = mountedWithGeometry()
-    const refresh = header.querySelector('.update-float__icon-btn') as HTMLElement
-
-    refresh.dispatchEvent(pointer('pointerdown', { pointerId: 9, button: 0, clientX: 520, clientY: 120 }))
-    window.dispatchEvent(pointer('pointermove', { pointerId: 9, clientX: 300, clientY: 400 }))
-    await nextTick()
-
-    expect(el.style.left).toBe('')
-    expect(el.style.top).toBe('')
-  })
-
-  it('ignores right-click and stops tracking once the pointer is released', async () => {
-    const { el, header } = mountedWithGeometry()
-
-    drag(header, [520, 120], [440, 220])
-    await nextTick()
-    expect(el.style.left).toBe('200px')
-
-    window.dispatchEvent(pointer('pointerup', { pointerId: 7, clientX: 440, clientY: 220 }))
-    await nextTick()
-
-    // A second pointermove after release must not move the window any further.
-    window.dispatchEvent(pointer('pointermove', { pointerId: 7, clientX: 900, clientY: 700 }))
-    await nextTick()
-    expect(el.style.left).toBe('200px')
-
-    header.dispatchEvent(pointer('pointerdown', { pointerId: 11, button: 2, clientX: 400, clientY: 200 }))
-    await nextTick()
-    expect(el.style.left).toBe('200px')
-  })
-
-  it('returns to the anchored corner when the popup is reopened', async () => {
+  it('is not closed by a click beside it, and Esc waits while updates or a preview are under way', async () => {
     const store = makeStore({ candidates: [candidate()] })
     const root = mount()
-    const el = floatElement(root)
-    stubGeometry(el, GEOMETRY)
-    const header = el.querySelector('.update-float__header') as HTMLElement
+    expect(root.querySelector('.stub-drawer')?.getAttribute('data-close-on-click-modal')).toBe('false')
 
-    drag(header, [520, 120], [440, 220])
+    store.batchRunning = true
     await nextTick()
-    expect(el.style.left).toBe('200px')
+    ;(root.querySelector('[data-testid="stub-esc"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(store.closePopup).not.toHaveBeenCalled()
 
-    store.popupOpen = false
+    store.batchRunning = false
+    installTask.upgradePreview = { current_version: '1.0.0', target_version: '1.1.0' } as MarketUpgradePreview
     await nextTick()
-    store.popupOpen = true
+    ;(root.querySelector('[data-testid="stub-esc"]') as HTMLButtonElement).click()
     await nextTick()
+    expect(store.closePopup).not.toHaveBeenCalled()
 
-    const reopened = floatElement(root)
-    expect(reopened.style.left).toBe('')
-    expect(reopened.style.top).toBe('')
+    installTask.upgradePreview = null
+    await nextTick()
+    ;(root.querySelector('[data-testid="stub-esc"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(store.closePopup).toHaveBeenCalledTimes(1)
   })
 })
+
