@@ -338,6 +338,39 @@ def test_nested_scrollers_each_get_their_own_edge(spage: Page) -> None:
 
 
 @pytest.mark.frontend
+def test_wheel_on_a_thumb_at_its_limit_moves_on_to_the_outer_scroller(spage: Page) -> None:
+    # The wheel over a thumb is handed to the scroller under it, which scrolls by script, and a
+    # scroll by script never chains outward by itself. What the inner one cannot take goes on to
+    # the next ancestor that can scroll, unless the inner one says overscroll-behavior: contain.
+    _install(spage, NESTED)
+    spage.evaluate("() => { const i = document.getElementById('inner'); i.scrollTop = i.scrollHeight; }")
+    spage.mouse.move(200, 400)
+    spage.wait_for_timeout(FADE_MS)
+
+    def wheel_on_thumb() -> None:
+        thumb = spage.locator(".nk-floatbar--y .nk-floatbar__thumb").bounding_box()
+        spage.mouse.move(thumb["x"] + thumb["width"] / 2, thumb["y"] + thumb["height"] / 2)
+        spage.wait_for_timeout(200)
+        spage.mouse.wheel(0, 120)
+        spage.wait_for_timeout(200)
+
+    wheel_on_thumb()
+    after = spage.evaluate("() => [document.getElementById('inner').scrollTop, document.getElementById('outer').scrollTop]")
+    assert after[1] > 0
+    spage.evaluate("() => { document.getElementById('outer').scrollTop = 0;"
+                   " document.getElementById('inner').style.overscrollBehavior = 'contain'; }")
+    # The outer one was just scrolled by the user's wheel: for a moment its thumb is the one shown.
+    # Let that moment pass so the thumb under the pointer is the inner one again.
+    spage.wait_for_timeout(2200)
+    spage.mouse.move(200, 400)
+    spage.wait_for_timeout(FADE_MS)
+    assert spage.evaluate("() => { const r = document.querySelector('.nk-floatbar--y').getBoundingClientRect();"
+                          " return Math.abs(r.right - document.getElementById('inner').getBoundingClientRect().right) < 1; }")
+    wheel_on_thumb()
+    assert spage.evaluate("document.getElementById('outer').scrollTop") == 0
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize(("theme", "palette"), [("light", None), ("dark", None), ("dark", "blackgold")])
 def test_thumb_colours_come_from_the_theme_variables(spage: Page, theme: str, palette: str | None) -> None:
     _install(spage, BOX, theme=theme, palette=palette)

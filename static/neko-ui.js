@@ -1571,7 +1571,7 @@
             let dy = event.deltaY * unit;
             // 横着的那条上竖着滚，当成横着滚
             if (axis === 'x' && !dx) { dx = dy; dy = 0; }
-            target.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+            floatbarWheelChain(target, dx, dy);
         }, { passive: false });
         // 拖着的时候指针被滑块捕获；移动和松开在 window 的捕获阶段听（见 installFloatbars），这里只管捕获丢了的情况
         thumb.addEventListener('lostpointercapture', () => floatbarEndDrag(bar));
@@ -1581,6 +1581,28 @@
 
     // 不在 pointerdown 上 preventDefault：那样浏览器就不再发按着键的 mousemove，
     // 桌面壳靠它认出「正在拖」，拖出面板时才不会半路把窗口切成鼠标穿透。不选中文字、不抢焦点由 mousedown 上的 preventDefault 管
+    // 滑块上的滚轮：先给它下面那一块，那一块滚到头、用不完的往外传给下一个还能滚的祖先（程序滚动不会自己往外传）；
+    // 写了 overscroll-behavior: contain / none 的到它为止，和浏览器自己的规矩一样
+    function floatbarWheelChain(start, dx, dy) {
+        const viewport = floatbarViewport();
+        let el = start;
+        while (el && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
+            const style = getComputedStyle(el);
+            const top = el.scrollTop;
+            const left = el.scrollLeft;
+            const moveY = dy && floatbarCanScroll(el, 'y') ? dy : 0;
+            const moveX = dx && floatbarCanScroll(el, 'x') ? dx : 0;
+            if (moveX || moveY) el.scrollBy({ left: moveX, top: moveY, behavior: 'instant' });
+            dy -= el.scrollTop - top;
+            dx -= el.scrollLeft - left;
+            if (/contain|none/.test(style.overscrollBehaviorY || '')) dy = 0;
+            if (/contain|none/.test(style.overscrollBehaviorX || '')) dx = 0;
+            if (el === viewport) break;
+            // 固定定位的那一层往外就是整页
+            el = style.position === 'fixed' ? viewport : (el.parentElement || viewport);
+        }
+    }
+
     function floatbarStartDrag(bar, event) {
         const target = bar.target;
         if (!target || !bar.geo || event.button !== 0) return;
