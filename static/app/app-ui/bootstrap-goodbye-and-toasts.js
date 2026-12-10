@@ -1266,11 +1266,9 @@ I.mod = window.appUi;
             overlay.className = 'modal-overlay';
             overlay.style.cssText = `
                 position: fixed; inset: 0;
-                background: rgba(0,0,0,0.55);
                 z-index: 2147483647;
                 display: flex; align-items: center; justify-content: center;
                 pointer-events: auto;
-                animation: pnOverlayIn 0.25s ease;
             `;
 
             const box = document.createElement('div');
@@ -1278,97 +1276,86 @@ I.mod = window.appUi;
             box.setAttribute('aria-modal', 'true');
             box.setAttribute('aria-label', survey.title || 'Survey');
             box.tabIndex = -1;
-            box.className = 'survey-modal-box';
-            box.style.cssText = `
-                position: relative;
-                background: linear-gradient(180deg, #fffafd 0%, #f1f8ff 100%);
-                color: #334155;
-                border: 1px solid rgba(255,255,255,0.92);
-                border-radius: 26px;
-                padding: 26px 28px 22px;
-                width: min(560px, calc(100vw - 44px));
-                max-height: min(86vh, 760px);
-                box-sizing: border-box;
-                box-shadow: 0 24px 70px rgba(92,132,184,0.28), inset 0 1px 0 rgba(255,255,255,0.95);
-                text-align: left;
-                pointer-events: auto;
-                display: flex;
-                flex-direction: column;
-                align-items: stretch;
-                animation: pnBoxIn 0.3s ease;
-            `;
+            box.className = 'survey-modal-box nk nk-surface-enter nk-shell-enter';
 
             // 标题（钉在顶部，不随正文滚动）
             const head = document.createElement('div');
-            head.style.cssText = 'margin:0 0 14px;flex-shrink:0;';
+            head.className = 'survey-modal-head nk-streak-enter';
+            const titleStar = document.createElement('span');
+            titleStar.className = 'nk-star nk-star--mark nk-star--idle';
+            titleStar.setAttribute('aria-hidden', 'true');
             const h2 = document.createElement('h2');
+            h2.className = 'survey-modal-title';
             h2.textContent = survey.title || _surveyText('survey.title', '问卷调查');
-            h2.style.cssText = 'margin:0;color:#334155;font-size:21px;line-height:1.3;font-weight:800;';
+            head.appendChild(titleStar);
             head.appendChild(h2);
 
             // 题目滚动区
             const form = document.createElement('form');
-            form.className = 'survey-modal-form';
-            form.style.cssText = [
-                'display:flex', 'flex-direction:column', 'gap:18px',
-                'flex:1 1 auto', 'min-height:0', 'overflow-y:auto', 'overflow-x:hidden',
-                'padding:4px 8px 4px 2px', 'margin:0',
-                'scrollbar-width:thin',
-                'scrollbar-color:rgba(148,163,184,0.55) transparent',
-            ].join(';');
+            form.className = 'survey-modal-form nk-scroll-settle';
 
             // 引导语/公告正文放进滚动区而不是 head：纯公告（questions 为空）时正文
             // 可能很长，留在 flex-shrink:0 的 head 里会在窄/矮窗口把页脚按钮挤出
             // 视口，用户既不能提交也不能跳过。放这里则正文自己滚，按钮始终可见。
             if (survey.intro) {
                 const intro = document.createElement('p');
+                intro.className = 'survey-modal-intro';
                 intro.textContent = survey.intro;
-                // pre-line：intro 走 textContent，默认 white-space:normal 会把公告里的
-                // 段落换行折成空格；pre-line 保留 \n 同时仍折叠多余空格与缩进。
-                intro.style.cssText = 'margin:0;color:#64748b;font-size:13px;line-height:1.55;font-weight:600;white-space:pre-line;';
                 form.appendChild(intro);
             }
 
-            // 每题状态记录：{ q, getValue, markError }
+            // 每题状态记录：{ q, getValue, showError }
             const fields = [];
             // 联动 placeholder 用：单选题 id -> 其 input 列表 / 待联动的填空题
             const optionInputsById = {};
             const linkedPlaceholders = [];
 
-            questions.forEach((q, idx) => {
+            questions.forEach((q) => {
                 if (!q || typeof q !== 'object' || !q.id) return;
                 const type = (q.type === 'multi' || q.type === 'text') ? q.type : 'single';
                 const qid = String(q.id);
 
                 const wrap = document.createElement('div');
                 wrap.className = 'survey-q';
-                wrap.style.cssText = 'display:flex;flex-direction:column;gap:9px;';
 
                 const label = document.createElement('div');
-                label.style.cssText = 'color:#475569;font-size:15px;line-height:1.4;font-weight:800;';
-                label.textContent = (q.required ? '* ' : '') + (q.label || '');
+                label.className = 'survey-q-label';
+                if (q.required) {
+                    const reqMark = document.createElement('span');
+                    reqMark.className = 'survey-q-required';
+                    reqMark.textContent = '*';
+                    reqMark.setAttribute('aria-hidden', 'true');
+                    label.appendChild(reqMark);
+                }
+                const labelText = document.createElement('span');
+                labelText.textContent = q.label || '';
+                label.appendChild(labelText);
                 wrap.appendChild(label);
 
                 const err = document.createElement('div');
-                err.style.cssText = 'display:none;color:#e11d48;font-size:12px;font-weight:700;margin-top:-2px;';
+                err.className = 'survey-q-err';
+                err.setAttribute('role', 'alert');
                 err.textContent = _surveyText('survey.requiredHint', '这道题需要先回答哦');
 
                 let getValue;
+                let clearInputError = null;
+                let markInputError = null;
+
                 if (type === 'text') {
                     const ta = document.createElement('textarea');
-                    ta.rows = 3;
+                    ta.rows = 4;
                     ta.placeholder = q.placeholder || '';
                     const maxLen = (typeof q.max_length === 'number' && q.max_length > 0) ? q.max_length : 500;
                     ta.maxLength = maxLen;
-                    ta.className = 'survey-input';
-                    ta.style.cssText = `
-                        width:100%;box-sizing:border-box;resize:vertical;
-                        border:1px solid rgba(148,163,184,0.4);border-radius:12px;
-                        padding:10px 12px;font-size:14px;line-height:1.5;color:#334155;
-                        background:rgba(255,255,255,0.78);font-family:inherit;
-                    `;
+                    ta.className = 'nk-textarea survey-input';
+                    ta.addEventListener('input', () => {
+                        ta.classList.remove('is-error');
+                        err.classList.remove('is-visible');
+                    });
                     wrap.appendChild(ta);
                     getValue = () => ta.value.trim();
+                    markInputError = () => ta.classList.add('is-error');
+                    clearInputError = () => ta.classList.remove('is-error');
                     // 声明式联动：placeholder 跟着指定单选题的选择走，引导用户写具体方向
                     if (q.placeholder_from && q.placeholder_template) {
                         linkedPlaceholders.push({
@@ -1381,41 +1368,44 @@ I.mod = window.appUi;
                 } else {
                     // single / multi —— 选项组
                     const optionsBox = document.createElement('div');
-                    optionsBox.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+                    optionsBox.className = 'survey-opt-list';
                     const opts = Array.isArray(q.options) ? q.options : [];
                     const inputs = [];
                     opts.forEach((opt) => {
                         if (!opt || typeof opt !== 'object') return;
                         const optRow = document.createElement('label');
                         optRow.className = 'survey-opt';
-                        optRow.style.cssText = `
-                            display:flex;align-items:flex-start;gap:10px;cursor:pointer;
-                            padding:10px 12px;border-radius:12px;
-                            background:rgba(255,255,255,0.62);
-                            box-shadow:inset 0 0 0 1px rgba(148,163,184,0.18);
-                            font-size:14px;line-height:1.4;color:#475569;font-weight:600;
-                            transition:box-shadow 0.15s, background 0.15s;
-                        `;
+
                         const input = document.createElement('input');
                         input.type = (type === 'multi') ? 'checkbox' : 'radio';
                         input.name = 'survey_' + qid;
                         input.value = String(opt.value != null ? opt.value : '');
-                        input.style.cssText = 'margin-top:2px;flex-shrink:0;accent-color:#65aef4;';
                         input._label = opt.label != null ? String(opt.label) : input.value;
+
+                        const mark = document.createElement('i');
+                        mark.className = (type === 'multi') ? 'nk-pawmark' : 'survey-radio-mark';
+                        mark.setAttribute('aria-hidden', 'true');
+
                         const span = document.createElement('span');
+                        span.className = 'survey-opt-text';
                         span.textContent = opt.label || input.value;
+
                         optRow.appendChild(input);
+                        optRow.appendChild(mark);
                         optRow.appendChild(span);
+
                         const sync = () => {
-                            optRow.style.background = input.checked ? 'rgba(141,204,255,0.18)' : 'rgba(255,255,255,0.62)';
-                            optRow.style.boxShadow = input.checked
-                                ? 'inset 0 0 0 1.5px rgba(101,174,244,0.7)'
-                                : 'inset 0 0 0 1px rgba(148,163,184,0.18)';
-                            if (err.style.display !== 'none') err.style.display = 'none';
+                            optRow.classList.toggle('is-checked', input.checked);
+                            err.classList.remove('is-visible');
                         };
                         input.addEventListener('change', () => {
                             if (type === 'single') inputs.forEach((i) => i._sync && i._sync());
                             sync();
+                            const ui = window.NekoUI;
+                            if (ui) {
+                                if (input.checked && typeof ui.flash === 'function') ui.flash(mark);
+                                else if (!input.checked && type === 'multi' && typeof ui.flashOff === 'function') ui.flashOff(mark);
+                            }
                         });
                         input._sync = sync;
                         inputs.push(input);
@@ -1439,7 +1429,14 @@ I.mod = window.appUi;
                         const v = getValue();
                         return Array.isArray(v) ? v.length === 0 : !v;
                     },
-                    showError: () => { err.style.display = 'block'; },
+                    showError: () => {
+                        err.classList.add('is-visible');
+                        if (markInputError) markInputError();
+                    },
+                    clearError: () => {
+                        err.classList.remove('is-visible');
+                        if (clearInputError) clearInputError();
+                    },
                 });
             });
 
@@ -1457,34 +1454,20 @@ I.mod = window.appUi;
                 refresh();
             });
 
-            // 底部按钮：跳过（次） + 提交（主）
+            // 底部按钮：跳过（退出用 ghost） + 提交（主按钮用 primary）
             const footer = document.createElement('div');
-            footer.style.cssText = 'display:flex;gap:12px;justify-content:flex-end;align-items:center;margin-top:18px;flex-shrink:0;';
+            footer.className = 'survey-modal-footer';
 
             const skipBtn = document.createElement('button');
             skipBtn.type = 'button';
+            skipBtn.className = 'nk-btn nk-btn--ghost survey-btn-skip';
+            skipBtn.setAttribute('data-nk-ghost-exit', 'true');
             skipBtn.textContent = _surveyText('survey.skip', '跳过');
-            skipBtn.style.cssText = `
-                background:transparent;color:#94a3b8;border:none;
-                border-radius:999px;padding:11px 22px;font-size:14px;font-weight:700;
-                cursor:pointer;pointer-events:auto;transition:color 0.15s;
-            `;
-            skipBtn.addEventListener('mouseenter', () => { skipBtn.style.color = '#64748b'; });
-            skipBtn.addEventListener('mouseleave', () => { skipBtn.style.color = '#94a3b8'; });
 
             const submitBtn = document.createElement('button');
             submitBtn.type = 'submit';
+            submitBtn.className = 'nk-btn nk-btn--primary survey-btn-submit';
             submitBtn.textContent = _surveyText('survey.submit', '提交');
-            submitBtn.style.cssText = `
-                min-width:130px;
-                background:linear-gradient(180deg, #8dccff 0%, #65aef4 100%);
-                color:#fff;border:none;border-radius:999px;
-                padding:12px 36px;font-size:15px;font-weight:700;cursor:pointer;
-                pointer-events:auto;transition:transform 0.15s ease, filter 0.15s ease;
-                box-shadow:0 14px 30px rgba(101,174,244,0.34), inset 0 3px 6px rgba(255,255,255,0.36);
-            `;
-            submitBtn.addEventListener('mouseenter', () => { submitBtn.style.filter = 'brightness(1.03)'; submitBtn.style.transform = 'translateY(-2px)'; });
-            submitBtn.addEventListener('mouseleave', () => { submitBtn.style.filter = ''; submitBtn.style.transform = ''; });
 
             footer.appendChild(skipBtn);
             footer.appendChild(submitBtn);
@@ -1497,16 +1480,24 @@ I.mod = window.appUi;
             const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             let done = false;
 
+            const finishClose = (result) => {
+                overlay.remove();
+                if (needRestoreBodyPE) document.body.style.pointerEvents = bodyPE;
+                if (prevActive && document.contains(prevActive)) prevActive.focus();
+                resolve(result);
+            };
+
             const teardown = (result) => {
                 if (done) return;
                 done = true;
-                overlay.style.animation = 'pnOverlayOut 0.2s ease forwards';
-                setTimeout(() => {
-                    overlay.remove();
-                    if (needRestoreBodyPE) document.body.style.pointerEvents = bodyPE;
-                    if (prevActive && document.contains(prevActive)) prevActive.focus();
-                    resolve(result);
-                }, 200);
+                skipBtn.disabled = true;
+                submitBtn.disabled = true;
+                overlay.classList.add('is-leaving');
+                if (window.NekoUI && typeof window.NekoUI.playLeave === 'function') {
+                    window.NekoUI.playLeave(box, () => finishClose(result));
+                } else {
+                    setTimeout(() => finishClose(result), 180);
+                }
             };
 
             const collectAnswers = () => {
@@ -1522,14 +1513,18 @@ I.mod = window.appUi;
                 return answers;
             };
 
+            let submitting = false;
             const onSubmit = (e) => {
                 if (e) e.preventDefault();
+                if (done || submitting) return;
                 // 必填校验：仅对 submit 生效
                 let firstMissing = null;
                 fields.forEach((f) => {
                     if (f.q.required && f.isEmpty()) {
                         f.showError();
                         if (!firstMissing) firstMissing = f;
+                    } else {
+                        f.clearError();
                     }
                 });
                 if (firstMissing) {
@@ -1544,12 +1539,25 @@ I.mod = window.appUi;
                     } catch (_) { try { form.scrollTop = 0; } catch (_) { } }
                     return;
                 }
-                teardown({ action: 'submit', answers: collectAnswers() });
+                submitting = true;
+                submitBtn.disabled = true;
+                skipBtn.disabled = true;
+                const payload = { action: 'submit', answers: collectAnswers() };
+                const ui = window.NekoUI;
+                if (ui && typeof ui.flash === 'function' && typeof ui.waitFlash === 'function') {
+                    ui.flash(submitBtn);
+                    ui.waitFlash(submitBtn).finally(() => teardown(payload));
+                } else {
+                    teardown(payload);
+                }
             };
 
             form.addEventListener('submit', onSubmit);
             submitBtn.addEventListener('click', onSubmit);
-            skipBtn.addEventListener('click', () => teardown({ action: 'skip', answers: {} }));
+            skipBtn.addEventListener('click', () => {
+                if (submitting) return;
+                teardown({ action: 'skip', answers: {} });
+            });
 
             document.body.appendChild(overlay);
             try {
