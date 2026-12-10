@@ -38,6 +38,7 @@ const PAGE_CSS = [
   'static/css/cookies_login.css',
   'static/css/cookies_guide.css',
   'static/css/feedback_devices.css',
+  'static/css/storage-location.css',
   'static/css/music_ui.css',
   'static/css/jukebox_window.css',
   'static/css/jukebox_manager.css',
