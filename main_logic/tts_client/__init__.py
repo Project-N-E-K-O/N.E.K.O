@@ -29,7 +29,8 @@ dispatcher actually resolves.
 import re
 import websockets
 
-from utils.config_manager import get_config_manager
+from utils.config_manager import _as_bool, get_config_manager
+from utils.gptsovits_config import is_gsv_disabled_voice_id
 from utils.tts.native_voice_registry import get_native_tts_worker
 from utils.tts.providers.deepseek import DEEPSEEK_PRESET_CATALOG, DEEPSEEK_TTS_URL
 from utils.tts.providers.mimo import MIMO_PRESET_CATALOG
@@ -102,6 +103,7 @@ from .workers.vllm_omni import (
     vllm_omni_tts_worker,
     VLLM_OMNI_DEFAULT_BASE_URL,
     VLLM_OMNI_DEFAULT_MODEL,
+    is_vllm_omni_tts_enabled,
     _vllm_omni_normalize_ws_endpoint,
     _vllm_omni_is_selected,
     _vllm_omni_resolve,
@@ -198,6 +200,7 @@ __all__ = [
     "_parse_elevenlabs_pcm_sample_rate", "_is_elevenlabs_pcm_output_format",
     "_get_elevenlabs_options", "_elevenlabs_ws_base_url", "_gsv_should_drop_chunk",
     # provider registry adapters
+    "is_vllm_omni_tts_enabled",
     "_vllm_omni_is_selected", "_vllm_omni_resolve",
     "_vllm_omni_clone_is_selected", "_vllm_omni_clone_resolve",
     "_vllm_omni_normalize_ws_endpoint",
@@ -206,6 +209,9 @@ __all__ = [
     "tts_provider_falls_back_on_failure", "tts_provider_uses_configured_preset_voice",
     "selected_configured_tts_preset_provider_key", "selected_realtime_output_tts_provider_key",
     "realtime_output_tts_provider_ready",
+    "resolve_tts_api_key", "tts_worker_supports_completion",
+    "tts_provider_endpoint_runtime_identity", "tts_provider_default_voice_identity",
+    "has_configured_local_custom_tts", "resolve_fallback_custom_tts_voice_id",
     "_minimax_clone_is_selected", "_minimax_clone_resolve",
     "_elevenlabs_clone_is_selected", "_elevenlabs_clone_resolve",
     "_cosyvoice_clone_is_selected", "_cosyvoice_clone_resolve",
@@ -361,8 +367,8 @@ def get_tts_worker(
     # GPT-SoVITS (explicit local enablement) precedes vLLM-Omni; both precede cloned voices /
     # assistApi fallback / native TTS (preserving former inline order). Add such providers by
     # registering an entry at this file's end, without inline special cases here. Each adapter prevents credential leakage
-    # (vllm_omni returns empty string, not None, without a key, avoiding fallback to another provider's key),
-    # paired with core.resolve_tts_api_key's provider_key == 'vllm_omni' special case.
+    # (e.g., vllm_omni/custom return empty string, not None, without a key), paired with
+    # tts_client.resolve_tts_api_key honoring any non-None override and allows_default_key_fallback.
     # DispatchContext unifies two selection mechanisms (design §3.1): configuration (vllm/gptsovits)
     # and voice metadata (clones, integrated incrementally). Intentionally do not precompute voice_meta:
     # configuration-selected providers (vllm/gptsovits) do not need it and must short-circuit before any voice_meta lookup
@@ -529,7 +535,9 @@ _tts_providers.register(_tts_providers.TTSProvider(
     probe_sub_type='vllm_omni_tts',
     probe_ws_path='/audio/speech/stream',
     configured_preset_voice=True,
+    realtime_output_override=True,
     fallback_on_failure=True,
+    allows_default_key_fallback=False,
 ))
 
 _tts_providers.register(_tts_providers.TTSProvider(
@@ -544,12 +552,93 @@ _tts_providers.register(_tts_providers.TTSProvider(
     probe_sub_type='openai_tts',
     configured_preset_voice=True,
     fallback_on_failure=True,
+    allows_default_key_fallback=False,
     realtime_output_override=True,
     uses_configured_default_voice=True,
     # The generic "custom" option is already inserted into every model dropdown.
     # Keep this registry entry available as metadata without adding a duplicate.
     tts_config_visible=False,
 ))
+
+
+def resolve_tts_api_key(
+    provider_key: str | None,
+    api_key_override: str | None,
+    tts_config: dict | None,
+) -> str:
+    """Resolve the effective worker API key without leaking another provider's key.
+
+    A non-None ``api_key_override`` (including ``""``) is authoritative so
+    keyless or credential-owning providers never inherit another slot's key.
+    Providers marked ``allows_default_key_fallback=False`` also return ``""``
+    when given ``None``.
+    """
+    if api_key_override is not None:
+        return api_key_override
+    if not _tts_providers.allows_default_key_fallback(provider_key):
+        return ""
+    return (tts_config or {}).get("api_key", "")
+
+
+def tts_worker_supports_completion(
+    tts_worker,
+    provider_key: str | None,
+    tts_config: dict | None,
+) -> bool:
+    """Whether the resolved TTS worker emits audio completion signals."""
+    if tts_worker is dummy_tts_worker:
+        return False
+    if provider_key != "local_cosyvoice":
+        return True
+    local_base_url = str((tts_config or {}).get("base_url") or "").strip().lower()
+    return local_base_url.startswith(("ws://", "wss://"))
+
+
+def tts_provider_endpoint_runtime_identity(
+    provider_key: str | None,
+    core_config,
+    *,
+    cm=None,
+) -> tuple[str, str, str] | tuple[()]:
+    """Return the editable-endpoint runtime fingerprint for ``provider_key``."""
+    return _tts_providers.endpoint_runtime_identity(provider_key, core_config, cm=cm)
+
+
+def tts_provider_default_voice_identity(
+    provider_key: str | None,
+    core_config,
+    *,
+    voice_id: str = "",
+):
+    """Return the configured-default-voice fingerprint for ``provider_key``."""
+    return _tts_providers.default_voice_identity(
+        provider_key,
+        core_config,
+        voice_id=voice_id,
+    )
+
+
+def has_configured_local_custom_tts(core_config) -> bool:
+    """Whether a local custom TTS backend is enabled without a disabled placeholder."""
+    cfg = core_config or {}
+    voice_id = str(cfg.get("TTS_VOICE_ID") or "")
+    return _as_bool(cfg.get("GPTSOVITS_ENABLED"), False) and not is_gsv_disabled_voice_id(voice_id)
+
+
+def resolve_fallback_custom_tts_voice_id(core_config) -> str:
+    """Return the settings-level custom TTS fallback voice_id when active and valid."""
+    cfg = core_config or {}
+    tts_voice_id = str(cfg.get("TTS_VOICE_ID") or "")
+    if (
+        tts_voice_id
+        and not is_gsv_disabled_voice_id(tts_voice_id)
+        and (
+            _as_bool(cfg.get("ENABLE_CUSTOM_API"), False)
+            or _as_bool(cfg.get("GPTSOVITS_ENABLED"), False)
+        )
+    ):
+        return tts_voice_id
+    return ""
 
 
 def tts_provider_falls_back_on_failure(provider_key):
