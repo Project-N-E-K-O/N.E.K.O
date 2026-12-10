@@ -12,7 +12,7 @@
 //                                                  按独立设置窗口的建法打开十一个分区、展开折叠组。不带这个开关时看的和以前一样
 // 什么时候跑：改了进场动效、改了会滚动的容器、往面板里加减了内容以后（见 00-design-language.md 第五节「自查」）
 //
-// 借 probe.cjs 开页面（不建聊天连接、不改真实设置），所以后端要在 48911 上跑着。
+// 借 probe.cjs 开页面（不建聊天连接、不改真实设置），所以后端要在 48911 上跑着（别的地址用环境变量 NEKO_UI_BASE 指过去）。
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -96,6 +96,9 @@ const CLOSE_SETTINGS = 'window.NekoAvatarMenu.closeSettings() || 1';
 const TOGGLE_QUICK = "document.getElementById('live2d-btn-settings').click()";
 const TOGGLE_VOICE = "document.querySelector('.live2d-trigger-btn').click()";
 const subwindow = (key) => `document.querySelector('#live2d-popup-mic [data-neko-mic-main-action="${key}"]').click()`;
+// 喵宇宙读得慢时先出转圈，读完再换成内容、面板长高。把读取挂住，等转圈出来以后再放行，看换内容的那一下
+const HOLD_HUB = "(() => { if (!window.__nekoRealFetch) window.__nekoRealFetch = window.fetch; const real = window.__nekoRealFetch; window.fetch = (url, opts) => String(url).includes('/api/community/visit-hub') ? new Promise((resolve) => { window.__nekoReleaseHub = () => resolve(real(url, opts)); }) : real(url, opts); return 1; })()";
+const UNHOLD_HUB = '(() => { if (window.__nekoRealFetch) window.fetch = window.__nekoRealFetch; return 1; })()';
 
 // [名字, 打开之前要做的准备, 打开的动作, 看完以后的收尾]
 const SURFACES = [
@@ -116,6 +119,7 @@ const SURFACES = [
   ['设置 · 进阶', [], openSettings('advanced'), [CLOSE_SETTINGS]],
   ['设置 · 桌面', [], openSettings('desktop'), [CLOSE_SETTINGS]],
   ['喵宇宙面板', [], 'window.nekoSocialHub.open()', ['window.nekoSocialHub.close()']],
+  ['喵宇宙面板：转圈以后读完', [HOLD_HUB, 'window.nekoSocialHub.open()'], 'window.__nekoReleaseHub()', ['window.nekoSocialHub.close()', UNHOLD_HUB]],
 ];
 
 // ── 有壳的时候（--shell）────────────────────────────────

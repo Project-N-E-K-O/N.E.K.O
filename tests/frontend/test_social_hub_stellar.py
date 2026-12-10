@@ -152,6 +152,83 @@ def test_closing_the_hub_fades_a_stand_in_out_instead_of_vanishing(page: Page) -
     page.wait_for_function("document.querySelectorAll('[data-nk-ghost]').length === 0")
 
 
+def _open_hub_on_a_slow_read(page: Page) -> list:
+    """Open the hub while its reads are held: the panel shows the spinner card. Returns the held routes
+    (the page's own start-up read and the one opening the hub)."""
+    html = PAGE_HTML.replace("__SIDE__", 'data-nk-side="left"').replace("__LEFT__", "700")
+    held = []
+
+    def route(request_route):
+        path = urlparse(request_route.request.url).path
+        if path == "/":
+            request_route.fulfill(content_type="text/html", body=html)
+        elif path == "/api/community/visit-hub":
+            held.append(request_route)
+        elif path.startswith("/api/"):
+            request_route.fulfill(json={})
+        else:
+            asset = ROOT / path.lstrip("/")
+            request_route.fulfill(
+                status=200 if asset.is_file() else 404,
+                body=asset.read_bytes() if asset.is_file() else b"",
+                content_type=(mimetypes.guess_type(asset.name)[0] or "application/octet-stream") + "; charset=utf-8",
+            )
+
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.route("**/*", route)
+    page.goto("http://neko.test/")
+    page.evaluate("window.nekoSocialHub.open()")
+    page.wait_for_selector(".neko-social-hub-layer:not([hidden]) .neko-social-hub-empty.is-loading")
+    return held
+
+
+@pytest.mark.frontend
+def test_finishing_a_slow_read_fades_the_spinner_and_eases_the_content_in_once(page: Page) -> None:
+    held = _open_hub_on_a_slow_read(page)
+    while held:
+        held.pop(0).fulfill(json=HUB_BODY)
+    # The spinner card fades out where it is instead of being swapped away in one frame.
+    page.wait_for_selector(".neko-social-hub-empty.is-loading.nk-swap-leaving", state="attached")
+    # Then the panel grows from the spinner's height (inline height while it eases) and the new
+    # content comes in with the library's content-swap entrance; the friend list cannot flash a scrollbar.
+    page.wait_for_function(
+        """() => {
+            const panel = document.querySelector('.neko-social-hub-panel');
+            return panel.style.height !== ''
+                && !!panel.querySelector('.neko-social-hub-friend-scroller.nk-scroll-settle > .nk-swap-enter')
+                && !panel.querySelector('.is-loading');
+        }""",
+        polling="raf",
+    )
+    page.wait_for_function(
+        "!document.querySelector('.nk-swap-enter, .nk-swap-leaving')"
+        " && document.querySelector('.neko-social-hub-panel').style.height === ''"
+    )
+    # Any later redraw (presence, invitations, language) rebuilds the panel without replaying it.
+    page.evaluate("window.dispatchEvent(new Event('localechange'))")
+    after = page.evaluate(
+        """() => ({ swaps: document.querySelectorAll('.nk-swap-enter, .nk-swap-leaving').length,
+                    height: document.querySelector('.neko-social-hub-panel').style.height,
+                    friends: document.querySelectorAll('.neko-social-hub-friend:not(.neko-social-hub-recommendation)').length })"""
+    )
+    assert after == {"swaps": 0, "height": "", "friends": 1}
+
+
+@pytest.mark.frontend
+def test_finishing_a_slow_read_shows_the_content_at_once_when_motion_is_reduced(page: Page) -> None:
+    page.emulate_media(reduced_motion="reduce")
+    held = _open_hub_on_a_slow_read(page)
+    while held:
+        held.pop(0).fulfill(json={"logged_in": False})
+    page.wait_for_function("!window.nekoSocialHub._state.loading")
+    shown = page.evaluate(
+        """() => ({ spinner: !!document.querySelector('.is-loading'),
+                    swaps: document.querySelectorAll('.nk-swap-enter, .nk-swap-leaving').length,
+                    signedOut: !!document.querySelector('.neko-social-hub-empty.is-login') })"""
+    )
+    assert shown == {"spinner": False, "swaps": 0, "signedOut": True}
+
+
 @pytest.mark.frontend
 def test_hub_buttons_are_the_shared_button_component(page: Page) -> None:
     # Per-row main action: the tonal variant. The single call to action of an empty state: the primary one.
