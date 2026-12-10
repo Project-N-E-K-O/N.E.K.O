@@ -271,3 +271,20 @@ async def test_a_phrase_misread_as_a_task_id_does_not_replace_an_explicit_action
     intent = await recovery._review(None, [])
     assert intent.task_id is None
     assert intent.allows_dispatch
+
+
+@pytest.mark.asyncio
+async def test_an_over_budget_request_is_not_sent_to_the_lookup_reviewer(monkeypatch):
+    async def unexpected_review(_llm, _messages):
+        pytest.fail("an incomplete user request must not authorize task recovery")
+
+    monkeypatch.setattr(_lookup, "_complete_review", unexpected_review)
+    recovery = _lookup.LookupRecovery(" weather" * (_lookup._REVIEW_USER_MAX_TOKENS + 1))
+    assert await recovery._review(None, []) is None
+
+
+@pytest.mark.asyncio
+async def test_lookup_wire_prompt_has_a_total_input_cap():
+    # No model method exists on this object. An over-budget prompt must exit first.
+    messages = [{"role": "user", "content": " weather" * (_lookup._REVIEW_INPUT_MAX_TOKENS + 1)}]
+    assert await _lookup._complete_review(object(), messages) == ""
