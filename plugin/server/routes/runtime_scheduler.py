@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from plugin.logging_config import get_logger
 from plugin.server.application.plugins._env_budgets import env_seconds
@@ -17,6 +17,7 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.auth import require_admin
 from plugin.server.infrastructure.error_mapping import raise_http_from_domain
 from plugin.server.infrastructure.mutation_auth import PluginMutationGuardedRoute
+from plugin.server.infrastructure.tenant_policy import UNSET_FIELD
 
 logger = get_logger("server.routes.runtime_scheduler")
 _OPERATION_WAIT_BUDGET_SECONDS = env_seconds("NEKO_PLUGIN_OPERATION_WAIT_BUDGET", 20.0)
@@ -58,6 +59,8 @@ class AssignmentRequest(BaseModel):
     target_mode: Literal["auto", "shared", "dedicated"]
     pool_id: Optional[str] = Field(default=None, max_length=64)
     lock_assignment: StrictBool = False
+    activation_mode: Literal["auto", "always", "on_demand"] = "auto"
+    idle_freeze_seconds: Optional[StrictInt] = Field(default=None, ge=0, le=86400)
     apply_now: StrictBool = False
 
 
@@ -160,6 +163,7 @@ async def delete_runtime_pool(
 
 @mutation_router.put("/assignments/{plugin_id}")
 async def set_plugin_assignment(plugin_id: str, body: AssignmentRequest) -> dict[str, object]:
+    fields_set = body.model_fields_set
     try:
         with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
             return await runtime_scheduler_service.set_assignment(
@@ -167,6 +171,14 @@ async def set_plugin_assignment(plugin_id: str, body: AssignmentRequest) -> dict
                 target_mode=body.target_mode,
                 pool_id=body.pool_id,
                 lock_assignment=body.lock_assignment,
+                activation_mode=(
+                    body.activation_mode if "activation_mode" in fields_set else UNSET_FIELD
+                ),
+                idle_freeze_seconds=(
+                    body.idle_freeze_seconds
+                    if "idle_freeze_seconds" in fields_set
+                    else UNSET_FIELD
+                ),
                 apply_now=body.apply_now,
             )
     except PluginOperationBusy:

@@ -545,3 +545,89 @@ async def test_a_run_created_after_its_caller_went_away_stays_known_until_its_ca
     assert asked == 1
     assert server.cancelled == [("weather", run.run_id)]
     assert runner.active_runs("c1") == []
+
+
+async def test_catalog_and_capability_summary_include_standby_plugins_and_exclude_stopped(server):
+    from nekopower.host.capabilities import CapabilityRegistry
+
+    server.catalog = [
+        plugin("running_tool", "Running tool", [entry("go", "Go")], status="running"),
+        plugin("standby_tool", "Standby tool", [entry("wake", "Wake")], status="standby"),
+        plugin("standby_passive", "Passive standby", [entry("bg", "Bg")], status="standby", passive=True),
+        plugin("stopped_tool", "Stopped tool", [entry("off", "Off")], status="stopped"),
+        plugin("broken_tool", "Broken tool", [entry("err", "Err")], status="load_failed"),
+    ]
+    catalog = PluginCatalog(base_url=PLUGIN_SERVER_URL, client_factory=server.client)
+    callable_ids = [item["id"] for item in await catalog.plugins()]
+    assert callable_ids == ["running_tool", "standby_tool", "standby_passive"]
+
+    registry = CapabilityRegistry(catalog, plugins_enabled=lambda: True)
+    routable_ids = [item["id"] for item in await registry.plugins()]
+    assert routable_ids == ["running_tool", "standby_tool"]
+
+    summary = await registry.summary()
+    assert summary.installed == 5
+    assert summary.running == 1
+    assert summary.routable == 2
+
+
+async def test_run_entry_applies_wake_headroom_from_server_response_and_on_demand_metadata(server, monkeypatch):
+    captured_timeouts: list[float | None] = []
+
+    p_on_demand = plugin(
+        "lazy_weather",
+        "Lazy weather",
+        [entry("today", "Today", timeout=10.0)],
+        status="running",
+    )
+    p_on_demand["runtime_activation"] = "on_demand"
+    p_on_demand["runtime_timeout"] = 45.0
+
+    p_always = plugin(
+        "eager_weather",
+        "Eager weather",
+        [entry("today", "Today", timeout=10.0)],
+        status="running",
+    )
+    p_always["runtime_activation"] = "always"
+    async def _ok_today(_args: dict[str, Any]) -> dict[str, Any]:
+        return finish({"reply": "sunny"})
+
+    server.add_plugin(p_on_demand, today=_ok_today)
+    server.add_plugin(p_always, today=_ok_today)
+
+    runner = _runner(server, Faults())
+    orig_await = runner._await_completion
+
+    async def _spy_await(run_id: str, *, timeout: float | None, on_progress: Any = None) -> dict[str, Any]:
+        captured_timeouts.append(timeout)
+        return await orig_await(run_id, timeout=timeout, on_progress=on_progress)
+
+    monkeypatch.setattr(runner, "_await_completion", _spy_await)
+
+    from nekopower.host.plugin_runs import run_wait_timeout
+
+    base_wait = run_wait_timeout(10.0)
+    assert base_wait is not None
+
+    # 1. on_demand plugin that was running at catalog snapshot time still gets wake headroom (+50s).
+    out1 = await runner.run_entry(commission_id="c1", plugin_id="lazy_weather", entry_id="today", args={})
+    assert out1.success is True
+    assert captured_timeouts[-1] == pytest.approx(base_wait + 50.0)
+
+    # 2. Server-provided wake_headroom_seconds (+75s) takes precedence even if catalog said always+running.
+    orig_create = runner._create_run
+
+    async def _create_with_headroom(body: dict[str, Any], still_wanted: Any) -> tuple[Any, Any]:
+        created, problem = await orig_create(body, still_wanted)
+        if isinstance(created, dict):
+            created = {**created, "wake_headroom_seconds": 75.0}
+        return created, problem
+
+    monkeypatch.setattr(runner, "_create_run", _create_with_headroom)
+    out2 = await runner.run_entry(commission_id="c1", plugin_id="eager_weather", entry_id="today", args={})
+    assert out2.success is True
+    assert captured_timeouts[-1] == pytest.approx(base_wait + 75.0)
+    await runner.aclose()
+
+

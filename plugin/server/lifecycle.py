@@ -728,6 +728,14 @@ class ServerLifecycleService:
 
         self._install_shared_host_migration_handler()
 
+        from plugin.core.standby_pool import get_standby_shell_pool
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        get_standby_shell_pool().reopen()
+        get_lazy_activation_service().reset_session_state()
+
         await self._refresh_registry_and_start_autostart_plugins()
         logger.debug("bus subscription manager started")
 
@@ -739,6 +747,13 @@ class ServerLifecycleService:
 
         await metrics_collector.start(plugin_hosts_getter=_get_hosts)
         logger.debug("metrics collector started")
+
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        await get_lazy_activation_service().start()
+        logger.debug("lazy activation service started")
 
         # No-op on shutdown: PLUGIN_HOT_RELOAD defaults to false and must be explicitly enabled.
         self._hot_reload_started = self._hot_reload_service.start()
@@ -1100,6 +1115,18 @@ class ServerLifecycleService:
 
         had_errors = False
 
+        # Stop the lazy-activation sweep before touching plugin hosts so an
+        # idle-freeze or wake_at trigger cannot race with server teardown.
+        try:
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+
+            await get_lazy_activation_service().stop()
+        except Exception as exc:
+            had_errors = True
+            logger.warning("failed to stop lazy activation service: {}", exc)
+
         # Stop the hot-reload watcher before touching plugin hosts: its reload is a full
         # stop+start transaction, and concurrent shutdown could leave a plugin half-started. An in-flight
         # reload shielded from cancellation by the operation lock will finish its current step and exit.
@@ -1169,6 +1196,13 @@ class ServerLifecycleService:
                 except Exception as exc:
                     had_host_errors = True
                     logger.warning("failed to stop shared worker pools: {}", exc)
+                try:
+                    from plugin.core.standby_pool import get_standby_shell_pool
+
+                    await get_standby_shell_pool().shutdown(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                except Exception as exc:
+                    had_host_errors = True
+                    logger.warning("failed to stop standby shell pool: {}", exc)
                 hosts_stopped.set()
             return had_host_errors
 

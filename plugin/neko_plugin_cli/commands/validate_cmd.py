@@ -1164,7 +1164,12 @@ def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
     if not isinstance(value, dict):
         issues.append(("error", "[plugin_runtime] must be a table"))
         return
-    _warn_unknown_keys(value, {"enabled", "auto_start", "priority", "timeout", "startup_failure"}, "[plugin_runtime]", issues)
+    _warn_unknown_keys(
+        value,
+        {"enabled", "auto_start", "priority", "timeout", "startup_failure", "activation", "idle_freeze_seconds"},
+        "[plugin_runtime]",
+        issues,
+    )
     _check_optional_bool(value, "enabled", "[plugin_runtime].enabled", issues)
     _check_optional_bool(value, "auto_start", "[plugin_runtime].auto_start", issues)
     _check_optional_number(value, "priority", "[plugin_runtime].priority", issues, integer=True)
@@ -1180,6 +1185,14 @@ def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
     startup_failure = value.get("startup_failure")
     if startup_failure is not None:
         _check_enum(startup_failure, "[plugin_runtime].startup_failure", {"warn", "fail", "ignore"}, issues)
+    activation = value.get("activation")
+    if activation is not None:
+        _check_enum(activation, "[plugin_runtime].activation", {"always", "on_demand"}, issues)
+    _check_optional_number(value, "idle_freeze_seconds", "[plugin_runtime].idle_freeze_seconds", issues, integer=True)
+    idle_freeze = value.get("idle_freeze_seconds")
+    if isinstance(idle_freeze, int) and not isinstance(idle_freeze, bool):
+        if idle_freeze < 10 or idle_freeze > 86400:
+            issues.append(("error", "[plugin_runtime].idle_freeze_seconds must be between 10 and 86400"))
 
 
 def _check_plugin_state_table(value: object, issues: list[tuple[str, str]]) -> None:
@@ -1660,7 +1673,7 @@ def _check_python_decorators(
                         seen_ids[entry_id] = location
                 elif name == "lifecycle":
                     lifecycle_id = _decorator_keyword_string(decorator, "id")
-                    allowed = {"startup", "shutdown", "reload", "freeze", "unfreeze", "config_change"}
+                    allowed = {"startup", "shutdown", "reload", "freeze", "unfreeze", "can_freeze", "config_change"}
                     if not lifecycle_id:
                         issues.append(("error", f"@lifecycle in {relative}:{node.lineno} must declare a non-empty id"))
                     elif lifecycle_id not in allowed:

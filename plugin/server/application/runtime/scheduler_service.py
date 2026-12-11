@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import threading
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -27,6 +27,7 @@ from plugin.server.application.runtime.tenant_planner import (
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.domain.operation_wait import PluginOperationBusy, _wait_deadline
 from plugin.server.infrastructure.tenant_policy import (
+    UNSET_FIELD,
     TargetIsolationMode,
     TenantPolicyStore,
     WatchdogSensitivity,
@@ -346,6 +347,17 @@ class RuntimeSchedulerService:
             )
 
         def _evaluate_all_sync() -> list[dict[str, Any]]:
+            from plugin.server.application.plugins.consent_service import denied_plugin_ids
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+            from plugin.server.infrastructure.autostart_approvals import (
+                get_autostart_pending_snapshot_status,
+            )
+
+            lazy_service = get_lazy_activation_service()
+            autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+            denied_ids = frozenset(denied_plugin_ids(plugins_map.keys()))
             rows: list[dict[str, Any]] = []
             for pid in sorted(plugins_map):
                 row_counts = {
@@ -367,6 +379,16 @@ class RuntimeSchedulerService:
                     if isinstance(running_pool_id, str) and running_pool_id.strip()
                     else self.shared_manager.get_tenant_profile(pid)
                 )
+                lazy_info = lazy_service.get_plugin_telemetry(
+                    pid,
+                    plugins_map[pid],
+                    host=host,
+                    running=running,
+                    policy_snapshot=snap,
+                    autostart_pending_ids=autostart_pending,
+                    autostart_store_readable=autostart_readable,
+                    denied_ids=denied_ids,
+                )
                 info.update(
                     {
                         "running": running,
@@ -377,6 +399,7 @@ class RuntimeSchedulerService:
                         "startup_ms": getattr(host, "last_startup_ms", None) if running else None,
                         "user_override": override.to_dict() if override is not None else None,
                         "watchdog_profile": watchdog_profile,
+                        "lazy_activation": lazy_info,
                     }
                 )
                 rows.append(info)
@@ -384,6 +407,13 @@ class RuntimeSchedulerService:
 
         plugin_rows = await asyncio.to_thread(_evaluate_all_sync)
         effective_enabled = await self._resolve_effective_shared_host_enabled(snap)
+        standby_pool_snapshot: dict[str, Any] = {}
+        try:
+            from plugin.core.standby_pool import get_standby_shell_pool
+
+            standby_pool_snapshot = get_standby_shell_pool().snapshot()
+        except Exception:
+            standby_pool_snapshot = {}
         return {
             "shared_host_enabled": effective_enabled,
             "policy_shared_host_enabled": snap.shared_host_enabled,
@@ -392,6 +422,7 @@ class RuntimeSchedulerService:
             "global": metrics_payload.get("global", {}),
             "processes": processes,
             "pools": pools_view,
+            "standby_pool": standby_pool_snapshot,
             "plugins": plugin_rows,
             "watchdog_demotions": {
                 pid: rec.to_dict() for pid, rec in sorted(snap.watchdog_demotions.items())
@@ -613,6 +644,8 @@ class RuntimeSchedulerService:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
         apply_now: bool = False,
     ) -> dict[str, Any]:
         meta = await asyncio.to_thread(_get_plugin_meta_sync, plugin_id)
@@ -645,32 +678,137 @@ class RuntimeSchedulerService:
                     },
                 )
 
-        try:
-            override = await self.policy_store.aset_assignment(
-                plugin_id,
-                target_mode=target_mode,
-                pool_id=pool_id,
-                lock_assignment=lock_assignment,
-            )
-        except KeyError as exc:
-            raise ServerDomainError(
-                code="POOL_NOT_FOUND",
-                message=str(exc),
-                status_code=404,
-                details={"plugin_id": plugin_id, "pool_id": pool_id},
-            ) from exc
-        except ValueError as exc:
-            raise ServerDomainError(
-                code="INVALID_ASSIGNMENT",
-                message=str(exc),
-                status_code=400,
-                details={"plugin_id": plugin_id, "pool_id": pool_id},
-            ) from exc
+        from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+            resolve_activation_config,
+        )
 
-        migrated = False
+        lazy_service = get_lazy_activation_service()
+
+        async def _save_and_apply() -> tuple[Any, bool]:
+            cur_meta = await asyncio.to_thread(_get_plugin_meta_sync, plugin_id)
+            if cur_meta is None:
+                raise ServerDomainError(
+                    code="PLUGIN_NOT_FOUND",
+                    message=f"Plugin '{plugin_id}' not found",
+                    status_code=404,
+                    details={"plugin_id": plugin_id},
+                )
+            was_standby_before = False
+            is_running_before = False
+            if apply_now:
+                was_standby_before = bool(
+                    await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id)
+                )
+                _, hosts_before = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
+                host_before = hosts_before.get(plugin_id)
+                is_running_before = bool(
+                    host_before is not None
+                    and hasattr(host_before, "is_alive")
+                    and host_before.is_alive()
+                )
+
+            try:
+                saved_override, prev_override = await self.policy_store.aset_assignment_with_previous(
+                    plugin_id,
+                    target_mode=target_mode,
+                    pool_id=pool_id,
+                    lock_assignment=lock_assignment,
+                    activation_mode=activation_mode,
+                    idle_freeze_seconds=idle_freeze_seconds,
+                )
+            except KeyError as exc:
+                raise ServerDomainError(
+                    code="POOL_NOT_FOUND",
+                    message=str(exc),
+                    status_code=404,
+                    details={"plugin_id": plugin_id, "pool_id": pool_id},
+                ) from exc
+            except ValueError as exc:
+                raise ServerDomainError(
+                    code="INVALID_ASSIGNMENT",
+                    message=str(exc),
+                    status_code=400,
+                    details={"plugin_id": plugin_id, "pool_id": pool_id},
+                ) from exc
+
+            async def _rollback_assignment() -> None:
+                try:
+                    await self.policy_store.arollback_assignment_if_unchanged(
+                        plugin_id,
+                        expected_current=saved_override,
+                        restore_previous=prev_override,
+                    )
+                except Exception as rollback_exc:
+                    logger.warning(
+                        "Failed to roll back assignment for '{}' after start failure: {}",
+                        plugin_id,
+                        rollback_exc,
+                    )
+
+            did_migrate = False
+            if apply_now:
+                effective_activation, _ = await asyncio.to_thread(
+                    resolve_activation_config,
+                    plugin_id,
+                    cur_meta,
+                    policy_store=self.policy_store,
+                )
+                explicit_always_start = False
+                if (
+                    activation_mode == "always"
+                    and not is_running_before
+                    and not lazy_service.is_manually_stopped(plugin_id)
+                    and not state.is_plugin_frozen(plugin_id)
+                    and cur_meta.get("source") != "project"
+                    and not (
+                        isinstance(cur_meta.get("service"), Mapping)
+                        and cur_meta["service"].get("enabled") is True
+                    )
+                    and cur_meta.get("runtime_enabled") is not False
+                    and cur_meta.get("runtime_auto_start") is True
+                    and cur_meta.get("runtime_source_missing") is not True
+                    and cur_meta.get("runtime_load_state") != "failed"
+                ):
+                    from plugin.server.application.plugins.consent_service import denied_plugin_ids
+                    from plugin.server.infrastructure.autostart_approvals import is_autostart_approved
+
+                    approved = await asyncio.to_thread(is_autostart_approved, plugin_id)
+                    denied = await asyncio.to_thread(denied_plugin_ids, (plugin_id,))
+                    explicit_always_start = bool(approved and plugin_id not in denied)
+                if effective_activation == "always" and (was_standby_before or explicit_always_start):
+                    try:
+                        start_res = await self._lifecycle_service.start_plugin(
+                            plugin_id,
+                            restore_state=True,
+                            refresh_registry=False,
+                        )
+                    except BaseException:
+                        await _rollback_assignment()
+                        raise
+                    if not bool(start_res.get("success")):
+                        await _rollback_assignment()
+                        raise ServerDomainError(
+                            code="PLUGIN_START_FAILED",
+                            message=str(start_res.get("message") or f"Failed to start plugin '{plugin_id}'"),
+                            status_code=500,
+                            details={"plugin_id": plugin_id},
+                        )
+                    did_migrate = not bool(start_res.get("already_running"))
+                else:
+                    res = await self._lifecycle_service.reload_plugin(plugin_id, only_if_running=True)
+                    did_migrate = not bool(res.get("skipped"))
+            return saved_override, did_migrate
+
         if apply_now:
-            res = await self._lifecycle_service.reload_plugin(plugin_id, only_if_running=True)
-            migrated = not bool(res.get("skipped"))
+            # Hold the serialized plugin operation lock across standby inspection,
+            # policy save, and live start/reload so a concurrent stop_plugin cannot
+            # race between the standby read and startup.
+            async with plugin_operation_lock.hold():
+                override, migrated = await _save_and_apply()
+        else:
+            override, migrated = await _save_and_apply()
 
         return {
             "success": True,

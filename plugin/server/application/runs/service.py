@@ -88,6 +88,7 @@ class RunService:
                 status=base.status,
                 run_token=token,
                 expires_at=exp,
+                wake_headroom_seconds=base.wake_headroom_seconds,
             )
         except IO_RUNTIME_ERRORS as exc:
             logger.error(

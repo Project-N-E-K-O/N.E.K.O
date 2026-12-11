@@ -336,6 +336,8 @@ class PluginRuntimeSchema(BaseModel):
     timeout: Optional[float] = None
     startup_failure: Literal["warn", "fail", "ignore"] = "warn"
     isolation: Literal["auto", "shared", "dedicated"] = "auto"
+    activation: Literal["always", "on_demand"] = "always"
+    idle_freeze_seconds: Optional[int] = None
 
     @field_validator("isolation", mode="before")
     @classmethod
@@ -347,6 +349,28 @@ class PluginRuntimeSchema(BaseModel):
             if normalized in {"auto", "shared", "dedicated"}:
                 return normalized
         raise ValueError("plugin_runtime.isolation must be one of: auto, shared, dedicated")
+
+    @field_validator("activation", mode="before")
+    @classmethod
+    def validate_activation(cls, value: object) -> object:
+        if value is None:
+            return "always"
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"always", "on_demand"}:
+                return normalized
+        raise ValueError("plugin_runtime.activation must be one of: always, on_demand")
+
+    @field_validator("idle_freeze_seconds", mode="before")
+    @classmethod
+    def validate_idle_freeze_seconds(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("plugin_runtime.idle_freeze_seconds must be an integer between 10 and 86400")
+        if value < 10 or value > 86400:
+            raise ValueError("plugin_runtime.idle_freeze_seconds must be an integer between 10 and 86400")
+        return value
 
     @field_validator("timeout", mode="before")
     @classmethod
