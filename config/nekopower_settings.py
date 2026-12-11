@@ -2671,6 +2671,10 @@ DSH_PLUGIN_CHECK_SECONDS = 30.0
 (``--dump-config``). It takes a fraction of a second; the first start after
 a download reads 270 MB."""
 
+DSH_PLUGIN_REPAIR_SECONDS = 60.0
+"""How long pnpm gets to put the plugins back as they were after one was to
+be replaced and that failed. Then those that are not are switched off."""
+
 DSH_PLUGIN_LOCK_SECONDS = 10.0
 """How long the host waits for dsh to let go of the lock of its profile's
 ``package.json`` before it gives a change of the plugin list up."""

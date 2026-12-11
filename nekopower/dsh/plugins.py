@@ -141,6 +141,8 @@ class _Saved:
 
     files: dict[Path, bytes | None]
     sources: dict[str, str]
+    # The ``package.json`` of each package that was installed.
+    installed: dict[str, dict[str, Any]]
 
 
 class DshPlugins:
@@ -225,15 +227,21 @@ class DshPlugins:
                 files[path] = path.read_bytes()
             except FileNotFoundError:
                 files[path] = None
-        return _Saved(files, profile.dependencies_of(self._manifest()))
+        sources = profile.dependencies_of(self._manifest())
+        return _Saved(files, sources, self._installed(sources))
+
+    def _installed(self, names: Iterable[str]) -> dict[str, dict[str, Any]]:
+        home = self._installation.home()
+        return {name: profile.installed_manifest(home, name) for name in names}
 
     def _undo_packages(self, saved: _Saved) -> None:
         """Undo what dsh and pnpm wrote in an operation that failed.
 
         Needed even when it looks as if nothing was installed: pnpm keeps a
         package whose install script it did not run among the dependencies,
-        and then fails every later command over it. What it left in
-        ``node_modules`` it takes away itself, the next time it runs.
+        and then fails every later command over it. What it added to
+        ``node_modules`` it takes away itself, the next time it runs; what it
+        replaced there is ``_undo``'s.
         """
         from utils.file_utils import atomic_write_bytes
 
@@ -663,10 +671,45 @@ class DshPlugins:
             output = await self._try_registries(root, arguments, registries, saved, fetches=fetches)
             await to_thread_through_cancellation(self._accept, saved, confirmed, target)
         except BaseException:
-            await to_thread_through_cancellation(self._undo_packages, saved)
+            await self._undo(root, saved)
             raise
         await to_thread_through_cancellation(self._tidy)
         return output
+
+    async def _undo(self, root: Path, saved: _Saved) -> None:
+        """Put the packages back as they were before an operation that failed, their contents included.
+
+        A plugin that was to be replaced may be another version by now, or
+        gone, and dsh would load it as the one that is listed and confirmed.
+        pnpm installs what the lockfile says again, out of its store; a
+        plugin that is not back after that is switched off.
+        """
+        from config.nekopower_settings import DSH_PLUGIN_REPAIR_SECONDS
+
+        def replaced() -> list[str]:
+            now = self._installed(saved.sources)
+            return [name for name, manifest in saved.installed.items() if now[name] != manifest]
+
+        # Nothing stops it from here on: cut short, it would leave what it is there to mend.
+        self._part_stopped = True
+        await to_thread_through_cancellation(self._undo_packages, saved)
+        if not await to_thread_through_cancellation(replaced):
+            return
+        registry = await to_thread_through_cancellation(pnpm.remembered_registry, root)
+        try:
+            await self._dsh(
+                ["plugin", "--profile", PROFILE, "install", "--frozen-lockfile"],
+                path=(pnpm.program_dir(root),),
+                extra=pnpm.environment(root, registry, fetches=False),
+                within=DSH_PLUGIN_REPAIR_SECONDS,
+            )
+        except (TimeoutError, OSError, DshUnavailable) as exc:
+            logger.warning("the plugins of dsh could not be put back (exc_type=%s)", type(exc).__name__)
+        # It may have been ended in the middle, or have written what it thinks right.
+        await to_thread_through_cancellation(self._undo_packages, saved)
+        for name in await to_thread_through_cancellation(replaced):
+            logger.warning("a plugin of dsh is not what it was before a change that failed; it is switched off")
+            await to_thread_through_cancellation(self._switch, name, False)
 
     async def _try_registries(
         self, root: Path, arguments: Sequence[str], registries: Sequence[str], saved: _Saved, *, fetches: bool

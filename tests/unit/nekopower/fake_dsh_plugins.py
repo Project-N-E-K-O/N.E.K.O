@@ -29,6 +29,7 @@ PACKAGES = {
 }
 PROFILE = Path(os.environ["DSH_HOME"]) / "profiles" / "acp"
 MANIFEST = PROFILE / "package.json"
+LOCKFILE = PROFILE / "pnpm-lock.yaml"
 
 
 def read():
@@ -83,19 +84,23 @@ def add(spec):
         if name not in PACKAGES:
             return fail(f"[ERR_PNPM_FETCH_404] GET {name}: Not Found - 404")
         manifest = {"name": name, **PACKAGES[name]}
+        if wanted == "9":
+            # A version like no other: it has an install script.
+            manifest["version"] = "9.0.0"
         source = wanted or f"^{manifest['version']}"
     new = name not in package.setdefault("dependencies", {})
     package["dependencies"][name] = source
     write(package)
-    (PROFILE / "pnpm-lock.yaml").write_text(f"lockfile with {name}\n", "utf-8")
+    locked = json.loads(LOCKFILE.read_text("utf-8")) if LOCKFILE.exists() else {}
+    LOCKFILE.write_text(json.dumps({**locked, name: manifest}), "utf-8")
     if name == "slow":
         (PROFILE.parent / "waiting").write_text("", "utf-8")
         time.sleep(120)
     module = PROFILE / "node_modules" / name
     module.mkdir(parents=True, exist_ok=True)
     (module / "package.json").write_text(json.dumps(manifest), "utf-8")
-    if name == "scripted":
-        return fail("[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: scripted@1.0.0")
+    if name == "scripted" or manifest["version"] == "9.0.0":
+        return fail(f"[ERR_PNPM_IGNORED_BUILDS] Ignored build scripts: {name}")
     if "dsh" not in manifest:
         print(f"dsh: warning: {name} declares no dsh.bundle", file=sys.stderr)
     elif new:
@@ -113,6 +118,15 @@ def remove(name):
     bundles = package["dsh"]["profile"]["bundles"]
     package["dsh"]["profile"]["bundles"] = [item for item in bundles if item != name]
     write(package)
+    return 0
+
+
+def install():
+    """Put every package back as the lockfile has it; not with a file named ``no-install`` beside the home."""
+    if (PROFILE.parents[2] / "no-install").exists():
+        return fail("[ERR_PNPM_NO_OFFLINE_TARBALL] not in the store")
+    for name, manifest in json.loads(LOCKFILE.read_text("utf-8")).items():
+        (PROFILE / "node_modules" / name / "package.json").write_text(json.dumps(manifest), "utf-8")
     return 0
 
 
@@ -140,6 +154,8 @@ def plugin(arguments):
             return max(add(spec) for spec in words[1:])
         if words[0] == "remove":
             return max(remove(name) for name in words[1:])
+        if words[0] == "install":
+            return install()
         return 0
     finally:
         lock.unlink()

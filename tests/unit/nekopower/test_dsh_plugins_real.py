@@ -78,9 +78,12 @@ def _write_plugin(directory: Path, files: dict[str, bytes]) -> Path:
 
 
 class Npm:
-    """A package registry on the loopback address; ``hold`` keeps every package from being sent till it is set."""
+    """A package registry on the loopback address; ``hold`` keeps every package from being sent till it is set.
 
-    def __init__(self, packages: dict[str, dict[str, bytes]]) -> None:
+    ``packages`` are the files of each version of each package, the latest version last.
+    """
+
+    def __init__(self, *packages: dict[str, bytes]) -> None:
         self.hold = threading.Event()
         self.hold.set()
         self.asked: list[str] = []
@@ -95,29 +98,33 @@ class Npm:
                     archive.addfile(info, io.BytesIO(data))
             return buffer.getvalue()
 
-        tarballs = {name: packed(files) for name, files in packages.items()}
+        versions: dict[str, dict[str, dict[str, Any]]] = {}
+        tarballs: dict[str, bytes] = {}
+        for files in packages:
+            manifest = json.loads(files["package.json"])
+            name, version = manifest["name"], manifest["version"]
+            file = f"{name}/-/{name}-{version}.tgz"
+            tarballs[file] = packed(files)
+            integrity = "sha512-" + base64.b64encode(hashlib.sha512(tarballs[file]).digest()).decode()
+            versions.setdefault(name, {})[version] = {**manifest, "dist": {"tarball": file, "integrity": integrity}}
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
                 path = unquote(self.path.partition("?")[0]).lstrip("/")
                 npm.asked.append(path)
-                name, _, file = path.partition("/-/")
                 if path == "-/ping":
                     self._send(b"{}")
-                elif file and name in tarballs:
+                elif path in tarballs:
                     npm.hold.wait(60)
-                    self._send(tarballs[name])
-                elif name in tarballs:
-                    manifest = json.loads(packages[name]["package.json"])
-                    version = manifest["version"]
-                    dist = {
-                        "tarball": f"{npm.url}/{name}/-/{name}-{version}.tgz",
-                        "integrity": "sha512-" + base64.b64encode(hashlib.sha512(tarballs[name]).digest()).decode(),
+                    self._send(tarballs[path])
+                elif path in versions:
+                    listed = {
+                        version: {**manifest, "dist": {**manifest["dist"], "tarball": f"{npm.url}/{manifest['dist']['tarball']}"}}
+                        for version, manifest in versions[path].items()
                     }
-                    old = "2020-01-01T00:00:00.000Z"
                     self._send(json.dumps({
-                        "name": name, "dist-tags": {"latest": version}, "versions": {version: {**manifest, "dist": dist}},
-                        "time": {"created": old, "modified": old, version: old},
+                        "name": path, "dist-tags": {"latest": list(listed)[-1]}, "versions": listed,
+                        "time": dict.fromkeys(("created", "modified", *listed), "2020-01-01T00:00:00.000Z"),
                     }).encode())
                 else:
                     self.send_error(404)
@@ -236,15 +243,16 @@ class World:
 
 @pytest.fixture
 async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    npm = Npm({
-        "neko-from-npm": _plugin("neko-from-npm", version="1.2.3"),
-        "neko-scripted": _plugin("neko-scripted", scripts={"postinstall": "node -e 1"}),
-        "neko-elsewhere": _plugin(
-            "neko-elsewhere", dsh={"bundle": {"patch": "./cordis.patch.yml", "platforms": ["aix"]}}
-        ),
-        "neko-too-new": _plugin("neko-too-new", engines={"dsh": ">=9"}),
-        "neko-library": {"package.json": b'{"name": "neko-library", "version": "1.0.0"}'},
-    })
+    scripts = {"postinstall": "node -e 1"}
+    npm = Npm(
+        # Its next version brings another tool, and an install script.
+        _plugin("neko-from-npm", version="2.0.0", tool="neko_second", scripts=scripts),
+        _plugin("neko-from-npm", version="1.2.3"),
+        _plugin("neko-scripted", scripts=scripts),
+        _plugin("neko-elsewhere", dsh={"bundle": {"patch": "./cordis.patch.yml", "platforms": ["aix"]}}),
+        _plugin("neko-too-new", engines={"dsh": ">=9"}),
+        {"package.json": b'{"name": "neko-library", "version": "1.0.0"}'},
+    )
     monkeypatch.setattr(nekopower_settings, "DSH_PNPM_REGISTRIES", (npm.url,))
     if os.name == "nt":
         monkeypatch.setattr(pnpm, "program_name", lambda: "pnpm.cmd")
@@ -383,6 +391,16 @@ async def test_a_package_that_cannot_be_used_leaves_nothing_behind(world: World,
     world.npm.close()
     removed = await world.change("remove", "neko-from-npm")
     assert removed["state"] == "done", removed["error"]
+
+
+async def test_after_an_update_that_fails_dsh_loads_the_version_there_was(world: World) -> None:
+    assert (await world.change("install", "neko-from-npm", confirmed=True))["state"] == "done"
+    failed = await world.change("install", "neko-from-npm@2.0.0", confirmed=True)
+    assert failed["error_code"] == "dsh_plugin_build_scripts"
+    plugin = await world.one("neko-from-npm")
+    assert (plugin["installed_version"], plugin["enabled"], plugin["confirmed"]) == ("1.2.3", True, True)
+    said, tools = await world.run(("neko_from_npm", {"note": "the-first"}))
+    assert "the-first" in said[0] and "neko_second" not in tools
 
 
 async def test_a_plugin_that_does_not_fit_dsh_any_more_is_skipped_and_dsh_works(world: World) -> None:

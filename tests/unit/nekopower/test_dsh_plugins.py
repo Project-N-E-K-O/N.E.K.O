@@ -241,6 +241,26 @@ async def test_a_package_that_cannot_be_used_is_told_by_its_code_and_taken_back(
     assert profile.confirmed_plugins(dsh.plugin_manager.registry()) == {"good": "^1.2.3"}
 
 
+@pytest.mark.parametrize("repaired", [True, False], ids=["put-back", "not-to-be-had"])
+async def test_after_an_update_that_fails_the_version_there_was_is_back_or_the_plugin_off(
+    dsh: Dsh, repaired: bool
+) -> None:
+    """The list says the old version, and dsh loads what is there: never the one that could not be used."""
+    await dsh.change("install", "good", confirmed=True)
+    await dsh.change("install", "other", confirmed=True)
+    if not repaired:
+        (dsh.root() / "no-install").write_text("", encoding="utf-8")
+
+    failed = await dsh.change("install", "good@9", confirmed=True)
+
+    assert failed["error_code"] == "dsh_plugin_build_scripts"
+    assert dsh.calls()[-1]["arguments"] == ["install", "--frozen-lockfile"]
+    good = dsh.listed("good")
+    assert (good["version"], good["installed_version"] == "1.2.3", good["enabled"]) == ("^1.2.3", repaired, repaired)
+    assert dsh.listed("other")["enabled"] is True
+    assert dsh.plugin_manager.overview()["plugins_confirmed"] is True
+
+
 async def test_the_next_registry_is_tried_only_for_what_it_may_have(
     dsh: Dsh, registries: Registries, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -466,6 +486,20 @@ async def test_an_install_that_is_cancelled_is_ended_and_undone(dsh: Dsh) -> Non
     # Nothing is under way any more.
     assert dsh.plugin_manager.cancel() is False
     assert (await dsh.change("install", "other", confirmed=True))["state"] == "done"
+
+
+async def test_undoing_a_failed_install_is_not_cut_short(dsh: Dsh, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager, stopped = dsh.plugin_manager, []
+    undo = manager._undo_packages
+
+    def pressed_meanwhile(saved: Any) -> None:
+        stopped.append(manager.cancel())
+        undo(saved)
+
+    monkeypatch.setattr(manager, "_undo_packages", pressed_meanwhile)
+    failed = await dsh.change("install", "scripted", confirmed=True)
+    assert stopped == [False] and failed["error_code"] == "dsh_plugin_build_scripts"
+    assert dsh.manifest()["dependencies"] == {}
 
 
 def _alive(pid: int) -> bool:
