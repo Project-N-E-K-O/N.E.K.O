@@ -5755,27 +5755,38 @@ describe('App', () => {
 
     const drawer = container.querySelector('.compact-input-tool-drawer');
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-    // 抽屉里每格一行短名字（chat.toolDrawer* 文案），读屏用宿主给的完整说明
+    // 抽屉里每格一个短名（chat.toolDrawer* 文案），相邻的名字不首尾相接；
+    // 完整的名字（和 full 形态里同一个功能的名字是同一个）在悬停提示里，读屏用宿主给的完整说明
     const expected = [
-      ['screenshot', 'Screenshot', 'Screenshot test label'],
-      ['avatar', 'Props', 'Avatar tools'],
-      ['translate', 'Translate', 'Translate test label'],
-      ['jukebox', 'Music', 'Jukebox'],
-      ['import', 'Import image', 'Import test label'],
-      ['export', 'Export chat', 'Export conversation history'],
-      ['galgame', 'Reply options', 'Galgame test label'],
+      ['screenshot', 'Screenshot', 'Screenshot test label', 'Screenshot test label'],
+      ['avatar', 'Props', 'Avatar tools', 'Avatar tools'],
+      ['translate', 'Translate', 'Translate test label', 'Translate test label'],
+      ['jukebox', 'Music', 'Jukebox', 'Jukebox'],
+      ['import', 'Image', 'Import test label', 'Import test label'],
+      ['export', 'Export', 'Export conversation history', 'Export conversation history'],
+      ['galgame', 'Choices', 'Galgame test label', 'Galgame test label'],
     ];
-    expected.forEach(([toolId, visible, ariaLabel]) => {
+    expected.forEach(([toolId, visible, ariaLabel, fullName]) => {
       const cell = drawer?.querySelector(`.compact-input-tool-cell[data-compact-tool-id="${toolId}"]`);
       expect(cell).not.toBeNull();
       expect(cell).not.toHaveAttribute('title');
       expect(cell).toHaveAttribute('aria-label', ariaLabel);
       expect(cell?.querySelector('.compact-input-tool-label')).toHaveTextContent(visible);
       expect(cell?.querySelector('svg.nk-icon')).not.toBeNull();
-      // 名字放不下时悬停提示里给完整名字（字放得下就不出提示）
-      expect(cell).toHaveAttribute('data-neko-tooltip', visible);
-      expect(cell).toHaveAttribute('data-neko-tooltip-only-truncated', '.compact-input-tool-label');
+      // 完整名字和短名不一样：悬停就提示（不用等短名被截断）
+      expect(cell).toHaveAttribute('data-neko-tooltip', fullName);
+      expect(cell).not.toHaveAttribute('data-neko-tooltip-only-truncated');
     });
+  });
+
+  it('only hints a drawer tool whose full name is the same as its short name when the short name is cut off', () => {
+    const { container } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" screenshotButtonLabel="Screenshot" />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const cell = container.querySelector('.compact-input-tool-cell[data-compact-tool-id="screenshot"]');
+    expect(cell).toHaveAttribute('data-neko-tooltip', 'Screenshot');
+    expect(cell).toHaveAttribute('data-neko-tooltip-only-truncated', '.compact-input-tool-label');
   });
 
   it('opens compact avatar tool manager near the edit button and supports header dragging', async () => {

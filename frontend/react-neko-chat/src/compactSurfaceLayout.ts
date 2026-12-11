@@ -11,8 +11,9 @@ export const COMPACT_SURFACE_LINE_HEIGHT = 22;
 export const COMPACT_INPUT_MAX_ROWS = 5;
 export const COMPACT_SPEECH_MAX_ROWS = 6;
 export const COMPACT_ATTACHMENT_ROW_HEIGHT = 70;
-// 抽屉：每格最窄 56px、一行 56px 高，左右各留 10px；放不下就折行，不横向滚
-export const COMPACT_DRAWER_CELL_MIN_WIDTH = 56;
+// 抽屉：每格最窄 55px、一行 56px 高，左右各留 10px；放不下就折行，不横向滚。
+// 55 是按桌面聊天窗定的：窗口 440、条 408，七格一行放得下（7 × 55 + 20 = 405）；56 的话第七格会单独掉到第二行
+export const COMPACT_DRAWER_CELL_MIN_WIDTH = 55;
 export const COMPACT_DRAWER_ROW_HEIGHT = 56;
 export const COMPACT_DRAWER_PAD_X = 10;
 // 道具那一页左边留给返回的小箭头

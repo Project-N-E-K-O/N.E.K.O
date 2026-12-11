@@ -24,6 +24,8 @@ const TOOL_COUNT = 7;
 describe('compact tool drawer wrapping', () => {
   it.each([
     [430, 7, 1],
+    // 桌面聊天窗：窗口 440、条 408。七样工具一行放得下，不把最后一样单独掉到第二行
+    [408, 7, 1],
     [260, 4, 2],
     [180, 2, 4],
   ])('at %ipx lays the seven tools out as %i columns × %i rows', (width, cols, rows) => {
