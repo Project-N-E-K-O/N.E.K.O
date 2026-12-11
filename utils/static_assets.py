@@ -1,4 +1,8 @@
-"""Legacy URL aliases for built-in media that moved inside ``static/``.
+"""Shared MIME registration, cache versions, and built-in asset aliases.
+
+HTTP apps register the standard stylesheet MIME type before serving assets.
+Built-in pages use the cache revision to request a new URL when response
+metadata changes without a file change.
 
 The built-in cat media used to live flat under ``static/assets/neko-idle/``.
 They now live in the ``static/assets/cat-resources/`` registry tree, and the
@@ -16,6 +20,16 @@ import mimetypes
 # StaticFiles delegates Content-Type detection to this table, so register the
 # standard type explicitly for both canonical and aliased cat asset URLs.
 mimetypes.add_type("image/webp", ".webp")
+
+# Include this revision in asset URLs when response metadata changes without a
+# file change. Revision 2 replaces cached stylesheets served with the wrong MIME type.
+STATIC_ASSET_CACHE_REVISION = 2
+
+
+def register_stylesheet_mime_type() -> None:
+    """Override a host MIME mapping such as Windows' application/x-css."""
+    mimetypes.add_type("text/css", ".css")
+
 
 _CAT_APPEARANCE = "assets/cat-resources/appearance/dev_neko"
 _CAT_VOICE = "assets/cat-resources/voice/dev_neko"
@@ -74,8 +88,8 @@ def resolve_legacy_static_asset_path(path: str) -> str:
     return LEGACY_STATIC_ASSET_ALIASES.get(str(path).replace("\\", "/"), path)
 
 
-class LegacyStaticAssetAliasMixin:
-    """StaticFiles mixin that serves retired asset URLs from their new files.
+class BuiltinStaticFilesMixin:
+    """Serve built-in assets with legacy URL support.
 
     Only mix this into the mount that serves the repository ``static/`` root.
     """
