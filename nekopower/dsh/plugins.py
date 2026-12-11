@@ -77,7 +77,9 @@ _PACKAGE = re.compile(
 _NAME_LENGTH = 214  # npm's own limit
 # The pnpm commands that are followed by the packages to add.
 _ADDING_COMMANDS = ("add", "install", "i")
-_RELATIVE = re.compile(r"((?:file|link):)?(\.{1,2}(?:[/\\].*)?)")
+# A path that is meant from where the command runs: one that starts with a dot, or any behind ``file:``
+# or ``link:`` that is not whole.
+_RELATIVE = re.compile(r"(file:|link:)(?![/\\]|[A-Za-z]:)(.+)|()(\.{1,2}(?:[/\\].*)?)")
 _SKIPPED = re.compile(r'skipping profile bundle ("(?:[^"\\]|\\.)*"): (.*)')
 _LAYER = re.compile(r"# == (.+)")
 _LOCK_POLL_SECONDS = 0.05
@@ -259,8 +261,8 @@ class DshPlugins:
         remove_path(directory / ".plugin-manager" / "run.json")
         self._tidy()
 
-    def _switch(self, name: str, on: bool) -> None:
-        """Put a plugin on dsh's list, behind the others, or take it off."""
+    def _switch(self, name: str, on: bool) -> bool:
+        """Put a plugin on dsh's list, behind the others, or take it off; returns whether that changed anything."""
         from utils.file_utils import atomic_write_bytes
 
         directory = self._directory()
@@ -268,11 +270,12 @@ class DshPlugins:
             package = self._manifest()
             bundles = package["dsh"]["profile"]["bundles"]
             if (name in bundles) is on:
-                return
+                return False
             package["dsh"]["profile"]["bundles"] = [*bundles, name] if on else [item for item in bundles if item != name]
             # As dsh writes it.
             text = json.dumps(package, ensure_ascii=False, indent=2) + "\n"
             atomic_write_bytes(directory / "package.json", text.encode("utf-8"))
+        return True
 
     def _tidy(self) -> None:
         """Remove what dsh and pnpm leave behind: old logs, links to packages that are gone, an empty install."""
@@ -559,9 +562,12 @@ class DshPlugins:
         # Noted first: the other way round, a host that ended in between
         # would leave dsh with a plugin nobody confirmed.
         await to_thread_through_cancellation(self._confirm, {name: source})
-        await to_thread_through_cancellation(self._switch, name, True)
+        switched = await to_thread_through_cancellation(self._switch, name, True)
         operation.phase = "checking"
         loads = await self._check()
+        if loads.broken is not None and not switched:
+            # It was on already: whatever keeps dsh from starting, it is not this.
+            raise DshPluginError("dsh_plugin_breaks_dsh", f"dsh does not start with the plugins that are on: {loads.broken}")
         if loads.broken is not None:
             await to_thread_through_cancellation(self._switch, name, False)
             await self._check()
@@ -669,8 +675,10 @@ class DshPlugins:
         ``target`` is the plugin an install is about, which is then switched
         on and must be usable; ``named`` are those a command asked to add,
         which the user agreed to though they may have been there already.
-        Whatever goes wrong, also when dsh would not start with what is there
-        now, and when it is cancelled, the packages are put back as they were.
+        Whatever goes wrong, also when dsh would not start with what this
+        brought, and when it is cancelled, the packages are put back as they
+        were. (Not what was removed: the user wants that gone, and what dsh
+        says of the plugins that stay is shown with them.)
         """
         root = await asyncio.to_thread(self._installation.root)
         tag = await asyncio.to_thread(self._installation.platform)
@@ -719,10 +727,19 @@ class DshPlugins:
             now = self._installed(saved.sources)
             return [name for name, manifest in saved.installed.items() if now[name] != manifest]
 
+        def from_elsewhere() -> bool:
+            """Whether one was installed from another source, whose ``package.json`` may be the same."""
+            try:
+                now = profile.dependencies_of(self._manifest())
+            except DshPluginError:
+                return True
+            return any(name in now and now[name] != source for name, source in saved.sources.items())
+
         # Nothing stops it from here on: cut short, it would leave what it is there to mend.
         self._part_stopped = True
+        other = await to_thread_through_cancellation(from_elsewhere)
         await to_thread_through_cancellation(self._undo_packages, saved)
-        if not await to_thread_through_cancellation(replaced):
+        if not other and not await to_thread_through_cancellation(replaced):
             return
         registry = await to_thread_through_cancellation(pnpm.remembered_registry, root)
         try:
@@ -964,7 +981,9 @@ def _parse_package(text: Any) -> tuple[str, str]:
 def _anchored(argument: str, directory: str) -> str:
     """Return an argument with a path relative to where the command ran made whole: dsh runs elsewhere."""
     match = _RELATIVE.fullmatch(argument)
-    return f"{match[1] or ''}{os.path.abspath(os.path.join(directory, match[2]))}" if match else argument
+    if match is None:
+        return argument
+    return (match[1] or "") + os.path.abspath(os.path.join(directory, match[2] or match[4]))
 
 
 def _same_directory(left: str, right: str) -> bool:

@@ -447,6 +447,29 @@ async def test_after_an_update_that_fails_dsh_loads_the_version_there_was(world:
     assert "the-first" in said[0] and "neko_second" not in tools
 
 
+async def test_after_a_copy_from_elsewhere_fails_dsh_runs_the_code_there_was(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two say the same of themselves in their ``package.json``."""
+    for place, tool in (("one", "neko_first"), ("two", "neko_second")):
+        _write_plugin(world.tmp_path / place, _plugin("neko-twin", tool=tool))
+
+    async def add(place: str) -> int:
+        world.plugins.approve(f"neko-dsh-plugin add file:./{place}", str(world.tmp_path))
+        return (await world.plugins.serve_command(str(world.tmp_path), ["add", f"file:./{place}"]))[0]
+
+    assert await add("one") == 0
+
+    def refuse(*_args: Any) -> None:
+        raise profile.DshPluginError("dsh_plugin_failed", "no")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.plugins, "_accept", refuse)
+        assert await add("two") == 1
+    said, tools = await world.run(("neko_first", {"note": "the-first"}))
+    assert "the-first" in said[0] and "neko_second" not in tools
+
+
 async def test_a_plugin_that_does_not_fit_dsh_any_more_is_skipped_and_dsh_works(world: World) -> None:
     """As after dsh was replaced by another version: what was installed for the old one is still there."""
     assert (await world.change("install", "neko-from-npm", confirmed=True))["state"] == "done"

@@ -315,6 +315,36 @@ async def test_a_plugin_that_keeps_dsh_from_starting_is_not_kept(dsh: Dsh) -> No
     assert dsh.bundles() == []
 
 
+async def test_a_plugin_that_was_on_is_not_switched_off_for_the_fault_of_another(dsh: Dsh) -> None:
+    for package in ("good", "other"):
+        await dsh.change("install", package, confirmed=True)
+    module = dsh.profile / "node_modules" / "other" / "package.json"
+    module.write_text(json.dumps({**json.loads(module.read_text("utf-8")), "version": "8.0.0"}), encoding="utf-8")
+    failed = await dsh.change("enable", "good")
+    assert failed["error_code"] == "dsh_plugin_breaks_dsh" and dsh.bundles() == ["good", "other"]
+    # The one at fault can be removed whatever dsh says meanwhile.
+    assert (await dsh.change("remove", "other"))["state"] == "done" and dsh.listed("good")["load"] == "loaded"
+
+
+async def test_after_an_update_from_elsewhere_fails_the_contents_are_put_back_too(
+    dsh: Dsh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its ``package.json`` may be the same, and what is behind it another plugin."""
+    manager = dsh.plugin_manager
+    one, two = _directory(tmp_path / "one"), _directory(tmp_path / "two")
+    manager.approve(f"neko-dsh-plugin add 'file:{one}'", "")
+    assert (await manager.serve_command(str(tmp_path), ["add", f"file:{one}"]))[0] == 0
+
+    def refuse(*_args: Any) -> None:
+        raise DshPluginError("dsh_plugin_failed", "no")
+
+    monkeypatch.setattr(manager, "_accept", refuse)
+    manager.approve(f"neko-dsh-plugin add 'file:{two}'", "")
+    assert (await manager.serve_command(str(tmp_path), ["add", f"file:{two}"]))[0] == 1
+    assert dsh.calls()[-1]["arguments"] == ["install", "--frozen-lockfile"]
+    assert dsh.manifest()["dependencies"] == {"mine": f"file:{one.as_posix()}"} and dsh.bundles() == ["mine"]
+
+
 async def test_an_install_can_be_taken_back_until_it_stands_and_not_after(
     dsh: Dsh, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -835,6 +865,19 @@ async def test_what_was_allowed_does_not_stand_for_ever(dsh: Dsh, monkeypatch: p
     monkeypatch.setattr(nekopower_settings, "DSH_PLUGIN_APPROVAL_SECONDS", -1.0)
     assert (await dsh.plugin_manager.serve_command(str(dsh.root()), ["add", "good"]))[0] == 1
     assert dsh.calls() == []
+
+
+@pytest.mark.parametrize(("argument", "whole"), [
+    ("./x", "{here}/x"), ("..", "{up}"), ("link:../x", "link:{up}/x"), ("file:x", "file:{here}/x"), ("link:x/y", "link:{here}/x/y"),
+    ("x", "x"), ("@a/x", "@a/x"), (".x", ".x"), ("file:/x", "file:/x"), ("file:D:/x", "file:D:/x"), ("link:C:\\x", "link:C:\\x"),
+    ("file:///x", "file:///x"), ("npm:x", "npm:x"),
+])
+def test_which_paths_are_relative(tmp_path: Path, argument: str, whole: str) -> None:
+    here = tmp_path / "here"
+    expected = whole.format(here=here, up=tmp_path)
+    assert os.path.normpath(plugins_module._anchored(argument, str(here))) == os.path.normpath(expected)
+    # The same rule says when where the command runs is part of what the user allowed.
+    assert bool(plugins_module._RELATIVE.fullmatch(argument)) is ("{" in whole)
 
 
 async def test_a_path_is_meant_from_where_the_command_ran(dsh: Dsh, tmp_path: Path) -> None:
