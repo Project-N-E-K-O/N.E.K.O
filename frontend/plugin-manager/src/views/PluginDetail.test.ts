@@ -177,7 +177,7 @@ const click = async (mounted: MountedDetail, selector: string) => {
   mounted.container.querySelector<HTMLElement>(selector)!.click()
   await settle()
 }
-const segment = (id: string) => `[data-segment="${id}"]`
+const segment = (id: string) => `.plugin-bar [data-tab="${id}"]`
 const testId = (id: string) => `[data-testid="${id}"]`
 /** Which side is looked at: the one that is not hidden, nor on its way out. */
 const sideOf = (mounted: MountedDetail) => {
@@ -555,8 +555,10 @@ describe('PluginDetail: the two sides', () => {
   it('opens a running plugin on its panel: the details are not even read yet', async () => {
     const mounted = await mountDetail([panel(), guide()])
     expect(sideOf(mounted)).toBe('panel')
-    expect([...mounted.container.querySelectorAll('[data-segment]')].map((item) => item.getAttribute('data-segment'))).toEqual(['panel', 'detail'])
+    expect([...mounted.container.querySelectorAll('.plugin-bar [role="tab"]')].map((item) => item.getAttribute('data-tab'))).toEqual(['panel', 'detail'])
     expect(mounted.container.querySelector(segment('panel'))!.getAttribute('aria-selected')).toBe('true')
+    // Each tab says which side it is for.
+    for (const id of ['panel', 'detail']) expect(mounted.container.querySelector(segment(id))!.getAttribute('aria-controls')).toMatch(new RegExp(`-panel-${id}$`))
     expect(configEditorMocks.mounts).toBe(0)
     expect(mounted.container.querySelector(testId('permissions'))).toBeNull()
     expect(mounted.container.querySelector('[data-surface-id="main"]')!.getAttribute('data-active')).toBe('true')
@@ -584,7 +586,7 @@ describe('PluginDetail: the two sides', () => {
   it('has only the details for a plugin without a panel: no sides, no enlarging', async () => {
     const mounted = await mountDetail([guide()])
     expect(sideOf(mounted)).toBe('detail')
-    expect(mounted.container.querySelector('[data-segment]')).toBeNull()
+    expect(mounted.container.querySelector('.plugin-bar [role="tab"]')).toBeNull()
     expect(mounted.container.querySelector(testId('focus-enter'))).toBeNull()
     expect(mounted.container.querySelector(testId('panel-hint'))).toBeNull()
     mounted.unmount()
@@ -681,7 +683,7 @@ describe('PluginDetail: the two sides', () => {
   it('marks the details while something there is not saved', async () => {
     freshRoute({ tab: 'config' })
     const mounted = await mountDetail([panel()])
-    const mark = () => mounted.container.querySelector(`${segment('detail')} .segment__mark`)
+    const mark = () => mounted.container.querySelector(`${segment('detail')} .section-tabs__mark`)
     expect(mark()).toBeNull()
     await click(mounted, testId('config-dirty'))
     expect(mark()!.getAttribute('aria-label')).toBe('side.unsaved')
@@ -817,6 +819,7 @@ describe('PluginDetail: the details', () => {
     const mounted = await mountDetail([], { over: { status: 'stopped' } })
     const store = usePluginStore()
     const setAutoStart = vi.spyOn(store, 'setAutoStart').mockResolvedValue(undefined as never)
+    await click(mounted, testId('plugin-detail-state'))
     const button = () => mounted.container.querySelector<HTMLButtonElement>('[data-testid="plugin-detail-switch"]')!
     expect(button().getAttribute('aria-checked')).toBe('false')
     button().click()
@@ -834,6 +837,7 @@ describe('PluginDetail: the details', () => {
     vi.spyOn(store, 'stop').mockResolvedValue(undefined as never)
     vi.spyOn(store, 'start').mockResolvedValue(undefined as never)
     hostedFrameMocks.refreshContext.mockClear()
+    await click(mounted, testId('plugin-detail-state'))
     mounted.container.querySelector<HTMLButtonElement>('[data-testid="plugin-detail-switch"]')!.click()
     await vi.waitFor(() => expect(hostedFrameMocks.refreshContext).toHaveBeenCalledWith('main'))
     expect(setAutoStart).toHaveBeenCalledWith('study_companion', false)
@@ -843,6 +847,7 @@ describe('PluginDetail: the details', () => {
   it('says a plugin stopped by an error is stopped, with a link to its diagnosis', async () => {
     const mounted = await mountDetail([], { over: { status: 'crashed' } })
     expect(mounted.container.querySelector('[data-testid="detail-state"]')!.textContent).toBe('installed.state.stopped')
+    await click(mounted, testId('plugin-detail-state'))
     expect(mounted.container.querySelector('[data-testid="detail-diagnose"]')!.getAttribute('href')).toBe('/dev/plugin/study_companion')
     mounted.unmount()
   })

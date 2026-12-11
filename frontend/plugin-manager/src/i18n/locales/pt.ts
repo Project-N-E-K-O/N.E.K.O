@@ -83,10 +83,9 @@ export default {
     marketTab: 'Mercado',
     privacyTab: 'Visão geral das permissões',
     diagnoseTitle: 'Diagnóstico do plugin',
-    powerOn: 'Ativado',
-    powerOff: 'Desativado',
     familiarsStatus: 'Fazem as coisas por você e perguntam quando têm dúvida',
-    familiarsStatusOff: 'NekoPower está desativado: todos estão dormindo',
+    familiarsStatusOff: 'Todos estão dormindo',
+    powerWake: 'Acordar todos',
     pluginsStatus: '{count} instalados, {running} em execução',
     pluginsStatusFailed: '{count} instalados, {running} em execução, {failed} parados por um erro',
     pluginsHaveUpdates: 'há atualizações',
@@ -1431,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: 'Ações dos detalhes',
-        body: 'No canto superior direito: Ampliar, o interruptor e Mais, para este plugin.'
+        body: 'Toque no estado ao lado do nome para ativar ou desativar o plugin; Ampliar e Mais ficam no canto superior direito. Tudo é deste plugin.'
       },
       runs: {
         title: 'Execuções',

@@ -8,6 +8,15 @@ const messages: PluginDetailMessages = {
   update: { text: '新しいバージョン {version} があります', go: '更新する' },
   side: { label: '表示の切り替え', detail: '詳細', unsaved: '保存していない変更があります' },
   panel: { enlarge: '拡大表示', off: '動いていません。オンにするとパネルを見られます。', turnOn: 'オンにする' },
+  use: {
+    row: 'このプラグインを使う',
+    busy: '切り替え中',
+    thenOn: 'オンにすると起動し、以後は N.E.K.O と一緒に起動します。',
+    thenOff: 'オフにすると停止し、N.E.K.O と一緒に起動しなくなります。',
+    thenOffIdle: 'オフにすると、N.E.K.O と一緒に起動しなくなります。',
+    thenOnOnce: 'オンにすると起動します。',
+    thenOffOnce: 'オフにすると停止します。',
+  },
   menu: {
     label: 'その他',
     profileNow: '「{name}」を使用中',

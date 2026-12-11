@@ -6,6 +6,7 @@ const messages: SettingsMessages = {
   listSeparator: '，',
   nav: { common: '常用设置', advanced: '进阶设置' },
   cards: {
+    power: '总开关',
     builtin: '内置能力',
     permissions: '权限',
     usage: '用量',
@@ -18,6 +19,11 @@ const messages: SettingsMessages = {
     tools: '外部工具',
     projects: '代码项目',
     mirrors: '镜像源',
+  },
+  power: {
+    title: '喵能力',
+    name: '喵能力总开关',
+    hint: '关掉以后，插件和使魔都会停下，正在办的事会叫停；聊天照常。和左上角那颗星星是同一个开关。',
   },
   builtin: {
     keyboard: '让使魔操作键鼠',

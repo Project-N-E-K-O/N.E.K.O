@@ -83,10 +83,9 @@ export default {
     marketTab: 'Market',
     privacyTab: 'Permissions overview',
     diagnoseTitle: 'Plugin diagnosis',
-    powerOn: 'On',
-    powerOff: 'Off',
     familiarsStatus: 'They get things done for you and ask when unsure',
-    familiarsStatusOff: 'NekoPower is off, so everyone is asleep',
+    familiarsStatusOff: 'Everyone is asleep',
+    powerWake: 'Wake everyone',
     pluginsStatus: '{count} installed, {running} running',
     pluginsStatusFailed: '{count} installed, {running} running, {failed} stopped by an error',
     pluginsHaveUpdates: 'updates available',
@@ -1431,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: 'Detail Actions',
-        body: 'Top right: Enlarge, the switch and More, all for this plugin.'
+        body: 'Press the state beside the plugin’s name to switch it on or off; Enlarge and More are at the top right. All are for this plugin.'
       },
       runs: {
         title: 'Runs',

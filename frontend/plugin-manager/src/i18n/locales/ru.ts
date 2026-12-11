@@ -83,10 +83,9 @@ export default {
     marketTab: 'Маркет',
     privacyTab: 'Обзор разрешений',
     diagnoseTitle: 'Диагностика плагина',
-    powerOn: 'Вкл.',
-    powerOff: 'Выкл.',
     familiarsStatus: 'Делают дела за вас и спрашивают, если не уверены',
-    familiarsStatusOff: 'NekoPower выключена — все спят',
+    familiarsStatusOff: 'Все спят',
+    powerWake: 'Разбудить всех',
     pluginsStatus: 'Установлено: {count}, запущено: {running}',
     pluginsStatusFailed: 'Установлено: {count}, запущено: {running}, остановлено из-за ошибки: {failed}',
     pluginsHaveUpdates: 'есть обновления',
@@ -1431,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: 'Действия деталей',
-        body: 'Справа сверху: «Увеличить», выключатель и «Ещё» для этого плагина.'
+        body: 'Нажмите состояние рядом с названием, чтобы включить или выключить плагин; «Увеличить» и «Ещё» — справа сверху. Всё это для этого плагина.'
       },
       runs: {
         title: 'Запуски',

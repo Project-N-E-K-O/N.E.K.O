@@ -83,10 +83,9 @@ export default {
     marketTab: '市集',
     privacyTab: '權限總覽',
     diagnoseTitle: '外掛診斷',
-    powerOn: '開著',
-    powerOff: '關著',
     familiarsStatus: '它們替你辦事，拿不準的會來問你',
-    familiarsStatusOff: '喵能力關著，大家都在睡覺',
+    familiarsStatusOff: '大家都在睡覺',
+    powerWake: '叫醒大家',
     pluginsStatus: '已安裝 {count} 個，{running} 個執行中',
     pluginsStatusFailed: '已安裝 {count} 個，{running} 個執行中，{failed} 個出錯停下了',
     pluginsHaveUpdates: '有外掛可以更新',
@@ -1431,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: '詳情頁操作',
-        body: '右上角是放大檢視、開關和「更多」，都只管目前這個外掛。'
+        body: '點外掛名稱旁邊的狀態，就能開關它；右上角是放大檢視和「更多」。都只管目前這個外掛。'
       },
       runs: {
         title: '運行記錄',
