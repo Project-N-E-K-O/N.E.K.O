@@ -5,6 +5,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteLocationNormalized, RouteRecordRaw } from 'vue-router'
 import { ensurePluginConsentMessages, i18n, withinConsentGate } from '@/i18n'
 import { watch } from 'vue'
+import { cardLocation, settingsRedirect } from '@/components/settings/cards'
 import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
 const routes: RouteRecordRaw[] = [
@@ -94,20 +95,30 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
-        path: 'familiars/mcp',
-        name: 'McpTools',
-        component: () => import('@/views/McpTools.vue'),
-        meta: {
-          section: 'settings',
-          titleKey: 'power.mcp.title'
-        }
+        path: 'settings',
+        name: 'SettingsCommon',
+        component: () => import('@/views/SettingsCommon.vue'),
+        meta: { section: 'settings', titleKey: 'nav.settings' },
       },
+      {
+        path: 'settings/advanced',
+        name: 'SettingsAdvanced',
+        component: () => import('@/views/SettingsAdvanced.vue'),
+        meta: { section: 'settings', titleKey: 'nav.settings' },
+      },
+      // Where the MCP tools used to be: a card of the settings now.
+      {
+        path: 'familiars/mcp',
+        redirect: (to) => ({ ...cardLocation('tools'), query: to.query }),
+      },
+      // What is left of the runtime page: the schedule, the runtime itself and its plugins. Links to
+      // the tabs that were settings lead to their card (`settingsRedirect` below).
       {
         path: 'familiars/runtime',
         name: 'FamiliarRuntime',
         component: () => import('@/views/FamiliarRuntime.vue'),
         meta: {
-          section: 'settings',
+          section: 'developer',
           titleKey: 'power.runtime.title'
         }
       },
@@ -241,6 +252,7 @@ const router = createRouter({
 })
 
 router.beforeEach(packagesRedirect)
+router.beforeEach(settingsRedirect)
 router.beforeEach((to) => diagnoseRedirect(to))
 
 // 路由守卫

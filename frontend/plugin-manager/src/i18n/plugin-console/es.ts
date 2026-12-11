@@ -13,7 +13,6 @@ const messages: PluginConsoleMessages = {
       importing: 'Importando…',
       refresh: 'Actualizar',
       reloadAll: 'Recargar todo',
-      mirror: 'Fuentes espejo',
       packages: 'Empaquetado de plugins',
       later: 'Provisional',
     },

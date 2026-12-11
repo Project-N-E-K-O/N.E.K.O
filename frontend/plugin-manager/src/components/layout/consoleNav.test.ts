@@ -26,14 +26,10 @@ describe('where each page of the console sits', () => {
       '/knowledge?tab=packs': ['knowledge', 'packs'],
       '/knowledge?tab=unheard-of': ['knowledge', 'overview'],
       '/knowledge/diagnostics': ['knowledge', null],
-      '/familiars/runtime?tab=builtin': ['settings', 'builtin'],
-      '/familiars/runtime?tab=permissions': ['settings', 'permissions'],
-      '/familiars/runtime?tab=roles': ['settings', 'roles'],
-      '/familiars/runtime?tab=window': ['settings', 'window'],
-      '/familiars/runtime?tab=channels': ['settings', 'channels'],
-      '/familiars/runtime?tab=places': ['settings', 'places'],
-      '/familiars/runtime?tab=settings': ['settings', 'settings'],
-      '/familiars/mcp': ['settings', 'mcp'],
+      '/settings': ['settings', 'common'],
+      '/settings#permissions': ['settings', 'common'],
+      '/settings/advanced': ['settings', 'advanced'],
+      '/settings/advanced#tools': ['settings', 'advanced'],
       // The runtime itself and its plugins are the developer center's ("second runtime").
       '/familiars/runtime': ['developer', null],
       '/familiars/runtime?tab=plugins': ['developer', null],
@@ -79,9 +75,9 @@ describe('where each page of the console sits', () => {
   })
 
   it('swaps whole pages between entries and between pages opened from them, not between the tabs of one', () => {
-    expect(pageKeyOf(router.resolve('/familiars/runtime?tab=builtin'))).toBe(pageKeyOf(router.resolve('/familiars/mcp')))
+    expect(pageKeyOf(router.resolve('/settings'))).toBe(pageKeyOf(router.resolve('/settings/advanced')))
     expect(pageKeyOf(router.resolve('/'))).toBe(pageKeyOf(router.resolve('/familiars/runtime?tab=cron')))
-    expect(pageKeyOf(router.resolve('/familiars/runtime?tab=cron'))).not.toBe(pageKeyOf(router.resolve('/familiars/runtime?tab=builtin')))
+    expect(pageKeyOf(router.resolve('/familiars/runtime?tab=cron'))).not.toBe(pageKeyOf(router.resolve('/settings')))
     expect(pageKeyOf(router.resolve('/plugins'))).not.toBe(pageKeyOf(router.resolve('/plugins/demo')))
     expect(pageKeyOf(router.resolve('/plugins/demo'))).not.toBe(pageKeyOf(router.resolve('/plugins/other')))
     expect(pageKeyOf(router.resolve('/plugins/demo?tab=config'))).toBe(pageKeyOf(router.resolve('/plugins/demo?tab=logs')))

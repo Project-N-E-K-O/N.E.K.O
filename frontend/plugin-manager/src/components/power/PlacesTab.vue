@@ -1,5 +1,17 @@
 <template>
-  <div v-loading="loading && !overview && !places.length" class="storage-panel" data-testid="storage-panel">
+  <SettingCard
+    ref="card"
+    :id="cardElementId('storage')"
+    v-loading="loading && !overview && !places.length"
+    :title="w('cards.storage')"
+    :hint="w('storage.hint')"
+    class="storage-panel"
+    data-testid="storage-panel"
+  >
+    <template #aside>
+      <el-button size="small" :loading="loading" data-testid="storage-refresh" @click="reloadFresh">{{ t('power.runtime.storage.rescan') }}</el-button>
+    </template>
+
     <el-alert v-if="error" :title="error" type="error" :closable="true" show-icon class="block" data-testid="storage-error" @close="error = ''" />
     <el-alert
       v-if="banner"
@@ -12,647 +24,489 @@
       @close="banner = null"
     />
 
-    <!-- Full Disk Space Management Panel (available on backends with /console/storage) -->
+    <!-- Full disk space management (on hosts with /console/storage) -->
     <template v-if="overview">
-      <!-- 1. Overview & Segmented Capacity Bar -->
-      <section class="panel overview-card" data-testid="storage-overview">
-        <div class="heading">
-          <div>
-            <h2>{{ t('power.runtime.storage.title') }}</h2>
-            <p class="muted">{{ t('power.runtime.storage.subtitle') }}</p>
+      <div class="overview" data-testid="storage-overview">
+        <dl class="figures">
+          <div class="figure" data-testid="kpi-total">
+            <dt>{{ w('storage.used') }}</dt>
+            <dd>{{ formatMaybeBound(overview.total_bytes, overview.total_whole) }}</dd>
           </div>
-          <div class="header-actions">
-            <el-button
-              type="primary"
-              plain
-              :disabled="cleaning || staleSummary.totalCount === 0"
-              data-testid="clean-all-stale"
-              @click="askCleanAllStale"
-            >
-              {{ staleSummary.totalCount > 0
-                ? t('power.runtime.storage.cleanStaleWithSize', { count: staleSummary.totalCount, size: formatBytes(staleSummary.bytes) })
-                : t('power.runtime.storage.cleanStaleEmpty') }}
-            </el-button>
-            <el-button :loading="loading" data-testid="storage-refresh" @click="reloadFresh">
-              {{ t('power.runtime.storage.rescan') }}
-            </el-button>
+          <div class="figure" data-testid="kpi-reclaimable">
+            <dt>{{ w('storage.reclaimable') }}</dt>
+            <dd>{{ formatBytes(overview.reclaimable_bytes) }}</dd>
           </div>
+          <div class="figure" :class="{ 'figure--warn': diskLow }" data-testid="kpi-disk">
+            <dt>{{ w('storage.free') }}</dt>
+            <dd>{{ overview.disk ? formatBytes(overview.disk.free) : '—' }}</dd>
+          </div>
+        </dl>
+        <el-button
+          :disabled="cleaning || staleSummary.totalCount === 0"
+          data-testid="clean-all-stale"
+          @click="askCleanAllStale"
+        >
+          {{ staleSummary.totalCount > 0
+            ? w('storage.clean', { count: staleSummary.totalCount, size: formatBytes(staleSummary.bytes) })
+            : w('storage.cleanNone') }}
+        </el-button>
+      </div>
+      <p v-if="!overview.total_whole" class="say">{{ t('power.runtime.storage.partialScanNote') }}</p>
+
+      <ConsoleFold :title="w('storage.auto')" :hint="w('storage.autoOn', { count: autoOn })" data-testid="storage-policy">
+        <SettingRow compact :name="w('storage.autoWorkDirs')" :hint="w('storage.autoWorkDirsHint')" :more="t('power.runtime.storage.policy.workDirsHint')" :more-label="w('more')">
+          <el-input-number
+            v-model="policyDraft.work_dir_kept_days"
+            class="days"
+            :controls="false"
+            :min="overview.settings.min_days"
+            :max="overview.settings.max_days"
+            :step="1"
+            :precision="0"
+            :disabled="!policyDraft.auto_clean_work_dirs || savingPolicy"
+            :aria-label="`${w('storage.autoWorkDirs')} (${w('storage.days')})`"
+            data-testid="policy-workdirs-days"
+          />
+          <span class="unit">{{ w('storage.days') }}</span>
+          <el-switch
+            v-model="policyDraft.auto_clean_work_dirs"
+            :disabled="savingPolicy"
+            :aria-label="w('storage.autoWorkDirs')"
+            data-testid="policy-workdirs-enabled"
+          />
+        </SettingRow>
+        <SettingRow compact :name="w('storage.autoWorktrees')" :hint="w('storage.autoWorktreesHint')" :more="t('power.runtime.storage.policy.worktreesHint')" :more-label="w('more')">
+          <el-input-number
+            v-model="policyDraft.worktree_kept_days"
+            class="days"
+            :controls="false"
+            :min="overview.settings.min_days"
+            :max="overview.settings.max_days"
+            :step="1"
+            :precision="0"
+            :disabled="!policyDraft.auto_clean_worktrees || savingPolicy"
+            :aria-label="`${w('storage.autoWorktrees')} (${w('storage.days')})`"
+            data-testid="policy-worktrees-days"
+          />
+          <span class="unit">{{ w('storage.days') }}</span>
+          <el-switch
+            v-model="policyDraft.auto_clean_worktrees"
+            :disabled="savingPolicy"
+            :aria-label="w('storage.autoWorktrees')"
+            data-testid="policy-worktrees-enabled"
+          />
+        </SettingRow>
+        <p class="say">{{ t('power.runtime.storage.policy.protectedNote', { days: overview.settings.transcript_kept_days }) }}</p>
+        <div class="end">
+          <el-button type="primary" plain size="small" :loading="savingPolicy" :disabled="!policyDirty" data-testid="policy-save" @click="savePolicy">{{ t('power.runtime.storage.policy.save') }}</el-button>
+          <el-button size="small" :disabled="savingPolicy || policyIsDefault" data-testid="policy-reset" @click="resetPolicy">{{ t('power.runtime.storage.policy.reset') }}</el-button>
+          <span v-if="policyNote" class="say" role="status" data-testid="policy-note">{{ policyNote }}</span>
         </div>
+      </ConsoleFold>
 
-        <div class="kpi-grid">
-          <div class="kpi-tile" data-testid="kpi-total">
-            <span class="kpi-label">{{ t('power.runtime.storage.kpi.totalUsed') }}</span>
-            <strong class="kpi-value">{{ formatMaybeBound(overview.total_bytes, overview.total_whole) }}</strong>
-            <span class="kpi-sub">
-              {{ diskShareText || t('power.runtime.storage.kpi.hostDirs', { count: overview.places.filter(p => p.exists).length }) }}
-            </span>
-          </div>
-
-          <div class="kpi-tile" :class="{ 'kpi-tile--accent': overview.reclaimable_bytes > 0 }" data-testid="kpi-reclaimable">
-            <span class="kpi-label">{{ t('power.runtime.storage.kpi.reclaimable') }}</span>
-            <strong class="kpi-value">{{ formatBytes(overview.reclaimable_bytes) }}</strong>
-            <span class="kpi-sub">
-              {{ t('power.runtime.storage.kpi.reclaimableDetail', {
-                worktrees: cleanableWorktrees.length,
-                workDirs: cleanableWorkDirs.length,
-              }) }}
-            </span>
-          </div>
-
-          <div class="kpi-tile" :class="{ 'kpi-tile--warn': diskLow }" data-testid="kpi-disk">
-            <span class="kpi-label">{{ t('power.runtime.storage.kpi.diskFree') }}</span>
-            <strong class="kpi-value">{{ overview.disk ? formatBytes(overview.disk.free) : '—' }}</strong>
-            <template v-if="overview.disk">
-              <div class="disk-meter" aria-hidden="true">
-                <div class="disk-meter__fill" :class="{ 'is-low': diskLow }" :style="{ width: `${diskUsedPercent}%` }" />
-              </div>
-              <span class="kpi-sub">
-                {{ t('power.runtime.storage.kpi.diskOfTotal', { total: formatBytes(overview.disk.total), percent: diskUsedPercent }) }}
-              </span>
-            </template>
-            <span v-else class="kpi-sub">{{ t('power.runtime.storage.kpi.diskUnknown') }}</span>
-          </div>
-        </div>
-
-        <!-- Stacked segmented breakdown bar -->
+      <ConsoleFold :title="w('storage.items')" :hint="w('storage.itemsHint')" data-testid="storage-workspace">
+        <!-- How the space is shared out; the parts that can be cleaned lead to their list. -->
         <div class="breakdown" data-testid="storage-breakdown">
           <div class="bar-track" role="img" :aria-label="t('power.runtime.storage.breakdownLabel')">
             <div
               v-for="seg in barSegments"
               :key="seg.key"
               class="bar-segment"
-              :class="{ 'is-interactive': isJumpableCategory(seg.key) }"
               :style="{ flexGrow: seg.bytes, backgroundColor: categoryColor(seg.key) }"
               :title="`${categoryLabel(seg.key)}: ${formatMaybeBound(seg.bytes, seg.bytes_whole)}`"
-              @click="jumpToCategory(seg.key)"
             />
-            <div v-if="!barSegments.length" class="bar-empty" />
           </div>
-
           <div class="legend">
-            <button
+            <component
+              :is="isJumpableCategory(cat.key) ? 'button' : 'span'"
               v-for="cat in overview.categories"
               :key="cat.key"
-              type="button"
-              class="legend-chip"
-              :class="{
-                'is-clickable': isJumpableCategory(cat.key),
-                'is-active': isJumpableCategory(cat.key) && section === cat.key,
-              }"
+              :type="isJumpableCategory(cat.key) ? 'button' : undefined"
+              class="legend-item"
+              :class="{ 'is-clickable': isJumpableCategory(cat.key) }"
               :data-category="cat.key"
               @click="jumpToCategory(cat.key)"
             >
-              <span class="dot" :style="{ backgroundColor: categoryColor(cat.key) }" />
-              <span class="legend-name">{{ categoryLabel(cat.key) }}</span>
+              <span class="dot" :style="{ backgroundColor: categoryColor(cat.key) }" aria-hidden="true" />
+              <span>{{ categoryLabel(cat.key) }}</span>
               <span class="legend-size">{{ formatMaybeBound(cat.bytes, cat.bytes_whole) }}</span>
-              <span v-if="!cat.cleanable && cat.key === 'space'" class="legend-tag">
-                {{ t('power.runtime.storage.protected') }}
-              </span>
-            </button>
+            </component>
           </div>
-          <p v-if="!overview.total_whole" class="muted scan-note">
-            {{ t('power.runtime.storage.partialScanNote') }}
-          </p>
-        </div>
-      </section>
-
-      <!-- 2. Tabbed Cleanup Workspace -->
-      <section class="panel workspace-card" data-testid="storage-workspace">
-        <div class="workspace-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            :class="{ 'is-active': section === 'worktrees' }"
-            :aria-selected="section === 'worktrees'"
-            data-testid="storage-tab-worktrees"
-            @click="section = 'worktrees'"
-          >
-            <span>{{ t('power.runtime.storage.tabs.worktrees') }}</span>
-            <span class="pill-badge">{{ overview.worktrees.length }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            :class="{ 'is-active': section === 'work_dirs' }"
-            :aria-selected="section === 'work_dirs'"
-            data-testid="storage-tab-workdirs"
-            @click="section = 'work_dirs'"
-          >
-            <span>{{ t('power.runtime.storage.tabs.workDirs') }}</span>
-            <span class="pill-badge">{{ overview.work_dirs.length }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            :class="{ 'is-active': section === 'transcripts' }"
-            :aria-selected="section === 'transcripts'"
-            data-testid="storage-tab-transcripts"
-            @click="section = 'transcripts'"
-          >
-            <span>{{ t('power.runtime.storage.tabs.transcripts') }}</span>
-            <span class="pill-badge">{{ formatBytes(overview.transcripts.bytes) }}</span>
-          </button>
         </div>
 
-        <!-- Tab A: Worktrees -->
-        <div v-if="section === 'worktrees'" class="tab-body" data-testid="section-worktrees">
-          <p class="muted section-hint">{{ t('power.runtime.storage.worktrees.hint') }}</p>
+        <SectionTabs :model-value="section" :items="sections" :label="w('storage.items')" id-prefix="storage" class="lists-tabs" @update:model-value="section = $event as SectionTab" />
+        <div id="storage-panel" class="lists" role="tabpanel" :aria-labelledby="`storage-tab-${section}`">
+          <MotionTransition preset="page" :side="listSide">
+            <!-- Tab A: Worktrees -->
+            <div v-if="section === 'worktrees'" key="worktrees" class="tab-body" data-testid="section-worktrees">
+              <p class="say">{{ t('power.runtime.storage.worktrees.hint') }}</p>
 
-          <div class="toolbar">
-            <div class="filter-group" role="group">
-              <button
-                v-for="opt in wtFilterOptions"
-                :key="opt.value"
-                type="button"
-                class="filter-chip"
-                :class="{ 'is-active': wtFilter === opt.value }"
-                :data-testid="`wt-filter-${opt.value}`"
-                @click="wtFilter = opt.value"
-              >
-                {{ opt.label }} <span class="chip-count">{{ opt.count }}</span>
-              </button>
-            </div>
-
-            <div class="toolbar-right">
-              <el-select v-model="wtSort" size="small" class="sort-select" data-testid="wt-sort">
-                <el-option value="size" :label="t('power.runtime.storage.sort.size')" />
-                <el-option value="oldest" :label="t('power.runtime.storage.sort.oldest')" />
-              </el-select>
-            </div>
-          </div>
-
-          <div v-if="filteredWorktrees.length" class="bulk-bar">
-            <el-checkbox
-              :model-value="allVisibleWorktreesSelected"
-              :indeterminate="someVisibleWorktreesSelected"
-              :disabled="visibleCleanableWorktrees.length === 0"
-              data-testid="wt-select-all"
-              @change="toggleSelectAllWorktrees"
-            >
-              {{ t('power.runtime.storage.selectCleanable', { count: visibleCleanableWorktrees.length }) }}
-            </el-checkbox>
-            <div class="bulk-actions">
-              <el-button
-                v-if="staleWorktrees.length"
-                size="small"
-                plain
-                :disabled="cleaning"
-                data-testid="wt-clean-stale"
-                @click="askCleanWorktrees(staleWorktrees)"
-              >
-                {{ t('power.runtime.storage.worktrees.cleanStale', { count: staleWorktrees.length }) }}
-              </el-button>
-              <el-button
-                type="danger"
-                size="small"
-                plain
-                :disabled="cleaning || selectedWorktreeItems.length === 0"
-                data-testid="clean-selected-worktrees"
-                @click="askCleanWorktrees(selectedWorktreeItems)"
-              >
-                {{ selectedWorktreeItems.length
-                  ? t('power.runtime.storage.cleanSelectedWithSize', { count: selectedWorktreeItems.length, size: formatBytes(selectedWorktreeBytes) })
-                  : t('power.runtime.storage.cleanSelected') }}
-              </el-button>
-            </div>
-          </div>
-
-          <div v-if="!filteredWorktrees.length" class="empty-state" data-testid="wt-empty">
-            {{ overview.worktrees.length
-              ? t('power.runtime.storage.noMatches')
-              : t('power.runtime.storage.worktrees.empty') }}
-          </div>
-
-          <div v-else class="item-list">
-            <div
-              v-for="item in filteredWorktrees"
-              :key="item.id"
-              class="item-row"
-              :class="{ 'item-row--muted': !item.can_clean }"
-              :data-worktree="item.id"
-            >
-              <el-checkbox
-                class="item-check"
-                :model-value="selectedWorktrees.includes(item.id)"
-                :disabled="!item.can_clean"
-                @change="toggleWorktree(item.id, Boolean($event))"
-              />
-              <div class="item-main">
-                <div class="item-head">
-                  <el-tag size="small" :type="worktreeTagType(item.state)" effect="light">
-                    {{ worktreeStateLabel(item.state) }}
-                  </el-tag>
-                  <el-tag v-if="item.project" size="small" effect="plain">{{ item.project }}</el-tag>
-                  <el-tag v-if="item.stale" size="small" type="warning" effect="plain">
-                    {{ item.state === 'discarding' ? t('power.runtime.storage.badges.retryPending') : t('power.runtime.storage.badges.stale') }}
-                  </el-tag>
-                  <span class="item-title">{{ worktreeTitle(item) }}</span>
+              <div class="toolbar">
+                <div class="filter-group" role="group">
+                  <button
+                    v-for="opt in wtFilterOptions"
+                    :key="opt.value"
+                    type="button"
+                    class="filter-chip"
+                    :class="{ 'is-active': wtFilter === opt.value }"
+                    :data-testid="`wt-filter-${opt.value}`"
+                    @click="wtFilter = opt.value"
+                  >
+                    {{ opt.label }} <span class="chip-count">{{ opt.count }}</span>
+                  </button>
                 </div>
-                <div class="item-meta">
-                  <span v-if="worktreeReasonLabel(item)">{{ worktreeReasonLabel(item) }}</span>
-                  <span v-if="item.conflicts.length" class="meta-warn">
-                    {{ t(item.reason === 'skipped' ? 'power.trees.skippedFiles' : 'power.trees.conflicts', {
-                      files: item.conflicts.slice(0, 3).join(', '),
-                    }) }}
-                    <template v-if="item.conflicts.length > 3">
-                      {{ t('power.trees.conflictsMore', { count: item.conflicts.length - 3 }) }}
-                    </template>
-                  </span>
-                  <span>{{ t('power.runtime.storage.updatedAt', { time: formatTime(item.updated_at) }) }}</span>
+
+                <div class="toolbar-right">
+                  <el-select v-model="wtSort" size="small" class="sort-select" data-testid="wt-sort">
+                    <el-option value="size" :label="t('power.runtime.storage.sort.size')" />
+                    <el-option value="oldest" :label="t('power.runtime.storage.sort.oldest')" />
+                  </el-select>
                 </div>
-                <div class="item-path">{{ item.workdir || item.path }}</div>
               </div>
-              <div class="item-aside">
-                <span class="item-size">
-                  {{ item.exists ? formatMaybeBound(item.bytes, item.bytes_whole) : t('power.runtime.places.missing') }}
-                </span>
-                <div class="item-actions">
+
+              <div v-if="filteredWorktrees.length" class="bulk-bar">
+                <el-checkbox
+                  :model-value="allVisibleWorktreesSelected"
+                  :indeterminate="someVisibleWorktreesSelected"
+                  :disabled="visibleCleanableWorktrees.length === 0"
+                  data-testid="wt-select-all"
+                  @change="toggleSelectAllWorktrees"
+                >
+                  {{ t('power.runtime.storage.selectCleanable', { count: visibleCleanableWorktrees.length }) }}
+                </el-checkbox>
+                <div class="bulk-actions">
                   <el-button
-                    v-if="item.can_land"
+                    v-if="staleWorktrees.length"
                     size="small"
-                    type="primary"
-                    plain
-                    :loading="landingId === item.id"
-                    :disabled="cleaning || landingId !== ''"
-                    :data-testid="`worktree-land-${item.id}`"
-                    @click="mergeWorktree(item)"
-                  >
-                    {{ t('power.trees.land') }}
-                  </el-button>
-                  <el-button
-                    v-if="item.exists"
-                    size="small"
-                    :loading="opening === `worktree:${item.id}`"
-                    :data-testid="`worktree-open-${item.id}`"
-                    @click="openItem('worktree', item.id)"
-                  >
-                    {{ t('power.runtime.storage.open') }}
-                  </el-button>
-                  <el-button
-                    v-if="item.can_clean"
-                    size="small"
-                    type="danger"
                     plain
                     :disabled="cleaning"
-                    :data-testid="`worktree-clean-${item.id}`"
-                    @click="askCleanWorktrees([item])"
+                    data-testid="wt-clean-stale"
+                    @click="askCleanWorktrees(staleWorktrees)"
                   >
-                    {{ item.state === 'discarding' ? t('power.runtime.storage.retryClean') : t('power.runtime.storage.clean') }}
-                  </el-button>
-                  <span v-else class="in-use-label">{{ t('power.runtime.storage.badges.inUse') }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <p v-if="overview.worktrees_more > 0" class="muted more-note">
-            {{ t('power.runtime.storage.moreHidden', { count: overview.worktrees_more }) }}
-          </p>
-        </div>
-
-        <!-- Tab B: Task Working Folders -->
-        <div v-else-if="section === 'work_dirs'" class="tab-body" data-testid="section-workdirs">
-          <p class="muted section-hint">{{ t('power.runtime.storage.workDirs.hint') }}</p>
-
-          <div class="toolbar">
-            <div class="filter-group" role="group">
-              <button
-                v-for="opt in wdFilterOptions"
-                :key="opt.value"
-                type="button"
-                class="filter-chip"
-                :class="{ 'is-active': wdFilter === opt.value }"
-                :data-testid="`wd-filter-${opt.value}`"
-                @click="wdFilter = opt.value"
-              >
-                {{ opt.label }} <span class="chip-count">{{ opt.count }}</span>
-              </button>
-            </div>
-
-            <div class="toolbar-right">
-              <el-select v-model="wdSort" size="small" class="sort-select" data-testid="wd-sort">
-                <el-option value="size" :label="t('power.runtime.storage.sort.size')" />
-                <el-option value="oldest" :label="t('power.runtime.storage.sort.oldest')" />
-              </el-select>
-            </div>
-          </div>
-
-          <div v-if="filteredWorkDirs.length" class="bulk-bar">
-            <el-checkbox
-              :model-value="allVisibleWorkDirsSelected"
-              :indeterminate="someVisibleWorkDirsSelected"
-              :disabled="visibleCleanableWorkDirs.length === 0"
-              data-testid="wd-select-all"
-              @change="toggleSelectAllWorkDirs"
-            >
-              {{ t('power.runtime.storage.selectCleanable', { count: visibleCleanableWorkDirs.length }) }}
-            </el-checkbox>
-            <div class="bulk-actions">
-              <el-button
-                v-if="emptyCleanableWorkDirs.length"
-                size="small"
-                plain
-                :disabled="cleaning"
-                data-testid="clean-empty-workdirs"
-                @click="askCleanWorkDirs(emptyCleanableWorkDirs)"
-              >
-                {{ t('power.runtime.storage.workDirs.cleanEmpty', { count: emptyCleanableWorkDirs.length }) }}
-              </el-button>
-              <el-button
-                v-if="staleWorkDirs.length"
-                size="small"
-                plain
-                :disabled="cleaning"
-                data-testid="wd-clean-stale"
-                @click="askCleanWorkDirs(staleWorkDirs)"
-              >
-                {{ t('power.runtime.storage.workDirs.cleanStale', { count: staleWorkDirs.length }) }}
-              </el-button>
-              <el-button
-                type="danger"
-                size="small"
-                plain
-                :disabled="cleaning || selectedWorkDirItems.length === 0"
-                data-testid="clean-selected-workdirs"
-                @click="askCleanWorkDirs(selectedWorkDirItems)"
-              >
-                {{ selectedWorkDirItems.length
-                  ? t('power.runtime.storage.cleanSelectedWithSize', { count: selectedWorkDirItems.length, size: formatBytes(selectedWorkDirBytes) })
-                  : t('power.runtime.storage.cleanSelected') }}
-              </el-button>
-            </div>
-          </div>
-
-          <div v-if="!filteredWorkDirs.length" class="empty-state" data-testid="wd-empty">
-            {{ overview.work_dirs.length
-              ? t('power.runtime.storage.noMatches')
-              : t('power.runtime.storage.workDirs.empty') }}
-          </div>
-
-          <div v-else class="item-list">
-            <div
-              v-for="item in filteredWorkDirs"
-              :key="item.id"
-              class="item-row"
-              :class="{ 'item-row--muted': !item.can_clean }"
-              :data-work-dir="item.id"
-            >
-              <el-checkbox
-                class="item-check"
-                :model-value="selectedWorkDirs.includes(item.id)"
-                :disabled="!item.can_clean"
-                @change="toggleWorkDir(item.id, Boolean($event))"
-              />
-              <div class="item-main">
-                <div class="item-head">
-                  <el-tag size="small" effect="plain">
-                    {{ item.project === '_daily' ? t('power.home.loose') : item.project }}
-                  </el-tag>
-                  <el-tag v-if="item.scope === 'project'" size="small" type="info" effect="light">
-                    {{ t('power.runtime.storage.badges.projectDefault') }}
-                  </el-tag>
-                  <el-tag v-if="item.referenced_by_project" size="small" type="warning" effect="plain">
-                    {{ t('power.runtime.storage.badges.projectRef') }}
-                  </el-tag>
-                  <el-tag v-if="item.session_status === 'orphan'" size="small" type="danger" effect="light">
-                    {{ t('power.runtime.storage.badges.orphan') }}
-                  </el-tag>
-                  <el-tag v-if="item.in_use" size="small" type="success" effect="light">
-                    {{ t('power.runtime.storage.badges.inUse') }}
-                  </el-tag>
-                  <el-tag v-else-if="item.empty" size="small" type="info" effect="plain">
-                    {{ t('power.runtime.storage.badges.emptyDir') }}
-                  </el-tag>
-                  <el-tag v-else-if="item.stale" size="small" type="warning" effect="plain">
-                    {{ t('power.runtime.storage.badges.stale') }}
-                  </el-tag>
-                  <span class="item-title">{{ workDirTitle(item) }}</span>
-                </div>
-                <div class="item-meta">
-                  <span>{{ t('power.runtime.storage.workDirs.fileCount', { count: item.file_count }) }}</span>
-                  <span>{{ t('power.runtime.storage.lastActiveAt', { time: formatTime(item.last_active_at) }) }}</span>
-                </div>
-                <div class="item-path">{{ item.path }}</div>
-              </div>
-              <div class="item-aside">
-                <span class="item-size">{{ formatMaybeBound(item.bytes, item.bytes_whole) }}</span>
-                <div class="item-actions">
-                  <el-button
-                    size="small"
-                    :loading="opening === `work_dir:${item.id}`"
-                    :data-testid="`workdir-open-${item.id}`"
-                    @click="openItem('work_dir', item.id)"
-                  >
-                    {{ t('power.runtime.storage.open') }}
+                    {{ t('power.runtime.storage.worktrees.cleanStale', { count: staleWorktrees.length }) }}
                   </el-button>
                   <el-button
                     size="small"
-                    type="danger"
                     plain
-                    :disabled="!item.can_clean || cleaning"
-                    :data-testid="`workdir-clean-${item.id}`"
-                    @click="askCleanWorkDirs([item])"
+                    :disabled="cleaning || selectedWorktreeItems.length === 0"
+                    data-testid="clean-selected-worktrees"
+                    @click="askCleanWorktrees(selectedWorktreeItems)"
                   >
-                    {{ t('power.runtime.storage.clean') }}
+                    {{ selectedWorktreeItems.length
+                      ? t('power.runtime.storage.cleanSelectedWithSize', { count: selectedWorktreeItems.length, size: formatBytes(selectedWorktreeBytes) })
+                      : t('power.runtime.storage.cleanSelected') }}
                   </el-button>
                 </div>
               </div>
-            </div>
-          </div>
 
-          <p v-if="overview.work_dirs_more > 0" class="muted more-note">
-            {{ t('power.runtime.storage.moreHidden', { count: overview.work_dirs_more }) }}
-          </p>
-        </div>
-
-        <!-- Tab C: Transcripts & Tool Outputs -->
-        <div v-else class="tab-body" data-testid="section-transcripts">
-          <p class="muted section-hint">
-            {{ t('power.runtime.storage.transcripts.hint', {
-              sessions: overview.transcripts.sessions,
-              size: formatMaybeBound(overview.transcripts.bytes, overview.transcripts.bytes_whole),
-              days: overview.settings.transcript_kept_days,
-            }) }}
-          </p>
-
-          <div class="transcript-grid">
-            <div class="sub-card" data-testid="transcripts-expired-card">
-              <div class="sub-card__head">
-                <h3>{{ t('power.runtime.storage.transcripts.expiredTitle') }}</h3>
-                <strong class="sub-card__size">{{ formatBytes(overview.transcripts.expired_bytes) }}</strong>
+              <div v-if="!filteredWorktrees.length" class="empty-state" data-testid="wt-empty">
+                {{ overview.worktrees.length
+                  ? t('power.runtime.storage.noMatches')
+                  : t('power.runtime.storage.worktrees.empty') }}
               </div>
-              <p class="muted">
-                {{ t('power.runtime.storage.transcripts.expiredHint', {
-                  count: overview.transcripts.expired_count,
+
+              <div v-else class="item-list">
+                <div
+                  v-for="item in filteredWorktrees"
+                  :key="item.id"
+                  class="item-row"
+                  :class="{ 'item-row--muted': !item.can_clean }"
+                  :data-worktree="item.id"
+                >
+                  <el-checkbox
+                    class="item-check"
+                    :model-value="selectedWorktrees.includes(item.id)"
+                    :disabled="!item.can_clean"
+                    @change="toggleWorktree(item.id, Boolean($event))"
+                  />
+                  <div class="item-main">
+                    <div class="item-head">
+                      <el-tag size="small" :type="worktreeTagType(item.state)" effect="light">
+                        {{ worktreeStateLabel(item.state) }}
+                      </el-tag>
+                      <el-tag v-if="item.project" size="small" effect="plain">{{ item.project }}</el-tag>
+                      <el-tag v-if="item.stale" size="small" type="warning" effect="plain">
+                        {{ item.state === 'discarding' ? t('power.runtime.storage.badges.retryPending') : t('power.runtime.storage.badges.stale') }}
+                      </el-tag>
+                      <span class="item-title">{{ worktreeTitle(item) }}</span>
+                    </div>
+                    <div class="item-meta">
+                      <span v-if="worktreeReasonLabel(item)">{{ worktreeReasonLabel(item) }}</span>
+                      <span v-if="item.conflicts.length" class="meta-warn">
+                        {{ t(item.reason === 'skipped' ? 'power.trees.skippedFiles' : 'power.trees.conflicts', {
+                          files: item.conflicts.slice(0, 3).join(', '),
+                        }) }}
+                        <template v-if="item.conflicts.length > 3">
+                          {{ t('power.trees.conflictsMore', { count: item.conflicts.length - 3 }) }}
+                        </template>
+                      </span>
+                      <span>{{ t('power.runtime.storage.updatedAt', { time: formatTime(item.updated_at) }) }}</span>
+                    </div>
+                    <div class="item-path">{{ item.workdir || item.path }}</div>
+                  </div>
+                  <div class="item-aside">
+                    <span class="item-size">
+                      {{ item.exists ? formatMaybeBound(item.bytes, item.bytes_whole) : t('power.runtime.places.missing') }}
+                    </span>
+                    <div class="item-actions">
+                      <el-button
+                        v-if="item.can_land"
+                        size="small"
+                        type="primary"
+                        plain
+                        :loading="landingId === item.id"
+                        :disabled="cleaning || landingId !== ''"
+                        :data-testid="`worktree-land-${item.id}`"
+                        @click="mergeWorktree(item)"
+                      >
+                        {{ t('power.trees.land') }}
+                      </el-button>
+                      <el-button
+                        v-if="item.exists"
+                        size="small"
+                        :loading="opening === `worktree:${item.id}`"
+                        :data-testid="`worktree-open-${item.id}`"
+                        @click="openItem('worktree', item.id)"
+                      >
+                        {{ t('power.runtime.storage.open') }}
+                      </el-button>
+                      <el-button
+                        v-if="item.can_clean"
+                        size="small"
+                        :disabled="cleaning"
+                        :data-testid="`worktree-clean-${item.id}`"
+                        @click="askCleanWorktrees([item])"
+                      >
+                        {{ item.state === 'discarding' ? t('power.runtime.storage.retryClean') : t('power.runtime.storage.clean') }}
+                      </el-button>
+                      <span v-else class="in-use-label">{{ t('power.runtime.storage.badges.inUse') }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <p v-if="overview.worktrees_more > 0" class="say">
+                {{ t('power.runtime.storage.moreHidden', { count: overview.worktrees_more }) }}
+              </p>
+            </div>
+
+            <!-- Tab B: Task Working Folders -->
+            <div v-else-if="section === 'work_dirs'" key="work_dirs" class="tab-body" data-testid="section-workdirs">
+              <p class="say">{{ t('power.runtime.storage.workDirs.hint') }}</p>
+
+              <div class="toolbar">
+                <div class="filter-group" role="group">
+                  <button
+                    v-for="opt in wdFilterOptions"
+                    :key="opt.value"
+                    type="button"
+                    class="filter-chip"
+                    :class="{ 'is-active': wdFilter === opt.value }"
+                    :data-testid="`wd-filter-${opt.value}`"
+                    @click="wdFilter = opt.value"
+                  >
+                    {{ opt.label }} <span class="chip-count">{{ opt.count }}</span>
+                  </button>
+                </div>
+
+                <div class="toolbar-right">
+                  <el-select v-model="wdSort" size="small" class="sort-select" data-testid="wd-sort">
+                    <el-option value="size" :label="t('power.runtime.storage.sort.size')" />
+                    <el-option value="oldest" :label="t('power.runtime.storage.sort.oldest')" />
+                  </el-select>
+                </div>
+              </div>
+
+              <div v-if="filteredWorkDirs.length" class="bulk-bar">
+                <el-checkbox
+                  :model-value="allVisibleWorkDirsSelected"
+                  :indeterminate="someVisibleWorkDirsSelected"
+                  :disabled="visibleCleanableWorkDirs.length === 0"
+                  data-testid="wd-select-all"
+                  @change="toggleSelectAllWorkDirs"
+                >
+                  {{ t('power.runtime.storage.selectCleanable', { count: visibleCleanableWorkDirs.length }) }}
+                </el-checkbox>
+                <div class="bulk-actions">
+                  <el-button
+                    v-if="emptyCleanableWorkDirs.length"
+                    size="small"
+                    plain
+                    :disabled="cleaning"
+                    data-testid="clean-empty-workdirs"
+                    @click="askCleanWorkDirs(emptyCleanableWorkDirs)"
+                  >
+                    {{ t('power.runtime.storage.workDirs.cleanEmpty', { count: emptyCleanableWorkDirs.length }) }}
+                  </el-button>
+                  <el-button
+                    v-if="staleWorkDirs.length"
+                    size="small"
+                    plain
+                    :disabled="cleaning"
+                    data-testid="wd-clean-stale"
+                    @click="askCleanWorkDirs(staleWorkDirs)"
+                  >
+                    {{ t('power.runtime.storage.workDirs.cleanStale', { count: staleWorkDirs.length }) }}
+                  </el-button>
+                  <el-button
+                    size="small"
+                    plain
+                    :disabled="cleaning || selectedWorkDirItems.length === 0"
+                    data-testid="clean-selected-workdirs"
+                    @click="askCleanWorkDirs(selectedWorkDirItems)"
+                  >
+                    {{ selectedWorkDirItems.length
+                      ? t('power.runtime.storage.cleanSelectedWithSize', { count: selectedWorkDirItems.length, size: formatBytes(selectedWorkDirBytes) })
+                      : t('power.runtime.storage.cleanSelected') }}
+                  </el-button>
+                </div>
+              </div>
+
+              <div v-if="!filteredWorkDirs.length" class="empty-state" data-testid="wd-empty">
+                {{ overview.work_dirs.length
+                  ? t('power.runtime.storage.noMatches')
+                  : t('power.runtime.storage.workDirs.empty') }}
+              </div>
+
+              <div v-else class="item-list">
+                <div
+                  v-for="item in filteredWorkDirs"
+                  :key="item.id"
+                  class="item-row"
+                  :class="{ 'item-row--muted': !item.can_clean }"
+                  :data-work-dir="item.id"
+                >
+                  <el-checkbox
+                    class="item-check"
+                    :model-value="selectedWorkDirs.includes(item.id)"
+                    :disabled="!item.can_clean"
+                    @change="toggleWorkDir(item.id, Boolean($event))"
+                  />
+                  <div class="item-main">
+                    <div class="item-head">
+                      <el-tag size="small" effect="plain">
+                        {{ item.project === '_daily' ? t('power.home.loose') : item.project }}
+                      </el-tag>
+                      <el-tag v-if="item.scope === 'project'" size="small" type="info" effect="light">
+                        {{ t('power.runtime.storage.badges.projectDefault') }}
+                      </el-tag>
+                      <el-tag v-if="item.referenced_by_project" size="small" type="warning" effect="plain">
+                        {{ t('power.runtime.storage.badges.projectRef') }}
+                      </el-tag>
+                      <el-tag v-if="item.session_status === 'orphan'" size="small" type="danger" effect="light">
+                        {{ t('power.runtime.storage.badges.orphan') }}
+                      </el-tag>
+                      <el-tag v-if="item.in_use" size="small" type="success" effect="light">
+                        {{ t('power.runtime.storage.badges.inUse') }}
+                      </el-tag>
+                      <el-tag v-else-if="item.empty" size="small" type="info" effect="plain">
+                        {{ t('power.runtime.storage.badges.emptyDir') }}
+                      </el-tag>
+                      <el-tag v-else-if="item.stale" size="small" type="warning" effect="plain">
+                        {{ t('power.runtime.storage.badges.stale') }}
+                      </el-tag>
+                      <span class="item-title">{{ workDirTitle(item) }}</span>
+                    </div>
+                    <div class="item-meta">
+                      <span>{{ t('power.runtime.storage.workDirs.fileCount', { count: item.file_count }) }}</span>
+                      <span>{{ t('power.runtime.storage.lastActiveAt', { time: formatTime(item.last_active_at) }) }}</span>
+                    </div>
+                    <div class="item-path">{{ item.path }}</div>
+                  </div>
+                  <div class="item-aside">
+                    <span class="item-size">{{ formatMaybeBound(item.bytes, item.bytes_whole) }}</span>
+                    <div class="item-actions">
+                      <el-button
+                        size="small"
+                        :loading="opening === `work_dir:${item.id}`"
+                        :data-testid="`workdir-open-${item.id}`"
+                        @click="openItem('work_dir', item.id)"
+                      >
+                        {{ t('power.runtime.storage.open') }}
+                      </el-button>
+                      <el-button
+                        size="small"
+                        :disabled="!item.can_clean || cleaning"
+                        :data-testid="`workdir-clean-${item.id}`"
+                        @click="askCleanWorkDirs([item])"
+                      >
+                        {{ t('power.runtime.storage.clean') }}
+                      </el-button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <p v-if="overview.work_dirs_more > 0" class="say">
+                {{ t('power.runtime.storage.moreHidden', { count: overview.work_dirs_more }) }}
+              </p>
+            </div>
+
+            <!-- Tab C: Transcripts & Tool Outputs -->
+            <div v-else key="transcripts" class="tab-body" data-testid="section-transcripts">
+              <p class="say">
+                {{ t('power.runtime.storage.transcripts.hint', {
+                  sessions: overview.transcripts.sessions,
+                  size: formatMaybeBound(overview.transcripts.bytes, overview.transcripts.bytes_whole),
                   days: overview.settings.transcript_kept_days,
                 }) }}
               </p>
-              <el-button
-                type="danger"
-                plain
-                size="small"
-                :disabled="cleaning || overview.transcripts.expired_count === 0"
-                data-testid="clean-expired-transcripts"
-                @click="askCleanTranscripts('expired')"
+              <SettingRow
+                compact
+                :name="`${t('power.runtime.storage.transcripts.expiredTitle')} · ${formatBytes(overview.transcripts.expired_bytes)}`"
+                :hint="t('power.runtime.storage.transcripts.expiredHint', {
+                  count: overview.transcripts.expired_count,
+                  days: overview.settings.transcript_kept_days,
+                })"
+                data-testid="transcripts-expired-card"
               >
-                {{ t('power.runtime.storage.transcripts.cleanExpired') }}
-              </el-button>
-            </div>
-
-            <div class="sub-card" data-testid="transcripts-outputs-card">
-              <div class="sub-card__head">
-                <h3>{{ t('power.runtime.storage.transcripts.outputsTitle') }}</h3>
-                <strong class="sub-card__size">{{ formatBytes(overview.transcripts.outputs_bytes) }}</strong>
-              </div>
-              <p class="muted">
-                {{ t('power.runtime.storage.transcripts.outputsHint', { count: overview.transcripts.outputs_count }) }}
-              </p>
-              <el-button
-                type="danger"
-                plain
-                size="small"
-                :disabled="cleaning || overview.transcripts.outputs_count === 0"
-                data-testid="clean-output-caches"
-                @click="askCleanTranscripts('outputs')"
+                <el-button
+                  size="small"
+                  :disabled="cleaning || overview.transcripts.expired_count === 0"
+                  data-testid="clean-expired-transcripts"
+                  @click="askCleanTranscripts('expired')"
+                >
+                  {{ t('power.runtime.storage.clean') }}
+                </el-button>
+              </SettingRow>
+              <SettingRow
+                compact
+                :name="`${t('power.runtime.storage.transcripts.outputsTitle')} · ${formatBytes(overview.transcripts.outputs_bytes)}`"
+                :hint="t('power.runtime.storage.transcripts.outputsHint', { count: overview.transcripts.outputs_count })"
+                data-testid="transcripts-outputs-card"
               >
-                {{ t('power.runtime.storage.transcripts.cleanOutputs') }}
-              </el-button>
+                <el-button
+                  size="small"
+                  :disabled="cleaning || overview.transcripts.outputs_count === 0"
+                  data-testid="clean-output-caches"
+                  @click="askCleanTranscripts('outputs')"
+                >
+                  {{ t('power.runtime.storage.clean') }}
+                </el-button>
+              </SettingRow>
             </div>
-          </div>
+          </MotionTransition>
         </div>
-      </section>
-
-      <!-- 3. Automatic Cleanup Retention Policy -->
-      <section class="panel policy-card" data-testid="storage-policy">
-        <div class="heading">
-          <div>
-            <h2>{{ t('power.runtime.storage.policy.title') }}</h2>
-            <p class="muted">{{ t('power.runtime.storage.policy.subtitle') }}</p>
-          </div>
-          <div class="header-actions">
-            <el-button
-              size="small"
-              :disabled="savingPolicy || policyIsDefault"
-              data-testid="policy-reset"
-              @click="resetPolicy"
-            >
-              {{ t('power.runtime.storage.policy.reset') }}
-            </el-button>
-            <el-button
-              type="primary"
-              size="small"
-              :loading="savingPolicy"
-              :disabled="!policyDirty"
-              data-testid="policy-save"
-              @click="savePolicy"
-            >
-              {{ t('power.runtime.storage.policy.save') }}
-            </el-button>
-          </div>
-        </div>
-
-        <div class="policy-rows">
-          <div class="policy-row">
-            <div class="policy-info">
-              <div class="policy-title-line">
-                <el-switch
-                  v-model="policyDraft.auto_clean_work_dirs"
-                  :disabled="savingPolicy"
-                  :aria-label="t('power.runtime.storage.policy.workDirsTitle')"
-                  data-testid="policy-workdirs-enabled"
-                />
-                <strong>{{ t('power.runtime.storage.policy.workDirsTitle') }}</strong>
-              </div>
-              <p class="muted">{{ t('power.runtime.storage.policy.workDirsHint') }}</p>
-            </div>
-            <div class="policy-control">
-              <span class="muted">{{ t('power.runtime.storage.policy.keepFor') }}</span>
-              <el-input-number
-                v-model="policyDraft.work_dir_kept_days"
-                :min="overview.settings.min_days"
-                :max="overview.settings.max_days"
-                :step="1"
-                :precision="0"
-                size="small"
-                :disabled="!policyDraft.auto_clean_work_dirs || savingPolicy"
-                :aria-label="`${t('power.runtime.storage.policy.workDirsTitle')} (${t('power.runtime.storage.policy.days')})`"
-                data-testid="policy-workdirs-days"
-              />
-              <span class="muted">{{ t('power.runtime.storage.policy.days') }}</span>
-            </div>
-          </div>
-
-          <div class="policy-row">
-            <div class="policy-info">
-              <div class="policy-title-line">
-                <el-switch
-                  v-model="policyDraft.auto_clean_worktrees"
-                  :disabled="savingPolicy"
-                  :aria-label="t('power.runtime.storage.policy.worktreesTitle')"
-                  data-testid="policy-worktrees-enabled"
-                />
-                <strong>{{ t('power.runtime.storage.policy.worktreesTitle') }}</strong>
-              </div>
-              <p class="muted">{{ t('power.runtime.storage.policy.worktreesHint') }}</p>
-            </div>
-            <div class="policy-control">
-              <span class="muted">{{ t('power.runtime.storage.policy.keepFor') }}</span>
-              <el-input-number
-                v-model="policyDraft.worktree_kept_days"
-                :min="overview.settings.min_days"
-                :max="overview.settings.max_days"
-                :step="1"
-                :precision="0"
-                size="small"
-                :disabled="!policyDraft.auto_clean_worktrees || savingPolicy"
-                :aria-label="`${t('power.runtime.storage.policy.worktreesTitle')} (${t('power.runtime.storage.policy.days')})`"
-                data-testid="policy-worktrees-days"
-              />
-              <span class="muted">{{ t('power.runtime.storage.policy.days') }}</span>
-            </div>
-          </div>
-        </div>
-
-        <p class="muted policy-footnote">
-          {{ t('power.runtime.storage.policy.protectedNote', { days: overview.settings.transcript_kept_days }) }}
-        </p>
-        <p v-if="policyNote" class="policy-saved" role="status" data-testid="policy-note">{{ policyNote }}</p>
-      </section>
+      </ConsoleFold>
     </template>
 
-    <!-- 4. All Host Directories Table (always shown; also serves as fallback for older backends) -->
-    <section class="panel" data-testid="places-list">
-      <div class="heading">
-        <h2>{{ t('power.runtime.places.title') }}</h2>
-        <el-button v-if="!overview" :loading="loading" @click="reloadFresh">{{ t('common.refresh') }}</el-button>
-      </div>
-      <p class="muted">{{ t('power.runtime.places.hint') }}</p>
-      <table class="rows">
-        <thead>
-          <tr>
-            <th>{{ t('power.runtime.places.what') }}</th>
-            <th>{{ t('power.runtime.places.where') }}</th>
-            <th>{{ t('power.runtime.places.holds') }}</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="place in places" :key="place.key" :data-place="place.key">
-            <td>{{ placeLabel(place.key) }}</td>
-            <td class="path">{{ place.path }}</td>
-            <td class="muted">{{ holds(place) }}</td>
-            <td class="act">
-              <el-button v-if="place.exists" size="small" :loading="opening === `place:${place.key}`" @click="openHostPlace(place.key)">
-                {{ t('power.runtime.places.open') }}
-              </el-button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+    <!-- Where everything is (also all there is on an older host) -->
+    <ConsoleFold
+      v-if="places.length"
+      :title="w('storage.places')"
+      :hint="w('storage.placesHint')"
+      :start-open="!overview"
+      data-testid="places-list"
+    >
+      <p class="say">{{ t('power.runtime.places.hint') }}</p>
+      <SettingRow v-for="place in places" :key="place.key" compact :data-place="place.key">
+        <template #name>{{ placeLabel(place.key) }}<span class="size">{{ holds(place) }}</span></template>
+        <template #hint><span class="path">{{ place.path }}</span></template>
+        <el-button v-if="place.exists" size="small" :loading="opening === `place:${place.key}`" @click="openHostPlace(place.key)">
+          {{ t('power.runtime.places.open') }}
+        </el-button>
+      </SettingRow>
+    </ConsoleFold>
 
     <!-- Confirmation dialog for all destructive cleanup actions -->
     <el-dialog
@@ -692,11 +546,11 @@
         </el-button>
       </template>
     </el-dialog>
-  </div>
+  </SettingCard>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   cleanTranscripts,
@@ -719,6 +573,14 @@ import type {
   StorageWorkDir,
   StorageWorktree,
 } from '@/api/console'
+import ConsoleFold from '@/components/console/ConsoleFold.vue'
+import SectionTabs from '@/components/console/SectionTabs.vue'
+import SettingCard from '@/components/console/SettingCard.vue'
+import SettingRow from '@/components/console/SettingRow.vue'
+import { cardElementId } from '@/components/settings/cards'
+import { useWhenSeen } from '@/components/settings/useWhenSeen'
+import { useSettingsWords } from '@/components/settings/words'
+import MotionTransition from '@/motion/MotionTransition.vue'
 import { describeConsoleError, formatBytes } from './powerFormat'
 
 type SectionTab = 'worktrees' | 'work_dirs' | 'transcripts'
@@ -744,17 +606,19 @@ const PREVIEW_LIMIT = 8
 const LOW_DISK_BYTES = 5 * 1024 * 1024 * 1024
 
 const CATEGORY_COLORS: Record<string, string> = {
-  worktrees: 'var(--nk-warn)',
-  work_dirs: 'var(--nk-primary)',
-  transcripts: 'color-mix(in srgb, var(--nk-primary) 55%, var(--nk-pink))',
+  worktrees: 'var(--nk-primary)',
+  work_dirs: 'var(--nk-pink)',
+  transcripts: 'color-mix(in srgb, var(--nk-primary) 50%, var(--nk-ok))',
   space: 'var(--nk-ok)',
-  dsh: 'var(--nk-primary-ink)',
-  browser_profile: 'var(--nk-pink)',
+  dsh: 'var(--nk-warn)',
+  browser_profile: 'color-mix(in srgb, var(--nk-primary) 45%, var(--nk-pink))',
   other: 'var(--nk-ink-3)',
 }
 
 const { t, te } = useI18n()
+const { w } = useSettingsWords()
 
+const card = ref<InstanceType<typeof SettingCard> | null>(null)
 const overview = ref<StorageOverview | null>(null)
 const places = ref<Place[]>([])
 const loading = ref(false)
@@ -878,13 +742,23 @@ const diskLow = computed(() => {
   return disk.free < LOW_DISK_BYTES || diskUsedPercent.value >= 90
 })
 
-const diskShareText = computed(() => {
-  const data = overview.value
-  if (!data?.disk || data.disk.total <= 0 || data.total_bytes <= 0) return ''
-  const pct = (data.total_bytes / data.disk.total) * 100
-  const formatted = pct < 0.1 ? '<0.1%' : `${pct.toFixed(1)}%`
-  return t('power.runtime.storage.kpi.shareOfDisk', { percent: formatted })
+/** How many of the two automatic cleanups are on (as saved). */
+const autoOn = computed(() => {
+  const settings = overview.value?.settings
+  return settings ? Number(settings.auto_clean_work_dirs) + Number(settings.auto_clean_worktrees) : 0
 })
+
+// The three lists of what can be cleaned, one shown at a time; the next one comes in from its tab's side.
+const sections = computed(() => [
+  { id: 'worktrees', label: t('power.runtime.storage.tabs.worktrees'), count: overview.value?.worktrees.length },
+  { id: 'work_dirs', label: t('power.runtime.storage.tabs.workDirs'), count: overview.value?.work_dirs.length },
+  { id: 'transcripts', label: t('power.runtime.storage.tabs.transcripts') },
+])
+const listSide = ref(1)
+watch(section, (now, before) => {
+  const at = (id: string) => sections.value.findIndex((entry) => entry.id === id)
+  listSide.value = Math.sign(at(now) - at(before)) || 1
+}, { flush: 'sync' })
 
 const allWorktrees = computed(() => overview.value?.worktrees ?? [])
 const allWorkDirs = computed(() => overview.value?.work_dirs ?? [])
@@ -1486,115 +1360,69 @@ async function runConfirmedClean() {
   }
 }
 
-onMounted(() => void load())
+// Adding up the sizes takes the host seconds: not before somebody gets here.
+useWhenSeen(() => card.value?.$el ?? null, () => void load())
 defineExpose({ load })
 </script>
 
 <style scoped>
-.storage-panel { display: flex; flex-direction: column; gap: 16px; }
-.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-.heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.heading h2 { margin: 0; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 4px 0 0; }
-.block { margin-bottom: 0; }
+.block { margin: 8px 0; }
+.say { margin: 0 0 var(--nk-s-2); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.unit { color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
+.days { width: 68px; }
+.end { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nk-s-2); padding-top: var(--nk-s-2); }
+.end .el-button + .el-button { margin: 0; }
+.end .say { margin: 0; }
 
-/* KPI strip */
-.kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
-.kpi-tile { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-card-edge); background: var(--nk-surface-2); }
-.kpi-tile--accent { border-color: var(--nk-card-edge); border-left: 3px solid var(--nk-primary); background: var(--nk-card); }
-.kpi-tile--warn { border-color: var(--nk-card-edge); border-left: 3px solid var(--nk-warn); background: var(--nk-card); }
-.kpi-label { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
-.kpi-value { font-family: var(--nk-font-num); font-size: var(--nk-fs-xl); font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--nk-ink); }
-.kpi-sub { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
-.disk-meter { height: 5px; border-radius: var(--nk-r-pill); background: var(--nk-groove); overflow: hidden; margin: 2px 0; }
-.disk-meter__fill { height: 100%; border-radius: var(--nk-r-pill); background: var(--nk-lit); transition: width var(--nk-t-base) var(--nk-ease); }
-.disk-meter__fill.is-low { background: var(--nk-warn); }
+/* What it takes up: three figures and one button. */
+.overview { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-3) var(--nk-s-6); padding: var(--nk-s-2) 0 var(--nk-s-5); }
+.figures { flex: 1 1 320px; display: flex; flex-wrap: wrap; gap: var(--nk-s-3) var(--nk-s-8); margin: 0; }
+.figure dt { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.figure dd { margin: 2px 0 0; color: var(--nk-ink); font: 500 var(--nk-fs-xl) / 1.2 var(--nk-font-num); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.figure--warn dd { color: var(--nk-warn); }
 
-/* Segmented capacity bar */
-.breakdown { margin-top: 16px; }
-.bar-track { display: flex; gap: 2px; height: 12px; border-radius: var(--nk-r-pill); overflow: hidden; background: var(--nk-surface-sunken); padding: 1px; }
-.bar-segment { height: 100%; min-width: 6px; border-radius: var(--nk-r-pill); transition: opacity var(--nk-t-fast) var(--nk-ease); }
-.bar-segment.is-interactive { cursor: pointer; }
-.bar-segment.is-interactive:hover { opacity: 0.85; }
-.bar-empty { width: 100%; height: 100%; }
-.legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.legend-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: var(--nk-r-pill); border: 1px solid var(--nk-card-edge); background: var(--nk-surface-2); font: inherit; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); cursor: default; }
-.legend-chip.is-clickable { cursor: pointer; }
-.legend-chip.is-clickable:hover { border-color: var(--nk-primary); color: var(--nk-ink); }
-.legend-chip.is-active { border-color: var(--nk-primary); background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+.breakdown { padding-bottom: var(--nk-s-3); }
+.bar-track { display: flex; gap: 2px; height: 8px; border-radius: var(--nk-r-pill); overflow: hidden; background: var(--nk-surface-sunken); }
+.bar-segment { height: 100%; min-width: 4px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px var(--nk-s-4); margin-top: 10px; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); border-radius: var(--nk-r-mark); }
+.legend-item.is-clickable { cursor: pointer; }
+.legend-item.is-clickable:hover { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+.legend-item.is-clickable:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+.legend-size { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.legend-name { font-weight: 500; }
-.legend-size { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; color: var(--nk-ink-2); }
-.legend-tag { font-size: var(--nk-fs-xs); padding: 1px 6px; border-radius: var(--nk-r-pill); background: var(--nk-surface-sunken); color: var(--nk-ink-2); }
-.scan-note { margin-top: 8px; font-size: var(--nk-fs-xs); }
 
-/* Workspace tabs & toolbar */
-.workspace-tabs { display: flex; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--nk-line); padding-bottom: 12px; }
-.tab-pill { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: var(--nk-r-pill); border: 1px solid var(--nk-card-edge); background: var(--nk-surface-2); font: inherit; font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink-2); cursor: pointer; transition: background var(--nk-t-base), border-color var(--nk-t-base), color var(--nk-t-base); }
-.tab-pill:hover { border-color: var(--nk-primary); color: var(--nk-ink); }
-.tab-pill.is-active { background: var(--nk-lit); border-color: transparent; color: var(--nk-on-lit); box-shadow: var(--nk-lit-glow); }
-.pill-badge { font-family: var(--nk-font-num); font-size: var(--nk-fs-xs); font-variant-numeric: tabular-nums; padding: 1px 7px; border-radius: var(--nk-r-pill); background: color-mix(in srgb, var(--nk-ink) 8%, transparent); }
-.tab-pill.is-active .pill-badge { background: color-mix(in srgb, var(--nk-on-lit) 18%, transparent); color: var(--nk-on-lit); }
+.lists-tabs { margin-bottom: var(--nk-s-3); }
+.lists { position: relative; }
+.toolbar, .bulk-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--nk-s-2) var(--nk-s-3); margin-bottom: var(--nk-s-2); }
+.filter-group, .bulk-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.bulk-actions .el-button + .el-button { margin: 0; }
+.filter-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 0; border-radius: var(--nk-r-pill); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); transition: background-color var(--nk-t-base), color var(--nk-t-base); }
+.filter-chip:hover { color: var(--nk-ink); background: var(--nk-primary-soft); }
+.filter-chip.is-active { background: var(--nk-primary-soft); color: var(--nk-primary-ink); font-weight: 500; }
+.filter-chip:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+.chip-count { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; opacity: .75; }
+.sort-select { width: 168px; }
 
-.tab-body { padding-top: 12px; }
-.section-hint { margin: 0 0 12px; }
-
-.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-.filter-group { display: flex; flex-wrap: wrap; gap: 6px; }
-.filter-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: var(--nk-r-pill); border: 1px solid var(--nk-card-edge); background: var(--nk-surface-2); font: inherit; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); cursor: pointer; }
-.filter-chip.is-active { border-color: var(--nk-primary); background: var(--nk-primary-soft); color: var(--nk-primary-ink); font-weight: 500; }
-.chip-count { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; opacity: 0.75; }
-.sort-select { width: 150px; }
-
-.bulk-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: var(--nk-r-row); background: var(--nk-surface-2); margin-bottom: 10px; }
-.bulk-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
-/* Item list */
-.item-list { display: flex; flex-direction: column; gap: 8px; }
-.item-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-card-edge); background: var(--nk-surface-2); transition: border-color var(--nk-t-base); }
-.item-row:hover { border-color: var(--nk-line-strong); }
-.item-row--muted { background: var(--nk-surface-sunken); }
-.item-check { margin-top: 2px; }
+/* Rows divided by thin lines, not a box each. */
+.item-row { display: flex; align-items: flex-start; gap: var(--nk-s-3); padding: 12px 0; border-top: 1px solid var(--nk-line); }
+.item-check { margin-top: -2px; }
 .item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.item-title { font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink); overflow-wrap: anywhere; }
-.item-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+.item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.item-title { color: var(--nk-ink); font: var(--nk-type-hint); font-weight: 500; letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
+.item-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .meta-warn { color: var(--nk-warn); }
-.item-path { font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); overflow-wrap: anywhere; }
+.item-path, .path { color: var(--nk-ink-2); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; overflow-wrap: anywhere; }
 .item-aside { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
-.item-size { font-family: var(--nk-font-num); font-size: var(--nk-fs-sm); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.item-size { font: var(--nk-type-value); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.item-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .item-actions .el-button + .el-button { margin-left: 0; }
-.in-use-label { font-size: var(--nk-fs-xs); color: var(--nk-ok); padding: 2px 8px; border-radius: var(--nk-r-pill); background: var(--nk-ok-soft); }
-
-.empty-state { padding: 28px 16px; text-align: center; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); border: 1px dashed var(--nk-line); border-radius: var(--nk-r-ctl); }
-.more-note { margin-top: 10px; font-size: var(--nk-fs-xs); }
-
-/* Transcript cards */
-.transcript-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.sub-card { padding: 14px 16px; border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-card-edge); background: var(--nk-surface-2); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-.sub-card__head { width: 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.sub-card__head h3 { margin: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
-.sub-card__size { font-family: var(--nk-font-num); font-size: var(--nk-fs-md); font-variant-numeric: tabular-nums; }
-
-/* Auto-cleanup policy */
-.policy-rows { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
-.policy-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 12px 14px; border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-card-edge); background: var(--nk-surface-2); }
-.policy-info { flex: 1; min-width: 240px; }
-.policy-title-line { display: flex; align-items: center; gap: 10px; font-size: var(--nk-fs-sm); }
-.policy-control { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.policy-footnote { margin-top: 12px; font-size: var(--nk-fs-xs); }
-.policy-saved { margin: 8px 0 0; font-size: var(--nk-fs-xs); color: var(--nk-ok); }
-
-/* Places table */
-.rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: middle; }
-.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
-.path { font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); overflow-wrap: anywhere; }
-.act { text-align: right; white-space: nowrap; }
+.in-use-label { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.empty-state { padding: var(--nk-s-4) 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); border-top: 1px solid var(--nk-line); }
+.size { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 
 /* Confirm dialog */
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 4px 0 0; }
 .confirm-desc { margin: 0 0 10px; font-size: var(--nk-fs-sm); line-height: 1.6; }
 .confirm-warn { margin: 0 0 10px; padding: 8px 12px; border-radius: var(--nk-r-row); background: var(--nk-card); border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-warn); color: var(--nk-warn); font-size: var(--nk-fs-sm); line-height: 1.5; }
 .confirm-list { margin: 8px 0; padding: 0; list-style: none; max-height: 220px; overflow-y: auto; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); }
@@ -1604,9 +1432,7 @@ defineExpose({ load })
 .confirm-list__path { font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); overflow-wrap: anywhere; margin-top: 2px; }
 
 @media (max-width: 760px) {
-  .kpi-grid { grid-template-columns: 1fr; }
-  .transcript-grid { grid-template-columns: 1fr; }
-  .item-row { flex-direction: column; }
+  .item-row { flex-wrap: wrap; }
   .item-aside { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; }
 }
 </style>

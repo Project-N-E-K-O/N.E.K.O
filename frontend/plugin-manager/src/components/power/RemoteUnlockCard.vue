@@ -1,78 +1,73 @@
 <template>
-  <section v-loading="loading && !loaded" class="panel" data-testid="remote-unlock-card">
-    <div class="head">
-      <div>
-        <h2>{{ t('power.remoteUnlock.title') }}</h2>
-        <p class="muted">{{ t('power.remoteUnlock.hint') }}</p>
-      </div>
-      <div class="head-actions">
-        <el-select
-          v-model="durationHours"
-          size="small"
-          class="duration-select"
-          :disabled="busy !== ''"
-          data-testid="remote-unlock-duration"
-        >
-          <el-option v-for="hours in DURATION_OPTIONS" :key="hours" :value="hours" :label="t('power.remoteUnlock.durationHours', { n: hours })" />
-        </el-select>
-        <el-button
-          size="small"
-          :loading="busy === 'revoke-all'"
-          :disabled="busy !== '' || unlockedCount === 0"
-          data-testid="remote-unlock-revoke-all"
-          @click="revokeAll"
-        >
-          {{ t('power.remoteUnlock.revokeAll') }}
-        </el-button>
-      </div>
-    </div>
-
-    <el-alert
-      :title="t('power.remoteUnlock.localOnlyWarning')"
-      type="warning"
-      :closable="false"
-      show-icon
-      class="block"
-      data-testid="remote-unlock-warning"
-    />
+  <SettingCard :id="cardElementId('remote')" v-loading="loading && !loaded" :title="w('cards.remote')" data-testid="remote-unlock-card">
+    <template #hint><span data-testid="remote-unlock-warning">{{ w('remote.hint') }}</span></template>
 
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="remote-unlock-error" />
-    <p v-if="note" class="muted status-note" role="status" data-testid="remote-unlock-note">{{ note }}</p>
 
-    <div v-if="unlocks.length" class="unlock-list" data-testid="remote-unlock-list">
-      <div
-        v-for="item in unlocks"
-        :key="item.category"
-        class="unlock-row"
-        :data-remote-unlock-category="item.category"
+    <SettingRow
+      :name="w('remote.duration')"
+      :hint="w('remote.durationHint')"
+      :more="`${t('power.remoteUnlock.hint')} ${t('power.remoteUnlock.localOnlyWarning')}`"
+      :more-label="w('more')"
+    >
+      <el-select
+        v-model="durationHours"
+        class="duration"
+        :disabled="busy !== ''"
+        :aria-label="w('remote.duration')"
+        data-testid="remote-unlock-duration"
       >
-        <div class="unlock-info">
-          <div class="unlock-title-line">
-            <strong>{{ categoryTitle(item.category) }}</strong>
-            <el-tag
-              size="small"
-              :type="item.unlocked ? 'danger' : 'info'"
-              effect="plain"
-              :data-testid="`remote-unlock-status-${item.category}`"
-            >
-              {{ item.unlocked ? t('power.remoteUnlock.statusUnlocked') : t('power.remoteUnlock.statusDesktopOnly') }}
-            </el-tag>
-            <span v-if="item.unlocked && item.expires_at" class="muted small" :data-testid="`remote-unlock-expiry-${item.category}`">
-              {{ t('power.remoteUnlock.expiresAt', { time: formatExpiry(item.expires_at) }) }}
-            </span>
-          </div>
-          <p class="muted small">{{ categoryDesc(item.category) }}</p>
-        </div>
-        <el-switch
-          :model-value="item.unlocked"
-          :loading="busy === `toggle:${item.category}`"
-          :disabled="busy !== ''"
-          :data-testid="`remote-unlock-switch-${item.category}`"
-          @change="(val: string | number | boolean) => toggleCategory(item.category, val === true)"
-        />
+        <el-option v-for="hours in DURATION_OPTIONS" :key="hours" :value="hours" :label="t('power.remoteUnlock.durationHours', { n: hours })" />
+      </el-select>
+      <el-button
+        :loading="busy === 'revoke-all'"
+        :disabled="busy !== '' || unlockedCount === 0"
+        data-testid="remote-unlock-revoke-all"
+        @click="revokeAll"
+      >
+        {{ t('power.remoteUnlock.revokeAll') }}
+      </el-button>
+      <template #below>
+        <p v-if="note" class="note" role="status" data-testid="remote-unlock-note">{{ note }}</p>
+      </template>
+    </SettingRow>
+
+    <ConsoleFold
+      v-if="unlocks.length"
+      :title="w('remote.categories')"
+      :hint="w('remote.unlocked', { count: unlockedCount })"
+      :start-open="unlockedCount > 0"
+    >
+      <div data-testid="remote-unlock-list">
+        <SettingRow
+          v-for="item in unlocks"
+          :key="item.category"
+          compact
+          :name="categoryTitle(item.category)"
+          :hint="categoryDesc(item.category)"
+          :data-remote-unlock-category="item.category"
+        >
+          <template #below>
+            <!-- Only one that is open says so: shut (this computer only) is what they all are otherwise. -->
+            <p v-if="item.unlocked" class="state">
+              <StateDot kind="wait" :text="t('power.remoteUnlock.statusUnlocked')" :data-testid="`remote-unlock-status-${item.category}`" />
+              <span v-if="item.expires_at" :data-testid="`remote-unlock-expiry-${item.category}`">
+                {{ t('power.remoteUnlock.expiresAt', { time: formatExpiry(item.expires_at) }) }}
+              </span>
+            </p>
+          </template>
+          <el-switch
+            :model-value="item.unlocked"
+            :loading="busy === `toggle:${item.category}`"
+            :disabled="busy !== ''"
+            :aria-label="categoryTitle(item.category)"
+            :data-testid="`remote-unlock-switch-${item.category}`"
+            @change="(val: string | number | boolean) => toggleCategory(item.category, val === true)"
+          />
+        </SettingRow>
       </div>
-    </div>
-  </section>
+    </ConsoleFold>
+  </SettingCard>
 </template>
 
 <script setup lang="ts">
@@ -84,12 +79,19 @@ import {
   setMessengerRemoteUnlock,
 } from '@/api/messenger'
 import type { MessengerRemoteUnlockItem } from '@/api/messenger'
+import ConsoleFold from '@/components/console/ConsoleFold.vue'
+import SettingCard from '@/components/console/SettingCard.vue'
+import SettingRow from '@/components/console/SettingRow.vue'
+import StateDot from '@/components/console/StateDot.vue'
+import { cardElementId } from '@/components/settings/cards'
+import { useSettingsWords } from '@/components/settings/words'
 import { describeConsoleError } from './powerFormat'
 
 const DURATION_OPTIONS = [1, 4, 24, 72] as const
 const MAX_TIMEOUT_MS = 2_147_483_647
 
 const { t, te } = useI18n()
+const { w } = useSettingsWords()
 const unlocks = ref<MessengerRemoteUnlockItem[]>([])
 const durationHours = ref<number>(24)
 const loading = ref(false)
@@ -260,17 +262,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.panel { margin-top: 16px; background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
-.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.head h2 { margin: 0 0 4px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.head-actions { display: flex; align-items: center; gap: 8px; }
-.duration-select { width: 120px; }
-.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.5; }
-.small { font-size: var(--nk-fs-xs); }
-.block { margin: 2px 0; }
-.status-note { font-size: var(--nk-fs-sm); }
-.unlock-list { display: flex; flex-direction: column; gap: 8px; }
-.unlock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-ctl); background: var(--nk-surface-2); }
-.unlock-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.unlock-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--nk-fs-sm); }
+.block { margin: 8px 0; }
+.duration { width: 132px; }
+.state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.note { margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 </style>

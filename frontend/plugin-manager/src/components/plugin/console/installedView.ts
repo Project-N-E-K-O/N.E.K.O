@@ -12,8 +12,8 @@ import { isRequestTimeout } from '@/utils/request'
 export type InstalledFilter = 'all' | 'running' | 'stopped' | 'error' | 'update'
 export const INSTALLED_FILTERS: readonly InstalledFilter[] = ['all', 'running', 'stopped', 'error', 'update']
 
-/** Drawers of the page: the mirrors (until settings take them) and packaging (until the developer center does). */
-export type InstalledDrawer = 'mirror' | 'packages' | null
+/** What the head asks the page to open: packaging (until the developer center has it). */
+export type InstalledDrawer = 'packages' | null
 
 /** Statuses that mean the plugin stopped against its will. */
 export const ERROR_STATUSES: ReadonlySet<string> = new Set(['crashed', 'load_failed', 'source_missing'])

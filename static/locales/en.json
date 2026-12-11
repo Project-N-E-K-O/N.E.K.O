@@ -5097,9 +5097,9 @@
                     "concurrent_drift": "This setting changed elsewhere while waiting for confirmation; the update was cancelled to avoid overwriting it."
                 },
                 "uiLocations": {
-                    "permissions": "Familiar runtime → Permissions",
-                    "usage_limit": "Familiar runtime → Context → Usage limits",
-                    "landing_settings": "Familiar runtime → Permissions → Landing",
+                    "permissions": "NekoPower → Settings → Common → Permissions",
+                    "usage_limit": "NekoPower → Settings → Common → Usage",
+                    "landing_settings": "NekoPower → Settings → Advanced → Code projects",
                     "api_settings": "API Keys",
                     "privacy": "Privacy Mode",
                     "visit": "Visits → Allow visits",
