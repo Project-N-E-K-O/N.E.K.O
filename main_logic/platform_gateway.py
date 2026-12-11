@@ -63,6 +63,8 @@ class OwnerDialogueGateway:
                 # atomically before awaiting so concurrent retries join one task.
                 # Host may have resolved pending identity/media since this attempt;
                 # nothing ran, so accept the updated content and fingerprint.
+                if not self._make_room():
+                    return outcome("session_busy")
                 task = asyncio.create_task(self._run(request))
                 self.entries[key] = (fingerprint, task, now)
             elif entry[0] != fingerprint:
@@ -72,15 +74,8 @@ class OwnerDialogueGateway:
             # lost/expired cache (including Main restart) is not permission to replay.
             if request.recover_only:
                 return outcome("core_delivery_unknown", started=True)
-            if len(self.entries) >= settings.PLATFORM_CORE_CACHE_MAX_ENTRIES:
-                # Busy requests must not fill the cache and starve new traffic.
-                # Eviction loses proof, never grants permission to replay it.
-                for old_key, (_, old_task, _) in list(self.entries.items()):
-                    if self._confirmed_unstarted(old_task):
-                        del self.entries[old_key]
-                        break
-                if len(self.entries) >= settings.PLATFORM_CORE_CACHE_MAX_ENTRIES:
-                    return outcome("session_busy")
+            if not self._make_room():
+                return outcome("session_busy")
             task = asyncio.create_task(self._run(request))
             self.entries[key] = (fingerprint, task, now)
         # A dropped HTTP connection must not cancel a committed model turn.
@@ -91,6 +86,20 @@ class OwnerDialogueGateway:
             return outcome(reason if authorized is None else "owner_not_authorized",
                            started=result["started"])
         return dict(result)
+
+    def _make_room(self):
+        # Independently bound in-flight work and completed-result retention.
+        # Finished turns must not reserve admission for the entire cache TTL.
+        limit = settings.PLATFORM_CORE_CACHE_MAX_ENTRIES
+        completed = sorted(((key, created) for key, (_, task, created) in self.entries.items()
+                            if task.done()), key=lambda item: item[1])
+        if len(self.entries) - len(completed) >= limit:
+            return False
+        for key, _ in completed[:max(0, len(completed) - limit + 1)]:
+            # Eviction loses execution proof; recover_only on a miss still
+            # returns core_delivery_unknown, never permission to regenerate.
+            del self.entries[key]
+        return True
 
     @staticmethod
     def _confirmed_unstarted(task):
@@ -168,6 +177,12 @@ class OwnerDialogueGateway:
                     memory_text = canonical_platform_words(contents)
                     # Finish/persist remaining speech before rejecting aggregate
                     # length: a retry may already contain large committed chunks.
+                    # Session startup can wait while the owner/channel is revoked.
+                    # Refresh trust before any attachment download or cloud ASR,
+                    # not only before generation after the media work is done.
+                    authorized = await self.authorize(request)
+                    if authorized is not True:
+                        return outcome("session_busy" if authorized is None else "owner_not_authorized")
                     try:
                         media_options = ({"verified_transcriptions": request.stored_transcriptions}
                                          if any(request.stored_transcriptions) else {})

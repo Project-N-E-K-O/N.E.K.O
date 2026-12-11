@@ -897,23 +897,30 @@ async def test_queued_desktop_text_interrupts_started_reply_without_reordering_i
     session.stream_text = AsyncMock(side_effect=stream)
     session.handle_interruption = AsyncMock(side_effect=interrupt)
     lane = manager._dialogue_ingress
-    async with lane.platform():
-        await manager.stream_data({"input_type": "text", "data": "first"})
-        worker = lane._desktop_worker
-    await asyncio.wait_for(started.wait(), 2)
-    # A user attachment ahead of the interrupting text must finish preparation first.
-    async def image():
-        seen.append("image")
-    lane.defer_desktop(image, size=10)
-    await manager.stream_data({"input_type": "text", "data": "second"})
+    worker = None
     try:
+        async with lane.platform():
+            await manager.stream_data({"input_type": "text", "data": "first"})
+            worker = lane._desktop_worker
+        await asyncio.wait_for(started.wait(), 2)
+        # A user attachment ahead of the interrupting text must finish preparation first.
+        async def image():
+            seen.append("image")
+        lane.defer_desktop(image, size=10)
+        await manager.stream_data({"input_type": "text", "data": "second"})
         await asyncio.wait_for(asyncio.shield(worker), 2)
         assert interrupted.is_set()
         assert seen == ["first", "image", "second"]
         assert not lane.desktop_pending and lane.desktop_count == 0
     finally:
         interrupted.set()
-        await worker
+        worker = worker or lane._desktop_worker
+        if worker is not None:
+            if not worker.done():
+                worker.cancel()
+            done, _ = await asyncio.wait({worker}, timeout=2)
+            assert worker in done, "desktop worker did not stop after cancellation"
+            await asyncio.gather(worker, return_exceptions=True)
 
 
 async def test_cancelled_desktop_queue_holds_lane_until_children_stop():
@@ -1096,7 +1103,8 @@ async def test_recovered_media_waiter_can_retry_confirmed_unstarted_turn():
         recovered = asyncio.create_task(gateway.submit(replace(original, recover_only=True)))
         # Both submitters must have reached the same shielded Core task.
         await asyncio.sleep(0)
-        assert auth.await_count == 2
+        # Two submitters plus the fresh pre-media authorization check.
+        assert auth.await_count == 3
         assert len(gateway.entries) == 1
         manager.is_hot_swap_imminent = True
         release.set()
@@ -1604,3 +1612,112 @@ async def test_valid_speech_in_rejected_batch_reaches_host_memory(tmp_path, monk
                                                   (long_mid, short_mid)))
         assert (await state.run())["status"] == "consolidated"
         assert state.memory.extract_calls[0]["messages"] == ["remember I drink tea"]
+
+
+async def test_completed_turn_retention_never_blocks_new_admission(monkeypatch):
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_CORE_CACHE_MAX_ENTRIES", 2)
+    manager = Manager()
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    for number in range(5):
+        assert (await gateway.submit(request(request_id=f"event-{number}")))["ok"]
+        assert len(gateway.entries) <= 2
+    assert manager.calls == 5
+    # Evicted execution proof is not permission to regenerate an interrupted turn.
+    result = await gateway.submit(request(request_id="event-0", recover_only=True))
+    assert result["reason"] == "core_delivery_unknown" and result["started"]
+    assert (await gateway.submit(request(request_id="event-4", recover_only=True)))["ok"]
+    assert manager.calls == 5
+
+
+@pytest.mark.parametrize("retained_started", [False, True])
+async def test_inflight_capacity_is_independent_of_retained_results(monkeypatch, retained_started):
+    from config import nekopower_settings as settings
+    from main_logic.platform_gateway import outcome
+    monkeypatch.setattr(settings, "PLATFORM_CORE_CACHE_MAX_ENTRIES", 2)
+    manager = Manager()
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    manager.is_hot_swap_imminent = not retained_started
+    assert (await gateway.submit(request(request_id="retained")))["started"] is retained_started
+    manager.is_hot_swap_imminent = False
+    entered, release = asyncio.Event(), asyncio.Event()
+    running = 0
+    async def held(req):
+        nonlocal running
+        running += 1
+        if running == 2:
+            entered.set()
+        await release.wait()
+        return outcome(text="done", started=True)
+    gateway._run = held
+    tasks = [asyncio.create_task(gateway.submit(request(request_id=rid))) for rid in ("active-1", "active-2")]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await gateway.submit(request(request_id="new")))["reason"] == "session_busy"
+        retained = await gateway.submit(request(request_id="retained", recover_only=True))
+        if retained_started:
+            assert retained["ok"]
+        else:
+            assert retained["reason"] == "session_busy" and not retained["started"]
+        assert running == 2
+        assert len(gateway.entries) <= 4
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 2)
+
+
+@pytest.mark.parametrize("verdict", [False, None])
+async def test_startup_authorization_change_prevents_media_resolution(verdict):
+    manager = Manager()
+    manager.is_active = manager.session_ready = False
+    entered, release = asyncio.Event(), asyncio.Event()
+    auth = AsyncMock(return_value=True)
+    async def start(socket, **kwargs):
+        entered.set()
+        await release.wait()
+        await manager.start(socket, **kwargs)
+    manager.start_session.side_effect = start
+    resolve = AsyncMock(return_value={"media_texts": [], "transcripts": [[]], "images": [], "guidance": ""})
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth, resolve_media=resolve)
+    req = request(contents=[{"attachments": [{"type": "audio", "url": "https://example.com/voice.wav"}]}])
+    task = asyncio.create_task(gateway.submit(req))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        auth.return_value = verdict
+        release.set()
+        result = await asyncio.wait_for(asyncio.shield(task), 2)
+        assert result["reason"] == ("session_busy" if verdict is None else "owner_not_authorized")
+        assert not result["started"] and manager.calls == 0
+        resolve.assert_not_awaited()
+        # Restored authorization can retry a proven unstarted turn.
+        auth.return_value = True
+        assert (await gateway.submit(replace(req, recover_only=True)))["ok"]
+        resolve.assert_awaited_once()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
+
+
+async def test_multiple_long_platform_transcripts_reach_core_without_annotation_loss():
+    from utils.platform_media import PlatformMediaResolver
+    manager = Manager()
+    asr = AsyncMock()
+    downloader = AsyncMock()
+    resolver = PlatformMediaResolver(asr, downloader=downloader)
+    attachments = [{"type": "audio", "transcript": str(i) * 2000} for i in range(6)]
+    original = manager._process_stream_input
+    captured = []
+    async def process(message):
+        captured.append(message)
+        await original(message)
+    manager._process_stream_input = process
+    result = await OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolver.resolve).submit(request(text="", contents=[{"text": "", "attachments": attachments}]))
+    assert result["ok"]
+    assert captured[0]["memory_text"] == "\n".join(a["transcript"] for a in attachments)
+    for a in attachments:
+        assert a["transcript"] in captured[0]["data"]
+    asr.assert_not_awaited()
+    downloader.assert_not_awaited()

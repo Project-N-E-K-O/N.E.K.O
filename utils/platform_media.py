@@ -190,7 +190,8 @@ def read_document(name: str, mime: str, data: bytes) -> dict:
     from utils.document_parser import DocumentLimits, DocumentParseError, parse_document
 
     extension = name.lower().rsplit(".", 1)[-1]
-    if extension in {"txt", "md", "csv", "json", "log"}:
+    plain_text = mime.split(";", 1)[0].strip().lower() == "text/plain"
+    if extension in {"txt", "md", "csv", "json", "log"} or plain_text:
         text = data.decode("utf-8-sig")
         if "\x00" in text:
             raise MediaError("document_binary_text")

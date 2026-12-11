@@ -704,17 +704,29 @@ async def test_delivery_fence_checks_time_after_sqlite_write_lock(ingress, monke
     monkeypatch.setattr(bridge, "_clock", lambda: now[0])
     db = await host.ledger.run(lambda c: c.execute("PRAGMA database_list").fetchone()[2])
     lock = sqlite3.connect(db)
+    loop = asyncio.get_running_loop()
+    attempting_lock = asyncio.Event()
+    def trace(statement):
+        if statement.strip().upper() == "BEGIN IMMEDIATE":
+            loop.call_soon_threadsafe(attempting_lock.set)
+    await host.ledger.run(lambda conn: conn.set_trace_callback(trace))
+    task = None
     try:
         lock.execute("BEGIN IMMEDIATE")
         task = asyncio.create_task(bridge.begin_outbound_delivery(source.binding_id, item))
-        await asyncio.sleep(.05)
+        await asyncio.wait_for(attempting_lock.wait(), 2)
         assert not task.done()
         now[0] = 102.0 if expired else 100.5
         lock.rollback()
-        assert (await task)["ok"] is not expired
+        assert (await asyncio.wait_for(asyncio.shield(task), 2))["ok"] is not expired
     finally:
         lock.rollback()
         lock.close()
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
+        await host.ledger.run(lambda conn: conn.set_trace_callback(None))
 
 
 @pytest.mark.parametrize("initial", ["", "Cat"])
@@ -1145,3 +1157,69 @@ async def test_quoted_audio_includes_only_bounded_canonical_platform_words(ingre
     assert quote["status"] == "resolved" and quote["text"] == expected
     assert quote["attachment_types"] == ["audio", "file", "audio"]
     assert not any(word in str(quote) for word in ("nested quote", "file evidence", "host ASR"))
+
+
+@pytest.mark.parametrize("body,count", [("", 6), ("b" * 1993, 7)])
+async def test_annotation_overflow_preserves_all_canonical_words(ingress, body, count):
+    from utils.platform_content import canonical_platform_words
+    host, bridge, source, scheduled, send = ingress
+    attachments = [{"type": "audio", "transcript": str(i) * 2000} for i in range(count)]
+    result = await send(text=body, attachments=attachments)
+    assert result["accepted"], result
+    from config.prompts.prompts_platform_input import PLATFORM_CONTENT_COMPACT_NOTE
+    item = await _latest_item(host, bridge)
+    expected = "\n".join(filter(None, [body, *(a["transcript"] for a in attachments)]))
+    assert canonical_platform_words([item["content"]]) == expected
+    assert item["text"] == expected + "\n" + PLATFORM_CONTENT_COMPACT_NOTE
+    assert len(expected) <= settings.PLATFORM_CORE_MAX_TEXT_CHARS
+    scheduled.assert_called_once()
+
+
+@pytest.mark.parametrize("kind", ["body", "speech"])
+async def test_oversized_input_gets_one_authorized_reply_without_storing_body(ingress, kind):
+    from config.prompts.prompts_platform_input import get_platform_input_too_long_reply
+    from utils.language_utils import get_global_language_full
+    host, bridge, source, scheduled, send = ingress
+    payload = ({"text": "x" * (settings.MESSENGER_INBOUND_MAX_CHARS + 1)} if kind == "body" else
+               {"attachments": [{"type": "audio", "transcript": "t" * 2000} for _ in range(8)]})
+    for _ in range(2):
+        result = await send(**payload)
+        assert not result["accepted"] and result["reply_queued"], result
+    assert not scheduled.called
+    assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_messages WHERE direction = 'in'").fetchone()[0]) == 0
+    rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
+    assert len(rows) == 1
+    assert json.loads(rows[0][0])["text"] == get_platform_input_too_long_reply(get_global_language_full())
+
+
+@pytest.mark.parametrize("chat_type", ["group", "dm"])
+async def test_oversized_input_cannot_reply_to_disabled_channel(ingress, chat_type):
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, external_chat_id="g", chat_type=chat_type,
+                                    authorized=False, lanlan_name="Cat")
+    result = await send(chat_type=chat_type, text="x" * 4001)
+    assert result["reason"] == ("unauthorized_group" if chat_type == "group" else "channel_disabled")
+    assert not scheduled.called
+    assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_outbox").fetchone()[0]) == 0
+
+
+async def test_unmentioned_oversize_group_input_does_not_bypass_response_gate(ingress):
+    host, bridge, source, scheduled, send = ingress
+    result = await send(text="x" * 4001, mentioned=False)
+    assert not result["accepted"] and not result["reply_queued"]
+    assert not scheduled.called
+    assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_outbox").fetchone()[0]) == 0
+
+
+async def test_oversized_input_rechecks_authorization_before_queuing_reply(ingress, monkeypatch):
+    host, bridge, source, scheduled, send = ingress
+    original = bridge.enqueue_outbound
+    async def revoked(**kwargs):
+        await bridge.set_channel_policy(platform=source.platform, external_chat_id="g", chat_type="group",
+                                        authorized=False, lanlan_name="Cat")
+        return await original(**kwargs)
+    monkeypatch.setattr(bridge, "enqueue_outbound", revoked)
+    result = await send(text="x" * 4001)
+    assert not result["accepted"] and not result["reply_queued"]
+    assert not scheduled.called
+    assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_outbox").fetchone()[0]) == 0

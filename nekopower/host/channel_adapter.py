@@ -2176,8 +2176,7 @@ class ExternalChannelAdapter:
         if not isinstance(raw_text, str):
             return {"accepted": False, "reason": "invalid_text"}
         raw_text = raw_text.strip()
-        if len(raw_text) > int(settings.MESSENGER_INBOUND_MAX_CHARS):
-            return {"accepted": False, "reason": "text_too_long"}
+        input_rejection = ("text_too_long" if len(raw_text) > int(settings.MESSENGER_INBOUND_MAX_CHARS) else "")
         try:
             attachments = normalize_attachments(payload.get("attachments"))
             quoted_id = normalize_reference(payload.get("quoted_message_id"))
@@ -2189,10 +2188,13 @@ class ExternalChannelAdapter:
                     content["omitted_attachments"] = omitted
                 if payload.get("quoted_message_id"):
                     content["reference"] = {"message_id": quoted_id, "status": "unavailable"}
-            text = render_content(raw_text, content)
+            text = render_content(raw_text, content) if not input_rejection else ""
         except ValueError as exc:
-            return {"accepted": False, "reason": str(exc)}
-        if not text:
+            if str(exc) != "platform_content_too_long":
+                return {"accepted": False, "reason": str(exc)}
+            input_rejection = str(exc)
+            text = ""
+        if not text and not input_rejection:
             return {"accepted": False, "reason": "empty_text"}
 
         sender_name = " ".join(str(payload.get("sender_name") or "").split())[:64]
@@ -2319,6 +2321,22 @@ class ExternalChannelAdapter:
         channel_kind = f"ext_{platform}_{chat_type}"
         session_key = external_chat_id
         channel_slug = _channel_storage_key(lanlan_name, channel_kind, session_key)
+        if input_rejection:
+            # Reject before storing body/memory or scheduling any model. Replies
+            # still use the ordinary live-authorized, idempotent outbox path.
+            queued = False
+            if chat_type == "dm" or mentioned or (policy_row and policy_row["respond_mode"] == "always"):
+                from config.prompts.prompts_platform_input import get_platform_input_too_long_reply
+                from utils.language_utils import get_global_language_full
+                delivery = await self.enqueue_outbound(
+                    channel_slug=channel_slug, plugin_id=clean_plugin, platform=platform,
+                    external_chat_id=external_chat_id, chat_type=chat_type, peer_sender_id=sender_id,
+                    expected_lanlan_name=lanlan_name, reply_to_message_id=external_message_id,
+                    semantic_key="input_rejected:" + hashlib.sha256(external_message_id.encode()).hexdigest(),
+                    text=get_platform_input_too_long_reply(get_global_language_full()),
+                )
+                queued = bool(delivery.get("queued"))
+            return {"accepted": False, "reason": input_rejection, "reply_queued": queued}
         now = self._clock()
 
         def insert_message(conn: sqlite3.Connection) -> tuple[int, bool, str]:

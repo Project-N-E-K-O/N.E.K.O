@@ -828,3 +828,32 @@ async def test_merged_cached_images_obey_current_budget(count, image_offset):
             assert "image_index" not in item
     assert artifacts == original
     resolver.downloader.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mime", ["text/plain", "text/plain; charset=utf-8", "TEXT/PLAIN"])
+@pytest.mark.parametrize("name", ["", "attachment"])
+def test_plain_text_mime_without_extension_is_bounded(name, mime, monkeypatch):
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_TEXT_CHARS", 5)
+    assert media.read_document(name, mime, b"\xef\xbb\xbfhello world") == {"content": "hello", "truncated": True}
+    assert media.read_document(name, mime, b"hello") == {"content": "hello", "truncated": False}
+    with pytest.raises(UnicodeDecodeError):
+        media.read_document(name, mime, b"\xff")
+    with pytest.raises(media.MediaError, match="document_binary_text"):
+        media.read_document(name, mime, b"hello world\x00")
+
+
+def test_unnamed_non_text_mime_is_not_treated_as_plain_text():
+    with pytest.raises(media.MediaError, match="unsupported_document"):
+        media.read_document("", "application/octet-stream", b"hello")
+
+
+async def test_unnamed_plain_text_attachment_reaches_resolved_evidence():
+    downloader = AsyncMock(return_value=b"unnamed document words")
+    asr = AsyncMock()
+    resolver = media.PlatformMediaResolver(asr, downloader=downloader)
+    result = await resolver.resolve("cat", [{"attachments": [{"type": "file", "name": "",
+        "content_type": "text/plain", "url": "https://example.com/document"}]}])
+    assert "unnamed document words" in result["media_texts"][0]
+    assert '"body_status": "extracted"' in result["media_texts"][0]
+    asr.assert_not_awaited()
+    downloader.assert_awaited_once()

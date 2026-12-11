@@ -707,3 +707,40 @@ async def test_core_turn_does_not_taint_existing_scoped_session(tmp_path, monkey
         after = await host.ledger.get_channel_binding("Neko", "ext_qq_official_dm", "owner")
         assert after.session_id == before.session_id
         assert "scoped before" in str(llm.requests[-1])
+
+
+async def test_image_only_budget_rejection_does_not_request_voice_recordings(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from config import nekopower_settings as settings
+    from nekopower.host import platform_core_client
+    from utils import tokenize
+    from utils.language_utils import get_global_language_full
+    from config.prompts.prompts_platform_input import get_platform_input_too_long_reply
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        monkeypatch.setattr(adapter, "_kick_channel", Mock())
+        monkeypatch.setattr(settings, "DIALOGUE_PROMPT_TEXT_MAX_TOKENS", 4000)
+        monkeypatch.setattr(tokenize, "count_tokens", lambda text: len(text.encode("utf-8")))
+        memory.owner = False
+        model = AsyncMock()
+        host.channels.run_dialogue_turn = model
+        host.channels.capabilities = AsyncMock(return_value={"supports_images": False})
+        async def resolve(**kwargs):
+            for item in kwargs["batch"]:
+                item["media_text"] = "image unavailable"
+                item["speech"] = []
+            return []
+        monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolve)
+        result = await adapter.handle_platform_inbound(source, {"platform": source.platform, "chat_type": "group",
+            "external_chat_id": "group-room", "sender_id": "owner", "external_message_id": "long-image",
+            "mentioned": True, "text": "x" * 4000, "attachments": [{"type": "image", "url": "https://example.com/i.png"}]})
+        assert result["accepted"], result
+        slug = await host.ledger.run(lambda c: c.execute("SELECT channel_slug FROM channel_messages LIMIT 1").fetchone()[0])
+        claim = (await adapter._claim_next_batch(slug, debounced=True)).claim
+        await adapter._process_claim(claim)
+        model.assert_not_awaited()
+        rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
+        assert len(rows) == 1
+        assert json.loads(rows[0][0])["text"] == get_platform_input_too_long_reply(get_global_language_full())
+        assert "语音" not in get_platform_input_too_long_reply("zh-CN")
+        assert "recording" not in get_platform_input_too_long_reply("en")

@@ -80,12 +80,19 @@ def normalize_reference(value) -> str:
 
 
 def render_content(text: str, content: dict) -> str:
-    """Apply the Host transport limit to the shared content rendering."""
+    """Bound canonical words separately from optional attachment annotations."""
+    words = canonical_platform_words([{**content, "text": text}])
+    if len(words) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
+        raise ValueError("platform_content_too_long")
     if not content.get("attachments") and not content.get("reference"):
         return text
     rendered = render_platform_content(text, content)
     if len(rendered) > settings.PLATFORM_INPUT_MAX_RENDERED_CHARS:
-        raise ValueError("platform_content_too_long")
+        # Preserve all admitted words, even when JSON escaping/labels exceed
+        # the annotation budget. Structured content stays intact in the ledger
+        # for media resolution; this fallback never promotes quotes to speech.
+        from config.prompts.prompts_platform_input import PLATFORM_CONTENT_COMPACT_NOTE
+        return "\n".join(filter(None, [words, PLATFORM_CONTENT_COMPACT_NOTE]))
     return rendered
 
 

@@ -50,15 +50,20 @@ PLATFORM_MEDIA_GUIDANCE = (
 
 # Durable transport reply, not SPA UI copy or model instructions. No model is
 # called and no canonical speech is truncated when this rejection is delivered.
+PLATFORM_CONTENT_COMPACT_NOTE = (
+    "[Optional attachment and quote metadata omitted to preserve the complete message body. "
+    "Do not infer the contents of omitted attachments or quotes.]"
+)
+
 _PLATFORM_INPUT_TOO_LONG_REPLIES = {
-    "zh-CN": "这批语音转写后的内容太长，本次未生成回复，也未执行任务。请将语音分成更短的几条，分次发送。",
-    "zh-TW": "這批語音轉寫後的內容太長，本次未產生回覆，也未執行任務。請將語音分成更短的幾則，分次傳送。",
-    "en": "This voice batch is too long after transcription. No reply was generated and no task was executed. Please send shorter recordings in separate batches.",
-    "ja": "音声の文字起こしが長すぎるため、今回は返信を生成せず、タスクも実行していません。音声を短く分け、別々に送信してください。",
-    "ko": "음성을 변환한 내용이 너무 길어 답변을 생성하거나 작업을 실행하지 않았습니다. 녹음을 짧게 나누어 따로 보내 주세요.",
-    "ru": "После расшифровки эта группа голосовых сообщений слишком длинная. Ответ не создан, задачи не выполнялись. Отправьте более короткие записи отдельными группами.",
-    "es": "Este lote de mensajes de voz es demasiado largo tras la transcripción. No se generó ninguna respuesta ni se ejecutó ninguna tarea. Envía grabaciones más cortas en lotes separados.",
-    "pt": "Este lote de mensagens de voz é muito longo após a transcrição. Nenhuma resposta foi gerada e nenhuma tarefa foi executada. Envie gravações mais curtas em lotes separados.",
+    "zh-CN": "这批消息的内容太长，本次未生成回复，也未执行任务。请缩短正文或将内容分批发送。",
+    "zh-TW": "這批訊息的內容太長，本次未產生回覆，也未執行任務。請縮短正文或將內容分批傳送。",
+    "en": "This message batch is too long. No reply was generated and no task was executed. Please shorten the message or send the content in separate batches.",
+    "ja": "メッセージの内容が長すぎるため、今回は返信を生成せず、タスクも実行していません。本文を短くするか、内容を分けて送信してください。",
+    "ko": "메시지 내용이 너무 길어 답변을 생성하거나 작업을 실행하지 않았습니다. 본문을 줄이거나 내용을 나누어 보내 주세요.",
+    "ru": "Эта группа сообщений слишком длинная. Ответ не создан, задачи не выполнялись. Сократите текст или отправьте содержимое частями.",
+    "es": "Este lote de mensajes es demasiado largo. No se generó ninguna respuesta ni se ejecutó ninguna tarea. Acorta el texto o envía el contenido por partes.",
+    "pt": "Este lote de mensagens é muito longo. Nenhuma resposta foi gerada e nenhuma tarefa foi executada. Encurte o texto ou envie o conteúdo em partes.",
 }
 
 
