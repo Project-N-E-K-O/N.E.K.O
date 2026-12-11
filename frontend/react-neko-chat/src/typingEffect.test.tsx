@@ -12,6 +12,7 @@ import {
   GLOW_TRAIL_IDLE_MS,
   GLOW_TRAIL_MAX_PX,
   NOTES_MIN_GAP_MS,
+  NOTE_GLYPHS,
   PAW_MIN_GAP_MS,
   STARBURST_IDLE_MS,
   TYPING_EFFECT_CHANGED_EVENT,
@@ -35,6 +36,7 @@ import {
   readTypingEffectStyle,
   useTypingEffect,
 } from './typingEffect';
+import stylesCss from './styles.css?raw';
 
 function Harness() {
   const ref = useRef<HTMLElement | null>(null);
@@ -1061,6 +1063,11 @@ describe('music notes', () => {
     typeChar('e');
     const notes = items('note');
     expect(px(notes[notes.length - 1], '--fx-rise')).toBeGreaterThan(px(notes[0], '--fx-rise'));
+  });
+
+  it('has a shape in the stylesheet for every kind of note', () => {
+    expect(NOTE_GLYPHS.length).toBeGreaterThanOrEqual(10);
+    NOTE_GLYPHS.forEach((glyph) => expect(stylesCss).toContain(`--fx-note-${glyph}: url(`));
   });
 
   it('floats nothing while composing, deleting or breaking a line', () => {

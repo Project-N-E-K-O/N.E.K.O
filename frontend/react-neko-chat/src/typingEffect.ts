@@ -939,12 +939,16 @@ export function createPawEffect(): TypingEffectInstance {
 
 // ── 音符 ─────────────────────────────────────────────────────────
 // 只有画面、不出声：每输入一次，光标上方飘起一个音符，左右轻轻晃着淡掉。
-// 哪种音符（♩ ♪ ♫）、飘多高、往哪边晃都是随机的；相邻两个不会是同一种，看着是在「换音」。
+// 哪种音符（NOTE_GLYPHS 里的十一种）、飘多高、往哪边晃都是随机的；相邻两个不会是同一种，看着是在「换音」。
 // 一次进来很多字（输入法上屏一句、粘贴）也只飘一个：一下子冒一串反而乱。打完一句也不另外加。
 // 晴窗：蓝到粉的音符慢慢漫上去；星辉：金色的音符一下点亮（过曝）再飘起、余辉收掉。
 // 连着很快地打时至少隔 NOTES_MIN_GAP_MS 才飘一个，不挤成一团。组字中、删字、换行不飘。
 export const NOTES_MIN_GAP_MS = 80;
-export const NOTE_GLYPHS = ['quarter', 'eighth', 'beamed'] as const;
+// 音符的种类：和 styles.css 里的 --fx-note-<名字> 一一对应（四分、八分、十六分、附点八分、二分、全音符，
+// 连着的两个八分、两个十六分，升号、降号、高音谱号）。
+export const NOTE_GLYPHS = [
+  'quarter', 'eighth', 'sixteenth', 'dotted', 'half', 'whole', 'beamed', 'beamed16', 'sharp', 'flat', 'clef',
+] as const;
 export type NoteGlyph = typeof NOTE_GLYPHS[number];
 // 音符飘多高（px）、最多往左右晃多远（px）。
 const NOTES_RISE_MIN_PX = 16;

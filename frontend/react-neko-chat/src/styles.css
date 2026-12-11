@@ -15384,12 +15384,22 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   100% { opacity: 0; }
 }
 
-/* 猫爪、音符用的形状（mask）。爪印和样式库的 --nk-paw-mask 是同一只肉垫，转了 90° 让爪尖朝右（往右走的脚印）。 */
+/* 猫爪、音符用的形状（mask）。爪印和样式库的 --nk-paw-mask 是同一只肉垫，转了 90° 让爪尖朝右（往右走的脚印）。
+   音符：四分、八分、十六分、附点八分、二分、全音符，连着的两个八分、两个十六分，升号、降号、高音谱号。
+   名字和 typingEffect.ts 的 NOTE_GLYPHS 一一对应。 */
 .neko-typing-effect-layer {
   --fx-paw-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg transform='rotate(90 12 12)'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1'/%3E%3C/g%3E%3C/svg%3E");
   --fx-note-quarter: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='9.5' cy='18' rx='4.6' ry='3.4' transform='rotate(-22 9.5 18)'/%3E%3Crect x='12.6' y='2.5' width='1.8' height='15.5'/%3E%3C/svg%3E");
   --fx-note-eighth: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='9.5' cy='18' rx='4.6' ry='3.4' transform='rotate(-22 9.5 18)'/%3E%3Crect x='12.6' y='2.5' width='1.8' height='15.5'/%3E%3Cpath d='M14.4 2.5c.4 3.3 5.6 4.4 4.4 10-.6-2.6-2.3-4.2-4.4-4.8z'/%3E%3C/svg%3E");
+  --fx-note-sixteenth: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='9.5' cy='18' rx='4.6' ry='3.4' transform='rotate(-22 9.5 18)'/%3E%3Crect x='12.6' y='2.5' width='1.8' height='15.5'/%3E%3Cpath d='M14.4 2.5c.4 3.3 5.6 4.4 4.4 10-.6-2.6-2.3-4.2-4.4-4.8z'/%3E%3Cpath d='M14.4 6.8c.4 3.1 5.4 4 4.3 9.2-.6-2.4-2.2-3.9-4.3-4.4z'/%3E%3C/svg%3E");
+  --fx-note-dotted: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='9.5' cy='18' rx='4.6' ry='3.4' transform='rotate(-22 9.5 18)'/%3E%3Crect x='12.6' y='2.5' width='1.8' height='15.5'/%3E%3Cpath d='M14.4 2.5c.4 3.3 5.6 4.4 4.4 10-.6-2.6-2.3-4.2-4.4-4.8z'/%3E%3Ccircle cx='17.6' cy='17.6' r='1.6'/%3E%3C/svg%3E");
+  --fx-note-half: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M5 19.6c-.7-1.8 1-4.2 3.8-5.3s5.6-.6 6.3 1.2-1 4.2-3.8 5.3S5.7 21.4 5 19.6zm1.7-.6c.4.9 2.2.9 4-.1s2.9-2.4 2.5-3.3-2.2-.9-4 .1-2.9 2.4-2.5 3.3z'/%3E%3Crect x='13.3' y='2.5' width='1.8' height='14.6'/%3E%3C/svg%3E");
+  --fx-note-whole: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M3.5 12a8.5 5.2 0 1 0 17 0 8.5 5.2 0 1 0-17 0zm5.97 2.12A3.3 2.1-40 1 0 14.53 9.88 3.3 2.1-40 1 0 9.47 14.12z'/%3E%3C/svg%3E");
   --fx-note-beamed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='5.8' cy='19.2' rx='3.9' ry='2.9' transform='rotate(-22 5.8 19.2)'/%3E%3Cellipse cx='17' cy='17.2' rx='3.9' ry='2.9' transform='rotate(-22 17 17.2)'/%3E%3Crect x='8.4' y='5' width='1.6' height='14'/%3E%3Crect x='19.6' y='3' width='1.6' height='14'/%3E%3Cpath d='M8.4 5 21.2 3v3.4L8.4 8.4z'/%3E%3C/svg%3E");
+  --fx-note-beamed16: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='5.8' cy='19.2' rx='3.9' ry='2.9' transform='rotate(-22 5.8 19.2)'/%3E%3Cellipse cx='17' cy='17.2' rx='3.9' ry='2.9' transform='rotate(-22 17 17.2)'/%3E%3Crect x='8.4' y='5' width='1.6' height='14'/%3E%3Crect x='19.6' y='3' width='1.6' height='14'/%3E%3Cpath d='M8.4 5 21.2 3v2.8L8.4 7.8z'/%3E%3Cpath d='M8.4 9.6 21.2 7.6v2.8L8.4 12.4z'/%3E%3C/svg%3E");
+  --fx-note-sharp: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8.2 3h1.7v18H8.2zM14.1 3h1.7v18h-1.7z'/%3E%3Cpath d='M5 10.2 19 7v2.8L5 13zM5 16.4 19 13.2V16L5 19.2z'/%3E%3C/svg%3E");
+  --fx-note-flat: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M7.5 2h1.8v10.6c1.4-1.4 3.3-2 4.9-1.5 2.4.8 2.4 4-.4 6.4L7.5 22zm1.8 12.8v4.3l3.3-2.8c1.6-1.4 1.8-3.1.7-3.5-1.1-.4-2.8.4-4 2z'/%3E%3C/svg%3E");
+  --fx-note-clef: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12.3 21.6c-1.5 1.4-3.8.4-3.5-1.4.3-1.6 2.5-1.8 2.9-.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M11.6 20.6 10.4 4.4c-.2-1.9 1.9-2.6 2.6-1 .8 1.9-.7 4-2.6 5.8-2.3 2.1-4 4-3.4 6.6.6 2.4 3.7 3.3 5.8 2.2 2-1.1 2.1-4 .1-4.9-1.7-.8-3.5.3-3.5 2' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 /* ── 猫爪 ──
@@ -15482,7 +15492,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 /* ── 音符 ──
-   --fx-glyph 是哪种音符（♩ ♪ ♫ 的 mask），--fx-rise 飘多高，--fx-dx 往哪边晃（都是随机的，见 typingEffect.ts）。
+   --fx-glyph 是哪种音符（上面 --fx-note-* 里的一种），--fx-rise 飘多高，--fx-dx 往哪边晃（都是随机的，见 typingEffect.ts）。
    晴窗：蓝到粉的音符，从光标上方慢慢漫上去，左右轻轻摆，淡掉。不发光。 */
 .neko-typing-fx--note {
   --fx-s: 14px;
