@@ -14,6 +14,8 @@
         "add": "添加材料",
         "addHint": "添加材料，或将文件拖到这里",
         "retainFailed": "当前稿未能保留，请重试。",
+        "draftConflict": "另一个视图已接管此材料。请导出副本保留本视图的未保存稿；不会覆盖对方内容。",
+        "newDocumentName": "新建文档.docx",
         "retry": "重试"
     },
     "themePackages": {

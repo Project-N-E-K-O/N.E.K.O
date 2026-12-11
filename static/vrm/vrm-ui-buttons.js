@@ -1048,8 +1048,10 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
                     dragSessionId: dragActivitySequence,
                     clientX,
                     clientY,
-                    screenX: Number.isFinite(sourceEvent?.screenX) ? sourceEvent.screenX : clientX + (Number(window.screenX) || 0),
-                    screenY: Number.isFinite(sourceEvent?.screenY) ? sourceEvent.screenY : clientY + (Number(window.screenY) || 0),
+                    screenX: Math.max(0, Math.min(containerStartX + clientX - dragStartX, window.innerWidth - cachedContainerWidth))
+                        + cachedContainerWidth / 2 + (Number.isFinite(sourceEvent?.screenX) ? sourceEvent.screenX - clientX : Number(window.screenX) || 0),
+                    screenY: Math.max(0, Math.min(containerStartY + clientY - dragStartY, window.innerHeight - cachedContainerHeight))
+                        + cachedContainerHeight / 2 + (Number.isFinite(sourceEvent?.screenY) ? sourceEvent.screenY - clientY : Number(window.screenY) || 0),
                     deltaX: clientX - dragStartX,
                     deltaY: clientY - dragStartY,
                     timestamp: Date.now()

@@ -691,8 +691,10 @@ Object.assign(AvatarButtonMixin.methods, {
             const getDragScreenPointFromVirtualPoint = (virtualX, virtualY, sourceEvent = null, fallbackX = virtualX, fallbackY = virtualY) => {
                 if (!isDragNiriCropCoordinateActive()) {
                     return {
-                        x: sourceEvent && Number.isFinite(sourceEvent.screenX) ? sourceEvent.screenX : Number(fallbackX),
-                        y: sourceEvent && Number.isFinite(sourceEvent.screenY) ? sourceEvent.screenY : Number(fallbackY)
+                        x: Number(virtualX) + (sourceEvent && Number.isFinite(sourceEvent.screenX)
+                            ? sourceEvent.screenX - Number(fallbackX) : Number(window.screenX) || 0),
+                        y: Number(virtualY) + (sourceEvent && Number.isFinite(sourceEvent.screenY)
+                            ? sourceEvent.screenY - Number(fallbackY) : Number(window.screenY) || 0)
                     };
                 }
                 const origin = getDragVirtualOrigin();
@@ -995,10 +997,7 @@ Object.assign(AvatarButtonMixin.methods, {
                 );
                 const movedPastThreshold = _isNekoIdleReturnCatDragMovement(deltaX, deltaY);
                 if (!movedPastThreshold) return;
-                const screenPoint = getDragScreenPointFromVirtualPoint(
-                    window.__nekoCanvasActive === true ? point.virtualX : nextVirtualLeft + w / 2,
-                    window.__nekoCanvasActive === true ? point.virtualY : nextVirtualTop + h / 2,
-                    sourceEvent, clientX, clientY);
+                const screenPoint = getDragScreenPointFromVirtualPoint(nextVirtualLeft + w / 2, nextVirtualTop + h / 2, sourceEvent, clientX, clientY);
                 container.setAttribute('data-dragging', 'true');
                 if (!dragActiveDispatched) {
                     dragActiveDispatched = true;

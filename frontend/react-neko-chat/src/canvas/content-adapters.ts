@@ -1,4 +1,5 @@
 import type { CanvasContent } from './contracts';
+import { i18n } from '../i18n';
 
 export interface WordSession {
   ready: Promise<unknown>;
@@ -144,7 +145,7 @@ const wordFrameBridge = String.raw`
       if (message.command === 'init') {
         if (editor || !window.WordEditorKit) throw new Error('Word editor unavailable');
         editor = window.WordEditorKit.mount(document.getElementById('word'), {
-          bytes: new Uint8Array(message.bytes), title: message.name, locale: message.locale,
+          bytes: new Uint8Array(message.bytes), title: message.name, locale: message.locale, newDocumentName: message.newDocumentName,
           onChange: () => { emit('change'); scheduleRegions(); }, onError: () => emit('error'),
           onSave: () => emit('save', { command: 'save' }), onSaveAs: () => emit('save', { command: 'saveAs' }), onOpen: () => emit('open'),
           onNew: async file => { const bytes = await file.arrayBuffer(); emit('new', { bytes, name: file.name }, [bytes]); }
@@ -393,7 +394,8 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
     const copy = bytes.slice().buffer;
     requestedSize = size();
     layoutObserver.observe(frame, { attributes: true, attributeFilter: ['style'] });
-    const ready = request('init', { layoutEpoch, bytes: copy, name, locale: document.documentElement.lang || 'en' }, [copy]);
+    const ready = request('init', { layoutEpoch, bytes: copy, name, locale: document.documentElement.lang || 'en',
+      newDocumentName: i18n('canvas.newDocumentName', 'Document.docx') }, [copy]);
     await ready;
     initialized = true;
     if (revision && callbacks.onCheckpoint) void checkpoint().catch(error => { if (!disposed) callbacks.onError(error); });

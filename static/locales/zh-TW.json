@@ -14,6 +14,8 @@
         "add": "新增素材",
         "addHint": "新增素材，或將檔案拖到這裡",
         "retainFailed": "目前草稿未能保留，請重試。",
+        "draftConflict": "另一個檢視已接管此材料。請匯出副本保留本檢視的未儲存稿；不會覆寫對方內容。",
+        "newDocumentName": "新增文件.docx",
         "retry": "重試"
     },
     "themePackages": {

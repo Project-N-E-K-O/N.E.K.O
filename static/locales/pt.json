@@ -14,6 +14,8 @@
         "add": "Adicionar material",
         "addHint": "Adicione material ou solte arquivos aqui",
         "retainFailed": "Não foi possível manter o rascunho. Tente novamente.",
+        "draftConflict": "Outra visualização assumiu este material. Exporte uma cópia para manter seu rascunho local não salvo; a outra visualização não será sobrescrita.",
+        "newDocumentName": "Documento.docx",
         "retry": "Tentar novamente"
     },
     "themePackages": {

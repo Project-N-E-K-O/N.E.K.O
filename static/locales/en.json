@@ -14,6 +14,8 @@
         "add": "Add material",
         "addHint": "Add material or drop files here",
         "retainFailed": "Your draft could not be retained. Please retry.",
+        "draftConflict": "Another view has taken over this material. Export a copy to keep your local unsaved draft; the other view will not be overwritten.",
+        "newDocumentName": "Document.docx",
         "retry": "Retry"
     },
     "themePackages": {

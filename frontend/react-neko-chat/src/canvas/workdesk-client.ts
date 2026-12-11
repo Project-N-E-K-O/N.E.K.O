@@ -4,6 +4,7 @@ export interface MaterialEditor {
   snapshot(): Promise<CanvasContent & { editorState?: unknown }>;
   apply(material: CanvasMaterial): Promise<void>;
   focus?(canFocus: () => boolean): Promise<void>;
+  available?(): Promise<boolean>;
 }
 type Writer = { claimId?: string; ready?: boolean; revision: number; changed: number; committed: number;
   edited: boolean; running?: Promise<void>; claiming?: Promise<CanvasMaterial>; timer?: ReturnType<typeof setTimeout> };
@@ -79,6 +80,7 @@ export class WorkdeskClient {
   pending(id: string) { const writer = this.writers.get(id); return !!writer && writer.changed > writer.committed; }
   async claim(id: string, focus = false, canFocus = () => true): Promise<CanvasMaterial> {
     const writer = this.writer(id);
+    if (this.pending(id) && (!writer.claimId || (this.material(id)?.contentRevision ?? 0) > writer.revision)) throw Error('draft_conflict');
     if (writer.claiming) {
       const material = await writer.claiming;
       if (focus && canFocus()) await this.editors.get(id)?.focus?.(() => canFocus() && this.owns(id));
@@ -137,7 +139,7 @@ export class WorkdeskClient {
     const requireCurrent = () => { if (!api || this.api !== api || this.generation !== generation) throw Error('client-stopped'); };
     writer.running = (async () => {
       if (writer.claiming) await writer.claiming;
-      if (!writer.claimId) await this.claim(id);
+      if (!writer.claimId) throw Error('draft_conflict');
       while (writer.changed > writer.committed) {
         requireCurrent();
         const version = writer.changed, editor = this.editors.get(id), material = this.material(id);
@@ -148,7 +150,9 @@ export class WorkdeskClient {
           bytes: content.bytes, mime: content.mime, dirty: material.dirty || writer.edited, editorState: content.editorState });
         requireCurrent();
         if (result.status !== 'success') {
-          if (result.error === 'stale_claim') writer.claimId = undefined;
+          if (result.error === 'stale_claim' || result.error === 'stale_content') {
+            writer.claimId = undefined; throw Error('draft_conflict');
+          }
           throw Error(result.error);
         }
         this.accept(result.state);
@@ -214,14 +218,27 @@ export class WorkdeskClient {
   async prepare(id: string) { await this.claim(id); await this.flush(id); return this.material(id)!; }
   async exportCurrent(id: string): Promise<CanvasContent> {
     const generation = this.generation, api = this.api;
+    const editor = this.editors.get(id);
+    if (!api || !editor) throw Error('editor-unavailable');
+    const rescue = this.pending(id) && !this.writer(id).claimId;
+    if (!rescue && await editor.available?.() === false) {
+      const state = await api.getState();
+      if (this.api !== api || this.generation !== generation) throw Error('client-stopped');
+      this.accept(state);
+      const retained = this.material(id);
+      // A failed editor may export its acknowledged bytes, never substitute
+      // those bytes for a local draft or another view's live editor content.
+      if (!retained || this.pending(id) || (retained.editingOwner && retained.editingOwner !== state.clientId)) throw Error('editor-unavailable');
+      return { name: retained.name, mime: retained.mime, bytes: new Uint8Array(retained.bytes).slice() };
+    }
     // A rescue copy must remain possible when retaining the workdesk failed.
     // A different view still has to obtain the old owner's acknowledged draft.
-    if (!this.owns(id)) await this.claim(id);
-    if (this.api !== api || this.generation !== generation || !this.owns(id)) throw Error('stale_claim');
-    const editor = this.editors.get(id);
-    if (!editor) throw Error('editor-unavailable');
+    if (!rescue && !this.owns(id)) await this.claim(id);
+    const current = () => this.api === api && this.generation === generation
+      && (rescue ? this.pending(id) && !this.writer(id).claimId : this.owns(id));
+    if (!current()) throw Error('stale_claim');
     const content = await editor.snapshot();
-    if (this.api !== api || this.generation !== generation || !this.owns(id) || this.editors.get(id) !== editor)
+    if (!current() || this.editors.get(id) !== editor)
       throw Error('stale_claim');
     return { name: content.name, mime: content.mime, bytes: content.bytes.slice() };
   }

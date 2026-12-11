@@ -86,6 +86,9 @@ for (const model of ['shared', 'vrm']) {
     if (input === 'mouse') { h.down(); h.move(); } else { h.touchDown(); h.touchMove(); }
     await h.flush();
     assert.equal(h.moves.length, 0, 'movement alone cannot move the host');
+    const motion = h.events.find(event => event.reason === 'return-ball-drag-motion');
+    assert.equal(motion.screenX, 1168, 'desktop-state consumers receive the visible ball center, not the grab point');
+    assert.equal(motion.screenY, 292);
     if (input === 'mouse') h.up(); else h.touchUp();
     await h.flush();
     assert.deepEqual(h.moves, [[1450, 350]], 'the release point differs from both last motion and old-screen clamp');

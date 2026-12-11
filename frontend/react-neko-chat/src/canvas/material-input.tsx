@@ -32,7 +32,9 @@ export function dispatchCanvasGesture(active: boolean): void {
 }
 function reportInputFailure(error: unknown, data: MaterialContentData) {
   if (error instanceof Error && error.message === 'input_cancelled') return;
-  data.report(t('retainFailed', 'Your draft could not be retained. Please retry.'));
+  data.report(error instanceof Error && error.message === 'draft_conflict'
+    ? t('draftConflict', 'Another view has taken over this material. Export a copy to keep your local unsaved draft; the other view will not be overwritten.')
+    : t('retainFailed', 'Your draft could not be retained. Please retry.'));
 }
 /** Finish the user's first gesture only after the previous view has retained its latest draft. */
 export function EditGate({ data, style, surface = false }: { data: MaterialContentData; style?: React.CSSProperties; surface?: boolean }) {

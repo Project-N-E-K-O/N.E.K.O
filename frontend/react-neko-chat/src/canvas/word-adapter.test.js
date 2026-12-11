@@ -19,12 +19,14 @@ it('restores a passive Word selection without focusing and applies the requested
   const createElement = document.createElement.bind(document);
   vi.spyOn(document, 'createElement').mockImplementation((name, options) => name === 'docx-editor' ? element : createElement(name, options));
   const TextSelection = { between: (from, to) => ({ from: from.pos, to: to.pos }) };
-  new Function('registerDocxEditor', 'TextSelection', source.replace(/^import .*;\n/gm, ''))(() => {}, TextSelection);
+  const normalizeEditorLocale = vi.fn(() => 'en');
+  new Function('registerDocxEditor', 'TextSelection', 'normalizeEditorLocale', source.replace(/^import .*;\n/gm, ''))(() => {}, TextSelection, normalizeEditorLocale);
   const container = createElement('div'); document.body.append(container);
-  const editor = window.WordEditorKit.mount(container, { bytes: new Uint8Array([1]), title: 'test.docx', locale: 'en' });
+  const editor = window.WordEditorKit.mount(container, { bytes: new Uint8Array([1]), title: 'test.docx', locale: 'ja' });
   await editor.ready;
   const state = { version: 1, zoom: 1, page: 1, selection: { from: 20, to: 20 }, scroll: { top: 60, left: 0 } };
   await editor.restoreSession(state);
+  expect(normalizeEditorLocale).toHaveBeenCalledWith('ja');
   expect(element.locale).toBe('en'); expect(editor.getSession().selection).toEqual(state.selection);
   expect(editor.getSession().scroll.top).toBe(60); expect(dispatch).toHaveBeenCalledOnce(); expect(focus).not.toHaveBeenCalled();
   editor.focus(); expect(focus).toHaveBeenCalledOnce();

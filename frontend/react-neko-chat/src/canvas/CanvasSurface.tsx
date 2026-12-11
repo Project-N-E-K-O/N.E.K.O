@@ -42,7 +42,10 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
     if (alive.current) setMessage(value);
     return () => { if (alive.current && messageOwner.current === owner) setMessage(''); };
   }, []);
-  const [client] = useState(() => new WorkdeskClient(() => report(t('retainFailed', 'Your draft could not be retained. Please retry.'))));
+  const reportFailure = useCallback((error: unknown) => report(error instanceof Error && error.message === 'draft_conflict'
+    ? t('draftConflict', 'Another view has taken over this material. Export a copy to keep your local unsaved draft; the other view will not be overwritten.')
+    : t('retainFailed', 'Your draft could not be retained. Please retry.')), [report]);
+  const [client] = useState(() => new WorkdeskClient(reportFailure));
   const view = client.state.view, zoom = view?.zoom || 1;
   const logicalBounds = canvasBounds(state.bounds, view);
   const origin = useRef(logicalBounds); origin.current = logicalBounds;
@@ -85,8 +88,8 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
     if (resize) redraw(value => value + 1);
     if (resize?.target.hasPointerCapture?.(resize.pointerId)) resize.target.releasePointerCapture(resize.pointerId);
     dispatchCanvasGesture(false);
-    void client.flushAll().catch(() => report(t('retainFailed', 'Your draft could not be retained. Please retry.')));
-  }, [client, report, updateResize]);
+    void client.flushAll().catch(reportFailure);
+  }, [client, reportFailure, updateResize]);
   useEffect(() => {
     for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'neko:canvas-input-cancelled']) window.addEventListener(event, release);
     return () => { for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'neko:canvas-input-cancelled']) window.removeEventListener(event, release); };

@@ -15,15 +15,19 @@
         let failureSent = false;
         let documentEpoch;
         let statusReport = null;
+        let reportedError;
         function ready(error) {
-            if (error) { report(); return; }
+            if (error) { fail(); return; }
             if (disposed || readySent || typeof host.ready !== 'function') return;
             readySent = true;
             void host.ready({ ready: true, documentEpoch }).catch(report);
         }
         const supportedLanguages = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'pt', 'ru'];
-        const report = () => {
+        const report = (error = 'viewport_load_failed') => {
             if (disposed) return;
+            const key = typeof error === 'string' ? error : 'viewport_load_failed';
+            if (reportedError === key) return;
+            reportedError = key;
             const translated = window.t ? window.t('canvas.hostFailed') : '';
             const message = translated && translated !== 'canvas.hostFailed' ? translated : 'Canvas could not change state.';
             if (typeof window.showStatusToast === 'function') window.showStatusToast(message, 4000);
@@ -35,13 +39,19 @@
                     statusReport = { element: status, node, message };
                 }
             }
+        };
+        const fail = () => {
+            if (disposed) return;
+            report();
             if (root && !readySent && !failureSent && typeof host.ready === 'function') {
                 failureSent = true;
                 void host.ready({ ready: false, error: 'viewport_load_failed', documentEpoch }).catch(() => {});
             }
         };
         function clearReport(state) {
-            if (state.error || state.ready !== true || !statusReport) return;
+            if (state.error) return;
+            reportedError = undefined;
+            if (state.ready !== true || !statusReport) return;
             const { element, node, message } = statusReport;
             // Another writer may have replaced even an identical message.
             if (node.parentNode === element && node.textContent === message) element.removeChild(node);
@@ -50,22 +60,24 @@
         function render(state) {
             if (disposed || !state || typeof state.active !== 'boolean') return;
             latestState = state;
-            if (state.error) report();
+            if (state.error) report(state.error);
             if (state.context !== 'viewport') { clearReport(state); return; }
             if (documentEpoch === undefined) documentEpoch = state.documentEpoch;
-            if (!root || typeof api?.mountCanvasSurface !== 'function' || typeof api.unmountCanvasSurface !== 'function') { report(); return; }
+            if (!root || typeof api?.mountCanvasSurface !== 'function' || typeof api.unmountCanvasSurface !== 'function') { fail(); return; }
             if (supportedLanguages.includes(state.language) && document.documentElement.lang !== state.language
                     && typeof window.changeLanguage === 'function') {
                 void window.changeLanguage(state.language).catch(report);
             }
-            api.mountCanvasSurface(root, state, ready);
-            mounted = true;
+            try { api.mountCanvasSurface(root, state, ready); mounted = true; }
+            catch (_) { fail(); return; }
             clearReport(state);
         }
         function refreshLocale() { if (latestState) render(latestState); }
         const unsubscribe = host.subscribe(state => { revision += 1; render(state); });
         const initialRevision = revision;
-        host.getState().then(state => { if (revision === initialRevision) render(state); }).catch(report);
+        // The PC pet-canvas preload owns __nekoCanvasActive and the
+        // neko:canvas-state-changed event; this script only mounts material UI.
+        host.getState().then(state => { if (revision === initialRevision) render(state); }).catch(fail);
         function dispose() {
             if (disposed) return;
             disposed = true;

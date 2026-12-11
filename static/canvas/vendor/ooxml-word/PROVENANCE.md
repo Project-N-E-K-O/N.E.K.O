@@ -11,8 +11,11 @@ The exact npm artifacts and all transitive dependencies are pinned by
 - `prosemirror-state` 1.4.4, MIT (selection restoration without focusing).
 - `esbuild` 0.28.2, MIT (build tool).
 
-Reproduce from this directory with `npm ci --ignore-scripts --no-audit --no-fund`
-and `npm run build`. The original PR bundle was independently rebuilt from its
+Reproduce in a temporary directory outside the served `static/` tree: copy
+`package.json`, `package-lock.json`, `adapter.mjs` and `build.mjs`, run
+`npm ci --ignore-scripts --no-audit --no-fund` and `npm run build` there, then copy
+the resulting `editor.js` back. Do not install development `node_modules` under
+the served static directory. The original PR bundle was independently rebuilt from its
 lockfile and original adapter and matched byte for byte (SHA-256
 `88c2e5ee32bc677b3b090b6840940b63d43960bc39112fca7112c539c5308ce3`).
 Subsequent adapter changes must regenerate `editor.js` using the same lockfile.

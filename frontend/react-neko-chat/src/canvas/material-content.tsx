@@ -49,7 +49,7 @@ function TextContent({ data }: { data: MaterialData }) {
       if (element.setSession) element.setSession(session); else element.querySelector('textarea')!.value = value;
       applied.current = material.contentRevision;
     };
-    const editor: MaterialEditor = { apply, focus: async canFocus => {
+    const editor: MaterialEditor = { apply, available: () => loaded.then(() => true, () => false), focus: async canFocus => {
       await loaded;
       if (!disposed && canFocus()) element?.focusEditor?.();
     }, snapshot: async () => {
@@ -171,7 +171,7 @@ function WordContent({ data }: { data: MaterialData }) {
       });
       void load.catch(() => {}); return load;
     };
-    const editor: MaterialEditor = { snapshot: async () => {
+    const editor: MaterialEditor = { available: async () => { try { return !!(await load); } catch { return false; } }, snapshot: async () => {
       const session = await load; if (!session || disposed) throw Error('editor-unavailable');
       const current = await session.checkpoint();
       return { name: material.name, mime: material.mime, bytes: current.bytes, editorState: { ...current.session, viewportWidth: viewportWidth.current } };

@@ -3103,10 +3103,7 @@ def test_cat1_rapid_drag_reaction_is_same_drag_motion_only():
         "const virtualViewport = _getNekoDesktopVirtualViewportSize();",
         "Math.min(point.virtualX - dragGrabOffsetX, virtualViewport.width - w)",
         "Math.min(point.virtualY - dragGrabOffsetY, virtualViewport.height - h)",
-        "const screenPoint = getDragScreenPointFromVirtualPoint(\n"
-        "                    window.__nekoCanvasActive === true ? point.virtualX : nextVirtualLeft + w / 2,\n"
-        "                    window.__nekoCanvasActive === true ? point.virtualY : nextVirtualTop + h / 2,\n"
-        "                    sourceEvent, clientX, clientY);",
+        "const screenPoint = getDragScreenPointFromVirtualPoint(nextVirtualLeft + w / 2, nextVirtualTop + h / 2, sourceEvent, clientX, clientY);",
         "clientX: point.localX,",
         "clientY: point.localY,",
         "screenX: Number.isFinite(screenPoint.x)",

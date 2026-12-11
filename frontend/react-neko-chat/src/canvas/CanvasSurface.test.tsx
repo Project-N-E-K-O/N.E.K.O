@@ -70,6 +70,21 @@ it('reports initialization failure rather than readiness and acknowledges a succ
   expect(within(view.container).getByRole('button', { name: 'Add material' })).not.toBeDisabled(); view.unmount();
 });
 
+it.each(['text', 'word'] as const)('exports retained %s bytes without claiming when its editor cannot load', async kind => {
+  const bytes = new Uint8Array([0xff, 0xfe, 0x80]).buffer;
+  const material = sampleMaterial({ kind, name: kind === 'text' ? 'legacy.txt' : 'broken.docx', bytes });
+  const native = fakeNativeDesk([material]), api = native.api('failed-editor'); window.nekoCanvasDesk = api;
+  if (kind === 'word') vi.mocked(mountWord).mockRejectedValue(Error('asset failed'));
+  const exportCopy = vi.fn(async () => ({ status: 'cancelled' as const }));
+  window.nekoCanvasFiles = { open: vi.fn(), exportCopy };
+  const view = render(<CanvasSurface state={state()} />);
+  await waitFor(() => expect(within(view.container).getByRole('status').textContent).toContain('could not be opened'));
+  fireEvent.click(within(view.container).getByRole('button', { name: 'Export copy…' }));
+  await waitFor(() => expect(exportCopy).toHaveBeenCalledOnce());
+  expect(exportCopy).toHaveBeenCalledWith(expect.objectContaining({ name: material.name, bytes: new Uint8Array(bytes) }));
+  expect(api.claim).not.toHaveBeenCalled(); expect(native.state().materials[0].bytes).toEqual(bytes); view.unmount();
+});
+
 it('keeps the Word gate after claim restoration fails and enables editing only after retry succeeds', async () => {
   const reading: WordViewState = { version: 1, zoom: 1, page: 1, scroll: { top: 0, left: 0 }, selection: { from: 20, to: 20 }, undoTransfer: false };
   const native = fakeNativeDesk([sampleMaterial({ name: 'restore.docx', kind: 'word', editorState: reading })]);

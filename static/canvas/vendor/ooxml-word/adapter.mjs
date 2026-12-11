@@ -1,4 +1,4 @@
-import {registerDocxEditor} from 'ooxml-ui/docx';
+import {registerDocxEditor,normalizeEditorLocale} from 'ooxml-ui/docx';
 import {createDocument,saveDocx} from 'ooxml-core/docx';
 import {detectDocumentFormat,loadDocument} from 'ooxml-core/docx/load';
 import {TextSelection} from 'prosemirror-state';
@@ -9,25 +9,25 @@ const bytesOf=async input=>{
   const value=typeof input?.arrayBuffer==='function' ? await input.arrayBuffer() : input;
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer,value.byteOffset,value.byteLength).slice();
   if (Object.prototype.toString.call(value)==='[object ArrayBuffer]') return new Uint8Array(value).slice();
-  throw new TypeError('需要 Word 文件或字节');
+  throw new TypeError('Word document bytes are required');
 };
-const docxName=name=>(name || '新建文档').replace(/\.[^.]+$/,'')+'.docx';
+const docxName=name=>(name || 'Document').replace(/\.[^.]+$/,'')+'.docx';
 
-async function convert(input,title='新建文档.docx') {
+async function convert(input,title='Document.docx') {
   const bytes=await bytesOf(input), format=detectDocumentFormat(bytes);
   if (format==='docx') return {bytes,format,converted:false,title};
   // The library owns detection, parsing and conversion. Keep its complete loaded
   // session so headers, media and unsupported package parts use the native writer.
   const session=await loadDocument(bytes);
   const output=await (session.saveDocx ? session.saveDocx() : session.save());
-  if (detectDocumentFormat(output)!=='docx') throw new Error('此文档不能安全另存为 DOCX');
+  if (detectDocumentFormat(output)!=='docx') throw new Error('This document cannot be safely converted to DOCX');
   return {bytes:new Uint8Array(output),format,converted:true,title:docxName(title)};
 }
 
-function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused=false,locale='zh-CN',
-  onReady,onChange,onError,onSave,onSaveAs,onOpen,onNew,onClose}={}) {
+function mount(container,{bytes,title='Document.docx',readOnly=false,focused=false,locale='en',newDocumentName='Document.docx',
+  onReady,onChange,onError,onSave,onSaveAs,onOpen,onNew}={}) {
   const element=document.createElement('docx-editor');
-  element.locale=locale;
+  element.locale=normalizeEditorLocale(locale);
   element.googleFonts=false;
   element.reviewAuthor='NEKO';
   element.fileName=title;
@@ -47,14 +47,6 @@ function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused
   function closeBackstage() {
     element.shadowRoot?.querySelector('office-ui-backstage')?.close();
   }
-  element.customization={
-    backstage:{extraPages:onClose ? [{id:'neko-close',label:'关闭文档',group:'footer',
-      render:(host,context)=>{
-        const button=document.createElement('button');button.textContent='关闭文档';
-        button.type='button';button.style.cssText='font:inherit;padding:10px 18px;cursor:pointer';
-        button.onclick=()=>{context.close();perform(onClose);};host.append(button);
-      }}] : []}
-  };
   const fileCommand=event=>{
     const command=event.detail?.command;
     const action=command==='save' ? onSave : command==='saveAs' ? onSaveAs :
@@ -65,7 +57,7 @@ function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused
     perform(async()=>{
       if (command==='new') {
         const data=await saveDocx(createDocument());
-        return action(new File([data],'新建文档.docx',{type:mime}));
+        return action(new File([data],newDocumentName,{type:mime}));
       }
       return action();
     });
@@ -78,7 +70,7 @@ function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused
   container.replaceChildren(element);
   const handle={
     element,ready,
-    exportDocx:async()=>{await ready;if(disposed)throw new Error('编辑器已关闭');return new Blob([await element.saveBytes()],{type:mime});},
+    exportDocx:async()=>{await ready;if(disposed)throw new Error('Editor closed');return new Blob([await element.saveBytes()],{type:mime});},
     setZoom:n=>ready.then(()=>{if (!disposed) element.getStatusProps().onZoomChange(n*100);}),
     getZoom:()=>element.getStatusProps().zoom/100 || 1,
     currentPage:()=>element.getNavigationProps().page || 1,
@@ -93,8 +85,8 @@ function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused
     },
     restoreSession:async(session,{focus=false}={})=>{
       await ready;
-      if(disposed)throw new Error('编辑器已关闭');
-      if(session?.version!==1)throw new Error('无效的编辑状态');
+      if(disposed)throw new Error('Editor closed');
+      if(session?.version!==1)throw new Error('Invalid editor state');
       if(Number.isFinite(session.zoom)&&session.zoom>0)await handle.setZoom(session.zoom);
       if(Number.isSafeInteger(session.page)&&session.page>0)handle.goToPage(session.page);
       await element.updateComplete;
@@ -138,7 +130,7 @@ function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused
       element.removeEventListener('file-command',fileCommand);
       element.removeEventListener('document-change',change);
       element.removeEventListener('document-error',error);element.remove();
-      if(!settled)reject(new DOMException('已关闭','AbortError'));
+      if(!settled)reject(new DOMException('Editor closed','AbortError'));
     }
   };
   (async()=>{

@@ -41,24 +41,41 @@ class Node {
     }
 }
 
-function harness({ initial = Promise.resolve(healthy), acknowledge = () => Promise.resolve(), initialStatus = '' } = {}) {
+function harness({ initial = Promise.resolve(healthy), acknowledge = () => Promise.resolve(), initialStatus = '', autoReady = true, toast } = {}) {
     const root = new Node(), status = new Node(), events = new Map(), ready = [];
     status.textContent = initialStatus;
-    let subscriber;
+    let subscriber, rendererReady;
     const document = { readyState: 'complete', documentElement: { lang: 'zh-CN' },
         createTextNode: value => new Node(3, String(value)),
         getElementById: id => id === 'neko-canvas-root' ? root : status };
-    const window = { t: () => message,
+    const window = { t: () => message, ...(toast ? { showStatusToast: toast } : {}),
         addEventListener: (name, callback) => events.set(name, callback),
         removeEventListener: name => events.delete(name), dispatchEvent() {},
         CustomEvent: class { constructor(type) { this.type = type; } },
         nekoCanvasHost: { getState: () => initial, subscribe: callback => { subscriber = callback; return () => {}; },
             setActive() { assert.fail('resident status handling cannot toggle the host'); },
             ready(result) { ready.push(result); return acknowledge(); } },
-        NekoChatWindow: { mountCanvasSurface(_root, _state, onReady) { onReady(); }, unmountCanvasSurface() {} } };
+        NekoChatWindow: { mountCanvasSurface(_root, _state, onReady) { rendererReady = onReady; if (autoReady) onReady(); }, unmountCanvasSurface() {} } };
     vm.runInNewContext(source, { window, document, Promise, CustomEvent: window.CustomEvent });
-    return { status, document, ready, emit: state => subscriber(state), dispose: () => events.get('pagehide')?.() };
+    return { status, document, ready, finish: error => rendererReady(error), locale: () => events.get('localechange')?.(),
+        emit: state => subscriber(state), dispose: () => events.get('pagehide')?.() };
 }
+
+test('host state errors do not fail an initializing page and its later successful mount can report ready', async () => {
+    const h = harness({ initial: Promise.resolve({ ...healthy, error: 'transition-failed' }), autoReady: false });
+    await settle(); assert.equal(h.ready.length, 0);
+    h.finish(); await settle(); assert.equal(h.ready.length, 1); assert.equal(h.ready[0].ready, true);
+});
+
+test('repeated host broadcasts and locale refresh do not repeat a toast until a new error incident', async () => {
+    const toasts = [], h = harness({ toast: (...args) => toasts.push(args), initial: Promise.resolve({ context: 'pet', active: true }) });
+    await settle();
+    const state = { context: 'pet', active: true, error: 'transition-failed' };
+    h.emit(state); h.emit(state); h.locale(); assert.equal(toasts.length, 1);
+    h.emit({ ...state, error: 'another-failure' }); assert.equal(toasts.length, 2);
+    h.emit({ ...state, error: undefined }); h.emit(state); assert.equal(toasts.length, 3);
+    assert.equal(h.ready.length, 0);
+});
 
 test('a confirmed healthy ready state clears the host error after recovery', async () => {
     const h = harness(); await settle();

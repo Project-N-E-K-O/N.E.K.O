@@ -4,6 +4,35 @@ import { WorkdeskClient } from './workdesk-client';
 import { fakeNativeDesk, sampleMaterial, textBytes } from './workdesk.test-support';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+it('never reacquires a lost claim from background flush or overwrites another view, and can export the local rescue draft', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  client.register('one-material', { apply: vi.fn(), snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('local rescue')) }) });
+  await client.claim('one-material');
+  api.updateContent = vi.fn(async () => ({ status: 'failed' as const, error: 'stale_claim' }));
+  client.changed('one-material'); await expect(client.flush('one-material')).rejects.toThrow('draft_conflict');
+  const remote = sampleMaterial({ bytes: textBytes('newer remote'), contentRevision: 2, editingOwner: 'b', lastContentWriter: 'b' });
+  client.accept({ revision: 2, ownerRevision: 3, clientId: 'a', materials: [remote] });
+  vi.mocked(api.claim).mockClear();
+  await expect(client.flushAll()).rejects.toThrow('draft_conflict');
+  await expect(client.claim('one-material', true)).rejects.toThrow('draft_conflict');
+  expect(api.claim).not.toHaveBeenCalled(); expect(api.updateContent).toHaveBeenCalledOnce();
+  expect(new TextDecoder().decode((await client.exportCurrent('one-material')).bytes)).toBe('local rescue');
+  expect(new TextDecoder().decode(client.material('one-material')!.bytes)).toBe('newer remote');
+  expect(client.pending('one-material')).toBe(true); client.stop();
+});
+
+it.each([null, 'a', 'b'])('exports acknowledged bytes from an unavailable editor only without another live owner (%s)', async owner => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  client.accept({ ...client.state, materials: [sampleMaterial({ editingOwner: owner })] });
+  api.getState = vi.fn(async () => client.state);
+  const snapshot = vi.fn(); client.register('one-material', { apply: vi.fn(), available: async () => false, snapshot });
+  vi.mocked(api.claim).mockClear();
+  if (owner === 'b') await expect(client.exportCurrent('one-material')).rejects.toThrow('editor-unavailable');
+  else expect(new TextDecoder().decode((await client.exportCurrent('one-material')).bytes)).toBe('original');
+  expect(api.claim).not.toHaveBeenCalled(); expect(snapshot).not.toHaveBeenCalled(); client.stop();
+});
 it('keeps a failed restore gated and retries it even when the native last writer is this view', async () => {
   const native = fakeNativeDesk([sampleMaterial({ lastContentWriter: 'a' })]), api = native.api('a');
   const client = new WorkdeskClient(vi.fn()); await client.start(api);

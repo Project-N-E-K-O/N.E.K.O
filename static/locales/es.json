@@ -14,6 +14,8 @@
         "add": "Añadir material",
         "addHint": "Añade material o suelta archivos aquí",
         "retainFailed": "No se pudo conservar el borrador. Inténtalo de nuevo.",
+        "draftConflict": "Otra vista ha tomado el control de este material. Exporta una copia para conservar el borrador local sin guardar; no se sobrescribirá la otra vista.",
+        "newDocumentName": "Documento.docx",
         "retry": "Reintentar"
     },
     "themePackages": {
