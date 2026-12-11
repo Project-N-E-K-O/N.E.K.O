@@ -1427,11 +1427,11 @@ export default {
       },
       pluginDetail: {
         title: 'Detalhes do plugin',
-        body: 'A página de detalhes mostra metadados, entradas, métricas, configuração e logs.'
+        body: 'Se o plugin tem painel e está em execução, abre nele; apresentação, configurações e permissões ficam em Detalhes.'
       },
       pluginDetailActions: {
         title: 'Ações dos detalhes',
-        body: 'As ações no canto superior direito se aplicam ao plugin atual.'
+        body: 'No canto superior direito: Ampliar, o interruptor e Mais, para este plugin.'
       },
       runs: {
         title: 'Execuções',

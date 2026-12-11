@@ -205,7 +205,8 @@ function unpin(event: Event) {
 let resized: ResizeObserver | null = null
 const UNPIN = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const
 onMounted(() => {
-  scroller = root.value?.closest<HTMLElement>('.app-main') ?? (document.scrollingElement as HTMLElement | null)
+  // A page may scroll in a part of its own (marked so) rather than in the window's main area.
+  scroller = root.value?.closest<HTMLElement>('[data-page-scroll], .app-main') ?? (document.scrollingElement as HTMLElement | null)
   ;(scroller === document.scrollingElement ? window : scroller)?.addEventListener('scroll', schedule, { passive: true })
   window.addEventListener('resize', schedule)
   for (const type of UNPIN) window.addEventListener(type, unpin, { capture: true, passive: true })

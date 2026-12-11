@@ -286,7 +286,7 @@ for (const modelCount of [0, 1, 6]) {
       // Brought into view from below and from above (as moving on with Tab does), the field is clear
       // of what sticks to the top of the page and of the bar at its bottom.
       for (const from of ['start', 'end'] as const) {
-        await page.locator('.app-main').evaluate((main, end) => { main.scrollTop = end ? main.scrollHeight : 0 }, from === 'end')
+        await page.locator('[data-page-scroll]').evaluate((main, end) => { main.scrollTop = end ? main.scrollHeight : 0 }, from === 'end')
         // The bar is at the bottom of the window wherever the page is scrolled.
         await expectReachable(save)
         await field.evaluate((element) => element.scrollIntoView({ block: 'nearest' }))

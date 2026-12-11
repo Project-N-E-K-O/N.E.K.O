@@ -6,7 +6,8 @@ const messages = {
   sections: { intro: 'About', settings: 'Settings', models: 'Models', diagnose: 'Diagnosis' },
   source: { title: 'Source', installedOn: 'Installed {date}' },
   update: { text: 'Version {version} is available', go: 'Update' },
-  panel: { enlarge: 'Enlarge' },
+  side: { label: 'What to look at', detail: 'Details', unsaved: 'There are changes not saved yet' },
+  panel: { enlarge: 'Enlarge', off: 'It is not running. Turn it on to see its panel.', turnOn: 'Turn on' },
   menu: {
     label: 'More',
     profileNow: 'Using “{name}”',

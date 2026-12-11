@@ -38,7 +38,8 @@ async function mount(plugin: Record<string, unknown> = {}, props: Record<string,
   const root = document.createElement('div')
   document.body.append(root)
   const events: string[] = []
-  const on = Object.fromEntries(['onRefresh', 'onProfiles', 'onOpenPanel', 'onRuntimeChanged', 'onRemoved'].map((name) => [name, () => events.push(name)]))
+  const on: Record<string, (value?: boolean) => unknown> = Object.fromEntries(['onRefresh', 'onProfiles', 'onOpenPanel', 'onRuntimeChanged', 'onRemoved', 'onEnlarge'].map((name) => [name, () => events.push(name)]))
+  on.onUse = (on?: boolean) => events.push(`onUse ${on}`)
   const app = createApp({
     render: () => h(PluginDetailMenu, {
       plugin: { id: 'word book', name: 'Word book', status: 'running', version: '1', description: '', ...plugin } as never, name: 'Word book', ...props, ...on,
@@ -74,6 +75,22 @@ describe('what a plugin’s page offers under "more"', () => {
     item('refresh')!.click()
     item('profiles')!.click()
     expect(events).toEqual(['onRefresh', 'onProfiles'])
+  })
+
+  it('has the switch and enlarging on top where the bar has no room for them', async () => {
+    const ids = (root: Element) => [...root.querySelectorAll('[data-action]')].map((entry) => entry.getAttribute('data-action')).slice(0, 3)
+    const enlarge = await mount({}, { enlarge: true })
+    expect(ids(enlarge.root)).toEqual(['enlarge', 'reload', 'refresh'])
+    cleanup()
+    const both = await mount({}, { enlarge: true, use: { on: true, disabled: false } })
+    expect(ids(both.root)).toEqual(['use', 'enlarge', 'reload'])
+    expect(both.item('use')!.textContent).toContain('installed.switchLabel {"name":"Word book"}')
+    both.item('enlarge')!.click()
+    both.item('use')!.click()
+    expect(both.events).toEqual(['onEnlarge', 'onUse false'])
+    cleanup()
+    const busy = await mount({}, { use: { on: false, disabled: true } })
+    expect(busy.item('use')!.disabled).toBe(true)
   })
 
   it('restarts the plugin after asking', async () => {

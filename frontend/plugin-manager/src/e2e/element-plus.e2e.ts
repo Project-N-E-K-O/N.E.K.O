@@ -280,7 +280,7 @@ for (const initialAutoStart of [undefined, false]) {
 
     // On its own page the choice is in "More".
     await page.getByTestId('diagnose-detail').click()
-    await expect(page.locator('.detail-head').getByRole('switch')).toBeChecked()
+    await expect(page.locator('.plugin-bar').getByRole('switch')).toBeChecked()
     const choice = page.locator('.action-menu__popper:visible [data-action="autoStart"]')
     await page.getByTestId('plugin-detail-more').click()
     await expect(choice).toHaveAttribute('data-checked', 'false')
@@ -305,7 +305,7 @@ for (const initialAutoStart of [undefined, false]) {
     await page.getByTestId('plugin-detail-more').click()
     await expect(choice).toHaveAttribute('data-checked', 'false')
     await expect(page.getByTestId('detail-state')).toHaveAttribute('data-state', 'on')
-    await expect(page.locator('.detail-head').getByRole('switch')).toBeChecked()
+    await expect(page.locator('.plugin-bar').getByRole('switch')).toBeChecked()
     expect(mutations).toHaveLength(3)
     await testInfo.attach(`auto-start-${initialPreference}-after-refresh`, {
       body: await page.screenshot(),

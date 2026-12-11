@@ -686,23 +686,27 @@ describe('the bar at the bottom', () => {
   }
   const barState = (root: ParentNode) => root.querySelector('.config-footer')?.getAttribute('data-state') ?? null
 
-  it('is there only while something changed, and goes where the page puts it', async () => {
+  it('is there only while something changed, and goes where the page puts it; the page hears of it', async () => {
     const spot = document.createElement('div')
     document.body.append(spot)
     const host = document.createElement('main')
     document.body.append(host)
-    const app = createApp({ render: () => h(PluginConfigEditor, { pluginId: 'test', barTarget: spot }) })
+    const heard: boolean[] = []
+    const app = createApp({ render: () => h(PluginConfigEditor, { pluginId: 'test', barTarget: spot, onDirty: (dirty: boolean) => heard.push(dirty) }) })
     app.use(ElementPlus)
     app.mount(host)
     cleanups.push(() => { app.unmount(); host.remove(); spot.remove() })
     await vi.waitFor(() => expect(host.querySelector('input[aria-label="search.max_results"]')).not.toBeNull())
     expect(barState(document)).toBeNull()
+    expect(heard).toEqual([false])
     await type(host, '9')
     expect(barState(spot)).toBe('dirty')
+    expect(heard).toEqual([false, true])
     expect(host.querySelector('.config-footer')).toBeNull()
     byTestId(spot, 'config-undo')!.click()
     await nextTick()
     expect(host.querySelector<HTMLInputElement>('input[aria-label="search.max_results"]')!.value).toBe('8')
+    expect(heard).toEqual([false, true, false])
   })
 
   it('turns into "takes effect after a reload" once saved and the running plugin does not have it yet', async () => {

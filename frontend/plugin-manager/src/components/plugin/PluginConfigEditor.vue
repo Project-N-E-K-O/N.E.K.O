@@ -325,6 +325,8 @@ const emit = defineEmits<{
   sections: [sections: ConfigSection[]]
   /** The profile in use. */
   profile: [name: string | null]
+  /** Some change is not saved, in this profile or another. */
+  dirty: [dirty: boolean]
 }>()
 const { t, locale } = useConfigEditorI18n()
 const { d } = usePluginDetailWords()
@@ -414,6 +416,7 @@ const sections = computed<ConfigSection[]>(() => {
 })
 watch(() => sections.value.map((section) => `${section.name}:${section.label}`).join('\n'), () => emit('sections', sections.value), { immediate: true })
 watch(active, (name) => emit('profile', name), { immediate: true })
+watch(anyDirty, (dirty) => emit('dirty', dirty), { immediate: true })
 /** More settings than this: a search and a filter come with them. */
 const MANY_FIELDS = 12
 function countFields(overlay: unknown, baseline: unknown, node: ConfigEditorSchema | undefined, root = false): number {

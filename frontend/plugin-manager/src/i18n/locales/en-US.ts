@@ -1427,11 +1427,11 @@ export default {
       },
       pluginDetail: {
         title: 'Plugin Details',
-        body: 'The detail page contains metadata, entries, metrics, configuration, and logs for one plugin.'
+        body: 'A running plugin with a panel opens on it; its introduction, settings and permissions are under Details.'
       },
       pluginDetailActions: {
         title: 'Detail Actions',
-        body: 'The top-right actions apply to the current plugin after you have checked its details.'
+        body: 'Top right: Enlarge, the switch and More, all for this plugin.'
       },
       runs: {
         title: 'Runs',

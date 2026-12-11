@@ -6,7 +6,8 @@ const messages: PluginDetailMessages = {
   sections: { intro: 'Acerca de', settings: 'Ajustes', models: 'Modelos', diagnose: 'Diagnóstico' },
   source: { title: 'Origen', installedOn: 'Instalado el {date}' },
   update: { text: 'Hay una versión nueva: {version}', go: 'Actualizar' },
-  panel: { enlarge: 'Ampliar' },
+  side: { label: 'Qué ver', detail: 'Detalles', unsaved: 'Hay cambios sin guardar' },
+  panel: { enlarge: 'Ampliar', off: 'No está en ejecución. Actívalo para ver su panel.', turnOn: 'Activar' },
   menu: {
     label: 'Más',
     profileNow: 'Usando «{name}»',

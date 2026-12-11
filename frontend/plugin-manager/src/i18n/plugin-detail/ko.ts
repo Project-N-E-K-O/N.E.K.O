@@ -6,7 +6,8 @@ const messages: PluginDetailMessages = {
   sections: { intro: '소개', settings: '설정', models: '모델', diagnose: '진단' },
   source: { title: '출처', installedOn: '{date} 설치' },
   update: { text: '새 버전 {version}이(가) 있습니다', go: '업데이트' },
-  panel: { enlarge: '크게 보기' },
+  side: { label: '보기 전환', detail: '상세', unsaved: '저장하지 않은 변경이 있습니다' },
+  panel: { enlarge: '크게 보기', off: '실행 중이 아닙니다. 켜면 패널을 볼 수 있습니다.', turnOn: '켜기' },
   menu: {
     label: '더 보기',
     profileNow: '「{name}」 사용 중',
