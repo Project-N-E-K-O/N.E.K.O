@@ -401,6 +401,6 @@ onBeforeUnmount(() => {
 }
 @media (prefers-reduced-motion: reduce) {
   .app-root::after, .titlebar-control--pin.is-pinned .titlebar-pin-icon { animation: none !important; }
-  .app-sidebar, .titlebar-left, .titlebar-pin-icon { transition: none; }
+  .app-sidebar, .titlebar-left, .titlebar-text, .titlebar-pin-icon { transition: none; }
 }
 </style>
