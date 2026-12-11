@@ -224,7 +224,10 @@ TTS_PROVIDER_REGISTRY: dict[str, TTSProviderMeta] = {
         output_streaming=True,
         client_sentence_split=True,
         audio_format="PCM（按 Content-Type 声明的 rate）→ resample 48kHz",
-        notes="零样本克隆：短句合并到 ≥18 字再合成、串行请求，减轻碎句音色漂移",
+        notes="零样本克隆：短句默认合并到 50 字再合成（默认门槛，不是每段的下限：回复结束时不足 50 字的尾段照常提交）、串行请求，减轻碎句音色漂移",
+        # 串行合成：上一段播完时下一段可能还在合成（冷加载模型约 20 秒），给浏览器足够的等待预算，
+        # 避免段间空档被当成说完；收到 audio_done 仍立即结束。
+        end_timeout_seconds=30.0,
     ),
     "gptsovits": TTSProviderMeta(
         name="gptsovits",

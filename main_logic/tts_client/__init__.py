@@ -590,6 +590,9 @@ _tts_providers.register(_tts_providers.TTSProvider(
     probe_sub_type='openai_tts',
     configured_preset_voice=True,
     fallback_on_failure=True,
+    # Like custom / vllm_omni: an explicit IndexTTS choice also speaks for
+    # audio-input (realtime) sessions.
+    realtime_output_override=True,
 ))
 
 

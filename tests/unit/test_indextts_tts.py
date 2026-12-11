@@ -389,3 +389,185 @@ def test_worker_waits_for_service_on_cold_start(monkeypatch):
     t.join(timeout=5)
     assert attempts["n"] == 3
     assert got_audio and not errors
+
+
+# ── review follow-ups (#4765) ───────────────────────────────────────────
+
+
+def _run_worker(monkeypatch, handler, text, *, base_url="http://127.0.0.1:9884/v1", wait=10):
+    """Run the worker against a mock transport; return every item it put on the response queue."""
+    import httpx
+
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):
+        kwargs.pop("trust_env", None)
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(indextts_module.httpx, "AsyncClient", fake_client)
+    req_q, resp_q = queue.Queue(), queue.Queue()
+    t = threading.Thread(target=indextts_module.indextts_tts_worker, args=(req_q, resp_q, "", ""),
+                         kwargs={"base_url": base_url}, daemon=True)
+    t.start()
+    assert resp_q.get(timeout=5) == ("__ready__", True)
+    req_q.put(("s1", text))
+    req_q.put((None, None))
+    items = []
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        try:
+            item = resp_q.get(timeout=1)
+        except queue.Empty:
+            continue
+        items.append(item)
+        if isinstance(item, tuple) and item and item[0] == "__audio_done__":
+            break
+    req_q.put((TTS_SHUTDOWN_SENTINEL, None))
+    t.join(timeout=5)
+    return items
+
+
+def _pcm_response(rate_header="audio/pcm; rate=24000"):
+    import httpx
+    return httpx.Response(200, headers={"content-type": rate_header},
+                          content=np.zeros(2400, dtype="<i2").tobytes())
+
+
+def test_declared_sample_rate_accepts_quoted_values():
+    assert indextts_module._declared_sample_rate('audio/pcm; rate="22050"') == 22050
+    assert indextts_module._declared_sample_rate("audio/pcm; rate=22050") == 22050
+    assert indextts_module._declared_sample_rate("audio/pcm; rate=abc") == 24000
+    assert indextts_module._declared_sample_rate("audio/pcm") == 24000
+
+
+def test_speech_url_keeps_query_parameters(monkeypatch):
+    seen = []
+
+    async def handler(request):
+        seen.append(request.url)
+        return _pcm_response()
+
+    _run_worker(monkeypatch, handler, "你好呀，今天过得怎么样？",
+                base_url="http://127.0.0.1:9884/v1?token=x")
+    assert seen and seen[0].path == "/v1/audio/speech"
+    assert seen[0].params.get("token") == "x"
+
+
+def test_two_segments_are_synthesized_one_at_a_time(monkeypatch):
+    spans = []
+    active = {"now": 0, "max": 0}
+
+    async def handler(request):
+        active["now"] += 1
+        active["max"] = max(active["max"], active["now"])
+        start = time.monotonic()
+        await asyncio.sleep(0.1)
+        spans.append((start, time.monotonic()))
+        active["now"] -= 1
+        return _pcm_response()
+
+    first = "今天天气特别好，我们一起去公园散步吧，顺便看看湖边新开的那些花，听说开得特别漂亮，还有好多小鸟在树上唱歌呢。"
+    second = "等我们走累了就去旁边那家小店坐一会儿，点两杯热乎乎的奶茶，再慢慢聊聊最近发生的事情，好不好呀，我真的很想和你一起去。"
+    _run_worker(monkeypatch, handler, first + second)
+    assert len(spans) == 2
+    assert active["max"] == 1
+    assert spans[1][0] >= spans[0][1]
+
+
+def test_non_200_fails_without_waiting_for_the_error_body(monkeypatch):
+    import httpx
+
+    class SlowBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(5)
+            yield b"late error text"
+
+    async def handler(request):
+        return httpx.Response(503, stream=SlowBody())
+
+    started = time.monotonic()
+    items = _run_worker(monkeypatch, handler, "你好呀，今天过得怎么样？")
+    assert time.monotonic() - started < 4
+    assert any(isinstance(i, tuple) and i and i[0] == "__tts_sentence_failed__" for i in items)
+
+
+def test_connect_retry_stops_at_the_deadline(monkeypatch):
+    import httpx
+    attempts = {"n": 0}
+
+    async def handler(request):
+        attempts["n"] += 1
+        raise httpx.ConnectError("refused", request=request)
+
+    monkeypatch.setattr(indextts_module, "_CONNECT_WAIT_S", 0.25)
+    monkeypatch.setattr(indextts_module, "_CONNECT_RETRY_S", 0.1)
+    started = time.monotonic()
+    items = _run_worker(monkeypatch, handler, "你好呀，今天过得怎么样？")
+    assert time.monotonic() - started < 3
+    assert 2 <= attempts["n"] <= 4
+    assert any(isinstance(i, tuple) and i and i[0] == "__tts_sentence_failed__" for i in items)
+
+
+def test_heart_read_has_a_total_time_budget(monkeypatch):
+    import pytest
+    from main_logic.tts_client.workers import indextts_expressive as xp
+
+    class Drip:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, n=-1):
+            time.sleep(0.2)
+            return b" "
+
+    monkeypatch.setattr(xp.urllib.request, "urlopen", lambda *a, **k: Drip())
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        xp._read_heart("http://127.0.0.1:1/voice_state.json")
+    assert time.monotonic() - started < 1.5
+
+
+def test_malformed_heart_state_never_blocks_synthesis(monkeypatch):
+    import json as _json
+    from main_logic.tts_client.workers import indextts_expressive as xp
+
+    raw = {"ts": time.time(), "emotions": [None, {"name": "孤单", "strength": "x"}],
+           "energy": "unknown", "sick": "a bit"}
+    monkeypatch.setattr(xp, "_read_heart", lambda url: _json.dumps(raw).encode("utf-8"))
+    monkeypatch.setattr(xp, "_heart_cache", {"at": 0.0, "data": None})
+    state = xp.heart_state()
+    assert state is not None and state["emotions"] == [{"name": "孤单", "strength": 0.0}]
+    assert "energy" not in state and "sick" not in state
+    xp.heart_bias(state)
+    assert xp.heart_style(state) == ("neutral", 0.0)
+    assert indextts_module.build_request("今天下雨，我带了伞。", 0, state)["input"]
+
+
+def test_zero_energy_counts_as_exhausted():
+    from main_logic.tts_client.workers import indextts_expressive as xp
+    none = xp.heart_bias({"emotions": [], "energy": 0})
+    some = xp.heart_bias({"emotions": [], "energy": 0.4})
+    full = xp.heart_bias({"emotions": []})
+    assert none["speed"] < some["speed"] < full["speed"] == 0
+
+
+def test_borrowed_mood_does_not_rewrite_punctuation():
+    lonely = {"emotions": [{"name": "孤单", "strength": 0.9}]}
+    body = indextts_module.build_request("今天下雨，我带了伞。", 0, lonely)
+    assert body["input"] == "今天下雨，我带了伞。"
+    assert body["prosody"]["speed"] < 1          # the mood still slows the sentence down
+
+
+def test_explicit_indextts_choice_speaks_for_realtime_sessions():
+    class Cm:
+        def load_json_config(self, name, default=None):
+            return {"ttsModelProvider": "indextts"}
+
+        def voice_id_exists_in_any_storage(self, voice_id):
+            return False
+
+    core = {"ENABLE_CUSTOM_API": True, "ttsModelProvider": "indextts"}
+    assert tts_client.selected_realtime_output_tts_provider_key(core, Cm(), "") == "indextts"

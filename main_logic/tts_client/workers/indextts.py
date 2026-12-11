@@ -51,7 +51,7 @@ from .._telemetry import _record_tts_telemetry
 from . import indextts_expressive as _xp
 from utils.config_manager import _as_bool
 from utils.logger_config import get_module_logger
-from utils.openai_tts import openai_tts_base_url
+from utils.openai_tts import openai_tts_base_url, openai_tts_pcm_format, openai_tts_speech_url
 
 logger = get_module_logger(__name__, "Main")
 
@@ -79,7 +79,6 @@ _OUTPUT_RATE = 48000
 # 冷启动时主程序先于插件的 TTS 服务就绪：连接被拒最多等这么久再算失败。
 _CONNECT_WAIT_S = 90.0
 _CONNECT_RETRY_S = 3.0
-_RATE_RE = re.compile(r"rate\s*=\s*(\d+)", re.IGNORECASE)
 
 # 情绪 → 语气：合成前按回复文本推一个情绪，直接换算成 IndexTTS 的 8 维情绪向量
 # （happy, angry, sad, afraid, disgusted, melancholic, surprised, calm）。
@@ -465,6 +464,8 @@ def build_request(text: str, seq: int = 0, heart: dict | None = None) -> dict:
     vec = _emotion_vector(text)
     strength = _emotion_strength(text, style, hits) if style != "neutral" else 0.0
     borrowed = False
+    # 标点改写（逗号改省略号等）只看文本自己的语气：借来的心境只管整句快慢 / 音量
+    text_style = style
     if style == "neutral" and _detect_scene(text) is None:
         # 文本看不出情绪：借她此刻的心境（她的心插件），强度打折
         hs, hk = _xp.heart_style(heart)
@@ -478,7 +479,7 @@ def build_request(text: str, seq: int = 0, heart: dict | None = None) -> dict:
     tone = scene if scene and scene != "singing" else style
     if scene == "singing":
         tone = "singing"
-    spoken = _shape_text_for_style(spoken, style)
+    spoken = _shape_text_for_style(spoken, text_style)
     # 借来的心境语气只走「免费」的维度（情绪向量、整句语速、音量）：
     # 主程序实测，心境低落时给每句平常话都加气声和颤抖，音色相似度 0.90 → 0.77、字准 1.00 → 0.80
     plan_tone = "neutral" if borrowed else tone
@@ -521,13 +522,8 @@ def _first_sentence_chars() -> int:
 
 
 def _declared_sample_rate(content_type: str) -> int:
-    """Sample rate from ``audio/pcm; rate=<n>``; falls back to 24 kHz."""
-    match = _RATE_RE.search(content_type or "")
-    if match:
-        rate = int(match.group(1))
-        if 8000 <= rate <= 192000:
-            return rate
-    return INDEXTTS_DEFAULT_SAMPLE_RATE
+    """Sample rate from ``audio/pcm; rate=<n>`` (quoted or not); falls back to 24 kHz."""
+    return openai_tts_pcm_format(content_type).sample_rate or INDEXTTS_DEFAULT_SAMPLE_RATE
 
 
 def indextts_tts_worker(
@@ -551,7 +547,7 @@ def indextts_tts_worker(
     effective_voice = str(voice or "").strip() or INDEXTTS_DEFAULT_VOICE
 
     async def setup(response_queue):
-        speech_url = openai_tts_base_url(base_url).rstrip("/") + "/audio/speech"
+        speech_url = openai_tts_speech_url(base_url)
         headers = {"Content-Type": "application/json"}
         if audio_api_key:
             headers["Authorization"] = f"Bearer {audio_api_key}"
@@ -577,21 +573,28 @@ def indextts_tts_worker(
             })
             # 主程序比插件先起来：开机头一两分钟 IndexTTS 服务还没监听端口，连不上就等一等再试，
             # 不要第一句失败就整场会话回退成别家的声音。
-            deadline = asyncio.get_running_loop().time() + _CONNECT_WAIT_S
+            # 只限制「等服务起来」这一段：每次重试前都按剩余时间判断，睡眠也不超过剩余时间；
+            # 连上以后的合成读取用 client 自己的超时，不受这个截止时间约束。
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + _CONNECT_WAIT_S
             while True:
                 try:
                     async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
                         await _consume(response, text)
                     return
                 except (httpx.ConnectError, httpx.ConnectTimeout):
-                    if asyncio.get_running_loop().time() >= deadline:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
                         raise
-                    logger.info("IndexTTS 服务还没起来，%.0f 秒后重试", _CONNECT_RETRY_S)
-                    await asyncio.sleep(_CONNECT_RETRY_S)
+                    wait = min(_CONNECT_RETRY_S, remaining)
+                    logger.info("IndexTTS 服务还没起来，%.1f 秒后重试", wait)
+                    await asyncio.sleep(wait)
+                    if loop.time() >= deadline:
+                        raise
 
         async def _consume(response, text: str) -> None:
             if response.status_code != 200:
-                await response.aread()
+                # 不等错误正文读完：外层 async with 会关闭响应，串行 worker 立刻能报失败
                 raise RuntimeError(f"IndexTTS HTTP {response.status_code}")
             _record_tts_telemetry(effective_model, len(text))
             src_rate = _declared_sample_rate(response.headers.get("content-type", ""))

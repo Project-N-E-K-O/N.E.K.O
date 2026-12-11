@@ -82,14 +82,68 @@ def heart_state() -> dict | None:
             return _heart_cache["data"]
         data = None
         try:
-            with urllib.request.urlopen(_HEART_URL + f"?ts={int(now)}", timeout=0.6) as r:
-                raw = json.loads(r.read().decode("utf-8"))
-            if isinstance(raw, dict) and now - float(raw.get("ts") or 0) < _HEART_MAX_AGE:
-                data = raw
+            raw = json.loads(_read_heart(_HEART_URL + f"?ts={int(now)}").decode("utf-8"))
+            ts = _finite(raw.get("ts")) if isinstance(raw, dict) else None
+            if ts is not None and now - ts < _HEART_MAX_AGE:
+                data = _clean_heart(raw)
         except Exception:  # noqa: BLE001 - 她的心没装 / 没开：按没有心境处理
             data = None
         _heart_cache.update(at=now, data=data)
         return data
+
+
+_HEART_TIMEOUT_S = 0.6
+_HEART_MAX_BYTES = 256 * 1024
+
+
+def _read_heart(url: str) -> bytes:
+    # urlopen 的 timeout 只管单次 socket 操作：服务端慢慢滴数据时整体可以远超 0.6 秒，
+    # 所以按总截止时间分块读，超时就放弃（按没有心境处理）。
+    deadline = time.monotonic() + _HEART_TIMEOUT_S
+    chunks, size = [], 0
+    with urllib.request.urlopen(url, timeout=_HEART_TIMEOUT_S) as r:
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError("her_heart voice state read exceeded its time budget")
+            chunk = r.read(8192)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > _HEART_MAX_BYTES:
+                raise ValueError("her_heart voice state is too large")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _finite(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
+
+
+def _clean_heart(raw: dict) -> dict:
+    # 插件写的数据不一定规整（emotions 里有 null、energy 是 "unknown"……）：
+    # 缓存前只留能用的字段，坏值按「没有」处理，保证心境出错时这句话照常合成。
+    emotions = []
+    for e in raw.get("emotions") or []:
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str):
+            continue
+        emotions.append({"name": e["name"], "strength": _finite(e.get("strength")) or 0.0})
+    out: dict = {"ts": _finite(raw.get("ts")), "emotions": emotions}
+    energy = _finite(raw.get("energy"))
+    if energy is not None:
+        out["energy"] = energy
+    sick = _finite(raw.get("sick"))
+    if sick:
+        out["sick"] = sick
+    crushed = raw.get("crushed")
+    if crushed is True or (_finite(crushed) or 0.0) > 0:
+        out["crushed"] = True
+    return out
 
 
 def heart_bias(state: dict | None) -> dict:
@@ -107,7 +161,7 @@ def heart_bias(state: dict | None) -> dict:
         prof = _HEART_VOICE.get(str(e.get("name")))
         if not prof:
             continue
-        w = max(0.0, min(1.0, float(e.get("strength") or 0.0))) * (1.0, .6, .35)[rank]
+        w = max(0.0, min(1.0, _finite(e.get("strength")) or 0.0)) * (1.0, .6, .35)[rank]
         total_w += w
         for k in out:
             out[k] += prof.get(k, 0.0) * w
@@ -124,7 +178,10 @@ def heart_bias(state: dict | None) -> dict:
     out["breath"] = min(out["breath"], .05)
     out["tremor"] = min(out["tremor"], .04)
     # 身体：没精神 → 慢、轻、气声多；被压垮 → 更低、更容易颤
-    energy = float(state.get("energy", 1.0) or 1.0)
+    # 只有缺失 / 无效才当满精神；0 是「完全没精神」，要参与下面的疲惫修正
+    energy = _finite(state.get("energy"))
+    if energy is None:
+        energy = 1.0
     if energy < .5:
         tired = (.5 - energy) / .5
         out["speed"] -= .05 * tired
@@ -132,7 +189,7 @@ def heart_bias(state: dict | None) -> dict:
         out["breath"] += .08 * tired
         out["range"] -= .05 * tired
     if state.get("sick"):
-        s = min(1.0, float(state["sick"]))
+        s = min(1.0, _finite(state["sick"]) or 0.0)
         out["speed"] -= .04 * s
         out["gain"] -= 1.5 * s
         out["breath"] += .1 * s
@@ -151,9 +208,11 @@ def heart_style(state: dict | None) -> tuple[str, float]:
     if not state:
         return "neutral", 0.0
     for e in (state.get("emotions") or [])[:1]:
+        if not isinstance(e, dict):
+            break
         prof = _HEART_VOICE.get(str(e.get("name"))) or {}
         st = prof.get("style")
-        s = float(e.get("strength") or 0.0)
+        s = _finite(e.get("strength")) or 0.0
         if st and s >= .35:
             return st, min(1.0, s) * .5
     return "neutral", 0.0
