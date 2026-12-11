@@ -2282,11 +2282,10 @@ def collect_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
         constraint = _ADVISORY_RULES[code][0]
         issues.extend(("advisory", f"{code}: {location} -> AGENTS.md #{constraint}") for location in locations)
         issues.append(("advisory", _advisory_explanation(code)))
-    issues.extend(_collect_runtime_advisory_issues(plugin_dir))
     return issues
 
 
-def _collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
+def collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
     """Emit non-blocking runtime scheduling hints shared with ``/plugins/_runtime``."""
     try:
         from plugin.server.application.monitoring.advisor_service import (
@@ -2337,7 +2336,7 @@ def _collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
             line_part = findings[0].get("line")
             if file_part:
                 location = f" ({file_part}:{line_part})" if line_part else f" ({file_part})"
-        result.append(("advisory", f"runtime[{code}]{location}: {summary}"))
+        result.append(("runtime-hint", f"runtime[{code}]{location}: {summary}"))
     return result
 
 

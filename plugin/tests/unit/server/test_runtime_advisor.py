@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from plugin.core.state import state
-from plugin.neko_plugin_cli.commands.validate_cmd import collect_advisory_issues
+from plugin.neko_plugin_cli.commands.validate_cmd import collect_runtime_advisory_issues
 from plugin.server.application.monitoring.advisor_service import (
     RuntimeAdvisorService,
     analyze_plugin_dir_runtime_advisories,
@@ -417,8 +417,8 @@ def test_static_dir_advisories_and_cli_check_integration(tmp_path: Path) -> None
     pure_dir = _write_plugin(tmp_path, "pure_tool")
     pure_advs = analyze_plugin_dir_runtime_advisories(pure_dir)
     assert [a["code"] for a in pure_advs] == ["DEV_CANDIDATE_ON_DEMAND"]
-    cli_pure = collect_advisory_issues(pure_dir)
-    assert any("runtime[DEV_CANDIDATE_ON_DEMAND]" in msg for sev, msg in cli_pure if sev == "advisory")
+    cli_pure = collect_runtime_advisory_issues(pure_dir)
+    assert any("runtime[DEV_CANDIDATE_ON_DEMAND]" in msg for sev, msg in cli_pure if sev == "runtime-hint")
 
     blocked_dir = _write_plugin(
         tmp_path,
