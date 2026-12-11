@@ -4468,12 +4468,13 @@ function CompactChatApp({
     const scroll = compactSpeechRef.current?.querySelector<HTMLElement>('.compact-chat-speech-scroll');
     if (scroll) {
       window.requestAnimationFrame(() => {
-        scroll.scrollTop = expanded && compactSpeechLive ? scroll.scrollHeight : 0;
+        // 她还在说：跟着最新一行；说完了（包括刚说完那 3 秒）：从开头看起
+        scroll.scrollTop = expanded && compactSpeechSpeaking ? scroll.scrollHeight : 0;
       });
     }
     // 收回时玻璃变矮、上方的选项和历史往下落：鼠标底下可能换成别的东西（只拦换上来的新东西）
     if (!expanded && !options?.quiet) guardCompactPointerSoft();
-  }, [compactSpeechLive, guardCompactPointerSoft]);
+  }, [compactSpeechSpeaking, guardCompactPointerSoft]);
   useEffect(() => {
     if (compactSpeechExpanded && !compactSpeechExpandable) setCompactSpeechExpandedState(false, { quiet: true });
   }, [compactSpeechExpandable, compactSpeechExpanded, setCompactSpeechExpandedState]);

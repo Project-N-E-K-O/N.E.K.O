@@ -10594,6 +10594,49 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
     });
 
+    it('shows her full line from the start once she has finished, and keeps following the newest line while she is still speaking', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      // 全文比能露出来的高：在里面滚
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('compact-chat-speech-scroll') ? 200 : 0;
+      });
+      const view = renderLongLine({ messages: [] });
+      const speech = () => view.container.querySelector('.compact-chat-speech') as HTMLElement;
+      const scroll = () => view.container.querySelector('.compact-chat-speech-scroll') as HTMLElement;
+      const turnId = 'speech-expand-scroll-turn';
+      const said = '她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完，后面还有好几句没有说完呢，慢慢来不着急。';
+
+      // 她正在说（字幕事件一个字一个字出来）：展开就跟到最新一行
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', { detail: { turnId, segmentId: `${turnId}:1`, text: said } }));
+      });
+      await advance(1200);
+      moveTo(150, 140);
+      await advance(320);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      expect(scroll().scrollTop).toBe(200);
+      moveTo(27, 300);
+      await advance(400);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+
+      // 她说完了：刚说完的那几秒里再展开，也是从开头看起，不停在结尾
+      await advance(12000);
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId, source: 'test' } }));
+      });
+      await advance(200);
+      scroll().scrollTop = 200;
+      moveTo(150, 140);
+      await advance(320);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      expect(scroll().scrollTop).toBe(0);
+    });
+
     // 她的全文展开着时点毛线球。以前外框多高只归 App 管：鼠标从她那一行移到球上已经出了感应区，约 0.3 秒后的
     // 「收回」落在收球动画中间，外框变矮、上沿下移，而收放控制器还照点球那一刻量的画，线和玻璃掉到球下面。
     // 现在点球那一下就把全文收回，外框由收放控制器钉在点球那一刻的样子，收到头（交给宿主之前）才换到条眼下的样子
