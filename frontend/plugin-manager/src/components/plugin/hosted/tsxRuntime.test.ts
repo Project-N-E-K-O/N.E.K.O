@@ -1216,6 +1216,20 @@ export default function Fake() {}
       .toThrow(/ui\/dep\.ts:1:7 declares a top-level `require`/)
   })
 
+  it('rejects reserved top-level bindings written with identifier escapes', () => {
+    // Build the backslash at runtime so the escape stays in the plugin source.
+    const bs = String.fromCharCode(92)
+    for (const [declaration, name] of [
+      [`const m${bs}u006fdule = 1`, 'module'],
+      [`let ${bs}u{65}xports = {}`, 'exports'],
+      [`function r${bs}u0065quire() {}`, 'require'],
+    ] as const) {
+      expect(() => assertHostedReservedBindings(`${declaration}\nexport default function Panel() { return null }\n`, {
+        path: 'ui/x.tsx',
+      })).toThrow(new RegExp(`ui/x\\.tsx:1:\\d+ declares a top-level \`${name}\``))
+    }
+  })
+
   it('allows the reserved names in nested scopes, as properties, and as erased types', () => {
     const { root } = executeHostedDocument(`
       type exports = { a: number }

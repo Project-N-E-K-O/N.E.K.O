@@ -95,6 +95,18 @@ function tokenText(source, token) {
   return token ? source.slice(token.start, token.end) : ''
 }
 
+// Identifier name as JS sees it: `m\u006fdule` and `m\u{6f}dule` both declare
+// `module`, so escapes are decoded before comparing against reserved names.
+const IDENTIFIER_ESCAPE_RE = /\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})/g
+
+function identifierName(source, token) {
+  const raw = tokenText(source, token)
+  if (!raw.includes('\\')) return raw
+  return raw.replace(IDENTIFIER_ESCAPE_RE, (_match, braced, fourDigits) => (
+    String.fromCodePoint(Number.parseInt(braced || fourDigits, 16))
+  ))
+}
+
 function isNameToken(source, token, value) {
   return Boolean(token) && token.type === tt.name && tokenText(source, token) === value
 }
@@ -359,7 +371,7 @@ function analyzeHostedModule(source, path, allowJsx = isJsxHostedPath(path)) {
       continue
     }
     if (!token.isType && isTopLevelDeclaration(token)) {
-      const name = tokenText(text, token)
+      const name = identifierName(text, token)
       if (LINKER_RESERVED_BINDINGS.has(name)) reservedBindings.push({ name, index: token.start })
     }
   }
