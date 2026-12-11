@@ -2616,9 +2616,10 @@
             const active = document.activeElement;
             const side = document.getElementById('memory-side');
             if (active !== document.body && !side.contains(active)) return;
-            // 上面还盖着别的东西时，Escape 先关那一层。
+            // 上面还盖着别的东西时，Escape 先关那一层。不认识 :popover-open 的浏览器会因为它整串报错，先问一声。
+            const openPopover = CSS.supports('selector(:popover-open)') ? ':popover-open, ' : '';
             if (document.body.classList.contains('memory-aux-panel-open') || document.querySelector(
-                ':popover-open, #memory-lineage-drawer:not([hidden]), #storage-location-overlay:not([hidden]), '
+                openPopover + '#memory-lineage-drawer:not([hidden]), #storage-location-overlay:not([hidden]), '
                 + '#storage-location-modal:not([hidden]), #memory-unsaved-switch-dialog:not([hidden])'
             )) return;
             const view = sideView;
