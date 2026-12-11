@@ -118,7 +118,7 @@ const folds = computed(() => ({ enlarge: narrow.value >= 2, use: narrow.value >=
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
 .plugin-bar:is([data-narrow='2'], [data-narrow='3'], [data-narrow='4']) { gap: var(--nk-s-3); }
-.plugin-bar[data-narrow='4'] { gap: var(--nk-s-2); }
+.plugin-bar[data-narrow='4'] { gap: var(--nk-s-2); padding-inline: var(--nk-s-3); }
 .plugin-bar:is([data-narrow='3'], [data-narrow='4']) .plugin-bar__back { padding-inline-end: 6px; }
 .plugin-bar:is([data-narrow='3'], [data-narrow='4']) .plugin-bar__back :deep(span) {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;

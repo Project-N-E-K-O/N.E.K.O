@@ -444,7 +444,8 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
     const summary = '[data-test="summary"]'
     await expect(page.locator(summary)).toBeVisible()
     const row = `[data-test="row-${ENV}"]`
-    expect.soft(await contrastFailures(page, [
+    // The sheet may still be fading in.
+    await expect.poll(() => contrastFailures(page, [
       summary, `${summary} .perm-summary__count`, `${summary} [data-test="decide-items"]`,
       '.perm-tier[data-tier="high"]', `${row} .perm-line__name`, `${row} .perm-cell__line`,
     ])).toEqual([])

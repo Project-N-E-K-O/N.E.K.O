@@ -376,7 +376,10 @@ test('插件的界面还没读到时只有那条栏，读到以后直接是面�
     await route.fulfill({ json: { surfaces: SURFACES, warnings: [] } })
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`)
+  // 栏里该有的都有了（插件读到了），只差它有没有界面
+  await expect(page.getByTestId('plugin-detail-switch')).toBeVisible()
   await expect(page.getByTestId('surfaces-loading')).toBeVisible()
+  await expect(page.locator(DETAIL)).toHaveCount(0)
   const places = () => page.evaluate(() => ['.plugin-bar', '.plugin-bar h1', '.plugin-bar .state-dot', '[data-yui-guide-id="plugin-detail-back"]', '[data-testid="plugin-detail-switch"]', '[data-testid="plugin-detail-more"]'].map((selector) => {
     const rect = document.querySelector(selector)!.getBoundingClientRect()
     return [selector, Math.round(rect.right), Math.round(rect.top)].join(' ')
