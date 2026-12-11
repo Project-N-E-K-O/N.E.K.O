@@ -1553,3 +1553,222 @@ async def test_delivery_fence_failure_never_calls_qq(tmp_path):
     connection.send_private_message_segments.assert_not_awaited()
     connection.send_group_message_segments.assert_not_awaited()
     service.bridge.ack_outbound.assert_not_awaited()
+
+
+@pytest.fixture
+def qq_trust_pauses(monkeypatch):
+    """Control native trust backoff without replacing asyncio for other modules."""
+    from nekopower.host import builtin_qq
+    pauses = asyncio.Queue()
+
+    async def sleep(delay):
+        if delay >= 1:
+            resume = asyncio.Event()
+            await pauses.put((delay, resume))
+            await resume.wait()
+        else:
+            await asyncio.sleep(delay)
+
+    monkeypatch.setattr(builtin_qq, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": sleep})))
+    return pauses
+
+
+async def test_trust_rejection_backoff_caps_and_resets_for_next_payload(tmp_path, qq_trust_pauses):
+    service = await configured(tmp_path)
+    connection = Connection()
+    transient = {"accepted": False, "reason": "trust_store_unavailable"}
+    service.bridge.handle_platform_inbound.side_effect = [transient] * 7 + [
+        {"accepted": True}, transient, {"accepted": True}]
+    for mid in ("first", "next"):
+        await connection.messages.put({"message_type": "private", "user_id": "owner",
+                                       "message_id": mid, "content": "hello"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        for index, expected in enumerate([1, 2, 4, 8, 16, 30, 30]):
+            delay, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+            await until(lambda: service.received == 2)
+            assert delay == expected
+            assert service.inbound_pending == 2
+            assert service.last_inbound == "trust_store_unavailable"
+            calls = service.bridge.handle_platform_inbound.call_args_list
+            assert len(calls) == index + 1
+            assert all(call.args[1] is calls[0].args[1] for call in calls)
+            assert calls[0].args[1]["external_message_id"] == "first"
+            resume.set()
+        delay, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+        assert delay == 1 and service.inbound_pending == 1
+        resume.set()
+        await until(lambda: service.inbound_pending == 0)
+        calls = service.bridge.handle_platform_inbound.call_args_list
+        assert [c.args[1]["external_message_id"] for c in calls] == ["first"] * 8 + ["next"] * 2
+        assert all(c.args[0] is QQ_SOURCE for c in calls)
+        assert service.last_inbound == "accepted" and service.received == 2
+        assert qq_trust_pauses.empty()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.parametrize("reason", ["unauthorized_dm", "channel_disabled", "rate_limited"])
+async def test_definitive_inbound_rejections_do_not_retry(tmp_path, qq_trust_pauses, reason):
+    service = await configured(tmp_path)
+    connection = Connection()
+    service.bridge.handle_platform_inbound.side_effect = [
+        {"accepted": False, "reason": reason}, {"accepted": True}]
+    for mid in ("rejected", "next"):
+        await connection.messages.put({"message_type": "private", "user_id": "owner",
+                                       "message_id": mid, "content": "hello"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        await until(lambda: service.received == 2 and service.inbound_pending == 0)
+        assert [c.args[1]["external_message_id"] for c in service.bridge.handle_platform_inbound.call_args_list] == ["rejected", "next"]
+        assert qq_trust_pauses.empty()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+async def test_trust_retry_preserves_chat_fifo_capacity_and_other_chats(tmp_path, monkeypatch, qq_trust_pauses):
+    from nekopower.host import builtin_qq
+    monkeypatch.setattr(builtin_qq, "INBOUND_CHAT_LIMIT", 2)
+    service = await configured(tmp_path)
+    connection = Connection()
+    recovered = False
+    calls = []
+
+    async def ingest(source, payload):
+        mid = payload["external_message_id"]
+        calls.append(mid)
+        if mid == "first" and not recovered:
+            return {"accepted": False, "reason": "trust_store_unavailable"}
+        return {"accepted": True}
+
+    service.bridge.handle_platform_inbound.side_effect = ingest
+    # The group and DM use the same ID but must not share a retry lane.
+    for mid, kind in [("first", "private"), ("next", "private"), ("overflow", "private"), ("group", "group")]:
+        await connection.messages.put({"message_type": kind, "user_id": "peer", "group_id": "peer",
+                                       "message_id": mid, "content": "hello", "is_at_bot": True})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        delay, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+        await until(lambda: "group" in calls and service.inbound_pending == 2)
+        assert delay == 1 and calls == ["first", "group"]
+        assert service.received == 3 and service.inbound_overloaded == 1
+        assert connection.messages.empty()
+        recovered = True
+        resume.set()
+        await until(lambda: service.inbound_pending == 0)
+        assert calls == ["first", "group", "first", "next"]
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.parametrize("stop_mode", ["cancel", "disable", "stop"])
+async def test_trust_retry_lifecycle_clears_queue_without_more_dispatch(tmp_path, qq_trust_pauses, stop_mode):
+    enabled = True
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    service.bridge.handle_platform_inbound.return_value = {"accepted": False, "reason": "trust_store_unavailable"}
+    try:
+        await service.start()
+        await until(lambda: service.state == "connected")
+        connection = service.connection
+        for mid in ("first", "next"):
+            await connection.messages.put({"message_type": "private", "user_id": "owner",
+                                           "message_id": mid, "content": "hello"})
+        await asyncio.wait_for(qq_trust_pauses.get(), 2)
+        await until(lambda: service.received == 2)
+        assert service.inbound_pending == 2
+        if stop_mode == "cancel":
+            service.task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(service.task, 2)
+        elif stop_mode == "disable":
+            enabled = False
+            await asyncio.wait_for(service.task, 2)
+        else:
+            await asyncio.wait_for(service.stop(), 2)
+        service.bridge.handle_platform_inbound.assert_awaited_once()
+        assert service.inbound_pending == 0 and connection.disconnected
+        assert service.connection is None
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("restored_owner", [True, False])
+async def test_real_trust_outage_retries_before_storage_and_replies_once(tmp_path, monkeypatch, qq_trust_pauses, restored_owner):
+    from nekopower.host.channel import DialogueTurnResult
+    from tests.unit.nekopower.test_platform_owner_memory import setup
+
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        await adapter.delete_channel_policy(PLATFORM, "owner")
+        assert await adapter.get_channel_policy(PLATFORM, "owner") is None
+        monkeypatch.setattr(adapter, "_retry_base_delay", 0)
+        kick = Mock()
+        monkeypatch.setattr(adapter, "_kick_channel", kick)
+        profiles = AsyncMock(wraps=memory.get_trust_profile)
+        monkeypatch.setattr(memory, "get_trust_profile", profiles)
+        memory.loaded = False
+        core = AsyncMock(return_value=DialogueTurnResult(
+            ok=True, fallback=False, text="recovered reply", tool_used=True, session_id="core:Neko"))
+        adapter._owner_core_turn = core
+        service = BuiltinQQ(lambda: tmp_path, adapter, factory=Connection)
+        connection = Connection()
+        incoming = {"message_type": "private", "user_id": "owner", "message_id": "once", "content": "hello"}
+        await connection.messages.put(incoming)
+        worker = asyncio.create_task(service._receive(connection))
+        try:
+            delay, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+            assert delay == 1 and service.last_inbound == "trust_store_unavailable"
+            # The initial owner lookup and all three real authorization retries failed.
+            assert profiles.await_count == 4
+            for table in ("channel_messages", "channel_inbound_rejections", "channel_outbox"):
+                assert await host.ledger.run(lambda c, t=table: c.execute("SELECT count(*) FROM " + t).fetchone()[0]) == 0
+            assert service.inbound_pending == 1
+            core.assert_not_awaited()
+            kick.assert_not_called()
+            # Keep the outage through another complete admission attempt.
+            resume.set()
+            delay, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+            assert delay == 2 and profiles.await_count == 8
+            memory.loaded = True
+            memory.owner = restored_owner
+            resume.set()
+            await until(lambda: service.inbound_pending == 0)
+            if not restored_owner:
+                assert service.last_inbound == "unauthorized_dm"
+                assert await host.ledger.run(lambda c: c.execute("SELECT count(*) FROM channel_messages").fetchone()[0]) == 0
+                core.assert_not_awaited()
+                kick.assert_not_called()
+                assert (await adapter.pull_outbound(PLUGIN_ID, {}))["items"] == []
+                return
+            assert service.last_inbound == "accepted"
+            rows = await host.ledger.run(lambda c: c.execute(
+                "SELECT channel_slug, external_message_id FROM channel_messages WHERE direction='in'").fetchall())
+            assert len(rows) == 1 and rows[0]["external_message_id"] == "once"
+            claim = (await adapter._claim_next_batch(rows[0]["channel_slug"], debounced=True)).claim
+            assert claim is not None
+            await adapter._process_claim(claim)
+            core.assert_awaited_once()
+            items = (await adapter.pull_outbound(PLUGIN_ID, {}))["items"]
+            assert len(items) == 1 and items[0]["text"] == "recovered reply"
+            await service._send_item(connection, items[0])
+            connection.send_private_message_segments.assert_awaited_once()
+            assert connection.send_private_message_segments.await_args.args[0] == "owner"
+            assert service.sent == 1
+            # Even a subsequent transport duplicate must not generate another reply.
+            await connection.messages.put(incoming)
+            await until(lambda: service.received == 2 and service.inbound_pending == 0)
+            assert (await adapter._claim_next_batch(rows[0]["channel_slug"], debounced=True)).claim is None
+            core.assert_awaited_once()
+            states = await host.ledger.run(lambda c: c.execute("SELECT status FROM channel_outbox").fetchall())
+            assert [r[0] for r in states] == ["delivered"]
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            assert service.inbound_pending == 0
+            await service.close()

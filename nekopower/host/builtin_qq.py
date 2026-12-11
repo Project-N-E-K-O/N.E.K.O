@@ -333,6 +333,7 @@ class BuiltinQQ:
         workers: set[asyncio.Task] = set()
 
         async def ingest(key, queue):
+            delay = 1.0
             try:
                 while queue and self.enabled():
                     payload = queue[0]
@@ -341,15 +342,21 @@ class BuiltinQQ:
                         self.last_inbound = str(answer.get("reason") or ("accepted" if answer.get("accepted") else "rejected"))
                         self.invalid_fields = [field for field in answer.get("invalid_fields", [])
                                                if field in {"external_chat_id", "sender_id", "external_message_id"}]
+                        if not answer.get("accepted") and answer.get("reason") == "trust_store_unavailable":
+                            # No ledger admission yet: retain this head item and
+                            # retry only this chat, without relying on QQ redelivery.
+                            await asyncio.sleep(delay)
+                            delay = min(30.0, delay * 2)
+                            continue
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
                         self.last_inbound = "ingest_failed:" + type(exc).__name__
                         self.invalid_fields = []
                         logger.warning("Built-in QQ ingest failed (%s)", type(exc).__name__)
-                    finally:
-                        queue.popleft()
-                        self.inbound_pending -= 1
+                    queue.popleft()
+                    self.inbound_pending -= 1
+                    delay = 1.0
             finally:
                 self.inbound_pending -= len(queue)
                 conversations.pop(key, None)
