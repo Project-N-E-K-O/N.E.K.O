@@ -129,6 +129,73 @@ def _is_live2d_search_root(model_dir: str | os.PathLike, config_mgr) -> bool:
     return False
 
 
+def _card_mmd_folder_name(name: str) -> str:
+    """Return an archive folder name for an MMD model that survives card import.
+
+    The card importer skips ``model/pngtuber/`` (PNGTuber assets), and the MMD
+    router keeps its own files in ``animation/`` and ``emotion_config/`` and
+    hides models placed there, so those names get an ``_mmd`` suffix. They are
+    matched casefolded because macOS and Windows treat them case-insensitively.
+    A name made only of dots (the stem of ``..pmx`` or ``...pmx``) would be
+    collapsed out of the archive path, so it gets a plain fallback name.
+    """
+    if not name.strip('.'):
+        name = 'mmd_model'
+    from ..mmd_router import RESERVED_DIRS as mmd_reserved_dirs
+
+    reserved = {_PNGTUBER_CARD_MODEL_DIR.casefold(), *(d.casefold() for d in mmd_reserved_dirs)}
+    return f"{name}_mmd" if name.casefold() in reserved else name
+
+
+def _add_mmd_model_to_card_zip(zf, model_full_path: Path, mmd_dir: str | os.PathLike) -> bool:
+    """Pack one user MMD model into a character card archive.
+
+    A model imported as a folder ships with that folder, which also holds its
+    textures. A model uploaded as a single file lives directly in the MMD root,
+    and that parent is the whole user MMD directory (other models, animations,
+    emotion configs), so only the model file itself is packed, under a folder
+    named after it so the card importer still recognizes it as an MMD folder.
+
+    The paths are compared lexically, so a model folder that is a link to
+    another drive still exports. Returns False, packing nothing, when the
+    model path points outside the MMD directory.
+    """
+    root_abs = os.path.normcase(os.path.abspath(mmd_dir))
+    model_parent_dir = model_full_path.parent
+    parent_abs = os.path.normcase(os.path.abspath(model_parent_dir))
+    try:
+        inside_root = os.path.commonpath([root_abs, parent_abs]) == root_abs
+    except ValueError:  # Different drives on Windows.
+        inside_root = False
+    if not inside_root:
+        logger.warning(f'MMD模型不在用户MMD目录内，跳过打包: {model_full_path}')
+        return False
+
+    if not model_full_path.is_file():
+        logger.warning(f'MMD模型路径不是文件，跳过打包: {model_full_path}')
+        return False
+
+    if parent_abs == root_abs:
+        folder_name = _card_mmd_folder_name(model_full_path.stem)
+        zf.write(model_full_path, f"model/{folder_name}/{model_full_path.name}")
+        logger.info(
+            f'已添加MMD模型文件 {model_full_path.name} 到压缩包'
+            '（单文件模型：MMD根目录里的其他文件，包括贴图，不会一起打包）'
+        )
+        return True
+
+    model_folder_name = _card_mmd_folder_name(model_parent_dir.name)
+    model_files_added = 0
+    for root, _dirs, files in os.walk(model_parent_dir):
+        for file in files:
+            file_path = Path(root) / file
+            arc_name = f"model/{model_folder_name}/{file_path.relative_to(model_parent_dir)}"
+            zf.write(file_path, arc_name)
+            model_files_added += 1
+    logger.info(f'已添加MMD模型文件夹 {model_folder_name} 的 {model_files_added} 个文件到压缩包')
+    return True
+
+
 def _strip_local_character_identity(character_payload: dict) -> dict:
     """Drop the stable local character id from an exported character payload.
 
@@ -646,20 +713,10 @@ async def export_catgirl_card(name: str):
                             model_full_path = _config_manager.mmd_dir / model_file_name
 
                             if model_full_path and model_full_path.exists():
-                                # Export entire MMD folders, including textures and other dependencies
-                                model_parent_dir = model_full_path.parent
-                                model_folder_name = model_parent_dir.name
-
-                                # Add the complete model folder to the archive
-                                model_files_added = 0
-                                for root, _dirs, files in os.walk(model_parent_dir):
-                                    for file in files:
-                                        file_path = Path(root) / file
-                                        arc_name = f"model/{model_folder_name}/{file_path.relative_to(model_parent_dir)}"
-                                        zf.write(file_path, arc_name)
-                                        model_files_added += 1
-                                logger.info(f'已添加MMD模型文件夹 {model_folder_name} 的 {model_files_added} 个文件到压缩包')
-                                model_added = True
+                                # Export the model's folder (textures and other dependencies);
+                                # a single-file upload in the MMD root ships the file alone.
+                                if _add_mmd_model_to_card_zip(zf, model_full_path, _config_manager.mmd_dir):
+                                    model_added = True
                             else:
                                 logger.warning(f'找不到MMD模型文件: {mmd_path}')
 
@@ -1816,17 +1873,8 @@ async def export_catgirl_with_portrait(
                             model_file_name = mmd_path.replace('/user_mmd/', '')
                             model_full_path = _config_manager.mmd_dir / model_file_name
                             if model_full_path and model_full_path.exists():
-                                model_parent_dir = model_full_path.parent
-                                model_folder_name = model_parent_dir.name
-                                model_files_added = 0
-                                for root, _dirs, files in os.walk(model_parent_dir):
-                                    for file in files:
-                                        file_path = Path(root) / file
-                                        arc_name = f"model/{model_folder_name}/{file_path.relative_to(model_parent_dir)}"
-                                        zf.write(file_path, arc_name)
-                                        model_files_added += 1
-                                logger.info(f'已添加MMD模型文件夹 {model_folder_name} 的 {model_files_added} 个文件到压缩包')
-                                model_added = True
+                                if _add_mmd_model_to_card_zip(zf, model_full_path, _config_manager.mmd_dir):
+                                    model_added = True
 
                     elif vrm_path and vrm_path.strip():
                         vrm_path = vrm_path.replace('\\', '/')
