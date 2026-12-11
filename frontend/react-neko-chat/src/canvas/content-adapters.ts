@@ -92,6 +92,17 @@ const wordFrameBridge = String.raw`
     const session = editor.getSession(), signature = JSON.stringify(session);
     if (signature !== lastSession) { lastSession = signature; emit('session', { session }); }
   };
+  const selectPrintParagraph = event => {
+    if (event.detail !== 3 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
+      || !event.target.closest?.('.dve-print-text')) return;
+    // The print renderer has already mapped the hit to a ProseMirror position.
+    // A textblock spans all its printed lines and inline runs, even across pages.
+    const view = editor.element.core?.view;
+    const selection = view?.state.selection;
+    if (!view?.hasFocus() || !selection?.empty || !selection.$head.parent.isTextblock) return;
+    editor.element.focusText({ from: selection.$head.start(), to: selection.$head.end() });
+    reportSession();
+  };
   const onScroll = () => { scheduleRegions(); reportSession(); };
   const stopRegions = () => {
     if (regionFrame) clearTimeout(regionFrame);
@@ -101,6 +112,7 @@ const wordFrameBridge = String.raw`
     document.removeEventListener('selectionchange', reportSession);
     document.removeEventListener('keyup', reportSession, true);
     document.removeEventListener('pointerup', reportSession, true);
+    editor?.element.shadowRoot?.removeEventListener('click', selectPrintParagraph);
     editor?.element.shadowRoot?.removeEventListener('toggle', scheduleRegions, true);
     window.removeEventListener('resize', scheduleRegions);
   };
@@ -147,6 +159,7 @@ const wordFrameBridge = String.raw`
         document.addEventListener('selectionchange', reportSession);
         document.addEventListener('keyup', reportSession, true);
         document.addEventListener('pointerup', reportSession, true);
+        editor.element.shadowRoot?.addEventListener('click', selectPrintParagraph);
         editor.element.shadowRoot?.addEventListener('toggle', scheduleRegions, true);
         window.addEventListener('resize', scheduleRegions);
         resizeObserver = new ResizeObserver(scheduleRegions);
