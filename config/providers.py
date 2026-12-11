@@ -50,6 +50,9 @@ EXTRA_BODY_OPENAI_THINKING = {"enable_thinking": True}
 #       gpt-5.6-luna / gpt-5.6-terra / gpt-6-luna → none / low / medium / high / xhigh (no minimal).
 #       gpt-5-nano                   → minimal / low / medium / high (no none).
 #     Thus thinking-off requires two constant groups; focused cognition uses low for both, supported by both families.
+#   - With tools, Chat Completions accepts none only: gpt-5.6-luna / gpt-5.6-terra / gpt-6-luna /
+#     gpt-6.1-terra return 400 "Function tools with reasoning_effort are not supported" at low
+#     (observed 2026-12-11). See chat_tools_extra_body; the Responses API has no such limit.
 EXTRA_BODY_OPENAI_NATIVE = {"reasoning_effort": "none"}
 EXTRA_BODY_OPENAI_NATIVE_THINKING = {"reasoning_effort": "low"}
 
@@ -151,8 +154,8 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "gpt-5.6-terra": EXTRA_BODY_OPENAI_NATIVE,
     "gpt-5.6-sol": EXTRA_BODY_OPENAI_NATIVE,
     "gpt-5-nano": EXTRA_BODY_OPENAI_NATIVE_MINIMAL,
-    # gpt-5-nano's replacement (it shuts down 2026-12-11): none / low / medium / high / xhigh.
     "gpt-6-luna": EXTRA_BODY_OPENAI_NATIVE,
+    "gpt-6.1-terra": EXTRA_BODY_OPENAI_NATIVE,
     # Qwen family.
     "qwen-flash": EXTRA_BODY_OPENAI,
     "qwen3.6-flash": EXTRA_BODY_OPENAI,
@@ -252,6 +255,7 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     # Step
     "step-2-mini": {"tools": [{"type": "web_search", "function": {"description": "这个web_search用来搜索互联网的信息"}}]},
     # reasoning_effort lacks none; thinking cannot disable, so ordinary and focused modes both use low.
+    "step-5": EXTRA_BODY_STEP_LOW,
     "step-5-preview": EXTRA_BODY_STEP_LOW,
     "step-3.7-flash": EXTRA_BODY_STEP_LOW,
     "step-3.5-flash": EXTRA_BODY_STEP_LOW,
@@ -274,6 +278,7 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "doubao-seed-2-0-pro-260215": EXTRA_BODY_CLAUDE,
     "doubao-seed-2-0-lite-260428": EXTRA_BODY_CLAUDE,
     "doubao-seed-2-0-mini-260428": EXTRA_BODY_CLAUDE,
+    "doubao-seed-2-1-lite-260915": EXTRA_BODY_CLAUDE,
     # Ark Coding Plan ids; Ark's thinking.type dialect, not yet tested with a real plan key.
     "doubao-seed-2.1-pro": EXTRA_BODY_CLAUDE,
     "doubao-seed-2.1-lite": EXTRA_BODY_CLAUDE,
@@ -288,6 +293,8 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "gemini-3.6-flash": EXTRA_BODY_GEMINI_3,
     "gemini-3.7-flash": EXTRA_BODY_GEMINI_3,
     "gemini-3.8-flash": EXTRA_BODY_GEMINI_3,
+    # Gemini 4 takes low and up (minimal / none are rejected), so the Gemini 3 low form fits.
+    "gemini-4-hydrogen": EXTRA_BODY_GEMINI_3,
     # OpenRouter format (provider/model): unified reasoning parameter.
     "google/gemini-2.5-flash": EXTRA_BODY_OPENROUTER_MINIMAL,
     "google/gemini-2.5-flash-lite": EXTRA_BODY_OPENROUTER,
@@ -301,6 +308,7 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     "google/gemini-3.6-flash": EXTRA_BODY_OPENROUTER_MINIMAL,
     "google/gemini-3.7-flash": EXTRA_BODY_OPENROUTER_LOW,
     "google/gemini-3.8-flash": EXTRA_BODY_OPENROUTER_LOW,
+    "google/gemini-4-hydrogen": EXTRA_BODY_OPENROUTER_LOW,
     "qwen/qwen3.5-9b": EXTRA_BODY_OPENROUTER,
     # Standard Compute's routed id (only exists on api.stdcmpt.com). The gateway takes the
     # OpenRouter reasoning dialect; measured 2026-11-11 (PR #3664): effort none gave 0
@@ -377,7 +385,8 @@ def focus_extra_body(model: str, dialect: str | None = None) -> dict | None:
       - reasoning.effort: none|minimal -> low           (OpenRouter; minimal
         for Gemini 3.5+ there, which rejects none)
       - reasoning_effort: none|minimal -> low           (OpenAI native; the
-        floor differs per model, low is the one both generations accept)
+        floor differs per model, low is the one both generations accept. Chat
+        Completions requests with tools go back to none: ``chat_tools_extra_body``)
       - reasoning_effort: low kept (cannot disable)     (Step flash / step-5-preview)
 
     Provider extras that are NOT thinking knobs (e.g. ``step-2-mini``'s built-in
@@ -391,6 +400,22 @@ def focus_extra_body(model: str, dialect: str | None = None) -> dict | None:
     # (Gemini's thinking_config); a caller mutating the result must not poison
     # the registry. Cheap — focus_extra_body runs once per focus turn.
     return copy.deepcopy(enabled) if enabled else None
+
+
+def chat_tools_extra_body(model: str, dialect: str | None, extra_body: dict | None) -> dict | None:
+    """``extra_body`` of a Chat Completions request that carries tools.
+
+    OpenAI's models take tools there only with ``reasoning_effort`` none, and
+    answer 400 at any higher one (a Focus turn's low). Through the Responses
+    API (ChatGPT plans) they take both, so this is not for those requests.
+    The input is never mutated."""
+    if (
+        extra_body
+        and extra_body.get("reasoning_effort") not in (None, "none")
+        and MODELS_EXTRA_BODY_MAP.get(resolve_router_model(model, dialect)) is EXTRA_BODY_OPENAI_NATIVE
+    ):
+        return {**extra_body, "reasoning_effort": "none"}
+    return extra_body
 
 
 # Lowest reasoning effort each upstream vendor allows (owner-confirmed 2026-11-05). It is the
@@ -421,6 +446,7 @@ UPSTREAM_REASONING_FLOOR: dict[str, str] = {
 UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
     ("claude-", "low"),
     ("gemini-3", "minimal"),
+    ("gemini-4", "low"),
 )
 
 
@@ -499,6 +525,8 @@ OPPER_REASONING_EFFORT: dict[str, tuple[str, str]] = {
     "gemini/gemini-3.7-flash": ("low", "low"),
     "gemini-3.8-flash": ("low", "low"),
     "gemini/gemini-3.8-flash": ("low", "low"),
+    "gemini-4-hydrogen": ("low", "low"),
+    "gemini/gemini-4-hydrogen": ("low", "low"),
 }
 
 # Hostname -> router row. OpenRouter needs none: its dialect is the registry's own form.
@@ -546,6 +574,8 @@ ATLASCLOUD_REASONING_EFFORT: dict[str, tuple[str, str]] = {
     # 3.5-flash (0 reasoning tokens at minimal there) and on the Gemini 3.x minimal floor.
     "google/gemini-3.5-flash-lite": ("minimal", "low"),
     "google/gemini-3.8-flash": ("low", "low"),
+    # Agent default; not measured on Atlas, placed on the Gemini 4 low floor.
+    "google/gemini-4-hydrogen": ("low", "low"),
 }
 _ATLASCLOUD_REASONING = RouterReasoningConfig(
     strip_prefixes=("anthropic/",),
@@ -567,13 +597,18 @@ _ATLASCLOUD_REASONING = RouterReasoningConfig(
 #     3.1-flash-lite / 3.5-flash-lite at 0; 3-flash-preview still thinks (~450).
 MARTLLM_REASONING_EFFORT: dict[str, tuple[str, str]] = {
     "deepseek/deepseek-v4-flash": ("none", "low"),
+    # The memory / decision default; carried over from v4-flash, not measured yet.
+    "deepseek/deepseek-v4.1-flash": ("none", "low"),
 }
 _MARTLLM_REASONING = RouterReasoningConfig(
     strip_prefixes=("deepseek/",),
     efforts=MARTLLM_REASONING_EFFORT,
 )
-# WorldRouter (inference-api.worldrouter.ai/v1). Observed (2026-12-06):
-#   - claude-sonnet-4-6:value-lite does not think by default (0 reasoning tokens), accepts
+# WorldRouter (inference-api.worldrouter.ai/v1). Observed (2026-12-06; Sonnet 5.5 on 2026-12-11):
+#   - claude-sonnet-5-5:value-lite (the conversation / vision / agent default) takes between_tools,
+#     with tools over two round trips and 0 reasoning tokens; aliasing it onto claude-sonnet-5-5
+#     sends that. Focus sends the same.
+#   - claude-sonnet-4-6:value-lite (the default before) does not think by default (0 reasoning tokens), accepts
 #     thinking:{type:disabled} (200, 0 reasoning tokens), and turns thinking on with
 #     thinking:{type:adaptive} (116-185 reasoning tokens on logic prompts) or top-level
 #     reasoning_effort=low (22-125; reasoning_effort=none returns 400). Aliasing it onto
@@ -591,6 +626,7 @@ _MARTLLM_REASONING = RouterReasoningConfig(
 _WORLDROUTER_REASONING = RouterReasoningConfig(
     strip_prefixes=("",),
     model_aliases={
+        "claude-sonnet-5-5:value-lite": "claude-sonnet-5-5",
         "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
     },
 )

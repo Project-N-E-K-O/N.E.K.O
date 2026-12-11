@@ -18,9 +18,6 @@
             uiCssPath: '/static/css/music_ui.css',
             defaultCoverPath: '/static/assets/music/music-cover-placeholder.png'
         },
-        themeColors: ['#667eea', '#764ba2', '#f093fb', '#f5576c', '#4facfe', '#00f2fe', '#a8edea', '#fed6e3'],
-        primaryColor: '#667eea',
-        secondaryColor: '#764ba2',
         // 主动分享音乐的兜底默认音量：刻意放得很低，避免突然冒出来的歌吓到人。
         // 用户手动调过的音量由 APlayer 自己持久化（aplayer-setting），会覆盖这个默认值。
         defaultVolume: 0.2,
@@ -99,12 +96,27 @@
         musicBar.classList.add(`is-${state}`);
     };
 
+    const MUSIC_UI_ICONS = {
+        play: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5L8 5.5z"/></svg>',
+        pause: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2"/></svg>',
+        volumeHigh: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.8a8.8 8.8 0 0 1 0 12.4"/></svg>',
+        volumeLow: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>',
+        volumeMute: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>',
+        close: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+    };
+
+    const getVolumeIconSvg = (vol) => {
+        if (vol === 0) return MUSIC_UI_ICONS.volumeMute;
+        if (vol < 0.5) return MUSIC_UI_ICONS.volumeLow;
+        return MUSIC_UI_ICONS.volumeHigh;
+    };
+
     const setMusicPlayButtonState = (musicBar, isPlaying) => {
         if (!musicBar) return;
         const apBtn = musicBar.querySelector('.music-bar-play');
         if (apBtn) {
             const tText = musicT(isPlaying ? 'music.pause' : 'music.play', isPlaying ? 'Pause' : 'Play');
-            apBtn.textContent = isPlaying ? '⏸' : '▶';
+            apBtn.innerHTML = isPlaying ? MUSIC_UI_ICONS.pause : MUSIC_UI_ICONS.play;
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
@@ -1636,9 +1648,7 @@
                 if (volumeFill) volumeFill.style.height = (per * 100) + '%';
                 if (volumeHandle) volumeHandle.style.bottom = (per * 100) + '%';
                 if (volumeBtn) {
-                    if (per === 0) volumeBtn.textContent = '🔇';
-                    else if (per < 0.5) volumeBtn.textContent = '🔉';
-                    else volumeBtn.textContent = '🔊';
+                    volumeBtn.innerHTML = getVolumeIconSvg(per);
                 }
             };
             const adjustVolume = (clientY) => {
@@ -1797,11 +1807,6 @@
             mirrorBarElement = musicBar;
             if (!mountMusicBar(musicBar)) return false;
 
-            const randomColor = MUSIC_CONFIG.themeColors[Math.floor(Math.random() * MUSIC_CONFIG.themeColors.length)];
-            musicBar.style.setProperty('--dynamic-random-color', randomColor);
-            musicBar.style.setProperty('--dynamic-primary-color', MUSIC_CONFIG.primaryColor);
-            musicBar.style.setProperty('--dynamic-secondary-color', MUSIC_CONFIG.secondaryColor);
-
             musicBar.innerHTML = `
                 <div class="music-bar-cover" aria-hidden="true">
                     <span class="music-bar-equalizer">
@@ -1825,9 +1830,9 @@
                     </div>
                     <div class="music-bar-artist"></div>
                 </div>
-                <button type="button" class="music-bar-play">▶</button>
+                <button type="button" class="music-bar-play">${MUSIC_UI_ICONS.play}</button>
                 <div class="music-bar-volume-container">
-                    <button type="button" class="music-bar-volume-btn">🔊</button>
+                    <button type="button" class="music-bar-volume-btn">${MUSIC_UI_ICONS.volumeHigh}</button>
                     <div class="music-bar-volume-slider-wrapper" data-compact-hit-region="true" data-compact-hit-region-id="music-player:volume" data-compact-hit-region-kind="music-volume">
                         <div class="music-bar-volume-slider">
                             <div class="music-bar-volume-slider-fill"></div>
@@ -1835,7 +1840,7 @@
                         </div>
                     </div>
                 </div>
-                <button type="button" class="music-bar-close">✕</button>
+                <button type="button" class="music-bar-close">${MUSIC_UI_ICONS.close}</button>
             `;
             applyMusicBarAccessibilityLabels(musicBar);
             ensureTitleMarqueeObserver(musicBar);
@@ -1874,9 +1879,8 @@
         const apBtn = musicBar.querySelector('.music-bar-play');
         if (apBtn) {
             const playing = !state.paused && !state.loadError;
-            const icon = playing ? '⏸' : '▶';
             const tText = musicT(playing ? 'music.pause' : 'music.play', playing ? 'Pause' : 'Play');
-            apBtn.textContent = icon;
+            apBtn.innerHTML = playing ? MUSIC_UI_ICONS.pause : MUSIC_UI_ICONS.play;
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
@@ -1895,9 +1899,7 @@
             if (volumeFill) volumeFill.style.height = per + '%';
             if (volumeHandle) volumeHandle.style.bottom = per + '%';
             if (volumeBtn) {
-                if (state.volume === 0) volumeBtn.textContent = '🔇';
-                else if (state.volume < 0.5) volumeBtn.textContent = '🔉';
-                else volumeBtn.textContent = '🔊';
+                volumeBtn.innerHTML = getVolumeIconSvg(state.volume);
             }
         }
         return true;
@@ -2939,11 +2941,6 @@
             musicBar.className = 'music-player-bar';
             mountMusicBar(musicBar);
 
-            const randomColor = MUSIC_CONFIG.themeColors[Math.floor(Math.random() * MUSIC_CONFIG.themeColors.length)];
-            musicBar.style.setProperty('--dynamic-random-color', randomColor);
-            musicBar.style.setProperty('--dynamic-primary-color', MUSIC_CONFIG.primaryColor);
-            musicBar.style.setProperty('--dynamic-secondary-color', MUSIC_CONFIG.secondaryColor);
-
             musicBar.innerHTML = `
                 <div class="music-bar-cover" aria-hidden="true">
                     <span class="music-bar-equalizer">
@@ -2967,9 +2964,9 @@
                     </div>
                     <div class="music-bar-artist"></div>
                 </div>
-                <button type="button" class="music-bar-play">▶</button>
+                <button type="button" class="music-bar-play">${MUSIC_UI_ICONS.play}</button>
                 <div class="music-bar-volume-container">
-                    <button type="button" class="music-bar-volume-btn">🔊</button>
+                    <button type="button" class="music-bar-volume-btn">${MUSIC_UI_ICONS.volumeHigh}</button>
                     <div class="music-bar-volume-slider-wrapper" data-compact-hit-region="true" data-compact-hit-region-id="music-player:volume" data-compact-hit-region-kind="music-volume">
                         <div class="music-bar-volume-slider">
                             <div class="music-bar-volume-slider-fill"></div>
@@ -2977,7 +2974,7 @@
                         </div>
                     </div>
                 </div>
-                <button type="button" class="music-bar-close">✕</button>
+                <button type="button" class="music-bar-close">${MUSIC_UI_ICONS.close}</button>
                 <div class="aplayer-internal-container" style="display: none;"></div>
             `;
             applyMusicBarAccessibilityLabels(musicBar);
@@ -3119,7 +3116,7 @@
                 const container = musicBar.querySelector('.aplayer-internal-container');
                 const playerConfig = {
                     container: container,
-                    theme: MUSIC_CONFIG.primaryColor,
+                    theme: 'var(--nk-primary)',
                     loop: 'none',
                     preload: shouldAutoPlay ? 'auto' : 'metadata',
                     // Playback starts below, only after validating this request.
@@ -3333,9 +3330,7 @@
                     volumeFill.style.height = percent + '%';
                     volumeHandle.style.bottom = percent + '%';
 
-                    if (vol === 0) volumeBtn.textContent = '🔇';
-                    else if (vol < 0.5) volumeBtn.textContent = '🔉';
-                    else volumeBtn.textContent = '🔊';
+                    volumeBtn.innerHTML = getVolumeIconSvg(vol);
 
                     const volText = musicT('music.volume', 'Volume: ') + Math.round(percent) + '%';
                     volumeBtn.setAttribute('title', volText);

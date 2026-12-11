@@ -84,20 +84,9 @@
 |-------|---------|---------|--------|------|
 | 主服务器端口 | `MAIN_SERVER_PORT` | `NEKO_MAIN_SERVER_PORT` | `48911` | 主服务（Web UI 与 API） |
 | 记忆服务器端口 | `MEMORY_SERVER_PORT` | `NEKO_MEMORY_SERVER_PORT` | `48912` | 记忆服务 |
-| 监控服务器端口 | `MONITOR_SERVER_PORT` | `NEKO_MONITOR_SERVER_PORT` | `48913` | `app/monitor.py` 的同步服务，主服务通过 WebSocket 连它的 `/sync/<角色名>` 推送同步消息；Docker 入口不启动它 |
 | 评论服务器端口 | `COMMENTER_SERVER_PORT` | `NEKO_COMMENTER_SERVER_PORT` | `48914` | 弹幕同步通道的目标端口。主服务启动同步连接时关掉了这条通道，仓库里也没有监听这个端口的服务，目前没用到 |
 | 工具服务器端口 | `TOOL_SERVER_PORT` | `NEKO_TOOL_SERVER_PORT` | `48915` | Agent 服务 |
 | 用户插件服务器端口 | `USER_PLUGIN_SERVER_PORT` | `NEKO_USER_PLUGIN_SERVER_PORT` | `48916` | 用户插件服务，跑在 Agent 服务进程里 |
-
-**可选 Monitor 服务的监听与认证**（定义在 `config/network.py`，读取方式同上：`NEKO_<常量名>` 优先，兼容裸名）：
-
-| 配置项 | 代码常量 | 环境变量 | 默认值 | 说明 |
-|-------|---------|---------|--------|------|
-| Monitor 监听地址 | `MONITOR_HOST` | `NEKO_MONITOR_HOST` | `0.0.0.0` | IPv6 带不带方括号均可；主服务直接连这个地址，通配地址换成同协议族的回环地址 |
-| Monitor 完整权限 token | `MONITOR_TOKEN` | `NEKO_MONITOR_TOKEN` | 空 | 为空时不认证（兼容旧行为）；设置后除静态资源外所有路由都要认证，包括主服务写入的 `/sync*`，主服务会自动携带 |
-| Monitor 只读 token | `MONITOR_VIEWER_TOKEN` | `NEKO_MONITOR_VIEWER_TOKEN` | 空 | 仅在设置了 `NEKO_MONITOR_TOKEN` 时生效；只能看 viewer，不能写 `/sync*`，分享 viewer 链接请用它 |
-
-浏览器首次访问、cookie 会话和反向代理的细节见 `docs/zh-CN/config/environment-vars.md`。
 
 > **Docker 中**：`docker/entrypoint.sh` 只启动记忆、主服务、Agent 三个进程，对外由 Nginx 提供访问。容器内 `NGINX_PORT` 默认 80，`NGINX_SSL_PORT` 默认 443；官方 compose 把宿主机 48911 映射到 80、48912 映射到 443。
 >
@@ -183,29 +172,29 @@ json 里的字段名是小写（如 `openrouter_url`、`agent_model`），对应
 | free | free-agent-model | https://www.lanlan.tech/text/v1（不做海外域名改写） |
 | qwen | qwen3.8-flash | https://dashscope.aliyuncs.com/compatible-mode/v1 |
 | qwen_intl | qwen3.8-flash | https://dashscope-intl.aliyuncs.com/compatible-mode/v1 |
-| openai | gpt-5.6-terra | https://api.openai.com/v1 |
-| glm | glm-5v-turbo | https://open.bigmodel.cn/api/paas/v4 |
-| step | step-5-preview | https://api.stepfun.com/v1 |
+| openai | gpt-6.1-terra | https://api.openai.com/v1 |
+| glm | glm-5.3-flash | https://open.bigmodel.cn/api/paas/v4 |
+| step | step-5 | https://api.stepfun.com/v1 |
 | silicon | deepseek-ai/DeepSeek-V4.1-Flash | https://api.siliconflow.cn/v1 |
-| gemini | gemini-3.8-flash | https://generativelanguage.googleapis.com/v1beta/openai/ |
+| gemini | gemini-4-hydrogen | https://generativelanguage.googleapis.com/v1beta/openai/ |
 | kimi | kimi-k3 | https://api.moonshot.cn/v1 |
 | kimi_code | kimi-for-coding | https://api.kimi.com/coding |
 | deepseek | deepseek-flash | https://api.deepseek.com/v1 |
-| doubao | doubao-seed-2-0-lite-260428 | https://ark.cn-beijing.volces.com/api/v3 |
+| doubao | doubao-seed-2-1-lite-260915 | https://ark.cn-beijing.volces.com/api/v3 |
 | minimax | MiniMax-M3.1-Flash | https://api.minimaxi.com/v1 |
 | minimax_intl | MiniMax-M3.1-Flash | https://api.minimax.io/v1 |
 | mimo | mimo-v2.6-flash | https://api.xiaomimimo.com/v1 |
 | claude | claude-sonnet-5-5 | https://api.anthropic.com/v1 |
 | grok | grok-4.3 | https://api.x.ai/v1 |
-| openrouter | google/gemini-3.8-flash | https://openrouter.ai/api/v1 |
+| openrouter | google/gemini-4-hydrogen | https://openrouter.ai/api/v1 |
 | orcarouter | anthropic/claude-sonnet-5.5 | https://api.orcarouter.ai/v1 |
-| requesty | google/gemini-3.8-flash | https://router.requesty.ai/v1 |
-| opper | gpt-5.4-mini | https://api.opper.ai/v3/compat |
-| atlascloud | google/gemini-3-flash-preview | https://api.atlascloud.ai/v1 |
+| requesty | google/gemini-4-hydrogen | https://router.requesty.ai/v1 |
+| opper | gpt-6.1-terra | https://api.opper.ai/v3/compat |
+| atlascloud | google/gemini-4-hydrogen | https://api.atlascloud.ai/v1 |
 | standardcompute | StandardCompute | https://api.stdcmpt.com/v1 |
-| cheaperinference | gpt-5.6-terra | https://api.cheaperinference.com/v1 |
-| martllm | google/gemini-3-flash-preview | https://api.martllm.com/v1 |
-| worldrouter | claude-sonnet-4-6:value-lite | https://inference-api.worldrouter.ai/v1 |
+| cheaperinference | gpt-6.1-terra | https://api.cheaperinference.com/v1 |
+| martllm | google/gemini-4-hydrogen | https://api.martllm.com/v1 |
+| worldrouter | claude-sonnet-5-5:value-lite | https://inference-api.worldrouter.ai/v1 |
 
 #### 自定义 Agent 模型
 

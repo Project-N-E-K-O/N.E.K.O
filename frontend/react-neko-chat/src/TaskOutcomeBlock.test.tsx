@@ -409,6 +409,9 @@ describe('SmartTextBlock code copy button', () => {
 });
 
 describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => {
+  // compact 条里她那一行有两层同样的字：单行显示的那层，和量折行用的那层（aria-hidden），只认单行那层
+  const CAPSULE_TEXT = '.compact-chat-capsule-text';
+
   it('reports standalone system task_outcome and image cards in minimized preview', () => {
     const onChange = vi.fn();
     const systemOutcome = parseChatMessage({
@@ -497,7 +500,7 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
     });
 
     render(<App chatSurfaceMode="compact" messages={[standaloneOutcome]} />);
-    expect(screen.getByText(/Build release/)).toBeInTheDocument();
+    expect(screen.getByText(/Build release/, { selector: CAPSULE_TEXT })).toBeInTheDocument();
   });
 
   it('merges spokenStreamText per segment without dropping prefix-similar distinct segments on the same turnId', () => {
@@ -604,13 +607,13 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
     act(() => {
       window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId: 'turn-ended' } }));
     });
-    expect(screen.getByText(/Fresh background result/)).toBeInTheDocument();
+    expect(screen.getByText(/Fresh background result/, { selector: CAPSULE_TEXT })).toBeInTheDocument();
 
     // Advancing timers further must keep the full standalone summary intact without resetting/truncating it.
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(screen.getByText(/Fresh background result/)).toBeInTheDocument();
+    expect(screen.getByText(/Fresh background result/, { selector: CAPSULE_TEXT })).toBeInTheDocument();
   });
 
   it('lets a same-turn attached task_outcome replace the ended compact caption and ended streaming gap after turn-end', () => {
@@ -709,7 +712,7 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
     expect(mutedPreview?.text).not.toContain('Muted raw UI body');
 
     const { unmount } = render(<App chatSurfaceMode="compact" messages={[mutedWithOutcome]} />);
-    expect(screen.getByText(/Deploy build · Uploaded 2 artifacts/)).toBeInTheDocument();
+    expect(screen.getByText(/Deploy build · Uploaded 2 artifacts/, { selector: CAPSULE_TEXT })).toBeInTheDocument();
     expect(screen.queryByText(/Muted raw UI body/)).toBeNull();
     unmount();
 

@@ -5,6 +5,18 @@ import pytest
 from playwright.sync_api import Page, expect
 
 
+@pytest.mark.frontend
+def test_browser_policy_setup_keeps_default_candidates_for_other_managers(clean_user_data_dir):
+    from tests.real_root_isolation import isolated_app_data_root
+    from utils.config_manager import ConfigManager, get_config_manager
+    from utils.storage_policy import get_storage_policy_path
+
+    browser_manager = get_config_manager(migrate=False)
+    assert get_storage_policy_path(browser_manager) == clean_user_data_dir / "N.E.K.O" / "state" / "storage_policy.json"
+    assert get_storage_policy_path(browser_manager).is_file()
+    assert ConfigManager("N.E.K.O")._get_standard_data_directory_candidates() == [isolated_app_data_root()]
+
+
 def _arm_page_config_resolution_probe(page: Page) -> None:
     page.evaluate(
         """
@@ -1544,19 +1556,30 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
         """
         (element) => ({
             borderTopWidth: getComputedStyle(element).borderTopWidth,
-            color: getComputedStyle(element).color,
+            backgroundColor: getComputedStyle(element).backgroundColor,
             backgroundImage: getComputedStyle(element).backgroundImage,
+            isGhost: element.classList.contains('nk-btn--ghost'),
+            hasGhostExit: element.hasAttribute('data-nk-ghost-exit'),
         })
         """
     )
-    cleanup_border_width = cleanup_button.evaluate(
-        "(element) => getComputedStyle(element).borderTopWidth"
+    cleanup_style = cleanup_button.evaluate(
+        """
+        (element) => ({
+            borderTopWidth: getComputedStyle(element).borderTopWidth,
+            backgroundImage: getComputedStyle(element).backgroundImage,
+            isPrimary: element.classList.contains('nk-btn--primary'),
+        })
+        """
     )
-    assert cleanup_border_width == "0px"
+    assert cleanup_style["borderTopWidth"] == "0px"
+    assert cleanup_style["isPrimary"] is True
+    assert "linear-gradient" in cleanup_style["backgroundImage"]
     assert defer_style["borderTopWidth"] == "0px"
-    assert defer_style["color"] == "rgb(248, 251, 255)"
-    assert "linear-gradient" in defer_style["backgroundImage"]
-    assert "rgb(174, 181, 188)" in defer_style["backgroundImage"]
+    assert defer_style["isGhost"] is True
+    assert defer_style["hasGhostExit"] is True
+    assert defer_style["backgroundColor"] == "rgba(0, 0, 0, 0)"
+    assert defer_style["backgroundImage"] == "none"
     expect(completion_card.locator(".storage-location-actions button", has_text="关闭")).to_have_count(0)
 
     original_viewport = page.viewport_size

@@ -316,11 +316,22 @@ request for approval chose (``LexicalDecisionModel._read_choice``). The small mo
 task brain; the decision model may take it over (its answer is a few labels
 and numbers)."""
 
-UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 256
-"""What that model may write: one line of JSON (what the sentence does, the
-numbers of the items, a choice, and an optional short ``also_new`` unrelated
-task tacked onto an answer), with headroom for a code fence, a longer CJK
-``also_new`` phrase, or a stop of a dozen items."""
+UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 128
+"""What that model may write for ``read_under_way``: one line of closed-set JSON
+(what the sentence does, the numbers of the items, and an optional boolean
+``also_new`` flag), with headroom for a code fence or a stop across all
+``UNDER_WAY_READ_ROWS`` items."""
+
+ANSWER_CHOICE_OUTPUT_MAX_TOKENS = 256
+"""What that model may write for ``_read_choice``: one line of JSON carrying
+``answers``, ``relation`` (``bare`` / ``condition_for_waiting`` /
+``independent_new_task``), ``choice``, ``has_note``, a short ``split_reason``,
+and an optional ``also_new_task`` clause, with headroom for CJK text and a
+code fence."""
+
+ANSWER_SPLIT_REASON_MAX_TOKENS = 80
+"""Cap on the small-model ``split_reason`` forwarded to the waiting task agent
+and to downstream Target 2 verification prompts."""
 
 UNDER_WAY_READ_SECONDS = 6.0
 """How long it is read for. A reading that does not come by then, like one
@@ -504,6 +515,13 @@ TEAM_PART_BRIEF_MAX_TOKENS = 1500
 TEAM_ASK_MEMBERS_MAX_TOKENS = 60
 """Cap on what the user is told of one member of a team that is asked about:
 its preset and what it takes."""
+
+TEAM_BOARD_SUBJECT_MAX_TOKENS = 60
+"""Cap on the title of the entry the host puts on a leader's team board for one
+part (its one line, ``nekopower/host/team_board.py``). Every open entry is one
+line of the board each member is shown (``TASK_DAG_CONTEXT_MAX_TOKENS``): six
+parts at this cap still fit in it. Its description is the part's brief, under
+``TEAM_PART_BRIEF_MAX_TOKENS``, read only by whoever asks for it."""
 
 TEAM_STALL_SECONDS = 120.0
 """How long a leader's commission may stand with every task agent it started
@@ -718,6 +736,22 @@ BOARD_REVISION_KEPT_SECONDS = 10.0
 a change stand still (the ledger's count of writes, the dates of the project
 and template files). What those marks do not show (the model that is
 configured, a session getting old) is seen once this is over."""
+
+TEAM_TASKS_MAX_ROWS = 200
+"""Most tasks of the list a leader shares with its team that a page is given
+(``board.read_team_tasks``), those with the lowest ids; the rest are counted."""
+
+TEAM_TASKS_SUBJECT_MAX_TOKENS = 80
+"""Cap on the subject of each of those tasks as a page is given it."""
+
+TEAM_TASKS_DESCRIPTION_MAX_TOKENS = 1600
+"""Cap on the description of each of those tasks as a page is given it. Above
+``TEAM_PART_BRIEF_MAX_TOKENS``: what the leader told a member of its team when
+it started it comes whole."""
+
+TEAM_TASKS_FILE_MAX_BYTES = 4 * 1024 * 1024
+"""A shared task list file larger than this is not read for a page: it is shown
+as empty."""
 
 SESSION_DRAFT_INPUT_MAX_TOKENS = 2000
 """Cap on everything sent to the model to fill in the form of a new session
@@ -1882,6 +1916,22 @@ and ``reap_worktrees``). Runs off the request path so large folders such as
 STORAGE_MAX_ITEMS = 200
 """Most items returned per cleanable section (worktrees, working directories) in
 ``GET /console/storage``; additional items are counted in ``more``."""
+
+DISK_LOW_FREE_BYTES = 5 * 1024**3
+"""The console says that a disk is low when less than this is free on the one
+NekoPower's data is on, or on one a project works on."""
+
+DISK_BLOCK_FREE_BYTES = 3 * 1024**3
+"""Nothing new is begun when less than this is free on either
+(``nekopower/host/disk_space.py``). Above ``WORKTREE_MIN_FREE_BYTES``, so new
+work is held up before it would lose the working copy it is kept apart in."""
+
+DISK_READ_SECONDS = 2.0
+"""How long reading the free space of a disk may take (a network drive that
+does not answer); past it the disk counts as unreadable and holds nothing up."""
+
+DISK_NOTICE_INTERVAL_SECONDS = 24 * 3600.0
+"""While a disk stays full, the user is told on the HUD no more often than this."""
 
 SPACE_UPKEEP_INTERVAL_SECONDS = 6 * 3600.0
 """Least time between two rounds of tidying the space (archiving idle

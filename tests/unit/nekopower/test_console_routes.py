@@ -214,7 +214,7 @@ async def test_the_permission_table_shows_each_category_and_what_auto_comes_to(c
     rows = {row["category"]: row for row in seen["categories"]}
     assert list(rows) == [
         "workdir_files", "outside_read", "outside_write", "run_command",
-        "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session", "open_beside",
+        "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "github_pr", "other", "open_session", "open_beside",
         "plugin_run",
     ]
     assert all(row["mode"] == "auto" for row in rows.values()) and seen["unreadable"] is False

@@ -1,329 +1,335 @@
-/* 串门自我介绍：复用 N.E.K.O. 管理器标题栏，正文是独立页面，不继承聊天 modal。 */
-*,
-*::before,
-*::after {
-    box-sizing: border-box;
-}
+/* =====================================================================
+   串门自我介绍独立窗口（晴窗与星辉 + 反平铺）
+   ---------------------------------------------------------------------
+   依赖 static/css/neko-ui.css、window_controls.css、neko-page.css。
+   全量变量化，不写死彩色字面量，不写暗色覆盖块，晴窗 / 星辉 / 黑金全自动切换。
+   ===================================================================== */
 
 html,
-body {
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    margin: 0;
-    overflow: hidden;
+body.visit-persona-window-page {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
 }
 
-.visit-persona-window-page {
-    display: flex;
-    flex-direction: column;
-    color: #273042;
-    background-color: #e1f4ff;
-    background-image: url('/static/icons/steam_shop_bg.png');
-    background-position: center top;
-    background-repeat: no-repeat;
-    background-size: cover;
-    font-family: 'Segoe UI', 'Noto Sans SC', Arial, sans-serif;
+body.nk-standalone-page.visit-persona-window-page {
+  display: flex;
+  flex-direction: column;
 }
 
-.visit-persona-window-page .page-title-bar {
-    flex: 0 0 auto;
-    padding: 14px 20px;
+/* ---------- 1. 晴空 / 夜空标题栏（保持 page-title-bar 类名契约，视觉同 .nk-page-header） ---------- */
+body.nk-standalone-page.visit-persona-window-page .page-title-bar {
+  position: relative;
+  z-index: var(--nk-z-dock);
+  isolation: isolate;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-4);
+  min-height: 58px;
+  padding: 12px 24px;
+  background: var(--nk-page-sky-layers);
+  background-blend-mode: normal, multiply, normal;
+  border-bottom: 1px solid var(--nk-line);
+  -webkit-app-region: drag;
+  user-select: none;
+  --nk-ink: var(--nk-ink-sky);
+  --nk-ink-2: var(--nk-ink-sky-2);
+  --nk-ink-3: var(--nk-ink-sky-2);
+  --nk-primary-ink: var(--nk-icon);
+  --nk-tonal-ink: var(--nk-ink-sky);
+  --nk-surface-1: var(--nk-glass-raise);
+  color: var(--nk-ink);
+}
+
+body.nk-standalone-page.visit-persona-window-page .page-title-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--nk-glint, none) calc(var(--nk-sheen) * 186% - 43%) 0 / 30% 100% no-repeat;
+  animation-name: var(--nk-title-fx, none);
+  animation-duration: var(--nk-t-title, 350ms);
+  animation-timing-function: cubic-bezier(.3, .6, .4, 1);
+  animation-delay: calc(var(--nk-rise-delay, 0ms) + 120ms);
+  animation-fill-mode: both;
+}
+
+/* 标题允许在窄窗下收缩，避免长标题将右上角窗口控制钮顶出视口 */
+body.nk-standalone-page.visit-persona-window-page .page-title-bar .nk-page-header__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.visit-persona-window-page .page-title-bar .neko-window-controls {
+  flex: 0 0 auto;
 }
 
 /* Electron frameless 标题栏：整个标题区可拖动，控件组必须显式参与原生命中测试。 */
 .visit-persona-window-page .page-title-bar .neko-window-controls,
 .visit-persona-window-page .page-title-bar .neko-window-control-btn,
 .visit-persona-window-page .page-title-bar button {
-    position: relative;
-    z-index: 2;
-    pointer-events: auto !important;
-    -webkit-app-region: no-drag !important;
+  position: relative;
+  z-index: 2;
+  pointer-events: auto !important;
+  -webkit-app-region: no-drag !important;
 }
 
+/* ---------- 2. 独立滚动正文容器 ---------- */
 #visit-persona-window-root {
-    display: block;
-    flex: 1 1 auto;
-    min-width: 0;
-    min-height: 0;
-    padding: 18px;
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(64, 197, 241, 0.55) transparent;
-    /* 原生 no-drag 命中区不会按滚动容器裁剪，须放在不随正文滚动的容器上。 */
-    -webkit-app-region: no-drag;
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--nk-s-6) var(--nk-s-5) var(--nk-s-8);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nk-line-strong) transparent;
+  /* 原生 no-drag 命中区不会按滚动容器裁剪，须放在不随正文滚动的容器上。 */
+  -webkit-app-region: no-drag;
 }
 
-/* 与角色卡管理器页面全局滚动条一致，并让滚动轨道贴在窗口最右侧。 */
 #visit-persona-window-root::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+  width: 8px;
+  height: 8px;
 }
 
 #visit-persona-window-root::-webkit-scrollbar-track {
-    background: transparent;
+  background: transparent;
 }
 
 #visit-persona-window-root::-webkit-scrollbar-thumb {
-    border-radius: 4px;
-    background-color: rgba(64, 197, 241, 0.55);
+  border-radius: var(--nk-r-pill);
+  background-color: var(--nk-line-strong);
 }
 
 #visit-persona-window-root::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(64, 197, 241, 0.75);
+  background-color: var(--nk-primary);
 }
 
+/* ---------- 3. 单栏收敛舞台（<= 720px，反平铺焦点居中） ---------- */
 .visit-persona-page-surface {
-    display: block;
-    width: 100%;
-    min-height: 100%;
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-height: 100%;
 }
 
-.visit-persona-document {
-    display: flex;
-    flex-direction: column;
-    width: 100%;
-    min-width: 0;
-    min-height: 100%;
-    overflow: hidden;
-    border: 1px solid rgba(64, 197, 241, 0.52);
-    border-radius: 16px;
-    color: #273042;
-    background: rgba(255, 255, 255, 0.97);
-    box-shadow: 0 16px 42px rgba(25, 106, 150, 0.16);
+.visit-persona-document,
+.visit-persona-document.nk-card {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 100%);
+  min-width: 0;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 0;
+  overflow: clip;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-card);
+  color: var(--nk-ink);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  outline: none;
+  animation-name: nk-rise, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-slow);
+  animation-timing-function: var(--nk-ease), var(--nk-ease);
+  animation-delay: var(--nk-rise-delay, 0ms), var(--nk-rise-delay, 0ms);
+  animation-fill-mode: backwards, backwards;
+}
+
+/* 程序化初始聚焦到容器（tabindex=-1）时不给整张文档卡片画外框焦点环，内部控件保留正常 :focus-visible */
+#visit-persona-window-root .visit-persona-document:focus,
+#visit-persona-window-root .visit-persona-document:focus-visible {
+  outline: none;
+  box-shadow: var(--nk-card-shadow);
 }
 
 .visit-persona-content {
-    flex: 1 0 auto;
-    width: min(920px, 100%);
-    margin: 0 auto;
-    padding: 26px 30px 24px;
+  flex: 1 0 auto;
+  width: 100%;
+  padding: var(--nk-s-6) var(--nk-s-6) var(--nk-s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-4);
 }
 
+/* 角色名标题眉：轻巧立起语境，不盖大横幅 */
+.visit-persona-subject {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.visit-persona-subject-name {
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+/* 解释文案保持平静无框正文，避免框中套框 */
 .visit-persona-intro {
-    margin: 0;
-    padding: 14px 16px;
-    border: 1px solid rgba(64, 197, 241, 0.24);
-    border-radius: 12px;
-    color: #3c5365;
-    background: linear-gradient(135deg, rgba(236, 249, 255, 0.96), rgba(247, 252, 255, 0.96));
-    line-height: 1.65;
+  margin: 0;
+  padding: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
+/* 状态提示：用左竖线语义条，不用满框色块 */
 .visit-persona-notices {
-    display: grid;
-    gap: 6px;
-    margin-top: 12px;
+  display: grid;
+  gap: var(--nk-s-2);
+}
+
+.visit-persona-notices:empty {
+  display: none;
 }
 
 .visit-persona-hint {
-    margin: 0;
-    padding: 9px 12px;
-    border-radius: 9px;
-    color: #52687a;
-    background: rgba(231, 244, 252, 0.72);
-    line-height: 1.5;
+  position: relative;
+  overflow: hidden;
+  margin: 0;
+  padding: var(--nk-s-2) var(--nk-s-3) var(--nk-s-2) calc(var(--nk-s-3) + 3px);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  color: var(--nk-ink-2);
+  background: var(--nk-surface-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
-.visit-persona-hint.is-warning {
-    color: #98501f;
-    background: rgba(255, 239, 221, 0.88);
+.visit-persona-hint::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 3px;
+  background: var(--nk-line-strong);
+  pointer-events: none;
 }
 
-.visit-persona-hint.is-success {
-    color: #20734a;
-    background: rgba(226, 247, 237, 0.9);
+.visit-persona-hint.is-warning::before {
+  background: var(--nk-warn);
+}
+
+.visit-persona-hint.is-success::before {
+  background: var(--nk-ok);
 }
 
 .visit-dialog-line {
-    margin: 4px 0;
-    line-height: 1.65;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+  margin: var(--nk-s-1) 0;
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .visit-dialog-line.is-warning {
-    color: #a9531d;
+  color: var(--nk-warn);
 }
 
 .visit-dialog-line.is-success {
-    color: #1f7a4a;
+  color: var(--nk-ok);
 }
 
 .visit-dialog-line.is-muted {
-    color: #758096;
-    font-size: 12px;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
 }
 
-.visit-persona-editor {
-    display: block;
-    width: 100%;
-    min-height: 260px;
-    margin-top: 18px;
-    padding: 15px 17px;
-    resize: none;
-    overflow: hidden;
-    border: 1px solid #bdd5e5;
-    border-radius: 12px;
-    outline: none;
-    color: #273042;
-    background: #fff;
-    box-shadow: inset 0 1px 3px rgba(31, 83, 115, 0.06);
-    font: inherit;
-    font-size: 14px;
-    line-height: 1.65;
-    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+/* 主角编辑框：叠用样式库 .nk-textarea，抬高优先级压过 :root textarea.nk-textarea 的 38vh 上限与框内滚动 */
+:root textarea.visit-persona-editor.nk-textarea,
+:root textarea.visit-persona-editor {
+  display: block;
+  width: 100%;
+  min-height: 260px;
+  max-height: none;
+  padding: var(--nk-s-4) var(--nk-s-4);
+  resize: none;
+  overflow: hidden;
+  border-radius: var(--nk-r-ctl);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.7 var(--nk-font);
+  letter-spacing: var(--nk-track);
 }
 
-.visit-persona-editor:focus {
-    border-color: #40c5f1;
-    box-shadow: 0 0 0 3px rgba(64, 197, 241, 0.16);
-}
-
-.visit-persona-editor:disabled {
-    cursor: wait;
-    opacity: 0.68;
+:root textarea.visit-persona-editor.nk-textarea:disabled,
+:root textarea.visit-persona-editor:disabled {
+  cursor: wait;
+  opacity: 0.68;
 }
 
 .visit-persona-private {
-    display: grid;
-    gap: 6px;
-    margin-top: 12px;
+  display: grid;
+  gap: var(--nk-s-2);
 }
 
 .visit-persona-private:empty {
-    display: none;
+  display: none;
 }
 
+/* ---------- 4. 底部粘性操作栏（贴在滚动正文之外） ---------- */
 .visit-persona-actions {
-    display: flex;
-    flex: 0 0 auto;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 10px;
-    padding: 14px 20px 16px;
-    border-top: 1px solid rgba(119, 164, 190, 0.22);
-    background: rgba(248, 252, 255, 0.96);
-    box-shadow: 0 -8px 22px rgba(64, 197, 241, 0.06);
-    position: sticky;
-    bottom: 0;
-    z-index: 1;
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-4) var(--nk-s-6);
+  border-top: 1px solid var(--nk-line);
+  background: color-mix(in srgb, var(--nk-surface-solid) 92%, transparent);
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
 }
 
 .visit-persona-actions:empty {
-    display: none;
+  display: none;
 }
 
-.visit-persona-action {
-    min-width: 88px;
-    min-height: 40px;
-    padding: 8px 18px;
-    border: 1px solid #c6d4df;
-    border-radius: 10px;
-    color: #364153;
-    background: #fff;
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-    transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
-}
-
-.visit-persona-action:hover {
-    border-color: #65c9f3;
-    background: #f2fbff;
-    box-shadow: 0 4px 12px rgba(31, 151, 207, 0.12);
-    transform: translateY(-1px);
-}
-
-.visit-persona-action:active {
-    box-shadow: none;
-    transform: translateY(0) scale(0.98);
-}
-
-.visit-persona-action.is-primary {
-    border-color: #2f7fea;
-    color: #fff;
-    background: linear-gradient(135deg, #4a91f2, #2f72df);
-}
-
-.visit-persona-action.is-primary:hover {
-    border-color: #276fd2;
-    background: linear-gradient(135deg, #599cf6, #357ce8);
-}
-
-.visit-persona-action.is-danger {
-    border-color: #e78888;
-    color: #b83d3d;
-}
-
-.visit-persona-action:disabled {
-    cursor: default;
-    opacity: 0.5;
-    box-shadow: none;
-    transform: none;
-}
-
-[data-theme='dark'] .visit-persona-document {
-    border-color: rgba(92, 190, 231, 0.34);
-    background: rgba(25, 34, 47, 0.97);
-}
-
-[data-theme='dark'] .visit-persona-document,
-[data-theme='dark'] .visit-persona-editor {
-    color: #e6ebf2;
-}
-
-[data-theme='dark'] .visit-persona-intro {
-    border-color: rgba(92, 190, 231, 0.24);
-    color: #c8d7e4;
-    background: linear-gradient(135deg, rgba(34, 48, 64, 0.96), rgba(29, 40, 54, 0.96));
-}
-
-[data-theme='dark'] .visit-persona-hint {
-    color: #bed0de;
-    background: rgba(47, 67, 86, 0.74);
-}
-
-[data-theme='dark'] .visit-persona-hint.is-warning {
-    color: #f0bc88;
-    background: rgba(94, 61, 34, 0.62);
-}
-
-[data-theme='dark'] .visit-persona-hint.is-success {
-    color: #92d7b5;
-    background: rgba(33, 79, 59, 0.62);
-}
-
-[data-theme='dark'] .visit-persona-editor {
-    border-color: #42546b;
-    background: #202a38;
-}
-
-[data-theme='dark'] .visit-persona-actions {
-    border-color: rgba(116, 155, 180, 0.22);
-    background: rgba(28, 38, 51, 0.98);
-}
-
-[data-theme='dark'] .visit-persona-action:not(.is-primary) {
-    border-color: #4b6078;
-    color: #dbe5ef;
-    background: #263346;
+.visit-persona-action.nk-btn {
+  min-width: 96px;
 }
 
 @media (max-width: 720px) {
-    #visit-persona-window-root {
-        padding: 12px;
-    }
+  body.nk-standalone-page.visit-persona-window-page .page-title-bar {
+    padding: 10px 16px;
+    gap: var(--nk-s-2);
+  }
 
-    .visit-persona-content {
-        padding: 18px 16px;
-    }
+  #visit-persona-window-root {
+    padding: var(--nk-s-3) var(--nk-s-3) var(--nk-s-5);
+  }
 
-    .visit-persona-actions {
-        padding: 12px 14px 14px;
-    }
+  .visit-persona-content {
+    padding: var(--nk-s-4) var(--nk-s-4) var(--nk-s-4);
+    gap: var(--nk-s-3);
+  }
+
+  .visit-persona-actions {
+    padding: var(--nk-s-3) var(--nk-s-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.nk-standalone-page.visit-persona-window-page .page-title-bar::after,
+  .visit-persona-document {
+    animation: none !important;
+  }
 }

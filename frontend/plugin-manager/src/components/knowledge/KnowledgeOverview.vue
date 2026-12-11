@@ -1,202 +1,160 @@
 <template>
-  <div v-loading="loading && !status" class="overview">
-    <el-card v-if="status" class="status-card" shadow="never">
-      <template #header>
-        <div class="card-heading">
-          <strong>{{ t('knowledge.title') }}</strong>
-          <div class="card-heading__tags">
-            <el-tag :type="serviceStateTagType" data-testid="knowledge-state">
-              {{ serviceStateLabel }}
-            </el-tag>
-            <el-tag :type="status.tool_available ? 'success' : 'info'" effect="plain">
-              {{ status.tool_available ? t('knowledge.toolOffered') : t('knowledge.toolNotOffered') }}
-            </el-tag>
-          </div>
-        </div>
-      </template>
+  <div v-loading="loading && !status" class="knowledge-overview">
+    <template v-if="status">
+      <!-- Something to look at: one line of words, not a banner. -->
+      <p v-if="brokenPacks.length" class="knowledge-overview__attention" role="status" data-testid="knowledge-attention">
+        <i class="knowledge-overview__attention-dot" aria-hidden="true" />
+        <span>{{ w('packs.broken', { packs: brokenPacks.join(', ') }) }}</span>
+        <span class="knowledge-overview__attention-why">{{ t('knowledge.brokenHint') }}</span>
+      </p>
 
-      <el-alert
-        v-if="status.state === 'starting'"
-        class="overview-alert"
-        type="info"
-        :title="t('knowledge.startingHint')"
-        :closable="false"
-        show-icon
-      />
-      <el-alert
-        v-else-if="status.state === 'unavailable'"
-        class="overview-alert"
-        type="error"
-        :title="t('knowledge.unavailableHint')"
-        :description="statusErrorMessage"
-        :closable="false"
-        show-icon
-      />
+      <!-- The switch over all of it, the three numbers, and how the index stands. -->
+      <section class="nk-card knowledge-master">
+        <KnowledgeRow :name="w('overview.master')" :hint="status.state === 'ready' && status.enabled !== true ? w('overview.masterOffHint') : w('overview.masterHint')">
+          <el-switch
+            :model-value="status.enabled === true"
+            :loading="savingEnabled"
+            :disabled="status.state !== 'ready'"
+            :aria-label="w('overview.master')"
+            data-testid="knowledge-global-switch"
+            @change="emit('enabled', Boolean($event))"
+          />
+        </KnowledgeRow>
 
-      <section class="global-switch">
-        <div class="global-switch__text">
-          <strong>{{ t('knowledge.globalSwitch') }}</strong>
-          <p>{{ t('knowledge.globalSwitchHint') }}</p>
-        </div>
-        <el-switch
-          :model-value="status.enabled === true"
-          :loading="savingEnabled"
-          :disabled="status.state !== 'ready'"
-          :aria-label="t('knowledge.globalSwitch')"
-          data-testid="knowledge-global-switch"
-          @change="emit('enabled', Boolean($event))"
-        />
-      </section>
-
-      <el-alert
-        v-if="brokenPackIds.length"
-        class="overview-alert"
-        type="warning"
-        :title="t('knowledge.brokenPacksTitle')"
-        :description="t('knowledge.brokenPacksHint', { packs: brokenPackIds.join(', ') })"
-        :closable="false"
-        show-icon
-      />
-
-      <template v-if="status.state === 'ready'">
-        <dl class="status-metrics">
-          <div class="status-metric">
-            <dt>{{ t('knowledge.entries') }}</dt>
-            <dd>{{ status.entries ?? 0 }}</dd>
-          </div>
-          <div class="status-metric">
-            <dt>{{ t('knowledge.disabledEntries') }}</dt>
-            <dd>{{ status.disabled_entries ?? 0 }}</dd>
-          </div>
-          <div class="status-metric">
-            <dt>{{ t('knowledge.packs') }}</dt>
-            <dd>{{ status.packs ?? 0 }}</dd>
+        <dl v-if="status.state === 'ready'" class="knowledge-numbers">
+          <div v-for="number in numbers" :key="number.id" class="knowledge-numbers__item" :data-number="number.id" :title="number.title">
+            <dt class="knowledge-numbers__label">
+              {{ number.label }}<span v-if="number.note" class="knowledge-numbers__note"> · {{ number.note }}</span>
+            </dt>
+            <dd class="knowledge-numbers__value">{{ number.value }}</dd>
           </div>
         </dl>
 
-        <div class="overview-grid">
-          <section class="overview-panel">
-            <h3>{{ t('knowledge.materialSplit') }}</h3>
-            <div class="split-bar" role="presentation">
-              <span class="split-bar__knowledge" :style="{ width: `${knowledgeShare}%` }" />
-              <span class="split-bar__corpus" :style="{ width: `${100 - knowledgeShare}%` }" />
-            </div>
-            <div class="split-legend">
-              <div class="split-legend__item">
-                <i class="dot dot--knowledge" />
-                <span>{{ t('knowledge.typeKnowledge') }}</span>
-                <small>{{ t('knowledge.splitMeta', { packs: status.knowledge_packs ?? 0, entries: status.knowledge_entries ?? 0 }) }}</small>
-              </div>
-              <div class="split-legend__item">
-                <i class="dot dot--corpus" />
-                <span>{{ t('knowledge.typeCorpus') }}</span>
-                <small>{{ t('knowledge.splitMeta', { packs: status.corpus_packs ?? 0, entries: status.corpus_entries ?? 0 }) }}</small>
-              </div>
-            </div>
-          </section>
+        <p class="knowledge-foot" data-testid="knowledge-state">
+          <StateDot :kind="serviceKind" :text="serviceText" />
+          <span v-if="serviceWhy" class="knowledge-foot__part">{{ serviceWhy }}</span>
+          <template v-if="status.state === 'ready'">
+            <span class="knowledge-foot__part" :title="t('knowledge.vectorHint')" data-testid="knowledge-index">
+              {{ indexText }}<template v-if="(status.chunks_failed ?? 0) > 0"> · <span class="knowledge-foot__warn">{{ t('knowledge.chunksFailed', { count: status.chunks_failed }) }}</span></template>
+            </span>
+            <span class="knowledge-foot__part">{{ embeddingStateLabel }}<code v-if="status.embedding?.model_id" class="knowledge-foot__mono">{{ status.embedding.model_id }}</code></span>
+          </template>
+        </p>
+      </section>
 
-          <section class="overview-panel">
-            <div class="overview-panel__heading">
-              <h3>{{ t('knowledge.vectorIndex') }}</h3>
-              <el-tag :type="embeddingTagType" effect="plain" size="small">
-                {{ embeddingStateLabel }}
-              </el-tag>
-            </div>
-            <template v-if="(status.chunks_total ?? 0) > 0">
-              <el-progress
-                :percentage="overviewVectorPercent"
-                :stroke-width="8"
-                :status="overviewVectorPercent >= 100 ? 'success' : ''"
-              />
-              <p class="overview-panel__meta">
-                {{ t('knowledge.vectorCounts', { ready: status.chunks_ready ?? 0, total: status.chunks_total ?? 0 }) }}
-                <template v-if="(status.chunks_failed ?? 0) > 0">
-                  · <span class="text-warning">{{ t('knowledge.chunksFailed', { count: status.chunks_failed }) }}</span>
-                </template>
-              </p>
-            </template>
-            <p v-else class="overview-panel__meta">{{ t('knowledge.noVectorChunks') }}</p>
-            <p v-if="status.embedding?.model_id" class="overview-panel__meta" :title="status.embedding.model_id">
-              {{ t('knowledge.embeddingModel') }}: {{ status.embedding.model_id }}
-            </p>
-            <p class="overview-panel__hint">{{ t('knowledge.vectorHint') }}</p>
-          </section>
-        </div>
-
-        <section v-if="sourceRows.length" class="overview-panel overview-sources">
-          <h3>{{ t('knowledge.sourceDistribution') }}</h3>
-          <div v-for="source in sourceRows" :key="source.pack_id" class="source-row">
-            <span class="source-row__name" :title="source.pack_id">{{ source.name || source.pack_id }}</span>
-            <div class="source-row__bar"><span :style="{ width: `${source.share}%` }" /></div>
-            <strong>{{ source.entries }}</strong>
-          </div>
-        </section>
-        <el-empty v-else :description="t('knowledge.noPacks')" :image-size="56" />
+      <template v-if="status.state === 'ready'">
+        <KnowledgeSection v-if="packs.length" class="knowledge-overview__packs" :title="t('knowledge.tabPacks')">
+          <template #aside>
+            <router-link class="knowledge-link" :to="PACKS_TAB">
+              {{ packs.length > SHOWN ? w('overview.all', { count: packs.length }) : w('overview.manage') }}
+            </router-link>
+          </template>
+          <KnowledgePackRows :packs="packs.slice(0, SHOWN)" :pending-packs="pendingPacks" @enabled="(pack, on) => emit('pack-enabled', pack, on)" @open-pack="emit('open-pack', $event)" />
+        </KnowledgeSection>
+        <ConsoleEmpty v-else-if="packsLoaded" :text="w('packs.empty')" :hint="w('packs.emptyHint')" data-testid="knowledge-empty">
+          <KnowledgeImportButton />
+        </ConsoleEmpty>
       </template>
-    </el-card>
-    <el-empty v-else-if="!loading" :description="t('knowledge.loadFailed')" :image-size="56" />
+    </template>
+
+    <ConsoleEmpty v-else-if="!loading" :text="t('knowledge.loadFailed')" data-testid="knowledge-load-failed">
+      <el-button @click="emit('retry')">{{ t('market.retry') }}</el-button>
+    </ConsoleEmpty>
   </div>
 </template>
 
 <script setup lang="ts">
-/** Overview presentation only; the page owns status loading and the global write. */
+/** Overview presentation only; the page owns status loading and the writes. */
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { KnowledgePack, KnowledgeStatus } from '@/api/knowledge'
+import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
+import StateDot, { type StateKind } from '@/components/console/StateDot.vue'
 import { vectorProgressPercent } from '@/utils/knowledgeDisplay'
+import KnowledgeImportButton from './KnowledgeImportButton.vue'
+import KnowledgePackRows from './KnowledgePackRows.vue'
+import KnowledgeRow from './KnowledgeRow.vue'
+import KnowledgeSection from './KnowledgeSection.vue'
+import { useKnowledgeWords } from './words'
+
+/** As many packs as fit under the numbers; the packs tab has them all. */
+const SHOWN = 6
+const PACKS_TAB = '/knowledge?tab=packs'
 
 const props = defineProps<{
   status: KnowledgeStatus | null
   packs: KnowledgePack[]
   loading: boolean
+  packsLoaded: boolean
   savingEnabled: boolean
+  pendingPacks: ReadonlySet<string>
 }>()
-const emit = defineEmits<{ enabled: [enabled: boolean] }>()
+const emit = defineEmits<{
+  enabled: [enabled: boolean]
+  'pack-enabled': [pack: KnowledgePack, enabled: boolean]
+  'open-pack': [pack: KnowledgePack]
+  retry: []
+}>()
 const { t } = useI18n()
-const serviceStateTagType = computed(() => {
-  const state = props.status?.state
-  if (state === 'ready') return 'success'
-  if (state === 'starting') return 'warning'
-  return 'danger'
+const { w } = useKnowledgeWords()
+
+const serviceKind = computed<StateKind>(() => {
+  if (props.status?.state === 'ready') return 'on'
+  return props.status?.state === 'starting' ? 'wait' : 'error'
 })
 
-const serviceStateLabel = computed(() => {
+const serviceText = computed(() => {
   const state = props.status?.state
-  if (state === 'ready') return t('knowledge.stateReady')
-  if (state === 'starting') return t('knowledge.stateStarting')
-  return t('knowledge.stateUnavailable')
+  if (state === 'starting') return t('knowledge.startingHint')
+  if (state !== 'ready') return t('knowledge.unavailableHint')
+  return `${t('knowledge.stateReady')} · ${props.status?.tool_available ? t('knowledge.toolOffered') : t('knowledge.toolNotOffered')}`
 })
 
-const statusErrorMessage = computed(() => {
+/** Why it did not start. */
+const serviceWhy = computed(() => {
   const code = String(props.status?.error_code || '').trim()
-  if (!code) return ''
+  if (props.status?.state !== 'unavailable' || !code) return ''
   if (code === 'registry_invalid') return t('knowledge.statusErrorRegistryInvalid')
   return t('knowledge.statusErrorGeneric', { code })
 })
 
-const brokenPackIds = computed(() => {
-  const fromStatus = props.status?.broken_packs ?? []
+const brokenPacks = computed(() => {
+  const names = new Map(props.packs.map((pack) => [pack.pack_id, pack.source?.name || pack.pack_id]))
   const fromPacks = props.packs.filter((pack) => pack.broken).map((pack) => pack.pack_id)
-  return [...new Set([...fromStatus, ...fromPacks])]
+  return [...new Set([...(props.status?.broken_packs ?? []), ...fromPacks])].map((id) => names.get(id) ?? id)
 })
 
-const knowledgeShare = computed(() => {
-  const knowledge = Math.max(0, Number(props.status?.knowledge_entries) || 0)
-  const corpus = Math.max(0, Number(props.status?.corpus_entries) || 0)
-  const total = knowledge + corpus
-  return total > 0 ? Math.round((knowledge * 1000) / total) / 10 : 100
+interface Figure { id: string; value: number | string; label: string; note: string; title?: string }
+const numbers = computed<Figure[]>(() => {
+  const entries = props.status?.entries ?? 0
+  // A pack removed but for its documents is listed (to get them back), not counted.
+  const installed = props.packs.filter((pack) => !pack.retained)
+  const packs = installed.length
+  const disabled = props.status?.disabled_entries ?? 0
+  // Both kinds there: how many of each, with their entries when pointed at.
+  const kinds = [false, true].map((corpus) => {
+    const own = installed.filter((pack) => (pack.effective_material_type === 'corpus') === corpus)
+    return {
+      name: t(corpus ? 'knowledge.typeCorpus' : 'knowledge.typeKnowledge'),
+      packs: own.length, entries: own.reduce((sum, pack) => sum + (pack.entries ?? 0), 0),
+    }
+  })
+  const split = kinds.every((kind) => kind.packs > 0)
+  return [
+    { id: 'entries', value: entries, label: w('overview.entries', entries), note: disabled > 0 ? w('overview.entriesOff', { count: disabled }) : '' },
+    { id: 'packs', value: props.packsLoaded ? packs : '—', label: w('overview.packs', packs),
+      note: split ? kinds.map((kind) => `${kind.name} ${kind.packs}`).join(' · ') : '',
+      title: split ? kinds.map((kind) => `${kind.name}: ${t('knowledge.splitMeta', { packs: kind.packs, entries: kind.entries })}`).join(', ') : undefined },
+    { id: 'off', value: props.packsLoaded ? installed.filter((pack) => pack.enabled === false).length : '—', label: w('overview.off'), note: '' },
+  ]
 })
 
-const overviewVectorPercent = computed(() =>
-  vectorProgressPercent(props.status?.chunks_ready, props.status?.chunks_total),
-)
-
-const embeddingTagType = computed(() => {
-  const state = props.status?.embedding?.state
-  if (state === 'ready') return 'success'
-  if (state === 'loading') return 'primary'
-  if (state === 'unavailable') return 'warning'
-  return 'info'
+const indexText = computed(() => {
+  const total = props.status?.chunks_total ?? 0
+  if (total <= 0) return t('knowledge.noVectorChunks')
+  return w('overview.index', {
+    ready: props.status?.chunks_ready ?? 0, total, percent: vectorProgressPercent(props.status?.chunks_ready, total),
+  })
 })
 
 const embeddingStateLabel = computed(() => {
@@ -206,272 +164,37 @@ const embeddingStateLabel = computed(() => {
   if (state === 'disabled') return t('knowledge.embeddingDisabled')
   return t('knowledge.embeddingUnavailable')
 })
-
-const sourceRows = computed(() => {
-  const sources = (props.status?.sources ?? [])
-    .map((source) => ({ ...source, entries: Math.max(0, Number(source.entries) || 0) }))
-    .sort((a, b) => b.entries - a.entries)
-  const max = Math.max(1, ...sources.map((source) => source.entries))
-  return sources.map((source) => ({ ...source, share: Math.round((source.entries * 100) / max) }))
-})
 </script>
 
 <style scoped>
-.card-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
+.knowledge-overview { display: flex; flex-direction: column; gap: var(--nk-s-5); min-height: 120px; }
+.knowledge-overview__packs { margin-top: var(--nk-s-3); }
 
-.overview {
-  min-height: 120px;
-}
+.knowledge-overview__attention { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px var(--nk-s-3); margin: 0 4px; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.knowledge-overview__attention-dot { align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-dot-warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--nk-dot-warn) 22%, transparent); }
+.knowledge-overview__attention-why { color: var(--nk-ink-2); }
 
-.status-card {
-  border-color: transparent;
-  border-radius: var(--radius-panel);
-  box-shadow: none;
-}
+.knowledge-master { padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-4); }
 
-.status-card :deep(.el-card__header) {
-  padding: 16px 18px;
-  border-bottom-color: var(--knowledge-line);
-}
+.knowledge-numbers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 0; padding: var(--nk-s-5) 0; box-shadow: 0 -1px 0 var(--nk-line); }
+.knowledge-numbers__item { display: flex; flex-direction: column-reverse; justify-content: flex-end; padding: 0 var(--nk-s-6); min-width: 0; }
+.knowledge-numbers__item:first-child { padding-inline-start: 0; }
+.knowledge-numbers__item + .knowledge-numbers__item { box-shadow: -1px 0 0 var(--nk-line); }
+.knowledge-numbers__value { margin: 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl) / 1.1 var(--nk-font-num); }
+.knowledge-numbers__label { margin-top: 6px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.knowledge-numbers__note { color: var(--nk-ink-3); }
 
-.status-card :deep(.el-card__body) {
-  display: grid;
-  gap: 16px;
-  padding: 18px;
-}
+.knowledge-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px var(--nk-s-5); margin: 0; padding: var(--nk-s-4) 4px 0; box-shadow: 0 -1px 0 var(--nk-line); color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); font-variant-numeric: tabular-nums; }
+.knowledge-foot__part { color: var(--nk-ink-2); }
+.knowledge-foot__warn { color: var(--nk-warn); }
+.knowledge-foot__mono { margin-inline-start: 8px; color: var(--nk-ink-3); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; overflow-wrap: anywhere; }
 
-.card-heading__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
+.knowledge-link { color: var(--nk-primary-ink); font: var(--nk-type-hint); font-weight: 500; letter-spacing: var(--nk-type-hint-track); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px; transition: text-decoration-color var(--nk-t-base) ease; }
+.knowledge-link:hover { text-decoration-color: currentColor; }
+.knowledge-link:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; border-radius: var(--nk-r-mark); }
 
-.overview-alert {
-  border-radius: var(--radius-panel);
-}
-
-.global-switch {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 14px 16px;
-  border: 1px solid var(--el-color-primary-light-7);
-  border-radius: var(--radius-panel);
-  background: var(--el-color-primary-light-9);
-}
-
-.global-switch__text {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.global-switch__text strong {
-  color: var(--el-text-color-primary);
-  font-size: 14px;
-}
-
-.global-switch__text p {
-  margin: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.status-metrics {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-  margin: 0;
-}
-
-.status-metric {
-  padding: 16px;
-  border-radius: var(--radius-panel);
-  background: var(--knowledge-surface-muted);
-}
-
-dt {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-
-dd {
-  margin: 4px 0 0;
-  color: var(--el-text-color-primary);
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-}
-
-.overview-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
-  gap: 12px;
-}
-
-.overview-panel {
-  display: grid;
-  align-content: start;
-  gap: 10px;
-  min-width: 0;
-  padding: 14px 16px;
-  border: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-panel);
-  background: var(--knowledge-surface);
-}
-
-.overview-panel h3 {
-  margin: 0;
-  color: var(--el-text-color-primary);
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.overview-panel__heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.overview-panel__meta,
-.overview-panel__hint {
-  margin: 0;
-  overflow: hidden;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-
-.overview-panel__hint {
-  white-space: normal;
-  line-height: 1.6;
-}
-
-.split-bar {
-  display: flex;
-  height: 10px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--knowledge-line);
-}
-
-.split-bar__knowledge {
-  background: var(--el-color-primary);
-}
-
-.split-bar__corpus {
-  background: var(--el-color-warning);
-}
-
-.split-legend {
-  display: grid;
-  gap: 6px;
-}
-
-.split-legend__item {
-  display: grid;
-  grid-template-columns: 10px auto minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-}
-
-.split-legend__item small {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-}
-
-.dot--knowledge {
-  background: var(--el-color-primary);
-}
-
-.dot--corpus {
-  background: var(--el-color-warning);
-}
-
-.overview-sources {
-  gap: 8px;
-}
-
-.source-row {
-  display: grid;
-  grid-template-columns: minmax(0, 200px) minmax(0, 1fr) 56px;
-  gap: 10px;
-  align-items: center;
-  font-size: 13px;
-}
-
-.source-row__name {
-  overflow: hidden;
-  color: var(--el-text-color-regular);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.source-row__bar {
-  height: 6px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--knowledge-surface-muted);
-}
-
-.source-row__bar span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--el-color-primary-light-3);
-}
-
-.source-row strong {
-  color: var(--el-text-color-primary);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.text-warning {
-  color: var(--el-color-warning);
-}
-
-@media (max-width: 640px) {
-  .status-metrics {
-      grid-template-columns: 1fr;
-    }
-
-  .status-card :deep(.el-card__header),
-  .status-card :deep(.el-card__body) {
-      padding: 12px;
-    }
-
-  .global-switch {
-      align-items: flex-start;
-    }
-
-  .source-row {
-      grid-template-columns: minmax(0, 1fr) 56px;
-    }
-
-  .source-row__bar {
-      display: none;
-    }
+@media (max-width: 560px) {
+  .knowledge-master { padding-inline: var(--nk-s-4); }
+  .knowledge-numbers__item { padding-inline: var(--nk-s-3); }
 }
 </style>

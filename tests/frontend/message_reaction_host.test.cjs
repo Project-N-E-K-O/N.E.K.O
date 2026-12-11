@@ -90,13 +90,15 @@ function fixture({ withAdapter = false, withPreview = false, electron = true, lo
       let open = false;
       const view = {
         opens: 0,
-        frame: { dataset: {}, style: {}, offsetWidth: 100, offsetHeight: 50, setAttribute() {}, contains: () => false },
+        frame: { dataset: {}, style: { setProperty() {} }, offsetWidth: 100, offsetHeight: 50, setAttribute() {}, contains: () => false },
         isOpen: () => open,
         setOpen(next) { if (next && !open) view.opens += 1; open = next; return Promise.resolve(true); },
         update() {},
         observeLayout() {},
         preferredHeight: () => 50,
         setPlacement() {},
+        fitWidth() {},
+        syncCopyOverflow() {},
         escape() { if (open) onGesture('dismiss'); },
       };
       window.previewView = view;

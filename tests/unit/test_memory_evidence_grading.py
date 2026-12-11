@@ -417,16 +417,11 @@ async def test_synthesized_batch_is_not_written_twice(tmp_path):
 async def test_synthesis_skips_a_restated_line_and_keeps_the_rest(tmp_path):
     _ev, _fs, _pm, engine, _cm = _install(str(tmp_path))
     target = {"kind": "reflection", "id": "ref_old", "text": "主人睡前听歌"}
-    covered_calls: list[list[str]] = []
-
-    async def _covered(_name, tgt, fact_ids, *, subject=None, facts=(), reobserved=None):
-        covered_calls.append(list(fact_ids))
-        return tgt is target
+    await engine.asave_reflections("小天", [_reflection(target["id"], target["text"])])
 
     engine._build_existing_impressions_block = AsyncMock(
         return_value=("[ref_old] 主人睡前听歌\n", {"ref_old": target}),
     )
-    engine._arecord_covered_facts_locked = _covered
     answer = [
         _line("", [1, 2], skip=True, covered_by="ref_old"),
         _line("主人在认真学日语", [3, 4]),
@@ -434,7 +429,8 @@ async def test_synthesis_skips_a_restated_line_and_keeps_the_rest(tmp_path):
     ]
     created, _calls, _engine = await _synthesize_answer(tmp_path, _topic_facts(), answer, engine=engine)
 
-    assert covered_calls == [["f1", "f2"]]
+    covered = next(row for row in await engine.aload_reflections("小天") if row["id"] == target["id"])
+    assert covered["covered_fact_ids"] == ["f1", "f2"]
     assert [r["text"] for r in created] == ["主人在认真学日语"]
     assert created[0]["source_fact_ids"] == ["f3", "f4"]
 

@@ -1546,3 +1546,158 @@ def test_query_service_async_get_surfaces_supports_service_mode_without_entry(tm
     assert panels[0]["url"] == "/plugin/svc_async/service/"
     assert panels[0]["available"] is True
     assert any(w.get("code") == "service_mode_panel_only" for w in payload["warnings"])
+
+
+def test_resolve_static_dir_enforces_plugin_dir_containment_and_config_path(tmp_path) -> None:
+    plugin_dir = tmp_path / "demo_plugin"
+    static_dir = plugin_dir / "static"
+    static_dir.mkdir(parents=True)
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
+    (static_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+
+    outside_dir = tmp_path / "outside_secret"
+    outside_dir.mkdir()
+    (outside_dir / "index.html").write_text("<html>secret</html>", encoding="utf-8")
+
+    valid_meta = {"id": "demo", "config_path": str(config_path)}
+
+    # Valid contained static directory succeeds.
+    resolved = ui_query_module._resolve_static_dir(
+        {"enabled": True, "directory": str(static_dir)},
+        valid_meta,
+    )
+    assert resolved == static_dir.resolve()
+
+    # Outside directory and .. traversal are rejected.
+    assert (
+        ui_query_module._resolve_static_dir(
+            {"enabled": True, "directory": str(outside_dir)},
+            valid_meta,
+        )
+        is None
+    )
+    assert (
+        ui_query_module._resolve_static_dir(
+            {"enabled": True, "directory": str(plugin_dir / ".." / "outside_secret")},
+            valid_meta,
+        )
+        is None
+    )
+
+    # Missing plugin_meta or missing/nonexistent config_path are rejected fail-closed.
+    assert ui_query_module._resolve_static_dir({"enabled": True, "directory": str(static_dir)}) is None
+    assert (
+        ui_query_module._resolve_static_dir(
+            {"enabled": True, "directory": str(static_dir)},
+            {"id": "demo"},
+        )
+        is None
+    )
+    assert (
+        ui_query_module._resolve_static_dir(
+            {"enabled": True, "directory": str(static_dir)},
+            {"id": "demo", "config_path": str(plugin_dir / "deleted_plugin.toml")},
+        )
+        is None
+    )
+
+    # Changed config_path pointing to another plugin root rejects stale static_ui_config.
+    moved_dir = tmp_path / "demo_plugin_v2"
+    moved_dir.mkdir()
+    moved_config = moved_dir / "plugin.toml"
+    moved_config.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
+    assert (
+        ui_query_module._resolve_static_dir(
+            {"enabled": True, "directory": str(static_dir)},
+            {"id": "demo", "config_path": str(moved_config)},
+        )
+        is None
+    )
+
+    # Service methods (get_static_dir / get_ui_info) refuse uncontained static_ui_config.
+    plugins_backup = dict(state.plugins)
+    with state.acquire_plugins_write_lock():
+        state.plugins.clear()
+        state.plugins["demo"] = {
+            "id": "demo",
+            "config_path": str(config_path),
+            "static_ui_config": {
+                "enabled": True,
+                "directory": str(outside_dir),
+                "index_file": "index.html",
+            },
+        }
+    try:
+        service = PluginUiQueryService()
+        assert asyncio.run(service.get_static_dir("demo")) is None
+        ui_info = asyncio.run(service.get_ui_info("demo"))
+        assert ui_info["has_ui"] is False
+        assert ui_info["explicitly_registered"] is False
+        assert ui_info["static_dir"] is None
+        assert ui_info["static_files"] == []
+    finally:
+        with state.acquire_plugins_write_lock():
+            state.plugins.clear()
+            state.plugins.update(plugins_backup)
+
+
+def test_resolve_static_dir_rejects_symlink_escape(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    plugin_dir = tmp_path / "demo_plugin"
+    plugin_dir.mkdir()
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
+
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "index.html").write_text("<html>escaped</html>", encoding="utf-8")
+
+    # Deterministic check using Path.resolve to simulate symlink escape on all platforms.
+    fake_link = plugin_dir / "static"
+    fake_link.mkdir()
+    real_resolve = Path.resolve
+
+    def _sim_symlink_resolve(self: Path, strict: bool = False) -> Path:
+        if self == fake_link:
+            return real_resolve(outside_dir, strict=strict)
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _sim_symlink_resolve)
+    meta = {"id": "demo", "config_path": str(config_path)}
+    assert (
+        ui_query_module._resolve_static_dir(
+            {"enabled": True, "directory": str(fake_link)},
+            meta,
+        )
+        is None
+    )
+    assert ui_query_module._infer_static_ui_config_from_meta(meta) is None
+    monkeypatch.undo()
+
+    # Real OS symlink check when supported by the host environment.
+    real_link = plugin_dir / "linked_static"
+    try:
+        real_link.symlink_to(outside_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return
+
+    assert (
+        ui_query_module._resolve_static_dir(
+            {"enabled": True, "directory": str(real_link)},
+            meta,
+        )
+        is None
+    )
+
+    escaped_index_dir = plugin_dir / "static_with_escaped_index"
+    escaped_index_dir.mkdir()
+    escaped_index = escaped_index_dir / "index.html"
+    try:
+        escaped_index.symlink_to(outside_dir / "index.html")
+    except (OSError, NotImplementedError):
+        return
+
+    assert ui_query_module._has_contained_index_file(escaped_index_dir) is False
+    assert ui_query_module._list_static_files_sync(escaped_index_dir) == []

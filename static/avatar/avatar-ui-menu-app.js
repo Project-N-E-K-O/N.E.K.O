@@ -68,8 +68,13 @@
     function showWhen(row, keys, test) {
         const inner = row._nkSync;
         row._nkSync = () => {
-            row.style.display = test() ? '' : 'none';
+            const nextDisplay = test() ? '' : 'none';
+            const changed = row.style.display !== nextDisplay;
+            row.style.display = nextDisplay;
             if (typeof inner === 'function') inner();
+            if (changed && row.classList.contains('nk-setrow--track') && typeof ui().fitTracks === 'function') {
+                ui().fitTracks(row);
+            }
         };
         row._nkSync();
         follow(row, keys);

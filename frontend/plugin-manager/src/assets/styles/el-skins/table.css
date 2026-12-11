@@ -1,0 +1,3 @@
+/** Element Plus Table「晴窗与星辉」皮肤（随 el-table 按需共置）。 */
+:root .el-table { --el-table-bg-color: transparent; --el-table-tr-bg-color: transparent; --el-table-header-bg-color: var(--nk-surface-2); --el-table-row-hover-bg-color: var(--nk-primary-soft); --el-table-border-color: var(--nk-line); --el-table-header-text-color: var(--nk-ink); --el-table-text-color: var(--nk-ink-2); }
+:root .el-table th.el-table__cell { font-weight: 500; }

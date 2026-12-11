@@ -19,23 +19,29 @@
       <span v-for="fact in facts" :key="fact">{{ fact }}</span>
     </p>
 
-    <template v-if="growth.mastery.length">
+    <div v-if="growth.mastery.length" class="mastery-bar">
       <h4>{{ t('power.space.growth.mastery') }}</h4>
       <p class="chips" data-testid="growth-mastery">
         <span v-for="item in growth.mastery" :key="item.preset" class="chip" :data-preset="item.preset">
           {{ t('power.space.growth.masteryItem', { kind: kindName(item.preset), count: item.done }) }}
         </span>
       </p>
-    </template>
+    </div>
 
-    <h4>{{ t('power.space.growth.badges') }}</h4>
-    <ul class="badges" data-testid="growth-badges">
-      <li v-for="name in BADGES" :key="name" :data-badge="name" :class="{ earned: earned.has(name) }" :data-earned="earned.has(name)">
-        <strong>{{ badgeName(name) }}</strong>
-        <span class="muted">{{ t(`power.space.growth.badge.${name}.how`) }}</span>
-        <span v-if="!earned.has(name)" class="muted not-yet">{{ t('power.space.growth.notYet') }}</span>
-      </li>
-    </ul>
+    <details class="badges-disclosure" :open="growth.badges.length > 0">
+      <summary class="badges-summary">
+        <span class="badges-summary__label">{{ t('power.space.growth.badges') }}</span>
+        <span class="badges-summary__count">{{ growth.badges.length }} / {{ BADGES.length }}</span>
+        <span class="badges-summary__caret" aria-hidden="true" />
+      </summary>
+      <ul class="badges" data-testid="growth-badges">
+        <li v-for="name in BADGES" :key="name" :data-badge="name" :class="{ earned: earned.has(name) }" :data-earned="earned.has(name)">
+          <strong class="badge-name">{{ badgeName(name) }}</strong>
+          <span class="muted">{{ t(`power.space.growth.badge.${name}.how`) }}</span>
+          <span v-if="!earned.has(name)" class="muted not-yet">{{ t('power.space.growth.notYet') }}</span>
+        </li>
+      </ul>
+    </details>
   </section>
 </template>
 
@@ -101,24 +107,240 @@ const facts = computed(() => {
 </script>
 
 <style scoped>
-.growth { margin-bottom: 14px; padding: 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 10px; }
-.growth h4 { margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: var(--el-text-color-secondary); }
-.head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.title { font-size: 13px; color: var(--el-color-warning-dark-2); }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.stats { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
-.stats li { display: grid; grid-template-columns: 7em minmax(80px, 200px) 6em 1fr; align-items: center; gap: 10px; font-size: 13px; }
-.name { font-weight: 600; }
-.track { height: 8px; border-radius: 4px; background: var(--el-fill-color-dark); overflow: hidden; }
-.track .fill { display: block; height: 100%; border-radius: 4px; background: var(--el-color-success); }
-.value { font-variant-numeric: tabular-nums; font-weight: 600; }
-.value.unknown { font-weight: 400; color: var(--el-text-color-secondary); font-size: 12px; }
-.facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
-.chip { padding: 0 8px; font-size: 12px; line-height: 22px; border-radius: 11px; background: var(--el-fill-color); }
-.badges { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
-.badges li { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border: 1px dashed var(--el-border-color); border-radius: 8px; font-size: 13px; opacity: 0.6; }
-.badges li.earned { border-style: solid; border-color: var(--el-color-warning-light-5); background: var(--el-color-warning-light-9); opacity: 1; }
-.not-yet { font-style: italic; }
-@media (max-width: 640px) { .stats li { grid-template-columns: 6em 1fr 5em; } .how { grid-column: 1 / -1; } }
+/* Frameless hairline section (eliminates card-inside-card nesting) */
+.growth {
+  margin-bottom: var(--nk-s-4);
+  padding-bottom: var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.growth h4 {
+  margin: 0;
+  font: var(--nk-type-note);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  font-weight: 500;
+  color: var(--nk-ink-3);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2) var(--nk-s-3);
+}
+
+.title {
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-primary-ink);
+}
+
+.muted {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.stats {
+  list-style: none;
+  margin: var(--nk-s-4) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--nk-s-2);
+}
+
+.stats li {
+  display: grid;
+  grid-template-columns: 5.5em minmax(80px, 180px) 5.5em minmax(0, 1fr);
+  align-items: center;
+  gap: var(--nk-s-3);
+  font-size: var(--nk-fs-sm);
+}
+
+.name {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.track {
+  height: 6px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-groove);
+  overflow: hidden;
+}
+
+.track .fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary);
+}
+
+.value {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.value.unknown {
+  font-family: var(--nk-font);
+  font-weight: 400;
+  color: var(--nk-ink-3);
+  font-size: var(--nk-fs-xs);
+}
+
+/* Pure typography inline facts bar (CSS ::before separator preserves exact textContent) */
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-1) var(--nk-s-2);
+  margin-top: var(--nk-s-3);
+}
+
+.facts span + span::before {
+  content: "·";
+  margin-right: var(--nk-s-2);
+  color: var(--nk-ink-3);
+}
+
+/* De-pillified mastery line */
+.mastery-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--nk-s-1) var(--nk-s-3);
+  margin-top: var(--nk-s-3);
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-1) var(--nk-s-2);
+  margin: 0;
+}
+
+.chip {
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.chip + .chip::before {
+  content: "·";
+  margin-right: var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font-weight: 400;
+}
+
+/* Lightweight native <details> disclosure for achievements */
+.badges-disclosure {
+  margin-top: var(--nk-s-3);
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.badges-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-1) 0;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  border-radius: var(--nk-r-mark);
+}
+
+.badges-summary::-webkit-details-marker {
+  display: none;
+}
+
+.badges-summary:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.badges-summary__label {
+  font: var(--nk-type-note);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  font-weight: 500;
+  color: var(--nk-ink-2);
+}
+
+.badges-summary__count {
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--nk-ink-3);
+}
+
+.badges-summary__caret {
+  margin-inline-start: auto;
+  width: 14px;
+  height: 14px;
+  background: var(--nk-ink-3);
+  mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.badges-disclosure[open] .badges-summary__caret {
+  transform: rotate(180deg);
+}
+
+.badges {
+  list-style: none;
+  margin: var(--nk-s-2) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: var(--nk-s-2);
+}
+
+.badges li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-left: 2px solid var(--nk-line);
+  border-radius: 0 var(--nk-r-row) var(--nk-r-row) 0;
+  font-size: var(--nk-fs-sm);
+  opacity: 0.62;
+}
+
+.badges li.earned {
+  border-left: 3px solid var(--nk-primary);
+  background: var(--nk-surface-2);
+  opacity: 1;
+}
+
+.badge-name {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.not-yet {
+  color: var(--nk-ink-3);
+}
+
+@media (max-width: 640px) {
+  .stats li {
+    grid-template-columns: 5em 1fr 4.5em;
+  }
+
+  .how {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .badges-summary__caret {
+    transition: none;
+  }
+}
 </style>

@@ -11,7 +11,7 @@ import FamiliarCard from './FamiliarCard.vue'
 import PowerBar from './PowerBar.vue'
 
 const api = vi.hoisted(() => ({
-  getBoard: vi.fn(), getSwitches: vi.fn(), setPower: vi.fn(),
+  getBoard: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -86,7 +86,7 @@ describe('a familiar on the board', () => {
     cleanup?.()
     const bare = await mount(FamiliarCard, { card: card({ preset: 'translator', avatar: 'nothing-drawn-for-it', label: '' }) })
     expect(bare.querySelector('.title')?.textContent).toBe('translator')
-    expect(bare.querySelector('.cat')?.textContent).toBeTruthy()
+    expect(bare.querySelector('.face .figure')).toBeTruthy()
   })
 
   it.each([
@@ -196,89 +196,19 @@ describe('the board', () => {
   })
 })
 
-describe('the switch for all of it', () => {
-  const switches = (enabled: boolean, gate: Record<string, unknown> = { ready: true }) => ({
-    switches: { enabled, flags: {}, gate, capabilities: {}, model_images: { sees: true } },
-  })
-
-  it('shows where the service stands after a switch, and tells the page', async () => {
-    api.getSwitches.mockResolvedValueOnce(switches(false))
-    api.setPower.mockResolvedValue({ success: true })
-    api.getSwitches.mockResolvedValueOnce(switches(true))
-    const changed = vi.fn()
-    await mount(PowerBar, {}, { onChanged: changed })
-    expect(byTest('power-state')?.textContent).toBe(words.home.off)
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
-    byTest('power-switch')!.click()
-    await flush()
-    expect(api.setPower).toHaveBeenCalledWith(true)
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('true')
-    expect(byTest('power-state')?.textContent).toBe(words.home.on)
-    expect(changed).toHaveBeenCalledWith(true)
-  })
-
-  it('shows a switch that was changed elsewhere, without being asked', async () => {
-    vi.useFakeTimers()
-    api.getSwitches.mockResolvedValueOnce(switches(true))
+describe('what NekoPower takes of the machine', () => {
+  // The switch itself is in the window's titlebar now (components/layout/TitlebarPower.test.ts).
+  it('shows the two meters when there are some, and nothing before', async () => {
+    metrics.getAllMetrics.mockResolvedValueOnce({ metrics: [], count: 0, time: '' })
     await mount(PowerBar)
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('true')
-    // Put off on the main page (a character was switched).
-    api.getSwitches.mockResolvedValue(switches(false))
-    await vi.advanceTimersByTimeAsync(5000)
-    await flush()
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
-    // Pressed now, it switches on: what is sent is the opposite of what is shown.
-    api.setPower.mockResolvedValue({ success: true })
-    byTest('power-switch')!.click()
-    await flush()
-    expect(api.setPower).toHaveBeenCalledWith(true)
-  })
-
-  it('shows an answer that took longer than the time between two reads, and not an older one over a newer', async () => {
-    vi.useFakeTimers()
-    const answers: Array<(value: unknown) => void> = []
-    api.getSwitches.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
-    await mount(PowerBar)
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(answers.length).toBe(2)
-    // The first read is answered only now, with the second one on its way: it is shown.
-    answers[0](switches(true))
-    await flush()
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('true')
-    expect((byTest('power-switch') as HTMLButtonElement).disabled).toBe(false)
-    // The third read is answered before the second: the second one's answer is older by then.
-    await vi.advanceTimersByTimeAsync(5000)
-    answers[2](switches(false))
-    await flush()
-    answers[1](switches(true))
-    await flush()
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
-  })
-
-  it('keeps saying that a switch did not take, with the switch where the service has it', async () => {
-    vi.useFakeTimers()
-    api.getSwitches.mockResolvedValue(switches(false))
-    api.setPower.mockRejectedValue(Object.assign(new Error('x'), { code: 'switch_failed', response: { status: 502 } }))
-    await mount(PowerBar)
-    byTest('power-switch')!.click()
-    await flush()
-    expect(byTest('power-error')?.textContent).toBe(words.errors.switch_failed)
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
-    // Still said after the switch was read again in the background.
-    await vi.advanceTimersByTimeAsync(5000)
-    await flush()
-    expect(api.getSwitches.mock.calls.length).toBeGreaterThan(2)
-    expect(byTest('power-error')?.textContent).toBe(words.errors.switch_failed)
-  })
-
-  it('says why it is on and not ready, and shows the meters when there are some', async () => {
-    api.getSwitches.mockResolvedValue(switches(true, { ready: false, reasons: ['AGENT_ENDPOINT_NOT_CONFIGURED'] }))
+    expect(byTest('power-meters')).toBeNull()
+    expect(byTest('power-switch')).toBeNull()
+    cleanup?.()
     metrics.getAllMetrics.mockResolvedValue({
       metrics: [], count: 0, time: '',
       global: { total_cpu_percent: 23.4, total_memory_mb: 512, total_memory_percent: 12, total_threads: 9, active_plugins: 2 },
     })
     await mount(PowerBar)
-    expect(byTest('power-reason')?.textContent).toContain('AGENT_ENDPOINT_NOT_CONFIGURED')
     expect(byTest('power-meters')?.textContent).toContain('23%')
     expect(byTest('power-meters')?.textContent).toContain('512 MB')
   })

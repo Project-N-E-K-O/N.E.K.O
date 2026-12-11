@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import pytest
-from playwright.sync_api import Locator, Page, Route
+from playwright.sync_api import Browser, Locator, Page, Route
 
 ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "http://neko.test"
@@ -112,15 +112,21 @@ def _snapshot(**overrides) -> dict:
 # The fake preload bridge. Same members as src/preload/entries/settings-window.js in the shell.
 # applyPatch behaves like the shell: the value really changes before it answers (unless told to refuse).
 FAKE_BRIDGE = """(initial) => {
+    let resolveReady;
+    const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
     const shell = {
         snapshot: initial, patches: [], invokes: [], readyCalls: 0, refuse: false, listeners: [],
+        readyPromise,
         push(next) { shell.snapshot = next; shell.listeners.slice().forEach((fn) => fn(next)); },
     };
     const clone = (value) => JSON.parse(JSON.stringify(value));
     window.__shell = shell;
     window.nekoDesktopSettings = Object.freeze({
         version: 1,
-        getSnapshot: () => Promise.resolve(clone(shell.snapshot)),
+        getSnapshot: () => {
+            if (window.__snapshotGate) return window.__snapshotGate.then(() => clone(shell.snapshot));
+            return Promise.resolve(clone(shell.snapshot));
+        },
         applyPatch: (key, value) => {
             shell.patches.push([key, value]);
             if (shell.refuse) return Promise.resolve(false);
@@ -134,7 +140,10 @@ FAKE_BRIDGE = """(initial) => {
         invoke: (action, payload) => { shell.invokes.push([action, payload === undefined ? null : payload]); return Promise.resolve({ ok: true }); },
         onChanged: (listener) => { shell.listeners.push(listener); return () => { shell.listeners = shell.listeners.filter((fn) => fn !== listener); }; },
         onNotice: () => () => {},
-        ready: () => { shell.readyCalls += 1; },
+        ready: () => {
+            shell.readyCalls += 1;
+            resolveReady();
+        },
         importStartupMedia: () => Promise.resolve({ ok: false }),
     });
 }"""
@@ -368,4 +377,340 @@ def test_opened_in_a_browser_without_the_shell_the_page_goes_home(page: Page) ->
     page.goto(PAGE_URL)
     page.wait_for_url(f"{ORIGIN}/")
     assert page.title() == "home"
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_inset_shell_frame_and_enter_motion_follow_theme_contract(page: Page, browser: Browser) -> None:
+    # 1. 星辉（夜间）：保留 1.5px 描边且不撑大 900x680 尺寸，外壳走纯内发光 nk-edge-ignite-inset，
+    #    面板本体零位移原位暗处显影（backwards 结束后不残留 filter），不出现外扩被裁阴影。
+    #    入场定时器前冻结模拟时钟，再显式推进 60ms 释放，避免 1400ms 落定定时器在慢 CI 下提前触发。
+    errors = _open_with_paused_enter_clock(page, _snapshot(darkMode=True, appearanceMode="dark"))
+    assert errors == []
+    page.clock.fast_forward(60)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--entered')") is True
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--settled')") is False
+    box = page.locator(".nk-set").bounding_box()
+    assert box == {"x": 0, "y": 0, "width": 900, "height": 680}
+
+    dark_state = page.evaluate("""() => {
+        const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
+        const panelStyle = getComputedStyle(panel);
+        const afterStyle = getComputedStyle(frame, '::after');
+        const shellAnim = frame.getAnimations({ subtree: true }).find((a) => a.animationName === 'nk-edge-ignite-inset');
+        let peakShadow = '';
+        if (shellAnim) {
+            const timing = shellAnim.effect.getComputedTiming();
+            shellAnim.pause();
+            shellAnim.currentTime = (Number(timing.duration) || 760) * 0.22;
+            peakShadow = getComputedStyle(frame, '::after').boxShadow;
+            shellAnim.play();
+        }
+        return {
+            strokeToken: panelStyle.getPropertyValue('--nk-stroke').trim(),
+            borderTopStyle: panelStyle.borderTopStyle,
+            borderTopWidth: panelStyle.borderTopWidth,
+            borderTopColor: panelStyle.borderTopColor,
+            panelAnimName: panelStyle.animationName,
+            panelFillMode: panelStyle.animationFillMode,
+            afterRadius: afterStyle.borderRadius,
+            afterAnimName: afterStyle.animationName,
+            hasShellAnim: Boolean(shellAnim),
+            peakShadow,
+        };
+    }""")
+    assert dark_state["strokeToken"] == "1.5px"
+    assert dark_state["borderTopStyle"] == "solid"
+    assert float(dark_state["borderTopWidth"].removesuffix("px")) >= 1.0
+    assert dark_state["borderTopColor"] == "rgba(190, 186, 255, 0.55)"
+    assert dark_state["panelAnimName"] == "nk-ignite"
+    assert dark_state["panelFillMode"] == "backwards"
+    assert dark_state["afterRadius"] == "0px"
+    assert dark_state["afterAnimName"] == "nk-edge-ignite-inset"
+    assert dark_state["hasShellAnim"] is True
+    assert "rgb(255, 208, 116)" in dark_state["peakShadow"]
+    # 所有发光层均为 inset，不依赖窗外透明余量
+    shadows = [part.strip() for part in re.split(r",(?![^(]*\))", dark_state["peakShadow"]) if part.strip()]
+    assert len(shadows) >= 2
+    assert all("inset" in part for part in shadows), dark_state["peakShadow"]
+
+    # 2. 黑金配色（夜间底）：自动继承 nk-edge-ignite-inset，且峰值颜色自动切到黑金亮金 #ffe3a0
+    bg_state = page.evaluate("""() => {
+        document.documentElement.setAttribute('data-nk-palette', 'blackgold');
+        const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
+        const shellAnim = frame.getAnimations({ subtree: true }).find((a) => a.animationName === 'nk-edge-ignite-inset');
+        let peakShadow = '';
+        if (shellAnim) {
+            const timing = shellAnim.effect.getComputedTiming();
+            shellAnim.pause();
+            shellAnim.currentTime = (Number(timing.duration) || 760) * 0.22;
+            peakShadow = getComputedStyle(frame, '::after').boxShadow;
+            shellAnim.play();
+        }
+        return {
+            borderTopColor: getComputedStyle(panel).borderTopColor,
+            afterAnimName: getComputedStyle(frame, '::after').animationName,
+            peakShadow,
+        };
+    }""")
+    assert bg_state["borderTopColor"] == "rgba(232, 196, 120, 0.55)"
+    assert bg_state["afterAnimName"] == "nk-edge-ignite-inset"
+    assert "rgb(255, 227, 160)" in bg_state["peakShadow"]
+
+    # 3. 晴窗（日间）：1.5px 晴空蓝描边，外壳走 nk-sheen 漫斜光且零发光、面板不做整窗位移
+    light_ctx = browser.new_context()
+    try:
+        light_page = light_ctx.new_page()
+        errors_light = _open_with_paused_enter_clock(light_page, _snapshot(darkMode=False, appearanceMode="light"))
+        assert errors_light == []
+        light_page.clock.fast_forward(60)
+        assert light_page.evaluate("document.body.classList.contains('nk-settings-window--entered')") is True
+        assert light_page.evaluate("document.body.classList.contains('nk-settings-window--settled')") is False
+        light_state = light_page.evaluate("""() => {
+            const frame = document.querySelector('.nk-set__frame');
+            const panel = document.querySelector('.nk-set');
+            const panelStyle = getComputedStyle(panel);
+            const afterStyle = getComputedStyle(frame, '::after');
+            return {
+                strokeToken: panelStyle.getPropertyValue('--nk-stroke').trim(),
+                borderTopStyle: panelStyle.borderTopStyle,
+                borderTopWidth: panelStyle.borderTopWidth,
+                borderTopColor: panelStyle.borderTopColor,
+                panelAnimName: panelStyle.animationName,
+                afterRadius: afterStyle.borderRadius,
+                afterAnimName: afterStyle.animationName,
+                afterBoxShadow: afterStyle.boxShadow,
+            };
+        }""")
+        assert light_state["strokeToken"] == "1.5px"
+        assert light_state["borderTopStyle"] == "solid"
+        assert float(light_state["borderTopWidth"].removesuffix("px")) >= 1.0
+        assert light_state["borderTopColor"] == "rgb(104, 170, 232)"
+        assert light_state["panelAnimName"] == "none"
+        assert light_state["afterRadius"] == "0px"
+        assert light_state["afterAnimName"] == "nk-sheen"
+        assert light_state["afterBoxShadow"] == "none"
+    finally:
+        light_ctx.close()
+
+    # 4. 减少动效下全部入场动画关闭、直接到位
+    rm_ctx = browser.new_context(reduced_motion="reduce")
+    try:
+        rm_page = rm_ctx.new_page()
+        errors_rm = _open_with_paused_enter_clock(rm_page, _snapshot(darkMode=True, appearanceMode="dark"))
+        assert errors_rm == []
+        rm_state = rm_page.evaluate("""() => {
+            const frame = document.querySelector('.nk-set__frame');
+            const panel = document.querySelector('.nk-set');
+            const titlebar = document.querySelector('.nk-set .nk-titlebar');
+            return {
+                arming: document.body.classList.contains('nk-settings-window--arming'),
+                afterAnim: getComputedStyle(frame, '::after').animationName,
+                panelAnim: getComputedStyle(panel).animationName,
+                titleAnim: getComputedStyle(titlebar, '::after').animationName,
+            };
+        }""")
+        assert rm_state == {"arming": False, "afterAnim": "none", "panelAnim": "none", "titleAnim": "none"}
+    finally:
+        rm_ctx.close()
+
+
+def _open_with_paused_enter_clock(page: Page, snapshot: dict, visibility_script: str | None = None) -> list[str]:
+    """Load the page and i18n under a ticking clock, then pause before enter timers are scheduled."""
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_viewport_size({"width": 900, "height": 680})
+    page.clock.install(time="2026-01-01T00:00:00Z")
+    _serve(page)
+    if visibility_script:
+        page.add_init_script(visibility_script)
+    page.add_init_script("window.__snapshotGate = new Promise((resolve) => { window.__releaseSnapshot = resolve; });")
+    page.add_init_script(f"({FAKE_BRIDGE})({json.dumps(snapshot)})")
+    page.goto(PAGE_URL)
+    page.wait_for_function(
+        "() => window.i18n && window.i18n.isInitialized === true"
+        " && window.__shell && typeof window.__releaseSnapshot === 'function'"
+    )
+    page.clock.pause_at("2026-01-01T00:05:00Z")
+    page.evaluate("""async () => {
+        window.__releaseSnapshot();
+        await window.__shell.readyPromise;
+    }""")
+    return errors
+
+
+@pytest.mark.frontend
+def test_hidden_window_arms_enter_motion_until_visible_and_snapshot_push_does_not_replay(page: Page) -> None:
+    errors = _open_with_paused_enter_clock(
+        page,
+        _snapshot(darkMode=True, appearanceMode="dark"),
+        """
+            window.__fakeHidden = true;
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__fakeHidden });
+            Object.defineProperty(document, 'visibilityState', {
+                configurable: true,
+                get: () => (window.__fakeHidden ? 'hidden' : 'visible'),
+            });
+        """,
+    )
+
+    # 窗口尚未 show 时：所有入场动画暂停在起始帧（不先全亮再骤暗），且面板保持 opacity: 1
+    armed = page.evaluate("""() => {
+        const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
+        const section = document.querySelector('.nk-set__section:not([hidden])');
+        return {
+            arming: document.body.classList.contains('nk-settings-window--arming'),
+            entered: document.body.classList.contains('nk-settings-window--entered'),
+            afterAnim: getComputedStyle(frame, '::after').animationName,
+            afterPlayState: getComputedStyle(frame, '::after').animationPlayState,
+            panelPlayState: getComputedStyle(panel).animationPlayState,
+            panelFilter: getComputedStyle(panel).filter,
+            panelOpacity: getComputedStyle(panel).opacity,
+            sectionPlayState: section ? getComputedStyle(section).animationPlayState : null,
+        };
+    }""")
+    assert armed["arming"] is True
+    assert armed["entered"] is False
+    assert armed["afterAnim"] == "nk-edge-ignite-inset"
+    assert armed["afterPlayState"] == "paused"
+    assert armed["panelPlayState"] == "paused"
+    assert armed["panelFilter"] == "brightness(0.3)"
+    assert armed["panelOpacity"] == "1"
+    assert armed["sectionPlayState"] == "paused"
+
+    # 壳调用 win.show() 让窗口变为可见：立刻解除 arming 并恢复播放内发光金边
+    page.evaluate("""() => {
+        window.__fakeHidden = false;
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    released = page.evaluate("""async () => {
+        const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
+        const anim = frame.getAnimations({ subtree: true }).find((a) => a.animationName === 'nk-edge-ignite-inset');
+        if (anim) {
+            await anim.ready;
+            window.__firstShellAnim = anim;
+        }
+        return {
+            arming: document.body.classList.contains('nk-settings-window--arming'),
+            entered: document.body.classList.contains('nk-settings-window--entered'),
+            afterPlayState: getComputedStyle(frame, '::after').animationPlayState,
+            panelPlayState: getComputedStyle(panel).animationPlayState,
+            startTime: anim ? anim.startTime : null,
+        };
+    }""")
+    assert released["arming"] is False
+    assert released["entered"] is True
+    assert released["afterPlayState"] == "running"
+    assert released["panelPlayState"] == "running"
+    assert released["startTime"] is not None
+
+    # 同主题后台快照推送不得重新挂回 arming 或重启外壳金边动画
+    page.evaluate("(next) => window.__shell.push(next)", _snapshot(darkMode=True, appearanceMode="dark"))
+    after_push = page.evaluate("""() => {
+        const frame = document.querySelector('.nk-set__frame');
+        const anim = frame.getAnimations({ subtree: true }).find((a) => a.animationName === 'nk-edge-ignite-inset');
+        return {
+            arming: document.body.classList.contains('nk-settings-window--arming'),
+            sameInstance: anim === window.__firstShellAnim,
+            startTime: anim ? anim.startTime : null,
+        };
+    }""")
+    assert after_push["arming"] is False
+    assert after_push["sameInstance"] is True
+    assert after_push["startTime"] == released["startTime"]
+
+    # 首次入场落定（--settled）后在窗口内切换主题：不再重播整窗暗处显影或外壳闪烁
+    page.clock.fast_forward(1500)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--settled')") is True
+    page.evaluate("(next) => window.__shell.push(next)", _snapshot(darkMode=False, appearanceMode="light"))
+    page.evaluate("(next) => window.__shell.push(next)", _snapshot(darkMode=True, appearanceMode="dark"))
+    settled_after_switch = page.evaluate("""() => {
+        const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
+        return {
+            afterAnim: getComputedStyle(frame, '::after').animationName,
+            panelAnim: getComputedStyle(panel).animationName,
+            panelFilter: getComputedStyle(panel).filter,
+        };
+    }""")
+    assert settled_after_switch == {"afterAnim": "none", "panelAnim": "none", "panelFilter": "none"}
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_hidden_window_enter_fallback_timer_releases_if_visibility_event_is_missed(page: Page) -> None:
+    errors = _open_with_paused_enter_clock(
+        page,
+        _snapshot(darkMode=True, appearanceMode="dark"),
+        """
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        """,
+    )
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is True
+
+    # 400ms 时仍低于 450ms 隐藏态兜底，保持暂停；超过 450ms 即使没收到 visibilitychange / focus 也必须释放暂缓态
+    page.clock.fast_forward(400)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is True
+    page.clock.fast_forward(100)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--entered')") is True
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is False
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_unfocused_initially_painted_window_waits_for_focus_and_replays_shell_only_after_late_focus(page: Page) -> None:
+    # 模拟 Electron 默认 paintWhenInitiallyHidden:true 下的窗口：document.hidden === false 但尚未获焦
+    errors = _open_with_paused_enter_clock(
+        page,
+        _snapshot(darkMode=True, appearanceMode="dark"),
+        """
+            window.__fakeFocused = false;
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+            document.hasFocus = () => window.__fakeFocused;
+        """,
+    )
+
+    # 200ms 时仍低于 300ms 未获焦兜底：保持暂停态等待真实 focus
+    page.clock.fast_forward(200)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is True
+
+    # 超过 300ms 仍未获焦：走兜底先解除暂停；但短窗口期内首次真正获焦应只补播外壳金边与标题流光，不把面板再压暗
+    page.clock.fast_forward(150)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is False
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--entered')") is True
+
+    page.evaluate("""() => {
+        window.__fakeFocused = true;
+        window.dispatchEvent(new Event('focus'));
+    }""")
+    replayed = page.evaluate("""() => {
+        const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
+        const titlebar = document.querySelector('.nk-set .nk-titlebar');
+        return {
+            reigniting: document.body.classList.contains('nk-settings-window--reigniting'),
+            afterAnim: getComputedStyle(frame, '::after').animationName,
+            titleAnim: getComputedStyle(titlebar, '::after').animationName,
+            panelAnim: getComputedStyle(panel).animationName,
+            panelFilter: getComputedStyle(panel).filter,
+        };
+    }""")
+    assert replayed == {
+        "reigniting": True,
+        "afterAnim": "nk-edge-ignite-inset",
+        "titleAnim": "nk-streak",
+        "panelAnim": "none",
+        "panelFilter": "none",
+    }
+
+    # 补播播完落定后清理 --reigniting 并挂上 --settled
+    page.clock.fast_forward(1500)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--reigniting')") is False
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--settled')") is True
     assert errors == []

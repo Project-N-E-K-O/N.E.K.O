@@ -372,7 +372,10 @@ class ChatChatGPT(ChatOpenAI):
                 status_code=429,
             ) from None
 
-    async def astream(self, messages: Any, **overrides):
+    async def astream(self, messages: Any, *, before_cache_retry=None, **overrides):
+        # ``before_cache_retry`` (see ChatOpenAI.astream) has nothing to guard:
+        # this client never resends a request on its own.
+        del before_cache_retry
         state = ResponseState()
         events = self._events(messages, **overrides)
         try:

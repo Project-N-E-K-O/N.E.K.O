@@ -74,6 +74,7 @@ from nekopower.host.channel_adapter import (
 from nekopower.host.channel_consolidation import ChannelConsolidator
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
+from nekopower.host.disk_space import DiskGate, DiskShortage
 from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id, is_approval_task_id
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.shared_artifacts import SharedArtifactStore
@@ -116,10 +117,12 @@ from nekopower.host.space import TaskAgentSpace
 from nekopower.host.space_keeper import SpaceKeeper
 from nekopower.host.storage import StorageManager
 from nekopower.host.task_brain import ProgressListener, QueryAnswer, Receipt, TaskBrain, TurnCheck
+from nekopower.host.tree_work import PRRepairGuard
 from nekopower.host.usage_limit import UsageLimitStore
 from nekopower.host.wakes import SessionWakes
 
 logger = logging.getLogger(__name__)
+_PR_WORKTREE_SHUTDOWN_WAIT_SECONDS = 5.0
 
 
 async def configured_task_agent_model() -> dict[str, Any] | None:
@@ -255,6 +258,13 @@ class NekoPowerHost:
         )
         self.outbox = OutboxSender(self.ledger, send_report)
         self.reporter = Reporter(self.ledger, self.outbox)
+        # Whether the disks have room for new work; asked by every way in from outside.
+        self.disk_gate = DiskGate(
+            self.paths.root,
+            workdir_of=self._project_workdir,
+            project_workdirs=self._project_workdirs,
+            tell=self._tell_low_disk,
+        )
         # Which commission is using the desktop, and which the browser.
         self.leases = BuiltinLeases(
             root_of=self._root_of,
@@ -328,6 +338,7 @@ class NekoPowerHost:
             enabled=self._cron_enabled,
             on_active=self.task_agents.poke_queue,
             has_queued=self.task_agents.has_deferred_queued,
+            admit=self._cron_has_room,
         )
         self.task_agents.set_cron(self.cron)
         self.task_agents.set_deferred_queue_notifier(self.cron.ensure_running)
@@ -434,6 +445,7 @@ class NekoPowerHost:
             task_agents=self.task_agents,
             enabled=enabled,
             on_progress=on_progress,
+            disk_gate=self.disk_gate,
         )
         # 1:1 channel-bound silent dialogue sessions (Messenger task agents).
         self.channels = ChannelService(
@@ -481,6 +493,7 @@ class NekoPowerHost:
         self._cron_kicked = False
         # What goes through the git worktrees an earlier run left, once it was begun (``_first_use``).
         self._trees_looked_at: asyncio.Future[None] | None = None
+        self._pr_worktree_watch: asyncio.Task[None] | None = None
         # What sweeps stale side-ask and unrecorded fork directories left by a killed host (``_first_use``).
         self._orphan_dirs_looked_at: asyncio.Future[None] | None = None
         self._shutdown_task: asyncio.Future[None] | None = None
@@ -589,6 +602,10 @@ class NekoPowerHost:
             # background (it runs git once for every repository a project is in),
             # as a task the task agents stop with the rest when the host shuts down.
             self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
+        if self._pr_worktree_watch is None:
+            self._pr_worktree_watch = asyncio.create_task(
+                self.task_agents.watch_pr_worktrees(repair_guard=self._pr_repair_guard)
+            )
         if self._orphan_dirs_looked_at is None:
             # Sweep stale side-ask temp dirs and unrecorded fork directories left by an
             # earlier killed host process, in the background on first use (never at startup).
@@ -679,6 +696,19 @@ class NekoPowerHost:
             raise
         except Exception:  # noqa: BLE001 - task-agent refresh failure must not propagate to governance commit
             logger.warning("refreshing task-agent concurrency limit on governance budget change failed", exc_info=True)
+
+    async def _stop_pr_worktree_watch(self) -> None:
+        task = self._pr_worktree_watch
+        if task is None:
+            return
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=_PR_WORKTREE_SHUTDOWN_WAIT_SECONDS)
+        if not done:
+            # Cancellation leaves any file operation holding its worktree reservation until it returns.
+            logger.warning("PR worktree watch is still finishing after the host shutdown wait")
+            return
+        if not task.cancelled():
+            task.result()
 
     async def _look_at_trees_left(self) -> None:
         try:
@@ -973,6 +1003,67 @@ class NekoPowerHost:
         asked, and nothing is started.
         """
         return await self._board.view(project, lanlan_name, known_revision)
+
+    async def team_tasks(self, session_id: str, known_revision: str | None = None) -> dict[str, Any] | None:
+        """Return the task list the leader ``session_id`` shares with its team; see ``board.read_team_tasks``.
+
+        The ``tasks.json`` in the leader's session directory, where
+        ``start_team`` points the members of a team (``tree_work.py``), found
+        as the leader's own runtime finds it (``session_dir_of``: after the
+        data folder was moved by hand, where the session is now). The list
+        stays while the leader's session is shared with a team; a private
+        one starts anew with each commission. A session that is no
+        project's leader has no team, and comes back with no tasks, as
+        does a leader whose directory cannot be found.
+
+        How each member's part stands is read from the ledger, not from
+        the file: of each task the host keeps as a member's
+        (``metadata.team_member``), ``metadata.team_state`` and, where what
+        it changed was not merged, ``metadata.team_reason``
+        (``board.member_state``). One read on the ledger's thread for all
+        of them (``board.member_states``), none for a list without such
+        tasks. A task whose member's commission is not on record has
+        neither.
+
+        With ``known_revision``, the revision of the list the caller still
+        holds, ``{"revision", "unchanged": True}`` comes back while neither
+        the file nor the ledger changed: nothing is read then. None when
+        there is no such session. Reads only: no model and no runtime is
+        asked, and nothing is written.
+        """
+        from nekopower.host.board import member_states, read_team_tasks
+        from nekopower.runtime.tools.tasks import TASKS_FILENAME
+
+        kept = await self.ledger.get_session(session_id)
+        if kept is None:
+            return None
+        if kept.kind != "project":
+            return {"tasks": [], "more": 0, "updated_at": None, "revision": None}
+        # Taken before anything is read: a write that comes in between moves it for the next asking.
+        mark = f"{self.ledger.instance}.{await self.ledger.changes()}"
+
+        def read() -> dict[str, Any]:
+            try:
+                where = self.task_agents.session_dir_of(kept)
+            except (OSError, ValueError):
+                return {"tasks": [], "more": 0, "updated_at": None, "revision": None}
+            return read_team_tasks(Path(where) / TASKS_FILENAME, known_revision, mark)
+
+        found = await asyncio.to_thread(read)
+        if found.get("unchanged"):
+            return found
+        members = [task["metadata"]["team_member"] for task in found["tasks"] if task["metadata"].get("team_member")]
+        if members:
+            states = await self.ledger.run(lambda conn: member_states(conn, members))
+            for task in found["tasks"]:
+                standing = states.get(task["metadata"].get("team_member") or "")
+                if standing is None:
+                    continue
+                state, reason = standing
+                task["metadata"]["team_state"] = state
+                if reason:
+                    task["metadata"]["team_reason"] = reason
+        return found
 
     # -- the model each preset's sessions are sent to ------------------------
     #
@@ -1700,7 +1791,7 @@ class NekoPowerHost:
                     waiting_trees = [
                         item for item in session_trees if item.commission_id in (None, "", commission_id)
                     ]
-                if waiting_trees:
+                if waiting_trees or await self.ledger.awaits_project_pr(commission_id):
                     reason = "pending_landing"
                 elif await self._commission_landed_files(commission_id):
                     reason = "snapshot_missing"
@@ -2853,6 +2944,38 @@ class NekoPowerHost:
             return await self.task_agents.land_tree(tree_id)
         return await self.task_agents.land_tree(tree_id, landing=landing)
 
+    def _pr_repair_wanted(self) -> bool:
+        return (
+            not self._shut_down
+            and (self._enabled_switch is None or self._enabled_switch())
+            and (self._task_agents_enabled is None or self._task_agents_enabled())
+        )
+
+    def _pr_repair_guard(self) -> PRRepairGuard:
+        return PRRepairGuard(self._pr_repair_wanted, self.wakes.stop_guard())
+
+    async def set_worktree_pr_auto_repair(self, tree_id: str, enabled: bool) -> None:
+        """Set whether GitHub can wake the familiar for this pull request."""
+        self._first_use()
+        await self.task_agents.set_pr_auto_repair(tree_id, enabled)
+
+    async def repair_worktree_pr(self, tree_id: str) -> None:
+        """Resume the familiar whose delivered PR has failing checks or review feedback."""
+        self._first_use()
+        guard = self._pr_repair_guard()
+        if not guard.wanted():
+            raise ValueError("pr_repair_unavailable")
+        await self.task_agents.repair_pr(tree_id, guard=guard)
+
+    async def latest_worktree_pull_request(self, session_id: str) -> dict[str, Any] | None:
+        """Read the latest PR delivered by a familiar, using its persisted landing event."""
+        self._first_use()
+        delivery = await self.ledger.last_event_in(session_id, "landed", text_field="pr_url")
+        if delivery is None:
+            return None
+        status = await self.task_agents.worktrees.pull_request_status(delivery["pr_url"])
+        return {key: value for key, value in status.items() if key != "auto_repair_checks_failed"} if status else None
+
     async def resolve_worktree_conflict(
         self, tree_id: str, path: str, *, choose: Literal["worktree", "project"] = "worktree"
     ) -> dict[str, Any]:
@@ -3090,6 +3213,68 @@ class NekoPowerHost:
         ]
 
     # -- disk space management --------------------------------------------
+
+    async def _project_workdir(self, project: str) -> str | None:
+        """Return where a project that is not archived works, None where nothing is set."""
+        record, _readable = await self.space.read_project(project)
+        return record.workdir if record is not None else None
+
+    async def _project_workdirs(self) -> list[tuple[str, str]]:
+        """Return the name and the directory of each project that is not archived and has one."""
+        return [
+            (project.name, project.workdir)
+            for project in await self.space.list_projects(include_archived=False)
+            if project.workdir
+        ]
+
+    async def _cron_has_room(self, job: CronJob) -> bool:
+        """Whether the disks a scheduled job would work on have room; the user is told when they do not."""
+        session = await self.ledger.get_session(job.session_id) if job.session_id else None
+        # Only one it would run in (``_dispatch_cron_job``): where a session
+        # that takes no more work once worked is no reason to hold it back.
+        if session is not None and (
+            (job.project is not None and job.project != session.project)
+            or not await self.ledger.session_alive(session)
+        ):
+            session = None
+        workdir = session.workdir if session is not None else None
+        if session is None and job.project is None:
+            # It is given the project its words name, once it is filed
+            # (``Families.decide``): looked for here, where nothing is filed yet.
+            try:
+                named = await self.space.project_named(job.prompt)
+                workdir = named.workdir if named is not None else None
+            except Exception:  # noqa: BLE001 - as one that names none
+                logger.warning("looking for the project cron job %s names failed", job.id, exc_info=True)
+        short = await self.disk_gate.refuse(
+            job.lanlan_name or "default",
+            project=job.project or (session.project if session is not None else None),
+            directories=(workdir,),
+        )
+        return short is None
+
+    async def _tell_low_disk(self, lanlan_name: str, short: DiskShortage) -> None:
+        """Show the user on the HUD that a disk is too full for new work."""
+        from config.prompts.prompts_nekopower_brain import (
+            LOW_DISK_NOTICE_FALLBACK_EN,
+            LOW_DISK_PROJECT_NOTICE_FALLBACK_EN,
+        )
+
+        words = short.words()
+        key, fallback = (
+            ("lowDisk", LOW_DISK_NOTICE_FALLBACK_EN) if short.data else ("lowDiskProject", LOW_DISK_PROJECT_NOTICE_FALLBACK_EN)
+        )
+        text = fallback.format(**words)
+        await self.reporter.note(
+            lanlan_name,
+            about="low_disk",
+            text=text,
+            ui_notice={"parts": [{"key": f"agent.hudNotice.{key}", "params": words, "fallback": text}]},
+        )
+
+    async def disk_overview(self) -> dict[str, Any]:
+        """Return how the disks NekoPower works on stand, cheaply enough to be asked for over and over."""
+        return await self.disk_gate.overview()
 
     async def storage_overview(self) -> dict[str, Any]:
         """Return a disk space breakdown, cleanable worktrees and working dirs, and retention settings."""
@@ -3399,6 +3584,7 @@ class NekoPowerHost:
             ("cron", self.cron.close),
             ("external channels", self.channel_adapter.shutdown),
             ("governance reaper", self._stop_governance_reaper),
+            ("PR worktree watch", self._stop_pr_worktree_watch),
             ("governance hooks", self.governance.aclose),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),

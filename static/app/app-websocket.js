@@ -98,12 +98,33 @@
         return firstSentence.length > 48 ? firstSentence.slice(0, 47) + '…' : firstSentence;
     }
 
+    // 刚在悬浮窗里收走的那一件（停下、知道了收走）：common-ui-hud.js 把它记在 window._agentDismissedTaskIds 里
+    // （收走的时刻 at、到哪一刻为止 until）。这期间说它已经结束的，是比「停下」的回复晚到的终态推送；
+    // 收走后头几秒里说它还在办的（进度推送、任务快照），是收走之前就发出、晚到的旧消息：都不再把它加回来。
+    // 过了这几秒还说它在办，是又接着做了（卡住的、结束了的差事都可能被再接起来），照常显示，记录也不再要。
+    const AGENT_TASK_DISMISS_STALE_MS = 5000;
+    function isLateWordOfDismissedTask(task) {
+        var dismissed = window._agentDismissedTaskIds;
+        var id = task && task.id ? String(task.id) : '';
+        var entry = id && dismissed ? dismissed.get(id) : null;
+        if (!entry) return false;
+        var now = Date.now();
+        if (!(entry.until > now)) {
+            dismissed.delete(id);
+            return false;
+        }
+        var ended = !task.status || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1;
+        if (ended || now - entry.at < AGENT_TASK_DISMISS_STALE_MS) return true;
+        dismissed.delete(id);
+        return false;
+    }
+
     function mergeActiveTasksSnapshot(filteredSnapshotTasks, curName) {
         var prevMap = window._agentTaskMap;
         var now = Date.now();
         var nextMap = new Map();
         (filteredSnapshotTasks || []).forEach(function (t) {
-            if (t && t.id) nextMap.set(t.id, t);
+            if (t && t.id && !isLateWordOfDismissedTask(t)) nextMap.set(t.id, t);
         });
         if (prevMap && typeof prevMap.forEach === 'function') {
             prevMap.forEach(function (t, id) {
@@ -1869,8 +1890,8 @@
     // Delivery contract, corrected: an earlier version of
     // this comment claimed a per-window broadcast that does
     // not exist. send_status targets the CURRENT socket,
-    // and sync_message_queue feeds the monitor process over a
-    // separate port that no app window connects to. Mic
+    // and sync_message_queue feeds cross_server (memory
+    // ingest and turn checks), not app windows. Mic
     // control-plane codes are therefore additionally pushed to
     // the socket holding the voice lease (notify.py
     // _send_to_voice_owner), which is how a recorder
@@ -2147,9 +2168,18 @@
     // emotion 本身是只读的（仅向头像推一条表情，不触发对话 / 记忆 / 再投递），
     // 没有自触发风险，因此 proactive 轮也应当照常触发。
     function finalizeAssistantTurn(assistantTurnId, options) {
+        // A read-only terminal only displays: emotion analysis (and the
+        // reaction it adds) is the controller's request. Its subtitles are
+        // finished as on the controller; translating them writes nothing (the
+        // page lock lets /api/translate through). (Inline check: static tests
+        // run this function on its own.)
+        var readonlyTerminal = !!(window.nekoTerminalControl && window.nekoTerminalControl.isReadonly());
         options = options || {};
-        var reactionTarget = options.enableReactions !== false ? S.messageReactionTarget : null;
-        S.messageReactionTarget = null;
+        var reactionTarget = null;
+        if (!readonlyTerminal) {
+            reactionTarget = options.enableReactions !== false ? S.messageReactionTarget : null;
+            S.messageReactionTarget = null;
+        }
 
         var bufferedFullText = typeof window._geminiTurnFullText === 'string'
             ? window._geminiTurnFullText
@@ -2184,7 +2214,7 @@
         }
 
         // Emotion analysis (5s timeout)
-        setTimeout(async function () {
+        if (!readonlyTerminal) setTimeout(async function () {
             try {
                 var emotionPromise = (typeof window.analyzeEmotion === 'function' && emotionText)
                     ? window.analyzeEmotion(emotionText)
@@ -3334,6 +3364,9 @@
         // 编成 %XX，下面幂等守卫用 S.socket.url === wsUrl 比对，两侧编码口径必须一致，
         // 否则中文名时守卫永远失败、造不出真正的幂等。
         var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentLanlanName) + '?caps=task_outcome,spoken_delta';
+        // Terminal identity (tid/pid) for multi-terminal input control; fixed per
+        // page load so the idempotency check below still compares equal URLs.
+        if (window.nekoTerminalControl) wsUrl += '&' + window.nekoTerminalControl.urlQuery();
 
         // 幂等兜底：如果当前 socket 已经 OPEN 且指向同一个 URL，说明有 stale 路径
         // （比如 Chat 窗口里被误触发 onclose 排队的 auto-reconnect）到了这一步。
@@ -3608,99 +3641,7 @@
             // dispatch 对应 CustomEvent 让既有 listener 走正常 minimize / restore
             // 路径。idempotent：active=true + 已 minimize → _gameMinimizeForGame
             // 早返回；active=false + 无 snap → _gameRestoreAfterGame 早返回。
-            (function syncGameWindowStateOnWsConnect() {
-                var lan = '';
-                try {
-                    if (window.appState && typeof window.appState.lanlan_name === 'string') {
-                        lan = window.appState.lanlan_name;
-                    }
-                    if (!lan && window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string') {
-                        lan = window.lanlan_config.lanlan_name;
-                    }
-                } catch (_) {}
-                if (!lan) return; // greeting 流水线还没解析角色 → 跳过本次，下次 onopen 再来
-                _gameRouteReconciliationGeneration = (
-                    _gameRouteReconciliationGeneration + 1
-                ) >>> 0;
-                var reconciliationGeneration = _gameRouteReconciliationGeneration;
-                var routeRevisionAtRequest = gameRouteStateRevision();
-                fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
-                    .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
-                    .then(function (data) {
-                        if (!data) return;
-                        if (
-                            reconciliationGeneration !== _gameRouteReconciliationGeneration
-                            || gameRouteStateRevision() !== routeRevisionAtRequest
-                        ) {
-                            console.log('[GameWindow] 忽略晚到的重连路由快照');
-                            return;
-                        }
-                        var action = data.active ? 'opened' : 'closed';
-                        try {
-                            window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-                                detail: {
-                                    action: action,
-                                    lanlanName: data.lanlan_name || lan,
-                                    gameType: data.game_type || '',
-                                    sessionId: data.session_id || '',
-                                    routeInstanceId: data.sdk_route_instance_id || ''
-                                }
-                            }));
-                        } catch (_) {}
-                        // Repair appState from the authoritative snapshot too.
-                        // The dispatch above is only converted into appState by
-                        // app-game-voice-control.js, which ONLY index.html loads;
-                        // chat.html has no listener that writes S.gameRoute*, so
-                        // without this its route state stays wrong in both
-                        // directions after a reconnect or reload. Runs after the
-                        // dispatch so index.html keeps today's ordering and this
-                        // is an idempotent rewrite there.
-                        try {
-                            if (action === 'opened') {
-                                S.gameRouteActive = true;
-                                S.gameRouteGameType = data.game_type || '';
-                                S.gameRouteLanlanName = data.lanlan_name || lan;
-                                S.gameRouteSessionId = data.session_id || '';
-                                S.gameRouteInstanceId = data.sdk_route_instance_id || '';
-                                if (typeof window.stopProactiveChatSchedule === 'function') {
-                                    S.proactiveChatWasStoppedByGameRoute = !!S.proactiveChatEnabled;
-                                    window.stopProactiveChatSchedule();
-                                }
-                            } else {
-                                var reconciledWasActive = !!S.gameRouteActive;
-                                // This branch exists to compensate for a MISSED
-                                // `closed` event, so there is usually no tombstone
-                                // for the route being cleared and a late
-                                // GAME_VOICE_STT_GATE_ACTIVE would re-activate it.
-                                // Record the identity the SERVER says it finalized,
-                                // never the page's own: this read can disagree with
-                                // the socket, and tombstoning a live route rejects
-                                // its real gate for the rest of the round.
-                                advanceGameRouteStateRevision();
-                                var reconciledEnded = data.ended_route || null;
-                                if (reconciledEnded && reconciledEnded.session_id) {
-                                    rememberEndedGameRouteIdentity(
-                                        reconciledEnded.game_type || '',
-                                        reconciledEnded.session_id,
-                                        reconciledEnded.sdk_route_instance_id || ''
-                                    );
-                                }
-                                S.gameRouteActive = false;
-                                S.gameRouteGameType = '';
-                                S.gameRouteLanlanName = '';
-                                S.gameRouteSessionId = '';
-                                S.gameRouteInstanceId = '';
-                                if ((reconciledWasActive || S.proactiveChatWasStoppedByGameRoute)
-                                        && S.proactiveChatEnabled
-                                        && typeof window.scheduleProactiveChat === 'function') {
-                                    window.scheduleProactiveChat();
-                                }
-                                S.proactiveChatWasStoppedByGameRoute = false;
-                            }
-                        } catch (_) {}
-                    })
-                    .catch(function () {});
-            })();
+            syncGameWindowStateOnWsConnect();
         };
 
         // ---- onmessage ----
@@ -3746,6 +3687,17 @@
 
             try {
                 var response = preParsedResponse || JSON.parse(event.data);
+                // Multi-terminal input control; never sent to a single terminal.
+                if (response.type === 'terminal_control') {
+                    if (window.nekoTerminalControl) window.nekoTerminalControl.receive(response);
+                    return;
+                }
+                // Read-only terminals skip their own emotion analysis and get the
+                // controller's result instead (only they receive this frame).
+                if (response.type === 'emotion' && (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly())) {
+                    if (response.emotion && typeof window.applyEmotion === 'function') window.applyEmotion(response.emotion);
+                    return;
+                }
                 // UI activity is independent of assistant turns, voice and tutorial state.
                 if (response.type === 'reviewed_input_activity') {
                     window.appProactive?.receiveReviewedInputActivity?.(response);
@@ -3889,7 +3841,8 @@
                         window.nekoChatSync.notifyMediaChanged().catch(function () {});
                     }
                     if (typeof response.memoryEditedName === 'string') {
-                        if (window.nekoChatSync && typeof window.nekoChatSync.requestMemoryRefresh === 'function') {
+                        // The refresh ends the session; only the controller does that.
+                        if (!(window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) && window.nekoChatSync && typeof window.nekoChatSync.requestMemoryRefresh === 'function') {
                             window.nekoChatSync.requestMemoryRefresh(response.memoryEditedName);
                         }
                         try {
@@ -3940,6 +3893,9 @@
                         : response.metadata;
                     var hasStructuredResponseBlocks = Array.isArray(response.blocks)
                         && response.blocks.length > 0;
+                    // 串门台词已在 visit_line_delta 口型链路播放，聊天栏镜像不再重演。
+                    var usesVisitMouth = assistantResponseMeta?.kind === 'visit_line'
+                        && isVisitAssistantMirrorResponse(response);
                     if (response.metadata && response.metadata.game_route) {
                         var gameMeta = response.metadata.game_route;
                         var gameEvent = gameMeta.event || {};
@@ -3997,8 +3953,9 @@
                                 isNewMessage,
                                 { blocks: response.blocks }
                             ) === true;
-                        } else if (hasStructuredResponseBlocks || hasStreamRoutingMeta) {
+                        } else if (hasStructuredResponseBlocks || hasStreamRoutingMeta || usesVisitMouth) {
                             var appendOpts = {};
+                            if (usesVisitMouth) appendOpts.skipMutedLipSync = true;
                             if (hasStructuredResponseBlocks) appendOpts.blocks = response.blocks;
                             if (typeof response.ui_enabled === 'boolean') appendOpts.ui_enabled = response.ui_enabled;
                             if (typeof response.tts_enabled === 'boolean') appendOpts.tts_enabled = response.tts_enabled;
@@ -5770,6 +5727,8 @@
                         if (!window._agentTaskMap) window._agentTaskMap = new Map();
                         if (!window._agentTaskRemoveTimers) window._agentTaskRemoveTimers = new Map();
                         var task = response.task || {};
+                        // 刚在悬浮窗里收走的那一件：晚到的旧消息不再把它加回来（见 isLateWordOfDismissedTask）
+                        if (isLateWordOfDismissedTask(task)) task = {};
                         if (task.id) {
                             var existing = window._agentTaskMap.get(task.id);
                             var merged = existing ? Object.assign({}, existing, task) : task;
@@ -6162,6 +6121,15 @@
                     })();
 
                 // -------- request_screenshot (existing path, unrelated to capture bridge) --------
+                } else if (response.type === 'request_screen_inspection') {
+                    import('/static/app/app-screen-inspection.js')
+                        .then(mod => mod.handleScreenInspection(response, S, _thisSocket))
+                        .catch(() => {
+                            if (_thisSocket === S.socket && _thisSocket.readyState === WebSocket.OPEN) {
+                                _thisSocket.send(JSON.stringify({action: 'screen_inspection_response',
+                                    request_id: response.request_id, success: false, error: 'capture_failed'}));
+                            }
+                        });
                 } else if (response.type === 'request_screenshot') {
                     (async function () {
                         // 应答属于收到请求的这条连接：截图和遮罩期间 S.socket 可能被换掉（例如切换角色），
@@ -6911,7 +6879,8 @@
                             sessionId: response.session_id || '',
                             action: response.action || '',
                             gameType: response.game_type || '',
-                            url: response.game_url || '',
+                            // Read-only terminals dismiss the invite without opening the game.
+                            url: (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) ? '' : (response.game_url || ''),
                         });
                     }
 
@@ -7637,6 +7606,148 @@
             console.warn('[cat_greeting_check] send failed:', e);
         }
     });
+
+    // game-window-state reconciliation (see onopen): also run when a read-only
+    // page gains control, since game_window_state_change only reaches the
+    // controller and is not copied to read-only pages.
+    function syncGameWindowStateOnWsConnect() {
+        var lan = '';
+        try {
+            if (window.appState && typeof window.appState.lanlan_name === 'string') {
+                lan = window.appState.lanlan_name;
+            }
+            if (!lan && window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string') {
+                lan = window.lanlan_config.lanlan_name;
+            }
+        } catch (_) {}
+        if (!lan) return; // greeting 流水线还没解析角色 → 跳过本次，下次 onopen 再来
+        _gameRouteReconciliationGeneration = (
+            _gameRouteReconciliationGeneration + 1
+        ) >>> 0;
+        var reconciliationGeneration = _gameRouteReconciliationGeneration;
+        var routeRevisionAtRequest = gameRouteStateRevision();
+        fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
+            .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
+            .then(function (data) {
+                if (!data) return;
+                if (
+                    reconciliationGeneration !== _gameRouteReconciliationGeneration
+                    || gameRouteStateRevision() !== routeRevisionAtRequest
+                ) {
+                    console.log('[GameWindow] 忽略晚到的重连路由快照');
+                    return;
+                }
+                var action = data.active ? 'opened' : 'closed';
+                try {
+                    window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
+                        detail: {
+                            action: action,
+                            lanlanName: data.lanlan_name || lan,
+                            gameType: data.game_type || '',
+                            sessionId: data.session_id || '',
+                            routeInstanceId: data.sdk_route_instance_id || ''
+                        }
+                    }));
+                } catch (_) {}
+                // Repair appState from the authoritative snapshot too.
+                // The dispatch above is only converted into appState by
+                // app-game-voice-control.js, which ONLY index.html loads;
+                // chat.html has no listener that writes S.gameRoute*, so
+                // without this its route state stays wrong in both
+                // directions after a reconnect or reload. Runs after the
+                // dispatch so index.html keeps today's ordering and this
+                // is an idempotent rewrite there.
+                try {
+                    if (action === 'opened') {
+                        S.gameRouteActive = true;
+                        S.gameRouteGameType = data.game_type || '';
+                        S.gameRouteLanlanName = data.lanlan_name || lan;
+                        S.gameRouteSessionId = data.session_id || '';
+                        S.gameRouteInstanceId = data.sdk_route_instance_id || '';
+                        if (typeof window.stopProactiveChatSchedule === 'function') {
+                            S.proactiveChatWasStoppedByGameRoute = !!S.proactiveChatEnabled;
+                            window.stopProactiveChatSchedule();
+                        }
+                    } else {
+                        var reconciledWasActive = !!S.gameRouteActive;
+                        // This branch exists to compensate for a MISSED
+                        // `closed` event, so there is usually no tombstone
+                        // for the route being cleared and a late
+                        // GAME_VOICE_STT_GATE_ACTIVE would re-activate it.
+                        // Record the identity the SERVER says it finalized,
+                        // never the page's own: this read can disagree with
+                        // the socket, and tombstoning a live route rejects
+                        // its real gate for the rest of the round.
+                        advanceGameRouteStateRevision();
+                        var reconciledEnded = data.ended_route || null;
+                        if (reconciledEnded && reconciledEnded.session_id) {
+                            rememberEndedGameRouteIdentity(
+                                reconciledEnded.game_type || '',
+                                reconciledEnded.session_id,
+                                reconciledEnded.sdk_route_instance_id || ''
+                            );
+                        }
+                        S.gameRouteActive = false;
+                        S.gameRouteGameType = '';
+                        S.gameRouteLanlanName = '';
+                        S.gameRouteSessionId = '';
+                        S.gameRouteInstanceId = '';
+                        if ((reconciledWasActive || S.proactiveChatWasStoppedByGameRoute)
+                                && S.proactiveChatEnabled
+                                && typeof window.scheduleProactiveChat === 'function') {
+                            window.scheduleProactiveChat();
+                        }
+                        S.proactiveChatWasStoppedByGameRoute = false;
+                    }
+                } catch (_) {}
+            })
+            .catch(function () {});
+    }
+
+    // Called by app-terminal-control.js when this terminal gains control after
+    // being read-only: the backend ignored the handshake onopen sent then.
+    // Sends what onopen sends, through the same helpers, except where noted
+    // below (render language, goodbye state); no greeting.
+    window.nekoResendConnectHandshake = function nekoResendConnectHandshake() {
+        // A greeting check marked while read-only and not sent yet (model not
+        // ready, retry pending) would greet in the middle of the conversation
+        // this page now joins: drop it, as goodbye mode does on open.
+        S._greetingCheckPending = false;
+        S._greetingCheckIsSwitch = false;
+        S._greetingCheckReason = '';
+        _resetGreetingCheckRetry(true);
+        var socket = S.socket;
+        if (!socket || socket.readyState !== WebSocket.OPEN) return;
+        // Same order as onopen. The proactive vision consent matters most: the
+        // backend still holds the previous controller's value, and this page
+        // registers its own screen capture just below.
+        if (window.appSettings) syncProactiveVisionConsent();
+        var pendingLanguageClear = S._conversationLanguageClearPending;
+        if (pendingLanguageClear && pendingLanguageClear.characterName === getWebSocketLanlanName()) {
+            _syncClearedLanguageToBackend(
+                getConversationLanguageForCurrentCharacter(),
+                pendingLanguageClear.characterName
+            );
+        } else {
+            S._conversationLanguageClearPending = null;
+            // Unlike onopen: the backend still renders in the previous
+            // controller's page language until this page's next start_session.
+            _syncRenderLanguageToBackend(getConversationLanguageForCurrentCharacter());
+        }
+        void _sendVisitBind(socket);
+        _syncVmcStateOnConnect();
+        // A game may have started or ended while this page was read-only.
+        syncGameWindowStateOnWsConnect();
+        if (!announceCaptureBridgeStatus(socket)) reannounceCaptureBridgeWhenReady(socket, 0);
+        if (window.appAudioCapture && typeof window.appAudioCapture.sendVoiceInputControlState === 'function') {
+            window.appAudioCapture.sendVoiceInputControlState(true);
+        }
+        // The goodbye state is deliberately not sent, unlike onopen. This page's
+        // goodbye state dates from before it was read-only (or from its own idle
+        // timer): the previous controller may have called the character back
+        // since, and sending it would put her back to sleep for everyone. The
+        // backend keeps the state the previous controller left.
+    };
 
     // ========================  Export module  ========================
     window.appWebSocket = mod;

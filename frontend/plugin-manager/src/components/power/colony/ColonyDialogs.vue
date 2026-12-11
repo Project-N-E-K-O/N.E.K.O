@@ -12,7 +12,7 @@
     <p>{{ t('power.colony.partText') }}</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon data-testid="colony-part-error" />
     <template #footer>
-      <el-button @click="emit('closePart')">{{ t('common.cancel') }}</el-button>
+      <el-button text @click="emit('closePart')">{{ t('common.cancel') }}</el-button>
       <el-button type="danger" :loading="busy === 'part'" data-testid="colony-part-confirm" @click="emit('part')">{{ t('power.colony.part') }}</el-button>
     </template>
   </el-dialog>

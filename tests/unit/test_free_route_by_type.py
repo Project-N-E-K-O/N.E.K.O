@@ -40,7 +40,7 @@ from utils.tts.native_voice_registry import is_free_lanlan_app_route, is_free_la
 pytestmark = pytest.mark.unit
 
 _FREE_TTS_URL = "wss://www.lanlan.tech/tts"  # what the StepFun-protocol TTS paths rewrite
-_STEP_TTS_URL = "wss://api.stepfun.com/v1/realtime/audio?model=step-tts-2"
+_STEP_TTS_URL = "wss://api.stepfun.com/v1/realtime/audio?model=stepaudio-3-tts"
 _FREE_PROFILE_URLS = (
     DEFAULT_CORE_API_PROFILES["free"]["CORE_URL"],
     DEFAULT_ASSIST_API_PROFILES["free"]["OPENROUTER_URL"],

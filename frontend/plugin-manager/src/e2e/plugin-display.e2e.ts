@@ -92,7 +92,7 @@ for (const kind of ['static', 'hosted-tsx', 'legacy'] as const) {
   })
 }
 
-test('detail panel requests use the shared host and navigation cancels an open prompt', async ({ page }) => {
+test('detail panel requests use the shared host and leaving the page closes an open prompt', async ({ page }) => {
   const frame = await fixture(page, 'static', true)
   await frame.getByRole('button', { name: 'Focus', exact: true }).click()
   await page.getByTestId('display-confirm').click()
@@ -101,12 +101,14 @@ test('detail panel requests use the shared host and navigation cancels an open p
   await expect(page.locator('.app-sidebar')).toBeVisible()
   await frame.getByRole('button', { name: 'Fullscreen', exact: true }).click()
   await expect(page.getByRole('dialog')).toBeVisible()
-  // A plugin can navigate to logs while another async operation has a display
-  // prompt open. Keep the SPA mounted so cancellation must reach its document.
+  // A plugin can navigate to logs (another page: the panel goes away with this one) while another
+  // async operation has a display prompt open.
   await frame.locator('body').evaluate(() => parent.postMessage({ type: 'neko-hosted-surface-open-logs' }, location.origin))
+  await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/dev/plugin/display_demo?tab=logs`)
   await expect(page.getByRole('dialog')).toBeHidden()
-  await expect(frame.locator('#status')).toHaveText('cancelled')
+  await expect(page.locator('iframe')).toHaveCount(0)
   await expect(page.locator('.app-sidebar')).toBeVisible()
+  expect(await page.evaluate(() => !!document.fullscreenElement)).toBe(false)
 })
 
 // Host-only regressions run once; the client matrix above covers both adapters.

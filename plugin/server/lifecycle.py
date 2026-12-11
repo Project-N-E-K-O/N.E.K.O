@@ -20,6 +20,10 @@ from plugin.server.application.plugins import PluginLifecycleService, PluginRegi
 from plugin.server.application.plugins.capability_analysis_service import (
     schedule_analysis_many,
 )
+from plugin.server.application.plugins.gc import (
+    PluginGarbageCollector,
+    reclaim_untracked_generations_sync,
+)
 from plugin.server.application.plugins.hot_reload_service import hot_reload_service
 from plugin.server.application.plugins.layout_migration import migrate_legacy_plugin_layout
 from plugin.server.application.plugins.operation_lock import (
@@ -143,6 +147,8 @@ class ServerLifecycleService:
         # embedded server answers HTTP before then (agent_server starts the
         # lifecycle only when user plugins are switched on), with an empty registry.
         self._running = False
+        self._host_state_ready = True
+        self._host_state_no_legacy_files = False
 
     @property
     def running(self) -> bool:
@@ -528,6 +534,37 @@ class ServerLifecycleService:
     async def _migrate_layout_and_reconcile_install_sources(self) -> None:
         """Run startup layout mutations under the shared plugin operation lock."""
 
+        # Recover untracked .g/<8hex>/<plugin_id> generations BEFORE
+        # migrate_legacy_plugin_layout() runs so existing .g/ generations on disk
+        # are registered in HostStateStore before flat legacy directories can
+        # collide with or overwrite them.
+        if self._host_state_ready:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+
+            try:
+                store = get_host_state_store()
+            except Exception:
+                store = None
+            pending_reclaim = (
+                store.consume_untracked_generation_reclaim_pending()
+                if store is not None
+                else False
+            )
+            if self._host_state_no_legacy_files or pending_reclaim:
+                try:
+                    reclaimed = await asyncio.to_thread(reclaim_untracked_generations_sync)
+                    if reclaimed:
+                        logger.warning(
+                            "reclaimed untracked .g generations after host state reset: {}",
+                            list(reclaimed),
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "startup untracked generation reclaim failed: err_type={}, err={}",
+                        type(exc).__name__,
+                        str(exc),
+                    )
+
         try:
             migration_result = await migrate_legacy_plugin_layout()
             if migration_result.migrated:
@@ -553,6 +590,28 @@ class ServerLifecycleService:
                 str(exc),
             )
             return
+
+        # Drain deferred pending_gc entries and sweep orphaned .g/.v dirs BEFORE
+        # StartupReconciler scans disk so uninstalled generations never linger.
+        if not self._host_state_ready:
+            logger.warning(
+                "skipping startup plugin garbage collection because host state import/load failed or was deferred"
+            )
+        else:
+            try:
+                gc_report = await asyncio.to_thread(PluginGarbageCollector().run)
+                if gc_report.total_deleted:
+                    logger.info(
+                        "startup plugin garbage collection completed: deleted={}, pending_failed={}",
+                        gc_report.total_deleted,
+                        len(gc_report.pending_gc_failed),
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "startup plugin garbage collection failed: err_type={}, err={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
 
         # In embedded-agent mode the HTTP lifespan starts before the
         # externally managed plugin lifecycle. Its install-source manager has
@@ -583,6 +642,12 @@ class ServerLifecycleService:
         # would make every delivery-path start a no-op for the new run.
         async with _held(self._delivery_path_lock):
             self._delivery_path_shutting_down = False
+        from plugin.core.shared_host import get_shared_host_manager
+
+        # Reopen the shared host manager BEFORE lifting the plugin-operation gate
+        # (with no intervening await) so manual starts during restart keep
+        # returning retryable 409 instead of 500.
+        get_shared_host_manager().reopen()
         # Reset the plugin-operation gate too: the gate set during shutdown makes start_plugin reject launches,
         # so it must be released after restart or every plugin startup returns 409.
         from plugin.server.application.plugins import lifecycle_service as _lifecycle_module
@@ -594,10 +659,49 @@ class ServerLifecycleService:
         record_coverage_start()
         # Keeps last uses past audit rotation and lost entries (usage_summary.json).
         start_summary_saver()
+        # Ensure plugin_host_state.json is imported from legacy files (or loaded)
+        # once before switch_store.load() and StartupReconciler run.
+        self._host_state_ready = True
+        self._host_state_no_legacy_files = False
+        try:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+            from plugin.server.infrastructure.legacy_host_state_import import (
+                ensure_imported_or_load,
+            )
+
+            store = get_host_state_store()
+            store_path = getattr(store, "path", None)
+            existed_before_import = bool(
+                store_path is not None and store_path.exists()
+            )
+            import_result = await asyncio.to_thread(
+                ensure_imported_or_load, store
+            )
+            import_status = getattr(import_result, "status", None)
+            if import_status == "corrupt_locked":
+                self._host_state_ready = False
+            elif not existed_before_import and import_status in {
+                "no_legacy_files",
+                "imported",
+            }:
+                self._host_state_no_legacy_files = True
+        except Exception as exc:
+            self._host_state_ready = False
+            if getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE":
+                logger.warning(
+                    "host state legacy import deferred at startup due to maintenance mode: {}",
+                    exc,
+                )
+            else:
+                logger.error(
+                    "host state legacy import/load failed at startup: err_type={}, err={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
         # Load the master switch's host setting before anything asks for it;
         # checks only ever read the cached value.
         from plugin.server.infrastructure.permission_switch import switch_store
-        switch_store.load()
+        await asyncio.to_thread(switch_store.load)
         from plugin.core.capability_policy import startup_notices
         for notice in startup_notices():
             logger.warning("{}", notice)
@@ -620,18 +724,9 @@ class ServerLifecycleService:
         # second message plane anywhere else.
         await _ensure_plugin_router_started()
 
-        try:
-            cleaned_profiles = await self._plugin_lifecycle_service.retry_deferred_profile_cleanup()
-            if cleaned_profiles:
-                logger.info("retried deferred package profile cleanup: cleaned={}", cleaned_profiles)
-        except Exception as exc:
-            logger.warning(
-                "deferred package profile cleanup retry failed at startup: err_type={}, err={}",
-                type(exc).__name__,
-                str(exc),
-            )
-
         await self.ensure_delivery_path_started()
+
+        self._install_shared_host_migration_handler()
 
         await self._refresh_registry_and_start_autostart_plugins()
         logger.debug("bus subscription manager started")
@@ -901,6 +996,41 @@ class ServerLifecycleService:
 
         return failed
 
+    def _install_shared_host_migration_handler(self) -> None:
+        """Connect shared-worker watchdog demotion & crash recovery to PluginLifecycleService."""
+        from plugin.core.shared_host import get_shared_host_manager
+
+        async def _migrate_plugin(
+            plugin_id: str,
+            reason: str,
+            *,
+            host_instance_id: str | None = None,
+        ) -> None:
+            from plugin.server.application.plugins import lifecycle_service as _lifecycle_mod
+
+            if getattr(_lifecycle_mod, "_operations_shutting_down", False):
+                return
+            logger.warning(
+                "Migrating/recovering shared plugin '{}' due to '{}'",
+                plugin_id,
+                reason,
+            )
+            try:
+                await self._plugin_lifecycle_service.reload_plugin(
+                    plugin_id,
+                    only_if_running=True,
+                    expected_host_instance_id=host_instance_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Shared plugin migration failed for '{}' ({}): {}",
+                    plugin_id,
+                    reason,
+                    exc,
+                )
+
+        get_shared_host_manager().set_migration_handler(_migrate_plugin)
+
     async def _shutdown_hosts(self) -> bool:
         hosts_snapshot = self._get_plugin_hosts_snapshot()
         if not hosts_snapshot:
@@ -1024,10 +1154,23 @@ class ServerLifecycleService:
             await permission_push_service.stop()
 
         async def _stop_hosts():
+            had_host_errors = False
             try:
-                return await self._shutdown_hosts()
+                had_host_errors = await self._shutdown_hosts()
             finally:
+                try:
+                    from plugin.core.shared_host import get_shared_host_manager
+
+                    mgr = get_shared_host_manager()
+                    mgr.set_migration_handler(None)
+                    settled = await mgr.shutdown_all(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                    if settled is False:
+                        had_host_errors = True
+                except Exception as exc:
+                    had_host_errors = True
+                    logger.warning("failed to stop shared worker pools: {}", exc)
                 hosts_stopped.set()
+            return had_host_errors
 
         parallel_tasks = {
             "metrics": asyncio.create_task(_stop_metrics()),

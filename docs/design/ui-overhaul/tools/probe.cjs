@@ -11,7 +11,8 @@ const path = require('path');
 const fs = require('fs');
 const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
 
-const BASE = 'http://127.0.0.1:48911';
+// 开发后端的地址；后端跑在别的端口（或是给工作区单独起的）时用 NEKO_UI_BASE 指过去
+const BASE = process.env.NEKO_UI_BASE || 'http://127.0.0.1:48911';
 const outDir = process.argv[2];
 const plan = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 const seedAll = JSON.parse(fs.readFileSync(require("path").join(__dirname, "ls-seed.json"), 'utf8'));
@@ -70,7 +71,7 @@ async function installShell(page, shell) {
       if (item.injectCompact && url.pathname === item.url.split('?')[0] && req.resourceType() === 'document') {
         const resp = await route.fetch();
         let body = await resp.text();
-        body = body.replace('<body class="subtitle-web-host"', '<body class="subtitle-web-host" data-initial-chat-surface-mode="compact"');
+        body = body.replace(/<body class="([^"]*subtitle-web-host[^"]*)"(?![^>]*data-initial-chat-surface-mode)/, '<body class="$1" data-initial-chat-surface-mode="compact"');
         return route.fulfill({ response: resp, body });
       }
       return route.continue();

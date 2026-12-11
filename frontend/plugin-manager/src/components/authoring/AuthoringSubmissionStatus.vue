@@ -2,13 +2,25 @@
   <div class="authoring-submission-status">
     <el-alert v-if="actionError" :title="actionError" type="error" :closable="false" show-icon />
     <div class="authoring-submission-state">
-      <el-tag size="small" :type="STATE_TAG_TYPES[phase]">{{ t(`authoring.${STATE_LABELS[phase]}`) }}</el-tag>
+      <span
+        class="authoring-submission-phase"
+        :class="`authoring-submission-phase--${STATE_TAG_TYPES[phase]}`"
+      >
+        <span class="authoring-submission-phase__dot" aria-hidden="true" />
+        <span>{{ t(`authoring.${STATE_LABELS[phase]}`) }}</span>
+      </span>
       <span v-if="stateDetail" class="authoring-muted authoring-small">{{ stateDetail }}</span>
-      <a v-if="submissionUrl" class="authoring-small" href="#" @click.prevent="openExternalUrl(submissionUrl)">{{
-        t('authoring.submissionOpenOnMarket')
-      }}</a>
+      <a
+        v-if="submissionUrl"
+        class="authoring-submission-link authoring-small"
+        href="#"
+        @click.prevent="openExternalUrl(submissionUrl)"
+        >{{ t('authoring.submissionOpenOnMarket') }}</a
+      >
     </div>
-    <p v-if="progressDescription" class="authoring-muted authoring-small">{{ progressDescription }}</p>
+    <p v-if="progressDescription" class="authoring-muted authoring-small authoring-submission-desc">
+      {{ progressDescription }}
+    </p>
     <el-alert
       v-if="feedbackCount"
       :title="t('authoring.submissionFeedbackPending', { count: feedbackCount })"
@@ -16,21 +28,25 @@
       :closable="false"
       show-icon
     >
-      <a v-if="submissionUrl" href="#" @click.prevent="openExternalUrl(submissionUrl)">{{
-        t('authoring.submissionOpenFeedback')
-      }}</a>
+      <a
+        v-if="submissionUrl"
+        class="authoring-submission-link"
+        href="#"
+        @click.prevent="openExternalUrl(submissionUrl)"
+        >{{ t('authoring.submissionOpenFeedback') }}</a
+      >
     </el-alert>
 
     <!-- A new revision: the pushed HEAD, a new zone or new tags, with a note for the reviewer. -->
     <div v-if="revising" class="authoring-submission-revision">
-      <p class="authoring-small">
+      <p class="authoring-small authoring-submission-revision__summary">
         {{
           codeChanged
             ? t('authoring.submissionRevisionCode', { head: shortCommit(pushedHead!), current: shortCommit(submittedCommit) })
             : t('authoring.submissionRevisionSameCode')
         }}
       </p>
-      <el-form label-position="top" size="small" @submit.prevent>
+      <el-form label-position="top" class="authoring-submission-revision__form" @submit.prevent>
         <AuthoringSubmissionMetadata
           v-model:zone-slug="zoneSlug"
           v-model:tags="tags"
@@ -71,9 +87,16 @@
         >
           {{ t('authoring.submissionRevisionSend') }}
         </el-button>
-        <el-button :disabled="acting" @click="revising = false">{{ t('common.cancel') }}</el-button>
+        <el-button text :disabled="acting" @click="revising = false">{{ t('common.cancel') }}</el-button>
       </template>
-      <el-button v-if="withdrawable" :icon="CircleClose" :disabled="acting" @click="confirmWithdraw">
+      <el-button
+        v-if="withdrawable"
+        type="danger"
+        class="authoring-submission-withdraw"
+        :icon="CircleClose"
+        :disabled="acting"
+        @click="confirmWithdraw"
+      >
         {{ t('authoring.submissionWithdraw') }}
       </el-button>
     </div>
@@ -266,15 +289,86 @@ async function confirmWithdraw() {
 .authoring-submission-status {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-3);
 }
+
 .authoring-submission-state {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-2) var(--nk-s-3);
 }
+
+.authoring-submission-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  font: 500 var(--nk-fs-sm) / 1.35 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.authoring-submission-phase__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
+.authoring-submission-phase--success {
+  color: var(--nk-ok);
+}
+
+.authoring-submission-phase--warning {
+  color: var(--nk-warn);
+}
+
+.authoring-submission-phase--danger {
+  color: var(--nk-danger);
+}
+
+.authoring-submission-phase--info {
+  color: var(--nk-primary-ink);
+}
+
+.authoring-submission-link {
+  color: var(--nk-primary-ink);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.authoring-submission-link:hover {
+  text-decoration: underline;
+}
+
+.authoring-submission-desc {
+  margin: 0;
+}
+
+.authoring-submission-revision {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
 .authoring-submission-revision p {
   margin: 0;
+}
+
+.authoring-submission-revision__summary {
+  color: var(--nk-ink);
+}
+
+.authoring-submission-revision__form :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
+}
+
+.authoring-precheck-actions :deep(.el-button.authoring-submission-withdraw),
+.authoring-submission-withdraw.el-button {
+  margin-inline-start: auto;
 }
 </style>

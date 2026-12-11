@@ -1,7 +1,7 @@
 <template>
   <span class="plugin-start-mode">
     <SwitchButton class="plugin-start-mode__icon" aria-hidden="true" />
-    <span>{{ t('plugins.autoStart') }}</span>
+    <span class="nk-capbox">{{ t('plugins.autoStart') }}</span>
   </span>
 </template>
 
@@ -16,17 +16,17 @@ const { t } = useI18n()
 .plugin-start-mode {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--nk-s-1);
   min-width: 0;
   max-width: 100%;
   min-height: var(--plugin-card-control-height, 22px);
-  padding: 1px 6px;
-  border: 1px solid color-mix(in srgb, var(--el-color-primary) 35%, var(--surface-border));
-  border-radius: var(--radius-chip);
-  background: color-mix(in srgb, var(--el-color-primary) 5%, var(--surface-card));
-  color: color-mix(in srgb, var(--el-color-primary) 50%, var(--el-text-color-primary));
-  font-size: 0.75rem;
-  line-height: 1.4;
+  padding: 1px var(--nk-s-2);
+  border: 1px solid color-mix(in srgb, var(--nk-primary) 35%, var(--nk-card-edge));
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink);
+  font: 500 var(--nk-fs-xs) / 1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
 }
 
 .plugin-start-mode__icon {

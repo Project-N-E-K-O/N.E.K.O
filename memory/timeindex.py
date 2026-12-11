@@ -191,35 +191,58 @@ def _supports_json1(engine) -> bool:
             _json1_supported = False
     return _json1_supported
 
-_LEGACY_PROACTIVE_ACTION_NOTE_PATTERNS = tuple(
-    re.compile(pattern)
-    for pattern in (
-        r'\[给[^\r\n]+放了《[^\r\n]+》— [^\r\n]+\]',
-        r'\[給[^\r\n]+放了《[^\r\n]+》— [^\r\n]+\]',
-        r'\[Played for [^\r\n]+: "[^\r\n]+" by [^\r\n]+\]',
-        r"\[[^\r\n]+に再生した曲：『[^\r\n]+』— [^\r\n]+\]",
-        r"\[[^\r\n]+에게 재생한 곡: 《[^\r\n]+》 — [^\r\n]+\]",
-        r"\[Для [^\r\n]+: «[^\r\n]+» — [^\r\n]+\]",
-        r'\[Reprodujo para [^\r\n]+: "[^\r\n]+" de [^\r\n]+\]',
-        r'\[Tocou para [^\r\n]+: "[^\r\n]+" de [^\r\n]+\]',
-        r"\[给[^\r\n]+分享了表情包：《[^\r\n]+》（来自 [^\r\n]+）\]",
-        r"\[給[^\r\n]+分享了梗圖：《[^\r\n]+》（來自 [^\r\n]+）\]",
-        r'\[Sent [^\r\n]+ a meme: "[^\r\n]+" \(from [^\r\n]+\)\]',
-        r"\[[^\r\n]+に送ったスタンプ：『[^\r\n]+』（[^\r\n]+ より）\]",
-        r"\[[^\r\n]+에게 보낸 짤: 《[^\r\n]+》 \([^\r\n]+ 출처\)\]",
-        r"\[Отправлено для [^\r\n]+: «[^\r\n]+» \(из [^\r\n]+\)\]",
-        r'\[Envió a [^\r\n]+ un meme: "[^\r\n]+" \(de [^\r\n]+\)\]',
-        r'\[Enviou a [^\r\n]+ um meme: "[^\r\n]+" \(de [^\r\n]+\)\]',
-        r"\[给[^\r\n]+分享了《[^\r\n]+》（来自 [^\r\n]+）\]",
-        r"\[給[^\r\n]+分享了《[^\r\n]+》（來自 [^\r\n]+）\]",
-        r'\[Shared with [^\r\n]+: "[^\r\n]+" \(from [^\r\n]+\)\]',
-        r"\[[^\r\n]+にシェアした内容：『[^\r\n]+』（[^\r\n]+ より）\]",
-        r"\[[^\r\n]+에게 공유한 내용: 《[^\r\n]+》 \([^\r\n]+ 출처\)\]",
-        r"\[Поделено для [^\r\n]+: «[^\r\n]+» \(из [^\r\n]+\)\]",
-        r'\[Compartió con [^\r\n]+: "[^\r\n]+" \(de [^\r\n]+\)\]',
-        r'\[Compartilhou com [^\r\n]+: "[^\r\n]+" \(de [^\r\n]+\)\]',
-    )
+_LEGACY_PROACTIVE_ACTION_NOTE_DELIMITERS: tuple[tuple[str, str, str, str], ...] = (
+    ("[给", "放了《", "》— ", "]"),
+    ("[給", "放了《", "》— ", "]"),
+    ("[Played for ", ': "', '" by ', "]"),
+    ("[", "に再生した曲：『", "』— ", "]"),
+    ("[", "에게 재생한 곡: 《", "》 — ", "]"),
+    ("[Для ", ": «", "» — ", "]"),
+    ("[Reprodujo para ", ': "', '" de ', "]"),
+    ("[Tocou para ", ': "', '" de ', "]"),
+    ("[给", "分享了表情包：《", "》（来自 ", "）]"),
+    ("[給", "分享了梗圖：《", "》（來自 ", "）]"),
+    ("[Sent ", ' a meme: "', '" (from ', ")]"),
+    ("[", "に送ったスタンプ：『", "』（", " より）]"),
+    ("[", "에게 보낸 짤: 《", "》 (", " 출처)]"),
+    ("[Отправлено для ", ": «", "» (из ", ")]"),
+    ("[Envió a ", ' un meme: "', '" (de ', ")]"),
+    ("[Enviou a ", ' um meme: "', '" (de ', ")]"),
+    ("[给", "分享了《", "》（来自 ", "）]"),
+    ("[給", "分享了《", "》（來自 ", "）]"),
+    ("[Shared with ", ': "', '" (from ', ")]"),
+    ("[", "にシェアした内容：『", "』（", " より）]"),
+    ("[", "에게 공유한 내용: 《", "》 (", " 출처)]"),
+    ("[Поделено для ", ": «", "» (из ", ")]"),
+    ("[Compartió con ", ': "', '" (de ', ")]"),
+    ("[Compartilhou com ", ': "', '" (de ', ")]"),
 )
+
+
+def _matches_legacy_proactive_action_note(note: str) -> bool:
+    """Return whether a single-line tail matches any legacy proactive action note template.
+
+    Uses linear delimiter lookup instead of multi-wildcard regexes so pathological
+    long assistant lines cannot trigger quadratic or cubic regex backtracking.
+    """
+    if not (note.startswith("[") and note.endswith("]")) or "\r" in note or "\n" in note:
+        return False
+    note_len = len(note)
+    for prefix, sep1, sep2, suffix in _LEGACY_PROACTIVE_ACTION_NOTE_DELIMITERS:
+        if not (note.startswith(prefix) and note.endswith(suffix)):
+            continue
+        body_start = len(prefix)
+        body_end = note_len - len(suffix)
+        if body_end - body_start < len(sep1) + len(sep2) + 3:
+            continue
+        body = note[body_start:body_end]
+        first_sep = body.find(sep1, 1)
+        if first_sep < 0:
+            continue
+        second_sep = body.rfind(sep2, first_sep + len(sep1) + 1, len(body) - 1)
+        if second_sep >= 0:
+            return True
+    return False
 
 
 def _strip_legacy_proactive_action_note(content: str) -> str:
@@ -227,7 +250,7 @@ def _strip_legacy_proactive_action_note(content: str) -> str:
     trimmed = content.rstrip()
     visible, separator, final_line = trimmed.rpartition("\n")
     note = final_line.strip() if separator else trimmed
-    if any(pattern.fullmatch(note) for pattern in _LEGACY_PROACTIVE_ACTION_NOTE_PATTERNS):
+    if _matches_legacy_proactive_action_note(note):
         return visible.rstrip() if separator else ""
     return content
 

@@ -106,7 +106,6 @@ from datetime import datetime, timezone  # noqa
 from config import (
     EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
     MAIN_SERVER_PORT,
-    MONITOR_SERVER_PORT,
     USER_NOTIFICATION_ERROR_MAX_CHARS,
     USER_PLUGIN_BASE,
 )  # noqa

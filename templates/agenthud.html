@@ -9,6 +9,9 @@
     <link rel="stylesheet" href="/static/css/index.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/agent-plugin-views.css?v={{ static_asset_version }}">
+    <!-- 任务悬浮窗用样式库的控件和变量；它自己的样式要排在样式库后面 -->
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/agent-task-hud.css?v={{ static_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <style>
         html.agent-hud-standalone-page,
@@ -18,27 +21,12 @@
             background: transparent !important;
             overflow: hidden;
         }
-        /* AgentHUD 独立窗口：复用 common-ui-hud.js 的样式 */
+        /* AgentHUD 独立窗口：悬浮窗的面板铺满窗口（static/css/agent-task-hud.css 最后一节）。
+           拖拽交给 Electron 原生窗口区域处理：面板标题那一行是拖动区，里面的按钮不是。 */
         #agent-hud-root {
             width: 100%; height: 100%;
         }
-        /* 独立 AgentHUD 窗口：拖拽交给 Electron 原生窗口区域处理。 */
         body.agent-hud-standalone-page #agent-task-hud {
-            -webkit-app-region: no-drag;
-        }
-        body.agent-hud-standalone-page #agent-task-hud-header {
-            -webkit-app-region: drag;
-            cursor: grab;
-        }
-        body.agent-hud-standalone-page #agent-task-hud-header:active {
-            cursor: grabbing;
-        }
-        body.agent-hud-standalone-page #agent-task-list,
-        body.agent-hud-standalone-page #agent-task-list *,
-        body.agent-hud-standalone-page #agent-task-hud-minimize,
-        body.agent-hud-standalone-page #agent-task-hud-cancel,
-        body.agent-hud-standalone-page .task-card,
-        body.agent-hud-standalone-page .task-card * {
             -webkit-app-region: no-drag;
         }
     </style>
@@ -51,7 +39,10 @@
 
     <!-- 加载 AgentHUD 组件 -->
     <script src="/static/neko-tooltip.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
+    <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
     <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>

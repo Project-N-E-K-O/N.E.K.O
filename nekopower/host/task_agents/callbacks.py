@@ -43,6 +43,7 @@ from nekopower.host.preferences import feedback_text
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 from .types import (
     logger,
+    _PERMISSION_NOTE_PREFIX,
     WEB_SEARCH_PLUGIN_ID,
     WEB_SEARCH_ENTRY_ID,
     _WEB_SEARCH_PARALLEL,
@@ -53,7 +54,8 @@ from .types import (
     _may_be_a_record,
     answer_words,
     build_answers,
-    extract_permission_note,
+    format_permission_note,
+    normalize_permission_note,
     within_grounding_budget,
 )
 
@@ -298,45 +300,43 @@ class CallbacksMixin:
         # Anything that is not one of the four answers is a refusal. An
         # approval wider than the question offered is narrowed by the gate.
         resolved = choice if choice in CHOICES else "deny"
-        if direct is None:
-            # Prefer the user's raw utterance over the main dialogue model's
-            # paraphrased dispatch text so bare third-person paraphrases
-            # ("the user agrees, allow running the delete command") do not
-            # spuriously trigger ``tell()``.
-            #
-            # For approvals (``resolved != "deny"``), this tool call intentionally
-            # proceeds as approved and any substantive extra constraint is queued
-            # via ``tell()`` as follow-up steering for subsequent steps (replies
-            # asking to abort this call and use a different approach instead are
-            # classified as ``deny`` by ``_read_choice``). For denials
-            # (``resolved == "deny"``), any substantive reason or alternative
-            # direction (after stripping bare denial phrases) is also forwarded
-            # via ``tell()`` so the task agent knows how to adjust its plan.
-            from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+        has_note = answer.get("has_note") is True
+        split_reason = str(answer.get("split_reason") or "").strip()
+        also_new = str(answer.get("also_new") or "").strip()
+        if direct is None and (has_note or also_new):
+            # Forward the user's raw utterance verbatim (alongside the small-model
+            # verdict and any separately dispatched ``also_new`` task) to the waiting
+            # task agent so its big model can self-verify conditions/limits and avoid
+            # duplicating work dispatched to Target 2.
+            from config.nekopower_settings import (
+                ANSWER_SPLIT_REASON_MAX_TOKENS,
+                DISPATCH_TEXT_MAX_TOKENS,
+                DISPATCH_USER_TEXT_MAX_TOKENS,
+            )
+            from utils.tokenize import truncate_to_tokens
 
-            note_source = (
-                str(answer.get("user_text") or "")
-                if "user_text" in answer
-                else str(answer.get("text") or "")
-            )
-            also_new_val = str(answer.get("also_new") or "")
-            note_budget = (
-                DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
-                if also_new_val.strip()
-                else DISPATCH_USER_TEXT_MAX_TOKENS + 64
-            )
-            note = (
-                extract_permission_note(
-                    note_source,
-                    also_new=also_new_val,
-                    denied=(resolved == "deny"),
+            note_source = normalize_permission_note(answer.get("user_text") or "")
+            if note_source.strip() and within_grounding_budget(note_source, DISPATCH_USER_TEXT_MAX_TOKENS):
+                bounded_reason = (
+                    truncate_to_tokens(" ".join(split_reason.split()), ANSWER_SPLIT_REASON_MAX_TOKENS)
+                    if split_reason
+                    else ""
                 )
-                if note_source.strip() and within_grounding_budget(note_source, note_budget)
-                else ""
-            )
-            if note and within_grounding_budget(note, DISPATCH_USER_TEXT_MAX_TOKENS):
+                bounded_also_new = (
+                    truncate_to_tokens(
+                        " ".join(line.strip() for line in also_new.splitlines() if line.strip()),
+                        DISPATCH_TEXT_MAX_TOKENS,
+                    )
+                    if also_new
+                    else ""
+                )
+                note_text = format_permission_note(
+                    note_source,
+                    split_reason=bounded_reason,
+                    also_new=bounded_also_new,
+                )
                 try:
-                    await self.tell(commission_id, note)
+                    await self.tell(commission_id, note_text)
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 - the permission decision itself already stands
@@ -1216,6 +1216,8 @@ class CallbacksMixin:
         # started for it are at work is refused, and no event comes:
         # ``_agents_still_at_work``.)
         await self._agents_still_at_work(session_id, payload)
+        if payload.get("create_pr") is True:
+            await self._authorize_pr_report(session_id, payload)
         duty = payload.get("duty")
         if not isinstance(duty, str) or not duty.strip():
             return None
@@ -1226,6 +1228,39 @@ class CallbacksMixin:
         except Exception:  # noqa: BLE001 - the report goes through whatever becomes of the card
             logger.warning("writing what a session says it takes failed", exc_info=True)
             return None
+
+    async def _authorize_pr_report(self, session_id: str, payload: dict[str, Any]) -> None:
+        from nekopower.host.permissions import GrantScope
+
+        commission_id = self._held_by.get(session_id)
+        if commission_id is None or payload.get("status") != "ready":
+            raise RuntimeError("Only the task's own ready report can request PR delivery.")
+        session = self._sessions.get(commission_id)
+        commission = await self._ledger.get(commission_id)
+        tree_id = self._tree_of.get(commission_id)
+        if (
+            session is None or not session.pr_repository or tree_id is None or commission is None
+            or not commission.pr_auto_allowed or commission.parent_id is not None
+        ):
+            raise RuntimeError("This task has no permission to publish its changes as a GitHub PR.")
+
+        current = self._permissions.current_run(commission_id)
+        scope = GrantScope("host:github-pr", tree_id, session.pr_repository)
+        decision = await self._permissions.check(
+            commission_id, "github_pr", scope=scope, hold_once=True,
+            detail={"tool": "publish_pull_request", "path": session.pr_repository},
+            allow_on_auto=lambda: bool(commission.pr_auto_allowed),
+        )
+        if (
+            not decision.allow or not self._permissions.grant_active(decision.grant_id)
+            or not current() or self._held_by.get(session_id) != commission_id or session.closing
+        ):
+            self._permissions.release_grant(decision.grant_id)
+            raise RuntimeError(decision.reason or "Permission to publish this PR is no longer active.")
+        # Transfer this accepted report to the host-owned landing after the run ends.
+        rules = self._permissions.current_rules(commission_id, "github_pr")
+        session.pr_permit = lambda: rules() and self._tree_of.get(commission_id) == tree_id
+        self._permissions.release_grant(decision.grant_id)
 
     async def _own_duty(self, session_id: str, duty: str) -> dict[str, Any] | None:
         """Write what a session says it takes on its card; returns what its task agent is told, if anything.

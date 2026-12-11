@@ -410,8 +410,7 @@
                         break;
                     }
                     case 'yui_guide_set_chat_cursor':
-                    case 'yui_guide_drag_chat_cursor':
-                    case 'yui_guide_arc_chat_cursor': {
+                    case 'yui_guide_drag_chat_cursor': {
                         if (!I.isStandaloneChatPage() || !document.body) break;
                         var cursorRunId = I.getYuiGuidePcOverlayRunIdFromMessage(event.data);
                         relayYuiGuideChatCommand(Object.assign({}, event.data, {

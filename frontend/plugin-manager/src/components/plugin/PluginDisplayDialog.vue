@@ -12,7 +12,7 @@
     width="min(440px, calc(100vw - 32px))"
     @update:model-value="onVisibilityChange"
   >
-    <p>
+    <p class="display-dialog__body">
       {{
         t(
           `plugins.display.${confirmation?.mode === 'fullscreen' ? 'fullscreenBody' : 'focusBody'}`,
@@ -21,7 +21,7 @@
       }}
     </p>
     <template #footer>
-      <el-button :disabled="applying" data-testid="display-cancel" @click="decline">{{
+      <el-button text :disabled="applying" data-testid="display-cancel" @click="decline">{{
         t('common.cancel')
       }}</el-button>
       <el-button type="primary" :loading="applying" data-testid="display-confirm" @click="confirm">
@@ -45,3 +45,11 @@ function onVisibilityChange(value: boolean) {
   if (!value) decline()
 }
 </script>
+
+<style scoped>
+.display-dialog__body {
+  margin: 0;
+  color: var(--nk-ink-2);
+  line-height: 1.6;
+}
+</style>

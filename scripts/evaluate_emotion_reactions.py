@@ -223,12 +223,17 @@ async def run_variant(emotion, sample, model_config, prompt, budget):
         with patch.object(emotion.random, "choice", choose):
             return real_response(*args, **kwargs)
 
+    from main_routers import terminal_control
+
+    def capture_mirror_emotion(lanlan_name, emo, conf):
+        if lanlan_name == "evaluation":
+            avatar_queue.put({"data": {"type": "emotion", "emotion": emo, "confidence": conf}})
+
     start = time.perf_counter()
     with ExitStack() as stack:
         replacements = {
             "get_config_manager": lambda: ReadOnlyConfig(),
             "_validate_local_mutation_request": lambda request: None,
-            "get_sync_message_queue": lambda: {"evaluation": avatar_queue},
             "_resolve_emotion_prompt_language": lambda *args: sample["language"],
             "get_outward_emotion_analysis_prompt": lambda *args: prompt,
             "EMOTION_ANALYSIS_MAX_TOKENS": budget,
@@ -237,6 +242,7 @@ async def run_variant(emotion, sample, model_config, prompt, budget):
         }
         for name, value in replacements.items():
             stack.enter_context(patch.object(emotion, name, value))
+        stack.enter_context(patch.object(terminal_control, "mirror_emotion", capture_mirror_emotion))
         stack.enter_context(patch.object(file_utils, "robust_json_loads", parse))
         result = await emotion.emotion_analysis(Request())
     reaction = result.get("reaction")

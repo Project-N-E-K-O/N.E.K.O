@@ -17,7 +17,7 @@ def yarn_action_page(basic_interaction_page: Page):
         shell.id = 'react-chat-window-shell'; shell.className = 'is-minimized';
         Object.assign(shell.style, {position:'fixed',left:'400px',top:'200px',width:'58px',height:'58px'});
         const icon = document.createElement('img'); icon.className = 'react-chat-minimized-icon';
-        icon.src = '/static/assets/neko-idle/chat-minimized-yarn-ball-compact-press-1x.png';
+        icon.src = '/static/assets/neko-idle/chat-minimized-yarn-ball-body.png';
         Object.assign(icon.style, {display:'block',width:'58px',height:'58px'});
         shell.appendChild(icon); overlay.appendChild(shell); document.body.appendChild(overlay);
         window.playPhases = []; window.playResults = []; window.playVisibility = [];
