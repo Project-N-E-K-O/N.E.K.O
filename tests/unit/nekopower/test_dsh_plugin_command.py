@@ -164,7 +164,7 @@ async def test_the_pass_of_the_commands_is_good_for_nothing_else(host: Host) -> 
     async with httpx.AsyncClient(trust_env=False) as client:
         async def asked(path: str, key: str, **headers: str) -> int:
             return (await client.post(
-                base + path, content=b"1\n/here\nlist", headers={"Authorization": f"Bearer {key}", **headers}
+                base + path, content=b"1\n/here\nlist\n.", headers={"Authorization": f"Bearer {key}", **headers}
             )).status_code
 
         assert await asked(PLUGINS_PATH, given) == 200
@@ -177,7 +177,7 @@ async def test_the_pass_of_the_commands_is_good_for_nothing_else(host: Host) -> 
 
 async def test_a_command_whose_dsh_ends_while_it_asks_is_not_carried_out(host: Host) -> None:
     variables = await host.start()
-    parts = iter([b"2\n/here\n", b"remove\nx"])
+    parts = iter([b"2\n/here\n", b"remove\nx\n."])
     answered: list[int] = []
 
     async def receive() -> dict[str, Any]:
@@ -197,8 +197,10 @@ async def test_a_command_whose_dsh_ends_while_it_asks_is_not_carried_out(host: H
 
 
 @pytest.mark.parametrize("body", [
-    # Run without arguments in a directory called so; an argument with a line break; nothing of the kind.
-    b"0\n/work\nremove\ngood", b"1\n/here\nadd\nx", b"2\n/here\nadd", b"/here\nlist", b"", b"-1\n/here",
+    # Run without arguments in a directory called so, and with two empty ones, which a shell drops at the end.
+    b"0\n/work\nremove\ngood\n.", b"2\n/work\nremove\ngood\n\n\n.", b"2\n/work\nremove\ngood",
+    # An argument with a line break; one too few; nothing of the kind.
+    b"1\n/here\nadd\nx\n.", b"2\n/here\nadd\n.", b"/here\nlist", b"", b"-1\n/here\n.", b"1\n/here\nlist",
 ])
 async def test_what_cannot_be_told_apart_is_not_guessed_at(host: Host, body: bytes) -> None:
     variables = await host.start()
@@ -207,6 +209,14 @@ async def test_what_cannot_be_told_apart_is_not_guessed_at(host: Host, body: byt
             variables[PLUGINS_URL_VARIABLE], content=body, headers={"Authorization": f"Bearer {variables[PLUGINS_PASS_VARIABLE]}"}
         )
     assert answer.status_code == 400 and host.asked == []
+
+
+@pytest.mark.parametrize(("body", "asked"), [
+    (b"0\n/here\n.", ("/here", [])), (b"2\n/here\nlist\n\n.", ("/here", ["list", ""])),
+    (b"3\n/a b\nadd\nx y\n\n.\n", ("/a b", ["add", "x y", ""])),
+])
+def test_what_the_script_sends_is_read_as_it_was_meant(body: bytes, asked: tuple[str, list[str]]) -> None:
+    assert plugin_command.parse_request(body) == asked
 
 
 async def test_without_a_host_that_does_it_the_command_is_told_nothing() -> None:

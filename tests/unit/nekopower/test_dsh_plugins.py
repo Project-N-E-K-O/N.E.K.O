@@ -345,6 +345,41 @@ async def test_after_an_update_from_elsewhere_fails_the_contents_are_put_back_to
     assert dsh.manifest()["dependencies"] == {"mine": f"file:{one.as_posix()}"} and dsh.bundles() == ["mine"]
 
 
+@pytest.mark.parametrize("repaired", [True, False], ids=["put-back", "not-to-be-had"])
+async def test_a_copy_from_elsewhere_that_cannot_be_put_back_is_switched_off(
+    dsh: Dsh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repaired: bool
+) -> None:
+    """Its ``package.json`` says it is what it was: only pnpm putting the lockfile's back shows that it is."""
+    manager = dsh.plugin_manager
+    one, two = _directory(tmp_path / "one"), _directory(tmp_path / "two")
+    manager.approve(f"neko-dsh-plugin add 'file:{one}'", "")
+    assert (await manager.serve_command(str(tmp_path), ["add", f"file:{one}"]))[0] == 0
+    if not repaired:
+        (dsh.root() / "no-install").write_text("", encoding="utf-8")
+
+    def refuse(*_args: Any) -> None:
+        raise DshPluginError("dsh_plugin_failed", "no")
+
+    monkeypatch.setattr(manager, "_accept", refuse)
+    manager.approve(f"neko-dsh-plugin add 'file:{two}'", "")
+    assert (await manager.serve_command(str(tmp_path), ["add", f"file:{two}"]))[0] == 1
+    assert dsh.bundles() == (["mine"] if repaired else [])
+
+
+async def test_one_stopped_before_the_list_says_what_was_put_in_its_place_is_put_back_all_the_same(
+    dsh: Dsh, tmp_path: Path
+) -> None:
+    """pnpm replaces what is installed first and writes the list after: stopped in between, only the name tells."""
+    manager = dsh.plugin_manager
+    await dsh.change("install", "good", confirmed=True)
+    saved = await asyncio.to_thread(manager._save)
+    calls = len(dsh.calls())
+    await manager._undo(dsh.root(), saved)
+    assert len(dsh.calls()) == calls
+    await manager._undo(dsh.root(), saved, ["good", "absent"])
+    assert dsh.calls()[-1]["arguments"] == ["install", "--frozen-lockfile"] and dsh.bundles() == ["good"]
+
+
 async def test_an_install_can_be_taken_back_until_it_stands_and_not_after(
     dsh: Dsh, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -907,6 +942,13 @@ async def test_a_directory_that_is_copied_is_added_without_a_registry_when_there
         assert dsh.calls()[-1]["arguments"] == ["add", f"file:{directory}"]
         assert dsh.calls()[-1]["environment"].get("pnpm_config_registry") == named
         assert dsh.listed("mine")["source"] == "local" and dsh.listed("mine")["confirmed"] is True
+
+
+@pytest.mark.parametrize("argument", ["C:mine", "file:C:mine", "link:d:x", "C:"])
+async def test_a_path_on_a_drive_but_from_nowhere_in_particular_is_not_taken(dsh: Dsh, argument: str) -> None:
+    dsh.plugin_manager.approve(f"neko-dsh-plugin add {argument}", str(dsh.root()))
+    code, said = await dsh.plugin_manager.serve_command(str(dsh.root()), ["add", argument])
+    assert code == 1 and "full path" in said and dsh.calls() == []
 
 
 async def test_the_command_says_why_it_did_not_work(dsh: Dsh) -> None:

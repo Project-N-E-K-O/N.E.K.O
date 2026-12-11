@@ -132,7 +132,7 @@ def render_powershell() -> str:
             "  $request.Proxy = $null",
             "  $request.Timeout = -1",
             "  $request.ReadWriteTimeout = -1",
-            "  $lines = @([string]$args.Count, (Get-Location -PSProvider FileSystem).ProviderPath) + @($args)",
+            "  $lines = @([string]$args.Count, (Get-Location -PSProvider FileSystem).ProviderPath) + @($args) + @('.')",
             "  $body = (New-Object Text.UTF8Encoding $false).GetBytes($lines -join \"`n\")",
             "  $stream = $request.GetRequestStream()",
             "  $stream.Write($body, 0, $body.Length)",
@@ -178,7 +178,8 @@ def render_sh() -> str:
             f"  say '{_OUTSIDE.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'",
             "  exit 1",
             "fi",
-            "body=$(echo \"$#\"; pwd; [ \"$#\" = 0 ] || printf '%s\\n' \"$@\")",
+            # The dot at the end keeps the shell from taking empty arguments at the end away with the line breaks.
+            "body=$(echo \"$#\"; pwd; [ \"$#\" = 0 ] || printf '%s\\n' \"$@\"; echo .)",
             # The address is this computer's own: no proxy is asked, and fetching a plugin may take its time.
             "ask() {",
             "  if command -v curl >/dev/null 2>&1; then",
@@ -239,14 +240,18 @@ def write_command(root: Path, *, windows: bool | None = None) -> Path:
 def parse_request(body: bytes) -> tuple[str, list[str]] | None:
     """Return where the command ran and its arguments, from what the script sent.
 
-    One to a line, behind the number of arguments and the directory. None
-    when there are more lines or fewer than that: a line break in the name
-    of the directory or in an argument, and where one ends is anybody's guess.
+    One to a line, behind the number of arguments and the directory, and a
+    dot last. None when there are more lines or fewer than that: a line
+    break in the name of the directory or in an argument, and where one ends
+    is anybody's guess. (Any such break makes for more lines than the
+    arguments counted; the dot keeps empty arguments at the end from going
+    unnoticed.)
     """
-    count, *lines = body.decode("utf-8", errors="replace").rstrip("\n").split("\n")
-    if not count.isdecimal() or len(lines) != int(count) + 1:
+    text = body.decode("utf-8", errors="replace")
+    count, *lines = text.removesuffix("\n").split("\n")
+    if not count.isdecimal() or len(lines) != int(count) + 2 or lines[-1] != ".":
         return None
-    return lines[0], lines[1:]
+    return lines[0], lines[1:-1]
 
 
 def render_answer(code: int, text: str) -> bytes:

@@ -79,6 +79,8 @@ _NAME_LENGTH = 214  # npm's own limit
 _ADDING_COMMANDS = ("add", "install", "i")
 # A path that is meant from where the command runs: one that starts with a dot, or any behind ``file:``
 # or ``link:`` that is not whole.
+# On Windows, a path on a drive meant from whatever directory is current there: nobody can tell which.
+_DRIVE_RELATIVE = re.compile(r"(?:file:|link:)?[A-Za-z]:(?![/\\])")
 _RELATIVE = re.compile(r"(file:|link:)(?![/\\]|[A-Za-z]:)(.+)|()(\.{1,2}(?:[/\\].*)?)")
 _SKIPPED = re.compile(r'skipping profile bundle ("(?:[^"\\]|\\.)*"): (.*)')
 _LAYER = re.compile(r"# == (.+)")
@@ -706,20 +708,23 @@ class DshPlugins:
             if loads.broken is not None and brought:
                 raise DshPluginError("dsh_plugin_breaks_dsh", f"dsh does not start with it: {loads.broken}")
         except BaseException:
-            await self._undo(root, saved)
+            await self._undo(root, saved, [*named, *([target] if target is not None else [])])
             raise
         # It stands: nothing takes it back any more.
         self._part_stopped = True
         await asyncio.to_thread(self._tidy)
         return output
 
-    async def _undo(self, root: Path, saved: _Saved) -> None:
+    async def _undo(self, root: Path, saved: _Saved, touched: Collection[str] = ()) -> None:
         """Put the packages back as they were before an operation that failed, their contents included.
 
         A plugin that was to be replaced may be another version by now, or
         gone, and dsh would load it as the one that is listed and confirmed.
         pnpm installs what the lockfile says again, out of its store; a
-        plugin that is not back after that is switched off.
+        plugin that is not back after that is switched off. ``touched`` are
+        those that were there and that the operation was to add anew: what
+        pnpm put in their place may say the same of itself, and the list need
+        not show it yet when it was stopped.
         """
         from config.nekopower_settings import DSH_PLUGIN_REPAIR_SECONDS
 
@@ -727,34 +732,41 @@ class DshPlugins:
             now = self._installed(saved.sources)
             return [name for name, manifest in saved.installed.items() if now[name] != manifest]
 
-        def from_elsewhere() -> bool:
-            """Whether one was installed from another source, whose ``package.json`` may be the same."""
+        def from_elsewhere() -> list[str]:
+            """Those installed from another source by now, whose ``package.json`` may be the same."""
             try:
                 now = profile.dependencies_of(self._manifest())
             except DshPluginError:
-                return True
-            return any(name in now and now[name] != source for name, source in saved.sources.items())
+                return list(saved.sources)
+            return [name for name, source in saved.sources.items() if name in now and now[name] != source]
 
         # Nothing stops it from here on: cut short, it would leave what it is there to mend.
         self._part_stopped = True
-        other = await to_thread_through_cancellation(from_elsewhere)
+        unsure = [*await to_thread_through_cancellation(from_elsewhere), *(n for n in touched if n in saved.sources)]
         await to_thread_through_cancellation(self._undo_packages, saved)
-        if not other and not await to_thread_through_cancellation(replaced):
+        if not unsure and not await to_thread_through_cancellation(replaced):
             return
         registry = await to_thread_through_cancellation(pnpm.remembered_registry, root)
         try:
-            await self._dsh(
+            code, _said, complaints = await self._dsh(
                 ["plugin", "--profile", PROFILE, "install", "--frozen-lockfile"],
                 path=(pnpm.program_dir(root),),
                 extra=pnpm.environment(root, registry, fetches=False),
                 within=DSH_PLUGIN_REPAIR_SECONDS,
             )
+            repaired = code == 0
+            if not repaired:
+                logger.warning("the plugins of dsh could not be put back (code %s)", code)
         except (TimeoutError, OSError, DshUnavailable) as exc:
+            repaired = False
             logger.warning("the plugins of dsh could not be put back (exc_type=%s)", type(exc).__name__)
         # It may have been ended in the middle, or have written what it thinks right.
         await to_thread_through_cancellation(self._undo_packages, saved)
-        for name in await to_thread_through_cancellation(replaced):
-            logger.warning("a plugin of dsh is not what it was before a change that failed; it is switched off")
+        # What does not say it is what it was is not; what came from elsewhere is not known to be back unless pnpm
+        # put the lockfile's back.
+        wrong = await to_thread_through_cancellation(replaced)
+        for name in dict.fromkeys([*wrong, *([] if repaired else unsure)]):
+            logger.warning("a plugin of dsh may not be what it was before a change that failed; it is switched off")
             await to_thread_through_cancellation(self._switch, name, False)
 
     async def _try_registries(
@@ -885,6 +897,8 @@ class DshPlugins:
         word = given[0].lower() if given else ""
         if not word:
             return 1, "Say what to do: add <package>, remove <plugin>, or list."
+        if any(_DRIVE_RELATIVE.match(argument) for argument in given):
+            return 1, "Nothing was done: give a directory by its full path, with a slash after the drive."
         if word in LISTING_COMMANDS:
             return 0, await asyncio.to_thread(self._listed)
         if self.busy:
