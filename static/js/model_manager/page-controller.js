@@ -7524,6 +7524,26 @@ document.addEventListener('DOMContentLoaded', async () => {
         return entry?.startsWith('/workshop/') ? entry : info.path;
     }
 
+    function live2DLoadedModelFilesUrl(info = currentModelInfo) {
+        const loaded = window.live2dManager?._lastLoadedModelPath;
+        const workshopFiles = Live2DManager.workshopModelFilesUrl(loaded);
+        if (workshopFiles) return workshopFiles;
+        if (!info?.name) return '';
+        if (info.source === 'user_mods') {
+            return `/api/live2d/model_files/${encodeURIComponent(info.name)}`;
+        }
+        if (info.item_id && info.item_id !== 'undefined') {
+            return `/api/live2d/model_files_by_id/${info.item_id}`;
+        }
+        return `/api/live2d/model_files/${encodeURIComponent(info.name)}`;
+    }
+
+    function live2DUploadFileUrl(info = currentModelInfo) {
+        const loaded = window.live2dManager?._lastLoadedModelPath;
+        return Live2DManager.workshopUploadFileUrl(loaded)
+            || `/api/live2d/upload_file/${encodeURIComponent(info.name)}`;
+    }
+
     function createLive2DModelRuntimePreferenceOverride(currentModel) {
         if (!currentModel || currentModel.destroyed || !currentModelInfo || !currentModelInfo.path) return null;
 
@@ -8461,7 +8481,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 formData.append('file', file);
                 formData.append('file_type', 'motion');
 
-                const response = await modelManagerMutationFetch(`/api/live2d/upload_file/${encodeURIComponent(currentModelInfo.name)}`, {
+                const response = await modelManagerMutationFetch(live2DUploadFileUrl(), {
                     method: 'POST',
                     body: formData
                 });
@@ -8473,16 +8493,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     // 重新获取模型文件列表并更新下拉菜单
                     try {
-                        let apiUrl = '';
-                        if (currentModelInfo.source === 'user_mods') {
-                            apiUrl = `/api/live2d/model_files/${encodeURIComponent(currentModelInfo.name)}`;
-                        } else if (currentModelInfo.item_id && currentModelInfo.item_id !== 'undefined') {
-                            apiUrl = `/api/live2d/model_files_by_id/${currentModelInfo.item_id}`;
-                        } else {
-                            apiUrl = `/api/live2d/model_files/${encodeURIComponent(currentModelInfo.name)}`;
-                        }
-
-                        const filesData = await RequestHelper.fetchJson(apiUrl);
+                        const filesData = await RequestHelper.fetchJson(live2DLoadedModelFilesUrl());
                         currentModelFiles = filesData;
 
                         // 更新下拉菜单
@@ -8722,7 +8733,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 formData.append('file', file);
                 formData.append('file_type', 'expression');
 
-                const response = await modelManagerMutationFetch(`/api/live2d/upload_file/${encodeURIComponent(currentModelInfo.name)}`, {
+                const response = await modelManagerMutationFetch(live2DUploadFileUrl(), {
                     method: 'POST',
                     body: formData
                 });
@@ -8734,16 +8745,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     // 重新获取模型文件列表并更新下拉菜单
                     try {
-                        let apiUrl = '';
-                        if (currentModelInfo.source === 'user_mods') {
-                            apiUrl = `/api/live2d/model_files/${encodeURIComponent(currentModelInfo.name)}`;
-                        } else if (currentModelInfo.item_id && currentModelInfo.item_id !== 'undefined') {
-                            apiUrl = `/api/live2d/model_files_by_id/${currentModelInfo.item_id}`;
-                        } else {
-                            apiUrl = `/api/live2d/model_files/${encodeURIComponent(currentModelInfo.name)}`;
-                        }
-
-                        const filesData = await RequestHelper.fetchJson(apiUrl);
+                        const filesData = await RequestHelper.fetchJson(live2DLoadedModelFilesUrl());
                         currentModelFiles = filesData;
 
                         // 更新下拉菜单

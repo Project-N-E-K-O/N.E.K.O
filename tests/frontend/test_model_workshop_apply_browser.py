@@ -785,6 +785,60 @@ def test_workshop_expression_bindings_on_first_load(full_manager_app, tmp_path, 
             browser.close()
 
 
+def test_manager_uploads_motion_to_previewed_workshop_entry(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    entry = 'Nested/mao_pro.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    (item / 'A.model3.json').write_text('{}')
+    (item / 'role.chara.json').write_text(json.dumps({'live2d': entry}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='builtin', asset_source_id='')
+    reserved['avatar']['live2d']['model_path'] = '/static/mao_pro/mao_pro.model3.json'
+    cfg.save_characters(roles)
+    upload = tmp_path / 'previewed.motion3.json'
+    upload.write_text('{"Version":3,"Meta":{"Duration":0.1},"Curves":[]}')
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/static/mao_pro/mao_pro.model3.json'}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            value = page.locator('#model-select option[data-item-id="200"]').first.get_attribute('value')
+            page.locator('#model-select').select_option(value, force=True)
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            assert page.evaluate('window.live2dManager._lastLoadedModelPath') == '/workshop/200/' + entry
+            assert page.evaluate('''() => {
+                const path = window.live2dManager._lastLoadedModelPath;
+                return Live2DManager.workshopUploadFileUrl(path)
+                    === '/api/live2d/upload_file/200?entry=' + encodeURIComponent('Nested/mao_pro.model3.json');
+            }''')
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/api/live2d/upload_file/' in r.url) as posted:
+                page.set_input_files('#motion-file-upload', str(upload))
+            response = posted.value
+            assert response.ok and response.json()['success'], response.text()
+            assert 'entry=Nested' in response.request.url or 'entry=Nested%2Fmao_pro.model3.json' in response.request.url
+            assert (item / 'Nested' / 'motions' / 'previewed.motion3.json').is_file()
+            assert not (item / 'motions').exists()
+            page.wait_for_function(
+                'document.querySelector(\'#motion-select option[value="motions/previewed.motion3.json"]\')',
+                timeout=15000,
+            )
+        finally:
+            browser.close()
+
+
 def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, monkeypatch):
     from playwright.sync_api import sync_playwright
     from utils import frontend_utils

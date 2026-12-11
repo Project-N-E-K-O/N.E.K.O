@@ -396,6 +396,65 @@ def test_live2d_upload_file_rejects_symlinked_subdir_and_target_file(tmp_path, m
         assert (model_dir / "expressions" / "ok.exp3.json").is_file()
 
 
+def test_live2d_upload_file_uses_workshop_entry_directory(tmp_path, monkeypatch):
+    from main_routers import live2d_router
+    from utils import frontend_utils
+
+    root = tmp_path / "workshop"
+    item = root / "200"
+    nested = item / "B"
+    nested.mkdir(parents=True)
+    (item / "A.model3.json").write_text("{}")
+    (nested / "B.model3.json").write_text("{}")
+    monkeypatch.setattr(frontend_utils, "_resolve_workshop_search_dirs", lambda: [str(root)])
+    monkeypatch.setattr(
+        live2d_router,
+        "get_config_manager",
+        lambda: SimpleNamespace(
+            ensure_live2d_directory=lambda: True,
+            live2d_dir=tmp_path / "user_live2d",
+            readable_live2d_dir=None,
+        ),
+    )
+    monkeypatch.setattr(
+        live2d_router,
+        "find_model_directory",
+        lambda name: (str(item), "/workshop") if name in {"200", "A"} else (None, None),
+    )
+
+    app = FastAPI()
+    app.include_router(live2d_router.router)
+    with TestClient(
+        app,
+        headers={"Origin": "http://testserver", "X-CSRF-Token": _csrf_token()},
+    ) as client:
+        by_name = client.post(
+            "/api/live2d/upload_file/A",
+            params={"file_type": "motion"},
+            files={"file": ("root.motion3.json", b"{}", "application/json")},
+        )
+        assert by_name.status_code == 200
+        assert (item / "motions" / "root.motion3.json").is_file()
+        assert not (nested / "motions").exists()
+
+        by_entry = client.post(
+            "/api/live2d/upload_file/200",
+            params={"file_type": "motion", "entry": "B/B.model3.json"},
+            files={"file": ("nested.motion3.json", b"{}", "application/json")},
+        )
+        assert by_entry.status_code == 200, by_entry.text
+        assert (nested / "motions" / "nested.motion3.json").is_file()
+        assert not (item / "motions" / "nested.motion3.json").exists()
+
+        missing = client.post(
+            "/api/live2d/upload_file/200",
+            params={"file_type": "motion", "entry": "Missing/Missing.model3.json"},
+            files={"file": ("gone.motion3.json", b"{}", "application/json")},
+        )
+        assert missing.status_code == 404
+        assert not (item / "motions" / "gone.motion3.json").exists()
+
+
 def test_live2d_delete_and_save_parameters_reject_dot_model_name(tmp_path, monkeypatch):
     from main_routers import live2d_router
 

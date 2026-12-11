@@ -2552,6 +2552,7 @@ function workshopExpressionIndex(files, settings, modelUrl, groups) {
 }
 
 Live2DManager.workshopModelFilesUrl = modelPath => workshopEntryApiUrl(modelPath, 'model_files_by_id');
+Live2DManager.workshopUploadFileUrl = modelPath => workshopEntryApiUrl(modelPath, 'upload_file');
 Live2DManager.emotionMappingUrl = (name, modelPath) => workshopEntryApiUrl(modelPath, 'emotion_mapping')
     || `/api/live2d/emotion_mapping/${encodeURIComponent(name)}`;
 

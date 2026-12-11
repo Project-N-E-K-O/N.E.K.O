@@ -2072,14 +2072,34 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
+def _upload_file_model_directory(model_name: str, entry: str | None):
+    """Resolve the directory that owns motions/expressions for this upload target."""
+    if entry is not None:
+        # Catalog rows can name the root model while the preview shows the card default.
+        item_dir = find_workshop_directory_for_entry(model_name, entry)
+        if not item_dir:
+            return None
+        model_dir = os.path.dirname(os.path.join(item_dir, entry))
+        if not model_dir or not os.path.isdir(model_dir):
+            return None
+        if not _is_within(item_dir, model_dir):
+            return None
+        return model_dir
+    model_dir, _url_prefix = _resolve_safe_model_directory(model_name)
+    return model_dir if model_dir and os.path.exists(model_dir) else None
+
+
 @upload_router.post('/upload_file/{model_name}')
-async def upload_file_to_model(model_name: str, file: UploadFile = File(...), file_type: str = "motion"):
+async def upload_file_to_model(
+    model_name: str, file: UploadFile = File(...), file_type: str = "motion", entry: str | None = None
+):
     """
     Upload a single motion or expression file to the specified model.
     args:
-    - model_name: model name (without path or extension)
+    - model_name: model name (without path or extension), or Workshop item ID with entry
     - file: uploaded file object
     - file_type: file type, must be "motion" or "expression"
+    - entry: optional Workshop model3.json path relative to the item root
     """
     try:
         if not _is_valid_live2d_model_name(model_name):
@@ -2125,8 +2145,8 @@ async def upload_file_to_model(model_name: str, file: UploadFile = File(...), fi
             return JSONResponse(status_code=400, content={"success": False, "error": "文件内容不是有效的 JSON 格式"})
 
         # Find model directory.
-        model_dir, _url_prefix = _resolve_safe_model_directory(model_name)
-        if not model_dir or not os.path.exists(model_dir):
+        model_dir = _upload_file_model_directory(model_name, entry)
+        if not model_dir:
             return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
 
         resolved_model_dir = pathlib.Path(model_dir).resolve()
