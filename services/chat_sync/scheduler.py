@@ -162,9 +162,9 @@ class ChatSyncScheduler:
     def success(self, domain, channel, *, pending=False) -> None:
         """Clear accepted transport errors while deferred work remains waiting."""
         with closing(self._connect()) as conn, conn:
-            # A profile can succeed against an older service while its selector stays queued.
+            # Profile success must not erase a selector fault that still needs a valid receipt.
             conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,"
-                         "blocked_session=NULL,last_error=NULL,selector_error=NULL,last_success=? WHERE domain=? AND channel=?",
+                         "blocked_session=NULL,last_error=NULL,last_success=? WHERE domain=? AND channel=?",
                          (None if pending else self.clock(), domain, channel))
 
     def selector_received(self, domain, *, selector_only):
@@ -236,6 +236,7 @@ class ChatSyncScheduler:
                                                        "chat_sync_session_unavailable", "chat_sync_retry_later"}
         transient = transient or status in {408, 425, 429} or (status is not None and status >= 500)
         auth = status in {401, 403} or code in {"chat_sync_login_required", "chat_sync_session_changed"}
+        fence = auth or code in {"chat_sync_binding_changed", "chat_sync_account_mismatch"}
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT failures FROM scheduler_tasks WHERE domain=? AND channel=?", (domain, channel)).fetchone()
@@ -248,7 +249,13 @@ class ChatSyncScheduler:
                 # Pure HTTP transport loss backs off to thirty seconds; server
                 # status codes, Retry-After and older persisted deadlines stay.
                 retry = self.clock() + (min(delay, 30_000) if code in {"chat_sync_unavailable", "chat_sync_network_unavailable"} else delay)
+            elif channel == "profile" and not selector and not fence:
+                # Profile protocol faults keep retrying without fencing later selector claims.
+                base = min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** min(failures - 1, 20))
+                delay = min(RETRY_CAP_MS, base + int(self.uniform(0, base / 4)))
+                retry = self.clock() + delay
             else:
+                # Auth/binding fences, selector faults, and other channels still stop admission.
                 blocked, blocked_session = generation, session if auth else None
             if status == 429:
                 supplied = getattr(exc, "retry_after_ms", None)
@@ -263,7 +270,7 @@ class ChatSyncScheduler:
                 "chat_sync_local_ca_invalid", "chat_sync_local_ca_loopback_required",
                 "chat_sync_not_enabled", "chat_sync_character_not_found", "chat_sync_writer_recovery_required",
                 "character_profile_changed", "character_profile_name_conflict", "character_profile_unsupported_value",
-                "character_profile_conflict", "profile_revision_conflict",
+                "character_profile_conflict", "profile_revision_conflict", "invalid_character_profile_response",
                 "cloud_model_upload_unavailable", "cloud_model_download_unavailable",
                 "long_term_memory_conflict_unresolved", "long_term_memory_upload_refused",
                 "long_term_memory_upload_unsupported", "chat_sync_closing",
@@ -272,8 +279,13 @@ class ChatSyncScheduler:
             # An unclassified I/O failure does not establish an internal defect.
             fallback = "chat_sync_unavailable" if isinstance(exc, OSError) else "chat_sync_internal_error"
             safe_code = code if code in safe_codes else fallback
-            # Both operations share admission. Only a failed profile transfer invalidates its success receipt.
-            outcome = "selector_error=?" if selector else "last_error=?,last_success=NULL,selector_error=NULL"
+            # Auth/binding fences replace selector state; ordinary profile faults keep it for retry.
+            if selector:
+                outcome = "selector_error=?"
+            elif fence:
+                outcome = "last_error=?,last_success=NULL,selector_error=NULL"
+            else:
+                outcome = "last_error=?,last_success=NULL"
             conn.execute("UPDATE scheduler_tasks SET retry_at=?,failures=?,blocked_generation=?,blocked_session=?,"
                          + outcome + " WHERE domain=? AND channel=?", (
                              retry, failures, blocked, blocked_session, safe_code, domain, channel,

@@ -798,7 +798,7 @@ class DesktopProfileSync:
                         if self.runtime._closing:
                             raise ValueError("chat_sync_closing")
                         binding = self.runtime.state.binding(uid)
-                        if expected_binding is not None and binding != expected_binding:
+                        if expected_binding is not None and not self.runtime.state.same_binding(binding, expected_binding):
                             raise ValueError("chat_sync_binding_changed")
                         if binding and binding["owner_id"] != head["ownerId"]:
                             raise ValueError("chat_sync_account_mismatch")
@@ -814,7 +814,7 @@ class DesktopProfileSync:
             async def current():
                 await self.runtime._same_session(fingerprint)
                 await asyncio.to_thread(self.runtime.writer.require_epoch, writer_epoch)
-                if await asyncio.to_thread(self.runtime.state.binding, uid) != prepared:
+                if not self.runtime.state.same_binding(await asyncio.to_thread(self.runtime.state.binding, uid), prepared):
                     raise ValueError("chat_sync_binding_changed")
 
             async def install(binding_id):

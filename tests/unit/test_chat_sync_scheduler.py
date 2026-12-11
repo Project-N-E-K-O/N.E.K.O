@@ -523,6 +523,38 @@ def test_profile_export_error_stays_visible_beside_a_later_selector_outage(tmp_p
     assert scheduler.last_error('role') == 'character_profile_unsupported_value'
 
 
+def test_profile_success_keeps_unresolved_selector_error(tmp_path):
+    scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
+    scheduler.claim('role', 'profile', 1, 'session')
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_network_unavailable'), selector=True)
+    scheduler.success('role', 'profile')
+    assert scheduler.channel_status('role')['profile'] == {
+        'status': 'error', 'lastSuccessAt': 1000, 'lastError': 'chat_sync_network_unavailable',
+    }
+    scheduler.selector_received('role', selector_only=False)
+    assert scheduler.channel_status('role')['profile'] == {
+        'status': 'success', 'lastSuccessAt': 1000, 'lastError': None,
+    }
+
+
+def test_profile_protocol_fault_does_not_fence_selector_admission(tmp_path):
+    scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
+    assert scheduler.claim('role', 'profile', 1, 'session')
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('invalid_character_profile_response'))
+    with closing(scheduler._connect()) as conn:
+        row = conn.execute(
+            "SELECT blocked_generation,last_error,selector_error,retry_at FROM scheduler_tasks "
+            "WHERE domain=? AND channel='profile'", ('role',),
+        ).fetchone()
+    assert tuple(row) == (None, 'invalid_character_profile_response', None, 6000)
+    assert scheduler.ready('role', 'profile', 1, 'session', manual=True) is False
+    clock = [6000]
+    scheduler.clock = lambda: clock[0]
+    assert scheduler.ready('role', 'profile', 1, 'session', manual=True)
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_binding_changed'))
+    assert scheduler.ready('role', 'profile', 1, 'session', manual=True) is False
+
+
 def test_selector_rejection_outranks_an_older_transport_failure(tmp_path):
     scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
     scheduler.claim('role', 'profile', 1, 'session')

@@ -554,6 +554,26 @@ async def test_import_initializes_the_manager_with_the_cloud_selector(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_first_enable_queues_saved_version_despite_post_activation_marker(tmp_path, config):
+    """The binding POST marker must not look like an external binding change."""
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version_pending"] = True
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    try:
+        await runtime.configure("https://sync.test")
+        binding = await runtime.enable(UID, "Synthetic")
+        assert binding["enabled"]
+        assert runtime.profiles.store.pending_default_version(binding["binding_id"]) == "v1"
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions[path] == "v1"
+        assert runtime.profiles.store.pending_default_version(binding["binding_id"]) is None
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [404, 503])
 async def test_import_selector_absence_or_transient_failure(tmp_path, config, monkeypatch, status):
     """A legacy server can import. An outage must not expose an incorrectly initialized card."""
@@ -2016,16 +2036,19 @@ async def test_unavailable_selector_keeps_queued_switch_and_publishes_approved_p
         await runtime.profiles.step(UID, manual=True)
         assert service.head["profile"] == local["local"]
         assert runtime.profiles.store.pending_default_version(key) == "v1"
+        # Profile can succeed while the earlier selector fault stays visible until a valid receipt.
         assert runtime.scheduler.channel_status(DOMAIN.key())["profile"] == {
-            "status": "success", "lastSuccessAt": runtime.test_clock[0], "lastError": None,
+            "status": "error", "lastSuccessAt": runtime.test_clock[0],
+            "lastError": "chat_sync_network_unavailable",
         }
-        assert runtime.scheduler.last_error(DOMAIN.key()) is None
+        assert runtime.scheduler.last_error(DOMAIN.key()) == "chat_sync_network_unavailable"
 
         # A later valid receipt still delivers the queued choice after normal profile sync resumed.
         response = None
         await runtime.profiles.step(UID, manual=True)
         assert service.versions[f"/prototype/chat-sync/characters/{UID}/default-prompt-version"] == "v1"
         assert runtime.profiles.store.pending_default_version(key) is None
+        assert runtime.scheduler.channel_status(DOMAIN.key())["profile"]["lastError"] is None
     finally:
         await runtime.close()
 

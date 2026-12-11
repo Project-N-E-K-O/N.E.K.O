@@ -288,6 +288,14 @@ class DesktopSyncState:
                 conn.execute("UPDATE sync_new_roles SET request=? WHERE character_uid=?", (json.dumps(request), uid))
 
     @staticmethod
+    def same_binding(left, right) -> bool:
+        """Compare durable binding identity; ignore the in-flight POST activation marker."""
+        if left is None or right is None:
+            return left is right
+        return all(left.get(key) == right.get(key)
+                   for key in ("character_uid", "owner_id", "request_id", "binding_id", "enabled", "generation"))
+
+    @staticmethod
     def choice_matches_domain(request, binding):
         """Separate changed cloud authority from a retryable local generation fence."""
         pinned = request.get("historyBinding")
@@ -1658,7 +1666,7 @@ class DesktopChatSyncRuntime:
             self.writer.require_epoch(writer_epoch)
             if initial_version is not None:
                 # Keep both commits under the installation writer. A retry can replace the pre-activation choice.
-                if self.state.binding(prepared["character_uid"]) != prepared:
+                if not self.state.same_binding(self.state.binding(prepared["character_uid"]), prepared):
                     raise ValueError("chat_sync_binding_changed")
                 self.profiles.store.queue_default_version(binding_id, initial_version)
             return self.state.activate(prepared, binding_id, save_consent=save_consent)
@@ -1853,7 +1861,7 @@ class DesktopChatSyncRuntime:
                 raise ValueError("chat_sync_writer_recovery_required")
         if self._closing:
             raise ValueError("chat_sync_closing")
-        if expected_binding is not None and binding != expected_binding:
+        if expected_binding is not None and not self.state.same_binding(binding, expected_binding):
             # A paused and explicitly re-enabled role owns a new generation.
             # An old claim must never borrow that later grant to resume itself.
             raise ValueError("chat_sync_binding_changed")
