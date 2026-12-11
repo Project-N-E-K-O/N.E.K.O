@@ -783,7 +783,7 @@ function copyRelativeTypeDeclaration(sourcePath, tempDir, pluginRoot, copiedDecl
 
   const { runtime: runtimeSpecifiers, typeOnly: typeOnlySpecifiers } = findHostedRelativeImportSpecifiers(
     source,
-    { allowJsx: false },
+    { allowJsx: false, path: resolvedPath },
   )
   const reExportSpecifiers = findRelativeReExportSpecifiers(resolvedPath, source)
   for (const specifier of new Set([...runtimeSpecifiers, ...typeOnlySpecifiers, ...reExportSpecifiers])) {
@@ -818,8 +818,8 @@ function copyRelativeDependencies(
   const source = readSourceFile(resolvedPath)
   const allowJsx = isJsxFilePath(resolvedPath)
   assertHostedReservedBindings(source, { allowJsx, path: resolvedPath })
-  assertHostedExportContract(source, { allowJsx })
-  assertHostedImportContract(source, { allowJsx })
+  assertHostedExportContract(source, { allowJsx, path: resolvedPath })
+  assertHostedImportContract(source, { allowJsx, path: resolvedPath })
   assertNoDynamicImport(resolvedPath, source)
   if (depth > 0) {
     const targetPath = tempPathForSource(resolvedPath, tempDir)
@@ -832,7 +832,7 @@ function copyRelativeDependencies(
   try {
     const { runtime: runtimeSpecifiers, typeOnly: typeOnlySpecifiers } = findHostedRelativeImportSpecifiers(
       source,
-      { allowJsx },
+      { allowJsx, path: resolvedPath },
     )
     for (const specifier of runtimeSpecifiers) {
       const dependencyPath = resolveRelativeImport(resolvedPath, specifier, pluginRoot)

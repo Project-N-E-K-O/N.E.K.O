@@ -10,6 +10,8 @@ export type HostedTsxDependency = {
 
 export type HostedTsxScanOptions = {
   allowJsx?: boolean
+  /** Module path used in error locations (`path:line:column`). */
+  path?: string
 }
 
 /**
@@ -53,7 +55,7 @@ export function assertHostedExportContract(
  */
 export function assertHostedReservedBindings(
   source: string,
-  options?: HostedTsxScanOptions & { path?: string },
+  options?: HostedTsxScanOptions,
 ): void
 
 /** Throw if a hosted module uses dynamic import() or a bare external module. */

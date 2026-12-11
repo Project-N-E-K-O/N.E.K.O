@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { buildHostedTsxDocument, type HostedTsxErrorLabels } from './tsxRuntime'
 import {
   assertHostedExportContract,
+  assertHostedImportContract,
   assertHostedReservedBindings,
   findHostedRelativeImportSpecifiers,
 } from './hostedTsxModule.mjs'
@@ -603,7 +604,22 @@ import ghost from "./missing"
       export default function Panel() {
         return <strong>{label}</strong>
       }
-    `)).toThrow(/Missing hosted TSX dependency: \.\/missing \(from ui\/panel\.tsx\)/)
+    `)).toThrow(/Missing hosted TSX dependency: \.\/missing \(from ui\/panel\.tsx:2:29\); no \.tsx\/\.ts\/\.jsx\/\.js file or index file at 'ui\/missing'/)
+  })
+
+  it('ignores extra dependency files the backend over-collects but nothing imports', () => {
+    // The backend sends every existing relative file it finds mentioned
+    // (including in comments); only real imports are linked, so a broken
+    // unused file must not fail the surface.
+    const { root } = executeHostedDocument(`
+      // see also: import { old } from "./legacy"
+      import { label } from "./label"
+      export default function Panel() { return <strong id="extra">{label}</strong> }
+    `, baseContext(), baseContext(), [
+      { path: 'ui/label.ts', source: 'export const label = "used"' },
+      { path: 'ui/legacy.ts', source: 'this is not valid TypeScript (' },
+    ])
+    expect(root.querySelector('#extra')?.textContent).toBe('used')
   })
 
   it('rejects duplicate normalized hosted dependency paths', () => {
@@ -654,7 +670,7 @@ import ghost from "./missing"
         import { value as child } from "./a"
         export const value = child + "B"
       `,
-    }])).toThrow(/Circular hosted TSX dependency: ui\/a\.tsx -> ui\/b\.tsx -> ui\/a\.tsx/)
+    }])).toThrow(/Circular hosted TSX dependency: ui\/a\.tsx -> ui\/b\.tsx -> ui\/a\.tsx \(closed by the import at ui\/b\.tsx:2:40\)/)
   })
 
   it('bridges api.call and api.refresh through parent postMessage', async () => {
@@ -1065,6 +1081,11 @@ export default function Fake() {}
       'for (let i = 0; i < 1; i++) { void i }\nfor (const m of /[(]/.exec("(") || []) { void m }\n',
       'type of = number; for (let i = 4 as of / 2; i < 1; i++) { void i }\n',
       'let x: any; for (x! of /[(]/.exec("(") || []) { void x }\n',
+      // Reported after the token-based rewrite was decided (held until then):
+      'let i = 4; const q = i++ / 2; void q;\n',
+      'class C { #return = 4; half() { return this.#return / 2 } } void C;\n',
+      'const of = 4; for (let i = 0; !of / 2; i++) { void i }\n',
+      'for (const f of [] as Array<() => void>) { void f }\nconst re = /[(]/; void re;\n',
     ]
     for (const prefix of prefixes) {
       const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"
@@ -1075,6 +1096,30 @@ export default function Fake() {}
       }])
       expect(root.querySelector('#val')?.textContent).toBe('preserved')
     }
+  })
+
+  it('accepts single exports whose initializer has type-argument commas', () => {
+    for (const declaration of [
+      'export const X = {} as Record<string, number>',
+      'export let label = pair<string, number>("x", 1)',
+      'export const pick = <K extends string, V>(k: K, v: V) => [k, v] as const',
+    ]) {
+      expect(() => assertHostedExportContract(`function pair<A, B>(a: A, b: B) { return [a, b] }\n${declaration}\n`, {
+        path: 'ui/x.ts',
+        allowJsx: false,
+      })).not.toThrow()
+    }
+  })
+
+  it('reports contract violations with file:line:column', () => {
+    expect(() => assertHostedExportContract('const a = 1\nexport const first = 1, second = 2\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Unsupported hosted TSX export at ui\/x\.ts:2:1: multiple declarators in one `export const`/)
+    expect(() => assertHostedImportContract('\nconst load = () => import("./lazy")\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Dynamic import is not supported in hosted TSX \(ui\/x\.ts:2:20\); use a static relative import/)
+    expect(() => assertHostedImportContract('import { debounce } from "lodash-es"\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Unsupported hosted TSX import at ui\/x\.ts:1:26: bare module 'lodash-es' cannot resolve/)
+    expect(() => findHostedRelativeImportSpecifiers('const = 1\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Hosted TSX syntax error in ui\/x\.ts: .*\(1:\d+\)/)
   })
 
   it('keeps `type as "string-name"` re-exports as runtime dependencies', () => {
