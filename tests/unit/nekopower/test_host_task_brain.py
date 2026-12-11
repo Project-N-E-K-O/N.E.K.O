@@ -2722,7 +2722,7 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
         assert len({frozenset(values) for values in table.values()}) == 1
     assert set(COMMISSION_STATUS_WORDS["en"]) == set(STATUSES)
     assert set(NO_CAPABILITY_REASONS["en"]) == {
-        "disabled", "not_installed", "not_enabled", "denied", "no_match", "stopped", "pr_under_review",
+        "disabled", "low_disk", "not_installed", "not_enabled", "denied", "no_match", "stopped", "pr_under_review",
         "pr_delivery_new_task_only", "pr_delivery_needs_task_agent", "pr_delivery_unconfirmed",
     }
     assert set(RECEIPT_TEXTS["en"]) == {

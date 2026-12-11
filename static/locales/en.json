@@ -5284,6 +5284,7 @@
             }
         },
         "hudNotice": {
+            "lowDisk": "Only {{free}} is left on the disk {{disk}}, so NekoPower takes no new tasks for now, and scheduled ones wait. It goes on once {{needed}} is free: Storage, in the Settings of the NekoPower console, can clean up.",
             "modelWindowReminder": "The model \"{{model}}\" takes less context than the {{was}} tokens it was counted with, so NekoPower now counts with {{window}} tokens for it by itself. You will need to set this model's context length yourself later; there is no screen for changing that number yet.",
             "usageLimitStopped": "This task reached the usage limit set for one task ({{used}} tokens used) and the user did not allow more, so it was stopped. The familiar did not hand a result over in the few steps it was left for that; how far it got is in its earlier reports and in the files it left.",
             "taskFailed": {

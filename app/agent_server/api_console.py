@@ -514,6 +514,12 @@ def build_console_router(
         host = await get_host()
         return {"success": True, **(await host.storage_overview())}
 
+    @router.get("/storage/space")
+    async def get_disk_space() -> dict[str, Any]:
+        """Return how the disks NekoPower works on stand: the worst level, and those that are low."""
+        host = await get_host()
+        return {"success": True, **(await host.disk_overview())}
+
     @router.post("/storage/settings")
     async def set_storage_settings(payload: dict[str, Any]) -> dict[str, Any]:
         """Update automatic cleanup switches and retention days for working folders and worktrees."""

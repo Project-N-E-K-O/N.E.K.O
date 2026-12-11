@@ -1254,6 +1254,7 @@ const messages = {
     saved: 'Scheduled task saved.',
     deleted: 'Scheduled task deleted.',
     triggered: 'Triggered "{name}".',
+    lowDisk: 'Did not run "{name}": the disk is nearly full. Free up some space first.',
     skipped: 'Skipped running "{name}" — scheduler is paused or the task is unavailable.',
     required: 'Name, schedule, and instruction are required.',
     cronHint: '5-field local cron: minute hour day month weekday (e.g. 0 9 * * 1-5).',

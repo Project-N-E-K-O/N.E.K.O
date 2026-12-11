@@ -847,6 +847,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-12-chat-audio-atlascloud-main-merge",
         "2026-11-14-chat-audio-manual-unavailable",
         "2026-11-13-chat-audio-close-preview",
+        "2026-12-11-console-settings-memory-merge",
     }
 )
 
@@ -859,7 +860,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "79ede282c076576a996b1b7e758bbe3f4970b69ccf3b6b74f2dfae66630ffbd9"
+LOCALE_KEY_SIGNATURE = "9cd21804ccb295c61725bcbbe3f327435e98211a78b560713fb8cb7db70c3dbc"
 
 
 _BUMP_INSTRUCTIONS = (

@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: 'Tarefa agendada salva.',
     deleted: 'Tarefa agendada excluída.',
     triggered: '"{name}" disparada agora.',
+    lowDisk: '"{name}" não foi executada: há pouco espaço no disco. Libere um pouco primeiro.',
     skipped: 'Execução de "{name}" ignorada — o agendador está pausado ou a tarefa está indisponível.',
     required: 'Nome, agendamento e instrução são obrigatórios.',
     cronHint: 'Cron local de 5 campos: minuto hora dia mês dia_semana (ex. 0 9 * * 1-5).',

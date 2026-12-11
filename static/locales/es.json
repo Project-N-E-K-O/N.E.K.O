@@ -5284,6 +5284,7 @@
             }
         },
         "hudNotice": {
+            "lowDisk": "En el disco {{disk}} solo quedan {{free}}: NekoPower no acepta tareas nuevas por ahora y las programadas esperan. Seguirá cuando haya {{needed}} libres; puedes limpiar en «Almacenamiento», en los Ajustes de la consola de NekoPower.",
             "modelWindowReminder": "El modelo «{{model}}» admite menos contexto que los {{was}} tokens con los que se contaba, así que NekoPower ha pasado por sí mismo a contar con {{window}} tokens para él. Más adelante tendrás que fijar por tu cuenta la longitud de contexto de este modelo; todavía no hay pantalla para cambiar ese número.",
             "usageLimitStopped": "Esta tarea llegó al límite de gasto fijado para una tarea ({{used}} tokens gastados) y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en los pocos pasos que se le dejaron para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
             "taskFailed": {

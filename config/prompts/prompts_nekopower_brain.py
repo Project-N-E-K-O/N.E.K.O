@@ -656,54 +656,62 @@ RECEIPT_TEXTS = {
 }
 
 NO_CAPABILITY_REASONS = {
-    'zh': {"disabled": "喵能力没有开", "not_installed": "没有装能办这件事的能力", "not_enabled": "相关的能力装了但没有开",
+    'zh': {"low_disk": "磁盘 {disk} 只剩 {free}，不到接新任务要留的 {needed}；要先腾出空间（喵能力控制台「设置」里的「存储」可以清理），或者换大一点的盘",
+           "disabled": "喵能力没有开", "not_installed": "没有装能办这件事的能力", "not_enabled": "相关的能力装了但没有开",
            "denied": "权限设置里禁止了", "no_match": "没有找到能办这件事的能力",
            "stopped": "刚才已经全部叫停了", "pr_under_review": "这项任务的 PR 仍在等待评审，暂时无法接收补充指令",
            "pr_delivery_new_task_only": "单次 PR 交付需要在派发新任务时指定。",
            "pr_delivery_needs_task_agent": "以 PR 交付需要可用的使魔。",
            "pr_delivery_unconfirmed": "这项任务的 PR 交付要求尚未确认。请单独重述任务，并在最后加「开个 PR」。"},
-    'zh-TW': {"disabled": "喵能力沒有開", "not_installed": "沒有裝能辦這件事的能力", "not_enabled": "相關的能力裝了但沒有開",
+    'zh-TW': {"low_disk": "磁碟 {disk} 只剩 {free}，不到接新任務要留的 {needed}；要先騰出空間（喵能力控制台「設定」裡的「儲存」可以清理），或者換大一點的碟",
+              "disabled": "喵能力沒有開", "not_installed": "沒有裝能辦這件事的能力", "not_enabled": "相關的能力裝了但沒有開",
               "denied": "權限設定裡禁止了", "no_match": "沒有找到能辦這件事的能力",
               "stopped": "剛才已經全部叫停了", "pr_under_review": "這項任務的 PR 仍在等待審查，暫時無法接收補充指令",
               "pr_delivery_new_task_only": "單次 PR 交付需要在派發新任務時指定。",
               "pr_delivery_needs_task_agent": "以 PR 交付需要可用的使魔。",
               "pr_delivery_unconfirmed": "這項任務的 PR 交付要求尚未確認。請單獨重述任務，並在最後加「開個 PR」。"},
-    'en': {"disabled": "NekoPower is switched off", "not_installed": "nothing that can do this is installed",
+    'en': {"low_disk": "only {free} is left on the disk {disk}, and a new task needs {needed}; space has to be freed first (Storage, in the Settings of the NekoPower console, can clean up) or the disk made larger",
+           "disabled": "NekoPower is switched off", "not_installed": "nothing that can do this is installed",
            "not_enabled": "the capability is installed but switched off", "denied": "the permission settings forbid it",
            "no_match": "no capability that can do this was found", "stopped": "everything was stopped just now",
            "pr_under_review": "this task's pull request is awaiting review, so it cannot take follow-up instructions yet",
            "pr_delivery_new_task_only": "Choose PR delivery when dispatching a new task.",
            "pr_delivery_needs_task_agent": "PR delivery needs an available familiar.",
            "pr_delivery_unconfirmed": "PR delivery could not be confirmed for this task. Restate it separately and end with “open a PR”."},
-    'ja': {"disabled": "にゃんパワーがオフになっています", "not_installed": "これができる能力が入っていません",
+    'ja': {"low_disk": "ディスク {disk} の空きが {free} しかなく、新しい用件に必要な {needed} に足りません。先に空きを作る（にゃんパワーのコンソールの「設定」にある「ストレージ」で片付けられます）か、容量を増やす必要があります",
+           "disabled": "にゃんパワーがオフになっています", "not_installed": "これができる能力が入っていません",
            "not_enabled": "能力は入っていますがオフになっています", "denied": "権限設定で禁止されています",
            "no_match": "これができる能力が見つかりませんでした", "stopped": "たった今、すべて中止されました",
            "pr_under_review": "この用件のプルリクエストはレビュー待ちのため、まだ追加の指示を受け取れません",
            "pr_delivery_new_task_only": "単発の PR 納品は、新しいタスクを依頼するときに指定してください。",
            "pr_delivery_needs_task_agent": "PR で納品するには利用可能な使い魔が必要です。",
            "pr_delivery_unconfirmed": "このタスクの PR 納品を確認できませんでした。タスクだけを改めて依頼し、最後に「PR を作成してください」と伝えてください。"},
-    'ko': {"disabled": "냥파워가 꺼져 있습니다", "not_installed": "이 일을 할 수 있는 능력이 설치되어 있지 않습니다",
+    'ko': {"low_disk": "디스크 {disk}에 {free}만 남아 새 일에 필요한 {needed}에 못 미칩니다. 먼저 공간을 비우거나(냥파워 콘솔 「설정」의 「저장 공간」에서 정리할 수 있습니다) 용량을 늘려야 합니다",
+           "disabled": "냥파워가 꺼져 있습니다", "not_installed": "이 일을 할 수 있는 능력이 설치되어 있지 않습니다",
            "not_enabled": "능력이 설치되어 있지만 꺼져 있습니다", "denied": "권한 설정에서 금지되어 있습니다",
            "no_match": "이 일을 할 수 있는 능력을 찾지 못했습니다", "stopped": "방금 모두 중지되었습니다",
            "pr_under_review": "이 작업의 풀 리퀘스트가 리뷰 대기 중이라 아직 추가 지시를 받을 수 없습니다",
            "pr_delivery_new_task_only": "한 작업의 PR 전달은 새 작업을 맡길 때 지정하세요.",
            "pr_delivery_needs_task_agent": "PR로 전달하려면 사용 가능한 사역마가 필요합니다.",
            "pr_delivery_unconfirmed": "이 작업의 PR 전달을 확인하지 못했습니다. 작업을 따로 요청하고 끝에 “PR을 열어 주세요”를 붙이세요."},
-    'ru': {"disabled": "NekoPower выключен", "not_installed": "не установлено ничего, что может это сделать",
+    'ru': {"low_disk": "на диске {disk} осталось только {free}, а для новой задачи нужно {needed}; сначала нужно освободить место (очистить можно в «Настройках» консоли NekoPower, раздел «Хранилище») или увеличить диск",
+           "disabled": "NekoPower выключен", "not_installed": "не установлено ничего, что может это сделать",
            "not_enabled": "возможность установлена, но выключена", "denied": "это запрещено настройками разрешений",
            "no_match": "не найдено возможности, которая может это сделать", "stopped": "только что всё было остановлено",
            "pr_under_review": "пул-реквест этой задачи ожидает проверки, поэтому пока нельзя добавить указания",
            "pr_delivery_new_task_only": "Выбирайте передачу через пул-реквест при создании новой задачи.",
            "pr_delivery_needs_task_agent": "Для передачи через пул-реквест нужен доступный фамильяр.",
            "pr_delivery_unconfirmed": "Не удалось подтвердить сдачу этой задачи через пул-реквест. Повторите её отдельно и закончите словами «открой пул-реквест»."},
-    'es': {"disabled": "NekoPower está apagado", "not_installed": "no hay instalado nada que pueda hacerlo",
+    'es': {"low_disk": "en el disco {disk} solo quedan {free} y una tarea nueva necesita {needed}; antes hay que liberar espacio (se puede limpiar en «Almacenamiento», en los Ajustes de la consola de NekoPower) o ampliar el disco",
+           "disabled": "NekoPower está apagado", "not_installed": "no hay instalado nada que pueda hacerlo",
            "not_enabled": "la capacidad está instalada pero apagada", "denied": "los permisos lo prohíben",
            "no_match": "no se encontró ninguna capacidad que pueda hacerlo", "stopped": "se acaba de parar todo",
            "pr_under_review": "el PR de esta tarea está pendiente de revisión y aún no admite instrucciones adicionales",
            "pr_delivery_new_task_only": "Elige la entrega mediante PR al encargar una tarea nueva.",
            "pr_delivery_needs_task_agent": "Para entregar mediante PR se necesita un familiar disponible.",
            "pr_delivery_unconfirmed": "No se pudo confirmar la entrega por PR. Pide esa tarea por separado y termina con «abre un PR»."},
-    'pt': {"disabled": "o NekoPower está desligado", "not_installed": "não há nada instalado que consiga fazer isso",
+    'pt': {"low_disk": "no disco {disk} restam só {free}, e uma tarefa nova precisa de {needed}; antes é preciso liberar espaço (dá para limpar em «Armazenamento», nas Configurações do console do NekoPower) ou aumentar o disco",
+           "disabled": "o NekoPower está desligado", "not_installed": "não há nada instalado que consiga fazer isso",
            "not_enabled": "a capacidade está instalada, mas desligada", "denied": "as permissões proíbem",
            "no_match": "nenhuma capacidade que consiga fazer isso foi encontrada", "stopped": "tudo acabou de ser parado",
            "pr_under_review": "o PR desta tarefa está aguardando revisão, por isso ainda não pode receber novas instruções",
@@ -930,6 +938,11 @@ USAGE_LIMIT_STOPPED_FALLBACK_EN: str = (
 # English fallback for the HUD toast; localized strings live in static/locales/*.json
 # under agent.hudNotice.modelWindowReminder and are selected via ui_notice.
 MODEL_WINDOW_REMINDER_FALLBACK_EN: str = 'The model "{model}" takes less context than the {was} tokens it was counted with, so NekoPower now counts with {window} tokens for it by itself. You will need to set this model\'s context length yourself later; there is no screen for changing that number yet.'
+
+# A disk is too full for new work (``nekopower/host/disk_space.py``): shown on the
+# HUD, as above. Localized under agent.hudNotice.lowDisk.
+# Rendered with str.format (disk, free, needed).
+LOW_DISK_NOTICE_FALLBACK_EN: str = "Only {free} is left on the disk {disk}, so NekoPower takes no new tasks until there is {needed} again; scheduled ones wait. Free up some space: Storage, in the Settings of the NekoPower console, can clean up."
 
 # =====================================================================
 # ======= Turn check (what she said against what was done) =======

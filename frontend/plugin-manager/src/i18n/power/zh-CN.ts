@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: '定时任务已保存。',
     deleted: '定时任务已删除。',
     triggered: '已立即触发「{name}」。',
+    lowDisk: '未触发「{name}」：磁盘空间不够，先腾出一些。',
     skipped: '未触发「{name}」：调度器暂停或任务当前不可执行。',
     required: '名称、触发时间和执行指令都要填。',
     cronHint: '5 段本地 Cron 表达式：分 时 日 月 星期（例如 0 9 * * 1-5）。',

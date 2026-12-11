@@ -82,6 +82,9 @@
           </div>
         </div>
 
+        <!-- A disk that is nearly full. Loaded once NekoPower is on, which is when it has something to say. -->
+        <DiskSpaceNotice v-if="diskNoticeWanted" />
+
         <!-- The list of updates, a drawer: loaded the first time it is opened, then kept. -->
         <PluginUpdateDrawer v-if="updateDrawerLoaded" />
 
@@ -123,6 +126,7 @@ import { useRoute } from 'vue-router'
 import { useConnectionStore } from '@/stores/connection'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
+import { powerEnabled } from '@/composables/usePowerState'
 import { retryableModule } from '@/utils/retryableModule'
 import { ElMessage } from 'element-plus'
 
@@ -173,6 +177,10 @@ const PluginUpdateDrawer = defineAsyncComponent(
   () => import('@/components/plugin/PluginUpdateDrawer.vue'),
 )
 const updateDrawerLoaded = ref(false)
+// Kept once loaded: it goes away by itself when NekoPower is switched off.
+const DiskSpaceNotice = defineAsyncComponent(() => import('./DiskSpaceNotice.vue'))
+const diskNoticeWanted = ref(false)
+watch(powerEnabled, (enabled) => { if (enabled) diskNoticeWanted.value = true }, { immediate: true })
 let stopUpdateCountWatch: WatchStopHandle | null = null
 let stopUpdatePopupWatch: WatchStopHandle | null = null
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null

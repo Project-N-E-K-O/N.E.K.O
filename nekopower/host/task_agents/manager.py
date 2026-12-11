@@ -1826,6 +1826,7 @@ class TaskAgentManager(
         queued_still_ready: Callable[[], bool] | None = None,
         on_handoff: Callable[[], None] | None = None,
         on_launch_result: Callable[[bool, bool], Awaitable[None]] | None = None,
+        room_to_work: Callable[[Commission], Awaitable[bool]] | None = None,
     ) -> bool:
         """Hand a commission to a task agent: now if a place is free, else when one is.
 
@@ -1838,6 +1839,11 @@ class TaskAgentManager(
         any more (NekoPower was switched off meanwhile) is neither
         started nor queued, and is left as it is for whoever handed
         it over to say what became of it.
+
+        ``room_to_work`` is asked just before, once it is known which
+        project the commission is for and where it is worked on: whether
+        the disks have room for it. A commission without room is neither
+        started nor queued; who is asked has said what became of it.
         """
         self._candidates[commission.id] = tuple(str(item) for item in candidate_plugin_ids)
         # How often everything was stopped before it is given a session, which waits for a
@@ -1887,7 +1893,7 @@ class TaskAgentManager(
                         again={
                             "wait": wait, "queued_still_wanted": queued_still_wanted,
                             "queued_still_ready": queued_still_ready, "on_handoff": on_handoff,
-                            "on_launch_result": on_launch_result,
+                            "on_launch_result": on_launch_result, "room_to_work": room_to_work,
                         },
                     )
                 )
@@ -1906,6 +1912,11 @@ class TaskAgentManager(
                     except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                         logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
+        if room_to_work is not None and not self._closed and not await room_to_work(commission):
+            self._candidates.pop(commission.id, None)
+            self._excerpts.pop(commission.id, None)
+            self._session_of.pop(commission.id, None)
+            return False
         # Before the looks below, which nothing awaited may come between.
         await self._read_limit()
         if self._closed:
