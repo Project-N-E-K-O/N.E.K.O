@@ -169,10 +169,32 @@ describe('the console page', () => {
   })
 
   it('shows no row of tabs for an entry of one page', async () => {
-    const root = await mount('/knowledge')
-    expect(root.querySelector('.console-head__title')?.textContent).toBe('nav.knowledge')
+    const root = await mount('/dev')
+    expect(root.querySelector('.console-head__title')?.textContent).toBe('nav.developer')
     expect(root.querySelector('.console-tabs')).toBeNull()
     expect(embeddedSeen.value).toBe(true)
+  })
+
+  it('has the knowledge base’s three tabs in the head’s row, its buttons on each, and the line its page says', async () => {
+    let root = await mount('/knowledge?tab=packs')
+    const tabs = [...root.querySelectorAll<HTMLAnchorElement>('.console-tabs__tab')]
+    expect(tabs.map((tab) => [tab.dataset.tab, tab.getAttribute('href')])).toEqual([
+      ['overview', '/knowledge'], ['entries', '/knowledge?tab=entries'], ['packs', '/knowledge?tab=packs'],
+    ])
+    expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-tab')).toBe('packs')
+    expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe('console.knowledgeStatus')
+    for (const path of ['/knowledge', '/knowledge?tab=entries', '/knowledge?tab=packs']) {
+      cleanup()
+      root = await mount(path)
+      expect(root.querySelector('.console-head__actions')?.hasAttribute('data-head-actions'), path).toBe(true)
+    }
+    cleanup()
+    root = await mount('/knowledge?tab=packs', undefined, SayingPage)
+    expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe(pageStatus.value)
+    cleanup()
+    root = await mount('/knowledge/diagnostics')
+    expect(root.querySelector('.console-head')).toBeNull()
+    expect(embeddedSeen.value).toBe(false)
   })
 
   it('leaves a page opened from an entry as it was', async () => {
