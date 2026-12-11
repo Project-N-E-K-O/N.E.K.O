@@ -43,6 +43,8 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 |---|---|
 | `import` / `from` 与路径字符串之间夹 U+FEFF 等非常规空白；`require` 与 `(` 之间夹注释 | 正常空格，`require('./x')` |
 | 用 U+2028 / U+2029 结束 `//` 行注释（后端只认 LF 作为行注释结尾） | 普通换行 |
+| 跨文件只用于类型的导入写成普通 `import { Props } from './b'`（`Props` 是 interface / type）：依赖分析不判断名字是否只当类型用，按普通运行时导入处理，两个文件这样互相引用时报 `Circular hosted TSX dependency`（报错里会提示改用 `import type`） | `import type { Props } from './b'` 或 `import { type Props } from './b'` |
+| 用 `import type` 把类型起别名为 `require` / `exports` / `module`（`import type { HostedApi as exports } from '@neko/plugin-ui'`）：保留名检查只看声明位置，会报这三个名字被占用 | 换一个别名 |
 | 默认导出一个非函数值（`const Panel = 42; export { Panel as default }`、`export default 42`）：`check-hosted-tsx` 只按语法确认存在默认导出，不判断类型，打开面板时才报错 | 默认导出一个函数组件 |
 | 路径里含引号或反斜杠转义（`import "./it's.ts"`、`'./a\'b'`） | 文件名不用引号和反斜杠 |
 | 用 `\u` 转义拼出 `require` / `exports` / `module` 作为顶层名字（`const m\u006fdule`） | 不要用这三个名字 |

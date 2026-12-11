@@ -587,6 +587,7 @@ export const value = nextValue + 1
 
     assert.equal(result.status, 1)
     assert.match(result.stderr, /Circular hosted TSX dependency: .*a\.ts -> .*b\.ts -> .*a\.ts/)
+    assert.match(result.stderr, /write `import type \{ \.\.\. \}` so the import is erased/)
   })
 })
 

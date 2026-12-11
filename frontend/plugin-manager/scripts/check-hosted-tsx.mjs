@@ -823,7 +823,10 @@ function copyRelativeDependencies(
   const cycleStart = visiting.indexOf(resolvedPath)
   if (cycleStart >= 0) {
     const cycle = [...visiting.slice(cycleStart), resolvedPath]
-    throw new Error(`Circular hosted TSX dependency: ${dependencyCycleMessage(cycle)}`)
+    throw new Error(
+      `Circular hosted TSX dependency: ${dependencyCycleMessage(cycle)}; `
+      + 'if these modules only import types from each other, write `import type { ... }` so the import is erased',
+    )
   }
   if (copied.has(resolvedPath)) return graphState
   if (depth > maxRelativeImportDepth) {

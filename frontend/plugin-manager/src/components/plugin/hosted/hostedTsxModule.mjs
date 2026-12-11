@@ -521,7 +521,10 @@ export function compileHostedTsxBundle(source, dependencies = [], entryPath = 'e
     const cycleStart = visiting.indexOf(modulePath)
     if (cycleStart >= 0) {
       const cycle = [...visiting.slice(cycleStart), modulePath].join(' -> ')
-      throw new Error(`Circular hosted TSX dependency: ${cycle} (closed by the import at ${importedAt()})`)
+      throw new Error(
+        `Circular hosted TSX dependency: ${cycle} (closed by the import at ${importedAt()}); `
+        + 'if these modules only import types from each other, write `import type { ... }` so the import is erased',
+      )
     }
     const modSource = modulePath === normalizedEntryPath ? String(source ?? '') : allModulesByPath.get(modulePath)
     if (typeof modSource !== 'string') return

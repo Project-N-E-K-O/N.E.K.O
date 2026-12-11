@@ -670,7 +670,7 @@ import ghost from "./missing"
         import { value as child } from "./a"
         export const value = child + "B"
       `,
-    }])).toThrow(/Circular hosted TSX dependency: ui\/a\.tsx -> ui\/b\.tsx -> ui\/a\.tsx \(closed by the import at ui\/b\.tsx:2:40\)/)
+    }])).toThrow(/Circular hosted TSX dependency: ui\/a\.tsx -> ui\/b\.tsx -> ui\/a\.tsx \(closed by the import at ui\/b\.tsx:2:40\); if these modules only import types from each other, write `import type/)
   })
 
   it('bridges api.call and api.refresh through parent postMessage', async () => {
