@@ -5824,6 +5824,15 @@ describe('App', () => {
     expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input')).toContain('var(--compact-mask-t-fade, 10px)');
   });
 
+  it('keeps the placeholder and the props page buttons on the font sizes of the bar, not on fractions of a pixel', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 占位字（这里是透明的）跟打的字一个字号；道具页的按钮跟聊天条走。别处给它们的 0.85em、1.28rem 算出来都不是整数
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder')).toMatch(/font-size:\s*1em !important;/);
+    const propsButton = css.match(/\.compact-input-tool-drawer \.avatar-tool-quickbar \.composer-icon-button,\s*\.compact-input-tool-drawer \.avatar-tool-quickbar-edit\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(propsButton).toMatch(/font-size:\s*inherit;/);
+  });
+
   it('opens compact avatar tool manager near the edit button and supports header dragging', async () => {
     const originalInnerWidth = window.innerWidth;
     const originalInnerHeight = window.innerHeight;

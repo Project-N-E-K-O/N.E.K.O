@@ -4699,9 +4699,12 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 /* 「回车发送，Shift+回车换行」不再占着这一行（挪到右边圆钮的悬停提示里）；她的话留在底下当底。
-   templates/chat.html 用 !important 给所有输入框的提示文字上了色，这里也得 !important 才压得住 */
+   templates/chat.html 用 !important 给所有输入框的提示文字上了色、缩了字号，这里也得 !important 才压得住。
+   字号行高跟打的字一样（别处给的是 0.85em，算出来不是整数） */
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder {
   color: transparent !important;
+  font-size: 1em !important;
+  line-height: inherit;
 }
 
 /* 字多到在里面滚了：上沿留出历史把手的位置（把手那道短横在上沿下面 6 到 9px），这一截里不显字，
@@ -5843,6 +5846,9 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  /* 字号行高跟聊天条走（.composer-icon-button 自己给的是 1.28rem，算出来不是整数；这里的按钮是图加名字，名字有自己的字号） */
+  font-size: inherit;
+  line-height: inherit;
   width: 100%;
   height: 54px;
   min-width: 0;
