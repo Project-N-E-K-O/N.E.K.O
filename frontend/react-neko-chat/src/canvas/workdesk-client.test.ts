@@ -59,6 +59,28 @@ it('keeps a successful claim when editor focus fails or stalls', async () => {
   expect(focus).toHaveBeenCalledTimes(2); client.stop();
 });
 
+it('restores the desk content after a saved rescue copy even when the desk revision and last writer did not change', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  let text = 'acknowledged';
+  const apply = vi.fn(async () => {});
+  client.register('one-material', { apply, snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes(text)) }) });
+  await client.claim('one-material');
+  client.changed('one-material'); await client.flush('one-material');
+  const acknowledged = client.material('one-material')!;
+  expect(acknowledged.lastContentWriter).toBe('a');
+  await native.api('b').claim('one-material');
+  text = 'rescued draft';
+  client.changed('one-material'); await expect(client.flush('one-material')).rejects.toThrow('draft_conflict');
+  expect(native.state().materials[0]).toMatchObject({ contentRevision: acknowledged.contentRevision, lastContentWriter: 'a' });
+  expect(new TextDecoder().decode((await client.exportCurrent('one-material')).bytes)).toBe('rescued draft');
+  client.exportSaved('one-material'); apply.mockClear();
+  await client.claim('one-material');
+  expect(apply).toHaveBeenCalledOnce();
+  expect(new TextDecoder().decode((apply.mock.calls[0] as unknown as [{ bytes: Uint8Array }])[0].bytes)).toBe('acknowledged');
+  expect(client.owns('one-material')).toBe(true); client.stop();
+});
+
 it('drops reading-state-only changes on a lost claim instead of raising a draft conflict', async () => {
   const native = fakeNativeDesk(), api = native.api('a'), report = vi.fn(), client = new WorkdeskClient(report);
   await client.start(api);
