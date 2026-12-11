@@ -4093,6 +4093,7 @@
                 '当前存储位置还未就绪。请先完成存储位置选择、恢复或等待迁移完成，然后再查看记忆。'
             );
             editDiv.appendChild(placeholder);
+            window.__nekoMemoryStorageReady = false;
             window.__nekoMemoryLimitedMode = true;
             if (window.nekoMemoryImprint && typeof window.nekoMemoryImprint.setActiveTab === 'function') {
                 window.nekoMemoryImprint.setActiveTab('recent');
@@ -5731,7 +5732,11 @@
         setMemoryCurrentRoleName(currentCatName);
         setMemoryRolePanelOpen(false, false);
         window.dispatchEvent(new CustomEvent('neko:memory-character-selected', {
-            detail: { catName: currentCatName, filename: filename },
+            detail: {
+                catName: currentCatName,
+                filename: filename,
+                autoSelect: Boolean(options && options.keepInsightsTarget),
+            },
         }));
         const editDiv = document.getElementById('memory-chat-edit');
 
@@ -6220,6 +6225,8 @@
             renderMemoryBrowserLimitedState(storagePanelState);
         } else {
             memoryStorageLimited = false;
+            window.__nekoMemoryLimitedMode = false;
+            window.__nekoMemoryStorageReady = true;
             memoryToggleSettings.forEach(renderMemoryToggle);
             memoryToggleSettings.forEach(loadMemoryToggleConfig);
             // Load the identity list now that the root is settled. Measured
@@ -6241,6 +6248,10 @@
                     console.warn('[MemoryBrowser] Failed to resolve external-memory target:', error);
                 }
             }
+            window.__nekoMemoryCurrentCatName = currentCatName || '';
+            window.dispatchEvent(new CustomEvent('neko:memory-storage-ready', {
+                detail: { currentCatName: currentCatName || '' },
+            }));
         }
         document.getElementById('save-row').style.display = 'none';
 

@@ -118,7 +118,7 @@
     display: none;
 }
 
-.memory-tab-panel:not(.memory-panel-recent-shell) > * {
+.memory-tab-panel:not(.memory-panel-recent-shell):not(.memory-panel-history-shell) > * {
     flex-shrink: 0;
 }
 
