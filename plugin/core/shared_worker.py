@@ -675,6 +675,12 @@ class _SharedWorkerRuntime:
         """Execute a cross-tenant watcher notification inside ``owner``'s tenant scope."""
         tenant = self.tenants.get(owner)
         if tenant is None:
+            sink = self._tenant_bg_sinks.get(owner) if owner in self._loading_tasks else None
+            if sink is None:
+                return
+            with _tenant_execution_scope(owner, sink[0], cold_start=True, watcher_gen=sink[1] or None):
+                with self._sync_owner_scope(owner, "watcher.callback", cold_start=True):
+                    fn()
             return
         with _tenant_execution_scope(
             tenant.plugin_id,

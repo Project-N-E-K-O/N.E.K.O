@@ -596,8 +596,25 @@ async def test_task_factory_tracks_pre_registration_and_shutdown_tasks_and_retai
     try:
         # 1. Pre-registration sink (e.g. task created inside plugin __init__ before self.tenants[pid] = tenant).
         load_sink: weakref.WeakSet[asyncio.Task[object]] = weakref.WeakSet()
-        runtime._tenant_bg_sinks["init_plug"] = ("Plugin_init_plug", 0, load_sink)
+        runtime._tenant_bg_sinks["init_plug"] = ("Plugin_init_plug", 7, load_sink)
         init_cancelled = False
+
+        # Bus watcher notifications arriving during the pre-activation load window must execute in tenant scope,
+        # whereas notifications after loading finishes (not in _loading_tasks or tenants) must be dropped.
+        watcher_calls: list[tuple[str | None, bool]] = []
+        from plugin.core.shared_worker import _ACTIVE_COLD_START, _ACTIVE_TENANT_ID
+
+        def _on_watcher() -> None:
+            watcher_calls.append((_ACTIVE_TENANT_ID.get(), bool(_ACTIVE_COLD_START.get())))
+
+        cur_task = asyncio.current_task()
+        assert cur_task is not None
+        runtime._loading_tasks["init_plug"] = (1, cur_task)
+        runtime._run_tenant_watcher_callback("init_plug", _on_watcher)
+        assert watcher_calls == [("init_plug", True)]
+        runtime._loading_tasks.pop("init_plug", None)
+        runtime._run_tenant_watcher_callback("init_plug", _on_watcher)
+        assert watcher_calls == [("init_plug", True)]
 
         async def _init_bg() -> None:
             nonlocal init_cancelled

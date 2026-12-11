@@ -585,15 +585,19 @@ class SharedPluginHost(PluginHostBase):
 
         # Shield cleanup so caller cancellation does not leave sockets or remote tenants dangling.
         cleanup_task = asyncio.create_task(_cleanup())
+        caller_cancelled = False
         while not cleanup_task.done():
             try:
                 await asyncio.shield(cleanup_task)
             except asyncio.CancelledError:
+                caller_cancelled = True
                 continue
             except Exception:
                 break
         if not cleanup_task.cancelled():
             cleanup_task.exception()
+        if caller_cancelled:
+            raise asyncio.CancelledError()
 
     def _pop_host_table_entry_sync(self) -> None:
         try:
@@ -693,8 +697,10 @@ class SharedPluginHost(PluginHostBase):
 
         if not task_loop.is_closed() and task_loop.is_running():
             task_loop.call_soon_threadsafe(task.add_done_callback, _relay)
-        else:
+        elif task.done():
             _relay(task)
+        else:
+            return None
         return await local_fut
 
     async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
@@ -707,10 +713,10 @@ class SharedPluginHost(PluginHostBase):
         owner_loop = pool._owner_loop if pool is not None else None
         if owner_loop is not None and owner_loop.is_running():
             try:
-                running_here = asyncio.get_running_loop() is owner_loop
+                cur_loop = asyncio.get_running_loop()
             except RuntimeError:
-                running_here = False
-            if running_here:
+                cur_loop = None
+            if cur_loop is owner_loop:
                 with self._state_lock:
                     if self._state is not _HostState.STOPPED:
                         self._state = _HostState.STOPPING
@@ -730,10 +736,11 @@ class SharedPluginHost(PluginHostBase):
                 with self._state_lock:
                     if self._state is not _HostState.STOPPED:
                         self._state = _HostState.STOPPING
-                try:
-                    fut.result(timeout=max(1.0, float(timeout) + 1.0))
-                except Exception:
-                    pass
+                if cur_loop is None:
+                    try:
+                        fut.result(timeout=max(1.0, float(timeout) + 1.0))
+                    except Exception:
+                        pass
                 return
         self._mark_locally_stopped()
         if pool is not None:
