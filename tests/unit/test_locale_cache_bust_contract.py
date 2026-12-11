@@ -68,6 +68,8 @@ RETIRED_LOCALE_VERSIONS = frozenset(
     {
         "2026-12-11-chara-card-stellar-overhaul",
         "2026-11-29-memory-browser",
+        "2026-12-11-console-settings-places",
+        "2026-12-11-memory-browser-takeover",
         "2026-12-10-live2d-params-emotion-mgrs-merge",
         "2026-12-10-live2d-params-main-merge",
         "2026-12-10-stellar-emotion-mgrs-main-merge",

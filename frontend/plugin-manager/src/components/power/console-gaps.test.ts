@@ -50,6 +50,7 @@ vi.mock('@/api/console', () => api)
 
 import AskBox from './AskBox.vue'
 import ColonyAsk from './colony/ColonyAsk.vue'
+import { elSelect } from '@/components/console/elSelectTesting'
 import BuiltinTab from './BuiltinTab.vue'
 import FamiliarFigure from './colony/figure/FamiliarFigure.vue'
 import CronTab from './CronTab.vue'
@@ -234,10 +235,7 @@ describe('NekoPower console gaps UI', () => {
     })
     const root = mountComp(RoleModelsTab)
     await flush()
-    const scopeSelect = root.querySelector('[data-testid="roles-project-scope"]') as HTMLSelectElement
-    expect(scopeSelect).toBeTruthy()
-    scopeSelect.value = 'Demo'
-    scopeSelect.dispatchEvent(new Event('change'))
+    elSelect('[data-testid="roles-project-scope"]', root).choose('Demo')
     await flush()
     expect(api.getRoleModels).toHaveBeenCalledWith('Demo')
   })

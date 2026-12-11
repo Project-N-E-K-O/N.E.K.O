@@ -5097,9 +5097,9 @@
                     "concurrent_drift": "확인을 기다리는 동안 다른 곳에서 이 설정이 변경되어 덮어쓰기를 방지하기 위해 취소했습니다."
                 },
                 "uiLocations": {
-                    "permissions": "사역마 런타임 → 권한",
-                    "usage_limit": "사역마 런타임 → 컨텍스트와 압축 → 사용량 제한",
-                    "landing_settings": "사역마 런타임 → 권한 → 합류 설정",
+                    "permissions": "냥파워 → 설정 → 기본 → 권한",
+                    "usage_limit": "냥파워 → 설정 → 기본 → 사용량",
+                    "landing_settings": "냥파워 → 설정 → 고급 → 코드 프로젝트",
                     "api_settings": "API 키",
                     "privacy": "프라이버시 모드",
                     "visit": "방문 → 방문 허용",

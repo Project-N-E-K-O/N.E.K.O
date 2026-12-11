@@ -5097,9 +5097,9 @@
                     "concurrent_drift": "Esta configuração foi alterada em outro lugar enquanto aguardava confirmação; a atualização foi cancelada para evitar sobrescrevê-la."
                 },
                 "uiLocations": {
-                    "permissions": "Ambiente dos familiares → Permissões",
-                    "usage_limit": "Ambiente dos familiares → Contexto e compactação → Limites de uso",
-                    "landing_settings": "Ambiente dos familiares → Permissões → Integração",
+                    "permissions": "NekoPower → Configurações → Comuns → Permissões",
+                    "usage_limit": "NekoPower → Configurações → Comuns → Uso",
+                    "landing_settings": "NekoPower → Configurações → Avançadas → Projetos de código",
                     "api_settings": "Chaves de API",
                     "privacy": "Modo Privacidade",
                     "visit": "Visitas → Permitir visitas",

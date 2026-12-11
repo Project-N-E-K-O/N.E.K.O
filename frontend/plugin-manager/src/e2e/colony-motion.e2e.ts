@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
 import { bodyPoint, colonyReady } from './colony-review-helpers'
+import { installSettingsFixture } from './settings-fixture'
 
 const roles = ['boss', 'worker', 'scout', 'inspector', 'planner', 'general', 'messenger']
 const names = ['猫老大', '猫小弟', '侦察猫', '监工猫', '军师猫', '打工猫', '信使猫']
@@ -564,6 +565,8 @@ test('pending list cards, space member cards and role settings share the formal 
       },
     })
   )
+  // The role models are one of the cards of the settings now: the others beside it are answered too.
+  await installSettingsFixture(page)
   await page.route('**/console/role-models*', (route) =>
     route.fulfill({
       json: {

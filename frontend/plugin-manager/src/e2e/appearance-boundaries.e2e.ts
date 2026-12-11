@@ -8,6 +8,7 @@ import {
   installCardLayoutFixture,
   installMarketCatalogFixture,
 } from './plugin-manager-test-helpers'
+import { installSettingsFixture } from './settings-fixture'
 
 // The titlebar offers a single day/night toggle between 晴窗 (light) and 星辉 (dark).
 /** The overview, runs, logs and the rest are reached through the developer center (no sidebar entries of their own). */
@@ -186,17 +187,16 @@ appearanceTest(
     await expect(page.getByTestId('sidebar-customize-toggle')).toHaveCount(0)
     await expect(page.getByTestId('sidebar-more-toggle')).toHaveCount(0)
     await expect(sidebar.getByRole('button', { name: 'Familiars', exact: true })).toHaveAttribute('aria-current', 'page')
-    // The settings' first tab reads the browser settings; how it shows them is not what this checks.
-    await page.route('**/console/browser', (route) => route.fulfill({ status: 503, json: { detail: 'not in this fixture' } }))
+    await installSettingsFixture(page)
     const settings = sidebar.getByRole('button', { name: 'Settings', exact: true })
     await settings.focus()
     await page.keyboard.press('Enter')
-    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/familiars/runtime?tab=builtin`)
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/settings`)
     await expect(settings).toHaveAttribute('aria-current', 'page')
     // The page shown (the one fading out after the click is aria-hidden until it is gone).
     const live = page.locator('.console-page:not([aria-hidden="true"])')
     await expect(live.locator('.console-head__title')).toHaveText('Settings')
-    await expect(live.locator('.console-tabs [aria-current="page"]')).toHaveText('Built-in abilities')
+    await expect(live.locator('.console-tabs [aria-current="page"]')).toHaveText('Common')
 
     await sidebar.getByRole('button', { name: 'Developer center', exact: true }).click()
     await expect(live.locator('.console-head__title')).toHaveText('Developer center')
@@ -436,7 +436,7 @@ appearanceTest('the installed head keeps its buttons in one row and fits narrow 
   await moreActions.click()
   const menu = page.locator('.action-menu__popper:visible')
   await expect(menu.locator('.el-dropdown-menu__item')).toHaveText([
-    /Check for updates/, /Import/, /Refresh/, /Reload all/, /Mirror sources/, /Packaging/,
+    /Check for updates/, /Import/, /Refresh/, /Reload all/, /Packaging/,
   ])
   // Reloading everything restarts running plugins only: with some running it can be chosen.
   await expect(menuItem(page, 'reloadAll')).not.toHaveClass(/is-disabled/)

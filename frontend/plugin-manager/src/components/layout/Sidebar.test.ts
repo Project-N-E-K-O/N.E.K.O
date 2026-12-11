@@ -62,7 +62,8 @@ describe('Sidebar navigation', () => {
       else if (path === '/plugins') goTo('PluginList', '/plugins', 'plugins')
       else if (path === '/knowledge') goTo('KnowledgeManager', '/knowledge', 'knowledge')
       else if (path === '/dev') goTo('DevCenter', '/dev', 'developer')
-      else if (path === '/familiars/runtime') goTo('FamiliarRuntime', path, 'settings', tab ? { tab } : {})
+      else if (path === '/settings') goTo('SettingsCommon', path, 'settings')
+      else if (path === '/familiars/runtime') goTo('FamiliarRuntime', path, 'developer', tab ? { tab } : {})
     })
     flash.mockReset()
     const saved = new Map<string, string>()
@@ -107,13 +108,13 @@ describe('Sidebar navigation', () => {
       ['Home', '/', 'familiars', {}, 'nav.familiars'],
       ['Commissions', '/familiars/commissions', 'familiars', {}, 'nav.familiars'],
       ['CommissionDetail', '/familiars/commissions/c1', 'familiars', {}, 'nav.familiars'],
-      ['FamiliarRuntime', '/familiars/runtime', 'settings', { tab: 'cron' }, 'nav.familiars'],
+      ['FamiliarRuntime', '/familiars/runtime', 'developer', { tab: 'cron' }, 'nav.familiars'],
       ['PluginDetail', '/plugins/demo', 'plugins', {}, 'nav.pluginsSection'],
       ['PrivacyOverview', '/plugins/_privacy', 'plugins', {}, 'nav.pluginsSection'],
-      ['FamiliarRuntime', '/familiars/runtime', 'settings', { tab: 'permissions' }, 'nav.settings'],
-      ['McpTools', '/familiars/mcp', 'settings', {}, 'nav.settings'],
+      ['SettingsCommon', '/settings', 'settings', {}, 'nav.settings'],
+      ['SettingsAdvanced', '/settings/advanced', 'settings', {}, 'nav.settings'],
       ['Runs', '/runs', 'developer', {}, 'nav.developer'],
-      ['FamiliarRuntime', '/familiars/runtime', 'settings', {}, 'nav.developer'],
+      ['FamiliarRuntime', '/familiars/runtime', 'developer', {}, 'nav.developer'],
       ['ModelApi', '/model-api', 'developer', {}, 'nav.developer'],
     ]
     for (const [name, path, section, query, lit] of cases) {
@@ -128,12 +129,12 @@ describe('Sidebar navigation', () => {
   it('leads to an entry’s first tab and lights it, without leaving a tab of the entry that is shown', async () => {
     const mounted = await mountSidebar()
     getByRole(mounted.container, 'button', { name: 'nav.settings' }).click()
-    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/familiars/runtime?tab=builtin'))
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/settings'))
     await vi.waitFor(() => expect(flash).toHaveBeenCalledTimes(1))
     expect(flash.mock.calls[0][0].getAttribute('aria-label')).toBe('nav.settings')
 
     // Already on one of the settings' tabs: nothing happens.
-    goTo('McpTools', '/familiars/mcp', 'settings')
+    goTo('SettingsAdvanced', '/settings/advanced', 'settings')
     push.mockClear()
     getByRole(mounted.container, 'button', { name: 'nav.settings' }).click()
     await nextTick()

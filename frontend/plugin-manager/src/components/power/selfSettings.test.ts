@@ -73,7 +73,6 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: routerReplace }),
 }))
 
-import FamiliarRuntime from '@/views/FamiliarRuntime.vue'
 
 const NativeMutationObserver = globalThis.MutationObserver
 let cleanups: Array<() => void> = []
@@ -523,6 +522,30 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     expect(selfSettingsApi.listSettingChanges).toHaveBeenCalledTimes(2)
   })
 
+  it('cuts a long value short in the list, and shows it whole when asked for', async () => {
+    const long = { ...sampleLowChange, change_id: 'chg-long', new_value: 'She likes walks by the sea. '.repeat(12) }
+    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleLowChange, long] })
+    const { container } = await mount(SettingChangesTab)
+    const diff = (id: string) => container.querySelector(`[data-change-id="${id}"] [data-testid="setting-diff-preview"]`)!
+    // Nothing is cut without a way to see the rest.
+    expect(container.querySelector('[data-setting-whole="chg-low-1"]')).toBeNull()
+    expect(diff('chg-low-1').classList.contains('change__diff--cut')).toBe(false)
+    expect(diff('chg-long').classList.contains('change__diff--cut')).toBe(true)
+    await click(container.querySelector('[data-setting-whole="chg-long"]'))
+    expect(diff('chg-long').classList.contains('change__diff--cut')).toBe(false)
+    expect(selfSettingsApi.rollbackSettingChange).not.toHaveBeenCalled()
+    await click(container.querySelector('[data-setting-whole="chg-long"]'))
+    expect(diff('chg-long').classList.contains('change__diff--cut')).toBe(true)
+  })
+
+  it('marks what a change puts at risk, but for a low one', async () => {
+    const medium = { ...sampleLowChange, change_id: 'chg-medium', risk: 'medium' as const }
+    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleLowChange, medium, sampleDisruptiveChange] })
+    const { container } = await mount(SettingChangesTab)
+    const marked = [...container.querySelectorAll('[data-testid="setting-risk-badge"]')].map(badge => badge.classList.contains('warn'))
+    expect(marked).toEqual([false, true, true])
+  })
+
   it('warns before rolling back a change that restarts session or clears recent history', async () => {
     selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleDisruptiveChange] })
     selfSettingsApi.rollbackSettingChange.mockResolvedValueOnce({ success: true })
@@ -683,21 +706,6 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
   })
 })
 
-describe('FamiliarRuntime.vue settings tab wiring', () => {
-  it('exposes lazy-loaded 9th tab "settings" for /familiars/runtime?tab=settings', async () => {
-    routeState.query = { tab: 'settings' }
-    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [] })
-
-    const { container } = await mount(FamiliarRuntime)
-    await vi.dynamicImportSettled()
-    await flush()
-
-    const tabsText = container.querySelector('[data-testid="runtime-tabs"]')?.textContent ?? ''
-    expect(tabsText).toContain(powerEn.runtime.tabs.settings)
-    expect(container.querySelector('[data-testid="settings-tab"]')).toBeTruthy()
-  })
-})
-
 describe('8-language power.settings locale parity, focusModeEnabled semantics, and forbidden-term check', () => {
   const allLocales: Record<string, Record<string, unknown>> = {
     'en-US': powerEn as unknown as Record<string, unknown>,
@@ -744,8 +752,6 @@ describe('8-language power.settings locale parity, focusModeEnabled semantics, a
       const askCategories = (messages.ask as { categories: Record<string, string> }).categories
       expect(askCategories.self_setting?.trim().length, `${locale}.ask.categories.self_setting`).toBeGreaterThan(0)
       expect(askCategories.self_persona?.trim().length, `${locale}.ask.categories.self_persona`).toBeGreaterThan(0)
-      const runtimeTabs = (messages.runtime as { tabs: Record<string, string> }).tabs
-      expect(runtimeTabs.settings?.trim().length, `${locale}.runtime.tabs.settings`).toBeGreaterThan(0)
     }
   })
 })

@@ -192,8 +192,9 @@ test('renders every top-level route without unresolved Element Plus components',
     { path: '/market', selector: '.market-panel' },
     { path: '/adapter/demo/ui', selector: '.adapter-ui' },
     { path: '/dev', selector: '.dev-center' },
+    { path: '/settings', selector: '[data-testid="settings-common"]' },
+    { path: '/settings/advanced', selector: '[data-testid="settings-advanced"]' },
     { path: '/dev/plugin/demo', selector: '.diagnose' },
-    { path: '/familiars/runtime?tab=permissions', selector: '.familiar-runtime' },
   ]
 
   for (const route of routes) {

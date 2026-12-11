@@ -5097,9 +5097,9 @@
                     "concurrent_drift": "確認待ちの間に別の場所でこの設定が変更されたため、上書きを防ぐため中止しました。"
                 },
                 "uiLocations": {
-                    "permissions": "使い魔ランタイム → 権限",
-                    "usage_limit": "使い魔ランタイム → コンテキストと圧縮 → 使用量上限",
-                    "landing_settings": "使い魔ランタイム → 権限 → マージ設定",
+                    "permissions": "にゃんパワー → 設定 → よく使う設定 → 権限",
+                    "usage_limit": "にゃんパワー → 設定 → よく使う設定 → 使用量",
+                    "landing_settings": "にゃんパワー → 設定 → 詳細設定 → コードのプロジェクト",
                     "api_settings": "APIキー",
                     "privacy": "プライバシーモード",
                     "visit": "訪問 → 訪問を許可",
