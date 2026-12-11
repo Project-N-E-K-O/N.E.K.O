@@ -135,6 +135,21 @@ describe('recording draft submission', () => {
     expect(await screen.findByRole('button', { name: 'Stop and send' })).toBeVisible();
   });
 
+  it('does not give the bar the locked (half-transparent) look while a voice message is being recorded', async () => {
+    const props = { audioMessageTarget: 'YUI', onComposerAudioMessage: vi.fn() };
+    const view = render(<App {...props} chatSurfaceMode="compact" />);
+    const shell = () => view.container.querySelector('.compact-chat-surface-shell');
+    expect(shell()).not.toHaveAttribute('data-compact-locked');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Record a voice message' })); });
+    // 录音中输入区算禁用，但这一条正在用（计时、取消、停止并发送）：不挂「被锁住」，不然整条被压成半透明
+    expect(screen.getByRole('button', { name: 'Stop and send' })).toBeVisible();
+    expect(view.container.querySelector('.compact-chat-surface-frame')).toHaveAttribute('data-audio-message-active', 'true');
+    expect(shell()).not.toHaveAttribute('data-compact-locked');
+    // 宿主自己把输入区锁住的时候照旧
+    view.rerender(<App chatSurfaceMode="compact" composerDisabled />);
+    expect(shell()).toHaveAttribute('data-compact-locked', 'true');
+  });
+
   it('takes the hidden compact microphone out of the tab order, and puts it back when it shows', () => {
     const props = { audioMessageTarget: 'YUI', onComposerAudioMessage: vi.fn() };
     const view = render(<App {...props} chatSurfaceMode="compact" compactChatState="default" />);

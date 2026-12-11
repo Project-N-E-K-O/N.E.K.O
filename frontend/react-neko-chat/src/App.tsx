@@ -5739,7 +5739,9 @@ function CompactChatApp({
                   data-compact-has-mic={compactMicShown ? 'true' : undefined}
                   data-compact-narrow={compactNarrow ? 'true' : undefined}
                   data-compact-guarded={compactPointerGuarded ? 'true' : undefined}
-                  data-compact-locked={compactTextEntryLocked ? 'true' : undefined}
+                  // 录语音消息时输入区也算禁用（ChatWindowRoot 传下来的），但这一条正在用（计时、取消、停止并发送），
+                  // 不挂「被锁住」的样子：那个样子会把整条压成半透明
+                  data-compact-locked={compactTextEntryLocked && !audioMessageActive ? 'true' : undefined}
                   data-compact-voice={composerHidden ? 'true' : undefined}
                   style={{ ...compactSurfaceShellStyle, ...compactSurfaceGeometryStyle }}
                   onFocusCapture={() => setCompactFocusWithin(true)}
