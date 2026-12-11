@@ -80,6 +80,28 @@ function renderCharaCardsView() {
     document.getElementById('chara-view-list-btn')?.classList.toggle('active', charaCardsViewMode === 'list');
 }
 
+let _charaCardParticleShadowColor = '';
+
+function _formatParticleShadowColor(color) {
+    const raw = String(color || '').trim();
+    if (!raw) return 'rgba(64, 197, 241, 0.35)';
+    const hexMatch = raw.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hexMatch) {
+        const hex = hexMatch[1].length === 3
+            ? hexMatch[1].split('').map(ch => ch + ch).join('')
+            : hexMatch[1];
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        return `rgba(${r}, ${g}, ${b}, 0.35)`;
+    }
+    const rgbMatch = raw.match(/^rgba?\(\s*([\d.]+)(?:\s*,\s*|\s+)([\d.]+)(?:\s*,\s*|\s+)([\d.]+)/i);
+    if (rgbMatch) {
+        return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, 0.35)`;
+    }
+    return `color-mix(in srgb, ${raw} 35%, transparent)`;
+}
+
 function _ensureCharaCardParticleCanvas() {
     if (charaCardParticleCanvas) return;
     charaCardParticleCanvas = document.createElement('canvas');
@@ -121,6 +143,7 @@ function _teardownCharaCardParticleCanvas() {
     charaCardParticleCanvas = null;
     charaCardParticleContext = null;
     charaCardParticles = [];
+    _charaCardParticleShadowColor = '';
     charaCardParticleResizeBound = false;
     charaCardParticleResizeHandler = null;
 }
@@ -152,7 +175,16 @@ function _spawnCharaCardParticles(target) {
     const rect = target.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    const palette = ['#40c5f1', '#7fd9ff', '#ffffff', '#ff9eb5', '#ff6f8b', '#e3f4ff'];
+    const cs = getComputedStyle(document.documentElement);
+    const primaryColor = cs.getPropertyValue('--nk-primary').trim() || '#40c5f1';
+    _charaCardParticleShadowColor = _formatParticleShadowColor(primaryColor);
+    const palette = [
+        cs.getPropertyValue('--nk-lit-a').trim() || '#40c5f1',
+        cs.getPropertyValue('--nk-lit-b').trim() || '#d9b6d8',
+        primaryColor,
+        cs.getPropertyValue('--nk-pink').trim() || '#f7a1b9',
+        cs.getPropertyValue('--nk-surface-solid').trim() || '#ffffff',
+    ];
     const particleCount = Math.min(CHARA_CARD_DISSOLVE_PARTICLE_LIMIT, Math.max(18, Math.floor(rect.width * rect.height / 180)));
 
     for (let i = 0; i < particleCount; i++) {
@@ -168,6 +200,7 @@ function _spawnCharaCardParticles(target) {
 function _animateCharaCardParticles() {
     if (!charaCardParticleContext) return;
     charaCardParticleContext.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    const shadowColor = _charaCardParticleShadowColor || 'rgba(64, 197, 241, 0.35)';
 
     charaCardParticles = charaCardParticles.filter(particle => {
         if (particle.delay > 0) {
@@ -189,7 +222,7 @@ function _animateCharaCardParticles() {
         charaCardParticleContext.translate(particle.x, particle.y);
         charaCardParticleContext.rotate(particle.rotation);
         charaCardParticleContext.fillStyle = particle.color;
-        charaCardParticleContext.shadowColor = 'rgba(64, 197, 241, 0.35)';
+        charaCardParticleContext.shadowColor = shadowColor;
         charaCardParticleContext.shadowBlur = 7 * particle.alpha;
         charaCardParticleContext.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size);
         charaCardParticleContext.restore();
@@ -292,7 +325,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
         const isHidden = (hiddenKeys || []).includes(name);
 
         const item = document.createElement('div');
-        item.className = 'chara-card-item' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-card' : '');
+        item.className = 'chara-card-item nk-card' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-card' : '');
         if (isHidden) item.style.opacity = '0.6';
         item.style.cursor = 'pointer';
         item.onclick = function (e) {
@@ -348,30 +381,34 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
 
         item.appendChild(avatar);
 
-        // 名称
+        // 名称与当前标记同排展示（保持所有卡片等高、更紧凑）
+        const headerRow = document.createElement('div');
+        headerRow.className = 'card-header-row';
         const nameDiv = document.createElement('div');
         nameDiv.className = 'card-name';
         nameDiv.textContent = name;
-        item.appendChild(nameDiv);
+        nameDiv.title = name;
+        headerRow.appendChild(nameDiv);
 
-        // 当前角色卡标记（胶囊 + 肇状图标）
         if (isCurrent) {
             const badge = document.createElement('span');
             badge.className = 'card-badge';
-            badge.innerHTML = '<img src="/static/icons/paw_ui.png" class="card-badge-icon" alt="">'
-                + '<span>' + (window.t ? window.t('character.currentCard') : '当前角色卡') + '</span>';
-            item.appendChild(badge);
+            badge.innerHTML = '<span class="card-badge-star" aria-hidden="true"></span>'
+                + '<span>' + (window.t ? window.t('character.currentCard') : '当前') + '</span>';
+            headerRow.appendChild(badge);
         }
+        item.appendChild(headerRow);
 
-        // 操作按钮
+        // 操作按钮（紧凑行：主切换钮 + 退边图标删除钮）
         const actionsRow = document.createElement('div');
         actionsRow.className = 'card-actions-row';
 
         const switchBtn = document.createElement('button');
-        switchBtn.className = 'card-action-btn switch-btn';
-        switchBtn.title = window.t ? window.t('character.switchCard') : '切换该角色';
-        switchBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>'
-            + '<span>' + (window.t ? window.t('character.switchCard') : '切换该角色') + '</span>';
+        switchBtn.type = 'button';
+        switchBtn.className = 'card-action-btn switch-btn nk-btn nk-btn--tonal';
+        switchBtn.title = window.t ? window.t('character.switchCard') : '切换角色';
+        switchBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>'
+            + '<span>' + (window.t ? window.t('character.switchCard') : '切换角色') + '</span>';
         switchBtn.disabled = isCurrent && !(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable(name));
         switchBtn.onclick = function (e) {
             e.stopPropagation();
@@ -380,10 +417,12 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
         actionsRow.appendChild(switchBtn);
 
         const deleteBtn = document.createElement('button');
-        deleteBtn.className = 'card-action-btn delete-btn';
-        deleteBtn.title = window.t ? window.t('character.deleteCard') : '删除角色卡';
-        deleteBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'
-            + '<span>' + (window.t ? window.t('character.deleteCard') : '删除角色卡') + '</span>';
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'card-action-btn delete-btn card-action-btn--icon nk-btn nk-btn--danger';
+        const deleteCardLabel = window.t ? window.t('character.deleteCard') : '删除角色卡';
+        deleteBtn.title = deleteCardLabel;
+        deleteBtn.setAttribute('aria-label', deleteCardLabel);
+        deleteBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
         deleteBtn.onclick = async function (e) {
             e.stopPropagation();
             if (deleteBtn.disabled) return;
@@ -417,7 +456,7 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
         const isHidden = (hiddenKeys || []).includes(name);
 
         const item = document.createElement('div');
-        item.className = 'chara-list-item' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-item' : '');
+        item.className = 'chara-list-item nk-card' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-item' : '');
         if (isHidden) item.style.opacity = '0.6';
         item.style.cursor = 'pointer';
         item.onclick = function (e) {
@@ -437,7 +476,7 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
         if (isCurrent) {
             const badge = document.createElement('span');
             badge.className = 'list-badge';
-            badge.innerHTML = '<img src="/static/icons/paw_ui.png" class="list-badge-icon" alt="">'
+            badge.innerHTML = '<span class="card-badge-star" aria-hidden="true"></span>'
                 + '<span>' + (window.t ? window.t('character.currentCard') : '当前角色卡') + '</span>';
             item.appendChild(badge);
         }
@@ -447,9 +486,10 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
         actions.className = 'list-actions';
 
         const switchBtn = document.createElement('button');
-        switchBtn.className = 'list-action-btn switch-btn';
+        switchBtn.type = 'button';
+        switchBtn.className = 'list-action-btn switch-btn nk-btn nk-btn--tonal';
         switchBtn.title = window.t ? window.t('character.switchCard') : '切换该角色';
-        switchBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>'
+        switchBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>'
             + '<span class="list-action-label">' + (window.t ? window.t('character.switchCard') : '切换该角色') + '</span>';
         switchBtn.disabled = isCurrent && !(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable(name));
         switchBtn.onclick = function (e) {
@@ -460,9 +500,10 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
 
         if (isHidden) {
             const unhideBtn = document.createElement('button');
-            unhideBtn.className = 'list-action-btn';
+            unhideBtn.type = 'button';
+            unhideBtn.className = 'list-action-btn nk-btn nk-btn--secondary';
             unhideBtn.title = window.t ? window.t('character.show') : '显示';
-            unhideBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'
+            unhideBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'
                 + '<span class="list-action-label">' + (window.t ? window.t('character.show') : '显示') + '</span>';
             unhideBtn.onclick = function (e) {
                 e.stopPropagation();
@@ -471,9 +512,10 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
             actions.appendChild(unhideBtn);
         } else if (!isCurrent) {
             const hideBtn = document.createElement('button');
-            hideBtn.className = 'list-action-btn';
+            hideBtn.type = 'button';
+            hideBtn.className = 'list-action-btn nk-btn nk-btn--secondary';
             hideBtn.title = window.t ? window.t('character.hideCatgirl') : '隐藏猫娘';
-            hideBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+            hideBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
                 + '<span class="list-action-label">' + (window.t ? window.t('character.hideCatgirl') : '隐藏') + '</span>';
             hideBtn.onclick = function (e) {
                 e.stopPropagation();
@@ -483,7 +525,8 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
         }
 
         const deleteBtn = document.createElement('button');
-        deleteBtn.className = 'list-action-btn delete-btn';
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'list-action-btn delete-btn nk-btn nk-btn--danger';
         deleteBtn.title = window.t ? window.t('character.deleteCard') : '删除角色卡';
         deleteBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'
             + '<span class="list-action-label">' + (window.t ? window.t('character.deleteCard') : '删除角色卡') + '</span>';
@@ -619,12 +662,12 @@ function openCatgirlPanel(card, originEl) {
     cardActionOverlay.className = 'catgirl-panel-card-actions';
     const modelSettingsAction = document.createElement('button');
     modelSettingsAction.type = 'button';
-    modelSettingsAction.className = 'catgirl-panel-card-action';
+    modelSettingsAction.className = 'catgirl-panel-card-action nk-btn nk-btn--secondary';
     modelSettingsAction.dataset.i18n = 'character.cardFaceModelSettings';
     modelSettingsAction.textContent = window.t ? window.t('character.cardFaceModelSettings') : '模型设置';
     const editCardFaceAction = document.createElement('button');
     editCardFaceAction.type = 'button';
-    editCardFaceAction.className = 'catgirl-panel-card-action';
+    editCardFaceAction.className = 'catgirl-panel-card-action nk-btn nk-btn--secondary';
     editCardFaceAction.dataset.i18n = 'character.editCardFace';
     editCardFaceAction.textContent = window.t ? window.t('character.editCardFace') : '编辑卡面';
     cardActionOverlay.appendChild(modelSettingsAction);
@@ -711,6 +754,16 @@ function openCatgirlPanel(card, originEl) {
 
     leftSection.appendChild(cardImage);
 
+    // === 角色铭牌（封面下方大号衬线标题 + 轻巧改名铅笔图标） ===
+    const nameplate = document.createElement('div');
+    nameplate.className = 'card-nameplate';
+    nameplate.id = 'card-nameplate';
+    const nameplateTitle = document.createElement('h2');
+    nameplateTitle.className = 'card-nameplate-title' + (isNew ? ' is-placeholder' : '');
+    nameplateTitle.textContent = name || (window.t ? window.t('character.profileName') : '档案名');
+    nameplate.appendChild(nameplateTitle);
+    leftSection.appendChild(nameplate);
+
     // === 卡面信息 ===
     const metaBlock = document.createElement('div');
     metaBlock.className = 'card-meta-block';
@@ -725,11 +778,11 @@ function openCatgirlPanel(card, originEl) {
 
         const exportBtn = document.createElement('button');
         exportBtn.type = 'button';
-        exportBtn.className = 'card-panel-action-btn export-btn';
+        exportBtn.className = 'card-panel-action-btn export-btn nk-btn nk-btn--secondary';
         exportBtn.dataset.i18nTitle = 'character.exportCardOnly';
         exportBtn.title = window.t ? window.t('character.exportCardOnly') : '导出角色卡';
-        exportBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
-            + '<span data-i18n="character.exportCardOnly">' + (window.t ? window.t('character.exportCardOnly') : '导出') + '</span>';
+        exportBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
+            + '<span data-i18n="character.exportCardOnly">' + (window.t ? window.t('character.exportCardOnly') : '导出角色卡') + '</span>';
         exportBtn.onclick = function (e) {
             e.stopPropagation();
             exportCharacterCard(name);
@@ -740,15 +793,18 @@ function openCatgirlPanel(card, originEl) {
 
         const deleteBtn = document.createElement('button');
         deleteBtn.type = 'button';
-        deleteBtn.className = 'card-panel-action-btn delete-btn' + (isCurrentChara ? ' disabled' : '');
-        deleteBtn.dataset.i18nTitle = isCurrentChara
+        deleteBtn.className = 'card-panel-action-btn delete-btn card-panel-action-btn--icon nk-btn nk-btn--danger' + (isCurrentChara ? ' disabled' : '');
+        const deleteKey = isCurrentChara
             ? 'character.cannotDeleteCurrentCard'
             : 'character.deleteCard';
-        deleteBtn.title = isCurrentChara
+        deleteBtn.dataset.i18nTitle = deleteKey;
+        deleteBtn.dataset.i18nAria = deleteKey;
+        const deleteTitle = isCurrentChara
             ? (window.t ? window.t('character.cannotDeleteCurrentCard') : '当前正在使用的角色卡无法删除，请先切换到其他角色卡')
             : (window.t ? window.t('character.deleteCard') : '删除角色卡');
-        deleteBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'
-            + '<span data-i18n="character.deleteCard">' + (window.t ? window.t('character.deleteCard') : '删除') + '</span>';
+        deleteBtn.title = deleteTitle;
+        deleteBtn.setAttribute('aria-label', deleteTitle);
+        deleteBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
         deleteBtn.onclick = async function (e) {
             e.stopPropagation();
             // 不再用打开面板时快照的 isCurrentChara 拦截——workshopDeleteCatgirl 内部会用权威当前角色名做判断，
@@ -769,9 +825,9 @@ function openCatgirlPanel(card, originEl) {
     const rightSection = document.createElement('div');
     rightSection.className = 'catgirl-panel-right';
 
-    // === 面板标题栏 ===
+    // === 面板纯净下划线导航顶栏：设定 / 发布 ... [×]（星辉流光入场） ===
     const headerBar = document.createElement('div');
-    headerBar.className = 'panel-header-bar';
+    headerBar.className = 'panel-header-bar nk-streak-enter';
 
     const tabsContainer = document.createElement('div');
     tabsContainer.className = 'panel-tabs';
@@ -798,7 +854,7 @@ function openCatgirlPanel(card, originEl) {
     tabsContainer.appendChild(settingsTab);
 
     if (!isNew) {
-        // Steam 标签
+        // 发布标签（保持 data-tab="steam" 与 .panel-tab-steam 契约，文案走 8 语种 publishTab）
         const steamTab = document.createElement('button');
         steamTab.type = 'button';
         steamTab.className = 'panel-tab';
@@ -808,7 +864,10 @@ function openCatgirlPanel(card, originEl) {
         steamIcon.className = 'panel-tab-icon';
         steamIcon.alt = '';
         steamTab.appendChild(steamIcon);
-        steamTab.appendChild(document.createTextNode('Steam'));
+        const publishTabLabel = document.createElement('span');
+        publishTabLabel.dataset.i18n = 'character.publishTab';
+        publishTabLabel.textContent = window.t ? window.t('character.publishTab') : '发布';
+        steamTab.appendChild(publishTabLabel);
         tabsContainer.appendChild(steamTab);
     }
 
@@ -835,23 +894,41 @@ function openCatgirlPanel(card, originEl) {
     // === 设定标签内容 ===
     const settingsContent = document.createElement('div');
     settingsContent.className = 'panel-tab-content panel-tab-settings settings-form-layout active';
-    buildCatgirlDetailForm(name, rawData, isNew, settingsContent);
     rightSection.appendChild(settingsContent);
+    wrapper.appendChild(rightSection);
+    buildCatgirlDetailForm(name, rawData, isNew, settingsContent);
 
-    // === Steam 标签内容 ===
+    // 标签指示器同步（含切语种与容器尺寸变化实时贴合文字宽度，面板关闭时清理）
+    const updateIndicator = function () {
+        const activeTab = tabsContainer.querySelector('.panel-tab.active');
+        if (activeTab && indicator) {
+            indicator.style.left = activeTab.offsetLeft + 'px';
+            indicator.style.width = activeTab.offsetWidth + 'px';
+        }
+    };
+    const scheduleIndicatorSync = function () {
+        requestAnimationFrame(updateIndicator);
+    };
+    let tabResizeObserver = null;
+    if (typeof ResizeObserver === 'function') {
+        tabResizeObserver = new ResizeObserver(scheduleIndicatorSync);
+        tabResizeObserver.observe(tabsContainer);
+        tabsContainer.querySelectorAll('.panel-tab').forEach(tabEl => tabResizeObserver.observe(tabEl));
+    }
+    window.addEventListener('localechange', scheduleIndicatorSync);
+    overlay._tabIndicatorCleanup = function () {
+        if (tabResizeObserver) {
+            tabResizeObserver.disconnect();
+            tabResizeObserver = null;
+        }
+        window.removeEventListener('localechange', scheduleIndicatorSync);
+    };
+
+    // === 发布（Steam 工坊）标签内容 ===
     if (!isNew) {
         const steamContent = document.createElement('div');
         steamContent.className = 'panel-tab-content panel-tab-steam';
         rightSection.appendChild(steamContent);
-
-        // 标签切换逻辑（含滑动指示器 + 幕布转场）
-        const updateIndicator = function () {
-            const activeTab = tabsContainer.querySelector('.panel-tab.active');
-            if (activeTab && indicator) {
-                indicator.style.left = activeTab.offsetLeft + 'px';
-                indicator.style.width = activeTab.offsetWidth + 'px';
-            }
-        };
 
         // 幕布转场特效
         const CURTAIN_SCATTER_ICONS = [
@@ -890,16 +967,10 @@ function openCatgirlPanel(card, originEl) {
             centerIcon.className = 'curtain-center-icon';
             if (targetTabName === 'steam') {
                 centerIcon.src = '/static/icons/Steam_icon_logo.png';
-                centerIcon.style.width = '72px';
-                centerIcon.style.height = '72px';
-                centerIcon.style.background = 'white';
-                centerIcon.style.borderRadius = '50%';
-                centerIcon.style.padding = '4px';
-                centerIcon.style.boxShadow = '0 4px 16px rgba(0,100,200,0.25)';
+                centerIcon.classList.add('is-steam');
             } else {
                 centerIcon.src = '/static/icons/set_on.png';
-                centerIcon.style.width = '64px';
-                centerIcon.style.height = '64px';
+                centerIcon.classList.add('is-settings');
             }
             centerIcon.style.animationDelay = '0.18s';
             curtain.appendChild(centerIcon);
@@ -998,15 +1069,8 @@ function openCatgirlPanel(card, originEl) {
         });
     } else {
         // 单标签模式也初始化指示器
-        requestAnimationFrame(function () {
-            if (indicator && settingsTab) {
-                indicator.style.left = settingsTab.offsetLeft + 'px';
-                indicator.style.width = settingsTab.offsetWidth + 'px';
-            }
-        });
+        requestAnimationFrame(updateIndicator);
     }
-
-    wrapper.appendChild(rightSection);
 
     overlay.appendChild(wrapper);
     document.body.appendChild(overlay);
@@ -1031,10 +1095,14 @@ function openCatgirlPanel(card, originEl) {
                 if (!settingsForm) return;
                 settingsForm.querySelectorAll('textarea').forEach(ta => {
                     ta.style.height = 'auto';
-                    const lineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 20;
-                    const maxHeight = lineHeight * 3 + 10;
-                    const scrollHeight = ta.scrollHeight;
-                    ta.style.height = Math.min(scrollHeight, maxHeight) + 'px';
+                    const cs = getComputedStyle(ta);
+                    const lineHeight = parseFloat(cs.lineHeight) || 20;
+                    const borderY = cs.boxSizing === 'border-box'
+                        ? ((parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0))
+                        : 0;
+                    const maxHeight = lineHeight * 3 + 12 + borderY;
+                    const scrollHeight = ta.scrollHeight + borderY;
+                    ta.style.height = Math.ceil(Math.min(scrollHeight, maxHeight)) + 'px';
                     const fieldRow = ta.closest('.field-row');
                     if (fieldRow) {
                         if (scrollHeight > maxHeight) {
@@ -1082,11 +1150,11 @@ function buildCreatedCatgirlPanelActions(name) {
 
     const exportBtn = document.createElement('button');
     exportBtn.type = 'button';
-    exportBtn.className = 'card-panel-action-btn export-btn';
+    exportBtn.className = 'card-panel-action-btn export-btn nk-btn nk-btn--secondary';
     exportBtn.dataset.i18nTitle = 'character.exportCardOnly';
     exportBtn.title = window.t ? window.t('character.exportCardOnly') : '导出角色卡';
-    exportBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
-        + '<span data-i18n="character.exportCardOnly">' + (window.t ? window.t('character.exportCardOnly') : '导出') + '</span>';
+    exportBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
+        + '<span data-i18n="character.exportCardOnly">' + (window.t ? window.t('character.exportCardOnly') : '导出角色卡') + '</span>';
     exportBtn.onclick = function (e) {
         e.stopPropagation();
         exportCharacterCard(name);
@@ -1097,7 +1165,7 @@ function buildCreatedCatgirlPanelActions(name) {
 
     const deleteBtn = document.createElement('button');
     deleteBtn.type = 'button';
-    deleteBtn.className = 'card-panel-action-btn delete-btn' + (isCurrentChara ? ' disabled' : '');
+    deleteBtn.className = 'card-panel-action-btn delete-btn nk-btn nk-btn--danger' + (isCurrentChara ? ' disabled' : '');
     deleteBtn.dataset.i18nTitle = isCurrentChara
         ? 'character.cannotDeleteCurrentCard'
         : 'character.deleteCard';
@@ -1188,6 +1256,11 @@ async function closeCatgirlPanel() {
         _companionTeardown(window._cardCompanion);
         _companionDestroy(window._cardCompanion);
         window._cardCompanion = null;
+    }
+
+    if (overlay._tabIndicatorCleanup) {
+        overlay._tabIndicatorCleanup();
+        delete overlay._tabIndicatorCleanup;
     }
 
     const currentForm = overlay.querySelector('form');

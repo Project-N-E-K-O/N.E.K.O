@@ -259,21 +259,15 @@ function renderSubscriptionsPage() {
         }
 
         return `
-            <div class="workshop-card">
+            <div class="workshop-card nk-card">
                 <div class="card-header">
                     <img src="${escapeHtml(formattedItem.previewUrl)}" alt="${formattedItem.name}" class="card-image" onerror="this.src='../static/icons/Steam_icon_logo.png'">
                     <div class="status-badge ${statusClass}">
-                        <svg class="badge-bg" viewBox="-5 -5 115 115">
-                            <path d="M6.104,38.038 C1.841,45.421 1.841,54.579 6.104,61.962 L18.785,83.923 C23.048,91.306 30.979,95.885 39.505,95.885 L64.865,95.885 C73.391,95.885 81.322,91.306 85.585,83.923 L98.266,61.962 C102.529,54.579 102.529,45.421 98.266,38.038 L85.585,16.077 C81.322,8.694 73.391,4.115 64.865,4.115 L39.505,4.115 C30.979,4.115 23.048,8.694 18.785,16.077 Z"
-                                  fill="#21b8ff"
-                                  stroke="#dcf4ff"
-                                  stroke-width="8" />
-                        </svg>
-                        <div class="badge-text">${escapeHtml(statusText)}</div>
+                        <span class="badge-text">${escapeHtml(statusText)}</span>
                     </div>
                 </div>
                 <div class="card-content">
-                    <h3 class="card-title">${formattedItem.name}<img src="/static/icons/paw_ui.png" class="card-title-paw" alt=""></h3>
+                    <h3 class="card-title">${formattedItem.name}</h3>
                     <div class="author-info">
                         <div class="author-avatar">${escapeHtml(String(formattedItem.rawAuthor).substring(0, 2).toUpperCase())}</div>
                         <span>${window.t ? window.t('steam.author') : '作者:'} ${formattedItem.author}</span>
@@ -294,11 +288,11 @@ function renderSubscriptionsPage() {
             }
                     <div class="card-actions">
                         ${formattedItem.voiceReferenceAvailable ? `
-                        <button class="button button-primary" data-item-id="${escapeHtml(formattedItem.id)}" onclick="openWorkshopVoiceClone(this.dataset.itemId)" title="${formattedItem.voiceReferenceDisplayName || ''}" style="margin-bottom: 8px;">
+                        <button type="button" class="button button-primary nk-btn nk-btn--secondary" data-item-id="${escapeHtml(formattedItem.id)}" onclick="openWorkshopVoiceClone(this.dataset.itemId)" title="${formattedItem.voiceReferenceDisplayName || ''}">
                             ${window.t ? window.t('steam.openVoiceClone') : '在语音克隆页打开'}
                         </button>` : ''}
-                        <button class="button button-primary" data-item-id="${escapeHtml(formattedItem.id)}" data-item-name="${formattedItem.name}" onclick="addWorkshopCharacterCardFromSubscription(this)" style="margin-bottom: 8px;">${window.t ? window.t('steam.workshopAddCharacterCard') : '加入角色卡'}</button>
-                        <button class="button button-danger" data-item-id="${escapeHtml(formattedItem.id)}" data-item-name="${formattedItem.name}" onclick="unsubscribeItem(this.dataset.itemId, this.dataset.itemName)">${window.t ? window.t('steam.unsubscribe') : '取消订阅'}</button>
+                        <button type="button" class="button button-primary nk-btn nk-btn--tonal" data-item-id="${escapeHtml(formattedItem.id)}" data-item-name="${formattedItem.name}" onclick="addWorkshopCharacterCardFromSubscription(this)">${window.t ? window.t('steam.workshopAddCharacterCard') : '加入角色卡'}</button>
+                        <button type="button" class="button button-danger nk-btn nk-btn--danger" data-item-id="${escapeHtml(formattedItem.id)}" data-item-name="${formattedItem.name}" onclick="unsubscribeItem(this.dataset.itemId, this.dataset.itemName)">${window.t ? window.t('steam.unsubscribe') : '取消订阅'}</button>
                     </div>
                 </div>
             </div>
