@@ -250,6 +250,27 @@ test('rejects relative dynamic imports in hosted TSX', () => {
   })
 })
 
+test('accepts JSX in .js helper modules', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'js-helper-jsx')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import { Row } from './row'
+export default function Panel() {
+  return <Page title="ok"><Row x="y" /></Page>
+}
+`,
+    )
+    writeFixtureFile(join(pluginDir, 'row.js'), 'export const Row = (p) => <div>{p.x}</div>\n')
+
+    const result = runCheck(pluginDir)
+
+    assert.doesNotMatch(result.stderr, /Hosted TSX syntax error/)
+    assert.equal(result.status, 0, result.stderr)
+  })
+})
+
 test('accepts default exports written as export lists', () => {
   withFixture((root) => {
     const localDir = join(root, 'default-export-list')

@@ -54,10 +54,12 @@ const STATEMENT_BOUNDARY_TYPES = new Set([tt.semi, tt.eof, tt._const, tt._let, t
 const LINE_SEPARATOR = String.fromCharCode(0x2028)
 const PARAGRAPH_SEPARATOR = String.fromCharCode(0x2029)
 
+// Only `.ts` turns JSX off (its `<T>value` type assertions collide with JSX).
+// `.js` helpers keep JSX: the previous single-pass bundler compiled every
+// module with JSX enabled, and plain JS has no syntax that JSX makes ambiguous.
 function isJsxHostedPath(path) {
   const clean = String(path || '').split('?', 1)[0]?.split('#', 1)[0] || ''
-  if (/\.[jt]s$/i.test(clean)) return false
-  return true
+  return !/\.ts$/i.test(clean)
 }
 
 function isRelativeSpecifier(specifier) {

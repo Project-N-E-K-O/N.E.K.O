@@ -167,6 +167,7 @@ TSX runtime rules:
 - Relative helper modules support standard TypeScript/ESM exports (`export const`, `export let`, `export function`, `export class`, `export enum`, `export { ... }` lists, and relative `export ... from "./helper"` re-exports). Three forms remain rejected because the runtime compiler cannot emit them safely in strict mode: `export namespace`, destructured exports (`export const { a } = obj`), and multi-declarator exports (`export const a = 1, b = 2`).
 - `require`, `exports` and `module` are reserved by the module linker: a top-level runtime binding with one of these names (variable, function, class, enum, import binding, or destructured name) is rejected with `file:line:column` both when the panel loads and by `check-hosted-tsx`. Rename it; the names stay usable inside functions, as object properties, and as type names.
 - Access the host bridge through `props.api` (for example `props.api.call(...)` or `const { api } = props`), not the unshadowed global `api` object.
+- Every module (entry and helpers, `.js` included) runs in strict mode, so sloppy-mode habits such as assigning to an undeclared variable throw. JSX is allowed in `.tsx`, `.jsx` and `.js`; `.ts` files cannot contain JSX.
 - The runtime uses a lightweight React-like renderer. Use the provided hooks; do not assume React is installed.
 - `useLayoutEffect` currently uses the same timing as `useEffect`; do not depend on React pre-paint semantics.
 

@@ -335,8 +335,10 @@ function normalizeDiagnosticFileKey(filePath) {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
+// Same rule as isJsxHostedPath in hostedTsxModule.mjs: only `.ts` (and `.d.ts`)
+// parse without JSX; `.js` helpers may contain JSX.
 function isJsxFilePath(filePath) {
-  return !/\.[jt]s$/i.test(filePath)
+  return !/\.ts$/i.test(filePath)
 }
 
 function inspectHostedSurfaceAstRules(sourcePath, source) {

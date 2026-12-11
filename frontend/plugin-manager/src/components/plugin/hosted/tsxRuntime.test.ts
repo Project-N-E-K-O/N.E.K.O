@@ -1043,6 +1043,16 @@ export default function Fake() {}
     expect(root.querySelector('#uni')?.textContent).toBe('wen-cafe')
   })
 
+  it('compiles JSX in .js helper modules like the previous bundler did', () => {
+    const { root } = executeHostedDocument(`
+      import { Row } from "./row"
+      export default function Panel() { return <section id="js-jsx"><Row x="from js" /></section> }
+    `, baseContext(), baseContext(), [
+      { path: 'ui/row.js', source: 'export const Row = (p) => <div>{p.x}</div>' },
+    ])
+    expect(root.querySelector('#js-jsx')?.textContent).toBe('from js')
+  })
+
   it('keeps imports after ordinary division and regex code', () => {
     // Everyday code the old character scanner mis-read as a regex start.
     const prefixes = [
