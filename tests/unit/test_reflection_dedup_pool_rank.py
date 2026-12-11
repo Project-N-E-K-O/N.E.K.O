@@ -1611,6 +1611,48 @@ async def test_recovered_siblings_reprice_their_own_sources_once(tmp_path, monke
     assert [row['fact_source_counts']['user'] for row in siblings] == [1, 1]
 
 
+@pytest.mark.asyncio
+async def test_private_sync_keeps_group_synthesis_seed_through_recovery(tmp_path):
+    from memory._reflection.schema import mobile_batch_sources, reflection_id_from_facts
+    from memory.long_term_sync import export_document, import_document, read_views
+    from memory.scopes import MemorySubject, entry_matches_subject
+
+    group = MemorySubject.group_chat('qq', 'paper')
+    facts = []
+    topics = []
+    for scope, importance, score in [(None, 10, 1.1), (group, 7, 1.7)]:
+        fields = scope.as_entry_fields() if scope else {}
+        batch = _facts(5, topic='Group story' if scope else 'Private story',
+                       source='user_observation', importance=importance, created_at=datetime.now().isoformat(), **fields)
+        ids = [f['id'] for f in batch]
+        facts.extend(batch)
+        topics.append(_reflection(
+            reflection_id_from_facts(ids), 'Group impression' if scope else 'Private impression', rein=score,
+            source_fact_ids=ids, user_confirm_count=1, _synthesis_seed={'ids': ids, 'points': 0.2},
+            _synthesis_sources=mobile_batch_sources((f['entity'], f['id'], f['text']) for f in batch),
+            _synthesis_coverage=[], **fields,
+        ))
+    _write_json(str(tmp_path), 'facts.json', facts)
+    _write_json(str(tmp_path), 'reflections.json', topics)
+    before = read_views(tmp_path / CHAR)
+    packet = export_document(before, 100)
+    returned = import_document(packet, before, published=packet)
+    for key in ('facts', 'reflections'):
+        _write_json(str(tmp_path), key + '.json', returned[key])
+    _, _, engine = _install(str(tmp_path))
+    with _patch_vectors(_FakeEmbeddingService()), _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR, subject=group)
+        await engine.synthesize_reflections(CHAR)
+    assert calls == []
+    recovered = _read_json(str(tmp_path), 'reflections.json')
+    for scope, seed in [(None, 0.8), (group, 0.2)]:
+        saved, = [r for r in returned['reflections'] if entry_matches_subject(r, scope)]
+        row, = [r for r in recovered if entry_matches_subject(r, scope)]
+        assert row['reinforcement'] == pytest.approx(1.7)
+        assert saved['_synthesis_seed']['points'] == row['_synthesis_seed']['points'] == seed
+    assert all(f.get('absorbed') for f in _read_json(str(tmp_path), 'facts.json'))
+
+
 @pytest.mark.parametrize('upgrade_on_peer, peer_recovered', [(False, False), (True, False), (True, True)])
 def test_returned_merge_includes_seed_change_since_the_acknowledged_snapshot(tmp_path, upgrade_on_peer, peer_recovered):
     from copy import deepcopy

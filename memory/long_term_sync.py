@@ -1757,7 +1757,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         if merged and published and base_seeds:
             peer_rows = {(r['subject'], r['id']): r for r in published['entries'] if r['kind'] == 'reflection'}
     for row in result['reflections']:
-        if not isinstance(row, dict) or not row.get('_synthesis_seed') or not any(fid in waiting for _, fid, _ in synthesis_sources(row)):
+        if (not isinstance(row, dict) or not private(row) or not row.get('_synthesis_seed')
+                or not any(fid in waiting for _, fid, _ in synthesis_sources(row))):
             continue
         previous = local_reflections.get((row.get('entity'), row['id']))
         if not previous:
