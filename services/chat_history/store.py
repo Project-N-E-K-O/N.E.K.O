@@ -24,15 +24,12 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from config.session_settings import HABITUAL_PHRASE_SESSION_GAP_SECONDS
-from memory.timeindex import (
-    _assistant_text_from_stored_message,
-    _coerce_row_timestamp,
-)
+from memory.timeindex import _assistant_text_from_stored_message
 
 _CONTEXT_ID_RADIUS = 2000
 _CONTEXT_BEFORE_LIMIT = 10
@@ -60,13 +57,31 @@ class HistoryUnavailable(Exception):
 
 
 def _parse_timestamp(raw: Any) -> datetime | None:
-    """Parse an archive timestamp into a naive local datetime, matching timeindex rules."""
+    """Parse an archive timestamp into a UTC-aware instant for gap comparison.
+
+    Offset-aware imported rows convert directly to UTC so DST fall-back
+    transitions preserve true elapsed time. Naive rows (written by this process
+    in local wall-clock time) are interpreted in the host's local timezone
+    before converting to UTC.
+    """
     if not isinstance(raw, str):
         return None
     text = raw.strip()
     if not text:
         return None
-    return _coerce_row_timestamp(text)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(text, "%Y-%m-%d %H:%M:%S.%f")
+        except ValueError:
+            return None
+    try:
+        return parsed.astimezone(timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        # Out of range once shifted (e.g. year 0001 at +14:00), or a naive
+        # pre-epoch cell on Windows where local conversion hits the C runtime.
+        return None
 
 
 def _within_sitting(
