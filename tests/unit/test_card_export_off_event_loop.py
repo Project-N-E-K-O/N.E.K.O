@@ -5,6 +5,7 @@ shared event loop stalls chat, voice and every other request until it finishes.
 """
 
 import threading
+from pathlib import Path
 import zipfile
 from unittest.mock import patch
 
@@ -49,3 +50,54 @@ async def test_card_export_builds_archive_off_the_event_loop(tmp_path, endpoint)
     # character.json, both model files and metadata.json
     assert len(threads) == 4
     assert all(thread is not loop_thread for thread in threads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["plain", "portrait"])
+async def test_cancelled_export_keeps_temp_dir_until_archive_thread_finishes(tmp_path, endpoint):
+    """Cancelling the request mid-archive must not clean up under the running thread.
+
+    The task is cancelled twice: a second cancellation (e.g. shutdown escalating)
+    must not cut the wait short either.
+    """
+    import asyncio
+
+    from main_routers.characters_router import cards
+
+    config = _config(tmp_path, _user_mmd_dir(tmp_path), "/user_mmd/Folder Model/folder.pmx")
+    started = threading.Event()
+    release = threading.Event()
+    archive_dirs = []
+    real_writestr = zipfile.ZipFile.writestr
+
+    def blocking_writestr(self, *args, **kwargs):
+        if not started.is_set():
+            archive_dirs.append(Path(self.filename).parent)
+            started.set()
+            release.wait(10)
+        return real_writestr(self, *args, **kwargs)
+
+    async def export():
+        if endpoint == "plain":
+            return await cards.export_catgirl_card("Exported")
+        return await cards.export_catgirl_with_portrait(
+            "Exported", portrait=_portrait(), include_model=True,
+        )
+
+    with patch.object(cards, "get_config_manager", return_value=config), \
+            patch.object(zipfile.ZipFile, "writestr", blocking_writestr):
+        task = asyncio.create_task(export())
+        assert await asyncio.to_thread(started.wait, 10)
+        archive_dir = archive_dirs[0]
+
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0.05)
+        assert not task.done()
+        assert archive_dir.exists()
+
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert not archive_dir.exists()

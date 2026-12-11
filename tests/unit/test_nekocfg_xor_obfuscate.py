@@ -26,3 +26,12 @@ def test_xor_round_trips_and_keeps_leading_zero_bytes():
     obfuscated = _xor_obfuscate(data, KEY)
     assert len(obfuscated) == len(data)
     assert _xor_obfuscate(obfuscated, KEY) == data
+
+
+def test_xor_keeps_the_key_aligned_across_chunks(monkeypatch):
+    from main_routers.characters_router import cards
+
+    # Tiny chunks so a short input spans many of them, including a partial tail.
+    monkeypatch.setattr(cards, "_XOR_CHUNK_KEY_REPEATS", 2)
+    data = bytes((i * 53 + 7) % 256 for i in range(len(KEY) * 7 + 5))
+    assert cards._xor_obfuscate(data, KEY) == _reference(data, KEY)

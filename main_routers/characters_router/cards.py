@@ -225,19 +225,69 @@ def _is_bound_to_builtin_live2d(catgirl_data: dict, live2d_name: str, live2d_pat
     return not normalized_path.startswith(('/user_live2d/', '/user_live2d_local/'))
 
 
+# Key repeats per XOR chunk; keeps peak memory near a small multiple of the
+# chunk (about 850 KB with the 13-byte .nekocfg key), not of the whole input.
+_XOR_CHUNK_KEY_REPEATS = 1 << 16
+
+
 def _xor_obfuscate(data: bytes, key: bytes) -> bytes:
     """XOR ``data`` with a repeating ``key``; the same call obfuscates and restores.
 
     This only keeps users from editing a .nekocfg by accident; it is not
-    encryption. The XOR runs on whole-buffer integers instead of byte by byte:
+    encryption. Each chunk is XORed as one big integer instead of byte by byte:
     an uploaded card can be up to MAX_UPLOAD_SIZE, and a Python loop over that
-    many bytes takes seconds.
+    many bytes takes seconds. Chunks are whole multiples of the key, so the key
+    stays aligned across chunk boundaries.
     """
     if not data:
         return b''
-    size = len(data)
-    key_stream = (key * (size // len(key) + 1))[:size]
-    return (int.from_bytes(data, 'big') ^ int.from_bytes(key_stream, 'big')).to_bytes(size, 'big')
+    chunk_size = len(key) * _XOR_CHUNK_KEY_REPEATS
+    key_stream = int.from_bytes(key * _XOR_CHUNK_KEY_REPEATS, 'big')
+    out = bytearray()
+    for start in range(0, len(data), chunk_size):
+        piece = data[start:start + chunk_size]
+        size = len(piece)
+        # The first ``size`` bytes of the key stream, as an integer.
+        piece_key = key_stream >> (8 * (chunk_size - size))
+        out += (int.from_bytes(piece, 'big') ^ piece_key).to_bytes(size, 'big')
+    return bytes(out)
+
+
+def _load_obfuscated_json(path, key: bytes):
+    """Read an XOR-obfuscated JSON file and parse it.
+
+    Blocking (file read, XOR, decode, parse); callers run it in a worker thread.
+    Raises ``UnicodeDecodeError`` / ``json.JSONDecodeError`` on bad content.
+    """
+    with open(path, 'rb') as f:
+        data = f.read()
+    return json.loads(_xor_obfuscate(data, key).decode('utf-8'))
+
+
+async def _to_thread_until_done(func, *args):
+    """Run ``func`` in a worker thread; on cancellation, wait for the thread first.
+
+    ``asyncio.to_thread`` returns as soon as the awaiting task is cancelled
+    while the thread keeps running. The card endpoints clean up their temporary
+    directory right after, and a thread still writing the archive there would
+    keep files open (Windows cannot delete them). So this waits until the
+    thread has finished, even through repeated cancellation, and only then
+    re-raises the cancellation.
+    """
+    task = asyncio.ensure_future(asyncio.to_thread(func, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                pass
+        if not task.cancelled():
+            # Retrieve the thread's outcome so it is not reported as unhandled;
+            # the request was cancelled, and that is what propagates.
+            task.exception()
+        raise
 
 
 def _embed_zip_file_in_png(png_data: bytes, zip_path) -> bytes:
@@ -769,7 +819,7 @@ async def export_catgirl_card(name: str):
                             model_added = True
                 return model_added, model_type
 
-            model_added, model_type = await asyncio.to_thread(_write_card_archive)
+            model_added, model_type = await _to_thread_until_done(_write_card_archive)
 
             # 3. Read card-face metadata sidecar (author / creation time)
             _sidecar_meta_path = _config_manager.card_face_meta_path(name)
@@ -811,7 +861,7 @@ async def export_catgirl_card(name: str):
                 with zipfile.ZipFile(zip_path, 'a', zipfile.ZIP_DEFLATED) as zf:
                     zf.writestr('metadata.json', json.dumps(metadata, ensure_ascii=False, indent=2))
 
-            await asyncio.to_thread(_append_metadata)
+            await _to_thread_until_done(_append_metadata)
 
             # 5. Get card artwork: prefer saved card_faces/{name}.png,
             #    falling back to generated artwork only when absent.
@@ -853,7 +903,7 @@ async def export_catgirl_card(name: str):
                     png_data = f.read()
 
             # 6. Embed archive bytes in PNG neKo chunks, valid PNG chunks previewable in Electron
-            combined_data = await asyncio.to_thread(_embed_zip_file_in_png, png_data, zip_path)
+            combined_data = await _to_thread_until_done(_embed_zip_file_in_png, png_data, zip_path)
 
             # 7. Return a file download
             from urllib.parse import quote
@@ -1004,11 +1054,8 @@ async def import_character_card(
 
         if is_neko_file:
             # Decrypt .nekocfg directly
-            with open(zip_path, 'rb') as f:
-                encrypted_data = f.read()
             try:
-                decrypted_data = await asyncio.to_thread(_xor_obfuscate, encrypted_data, XOR_KEY)
-                character_data = json.loads(decrypted_data.decode('utf-8'))
+                character_data = await _to_thread_until_done(_load_obfuscated_json, zip_path, XOR_KEY)
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 logger.warning(f"[导入角色卡] 解析 .nekocfg 文件失败: {e}")
                 return JSONResponse({'success': False, 'error': f'角色卡解析失败: {str(e)}'}, status_code=400)
@@ -1089,10 +1136,9 @@ async def import_character_card(
             elif character_json_encrypted_path.exists():
                 # Encrypted format requires decryption
                 try:
-                    with open(character_json_encrypted_path, 'rb') as f:
-                        encrypted_data = f.read()
-                    decrypted_data = await asyncio.to_thread(_xor_obfuscate, encrypted_data, XOR_KEY)
-                    character_data = json.loads(decrypted_data.decode('utf-8'))
+                    character_data = await _to_thread_until_done(
+                        _load_obfuscated_json, character_json_encrypted_path, XOR_KEY,
+                    )
                 except (json.JSONDecodeError, UnicodeDecodeError) as e:
                     logger.warning(f"[导入角色卡] 解析加密 character.json 失败: {e}")
                     return JSONResponse({'success': False, 'error': f'角色卡解析失败: {str(e)}'}, status_code=400)
@@ -1923,7 +1969,7 @@ async def export_catgirl_with_portrait(
                 }
                 zf.writestr('metadata.json', json.dumps(metadata, ensure_ascii=False, indent=2))
 
-        await asyncio.to_thread(_write_card_archive)
+        await _to_thread_until_done(_write_card_archive)
 
         # 2. Read portrait artwork with size limits and validation
         MAX_PORTRAIT_SIZE = 50 * 1024 * 1024  # 50 MB
@@ -1983,7 +2029,7 @@ async def export_catgirl_with_portrait(
                 portrait_img.close()
 
         try:
-            await asyncio.to_thread(_render_card_png, portrait_data, name, png_path)
+            await _to_thread_until_done(_render_card_png, portrait_data, name, png_path)
         except _InvalidPortraitError as e:
             logger.warning(f"[导出角色卡] 图片验证失败: {e}")
             return JSONResponse({'success': False, 'error': f'无效的图片文件: {str(e)}'}, status_code=400)
@@ -1992,7 +2038,7 @@ async def export_catgirl_with_portrait(
         with open(png_path, 'rb') as f:
             png_data = f.read()
 
-        combined_data = await asyncio.to_thread(_embed_zip_file_in_png, png_data, zip_path)
+        combined_data = await _to_thread_until_done(_embed_zip_file_in_png, png_data, zip_path)
 
         # 7. Return the image file
         safe_name = "".join(c for c in name if c.isalnum() or c in (' ', '-', '_', '·', '•') or '\u4e00' <= c <= '\u9fff').strip()
