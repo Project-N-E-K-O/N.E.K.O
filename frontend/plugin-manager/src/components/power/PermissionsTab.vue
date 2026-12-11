@@ -65,7 +65,10 @@ import { consoleErrorCode, getPermissions, setPermission } from '@/api/console'
 import type { PermissionMode, PermissionRow, PermissionsView } from '@/api/console'
 import { describeConsoleError } from './powerFormat'
 
-/** The four groups the kinds of things are shown in, in order. A kind the host adds later goes to a group of its own at the end. */
+/**
+ * The four groups the kinds of things are shown in, in order. They hold every kind the host shows here (the MCP
+ * servers' one it leaves to their own card); a kind it adds later goes to a group of its own at the end.
+ */
 const GROUPS: ReadonlyArray<{ id: string; categories: readonly string[] }> = [
   { id: 'files', categories: ['workdir_files', 'outside_read', 'outside_write'] },
   { id: 'computer', categories: ['run_command', 'keyboard_mouse', 'browser', 'headless_browser'] },

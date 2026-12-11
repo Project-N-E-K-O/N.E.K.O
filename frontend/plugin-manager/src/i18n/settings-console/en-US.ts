@@ -87,6 +87,7 @@ const messages = {
     compactHint: 'Past this length, the conversation is summed up before going on',
     idleHint: 'Sums the conversation up while a familiar is idle',
     idleAfterHint: 'From 1 minute to 30 days',
+    unit: 'tokens',
   },
   channels: {
     hint: 'Message her from your phone and she gets it',

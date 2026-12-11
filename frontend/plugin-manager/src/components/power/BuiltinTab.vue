@@ -172,6 +172,8 @@ let alive = true
 let browserReqSeq = 0
 /** Which reading of the switches was asked for last: one asked for before that (or before a switch was flipped) and answered late is not shown over it. */
 let switchesReqSeq = 0
+// What a load says about itself (that it runs, what went wrong) is the last one's to say.
+let loadSeq = 0
 let browserRefreshing = false
 let browserPollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -223,6 +225,7 @@ const browserStatusText = computed(() => {
 })
 
 async function load() {
+  const run = ++loadSeq
   const seq = ++browserReqSeq
   const switchesSeq = ++switchesReqSeq
   loading.value = true
@@ -232,11 +235,11 @@ async function load() {
     if (!nextSwitches?.switches || !nextBrowser?.settings) throw new Error('incomplete answer')
     if (switchesSeq === switchesReqSeq) switches.value = nextSwitches.switches
     if (seq === browserReqSeq) browser.value = nextBrowser
-    error.value = ''
+    if (run === loadSeq) error.value = ''
   } catch (failure) {
-    error.value = describeConsoleError(failure, t, te)
+    if (run === loadSeq) error.value = describeConsoleError(failure, t, te)
   } finally {
-    loading.value = false
+    if (run === loadSeq) loading.value = false
   }
 }
 

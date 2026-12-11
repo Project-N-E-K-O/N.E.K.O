@@ -84,6 +84,7 @@ const messages: SettingsMessages = {
     compactHint: '대화가 이 길이에 이르면 요약한 뒤 이어가요',
     idleHint: '사역마가 기다리는 동안 대화를 요약해 둬요',
     idleAfterHint: '1분에서 30일까지',
+    unit: '토큰',
   },
   channels: {
     hint: '휴대폰에서 보낸 메시지도 그녀가 받아요',

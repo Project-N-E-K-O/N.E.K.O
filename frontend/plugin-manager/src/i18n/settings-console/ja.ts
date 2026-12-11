@@ -84,6 +84,7 @@ const messages: SettingsMessages = {
     compactHint: 'この長さに達すると、要約してから続けます',
     idleHint: '使い魔が待っている間に、会話を要約しておきます',
     idleAfterHint: '1 分から 30 日まで',
+    unit: 'トークン',
   },
   channels: {
     hint: 'スマホから送ったメッセージも彼女に届きます',

@@ -84,6 +84,7 @@ const messages: SettingsMessages = {
     compactHint: '對話到這個長度，先壓成摘要再繼續',
     idleHint: '使魔停下來等你時，順手把對話壓成摘要',
     idleAfterHint: '1 分鐘到 30 天',
+    unit: 'token',
   },
   channels: {
     hint: '你在手機上傳訊息，她也能收到',

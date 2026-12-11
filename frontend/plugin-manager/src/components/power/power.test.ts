@@ -303,9 +303,10 @@ describe('the context tab', () => {
   it('sends only what was changed', async () => {
     api.getWindow.mockResolvedValue({ window: { ...modelWindow } })
     api.setWindow.mockResolvedValue({ window: { ...modelWindow, compact_at: 90000, compact_at_set: 90000 } })
-    await mount(WindowTab)
+    const page = await mount(WindowTab)
     // Nothing to save is nothing to press.
     expect(byTest('window-save')).toBeNull()
+    expect(page.querySelector('.unit')?.textContent).toBe(settings.context.unit)
     await type('window-compact-at', '90000')
     await click(byTest('window-save'))
     // With the model the settings were read for: they are not to be written to another.
@@ -368,6 +369,28 @@ describe('the context tab', () => {
 })
 
 describe('the folders tab', () => {
+  // As where it cannot be told what is scrolled to: the sizes are read at once.
+  beforeEach(() => { vi.stubGlobal('IntersectionObserver', undefined) })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('has the host add up the sizes once it is scrolled to, not when the page opens', async () => {
+    let see = (_seen: boolean) => {}
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) { see = (isIntersecting) => callback([{ isIntersecting }]) }
+      observe() {}
+      disconnect() {}
+    })
+    api.getStorage.mockResolvedValue(storageSample())
+    await mount(PlacesTab)
+    see(false)
+    await flush()
+    expect(api.getStorage).not.toHaveBeenCalled()
+    see(true)
+    await flush()
+    expect(api.getStorage).toHaveBeenCalledOnce()
+    expect(byTest('kpi-total')?.textContent).toContain('520 MB')
+  })
+
   it('tells a size that was not added up to the end from one that was, and opens a folder by its key', async () => {
     api.getStorage.mockRejectedValueOnce(Object.assign(new Error('not found'), { response: { status: 404 } }))
     api.getPlaces.mockResolvedValue({ places: [
@@ -806,6 +829,31 @@ describe('the built-in abilities tab', () => {
     answer(browser())
     await flush()
     expect(box().checked).toBe(true)
+  })
+
+  it('says nothing of an earlier reading that failed after a later one was asked for', async () => {
+    api.getSwitches.mockResolvedValue(switches())
+    api.getBrowser.mockResolvedValueOnce(browser())
+    const page = await mount(BuiltinTab)
+    let fail!: (reason: unknown) => void
+    api.getBrowser.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    announcePowerFlipped(false)
+    await flush()
+    let answer!: (value: unknown) => void
+    api.getBrowser.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    announcePowerFlipped(true)
+    await flush()
+    fail(refusal('stale'))
+    await flush()
+    expect(page.textContent).not.toContain(words.errors.stale)
+    answer(browser())
+    await flush()
+    expect(page.textContent).not.toContain(words.errors.stale)
+    // The last one's failure is said.
+    api.getBrowser.mockRejectedValueOnce(refusal('stale'))
+    announcePowerFlipped(true)
+    await flush()
+    expect(page.textContent).toContain(words.errors.stale)
   })
 
   it('has no task HUD switch when an older agent process does not tell it', async () => {

@@ -84,6 +84,7 @@ const messages: SettingsMessages = {
     compactHint: 'Ao chegar a este tamanho, resume antes de continuar',
     idleHint: 'Resume a conversa enquanto o familiar espera',
     idleAfterHint: 'De 1 minuto a 30 dias',
+    unit: 'tokens',
   },
   channels: {
     hint: 'Mande mensagem do celular e ela recebe',

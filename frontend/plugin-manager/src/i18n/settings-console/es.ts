@@ -84,6 +84,7 @@ const messages: SettingsMessages = {
     compactHint: 'Al llegar a esta longitud, se resume antes de seguir',
     idleHint: 'Resume la conversación mientras el familiar espera',
     idleAfterHint: 'De 1 minuto a 30 días',
+    unit: 'tokens',
   },
   channels: {
     hint: 'Escríbele desde el móvil y le llega',

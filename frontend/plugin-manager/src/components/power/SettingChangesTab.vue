@@ -88,7 +88,7 @@
             <span v-if="scopeHint(item)">{{ scopeHint(item) }}</span>
             <span>{{ formatTime(item.created_at) }}</span>
             <span data-testid="setting-via-badge">{{ viaLabel(item.via) }}</span>
-            <span :class="{ warn: item.risk === 'persona' }" data-testid="setting-risk-badge">{{ riskLabel(item.risk) }}</span>
+            <span :class="{ warn: item.risk === 'persona' || item.risk === 'medium' }" data-testid="setting-risk-badge">{{ riskLabel(item.risk) }}</span>
             <span v-if="item.restarts_session" class="warn">{{ t('power.settings.badges.restartsSession') }}</span>
             <span v-if="item.clears_recent_history" class="warn">{{ t('power.settings.badges.clearsRecentHistory') }}</span>
           </p>

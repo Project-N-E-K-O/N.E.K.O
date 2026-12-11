@@ -1,5 +1,6 @@
 <template>
   <SettingCard
+    ref="card"
     :id="cardElementId('storage')"
     v-loading="loading && !overview && !places.length"
     :title="w('cards.storage')"
@@ -549,7 +550,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   cleanTranscripts,
@@ -577,6 +578,7 @@ import SectionTabs from '@/components/console/SectionTabs.vue'
 import SettingCard from '@/components/console/SettingCard.vue'
 import SettingRow from '@/components/console/SettingRow.vue'
 import { cardElementId } from '@/components/settings/cards'
+import { useWhenSeen } from '@/components/settings/useWhenSeen'
 import { useSettingsWords } from '@/components/settings/words'
 import MotionTransition from '@/motion/MotionTransition.vue'
 import { describeConsoleError, formatBytes } from './powerFormat'
@@ -616,6 +618,7 @@ const CATEGORY_COLORS: Record<string, string> = {
 const { t, te } = useI18n()
 const { w } = useSettingsWords()
 
+const card = ref<InstanceType<typeof SettingCard> | null>(null)
 const overview = ref<StorageOverview | null>(null)
 const places = ref<Place[]>([])
 const loading = ref(false)
@@ -1357,7 +1360,8 @@ async function runConfirmedClean() {
   }
 }
 
-onMounted(() => void load())
+// Adding up the sizes takes the host seconds: not before somebody gets here.
+useWhenSeen(() => card.value?.$el ?? null, () => void load())
 defineExpose({ load })
 </script>
 

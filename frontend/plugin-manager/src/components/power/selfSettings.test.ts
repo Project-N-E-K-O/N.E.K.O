@@ -538,6 +538,14 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     expect(diff('chg-long').classList.contains('change__diff--cut')).toBe(true)
   })
 
+  it('marks what a change puts at risk, but for a low one', async () => {
+    const medium = { ...sampleLowChange, change_id: 'chg-medium', risk: 'medium' as const }
+    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleLowChange, medium, sampleDisruptiveChange] })
+    const { container } = await mount(SettingChangesTab)
+    const marked = [...container.querySelectorAll('[data-testid="setting-risk-badge"]')].map(badge => badge.classList.contains('warn'))
+    expect(marked).toEqual([false, true, true])
+  })
+
   it('warns before rolling back a change that restarts session or clears recent history', async () => {
     selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [sampleDisruptiveChange] })
     selfSettingsApi.rollbackSettingChange.mockResolvedValueOnce({ success: true })

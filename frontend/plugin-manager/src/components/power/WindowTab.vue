@@ -26,13 +26,13 @@
       >
         <el-button v-if="form.context !== null" size="small" text :disabled="saving" @click="form.context = null">{{ t('power.runtime.window.useDefault') }}</el-button>
         <el-input-number v-model="form.context" class="number" :min="1" :step="1000" :controls="false" :disabled="saving" :placeholder="String(window.default)" :aria-label="t('power.runtime.window.context')" data-testid="window-context" />
-        <span class="unit">token</span>
+        <span class="unit">{{ w('context.unit') }}</span>
       </SettingRow>
 
       <SettingRow :name="t('power.runtime.window.compactAt')" :hint="w('context.compactHint')">
         <el-button v-if="form.compactAt !== null" size="small" text :disabled="saving" @click="form.compactAt = null">{{ t('power.runtime.window.useDefault') }}</el-button>
         <el-input-number v-model="form.compactAt" class="number" :min="1" :step="1000" :controls="false" :disabled="saving" :placeholder="String(window.compact_at)" :aria-label="t('power.runtime.window.compactAt')" data-testid="window-compact-at" />
-        <span class="unit">token</span>
+        <span class="unit">{{ w('context.unit') }}</span>
       </SettingRow>
 
       <SettingRow :name="t('power.runtime.window.idle')" :hint="w('context.idleHint')" :more="t('power.runtime.window.idleHint')" :more-label="w('more')">

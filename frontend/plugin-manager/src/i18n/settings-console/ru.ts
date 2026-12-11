@@ -84,6 +84,7 @@ const messages: SettingsMessages = {
     compactHint: 'На такой длине разговор сжимается и продолжается',
     idleHint: 'Сжимает разговор, пока фамильяр ждёт',
     idleAfterHint: 'От 1 минуты до 30 дней',
+    unit: 'токенов',
   },
   channels: {
     hint: 'Пишите с телефона — она получит',
