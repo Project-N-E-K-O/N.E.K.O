@@ -192,25 +192,25 @@ function buildSteamTabContent(name, rawData, card, container) {
     // 动作/表情控件
     const controlsDiv = document.createElement('div');
     controlsDiv.id = 'live2d-preview-controls';
-    controlsDiv.style.cssText = 'padding: 10px; background-color: #fff; border-top: 1px solid #e0e0e0; margin: 10px 10px 10px 10px; border-radius: 16px;';
+    controlsDiv.className = 'ccm-preview-controls';
     controlsDiv.innerHTML = `
-        <div style="display: flex; gap: 10px; margin-bottom: 10px; flex-wrap: wrap;">
-            <div style="flex: 1; min-width: 150px;">
-                <select id="preview-motion-select" class="control-input" style="width: 100%;"></select>
-                <div style="font-size: 11px; color: #888; margin-top: 3px; text-align: center;" data-i18n="character.idleMotionHint">${window.t ? window.t('character.idleMotionHint') : '保存角色时，当前选中的动作将被设为待机动作'}</div>
+        <div class="ccm-preview-controls-row">
+            <div class="ccm-preview-controls-select">
+                <select id="preview-motion-select" class="control-input control-select"></select>
+                <div class="ccm-preview-hint" data-i18n="character.idleMotionHint">${window.t ? window.t('character.idleMotionHint') : '保存角色时，当前选中的动作将被设为待机动作'}</div>
             </div>
             <div class="btn-play-wrapper">
-                <button id="preview-play-motion-btn" class="btn" disabled>
+                <button type="button" id="preview-play-motion-btn" class="btn nk-btn nk-btn--secondary" disabled>
                     <span data-i18n="steam.playMotion">${window.t ? window.t('steam.playMotion') : '播放动作'}</span>
                 </button>
             </div>
         </div>
-        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-            <div style="flex: 1; min-width: 150px;">
-                <select id="preview-expression-select" class="control-input" style="width: 100%;"></select>
+        <div class="ccm-preview-controls-row">
+            <div class="ccm-preview-controls-select">
+                <select id="preview-expression-select" class="control-input control-select"></select>
             </div>
             <div class="btn-play-wrapper">
-                <button id="preview-play-expression-btn" class="btn" disabled>
+                <button type="button" id="preview-play-expression-btn" class="btn nk-btn nk-btn--secondary" disabled>
                     <span data-i18n="steam.playExpression">${window.t ? window.t('steam.playExpression') : '播放表情'}</span>
                 </button>
             </div>
@@ -234,9 +234,8 @@ function buildSteamTabContent(name, rawData, card, container) {
     descHeader.innerHTML = `
         <div class="description-title-area">
             <div class="description-header-text">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg"><path d="M12 2 L14.5 9.5 L22 12 L14.5 14.5 L12 22 L9.5 14.5 L2 12 L9.5 9.5 Z" stroke="#7EC8E3" stroke-width="2" stroke-linejoin="round" fill="white"/></svg>
+                <span class="section-star-mark" aria-hidden="true"></span>
                 <span data-i18n="steam.characterCardDescription">${window.t ? window.t('steam.characterCardDescription') : '描述'}</span>
-                <img src="/static/icons/paw_ui.png" class="description-paw" alt="">
             </div>
         </div>`;
     descSection.appendChild(descHeader);
@@ -244,8 +243,9 @@ function buildSteamTabContent(name, rawData, card, container) {
     // 版权警告
     const copyrightWarning = document.createElement('div');
     copyrightWarning.id = 'copyright-warning';
-    copyrightWarning.style.cssText = 'display: none; padding: 8px; background-color: #f8d7da; border: 1px solid #f5c6cb; border-radius: 4px; color: #721c24; margin-bottom: 8px; margin-top: 8px;';
-    copyrightWarning.innerHTML = `<strong>⚠️</strong> <span data-i18n="steam.modelCopyrightIssue">${window.t ? window.t('steam.modelCopyrightIssue') : '您的角色形象存在版权问题，无法上传'}</span>`;
+    copyrightWarning.className = 'ccm-alert ccm-alert--danger';
+    copyrightWarning.style.display = 'none';
+    copyrightWarning.innerHTML = `<span data-i18n="steam.modelCopyrightIssue">${window.t ? window.t('steam.modelCopyrightIssue') : '您的角色形象存在版权问题，无法上传'}</span>`;
     descSection.appendChild(copyrightWarning);
 
     // 描述输入
@@ -265,20 +265,21 @@ function buildSteamTabContent(name, rawData, card, container) {
     // Workshop 状态区域
     const statusArea = document.createElement('div');
     statusArea.id = 'workshop-status-area';
-    statusArea.style.cssText = 'display: none; padding: 8px; background-color: #e7f3ff; border: 1px solid #b3d7ff; border-radius: 4px; margin-top: 8px;';
+    statusArea.className = 'ccm-alert ccm-alert--info';
+    statusArea.style.display = 'none';
     statusArea.innerHTML = `
-        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+        <div class="ccm-status-row">
             <div>
-                <strong style="color: #0066cc;">✅ <span data-i18n="steam.alreadyUploaded">${window.t ? window.t('steam.alreadyUploaded') : '已上传到创意工坊'}</span></strong>
-                <div style="font-size: 12px; color: #666; margin-top: 4px;">
+                <div class="ccm-status-title"><span data-i18n="steam.alreadyUploaded">${window.t ? window.t('steam.alreadyUploaded') : '已上传到创意工坊'}</span></div>
+                <div class="ccm-status-meta">
                     <span data-i18n="steam.uploadTime">${window.t ? window.t('steam.uploadTime') : '上传时间'}</span>：<span id="workshop-upload-time">-</span>
                 </div>
-                <div style="font-size: 12px; color: #666;">
+                <div class="ccm-status-meta">
                     <span data-i18n="steam.workshopItemId">${window.t ? window.t('steam.workshopItemId') : '物品ID'}</span>：<span id="workshop-item-id">-</span>
                 </div>
             </div>
-            <button class="btn btn-secondary btn-sm" onclick="showWorkshopSnapshot()" style="white-space: nowrap;">
-                📋 <span data-i18n="steam.viewSnapshot">${window.t ? window.t('steam.viewSnapshot') : '查看已上传版本'}</span>
+            <button type="button" class="btn btn-secondary btn-sm nk-btn nk-btn--secondary" onclick="showWorkshopSnapshot()">
+                <span data-i18n="steam.viewSnapshot">${window.t ? window.t('steam.viewSnapshot') : '查看已上传版本'}</span>
             </button>
         </div>`;
     descSection.appendChild(statusArea);
@@ -304,10 +305,9 @@ function buildSteamTabContent(name, rawData, card, container) {
     tagsHeaderRow.innerHTML = `
         <div class="tags-title-area">
             <div class="tags-header-text">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg"><path d="M12 2 L14.5 9.5 L22 12 L14.5 14.5 L12 22 L9.5 14.5 L2 12 L9.5 9.5 Z" stroke="#7EC8E3" stroke-width="2" stroke-linejoin="round" fill="white"/></svg>
+                <span class="section-star-mark" aria-hidden="true"></span>
                 <span data-i18n="steam.characterCardTags">${window.t ? window.t('steam.characterCardTags') : '角色卡标签'}</span>
             </div>
-            <img src="/static/icons/paw_ui.png" class="tags-paw" alt="">
         </div>`;
     tagsArea.appendChild(tagsHeaderRow);
 
@@ -351,7 +351,8 @@ function buildSteamTabContent(name, rawData, card, container) {
     // 无可上传模型警告
     const noModelsWarning = document.createElement('div');
     noModelsWarning.id = 'no-uploadable-models-warning';
-    noModelsWarning.style.cssText = 'display: none; padding: 10px; background-color: #fff3cd; border: 1px solid #ffc107; border-radius: 4px; color: #856404; font-size: 14px; margin-top: 15px;';
+    noModelsWarning.className = 'ccm-alert ccm-alert--warn';
+    noModelsWarning.style.display = 'none';
     noModelsWarning.innerHTML = `<span data-i18n="steam.noUploadableModels">${window.t ? window.t('steam.noUploadableModels') : '没有可上传的模型，请先在角色管理页面创建自定义模型'}</span>`;
     tagsButtonsSection.appendChild(noModelsWarning);
 
@@ -363,15 +364,11 @@ function buildSteamTabContent(name, rawData, card, container) {
     const uploadWrapper = document.createElement('div');
     uploadWrapper.className = 'btn-wrapper';
     const uploadBtn = document.createElement('button');
+    uploadBtn.type = 'button';
     uploadBtn.id = 'upload-to-workshop-btn';
-    uploadBtn.className = 'btn';
+    uploadBtn.className = 'btn nk-btn nk-btn--primary';
     uploadBtn.disabled = true;
-    uploadBtn.style.cssText = 'display: flex; align-items: center; justify-content: center; gap: 6px;';
     uploadBtn.onclick = function () { if (typeof handleUploadToWorkshop === 'function') handleUploadToWorkshop(); };
-    const uploadIcon = document.createElement('img');
-    uploadIcon.src = '/static/icons/upload_icon.png';
-    uploadIcon.style.cssText = 'width: 34px; height: 34px;';
-    uploadBtn.appendChild(uploadIcon);
     const uploadText = document.createElement('span');
     uploadText.id = 'upload-btn-text';
     uploadText.setAttribute('data-i18n', 'steam.uploadToWorkshop');
@@ -384,13 +381,9 @@ function buildSteamTabContent(name, rawData, card, container) {
     const editWrapper = document.createElement('div');
     editWrapper.className = 'btn-wrapper';
     const editBtn = document.createElement('button');
-    editBtn.className = 'btn';
-    editBtn.style.cssText = 'display: flex; align-items: center; justify-content: center; gap: 6px;';
+    editBtn.type = 'button';
+    editBtn.className = 'btn nk-btn nk-btn--secondary';
     editBtn.onclick = function () { window.location.href = '/character_card_manager'; };
-    const editIcon = document.createElement('img');
-    editIcon.src = '/static/icons/cat_icon.png';
-    editIcon.style.cssText = 'width: 34px; height: 34px;';
-    editBtn.appendChild(editIcon);
     const editText = document.createElement('span');
     editText.setAttribute('data-i18n', 'steam.editInCharaManager');
     editText.textContent = window.t ? window.t('steam.editInCharaManager') : '在角色管理中编辑';
@@ -706,7 +699,6 @@ function showWorkshopSnapshot() {
         snapshot.tags.forEach(tag => {
             const tagEl = document.createElement('span');
             tagEl.className = 'tag';
-            tagEl.style.cssText = `background-color: #e0e0e0; color: inherit; padding: 4px 8px; border-radius: 4px; font-size: 12px;`;
             tagEl.textContent = tag;
             tagsContainer.appendChild(tagEl);
         });
@@ -1399,14 +1391,12 @@ async function registerVoice() {
     if (!fileInput.files.length) {
         resultDiv.innerHTML = window.t ? window.t('voice.pleaseUploadFile') : '请选择音频文件';
         resultDiv.className = 'result error';
-        resultDiv.style.color = 'red';
         return;
     }
 
     if (!prefix) {
         resultDiv.innerHTML = window.t ? window.t('voice.pleaseEnterPrefix') : '请填写自定义前缀';
         resultDiv.className = 'result error';
-        resultDiv.style.color = 'red';
         return;
     }
 
@@ -1415,13 +1405,12 @@ async function registerVoice() {
     if (!prefixRegex.test(prefix)) {
         resultDiv.innerHTML = window.t ? window.t('voice.prefixFormatError') : '前缀格式错误：不超过10个字符，只支持数字和英文字母';
         resultDiv.className = 'result error';
-        resultDiv.style.color = 'red';
         return;
     }
 
     setFormDisabled(true);
     resultDiv.innerHTML = window.t ? window.t('voice.registering') : '正在注册声音，请稍后！';
-    resultDiv.style.color = 'green';
+    resultDiv.className = 'result success';
 
     const formData = new FormData();
     formData.append('file', fileInput.files[0]);
@@ -1443,7 +1432,7 @@ async function registerVoice() {
                 } else {
                     resultDiv.innerHTML = window.t ? window.t('voice.registerSuccess', { voiceId: data.voice_id }) : '注册成功！voice_id: ' + data.voice_id;
                 }
-                resultDiv.style.color = 'green';
+                resultDiv.className = 'result success';
 
                 // 自动更新voice_id到后端
                 const lanlanName = document.getElementById('lanlan_name').value;
@@ -1457,21 +1446,21 @@ async function registerVoice() {
                     }).then(resp => resp.json()).then(res => {
                         if (!res.success) {
                             const errorMsg = res.error || (window.t ? window.t('common.unknownError') : '未知错误');
-                            resultDiv.innerHTML += '<br><span class="error" style="color: red;">' + (window.t ? window.t('voice.voiceIdSaveFailed', { error: errorMsg }) : 'voice_id自动保存失败: ' + errorMsg) + '</span>';
+                            resultDiv.innerHTML += '<br><span class="error">' + (window.t ? window.t('voice.voiceIdSaveFailed', { error: errorMsg }) : 'voice_id自动保存失败: ' + errorMsg) + '</span>';
                         } else {
                             resultDiv.innerHTML += '<br>' + (window.t ? window.t('voice.voiceIdSaved') : 'voice_id已自动保存到角色');
                             // 如果session被结束，页面会自动刷新
                             if (res.session_restarted) {
-                                resultDiv.innerHTML += '<br><span style="color: blue;">' + (window.t ? window.t('voice.pageWillRefresh') : '当前页面即将自动刷新以应用新语音') + '</span>';
+                                resultDiv.innerHTML += '<br><span class="ccm-result-info">' + (window.t ? window.t('voice.pageWillRefresh') : '当前页面即将自动刷新以应用新语音') + '</span>';
                                 setTimeout(() => {
                                     location.reload();
                                 }, 2000);
                             } else {
-                                resultDiv.innerHTML += '<br><span style="color: blue;">' + (window.t ? window.t('voice.voiceWillTakeEffect') : '新语音将在下次对话时生效') + '</span>';
+                                resultDiv.innerHTML += '<br><span class="ccm-result-info">' + (window.t ? window.t('voice.voiceWillTakeEffect') : '新语音将在下次对话时生效') + '</span>';
                             }
                         }
                     }).catch(e => {
-                        resultDiv.innerHTML += '<br><span class="error" style="color: red;">' + (window.t ? window.t('voice.voiceIdSaveRequestError') : 'voice_id自动保存请求出错') + '</span>';
+                        resultDiv.innerHTML += '<br><span class="error">' + (window.t ? window.t('voice.voiceIdSaveRequestError') : 'voice_id自动保存请求出错') + '</span>';
                     }).finally(() => {
                         notifyVoiceConfigSwitching(lanlanName, false, voiceSwitchOpId);
                     });
@@ -1485,7 +1474,6 @@ async function registerVoice() {
                 const errorMsg = data.error || (window.t ? window.t('common.unknownError') : '未知错误');
                 resultDiv.innerHTML = window.t ? window.t('voice.registerFailed', { error: errorMsg }) : '注册失败：' + errorMsg;
                 resultDiv.className = 'result error';
-                resultDiv.style.color = 'red';
             }
             setFormDisabled(false);
         })
@@ -1493,7 +1481,6 @@ async function registerVoice() {
             const errorMsg = err?.message || err?.toString() || (window.t ? window.t('common.unknownError') : '未知错误');
             resultDiv.textContent = window.t ? window.t('voice.requestError', { error: errorMsg }) : '请求出错：' + errorMsg;
             resultDiv.className = 'result error';
-            resultDiv.style.color = 'red';
             setFormDisabled(false);
         });
 }

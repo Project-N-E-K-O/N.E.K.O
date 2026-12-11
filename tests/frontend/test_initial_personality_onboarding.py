@@ -1596,7 +1596,8 @@ def test_onboarding_translate_falls_back_when_window_t_returns_object(mock_page:
         return text
 
     assert_visible_fallback_text("[data-role='title']")
-    assert_visible_fallback_text(".character-personality-intro")
+    expect(mock_page.locator("[data-role='hint']")).to_have_count(0)
+    expect(mock_page.locator(".character-personality-intro")).to_have_count(0)
     preset_name = mock_page.evaluate(
         "() => window.CharacterPersonalityOnboarding.presets[0].display_name"
     )
@@ -1700,9 +1701,8 @@ def test_onboarding_uses_i18n_copy_for_user_visible_text(mock_page: Page):
     expect(mock_page.locator("[data-role='eyebrow']")).to_have_text("Starter personality")
     expect(mock_page.locator("[data-role='title']")).to_have_text("How should I show up for you?")
     expect(mock_page.locator("[data-role='current-character']")).to_have_text("小天")
-    expect(mock_page.locator(".character-personality-intro")).to_have_text(
-        "Pick the vibe first, then preview how I will sound."
-    )
+    expect(mock_page.locator("[data-role='hint']")).to_have_count(0)
+    expect(mock_page.locator(".character-personality-intro")).to_have_count(0)
     expect(mock_page.locator(".character-personality-card-name")).to_have_text("Frail Little Sister")
 
     mock_page.locator("[data-testid='character-personality-preset-frail_younger_sister']").click()
@@ -1912,12 +1912,8 @@ def test_settings_uses_i18n_copy_for_warning_and_user_visible_text(mock_page: Pa
 
     expect(mock_page.locator("[data-role='eyebrow']")).to_have_text("Persona retune")
     expect(mock_page.locator("[data-role='title']")).to_have_text("Let me switch into a new little vibe for you.")
-    expect(mock_page.locator("[data-role='hint']")).to_have_text(
-        "I will only override this character's active personality, promise."
-    )
-    expect(mock_page.locator(".character-personality-intro")).to_have_text(
-        "Pick the mood first, then listen to how I sound, nya."
-    )
+    expect(mock_page.locator("[data-role='hint']")).to_have_count(0)
+    expect(mock_page.locator(".character-personality-intro")).to_have_count(0)
     expect(mock_page.locator("[data-testid='character-personality-warning']:visible")).to_have_text(
         "Heads up, nya: switching my personality clears this character's recent chat context."
     )
