@@ -18,6 +18,7 @@ from typing import Literal
 from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
+from config import MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP
 from utils.language_utils import get_global_language_full, normalize_language_code
 from utils.cloudsave_runtime import MaintenanceModeError
 from .runtime import app
@@ -830,7 +831,14 @@ async def browser_list_snapshots(lanlan_name: str):
         items = await alist_snapshots(
             name, memory_dir=_routes.runtime._config_manager.memory_dir, include_pending_deletions=True,
         )
-        return {"success": True, "snapshots": items}
+        return {
+            "success": True,
+            "snapshots": items,
+            "max_keep": {
+                "manual": MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+                "auto": MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
+            },
+        }
     except Exception as exc:
         _routes.logger.exception("[MemoryBrowser] list_snapshots failed for %s", name)
         return JSONResponse({"success": False, "error": str(exc)}, status_code=500)

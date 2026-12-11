@@ -88,9 +88,7 @@
     let memoryRoleHoverCloseTimer = 0;
     let memoryRolePanelInitialized = false;
     let memoryRoleListRequestId = 0;
-    const MEMORY_AUXILIARY_PANEL_NAMES = [
-        'settings', 'guide', 'import', 'insights', 'visit', 'browse', 'vault', 'character-card'
-    ];
+    const MEMORY_AUXILIARY_PANEL_NAMES = ['settings', 'guide', 'import', 'insights', 'visit'];
     let activeMemoryAuxiliaryPanel = '';
     let memoryAuxiliaryPanelOpener = null;
     let repetitionInsightsReport = null;
@@ -3116,25 +3114,20 @@
         const backdrop = document.getElementById('memory-aux-panel-backdrop');
         if (backdrop) backdrop.hidden = true;
         document.body.classList.remove('memory-aux-panel-open');
-        window.nekoMemoryImprint?.refreshToast();
 
-        if (!restoreFocus) return;
-        // 打开面板的那颗按钮可能已经被重绘掉，或者收在合上的齿轮菜单里。
-        const target = [
-            opener,
-            getMemoryAuxiliaryTrigger(closingName),
-            document.querySelector('#memory-tools > summary')
-        ].find(function (element) {
-            return element && element.isConnected && !element.disabled && element.getClientRects().length;
-        });
-        restoreMemoryAuxiliaryPanelFocus(target, showFocusRing);
+        if (restoreFocus && opener && document.contains(opener) && !opener.disabled) {
+            restoreMemoryAuxiliaryPanelFocus(opener, showFocusRing);
+        } else if (restoreFocus) {
+            const fallback = getMemoryAuxiliaryTrigger(closingName);
+            restoreMemoryAuxiliaryPanelFocus(fallback, showFocusRing);
+        }
     }
 
     function openMemoryAuxiliaryPanel(name, opener) {
         const panel = getMemoryAuxiliaryPanel(name);
         const trigger = getMemoryAuxiliaryTrigger(name);
-        if (!panel || !trigger || trigger.disabled) return false;
-        if (activeMemoryAuxiliaryPanel === 'import' && window._memoryImportInProgress && name !== 'import') return false;
+        if (!panel || !trigger || trigger.disabled) return;
+        if (activeMemoryAuxiliaryPanel === 'import' && window._memoryImportInProgress && name !== 'import') return;
 
         setMemoryRoleHoverPreviewOpen(false);
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (panelName) {
@@ -3151,14 +3144,12 @@
         activeMemoryAuxiliaryPanel = name;
         memoryAuxiliaryPanelOpener = opener || trigger;
         document.body.classList.add('memory-aux-panel-open');
-        window.nekoMemoryImprint?.refreshToast();
         if (name === 'insights') {
             syncRepetitionInsightsControls();
             notifyHabitualPhrasePanel(true);
         }
         if (name === 'visit') openVisitMemoryPanel();
         panel.focus({ preventScroll: true });
-        return true;
     }
 
     function createMemoryAuxiliaryFocusRingResolver(element) {
@@ -3180,8 +3171,6 @@
     }
 
     function initMemoryAuxiliaryPanels() {
-        const memoryTools = document.getElementById('memory-tools');
-        const memoryToolsTrigger = memoryTools.querySelector('summary');
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (name) {
             const trigger = getMemoryAuxiliaryTrigger(name);
             const panel = getMemoryAuxiliaryPanel(name);
@@ -3193,9 +3182,7 @@
                     return;
                 }
                 shouldShowTriggerFocusRing(event);
-                const inMemoryTools = memoryTools.contains(trigger);
-                if (inMemoryTools) memoryTools.open = false;
-                openMemoryAuxiliaryPanel(name, inMemoryTools ? memoryToolsTrigger : trigger);
+                openMemoryAuxiliaryPanel(name, trigger);
             });
             panel.querySelectorAll('[data-memory-panel-close]').forEach(function (button) {
                 const shouldShowCloseFocusRing = createMemoryAuxiliaryFocusRingResolver(button);
@@ -3205,8 +3192,6 @@
             });
         });
 
-        window.nekoMemoryAuxiliaryPanels = { open: openMemoryAuxiliaryPanel };
-
         const backdrop = document.getElementById('memory-aux-panel-backdrop');
         if (backdrop) {
             backdrop.addEventListener('click', function () {
@@ -3214,23 +3199,13 @@
             });
         }
 
-        document.addEventListener('pointerdown', function (event) {
-            if (memoryTools.open && !memoryTools.contains(event.target)) memoryTools.open = false;
-        });
-
         document.addEventListener('keydown', function (event) {
             if (event.key !== 'Tab' && event.key !== 'Escape') return;
             const storageDialog = document.querySelector('#storage-location-overlay:not([hidden])')
                 || document.querySelector('#storage-location-modal:not([hidden])');
+            // 「为什么这么记」的抽屉盖在最上面，Escape 由它自己处理，一次只关一层。
             const lineageDrawer = document.querySelector('#memory-lineage-drawer:not([hidden])');
-            // 抽屉盖在面板上面，它自己处理 Escape；一次只关一层。
             if (event.key === 'Escape' && lineageDrawer && !storageDialog) return;
-            if (event.key === 'Escape' && memoryTools.open && !storageDialog && !activeMemoryAuxiliaryPanel) {
-                event.preventDefault();
-                memoryTools.open = false;
-                memoryToolsTrigger.focus({ preventScroll: true });
-                return;
-            }
             if (!storageDialog && !lineageDrawer && !activeMemoryAuxiliaryPanel) return;
             if (event.key === 'Escape' && !storageDialog) {
                 event.preventDefault();

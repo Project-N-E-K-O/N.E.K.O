@@ -665,6 +665,7 @@ async def test_snapshot_delete_through_browser_proxy(tmp_path, monkeypatch):
     import httpx
     from fastapi import FastAPI
 
+    import config
     from app.memory_server import runtime
     from main_routers import memory_router
     from main_routers.system_router import _shared
@@ -711,7 +712,13 @@ async def test_snapshot_delete_through_browser_proxy(tmp_path, monkeypatch):
         response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers=headers)
         assert response.json() == {"success": True, "deleted": True}
         response = await browser.get(f"/api/memory/snapshots/{NAME}")
-        assert response.json() == {"success": True, "snapshots": []}
+        body = response.json()
+        assert body["snapshots"] == []
+        # The vault tells the user how many backups are kept.
+        assert body["max_keep"] == {
+            "manual": config.MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+            "auto": config.MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
+        }
 
     assert (char_dir / "persona.json").is_file()
 

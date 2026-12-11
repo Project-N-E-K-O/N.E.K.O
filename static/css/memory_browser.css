@@ -2239,6 +2239,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .left-column,
 .memory-aux-panel-body,
 .imprint-timeline-list,
+.starmap-detail-body,
+.memory-side-body,
 .tutorial-cascader-column,
 #memory-role-panel,
 .storage-location-modal-card {
@@ -2250,6 +2252,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memo-textarea::-webkit-scrollbar,
 .memory-aux-panel-body::-webkit-scrollbar,
 .imprint-timeline-list::-webkit-scrollbar,
+.starmap-detail-body::-webkit-scrollbar,
+.memory-side-body::-webkit-scrollbar,
 .tutorial-cascader-column::-webkit-scrollbar,
 #memory-role-panel::-webkit-scrollbar,
 .storage-location-modal-card::-webkit-scrollbar {
@@ -2261,6 +2265,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memo-textarea::-webkit-scrollbar-track,
 .memory-aux-panel-body::-webkit-scrollbar-track,
 .imprint-timeline-list::-webkit-scrollbar-track,
+.starmap-detail-body::-webkit-scrollbar-track,
+.memory-side-body::-webkit-scrollbar-track,
 .tutorial-cascader-column::-webkit-scrollbar-track,
 #memory-role-panel::-webkit-scrollbar-track,
 .storage-location-modal-card::-webkit-scrollbar-track {
@@ -2271,6 +2277,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memo-textarea::-webkit-scrollbar-thumb,
 .memory-aux-panel-body::-webkit-scrollbar-thumb,
 .imprint-timeline-list::-webkit-scrollbar-thumb,
+.starmap-detail-body::-webkit-scrollbar-thumb,
+.memory-side-body::-webkit-scrollbar-thumb,
 .tutorial-cascader-column::-webkit-scrollbar-thumb,
 #memory-role-panel::-webkit-scrollbar-thumb,
 .storage-location-modal-card::-webkit-scrollbar-thumb {
@@ -2282,6 +2290,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memo-textarea::-webkit-scrollbar-thumb:hover,
 .memory-aux-panel-body::-webkit-scrollbar-thumb:hover,
 .imprint-timeline-list::-webkit-scrollbar-thumb:hover,
+.starmap-detail-body::-webkit-scrollbar-thumb:hover,
+.memory-side-body::-webkit-scrollbar-thumb:hover,
 .tutorial-cascader-column::-webkit-scrollbar-thumb:hover,
 #memory-role-panel::-webkit-scrollbar-thumb:hover,
 .storage-location-modal-card::-webkit-scrollbar-thumb:hover {
@@ -2293,6 +2303,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .left-column::-webkit-scrollbar-button,
 .memory-aux-panel-body::-webkit-scrollbar-button,
 .imprint-timeline-list::-webkit-scrollbar-button,
+.starmap-detail-body::-webkit-scrollbar-button,
+.memory-side-body::-webkit-scrollbar-button,
 .tutorial-cascader-column::-webkit-scrollbar-button,
 #memory-role-panel::-webkit-scrollbar-button,
 .storage-location-modal-card::-webkit-scrollbar-button {

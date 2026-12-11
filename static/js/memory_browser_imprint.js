@@ -42,8 +42,9 @@
     let lineageOpener = null;
     let dagRequestId = 0;
     let unmountStarMap = null;
-    // TEMP(stage 1): which of the two placements to draw.
-    const BROWSE_IN_PANEL = new URLSearchParams(window.location.search || '').get('browse') === 'panel';
+    // 右侧边窗里正开着的那一项：'' | 'vault' | 'character-card'
+    let sideView = '';
+    let vaultMaxKeep = null;
 
     async function fetchCsrfToken(forceRefresh) {
         if (csrfTokenCache && !forceRefresh) {
@@ -231,12 +232,11 @@
     }
 
     function renderActiveToastIntoHost() {
-        // 面板盖在页签上面，排在后面的可见位置优先；只放一处，读屏不会把同一句念两遍。
+        // 排在后面的可见位置优先；只放一处，读屏不会把同一句念两遍。
         const hosts = [
             'memory-imprint-toast-slot',
             'memory-profile-toast-slot',
-            'memory-browse-toast-slot',
-            'memory-vault-toast-slot',
+            'memory-side-toast-slot',
         ].map(function (id) { return document.getElementById(id); }).filter(Boolean);
         hosts.forEach(function (host) { host.textContent = ''; });
         const host = hosts.reverse().find(function (node) { return !node.closest('[hidden]'); });
@@ -270,6 +270,12 @@
         return y + '-' + m + '-' + day;
     }
 
+    function formatShortDateTime(iso) {
+        const d = new Date(iso || NaN);
+        if (Number.isNaN(d.getTime())) return '';
+        return formatShortDate(iso) + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+
     function setActiveTab(tabName) {
         if (tabName !== 'imprint' && tabName !== 'profile' && tabName !== 'recent') {
             tabName = 'imprint';
@@ -298,11 +304,7 @@
                 titleEl.textContent = tr('memory.title', '记忆浏览');
             }
         }
-        if (tabChanged) {
-            const tools = document.getElementById('memory-tools');
-            if (tools) tools.open = false;
-            renderActiveToastIntoHost();
-        }
+        if (tabChanged) renderActiveToastIntoHost();
     }
 
     async function fetchOverview(characterName) {
@@ -397,6 +399,7 @@
             if (reqId !== snapshotsRequestId) return;
             if (resp.ok && data && data.success && Array.isArray(data.snapshots)) {
                 snapshotsList = data.snapshots;
+                vaultMaxKeep = data.max_keep || null;
             }
         } catch (_err) {
             // Non-blocking
@@ -660,11 +663,11 @@
                 if (data && data.error) console.warn('[MemoryBrowser] star map labeling failed:', data.error);
                 if (resp.status === 429) {
                     // Manual cooldown: say how long to wait, not that the model is misconfigured.
-                    showToast(tr('memory.starMapLabelCooldown', '操作太频繁，请 {{seconds}} 秒后再刷新星云主题', {
+                    showToast(tr('memory.starMapLabelCooldown', '操作太频繁，请 {{seconds}} 秒后再刷新星团名称', {
                         seconds: (data && data.retry_after) || 15,
                     }), true);
                 } else {
-                    showToast(tr('memory.starMapLabelFailed', '刷新星云主题失败'), true);
+                    showToast(tr('memory.starMapLabelFailed', '刷新星团名称失败'), true);
                 }
             } else {
                 if (data.star_map) {
@@ -672,12 +675,12 @@
                 } else {
                     await fetchStarMap(targetChar);
                 }
-                showToast(tr('memory.starMapLabelSuccess', '星云主题已更新'), false);
+                showToast(tr('memory.starMapLabelSuccess', '星团名称已更新'), false);
             }
         } catch (err) {
             if (targetChar !== activeCharacter) return;
             console.warn('[MemoryBrowser] star map labeling failed:', err);
-            showToast(tr('memory.starMapLabelFailed', '刷新星云主题失败'), true);
+            showToast(tr('memory.starMapLabelFailed', '刷新星团名称失败'), true);
         } finally {
             if (targetChar === activeCharacter) {
                 clusterLabeling = false;
@@ -1273,8 +1276,8 @@
                 className: 'memory-pill-btn is-sm',
                 disabled: clusterLabeling,
                 textContent: clusterLabeling
-                    ? tr('memory.starMapLabeling', '正在命名星云...')
-                    : tr('memory.starMapRefreshLabels', '刷新星云主题'),
+                    ? tr('memory.starMapLabeling', '正在为星团命名...')
+                    : tr('memory.starMapRefreshLabels', '刷新星团名称'),
                 onClick: handleLabelStarMapClusters,
             }));
         }
@@ -1282,7 +1285,7 @@
             el('div', { className: 'starmap-header-row' }, [
                 el('div', {}, [
                     el('h4', { className: 'imprint-section-title', textContent: tr('memory.starMapTitle', '专属记忆星图') }),
-                    el('p', { className: 'imprint-section-sub', textContent: tr('memory.starMapSub', '每一颗星都是一段被记住的片段，相近的回忆会自然聚成主题星云') }),
+                    el('p', { className: 'imprint-section-sub', textContent: tr('memory.starMapSub', '每一颗星都是一段被记住的片段，相近的回忆会自然聚成星团') }),
                 ]),
                 starMapHeaderActions,
             ]),
@@ -1296,10 +1299,9 @@
                 onTrace: function (point) {
                     openLineageDrawer(point);
                 },
-                onCorrect: function (point, opener) {
+                onCorrect: function (point) {
                     if (!point || !point.text) return;
-                    if (!BROWSE_IN_PANEL) setActiveTab('profile');
-                    else if (!window.nekoMemoryAuxiliaryPanels.open('browse', opener)) return;
+                    setActiveTab('profile');
                     runSearch(point.text.slice(0, 14), true);
                 },
             });
@@ -2359,7 +2361,6 @@
         if (!panel) return;
         renderCharacterCardPanel();
         renderVaultPanel();
-        renderBrowsePanel();
         panel.textContent = '';
 
         panel.appendChild(el('div', { id: 'memory-profile-toast-slot' }));
@@ -2406,49 +2407,17 @@
         }
 
         // 1b. Cascade related-memories review banner (shown after an edit or forget)
-        if (!BROWSE_IN_PANEL) panel.appendChild(renderRelatedBannerSlot());
+        panel.appendChild(renderRelatedBannerSlot());
 
         // 2. Pending Attention Box
         const attentionBox = renderPendingAttentionBox(memories);
         if (attentionBox) {
             panel.appendChild(attentionBox);
-        } else if (BROWSE_IN_PANEL) {
-            panel.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.noPendingMemories', '暂时没有需要确认的记忆。'),
-            }));
         }
 
         // 3. Category chips, keyword search and the memory cards
-        if (!BROWSE_IN_PANEL) {
-            panel.appendChild(renderBrowseSection(memories));
-            renderBrowseResults();
-        }
-    }
-
-    function renderBrowsePanel() {
-        const trigger = document.getElementById('memory-browse-trigger');
-        const host = document.getElementById('memory-browse-content');
-        trigger.hidden = !BROWSE_IN_PANEL;
-        if (!BROWSE_IN_PANEL) return;
-        const ready = Boolean(activeCharacter && !overviewError && overviewData && overviewData.memories);
-        trigger.disabled = !ready;
-        const hadFocus = host.contains(document.activeElement);
-        host.textContent = '';
-        if (ready) {
-            host.appendChild(renderRelatedBannerSlot());
-            host.appendChild(renderBrowseSection(overviewData.memories));
-            renderBrowseResults();
-        } else {
-            host.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: overviewError || tr('memory.loading', '加载中...'),
-            }));
-        }
-        if (hadFocus) {
-            (document.getElementById('memory-search-input') || host.closest('.memory-aux-panel'))
-                .focus({ preventScroll: true });
-        }
+        panel.appendChild(renderBrowseSection(memories));
+        renderBrowseResults();
     }
 
     function renderBrowseSection(memories) {
@@ -2572,33 +2541,88 @@
 
         // 结果只有一两条时页面不够长，滚不到顶；搜索期间把这一段撑到一屏高。
         const scroller = section.closest('.memory-tab-panel');
-        section.style.minHeight = searching && scroller ? (scroller.clientHeight - 32) + 'px' : '';
-        if (reveal && scroller) section.scrollIntoView({ block: 'start' });
+        section.style.minHeight = searching ? (scroller.clientHeight - 32) + 'px' : '';
+        if (reveal) section.scrollIntoView({ block: 'start' });
     }
 
     function renderCharacterCardPanel() {
-        const trigger = document.getElementById('memory-character-card-trigger');
         const host = document.getElementById('memory-character-card-content');
-        const groups = (activeCharacter && !overviewError && overviewData && overviewData.memories
-            && overviewData.memories.groups) || {};
-        const items = groups.character_card || [];
-        trigger.disabled = !items.length;
-        document.getElementById('memory-character-card-panel-title').textContent = tr(
-            'memory.characterCardSection', '角色初始设定（受保护 · {{count}}）', { count: items.length }
-        );
+        const items = characterCardItems();
+        document.getElementById('memory-character-card-trigger').disabled = !items.length;
         host.textContent = '';
         host.appendChild(el('div', { className: 'memory-cards-list' }, items.map(renderMemoryCard)));
+        syncSideWindow();
+    }
+
+    function characterCardItems() {
+        const ready = activeCharacter && !overviewError && overviewData && overviewData.memories;
+        return (ready && overviewData.memories.groups && overviewData.memories.groups.character_card) || [];
+    }
+
+    // ── Side window: the vault and the character card, next to every tab ──
+
+    function sideTrigger(view) {
+        return document.getElementById('memory-' + view + '-trigger');
+    }
+
+    function syncSideWindow() {
+        const toggle = document.getElementById('memory-side-toggle');
+        const label = sideView ? tr('common.collapse', '收起') : tr('common.expand', '展开');
+        toggle.setAttribute('aria-expanded', String(Boolean(sideView)));
+        toggle.setAttribute('aria-label', label);
+        toggle.title = label;
+        toggle.disabled = !sideView && sideTrigger('vault').disabled;
+        ['vault', 'character-card'].forEach(function (view) {
+            sideTrigger(view).setAttribute('aria-expanded', String(sideView === view));
+            document.getElementById('memory-' + view + '-content').hidden = sideView !== view;
+        });
+        document.getElementById('memory-side-panel').hidden = !sideView;
+        document.getElementById('memory-side-title').textContent = sideView === 'character-card'
+            ? tr('memory.characterCardSection', '角色初始设定（受保护 · {{count}}）', { count: characterCardItems().length })
+            : tr('memory.vaultTitle', '记忆保险箱 · 安全点与撤回 ({{count}})', { count: snapshotsList.length });
+    }
+
+    function setSideView(view) {
+        const closing = sideView;
+        const focusInside = document.getElementById('memory-side-panel').contains(document.activeElement);
+        sideView = view;
+        syncSideWindow();
+        renderActiveToastIntoHost();
+        // 内容收起来了，里面的焦点交还给打开它的图标。
+        if (!view && closing && focusInside) sideTrigger(closing).focus({ preventScroll: true });
+    }
+
+    function initSideWindow() {
+        document.getElementById('memory-side-toggle').addEventListener('click', function () {
+            setSideView(sideView ? '' : 'vault');
+        });
+        ['vault', 'character-card'].forEach(function (view) {
+            sideTrigger(view).addEventListener('click', function () {
+                setSideView(sideView === view ? '' : view);
+            });
+        });
+        document.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || !sideView || event.defaultPrevented) return;
+            const active = document.activeElement;
+            const side = document.getElementById('memory-side');
+            if (active !== document.body && !side.contains(active)) return;
+            // 上面还盖着别的东西时，Escape 先关那一层。
+            if (document.body.classList.contains('memory-aux-panel-open') || document.querySelector(
+                ':popover-open, #memory-lineage-drawer:not([hidden]), #storage-location-overlay:not([hidden]), '
+                + '#storage-location-modal:not([hidden]), #memory-unsaved-switch-dialog:not([hidden])'
+            )) return;
+            const view = sideView;
+            setSideView('');
+            sideTrigger(view).focus({ preventScroll: true });
+        });
     }
 
     // ``focusRow`` = { id, action }: the control of a row to focus after the redraw.
     function renderVaultPanel(focusRow) {
-        const trigger = document.getElementById('memory-vault-trigger');
         const host = document.getElementById('memory-vault-content');
         const ready = Boolean(activeCharacter && !overviewError && overviewData && overviewData.memories);
-        trigger.disabled = !ready;
-        document.getElementById('memory-vault-panel-title').textContent = tr(
-            'memory.vaultTitle', '记忆保险箱 · 安全点与撤回 ({{count}})', { count: snapshotsList.length }
-        );
+        sideTrigger('vault').disabled = !ready;
+        syncSideWindow();
         const previousInput = host.querySelector('#memory-snapshot-label-input');
         const hadFocus = host.contains(document.activeElement);
         const typing = hadFocus && document.activeElement === previousInput;
@@ -2614,11 +2638,11 @@
         const nextInput = host.querySelector('#memory-snapshot-label-input');
         if (nextInput && previousInput) nextInput.value = previousInput.value;
         if (!hadFocus) return;
-        // 重绘会把焦点丢到弹窗外面：先找要去的那一行，再退回输入框或弹窗本身。
+        // 重绘会把焦点弄丢：先找要去的那一行，再退回输入框或边窗本身。
         const row = focusRow && host.querySelector('[data-snapshot-id="' + CSS.escape(focusRow.id) + '"]');
         const target = (row && row.querySelector('[data-snapshot-action="' + focusRow.action + '"]'))
             || (typing && nextInput)
-            || host.closest('.memory-aux-panel');
+            || document.getElementById('memory-side-panel');
         target.focus({ preventScroll: true });
     }
 
@@ -2660,12 +2684,28 @@
         } else {
             vaultBody.appendChild(el('div', { className: 'memory-vault-list' }, snapshotsList.map(renderVaultRow)));
         }
+        if (vaultMaxKeep) {
+            vaultBody.appendChild(el('p', {
+                className: 'memory-vault-keep-note',
+                textContent: tr(
+                    'memory.vaultKeepNote',
+                    '手动备份最多留 {{manual}} 份，自动备份最多留 {{auto}} 份；再新建时，最旧的会自动清掉。',
+                    { manual: vaultMaxKeep.manual, auto: vaultMaxKeep.auto }
+                ),
+            }));
+        }
         return vaultBody;
     }
 
     function renderVaultRow(snap) {
         const id = snap.snapshot_id;
         const stats = snap.stats || {};
+        const reason = tr('memory.snapshotReason_' + (snap.reason || 'manual'), snap.reason || 'manual');
+        // 没起名的、自动建的备份没有能看的名字（编号或一串时间），用「类型 · 时间」当标题。
+        const label = String(snap.label || '').trim();
+        const named = (snap.reason || 'manual') === 'manual' && label && label !== id && !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(label);
+        const when = formatShortDateTime(snap.created_at);
+        const title = named ? label : (when ? reason + ' · ' + when : id);
         const confirming = snapshotConfirmation && snapshotConfirmation.id === id ? snapshotConfirmation.action : '';
         const deleting = snapshotDeletingId === id;
         // 上次没删干净的备份：只剩「再删一次」可做。
@@ -2733,15 +2773,12 @@
         return el('div', { className: 'memory-vault-row', 'data-snapshot-id': id }, [
             el('div', { className: 'memory-vault-info' }, [
                 el('div', { className: 'memory-vault-row-head' }, [
-                    el('span', { className: 'memory-vault-label', textContent: snap.label || id }),
-                    pendingDelete ? null : el('span', {
-                        className: 'memory-mini-badge',
-                        textContent: tr('memory.snapshotReason_' + (snap.reason || 'manual'), snap.reason || 'manual'),
-                    }),
+                    el('span', { className: 'memory-vault-label', textContent: title, title: id }),
+                    named && !pendingDelete ? el('span', { className: 'memory-mini-badge', textContent: reason }) : null,
                 ]),
                 pendingDelete ? null : el('div', {
                     className: 'imprint-note-meta',
-                    textContent: formatShortDate(snap.created_at) + ' · ' + tr(
+                    textContent: (named ? when + ' · ' : '') + tr(
                         'memory.snapshotStatsLine',
                         '了解 {{p}} · 猜想 {{r}} · 事实 {{f}}',
                         {
@@ -2751,6 +2788,7 @@
                         }
                     ),
                 }),
+                named || title === id ? null : el('div', { className: 'imprint-note-meta memory-vault-id', textContent: id }),
                 note ? el('div', {
                     className: 'memory-vault-note' + (noteIsError ? ' is-error' : ''),
                     role: 'status',
@@ -2762,6 +2800,7 @@
     }
 
     function init() {
+        initSideWindow();
         // Determine initial tab (default: 'imprint', allow ?tab=recent|profile|imprint override)
         let initialTab = 'imprint';
         try {
@@ -2869,7 +2908,6 @@
             setActiveTab: setActiveTab,
             getActiveTab: function () { return activeTab; },
             refresh: function () { return fetchOverview(activeCharacter); },
-            refreshToast: renderActiveToastIntoHost,
         };
     }
 
