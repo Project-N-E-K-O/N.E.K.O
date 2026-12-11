@@ -382,15 +382,9 @@ class SharedPluginHost(PluginHostBase):
         if not pool_id:
             raise PluginLifecycleError(self.plugin_id, "startup", "shared host missing pool_id")
 
-        state.register_downlink_sender(self.plugin_id, self.comm_manager.send_plugin_response)
-        await self.comm_manager.start()
-
         should_wait_for_startup = startup_timeout is not None and startup_timeout > 0
         startup_failure_policy = str(startup_failure or "warn").strip().lower()
         self._startup_options["startup_failure"] = startup_failure_policy
-        if should_wait_for_startup:
-            await self.comm_manager.prepare_startup_wait()
-
         self.last_startup_ms = None
         self._stopped = False
         self._crashed_exitcode = None
@@ -407,156 +401,217 @@ class SharedPluginHost(PluginHostBase):
         self._admission_rolled_back = True
         self._startup_aborted = False
 
+        # Register the in-flight startup with SharedHostManager BEFORE opening
+        # comm_manager or downlink senders so global shutdown_all() rejects new
+        # starts and accounts for already-started hosts until they finish or roll back.
+        startup_handle = self._pool_manager._begin_host_startup(
+            self,
+            asyncio.current_task(),
+        )
         try:
-            pre_budget = deadline - time.monotonic()
-            if pre_budget <= 0:
-                raise TimeoutError("startup deadline expired before checking shared pool policy")
-            active_policy = await asyncio.wait_for(
-                asyncio.to_thread(
-                    self._pool_manager.policy_store.get_pool,
-                    pool_id,
-                ),
-                timeout=pre_budget,
-            )
-            if active_policy is None:
-                raise PoolUnavailableError(self.plugin_id, pool_id, "pool_policy_deleted")
-            if (
-                self._expected_pool_instance_id is not None
-                and active_policy.pool_instance_id != self._expected_pool_instance_id
-            ):
-                raise PoolUnavailableError(self.plugin_id, pool_id, "pool_generation_changed")
-            pool = self._pool_manager.get_or_create_pool(pool_id)
-            self._pool = pool
-
-            self._issue_launch_credentials()
-            _refresh_child_storage_layout_env(self.logger)
-            initial_cfg, initial_rev, initial_fp = await asyncio.to_thread(
-                self._prepare_startup_config_snapshot
-            )
-            if _startup_snapshot_requires_dedicated(initial_cfg):
-                raise PoolUnavailableError(self.plugin_id, pool_id, "runtime_config_requires_dedicated")
-            self._startup_options["initial_config"] = initial_cfg
-            self._startup_options["initial_config_rev"] = initial_rev
-            if initial_fp:
-                self._startup_options["initial_config_fingerprint"] = initial_fp
-
-            load_payload: dict[str, Any] = {
-                "plugin_id": self.plugin_id,
-                "host_instance_id": self._host_instance_id,
-                "entry_point": self.entry_point,
-                "config_path": str(self.config_path),
-                "downlink_endpoint": self.transport.downlink_endpoint,
-                "uplink_endpoint": self.transport.uplink_endpoint,
-                "uplink_token": getattr(self.transport, "uplink_token", ""),
-                "message_uplink_endpoint": self.transport.message_uplink_endpoint,
-                "image_uplink_endpoint": getattr(self.transport, "image_uplink_endpoint", None),
-                "startup_options": dict(self._startup_options),
-                "model_gateway_options": dict(self._model_gateway_options),
-                "service_options": dict(self._service_options),
-            }
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("startup deadline expired before loading shared tenant")
-            load_result = await pool.load_tenant(
-                self,
-                load_payload,
-                timeout=remaining,
-                cold_start_deadline=deadline if should_wait_for_startup else None,
-                startup_deadline=deadline,
-            )
-            if not isinstance(load_result, Mapping) or not load_result.get("success", False):
-                err_code = (
-                    str(load_result.get("error_code") or "").strip()
-                    if isinstance(load_result, Mapping)
-                    else ""
+            try:
+                state.register_downlink_sender(
+                    self.plugin_id,
+                    self.comm_manager.send_plugin_response,
                 )
-                if err_code in {"package_namespace_collision", "log_namespace_collision"}:
-                    raise PoolUnavailableError(self.plugin_id, pool_id, err_code)
-                err = (
-                    str(load_result.get("error") or "LOAD_PLUGIN failed")
-                    if isinstance(load_result, Mapping)
-                    else "LOAD_PLUGIN failed"
-                )
-                raise PluginLifecycleError(self.plugin_id, "startup", err)
+                await self.comm_manager.start()
+                if should_wait_for_startup:
+                    await self.comm_manager.prepare_startup_wait()
+                if self._startup_aborted or self._pool_manager.is_shutting_down():
+                    raise PluginLifecycleError(
+                        self.plugin_id,
+                        "startup",
+                        "SharedHostManager is shutting down; shared plugin startup aborted",
+                    )
 
-            self._loaded = True
-            self._loaded_at = time.monotonic()
-        except (PoolCapacityFullError, PoolUnavailableError):
-            self._startup_aborted = True
-            await self._abort_startup_after_failure(
-                timeout=PLUGIN_SHUTDOWN_TIMEOUT,
-                unload_remote=False,
-                release_slot=False,
-            )
-            raise
-        except asyncio.CancelledError:
-            self._startup_aborted = True
-            await self._abort_startup_after_failure(
-                timeout=PLUGIN_SHUTDOWN_TIMEOUT,
-                unload_remote=self._remote_load_dispatched,
-                release_slot=not self._admission_rolled_back,
-            )
-            raise
-        except Exception as exc:
-            self._startup_aborted = True
-            await self._abort_startup_after_failure(
-                timeout=PLUGIN_SHUTDOWN_TIMEOUT,
-                unload_remote=self._remote_load_dispatched,
-                release_slot=not self._admission_rolled_back,
-            )
-            if isinstance(exc, PluginLifecycleError):
+                pre_budget = deadline - time.monotonic()
+                if pre_budget <= 0:
+                    raise TimeoutError("startup deadline expired before checking shared pool policy")
+                active_policy = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._pool_manager.policy_store.get_pool,
+                        pool_id,
+                    ),
+                    timeout=pre_budget,
+                )
+                if self._startup_aborted or self._pool_manager.is_shutting_down():
+                    raise PluginLifecycleError(
+                        self.plugin_id,
+                        "startup",
+                        "SharedHostManager is shutting down; shared plugin startup aborted",
+                    )
+                if active_policy is None:
+                    raise PoolUnavailableError(self.plugin_id, pool_id, "pool_policy_deleted")
+                if (
+                    self._expected_pool_instance_id is not None
+                    and active_policy.pool_instance_id != self._expected_pool_instance_id
+                ):
+                    raise PoolUnavailableError(self.plugin_id, pool_id, "pool_generation_changed")
+                pool = self._pool_manager.get_or_create_pool(pool_id)
+                self._pool = pool
+
+                self._issue_launch_credentials()
+                _refresh_child_storage_layout_env(self.logger)
+                initial_cfg, initial_rev, initial_fp = await asyncio.to_thread(
+                    self._prepare_startup_config_snapshot
+                )
+                if self._startup_aborted or self._pool_manager.is_shutting_down():
+                    raise PluginLifecycleError(
+                        self.plugin_id,
+                        "startup",
+                        "SharedHostManager is shutting down; shared plugin startup aborted",
+                    )
+                if _startup_snapshot_requires_dedicated(initial_cfg):
+                    raise PoolUnavailableError(
+                        self.plugin_id,
+                        pool_id,
+                        "runtime_config_requires_dedicated",
+                    )
+                self._startup_options["initial_config"] = initial_cfg
+                self._startup_options["initial_config_rev"] = initial_rev
+                if initial_fp:
+                    self._startup_options["initial_config_fingerprint"] = initial_fp
+
+                load_payload: dict[str, Any] = {
+                    "plugin_id": self.plugin_id,
+                    "host_instance_id": self._host_instance_id,
+                    "entry_point": self.entry_point,
+                    "config_path": str(self.config_path),
+                    "downlink_endpoint": self.transport.downlink_endpoint,
+                    "uplink_endpoint": self.transport.uplink_endpoint,
+                    "uplink_token": getattr(self.transport, "uplink_token", ""),
+                    "message_uplink_endpoint": self.transport.message_uplink_endpoint,
+                    "image_uplink_endpoint": getattr(self.transport, "image_uplink_endpoint", None),
+                    "startup_options": dict(self._startup_options),
+                    "model_gateway_options": dict(self._model_gateway_options),
+                    "service_options": dict(self._service_options),
+                }
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("startup deadline expired before loading shared tenant")
+                load_result = await pool.load_tenant(
+                    self,
+                    load_payload,
+                    timeout=remaining,
+                    cold_start_deadline=deadline if should_wait_for_startup else None,
+                    startup_deadline=deadline,
+                )
+                if not isinstance(load_result, Mapping) or not load_result.get("success", False):
+                    err_code = (
+                        str(load_result.get("error_code") or "").strip()
+                        if isinstance(load_result, Mapping)
+                        else ""
+                    )
+                    if err_code in {"package_namespace_collision", "log_namespace_collision"}:
+                        raise PoolUnavailableError(self.plugin_id, pool_id, err_code)
+                    err = (
+                        str(load_result.get("error") or "LOAD_PLUGIN failed")
+                        if isinstance(load_result, Mapping)
+                        else "LOAD_PLUGIN failed"
+                    )
+                    raise PluginLifecycleError(self.plugin_id, "startup", err)
+
+                if self._startup_aborted or self._pool_manager.is_shutting_down():
+                    raise PluginLifecycleError(
+                        self.plugin_id,
+                        "startup",
+                        "SharedHostManager is shutting down; shared plugin startup aborted",
+                    )
+
+                self._loaded = True
+                self._loaded_at = time.monotonic()
+            except (PoolCapacityFullError, PoolUnavailableError):
+                self._startup_aborted = True
+                await self._abort_startup_after_failure(
+                    timeout=PLUGIN_SHUTDOWN_TIMEOUT,
+                    unload_remote=False,
+                    release_slot=False,
+                )
                 raise
-            raise PluginLifecycleError(self.plugin_id, "startup", str(exc)) from exc
-        finally:
-            self._clear_launch_options()
+            except asyncio.CancelledError:
+                self._startup_aborted = True
+                await self._abort_startup_after_failure(
+                    timeout=PLUGIN_SHUTDOWN_TIMEOUT,
+                    unload_remote=self._remote_load_dispatched,
+                    release_slot=not self._admission_rolled_back,
+                )
+                raise
+            except Exception as exc:
+                self._startup_aborted = True
+                await self._abort_startup_after_failure(
+                    timeout=PLUGIN_SHUTDOWN_TIMEOUT,
+                    unload_remote=self._remote_load_dispatched,
+                    release_slot=not self._admission_rolled_back,
+                )
+                if isinstance(exc, PluginLifecycleError):
+                    raise
+                raise PluginLifecycleError(self.plugin_id, "startup", str(exc)) from exc
+            finally:
+                self._clear_launch_options()
 
-        if not should_wait_for_startup:
-            self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
-            return None
+            if not should_wait_for_startup:
+                self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
+                return None
 
-        try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("startup deadline expired during shared tenant load")
-            startup_result = await self.comm_manager.wait_for_startup(
-                timeout=remaining,
-                allow_startup_error=startup_failure_policy != "fail",
-            )
-            if (
-                isinstance(startup_result, dict)
-                and (
-                    startup_result.get("status") == "ready"
-                    or (
-                        startup_failure_policy != "fail"
-                        and startup_result.get("status") == "failed"
-                        and startup_result.get("startup_error")
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("startup deadline expired during shared tenant load")
+                startup_result = await self.comm_manager.wait_for_startup(
+                    timeout=remaining,
+                    allow_startup_error=startup_failure_policy != "fail",
+                )
+                if self._startup_aborted or self._pool_manager.is_shutting_down():
+                    raise PluginLifecycleError(
+                        self.plugin_id,
+                        "startup",
+                        "SharedHostManager is shutting down; shared plugin startup aborted",
+                    )
+                if (
+                    isinstance(startup_result, dict)
+                    and (
+                        startup_result.get("status") == "ready"
+                        or (
+                            startup_failure_policy != "fail"
+                            and startup_result.get("status") == "failed"
+                            and startup_result.get("startup_error")
+                        )
+                    )
+                    and self._tenant_is_alive()
+                ):
+                    fingerprint = startup_result.get("config_fingerprint")
+                    if isinstance(fingerprint, str) and fingerprint:
+                        await asyncio.to_thread(
+                            self._record_startup_config_fingerprint_sync,
+                            fingerprint,
+                        )
+                    self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
+                return startup_result
+            except asyncio.CancelledError:
+                await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                raise
+            except TimeoutError as exc:
+                await self._abort_startup_after_failure(
+                    timeout=min(
+                        float(startup_timeout or PLUGIN_SHUTDOWN_TIMEOUT),
+                        PLUGIN_SHUTDOWN_TIMEOUT,
                     )
                 )
-                and self._tenant_is_alive()
-            ):
-                fingerprint = startup_result.get("config_fingerprint")
-                if isinstance(fingerprint, str) and fingerprint:
-                    await asyncio.to_thread(self._record_startup_config_fingerprint_sync, fingerprint)
-                self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
-            return startup_result
-        except asyncio.CancelledError:
-            await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
-            raise
-        except TimeoutError as exc:
-            await self._abort_startup_after_failure(
-                timeout=min(float(startup_timeout or PLUGIN_SHUTDOWN_TIMEOUT), PLUGIN_SHUTDOWN_TIMEOUT)
-            )
-            raise PluginLifecycleError(
-                self.plugin_id,
-                "startup",
-                f"startup timed out after {startup_timeout}s",
-            ) from exc
-        except Exception as exc:
-            await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
-            raise PluginLifecycleError(self.plugin_id, "startup", str(exc)) from exc
+                raise PluginLifecycleError(
+                    self.plugin_id,
+                    "startup",
+                    f"startup timed out after {startup_timeout}s",
+                ) from exc
+            except Exception as exc:
+                await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                if isinstance(exc, PluginLifecycleError):
+                    raise
+                raise PluginLifecycleError(self.plugin_id, "startup", str(exc)) from exc
+            finally:
+                if pool is not None:
+                    pool.clear_cold_start_deadline(self.plugin_id, self._worker_gen)
         finally:
-            if pool is not None:
-                pool.clear_cold_start_deadline(self.plugin_id, self._worker_gen)
+            self._pool_manager._end_host_startup(startup_handle)
 
     async def _run_abort_startup_body(
         self,
@@ -4433,6 +4488,70 @@ class SharedWorkerPool:
             return self._is_process_exited(proc)
 
 
+class _ActiveStartupHandle:
+    """Thread-safe completion handle for an in-flight ``SharedPluginHost.start()``."""
+
+    __slots__ = ("host", "owner_task", "_lock", "_done", "_waiters")
+
+    def __init__(
+        self,
+        host: SharedPluginHost,
+        *,
+        owner_task: asyncio.Task[Any] | None = None,
+    ) -> None:
+        self.host = host
+        self.owner_task = owner_task
+        self._lock = threading.Lock()
+        self._done = False
+        self._waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = []
+
+    @property
+    def done(self) -> bool:
+        return self._done
+
+    @staticmethod
+    def _resolve_waiter(fut: asyncio.Future[None]) -> None:
+        if not fut.done():
+            fut.set_result(None)
+
+    def mark_done(self) -> None:
+        with self._lock:
+            if self._done:
+                return
+            self._done = True
+            waiters = list(self._waiters)
+            self._waiters.clear()
+        for loop, fut in waiters:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(self._resolve_waiter, fut)
+                except RuntimeError:
+                    pass
+
+    def observe(
+        self,
+        target_loop: asyncio.AbstractEventLoop,
+    ) -> tuple[asyncio.Future[None], Callable[[], None]]:
+        fut: asyncio.Future[None] = target_loop.create_future()
+        entry = (target_loop, fut)
+        with self._lock:
+            if self._done:
+                fut.set_result(None)
+                return fut, lambda: None
+            self._waiters.append(entry)
+
+        def _detach() -> None:
+            with self._lock:
+                try:
+                    self._waiters.remove(entry)
+                except ValueError:
+                    pass
+            if not fut.done():
+                fut.cancel()
+
+        return fut, _detach
+
+
 class SharedHostManager:
     """Process-wide registry of active ``SharedWorkerPool`` instances."""
 
@@ -4441,9 +4560,71 @@ class SharedHostManager:
         self._lock = threading.RLock()
         self._pools: dict[str, SharedWorkerPool] = {}
         self._migration_handler: MigrationHandler | None = None
+        self._shutting_down: bool = False
+        self._active_startups: set[_ActiveStartupHandle] = set()
         self._recovery_tasks: set[asyncio.Task[Any]] = set()
         self._host_teardown_tasks: set[asyncio.Task[Any]] = set()
         self._pending_cleanup_hosts: set[SharedPluginHost] = set()
+
+    def is_shutting_down(self) -> bool:
+        with self._lock:
+            return self._shutting_down
+
+    def reopen(self) -> None:
+        """Reopen the global shutdown gate when the plugin server restarts in-process."""
+        with self._lock:
+            self._shutting_down = False
+
+    def _begin_host_startup(
+        self,
+        host: SharedPluginHost,
+        owner_task: asyncio.Task[Any] | None = None,
+    ) -> _ActiveStartupHandle:
+        with self._lock:
+            if self._shutting_down:
+                raise PluginLifecycleError(
+                    host.plugin_id,
+                    "startup",
+                    "SharedHostManager is shutting down; shared plugin startup rejected",
+                )
+            handle = _ActiveStartupHandle(host, owner_task=owner_task)
+            self._active_startups.add(handle)
+            return handle
+
+    def _end_host_startup(self, handle: _ActiveStartupHandle) -> None:
+        with self._lock:
+            self._active_startups.discard(handle)
+        handle.mark_done()
+
+    async def _drain_active_startups(self, *, deadline: float) -> None:
+        """Wait for in-flight shared host startups to complete or roll back without cancelling them."""
+        running_loop = asyncio.get_running_loop()
+        cur_task = asyncio.current_task()
+        while True:
+            with self._lock:
+                snapshot = list(self._active_startups)
+            pending = [
+                handle for handle in snapshot
+                if handle.owner_task is not cur_task and not handle.done
+            ]
+            if not pending:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            waiters: list[asyncio.Future[None]] = []
+            detaches: list[Callable[[], None]] = []
+            try:
+                for handle in pending:
+                    fut, detach = handle.observe(running_loop)
+                    waiters.append(fut)
+                    detaches.append(detach)
+                await asyncio.wait(waiters, timeout=remaining)
+            finally:
+                for detach in detaches:
+                    detach()
+            if any(not handle.done for handle in pending):
+                break
 
     def _register_host_teardown_task(self, task: asyncio.Task[Any]) -> None:
         if task.done():
@@ -4474,11 +4655,20 @@ class SharedHostManager:
         elif task.done():
             _cleanup_done(task)
 
-    async def _drain_host_teardown_tasks(self, *, timeout: float) -> None:
+    async def _drain_host_teardown_tasks(
+        self,
+        *,
+        timeout: float | None = None,
+        deadline: float | None = None,
+    ) -> None:
         """Wait for manager-tracked host teardown tasks without cancelling them."""
         running_loop = asyncio.get_running_loop()
         cur_task = asyncio.current_task()
-        deadline = running_loop.time() + min(max(0.2, float(timeout)), 2.0)
+        if deadline is None:
+            budget = min(max(0.0, float(timeout if timeout is not None else 2.0)), 2.0)
+            effective_deadline = time.monotonic() + budget
+        else:
+            effective_deadline = deadline
         while True:
             with self._lock:
                 snapshot = list(self._host_teardown_tasks)
@@ -4488,7 +4678,7 @@ class SharedHostManager:
             ]
             if not pending:
                 break
-            remaining = deadline - running_loop.time()
+            remaining = effective_deadline - time.monotonic()
             if remaining <= 0:
                 break
             waiter_to_task: dict[asyncio.Future[Any], asyncio.Task[Any]] = {}
@@ -4523,13 +4713,22 @@ class SharedHostManager:
         self,
         *,
         timeout: float = 2.0,
+        _deadline: float | None = None,
+        _hosts: list[SharedPluginHost] | None = None,
     ) -> bool:
         """Retry local cleanup for unattached shared hosts whose startup rollback did not finish."""
-        with self._lock:
-            pending_hosts = list(self._pending_cleanup_hosts)
+        if _hosts is not None:
+            pending_hosts = list(_hosts)
+        else:
+            with self._lock:
+                pending_hosts = list(self._pending_cleanup_hosts)
         if not pending_hosts:
             return True
-        deadline = time.monotonic() + max(0.05, float(timeout))
+        deadline = (
+            _deadline
+            if _deadline is not None
+            else (time.monotonic() + max(0.05, float(timeout)))
+        )
         all_cleaned = True
         for host in pending_hosts:
             remaining = deadline - time.monotonic()
@@ -4590,6 +4789,10 @@ class SharedHostManager:
         if not pid:
             raise ValueError("pool_id must be non-empty")
         with self._lock:
+            if self._shutting_down:
+                raise RuntimeError(
+                    f"SharedHostManager is shutting down; cannot obtain shared pool '{pid}'"
+                )
             pool = self._pools.get(pid)
             if pool is None:
                 pool = SharedWorkerPool(pid, manager=self, policy_store=self.policy_store)
@@ -4706,8 +4909,16 @@ class SharedHostManager:
     async def shutdown_all(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> bool:
         all_settled = True
         with self._lock:
+            self._shutting_down = True
             items = list(self._pools.items())
             recovery_tasks = list(self._recovery_tasks)
+            active_startup_hosts = [handle.host for handle in self._active_startups]
+        for startup_host in active_startup_hosts:
+            startup_host._startup_aborted = True
+            try:
+                startup_host.comm_manager.reject_startup_results()
+            except Exception:
+                pass
         if items:
             results = await asyncio.gather(
                 *(pool.shutdown(timeout=timeout, retire=True) for _, pool in items),
@@ -4805,16 +5016,54 @@ class SharedHostManager:
                     len(unsettled_names),
                     ", ".join(sorted(unsettled_names)),
                 )
-        await self._drain_host_teardown_tasks(timeout=timeout)
-        if not await self.retry_pending_host_cleanups(timeout=min(max(0.2, float(timeout)), 2.0)):
-            all_settled = False
         cur_task = asyncio.current_task()
+        cleanup_budget = min(max(0.0, float(timeout)), 2.0)
+        cleanup_deadline = time.monotonic() + cleanup_budget
+        attempted_pending_hosts: set[SharedPluginHost] = set()
+        while True:
+            await self._drain_active_startups(deadline=cleanup_deadline)
+            await self._drain_host_teardown_tasks(deadline=cleanup_deadline)
+            with self._lock:
+                new_pending_hosts = [
+                    h for h in self._pending_cleanup_hosts if h not in attempted_pending_hosts
+                ]
+            if new_pending_hosts and (cleanup_deadline - time.monotonic()) > 0:
+                attempted_pending_hosts.update(new_pending_hosts)
+                await self.retry_pending_host_cleanups(
+                    timeout=cleanup_budget,
+                    _deadline=cleanup_deadline,
+                    _hosts=new_pending_hosts,
+                )
+                if (cleanup_deadline - time.monotonic()) > 0:
+                    with self._lock:
+                        has_more_work = bool(
+                            any(
+                                handle.owner_task is not cur_task and not handle.done
+                                for handle in self._active_startups
+                            )
+                            or any(
+                                task is not cur_task and not task.done()
+                                for task in self._host_teardown_tasks
+                            )
+                            or any(
+                                host not in attempted_pending_hosts
+                                for host in self._pending_cleanup_hosts
+                            )
+                        )
+                    if has_more_work:
+                        continue
+            break
         with self._lock:
             done_teardowns = [
                 task for task in list(self._host_teardown_tasks) if task.done()
             ]
             for task in done_teardowns:
                 self._host_teardown_tasks.discard(task)
+            unsettled_startups = [
+                handle.host.plugin_id
+                for handle in self._active_startups
+                if handle.owner_task is not cur_task and not handle.done
+            ]
             unsettled_teardowns = [
                 task.get_name()
                 for task in self._host_teardown_tasks
@@ -4828,6 +5077,13 @@ class SharedHostManager:
                     task.exception()
                 except Exception:
                     pass
+        if unsettled_startups:
+            all_settled = False
+            logger.warning(
+                "SharedHostManager.shutdown_all() left {} unsettled in-flight startup(s): {}",
+                len(unsettled_startups),
+                ", ".join(sorted(unsettled_startups)),
+            )
         if unsettled_teardowns:
             all_settled = False
             logger.warning(
@@ -4842,6 +5098,8 @@ class SharedHostManager:
         self._lock = threading.RLock()
         pools = list(self._pools.values())
         self._pools.clear()
+        self._shutting_down = False
+        self._active_startups.clear()
         self._recovery_tasks.clear()
         self._host_teardown_tasks.clear()
         self._pending_cleanup_hosts.clear()
@@ -4860,6 +5118,8 @@ class SharedHostManager:
     def reset_for_tests(self) -> None:
         with self._lock:
             self._pools.clear()
+            self._shutting_down = False
+            self._active_startups.clear()
             self._recovery_tasks.clear()
             self._host_teardown_tasks.clear()
             self._pending_cleanup_hosts.clear()

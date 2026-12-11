@@ -648,6 +648,8 @@ class ServerLifecycleService:
         _lifecycle_module._operations_shutting_down = False
         from plugin.server.application.plugins import call_audit
         call_audit.reopen()
+        from plugin.core.shared_host import get_shared_host_manager
+        get_shared_host_manager().reopen()
         # From here on every use is audited (last use / unused for 30 days).
         from plugin.server.application.plugins.permission_usage import record_coverage_start, start_summary_saver
         record_coverage_start()
