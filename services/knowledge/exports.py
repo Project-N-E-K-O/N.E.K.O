@@ -29,6 +29,7 @@ import asyncio
 import json
 import logging
 import re
+import stat
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -44,6 +45,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _STAGED_DELETE_NAME = re.compile(r"\.deleting-export-([0-9a-f]{32})-([0-9a-f]{64})\.neko-knowledge\.zip")
+
+
+def _staged_delete_name(job_id: str, artifact_name: str) -> str:
+    return f".deleting-export-{job_id}-{artifact_name}"
 
 
 class ExportManager:
@@ -145,16 +150,27 @@ class ExportManager:
 
     def recover_published_export(self, job: ImportJob) -> dict[str, Any] | None:
         """Restore a download only if the recorded publication actually landed."""
-        if (not job.pending_export_id or job.committed is not True or job.cancel_requested
+        artifact_id = job.pending_export_id
+        if (not isinstance(artifact_id, str) or not artifact_id or job.committed is not True or job.cancel_requested
                 or type(job.export_format) is not int or job.export_format != 2
                 or not isinstance(job.pack_id, str) or not isinstance(job.export_version, str)):
             return None
         from .archive import recover_export_result
 
         try:
-            return recover_export_result(self.artifact_path(job.pending_export_id), artifact_id=job.pending_export_id,
+            return recover_export_result(self.artifact_path(artifact_id), artifact_id=artifact_id,
                                          pack_id=job.pack_id, version=job.export_version, created_at=job.created_at)
         except ValueError:
+            # A failed rollback can leave the published ZIP under its staged name.
+            staged_name = _staged_delete_name(job.job_id, f"{artifact_id}.neko-knowledge.zip")
+            if _STAGED_DELETE_NAME.fullmatch(staged_name) is None:
+                return None
+            try:
+                staged = (self._runtime.root / "artifacts" / staged_name).lstat()
+            except FileNotFoundError:
+                return None
+            if stat.S_ISREG(staged.st_mode):
+                raise BlockingIOError("staged export deletion is awaiting recovery")
             return None
 
     def artifact_path(self, artifact_id: str) -> Path:
@@ -256,7 +272,7 @@ class ExportManager:
                 def remove():
                     protected = self._runtime._archive_referenced_blocking(artifact_id, records, exclude_job_id=job_id)
                     path = self._runtime.root / "artifacts" / (artifact_id + ".neko-knowledge.zip")
-                    staged = path.with_name(f".deleting-export-{job_id}-{path.name}")
+                    staged = path.with_name(_staged_delete_name(job_id, path.name))
                     record = self._runtime.root / "jobs" / (job_id + ".json")
                     if staged.is_symlink() or (staged.exists() and not staged.is_file()):
                         raise KnowledgePackError("invalid_request")

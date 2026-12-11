@@ -7,6 +7,7 @@ cleanup contracts. Shared factories live outside collected test modules.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import threading
 
@@ -186,6 +187,84 @@ async def test_export_deletion_recovers_after_interrupted_staging(tmp_path, inte
             assert job_id not in jobs and not artifact.exists()
         else:
             assert jobs[job_id] == "active" and artifact.read_bytes() == archive_bytes
+    finally:
+        await reopened.stop()
+
+
+async def test_restart_retains_export_checkpoint_until_staged_delete_can_be_restored(tmp_path, monkeypatch):
+    service = KnowledgeService(tmp_path)
+    await service.start()
+    write_failed = asyncio.Event()
+    persist_job = service._persist_job
+
+    async def fail_terminal_write(job):
+        if job.kind == "pack_export" and job.state == "active":
+            write_failed.set()
+            raise OSError("synthetic terminal write failure")
+        await persist_job(job)
+
+    try:
+        await _import(service, _pack())
+        _prepare_export_vectors(service, "demo-memes")
+        monkeypatch.setattr(service, "_persist_job", fail_terminal_write)
+        exported = await _finished(service, await service.export_pack("demo-memes"))
+        await asyncio.wait_for(write_failed.wait(), 5)
+        job_id = exported["job_id"]
+        digest = exported["result"]["artifact_id"]
+        record = tmp_path / "jobs" / (job_id + ".json")
+        artifact = service.artifact_path(digest)
+        staged = artifact.with_name(f".deleting-export-{job_id}-{artifact.name}")
+        archive_bytes = artifact.read_bytes()
+        checkpoint = json.loads(record.read_bytes())
+        assert (checkpoint["state"], checkpoint["pending_export_id"]) == ("building", digest)
+        replace = Path.replace
+        unlink = Path.unlink
+
+        def refuse_record_unlink(path, *args, **kwargs):
+            if path == record:
+                raise OSError("synthetic deletion failure")
+            return unlink(path, *args, **kwargs)
+
+        def refuse_archive_restore(path, destination):
+            if path == staged:
+                raise OSError("synthetic rollback failure")
+            return replace(path, destination)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "unlink", refuse_record_unlink)
+            patch.setattr(Path, "replace", refuse_archive_restore)
+            with pytest.raises(OSError, match="synthetic deletion failure"):
+                await service.delete_export(job_id)
+        assert staged.read_bytes() == archive_bytes and not artifact.exists()
+    finally:
+        await service.stop()
+
+    unavailable = KnowledgeService(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", refuse_archive_restore)
+        await unavailable.start()
+        try:
+            job = next(job for job in unavailable.list_jobs() if job["job_id"] == job_id)
+            assert (job["state"], job["reason"], job["result"]) == ("failed", "process_interrupted", None)
+            assert json.loads(record.read_bytes())["pending_export_id"] == digest
+            with pytest.raises(KnowledgePackError, match="operation_failed"):
+                await unavailable.retry_job(job_id)
+            assert not await unavailable.discard_job(job_id)
+            assert json.loads(record.read_bytes())["pending_export_id"] == digest
+            assert staged.read_bytes() == archive_bytes and not artifact.exists()
+        finally:
+            await unavailable.stop()
+
+    reopened = KnowledgeService(tmp_path)
+    await reopened.start()
+    try:
+        job = next(job for job in reopened.list_jobs() if job["job_id"] == job_id)
+        assert (job["state"], job["result"]) == ("active", exported["result"])
+        path, filename = await reopened.artifact_download(digest)
+        assert path.read_bytes() == archive_bytes and filename == exported["result"]["filename"]
+        assert not staged.exists() and "pending_export_id" not in json.loads(record.read_bytes())
+        assert (await reopened.delete_export(job_id))["ok"]
+        assert not record.exists() and not artifact.exists()
     finally:
         await reopened.stop()
 

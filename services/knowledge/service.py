@@ -475,9 +475,9 @@ class KnowledgeService(
                         try:
                             job.result = self._exports.recover_published_export(job)
                         except OSError as exc:
-                            # Keep the identity so a later start can retry the read.
+                            # Keep the identity while recovery is waiting on the archive.
                             job.result = None
-                            logger.warning("[Knowledge] export recovery read failed job=%s (%s)",
+                            logger.warning("[Knowledge] export recovery deferred job=%s (%s)",
                                            job.job_id, type(exc).__name__)
                         else:
                             job.pending_export_id = ""
