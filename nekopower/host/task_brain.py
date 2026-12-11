@@ -1159,6 +1159,18 @@ class TaskBrain:
         else:
             pr_allowed = has_github_pr_keyword(request.grounding_user_text)
 
+        split_events: list[tuple[str, dict[str, Any]]] = []
+        if split_context is not None:
+            split_events.append(
+                (
+                    "also_new_split",
+                    {
+                        "split_reason": split_context.split_reason,
+                        "original_user_text": split_context.original_user_text,
+                        "permission_choice": split_context.permission_choice,
+                    },
+                )
+            )
         commission, created = await self._ledger.create(
             unless=lambda active: find_duplicate(
                 text, user_text, active,
@@ -1172,19 +1184,10 @@ class TaskBrain:
             conversation_id=conversation_id,
             lang=lang,
             pr_auto_allowed=int(pr_allowed),
+            events=split_events,
         )
         if not created:
             return Receipt(kind="duplicate", commissions=[commission], model_calls=calls, unread=triage.unread)
-        if split_context is not None:
-            await self._ledger.append_event(
-                commission.id,
-                "also_new_split",
-                {
-                    "split_reason": split_context.split_reason,
-                    "original_user_text": split_context.original_user_text,
-                    "permission_choice": split_context.permission_choice,
-                },
-            )
         if self._task_agents is not None:
             # What was said just before it, as of now: by the time it is
             # chosen who does it, more may have been said, and what the

@@ -3968,9 +3968,57 @@ async def test_permission_reply_with_independent_also_new_routes_to_task_agent_a
     mgr._also_new_context.clear()
     c2_row = await host.ledger.get(c2_id)
     assert c2_row is not None
+    c2_events = await host.ledger.events(c2_id)
+    assert [e.type for e in c2_events[:2]] == ["created", "also_new_split"]
     restarted_opening = await mgr._opening(c2_row, cleared=True)
     assert "allows PR review approval with note and adds an independent note summary task" in restarted_opening
     assert raw_utterance in restarted_opening
+
+
+async def test_file_new_commission_persists_also_new_split_atomically_on_failure(server, hosts, tmp_path, monkeypatch):
+    from nekopower.host.decision import DecisionRequest, SplitTaskContext, Triage
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    orig_event = host.ledger._event
+
+    def fail_on_split(conn: Any, commission_id: str, kind: str, payload: dict[str, Any]) -> None:
+        if kind == "also_new_split":
+            raise RuntimeError("simulated split event write failure")
+        orig_event(conn, commission_id, kind, payload)
+
+    monkeypatch.setattr(host.ledger, "_event", fail_on_split)
+
+    req = DecisionRequest(
+        dispatch_text="查天气",
+        user_text="查天气",
+        raw_user_text="好的，顺便查天气",
+        active=[],
+        plugins=await host.registry.plugins(),
+        task_agent_available=True,
+    )
+    split_ctx = SplitTaskContext(
+        split_reason="separate weather request",
+        original_user_text="好的，顺便查天气",
+        permission_choice="once",
+    )
+    with pytest.raises(RuntimeError, match="simulated split event write failure"):
+        await host.brain._file_new_commission(
+            "查天气",
+            "查天气",
+            lanlan_name="Lan",
+            conversation_id=None,
+            lang="zh",
+            source="dispatch",
+            source_message_ref=None,
+            input_mode="text",
+            request=req,
+            triage=Triage(kind="new", model_calls=1),
+            calls=1,
+            split_context=split_ctx,
+        )
+
+    # Transaction rolled back completely: no orphan queued commission left behind.
+    assert await host.ledger.select(lanlan_name="Lan") == []
 
 
 async def test_permission_reply_also_new_big_model_can_overrule_false_split_and_deferred_cases_never_file(
