@@ -240,7 +240,7 @@ async function fixture(page: Page, options: Options = {}) {
 
 /** The plugin page's switch: turning it on starts the plugin, with the review before it. */
 const startSwitch = (page: Page) =>
-  page.locator('[data-yui-guide-id="plugin-detail-actions"] .el-switch')
+  page.locator('.plugin-bar .el-switch')
 /** The permission answered for one item: what is chosen in its row. */
 async function answer(page: Page, permission: string, choice: 'Allow' | "Don't allow" | 'Not decided yet') {
   const select = page.locator(`.perm-tab [data-test="state-${permission}"]`)

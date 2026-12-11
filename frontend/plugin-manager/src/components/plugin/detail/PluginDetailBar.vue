@@ -105,7 +105,8 @@ const folds = computed(() => ({ enlarge: narrow.value >= 2, use: narrow.value >=
   flex: 0 1 auto; min-width: 0; margin: 0; color: var(--nk-ink); font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.plugin-bar__state { flex: none; display: inline-flex; align-items: center; gap: 10px; margin-inline-end: var(--nk-s-2); }
+.plugin-bar__state { flex: none; display: inline-flex; align-items: center; gap: 10px; }
+.plugin-bar:is([data-narrow='0'], [data-narrow='1']) .plugin-bar__state { margin-inline-end: var(--nk-s-2); }
 /* The switch says on and off; the dot is there for what it cannot say (starting, stopped by an error). */
 .plugin-bar__state.has-switch :deep(:is(.state-dot--on, .state-dot--off) .state-dot__dot) { display: none; }
 .plugin-bar__end { flex: none; display: flex; align-items: center; gap: var(--nk-s-4); margin-inline-start: auto; }
