@@ -918,17 +918,17 @@ describe('paw prints', () => {
     expect(count('paw')).toBe(2);
   });
 
-  it('cycles the paws upper-right, lower-left, lower-right, then upper-right again', () => {
+  it('cycles the paws upper-right, lower-left, upper-left, lower-right, then upper-right again', () => {
     useFakeTimers();
     const { typeChar } = setupStyle('paw');
-    // 连打四个空格（每个隔开最短间隔）：光标每次右移一个字，爪印按 PAW_STEPS 换落点。
-    for (let i = 0; i < 4; i += 1) {
+    // 连打五个空格（每个隔开最短间隔）：光标每次右移一个字，爪印按 PAW_STEPS 换落点。
+    for (let i = 0; i < 5; i += 1) {
       typeChar(' ');
       vi.advanceTimersByTime(PAW_MIN_GAP_MS);
     }
     const paws = items('paw');
-    expect(paws).toHaveLength(4);
-    const order = [0, 1, 2, 0];
+    expect(paws).toHaveLength(5);
+    const order = [0, 1, 2, 3, 0];
     expect(paws.map((paw) => prop(paw, '--fx-tilt'))).toEqual(order.map((i) => `${PAW_STEPS[i].tilt}deg`));
     // 去掉光标每次右移的那一个字，剩下的横竖偏移就是表里的那一步。
     const baseX = px(paws[0], '--fx-x') - PAW_STEPS[0].dx;
@@ -937,9 +937,15 @@ describe('paw prints', () => {
       expect(px(paw, '--fx-x')).toBeCloseTo(baseX + index * CHAR_PX + PAW_STEPS[order[index]].dx);
       expect(px(paw, '--fx-y')).toBeCloseTo(baseY + PAW_STEPS[order[index]].dy);
     });
-    // 右上那一步在上面，左下、右下在下面。
-    expect(PAW_STEPS[0].dy).toBeLessThan(PAW_STEPS[1].dy);
-    expect(PAW_STEPS[1].dx).toBeLessThan(PAW_STEPS[2].dx);
+    // 右上、左上在上面，左下、右下在下面；右上、右下在右边，左下、左上在左边。
+    expect(PAW_STEPS.map((step) => step.name)).toEqual(['upper-right', 'lower-left', 'upper-left', 'lower-right']);
+    PAW_STEPS.forEach((step) => {
+      expect(step.dy < 0).toBe(step.name.startsWith('upper'));
+      expect(step.dx > 0).toBe(step.name.endsWith('right'));
+      // 上面那只脚爪尖往上外八、下面那只往下，左右对称。
+      expect(step.tilt < 0).toBe(step.name.startsWith('upper'));
+      expect(Math.abs(step.tilt)).toBe(Math.abs(PAW_STEPS[0].tilt));
+    });
   });
 
   it('starts over from the first step after a pause', () => {

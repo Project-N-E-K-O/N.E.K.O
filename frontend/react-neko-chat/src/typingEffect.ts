@@ -853,8 +853,9 @@ export function createComboEffect(): TypingEffectInstance {
 
 // ── 猫爪 ─────────────────────────────────────────────────────────
 // 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），光标所在那一行的字脚下面落一个小爪印，
-// 落点按 PAW_STEPS 三步一轮地换（右上 → 左下 → 右下，再回到右上），各歪一点、爪尖朝右，
-// 一句话打下来是一串错落着往右走的脚印，不是一高一低来回跳，看久了不累眼；停一会儿再淡掉。
+// 落点按 PAW_STEPS 四步一轮地换（右上 → 左下 → 左上 → 右下，再回到右上）：上下交替是左右两只脚，
+// 前后再错一点，像真的猫一步步往右走，不是一高一低机械地来回跳，看久了不累眼；停一会儿再淡掉。
+// 爪尖朝右，上面那只脚微微朝上外八、下面那只朝下外八，左右对称。落下时还带一点往前（往右）的冲劲（见 styles.css）。
 // 晴窗是轻轻踩下去、软着陆不回弹；星辉是啪地按上去，按上的那一刻爪印微微一沉、过曝、一圈金光散开。
 // 落下来的量和设计语言 3.3「猫爪记号」用同一套变量（--nk-paw-drop / --nk-paw-tilt / --nk-paw-from），见 styles.css。
 // 字删掉了，那段上的爪印跟着抬起来（略放大、往上、淡出，比踩下去快，同 3.3 的取消勾选）；消息发出去了，剩下的爪印也一起抬走。
@@ -863,12 +864,18 @@ export const PAW_MIN_GAP_MS = 160;
 // 爪印的基准点在行的下沿再往下 PAW_DROP_PX：整只落在字脚下面，不压字（字的底边大约在行下沿往上四五像素，
 // 爪印 13px，PAW_STEPS 里偏上的那一步顶上也要在这下面）。
 const PAW_DROP_PX = 4;
-// 一轮里的每一步：相对基准点往右（dx）、往下（dy）挪多少 px，歪多少度。要调错落的样子只改这张表：
-// dy 再往上（更小）会压到字，dx 拉大脚印更散。
+// 一轮里的每一步：相对基准点往右（dx）、往下（dy）挪多少 px，歪多少度（负的是爪尖往上偏）。要调走路的样子只改这几个数：
+// PAW_STRIDE_PX 是前后错多少（拉大脚印更散），PAW_GAIT_UP_PX / PAW_GAIT_DOWN_PX 是两只脚上下分开多少
+// （上面那只再往上会压到字），PAW_TOE_OUT_DEG 是外八多少。
+const PAW_STRIDE_PX = 2.5;
+const PAW_GAIT_UP_PX = 1.5;
+const PAW_GAIT_DOWN_PX = 2.5;
+const PAW_TOE_OUT_DEG = 8;
 export const PAW_STEPS = [
-  { name: 'upper-right', dx: 3, dy: -1.5, tilt: -14 },
-  { name: 'lower-left', dx: -3, dy: 2.5, tilt: 10 },
-  { name: 'lower-right', dx: 3, dy: 2.5, tilt: -4 },
+  { name: 'upper-right', dx: PAW_STRIDE_PX, dy: -PAW_GAIT_UP_PX, tilt: -PAW_TOE_OUT_DEG },
+  { name: 'lower-left', dx: -PAW_STRIDE_PX, dy: PAW_GAIT_DOWN_PX, tilt: PAW_TOE_OUT_DEG },
+  { name: 'upper-left', dx: -PAW_STRIDE_PX, dy: -PAW_GAIT_UP_PX, tilt: -PAW_TOE_OUT_DEG },
+  { name: 'lower-right', dx: PAW_STRIDE_PX, dy: PAW_GAIT_DOWN_PX, tilt: PAW_TOE_OUT_DEG },
 ] as const;
 // 爪印落在光标左边一点：词尾的空白上，不压后面要打的字。
 const PAW_BACK_PX = 3;
