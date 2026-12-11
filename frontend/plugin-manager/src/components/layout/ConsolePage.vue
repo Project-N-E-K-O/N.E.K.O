@@ -1,7 +1,7 @@
 <template>
   <div
     class="console-page"
-    :class="{ 'console-page--fill': fill, 'console-page--staged': staged, 'console-page--wide': staged && wide }"
+    :class="{ 'console-page--fill': fill, 'console-page--staged': staged }"
     :data-section="place.section ?? undefined"
   >
     <template v-if="staged && section">
@@ -9,6 +9,13 @@
       <header class="console-head">
         <h1 class="console-head__title">{{ t(section.label) }}</h1>
         <p v-if="status" class="console-head__status" data-testid="console-status">{{ status }}</p>
+        <!--
+          The buttons of the head: the tab's own (a search, a filter, "more"), which change with the tab while
+          the head stays; or those a page teleports here (`useConsoleHead`). Hidden while there are none.
+        -->
+        <div ref="actions" class="console-head__actions" :data-head-actions="headActions ? place.tab : undefined">
+          <component :is="headActions" v-if="headActions" />
+        </div>
       </header>
       <ConsoleTabs v-if="section.tabs.length > 1" :tabs="section.tabs" :current="place.tab" :label="t(section.label)" />
     </template>
@@ -29,40 +36,52 @@
  * the page as it always was (the sidebar's entry, still lit, leads back to the entry; a back link
  * in a head of their own comes with each page's redesign).
  */
-import { computed, provide } from 'vue'
+import { computed, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
 import { powerEnabled } from '@/composables/usePowerState'
 import ConsoleTabs from './ConsoleTabs.vue'
-import { CONSOLE_PLACE, placeOf, sectionById, type RouteLike } from './consoleNav'
+import { CONSOLE_HEAD, CONSOLE_PLACE, placeOf, sectionById, type RouteLike } from './consoleNav'
+import { headActionsOf } from './consoleHeadActions'
 
 const props = defineProps<{ route: RouteLike }>()
+/** Statuses of a plugin that stopped against its will (the same set the Installed tab calls errors). */
+const PLUGIN_ERROR_STATUSES: ReadonlySet<string> = new Set(['crashed', 'load_failed', 'source_missing'])
 const { t } = useI18n()
 const pluginStore = usePluginStore()
 
 const place = computed(() => placeOf(props.route))
 provide(CONSOLE_PLACE, place)
+// What the page says of where things stand, and where its buttons go.
+const pageStatus = ref<string | null>(null)
+const actions = ref<HTMLElement | null>(null)
+provide(CONSOLE_HEAD, { status: pageStatus, actions })
 const section = computed(() => (place.value.section ? sectionById(place.value.section) : null))
 const staged = computed(() => !!place.value.tab)
 // Pages bound to the height of the window (lists and logs scrolling on their own).
 const fill = computed(() => props.route.meta.fill === true)
-// The plugins keep the whole width for now: their list is a workbench with side drawers that would
-// be squeezed on the stage. All three tabs alike, so the head stays put between them; the stage
-// width comes with the plugins' own redesign.
-const wide = computed(() => place.value.section === 'plugins')
+const headActions = computed(() => headActionsOf(place.value))
 
 const status = computed(() => {
   switch (place.value.section) {
     case 'familiars':
-      return t(powerEnabled.value === false ? 'console.familiarsStatusOff' : 'console.familiarsStatus')
+      if (powerEnabled.value === false) return t('console.familiarsStatusOff')
+      // The home page says where things stand among the familiars; the other tabs, what the entry is.
+      return (place.value.tab === 'now' && pageStatus.value) || t('console.familiarsStatus')
     case 'plugins': {
+      // The market's head carries its own buttons and no count of what is installed.
+      if (place.value.tab === 'market') return ''
       // Said once both what is installed and what runs were read: a count read halfway would be wrong.
       if (!pluginStore.pluginSummarySnapshotLoaded || !pluginStore.pluginStatusSnapshotLoaded) return ''
       const plugins = pluginStore.pluginSummariesWithStatus
-      return t('console.pluginsStatus', { count: plugins.length, running: plugins.filter((plugin) => plugin.status === 'running').length })
+      const counts = { count: plugins.length, running: plugins.filter((plugin) => plugin.status === 'running').length }
+      const failed = plugins.filter((plugin) => PLUGIN_ERROR_STATUSES.has(plugin.status)).length
+      return failed > 0
+        ? t('console.pluginsStatusFailed', { ...counts, failed })
+        : t('console.pluginsStatus', counts)
     }
     case 'knowledge':
-      return t('console.knowledgeStatus')
+      return pageStatus.value || t('console.knowledgeStatus')
     case 'settings':
       return t('console.settingsStatus')
     case 'developer':
@@ -79,10 +98,11 @@ const status = computed(() => {
 
 /* The stage: the entries' pages share one width and one left edge with their head. */
 .console-page--staged { width: 100%; max-width: var(--console-stage-w); margin-inline: auto; padding: var(--nk-s-6) var(--console-gutter) 0; }
-.console-page--wide { max-width: none; }
 .console-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px var(--nk-s-5); min-height: 48px; margin: 0 0 var(--nk-s-3); }
 .console-head__title { margin: 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl) / 1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .22em); white-space: nowrap; }
 .console-head__status { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); font-size: var(--nk-fs-md); letter-spacing: var(--nk-type-hint-track); }
+.console-head__actions { display: flex; align-items: center; gap: var(--nk-s-3); min-width: 0; margin-inline-start: auto; align-self: center; }
+.console-head__actions:empty { display: none; }
 
 .console-body { position: relative; display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }
 .console-page--fill > .console-body { flex: 1 1 0; min-height: 0; }

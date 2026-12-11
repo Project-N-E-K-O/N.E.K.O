@@ -82,12 +82,17 @@ export default {
     installed: 'Instalados',
     marketTab: 'Mercado',
     privacyTab: 'Resumen de permisos',
+    diagnoseTitle: 'Diagnóstico del complemento',
     powerOn: 'Activado',
     powerOff: 'Desactivado',
     familiarsStatus: 'Hacen cosas por ti y te preguntan cuando dudan',
     familiarsStatusOff: 'NekoPower está desactivado: todos duermen',
     pluginsStatus: '{count} instalados, {running} en ejecución',
+    pluginsStatusFailed: '{count} instalados, {running} en ejecución, {failed} detenidos por un error',
+    pluginsHaveUpdates: 'hay actualizaciones',
     knowledgeStatus: 'Lo que ella puede consultar mientras charla contigo',
+    settingsCommon: 'Habituales',
+    settingsAdvanced: 'Avanzados',
     settingsStatus: 'Cómo trabajan los familiares y los plugins',
     developerStatus: 'Páginas para crear plugins y averiguar problemas',
   },
@@ -548,7 +553,7 @@ export default {
     updateAll: 'Actualizar todo',
     updateAllProgress: 'Actualizando {done}/{total}',
     updateSucceeded: 'Actualizado: {name}',
-    manualRequired: 'Actualiza este plugin desde la página del mercado',
+    manualRequired: 'Actualiza este plugin desde la pestaña «Mercado»',
     bundleUpgradeUnavailable: 'El mercado solo puede actualizar en el mismo sitio los paquetes con un único plugin.',
     previewTitle: 'Vista previa de la actualización',
     previewVersions: 'Versión {from} → {to}',
@@ -567,7 +572,7 @@ export default {
     previewPythonMismatch: 'La nueva versión declara Python {required}. En este dispositivo, N.E.K.O usa {current}.',
     previewLockPythonUnknown: 'No se pudo comprobar el requisito de Python en el archivo de bloqueo de dependencias.',
     previewConfirm: 'Confirmar actualización',
-    previewUnavailable: 'No se puede previsualizar esta actualización. Consulta la versión en la página del mercado.',
+    previewUnavailable: 'No se puede previsualizar esta actualización. Consulta la versión en la pestaña «Mercado».',
     previewExpired: 'Caducó la vista previa. Vuelve a iniciar la actualización para revisarla.',
     previewConfirmFailed: 'No se pudo confirmar la actualización. Comprueba su estado e inténtalo de nuevo.',
   },
@@ -623,15 +628,11 @@ export default {
     quickOpenLogs: 'Ver registros del servidor'
   },
   mirrorSource: {
-    title: 'Fuente espejo',
-    description: 'Elige cómo descargar paquetes, herramientas y dependencias de plugins',
-    close: 'Cerrar fuente espejo',
     sourceMode: 'Origen de descarga',
     direct: 'GitHub directo',
     modeDirect: 'Directo a las fuentes oficiales (GitHub / PyPI)',
     auto: 'Fuentes automáticas y descarga paralela',
     specified: 'Elegir réplicas',
-    source: 'Fuente',
     autoPending: 'Las rutas se eligen según el paquete y se ajustan durante la descarga',
     githubSource: 'Proxy de GitHub',
     pypiSource: 'Réplica de PyPI (dependencias de plugins)',
@@ -765,10 +766,6 @@ export default {
     disabled: 'Deshabilitado',
     autoStart: 'Inicio automático',
     manualStart: 'Inicio manual',
-    autoStartHint: 'Iniciar automáticamente cuando se abra N.E.K.O. Iniciar o detener manualmente no cambia esta opción.',
-    autoStartDisabledHint: 'Este complemento está deshabilitado. Activar el inicio automático también lo habilitará para la próxima apertura, sin iniciarlo ahora.',
-    autoStartBlockedHint: 'La opción está activada, pero el complemento está deshabilitado o pendiente de aprobación y no se iniciará al abrir N.E.K.O. Desactívala y actívala de nuevo para habilitar y aprobar el inicio automático.',
-    autoStartUnsupportedProject: 'Los proyectos del banco de trabajo nunca se inician automáticamente. Inícialos manualmente.',
     fetchFailed: 'Error al obtener los plugins',
     pluginType: 'Tipo',
     pluginTypeNormal: 'Plugin',
@@ -1292,8 +1289,6 @@ export default {
     pluginDeletedPermissionsNotCleared: 'Se eliminó el plugin {plugin}, pero el archivo de registros de permisos está dañado o pertenece a una versión más nueva, así que no se pudieron borrar los permisos que pudiera tener. Si el archivo vuelve a ser legible, esos permisos podrían seguir vigentes.',
     pluginsDeletedPermissionsNotCleared: 'Se eliminaron los plugins {plugins}, pero el archivo de registros de permisos está dañado o pertenece a una versión más nueva, así que no se pudieron borrar los permisos que pudieran tener. Si el archivo vuelve a ser legible, esos permisos podrían seguir vigentes.',
     startFailed: 'Error al iniciar',
-    autoStartEnabled: 'Inicio automático activado',
-    autoStartDisabled: 'Inicio automático desactivado',
     autoStartUpdateFailed: 'No se pudo actualizar el inicio automático',
     stopFailed: 'Error al detener',
     reloadFailed: 'Error al recargar',
@@ -1407,28 +1402,24 @@ export default {
         body: 'Aquí puedes revisar la versión del SDK, el número de plugins y la hora de actualización para confirmar que todo va bien.'
       },
       plugins: {
-        title: 'Lista de plugins',
-        body: 'Entra en Plugins a la izquierda para iniciar, detener, configurar plugins o revisar sus logs.'
+        title: 'Plugins',
+        body: 'Entra en «Plugins» a la izquierda para iniciar, detener o configurar plugins, o para revisar sus logs.'
       },
       pluginWorkbench: {
-        title: 'Área de plugins',
-        body: 'Aquí se reúnen plugins y adaptadores para la gestión diaria.'
+        title: 'Plugins instalados',
+        body: 'Una tarjeta por plugin: su interruptor decide si se usa, y la tarjeta abre sus detalles.'
       },
       pluginFilters: {
         title: 'Búsqueda y filtros',
-        body: 'Filtra por nombre, estado, tipo o reglas avanzadas cuando la lista crece.'
-      },
-      pluginLayout: {
-        title: 'Diseño de vista',
-        body: 'Cambia entre lista, una columna, dos columnas y vista compacta según tu pantalla.'
+        body: 'Busca plugins por nombre y, justo al lado, fíltralos por estado cuando la lista crezca.'
       },
       pluginContextMenu: {
-        title: 'Acciones con clic derecho',
-        body: 'Haz clic derecho en un plugin para abrir detalles, configuración, logs o acciones comunes.'
+        title: 'Más acciones',
+        body: 'El botón «Más» de una tarjeta (o un clic derecho sobre ella) abre detalles, configuración y logs, y permite iniciar, detener o recargar el plugin.'
       },
       packageManager: {
-        title: 'Empaquetado de plugins',
-        body: 'Reutiliza tus filtros y selección para construir, inspeccionar, verificar o instalar.'
+        title: 'Empaquetado',
+        body: 'Elige plugins aquí para construir, inspeccionar, verificar e instalar paquetes de plugins.'
       },
       packageOperations: {
         title: 'Operaciones de empaquetado',

@@ -6,9 +6,9 @@ import {
   mergeUses,
   overviewSections,
   pendingParts,
+  pendingPlugins,
   pluginLines,
   recentUses,
-  selectedGroup,
   switchRequest,
   validGroupDetail,
   validOverview,
@@ -45,12 +45,19 @@ describe('pendingParts', () => {
   })
 })
 
-describe('selectedGroup', () => {
-  it('keeps a choice that still exists, else the first group', () => {
-    expect(selectedGroup(overview(), null)).toBe('memory')
-    expect(selectedGroup(overview(), 'fs_read')).toBe('fs_read')
-    expect(selectedGroup(overview(), 'gone')).toBe('memory')
-    expect(selectedGroup(overview({ groups: [] }), null)).toBeNull()
+describe('pendingPlugins', () => {
+  it('names each plugin that waits once, and leaves out what the scan only inferred', () => {
+    const use = (plugin_id: string) => ({ plugin_id, permission: NET, at: '', count: 1, count_is_lower_bound: false })
+    expect(pendingPlugins({
+      to_confirm: [{ plugin_id: 'a', items: [NET] }],
+      upgraded: [{ plugin_id: 'b', items: [NET] }],
+      inferred_high: [{ plugin_id: 'c', items: [NET] }],
+      first_use: [use('b'), use('d')],
+      incomplete: ['e'],
+    })).toEqual(['a', 'b', 'd'])
+  })
+  it('reads an older server, which leaves some lists out', () => {
+    expect(pendingPlugins({ first_use: [], incomplete: [] })).toEqual([])
   })
 })
 

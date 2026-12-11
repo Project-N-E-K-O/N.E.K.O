@@ -102,6 +102,8 @@ def _resolve_plugin_config_core(
     validate_schema: bool,
     last_modified: float | None = None,
     read_cache: PathResolutionCache | None = None,
+    strict_profile_read: bool = False,
+    required_profiles_dir: Path | None = None,
 ) -> dict[str, object]:
     manifest_plugin = manifest_config.get("plugin")
     # Ignore [plugin] and [permissions] from state_dir/config/plugin.toml;
@@ -112,13 +114,26 @@ def _resolve_plugin_config_core(
         effective_config["plugin"] = copy.deepcopy(dict(manifest_plugin))
     state_config_dir = config_path.parent
     if include_effective_config:
-        effective_config = apply_user_config_profiles(
-            plugin_id=plugin_id,
-            base_config=effective_config,
-            config_path=manifest_path,
-            state_config_dir=state_config_dir,
-            read_cache=read_cache,
-        )
+        if strict_profile_read:
+            profile_kwargs: dict[str, object] = {"strict_profile_read": True}
+            if required_profiles_dir is not None:
+                profile_kwargs["required_profiles_dir"] = required_profiles_dir
+            effective_config = apply_user_config_profiles(
+                plugin_id=plugin_id,
+                base_config=effective_config,
+                config_path=manifest_path,
+                state_config_dir=state_config_dir,
+                read_cache=read_cache,
+                **profile_kwargs,  # type: ignore[arg-type]
+            )
+        else:
+            effective_config = apply_user_config_profiles(
+                plugin_id=plugin_id,
+                base_config=effective_config,
+                config_path=manifest_path,
+                state_config_dir=state_config_dir,
+                read_cache=read_cache,
+            )
 
     if isinstance(manifest_plugin, Mapping):
         effective_config = dict(effective_config)
@@ -164,6 +179,8 @@ def resolve_plugin_config_from_path(
     base_config: dict[str, object] | None = None,
     include_effective_config: bool = True,
     validate_schema: bool = True,
+    strict_profile_read: bool = False,
+    required_profiles_dir: Path | None = None,
 ) -> dict[str, object]:
     """Materialize runtime config using current installation and storage paths."""
     # Profile and runtime writes use the same per-plugin lock. Keeping the
@@ -186,6 +203,8 @@ def resolve_plugin_config_from_path(
                 base_config=runtime_config,
                 include_effective_config=include_effective_config,
                 validate_schema=validate_schema,
+                strict_profile_read=strict_profile_read,
+                required_profiles_dir=required_profiles_dir,
             )
 
 
@@ -196,6 +215,7 @@ def read_plugin_config_from_path(
     base_config: dict[str, object] | None = None,
     include_effective_config: bool = True,
     validate_schema: bool = True,
+    strict_profile_read: bool = False,
     read_cache: PathResolutionCache | None = None,
 ) -> dict[str, object]:
     """Resolve discovery configuration without initializing runtime files."""
@@ -246,6 +266,7 @@ def read_plugin_config_from_path(
                 validate_schema=validate_schema,
                 last_modified=modified,
                 read_cache=read_cache,
+                strict_profile_read=strict_profile_read,
             )
 
 

@@ -157,12 +157,12 @@ const messages = {
     first: {
       title: "Before starting “{name}”",
       reviewTitle: "Permissions “{name}” needs",
-      intro: "It needs the permissions below. Please decide each one. You can change them any time on the Permissions tab.",
+      intro: "It needs the permissions below. Please decide each one. You can change them any time under Permissions on the plugin's own page.",
       later: "When it uses these, they will wait for you under “Needs you”: {names}",
       notStart: "Don't start",
     },
     inferred: {
-      intro: "This plugin has no usable permission declaration. The scan suggests it uses the high-risk permissions below. Please decide each one. You can change them any time on the Permissions tab.",
+      intro: "This plugin has no usable permission declaration. The scan suggests it uses the high-risk permissions below. Please decide each one. You can change them any time under Permissions on the plugin's own page.",
     },
     upgrade: {
       title: "“{name}” has permissions not decided yet",

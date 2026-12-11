@@ -254,7 +254,7 @@ const vm = require('node:vm');
 const options = [], items = [];
 const models = [{{name: 'Avatar', filename: 'Avatar.vrm'}}, {{name: 'Avatar', filename: 'Avatar.VRM'}}, {{name: 'Other', filename: 'Other.vrm'}}];
 const context = vm.createContext({{
-    modelListController: null, disposed: false, AbortController,
+    modelListController: null, modelListState: 'loading', disposed: false, AbortController,
     fetch: async (_url, init) => {{
         assert.equal(init.signal.aborted, false);
         return {{ok: true, json: async () => ({{success: true, models}})}};
@@ -262,7 +262,8 @@ const context = vm.createContext({{
     document: {{createElement: () => ({{dataset: {{}}, setAttribute() {{}}, addEventListener() {{}}}})}},
     modelSelect: {{appendChild(option) {{ options.push(option); }}}}, modelSingleselectOptions: {{appendChild(item) {{ items.push(item); }}}},
     modelSingleselectText: {{}}, t: (_, fallback) => fallback, console,
-    showStatus(message) {{ throw Error(message); }},
+    getModelPlaceholderText: () => '', refreshLocalizedLabels() {{}}, syncModelSelectorPlaceholder() {{}}, syncEmptyHint() {{}},
+    showStatus(message) {{ throw Error(typeof message === 'function' ? message() : message); }},
 }});
 vm.runInContext({json.dumps(loader)}, context);
 (async () => {{
@@ -270,6 +271,7 @@ vm.runInContext({json.dumps(loader)}, context);
     assert.deepEqual(options.map(o => o.value), ['Avatar', 'Other']);
     assert.equal(JSON.parse(options[0].dataset.info).filename, 'Avatar.vrm');
     assert.equal(items.length, 2);
+    assert.equal(context.modelListState, 'ready');
     assert.equal(context.modelListController, null);
 }})().catch(error => {{ console.error(error); process.exit(1); }});
 """

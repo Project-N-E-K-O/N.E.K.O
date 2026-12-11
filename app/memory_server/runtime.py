@@ -97,6 +97,7 @@ _CHARACTER_WRITE_ROUTES: tuple[tuple[str, frozenset[str]], ...] = (
     ("/internal/memory/browser/star_map/label_clusters/", frozenset({"POST"})),
     ("/internal/memory/browser/snapshots/create/", frozenset({"POST"})),
     ("/internal/memory/browser/snapshots/restore/", frozenset({"POST"})),
+    ("/internal/memory/browser/snapshots/delete/", frozenset({"POST"})),
 )
 # Group-memory writes use /internal/memory/{lanlan_name}/<op>, ultimately writing the character's
 # FactStore / TimeIndexedMemory. Missing fences neither reject nor drain these requests during deletion,

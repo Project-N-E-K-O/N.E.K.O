@@ -642,6 +642,16 @@ class ServerLifecycleService:
         # would make every delivery-path start a no-op for the new run.
         async with _held(self._delivery_path_lock):
             self._delivery_path_shutting_down = False
+        from plugin.core.shared_host import get_shared_host_manager
+
+        # Evict any already-drained retiring pools without blocking startup on stubborn
+        # workers, schedule tracked background retries for exited pools whose control
+        # transport has not closed yet, and reopen the shared host manager BEFORE
+        # lifting the plugin-operation gate (with no intervening await) so manual
+        # starts during restart keep returning retryable 409 instead of 500.
+        shared_mgr = get_shared_host_manager()
+        shared_mgr.settle_retiring_pools(schedule_retry=True)
+        shared_mgr.reopen()
         # Reset the plugin-operation gate too: the gate set during shutdown makes start_plugin reject launches,
         # so it must be released after restart or every plugin startup returns 409.
         from plugin.server.application.plugins import lifecycle_service as _lifecycle_module
@@ -719,6 +729,8 @@ class ServerLifecycleService:
         await _ensure_plugin_router_started()
 
         await self.ensure_delivery_path_started()
+
+        self._install_shared_host_migration_handler()
 
         await self._refresh_registry_and_start_autostart_plugins()
         logger.debug("bus subscription manager started")
@@ -988,6 +1000,41 @@ class ServerLifecycleService:
 
         return failed
 
+    def _install_shared_host_migration_handler(self) -> None:
+        """Connect shared-worker watchdog demotion & crash recovery to PluginLifecycleService."""
+        from plugin.core.shared_host import get_shared_host_manager
+
+        async def _migrate_plugin(
+            plugin_id: str,
+            reason: str,
+            *,
+            host_instance_id: str | None = None,
+        ) -> None:
+            from plugin.server.application.plugins import lifecycle_service as _lifecycle_mod
+
+            if getattr(_lifecycle_mod, "_operations_shutting_down", False):
+                return
+            logger.warning(
+                "Migrating/recovering shared plugin '{}' due to '{}'",
+                plugin_id,
+                reason,
+            )
+            try:
+                await self._plugin_lifecycle_service.reload_plugin(
+                    plugin_id,
+                    only_if_running=True,
+                    expected_host_instance_id=host_instance_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Shared plugin migration failed for '{}' ({}): {}",
+                    plugin_id,
+                    reason,
+                    exc,
+                )
+
+        get_shared_host_manager().set_migration_handler(_migrate_plugin)
+
     async def _shutdown_hosts(self) -> bool:
         hosts_snapshot = self._get_plugin_hosts_snapshot()
         if not hosts_snapshot:
@@ -1111,10 +1158,23 @@ class ServerLifecycleService:
             await permission_push_service.stop()
 
         async def _stop_hosts():
+            had_host_errors = False
             try:
-                return await self._shutdown_hosts()
+                had_host_errors = await self._shutdown_hosts()
             finally:
+                try:
+                    from plugin.core.shared_host import get_shared_host_manager
+
+                    mgr = get_shared_host_manager()
+                    mgr.set_migration_handler(None)
+                    settled = await mgr.shutdown_all(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                    if settled is False:
+                        had_host_errors = True
+                except Exception as exc:
+                    had_host_errors = True
+                    logger.warning("failed to stop shared worker pools: {}", exc)
                 hosts_stopped.set()
+            return had_host_errors
 
         parallel_tasks = {
             "metrics": asyncio.create_task(_stop_metrics()),

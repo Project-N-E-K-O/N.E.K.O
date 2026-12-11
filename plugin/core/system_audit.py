@@ -70,13 +70,19 @@ Nothing is refused while ``REFUSES_SYSTEM_USES`` is False.
 from __future__ import annotations
 
 import collections
+import contextvars
+import functools
+import inspect
 import ipaddress
 import os
 import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
+import types
+import weakref
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from plugin.sdk.shared.models.exceptions import SystemPermissionDeniedError
@@ -973,7 +979,422 @@ _HANDLED_EVENTS = frozenset({
     "open", *_FS_EVENTS, *_SPAWN_EVENTS, *_LOOKUP_EVENTS, *_CONNECT_EVENTS,
 })
 
-_installed: SystemAuditor | None = None
+_ACTIVE_PLUGIN_AUDIT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_neko_active_plugin_audit",
+    default=None,
+)
+
+
+@contextmanager
+def plugin_audit_scope(plugin_id: str | None) -> Iterator[None]:
+    """Scope thread/task audit attribution to ``plugin_id`` in a shared worker."""
+    normalized = plugin_id.strip() if isinstance(plugin_id, str) and plugin_id.strip() else None
+    token = _ACTIVE_PLUGIN_AUDIT.set(normalized)
+    try:
+        yield
+    finally:
+        _ACTIVE_PLUGIN_AUDIT.reset(token)
+
+
+class MultiPluginSystemAuditor:
+    """Process-wide audit router for multi-tenant shared worker processes.
+
+    Routes each CPython audit event and thread/pool-job origin tag to the
+    specific tenant ``SystemAuditor`` owning the innermost plugin frame,
+    active async contextvar, or inherited thread origin.
+    """
+
+    def __init__(self, *, project_root: os.PathLike | str | None = None) -> None:
+        self._project_root = _norm(os.fspath(project_root)) if project_root is not None else None
+        self._lock = threading.Lock()
+        self._auditors: dict[str, SystemAuditor] = {}
+        # Immutable snapshot rebuilt only on register/unregister so hook() stays lock-free.
+        self._dir_index: tuple[tuple[str, str], ...] = ()
+        self._host_threads: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
+        self._shared_executor: Any = None
+        self._host_executors: list[Any] = []
+        self._active = True
+        self.errors = 0
+
+    def register_host_thread(self, thread: threading.Thread | None = None) -> None:
+        """Mark a real host/shared-executor thread by object identity rather than mutable name."""
+        target = thread if isinstance(thread, threading.Thread) else threading.current_thread()
+        with self._lock:
+            self._host_threads.add(target)
+        try:
+            setattr(target, _ORIGIN_ATTR, (_HOST, None, None))
+        except Exception:
+            pass
+
+    def register_shared_executor(self, executor: Any | None) -> None:
+        """Track the shared worker's default executor so its worker threads are host-owned."""
+        with self._lock:
+            self._shared_executor = executor
+
+    def register_host_executor(self, executor: Any | None) -> None:
+        """Track an additional host-owned executor (e.g. control-reply pool) so its threads stay host-owned."""
+        if executor is None:
+            return
+        with self._lock:
+            if executor not in self._host_executors:
+                self._host_executors.append(executor)
+
+    def unregister_host_executor(self, executor: Any | None) -> None:
+        """Remove a previously registered host-owned executor."""
+        if executor is None:
+            return
+        with self._lock:
+            self._host_executors = [item for item in self._host_executors if item is not executor]
+
+    def register(self, plugin_id: str, auditor: SystemAuditor) -> SystemAuditor:
+        """Attach ``auditor`` for ``plugin_id`` and start its sender thread."""
+        pid = str(plugin_id).strip()
+        if not pid:
+            raise ValueError("plugin_id must be non-empty")
+        previous: SystemAuditor | None = None
+        with self._lock:
+            previous = self._auditors.get(pid)
+            self._auditors[pid] = auditor
+            self._rebuild_index_locked()
+        if previous is not None and previous is not auditor:
+            previous.close()
+        auditor.start()
+        if auditor._thread is not None:
+            self.register_host_thread(auditor._thread)
+        return auditor
+
+    def unregister(
+        self,
+        plugin_id: str,
+        *,
+        timeout: float = 1.0,
+        expected_auditor: SystemAuditor | None = None,
+    ) -> SystemAuditor | None:
+        """Detach and close only ``plugin_id``'s auditor while roommates keep running.
+
+        When ``expected_auditor`` is provided, only that exact auditor instance
+        can be detached so a late cleanup can never unregister a replacement load.
+        """
+        pid = str(plugin_id).strip()
+        removed: SystemAuditor | None = None
+        with self._lock:
+            current = self._auditors.get(pid)
+            if current is not None and (expected_auditor is None or current is expected_auditor):
+                removed = self._auditors.pop(pid, None)
+                if removed is not None:
+                    self._rebuild_index_locked()
+        if removed is not None:
+            removed.close(timeout=timeout)
+        elif expected_auditor is not None:
+            expected_auditor.close(timeout=timeout)
+        return removed
+
+    def get(self, plugin_id: str) -> SystemAuditor | None:
+        return self._auditors.get(str(plugin_id).strip())
+
+    def registered_plugin_ids(self) -> tuple[str, ...]:
+        return tuple(self._auditors.keys())
+
+    def _rebuild_index_locked(self) -> None:
+        pairs = [
+            (auditor._plugin_dir, pid)
+            for pid, auditor in self._auditors.items()
+            if auditor._plugin_dir
+        ]
+        pairs.sort(key=lambda item: len(item[0]), reverse=True)
+        self._dir_index = tuple(pairs)
+
+    def match_plugin_frame(self, frame) -> str | None:
+        """Return the owning ``plugin_id`` if ``frame`` belongs to a registered plugin, else ``None``."""
+        kind, pid = self._match_frame(frame)
+        if kind == _PLUGIN and pid:
+            return pid
+        return None
+
+    def match_plugin_coroutine(self, coro: object) -> str | None:
+        """Return the owning ``plugin_id`` if ``coro`` is a coroutine/generator defined in a plugin."""
+        frame = getattr(coro, "cr_frame", None)
+        if frame is None:
+            frame = getattr(coro, "gi_frame", None)
+        if frame is not None:
+            return self.match_plugin_frame(frame)
+        code = getattr(coro, "cr_code", None)
+        if code is None:
+            code = getattr(coro, "gi_code", None)
+        filename = getattr(code, "co_filename", "") if code is not None else ""
+        if filename and not filename.startswith("<"):
+            norm_file = _norm(filename)
+            for plugin_dir, pid in self._dir_index:
+                if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
+                    return pid
+        return None
+
+    def _match_code_owner(self, code: object) -> str | None:
+        filename = getattr(code, "co_filename", "") if code is not None else ""
+        if filename and not filename.startswith("<"):
+            norm_file = _norm(filename)
+            for plugin_dir, pid in self._dir_index:
+                if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
+                    return pid
+        return None
+
+    def match_plugin_callable(self, fn: object) -> str | None:
+        """Return the owning ``plugin_id`` if ``fn`` is a callable defined in a plugin."""
+        target = fn
+        unwraps = 0
+        max_unwraps = 8
+        while target is not None:
+            if isinstance(target, functools.partial):
+                subclass_call = inspect.getattr_static(type(target), "__call__", None)
+                owner = None
+                if isinstance(subclass_call, (types.FunctionType, types.MethodType)):
+                    owner = self._match_code_owner(subclass_call.__code__)
+                elif type(subclass_call) in (staticmethod, classmethod):
+                    inner_call = subclass_call.__func__
+                    if isinstance(inner_call, (types.FunctionType, types.MethodType)):
+                        owner = self._match_code_owner(inner_call.__code__)
+                elif subclass_call is not None:
+                    desc_get = inspect.getattr_static(type(subclass_call), "__get__", None)
+                    if desc_get is staticmethod.__get__ and isinstance(subclass_call, staticmethod):
+                        inner_call = staticmethod.__func__.__get__(subclass_call, staticmethod)
+                        if isinstance(inner_call, (types.FunctionType, types.MethodType)):
+                            owner = self._match_code_owner(inner_call.__code__)
+                    elif desc_get is classmethod.__get__ and isinstance(subclass_call, classmethod):
+                        inner_call = classmethod.__func__.__get__(subclass_call, classmethod)
+                        if isinstance(inner_call, (types.FunctionType, types.MethodType)):
+                            owner = self._match_code_owner(inner_call.__code__)
+                    elif isinstance(desc_get, (types.FunctionType, types.MethodType)):
+                        owner = self._match_code_owner(desc_get.__code__)
+                if owner is not None:
+                    return owner
+                if unwraps >= max_unwraps:
+                    break
+                inner_fn = target.func
+                inner_args = target.args
+                unwraps += 1
+                if (
+                    getattr(inner_fn, "__name__", "") == "run"
+                    and isinstance(getattr(inner_fn, "__self__", None), contextvars.Context)
+                    and inner_args
+                ):
+                    target = inner_args[0]
+                    continue
+                target = inner_fn
+                continue
+            code = getattr(target, "__code__", None)
+            if code is None:
+                func = getattr(target, "__func__", None)
+                code = getattr(func, "__code__", None) if func is not None else None
+            if code is None and callable(target):
+                call_fn = getattr(target, "__call__", None)
+                code = getattr(call_fn, "__code__", None) if call_fn is not None else None
+            owner = self._match_code_owner(code)
+            if owner is not None:
+                return owner
+            if unwraps >= max_unwraps:
+                break
+            wrapped = getattr(target, "__wrapped__", None)
+            if wrapped is not None and wrapped is not target:
+                target = wrapped
+                unwraps += 1
+                continue
+            break
+        return None
+
+    def _match_frame(self, frame) -> tuple[int, str | None]:
+        """Classify one stack frame as ``(_PLUGIN, plugin_id)``, ``(_HOST, None)``, or ``(_OTHER, None)``."""
+        code = frame.f_code
+        filename = code.co_filename
+        if (
+            code.co_name in ("socketpair", "_fallback_socketpair")
+            and frame.f_globals.get("__name__") == "socket"
+        ):
+            return _HOST, None
+        module = frame.f_globals.get("__name__") or ""
+        if not isinstance(module, str):
+            module = ""
+        if module in _IMPORT_MODULES or filename.startswith("<frozen importlib"):
+            return _HOST, None
+        if filename and not filename.startswith("<"):
+            norm_file = _norm(filename)
+            for plugin_dir, pid in self._dir_index:
+                if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
+                    return _PLUGIN, pid
+        if module == "plugin.plugins" or module.startswith("plugin.plugins."):
+            parts = module.split(".")
+            if len(parts) >= 3 and parts[2] in self._auditors:
+                return _PLUGIN, parts[2]
+            return _OTHER, None
+        if module == "plugins" or module.startswith("plugins."):
+            parts = module.split(".")
+            if len(parts) >= 2 and parts[1] in self._auditors:
+                return _PLUGIN, parts[1]
+            return _OTHER, None
+        if module.split(".", 1)[0] in _HOST_PACKAGES and (
+            self._project_root is None
+            or _FROZEN
+            or filename.startswith("<")
+            or _under(_norm(filename), (self._project_root,))
+        ):
+            return _HOST, None
+        return _OTHER, None
+
+    def _resolve_attribution(
+        self,
+        *,
+        starting: bool = False,
+    ) -> tuple[int | None, str | None, tuple[Any, ...] | None]:
+        """Return ``(kind, plugin_id, inherited_origin)`` without taking locks."""
+        frame = sys._getframe(1)
+        own = globals()
+        while frame is not None and frame.f_globals is own:
+            frame = frame.f_back
+        in_loop = False
+        for _ in range(_MAX_FRAMES):
+            if frame is None:
+                return None, None, SystemAuditor._thread_origin()
+            code = frame.f_code
+            module = frame.f_globals.get("__name__") if code.co_name in _BOUNDARY_NAMES else None
+            if code.co_name == "_run" and module == "asyncio.events":
+                in_loop = True
+            elif module == _POOL_MODULE and code.co_name in _POOL_FRAMES:
+                item = frame.f_locals.get("self") if code.co_name == "run" else None
+                return None, None, getattr(item, _ORIGIN_ATTR, None)
+            if in_loop or (starting and code in _PASS_THROUGH):
+                frame = frame.f_back
+                continue
+            kind, pid = self._match_frame(frame)
+            if kind != _OTHER:
+                return kind, pid, None
+            frame = frame.f_back
+        return None, None, None
+
+    def _is_shared_executor_thread(self, target: object) -> bool:
+        if not isinstance(target, threading.Thread):
+            return False
+        with self._lock:
+            if target in self._host_threads:
+                return True
+            executors = []
+            if self._shared_executor is not None:
+                executors.append(self._shared_executor)
+            if self._host_executors:
+                executors.extend(self._host_executors)
+        for executor in executors:
+            threads = getattr(executor, "_threads", None)
+            if threads is not None:
+                try:
+                    if target in tuple(threads):
+                        return True
+                except Exception:
+                    pass
+        return False
+
+    def note_origin(self, target: object) -> None:
+        """Tag a thread or pool work item with ``(kind, handler, plugin_id)``.
+
+        Shared worker executor threads belong to the host runtime rather than
+        the tenant whose request happened to initialize them, while individual
+        pool work items still carry the active tenant's audit attribution.
+        """
+        if not self._active:
+            return
+        try:
+            is_thread = isinstance(target, threading.Thread)
+            if is_thread and self._is_shared_executor_thread(target):
+                setattr(target, _ORIGIN_ATTR, (_HOST, None, None))
+                return
+            kind, pid, inherited = self._resolve_attribution(starting=True)
+            if kind == _PLUGIN and pid is not None:
+                origin: tuple[Any, ...] | None = (_PLUGIN, SystemAuditor._handler_label(), pid)
+            elif kind == _HOST:
+                if is_thread:
+                    # Host-owned threads (e.g. default executor workers) are
+                    # never owned by the tenant whose scope triggered creation.
+                    origin = (_HOST, None, None)
+                else:
+                    scoped = _ACTIVE_PLUGIN_AUDIT.get()
+                    if scoped is not None and scoped in self._auditors:
+                        origin = (_PLUGIN, SystemAuditor._handler_label(), scoped)
+                    else:
+                        origin = (_HOST, None, None)
+            else:
+                if inherited is not None:
+                    origin = inherited
+                else:
+                    scoped = _ACTIVE_PLUGIN_AUDIT.get()
+                    if scoped is not None and scoped in self._auditors:
+                        origin = (_PLUGIN, SystemAuditor._handler_label(), scoped)
+                    else:
+                        origin = None
+            setattr(target, _ORIGIN_ATTR, origin)
+        except Exception:
+            self.errors += 1
+
+    def live_threads_for_plugin(self, plugin_id: str) -> list[str]:
+        """Return names of alive non-internal threads attributed to ``plugin_id``."""
+        target = str(plugin_id or "").strip()
+        if not target:
+            return []
+        internal_ids: set[int] = set()
+        for auditor in tuple(self._auditors.values()):
+            internal_ids.update(auditor._internal_threads)
+        names: list[str] = []
+        for thread in threading.enumerate():
+            if not thread.is_alive():
+                continue
+            if (
+                thread.ident in internal_ids
+                or self._is_shared_executor_thread(thread)
+            ):
+                continue
+            origin = getattr(thread, _ORIGIN_ATTR, None)
+            if isinstance(origin, tuple) and len(origin) >= 3 and origin[2] == target:
+                names.append(thread.name)
+        return sorted(names)
+
+    def hook(self, event: str, args: tuple) -> None:
+        if event not in _HANDLED_EVENTS or not self._active or not self._auditors:
+            return
+        ident = threading.get_ident()
+        for auditor in tuple(self._auditors.values()):
+            if ident in auditor._internal_threads:
+                return
+        try:
+            kind, pid, origin = self._resolve_attribution()
+        except Exception:
+            self.errors += 1
+            return
+        if kind == _HOST:
+            return
+        target_pid = pid
+        if target_pid is None and isinstance(origin, tuple) and len(origin) >= 3 and origin[0] == _PLUGIN:
+            target_pid = origin[2]
+        if target_pid is None:
+            scoped = _ACTIVE_PLUGIN_AUDIT.get()
+            if scoped is not None:
+                target_pid = scoped
+        if not target_pid:
+            return
+        auditor = self._auditors.get(target_pid)
+        if auditor is not None:
+            auditor.hook(event, args)
+
+    def close(self, timeout: float = 1.0) -> None:
+        """Stop all registered tenant auditors and deactivate routing."""
+        self._active = False
+        with self._lock:
+            auditors = list(self._auditors.values())
+            self._auditors.clear()
+            self._dir_index = ()
+        for auditor in auditors:
+            try:
+                auditor.close(timeout=timeout)
+            except Exception:
+                self.errors += 1
+
+
+_installed: SystemAuditor | MultiPluginSystemAuditor | None = None
 # Code of host functions that only pass a job on (e.g. the runtime's default
 # executor's submit): who starts a thread or submits a job is looked for past them.
 _PASS_THROUGH: set = set()
@@ -1052,6 +1473,28 @@ def install(auditor: SystemAuditor) -> SystemAuditor:
     return auditor
 
 
+def install_multi(
+    auditor: MultiPluginSystemAuditor | None = None,
+    *,
+    project_root: os.PathLike | str | None = None,
+) -> MultiPluginSystemAuditor:
+    """Install a multi-tenant audit router for a shared worker process (once)."""
+    global _installed
+    first = _installed is None
+    if auditor is None:
+        if isinstance(_installed, MultiPluginSystemAuditor) and _installed._active:
+            return _installed
+        auditor = MultiPluginSystemAuditor(project_root=project_root)
+    _installed = auditor
+    if first:
+        try:
+            _wrap_thread_creation()
+        except Exception:
+            auditor.errors += 1
+        sys.addaudithook(_dispatch)
+    return auditor
+
+
 def _dispatch(event: str, args: tuple) -> None:
     handled = _HANDLED_EVENTS
     if not handled or event not in handled:
@@ -1061,19 +1504,22 @@ def _dispatch(event: str, args: tuple) -> None:
         auditor.hook(event, args)
 
 
-def installed() -> SystemAuditor | None:
+def installed() -> SystemAuditor | MultiPluginSystemAuditor | None:
     return _installed
 
 
 __all__ = [
     "AUDITED_PERMISSIONS",
+    "MultiPluginSystemAuditor",
     "REFUSES_SYSTEM_USES",
     "SYSTEM_AUDIT",
     "SystemAuditor",
     "install",
+    "install_multi",
     "installed",
     "interpreter_directories",
     "pass_through",
+    "plugin_audit_scope",
     "document_name",
     "program_name",
     "redact_path",

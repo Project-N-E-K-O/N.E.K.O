@@ -47,6 +47,7 @@ from plugin.server.routes import (
     plugin_ui_router,
     plugins_router,
     runs_router,
+    runtime_scheduler_router,
     websocket_router,
 )
 from plugin.server.application.plugins import capability_analysis_service
@@ -447,6 +448,7 @@ def build_plugin_server_app(
     app.include_router(runs_router)
     app.include_router(messages_router)
     app.include_router(metrics_router)
+    app.include_router(runtime_scheduler_router)
     app.include_router(config_router)
     app.include_router(model_config_router)
     app.include_router(model_gateway_router)

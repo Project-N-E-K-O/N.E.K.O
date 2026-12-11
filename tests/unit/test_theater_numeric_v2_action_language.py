@@ -162,32 +162,39 @@ def test_player_input_evidence_references_keep_actions_and_future_agreements():
     engine = NumericV2Engine.from_mapping(numeric_v2_story())
     session = _session(engine)
     message = "（起身走出门）我改天再来。" + "书签我先收在外套口袋里，回头再整理。" * 7
-    outcome = engine.resolve_turn(session, TurnRequestV2("leave_and_return", 0, message), ())
+    outcome = engine.resolve_turn(
+        session, TurnRequestV2("leave_and_return", 0, message), (),
+        departure_state="left_scene",
+        departure_quote=message,
+    )
     stored = deepcopy(outcome.ledger_event["player_action_projection"])
     assert stored["confirmed_actions"][0]["evidence_quote"] == message
-    assert stored["future_references"][0]["evidence_quote"] == message
     groups = [
-        actor._turn_messages(engine, session, outcome, message, "安静克制。", "测试猫娘", "哥哥"),
-        evaluator._build_messages(engine, session, message),
-        evaluator._build_transition_judge_messages(engine, session, player_input=message,
-            actor_performance={"performance": "（抬眼）知道了。", "suggested_inputs": []})[0],
+        actor._turn_messages(
+            engine, session, outcome, message, "安静克制。", "测试猫娘", "哥哥",
+            player_action_projection=stored,
+        ),
+        evaluator._build_messages(engine, session, message, player_action_projection=stored),
+        evaluator._build_transition_judge_messages(
+            engine, session, player_input=message, player_action_projection=stored,
+            actor_performance={"performance": "（抬眼）知道了。", "suggested_inputs": []},
+        )[0],
     ]
-    for group, expected_refs in zip(groups, (1, 2, 2), strict=True):
+    # Unrouted Actor strips leave_current_scene from its detached projection; Evaluator & Review keep evidence_ref.
+    for group, expected_refs in zip(groups, (0, 1, 1), strict=True):
         assert sum(item.content.count(message) for item in group) == 1
         assert sum(item.content.count('"evidence_ref":"player_input"') for item in group) == expected_refs
-        assert "evidence_ref 取 player_input 原话。" in group[0].content
+        assert ("evidence_ref 取 player_input 原话。" in group[0].content) is (expected_refs > 0)
         assert prompt_payload(group[1].content)["player_input"] == message
     actor_projection = prompt_payload(groups[0][0].content)
     assert actor_projection["confirmed_actions"] == []
     assert "player_left_current_scene" not in actor_projection
-    assert actor_projection["future_references"] == [{
-        "kind": "future_return_or_follow_up", "status": "future", "source": "player_input",
-        "evidence_ref": "player_input",
-    }]
     assert outcome.ledger_event["player_action_projection"] == stored
 
-    partial = "（拿起桌边钥匙）窗外起雾了。"
-    projection = project_player_action_result(partial)
+    partial = "（起身走向门口）窗外起雾了。"
+    projection = project_player_action_result(
+        partial, departure_state="approaching_exit", departure_quote="（起身走向门口）",
+    )
     assert projection["confirmed_actions"][0]["evidence_quote"] != partial
     prompt_projection = player_action_projection_for_prompt(projection)
     assert reference_player_action_input(prompt_projection, partial) == ""

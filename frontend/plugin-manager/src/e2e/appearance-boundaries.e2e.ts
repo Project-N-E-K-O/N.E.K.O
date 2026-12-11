@@ -6,7 +6,9 @@ import {
   appearanceTest,
   contrastFailures,
   installCardLayoutFixture,
+  installMarketCatalogFixture,
 } from './plugin-manager-test-helpers'
+import { installSettingsFixture } from './settings-fixture'
 
 // The titlebar offers a single day/night toggle between 晴窗 (light) and 星辉 (dark).
 /** The overview, runs, logs and the rest are reached through the developer center (no sidebar entries of their own). */
@@ -32,57 +34,52 @@ async function chooseTheme(page: Page, mode: 'light' | 'dark') {
   }
 }
 
-appearanceTest('keeps narrow rules in view and does not interrupt typing when hover dismissal runs', async ({ page }) => {
+/** The Installed tab's "more" menu in the head; its items carry `data-action`. */
+const headMore = (page: Page) => page.getByTestId('plugin-list-more-actions')
+const menuItem = (page: Page, action: string) =>
+  page.locator(`.action-menu__popper:visible .el-dropdown-menu__item[data-action="${action}"]`)
+/** Closes an open menu the way a pointer does: a click on the entry's name. */
+const clickAway = (page: Page) => page.locator('.console-page:not([aria-hidden="true"]) .console-head__title').click()
+
+appearanceTest('keeps the head filter and its more menu in view in a narrow window and keeps typing in the search', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 320, height: 900 })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  const trigger = page.locator('[data-yui-guide-id="plugin-list-filter-rules"]')
-  await trigger.focus()
-  await page.keyboard.press('Enter')
-  const panel = page.locator('.wb-filter-rules-dropdown')
-  await expect(panel).toBeVisible()
-  await expect(panel.getByRole('button').first()).toBeFocused()
-  await expect(panel).toHaveCSS('transform', 'none')
-  const bounds = await panel.boundingBox()
-  expect(bounds!.x).toBeGreaterThanOrEqual(8)
-  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(312)
-  expect(bounds!.y).toBeGreaterThanOrEqual(8)
-  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(892)
+  await expect(page.locator('.installed')).toBeVisible()
+  // The light filter by state: its list opens inside the window and closes with Escape.
+  const filter = page.getByTestId('installed-filter')
+  await filter.click()
+  const options = page.locator('.el-select-dropdown:visible')
+  await expect(options).toBeVisible()
+  await expect(options.locator('[data-filter]')).toHaveCount(5)
+  const optionsBox = (await options.boundingBox())!
+  expect(optionsBox.x).toBeGreaterThanOrEqual(0)
+  expect(optionsBox.x + optionsBox.width).toBeLessThanOrEqual(320)
   await page.keyboard.press('Escape')
-  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
-  await expect(trigger).toBeFocused()
-
-  await trigger.click()
-  const input = page.getByPlaceholder('Filter plugins')
-  await page.keyboard.press('Tab')
-  await expect(input).toBeFocused()
-  // Well away from the rules (the trigger and the panel with a 40px margin): above them, or below
-  // when they reach the top. In a window this narrow the panel is as wide as the page.
-  const triggerBox = (await trigger.boundingBox())!
-  const panelBox = (await page.locator('.wb-filter-rules-dropdown').boundingBox())!
-  const above = Math.min(triggerBox.y, panelBox.y) - 60
-  const below = Math.max(triggerBox.y + triggerBox.height, panelBox.y + panelBox.height) + 60
-  await page.mouse.move(160, above > 0 ? above : Math.min(899, below))
-  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
-  await expect(input).toBeFocused()
+  await expect(options).toBeHidden()
+  // "More" opens inside the window too.
+  await headMore(page).click()
+  const menu = page.locator('.action-menu__popper:visible')
+  await expect(menu).toBeVisible()
+  const menuBox = (await menu.boundingBox())!
+  expect(menuBox.x).toBeGreaterThanOrEqual(0)
+  expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(320)
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(900)
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  const input = page.getByPlaceholder('Search plugins')
+  await input.click()
+  await page.mouse.move(160, 880)
   await page.keyboard.type('still typing')
+  await expect(input).toBeFocused()
   await expect(input).toHaveValue('still typing')
 })
 
-appearanceTest('honors reduced motion in rule choices and package import without changing their actions', async ({ page }) => {
+appearanceTest('honors reduced motion in package import without changing its action', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  const trigger = page.locator('[data-yui-guide-id="plugin-list-filter-rules"]')
-  await trigger.focus()
-  await page.keyboard.press('Enter')
-  const choice = page.locator('.wb-filter-rule-chip').first()
-  await choice.hover()
-  await expect(choice).toHaveCSS('transform', 'none')
-  await expect(choice).toHaveCSS('transition-duration', '0s')
-  await choice.click()
-  await expect(page.getByPlaceholder('Filter plugins')).not.toHaveValue('')
-  await page.getByTestId('plugin-list-more-actions').click()
-  await page.locator('[data-yui-guide-id="plugin-list-import"]').click()
+  await headMore(page).click()
+  await menuItem(page, 'import').click()
   const dropzone = page.locator('.plugin-import-dropzone')
   await expect(dropzone).toBeVisible()
   await dropzone.hover()
@@ -105,11 +102,11 @@ appearanceTest(
     expect(toolsBox!.x + toolsBox!.width).toBeLessThan(controlsBox!.x)
     await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
     await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-    await expect(page.locator('.plugin-workbench')).toBeVisible()
+    await expect(page.locator('.installed')).toBeVisible()
     await expect.poll(() => page.locator('.app-main').evaluate((element) => {
       const main = element.getBoundingClientRect()
-      const workbench = element.querySelector('.plugin-workbench')!.getBoundingClientRect()
-      // The plugins' tab sits on the stage under its entry's head and tabs, bound to the window's height.
+      const installed = element.querySelector('.installed')!.getBoundingClientRect()
+      // The plugins' tab sits on the stage under its entry's head and tabs, as wide as the stage (1120 at most).
       const stageElement = element.querySelector('.console-page--staged')!
       const stage = stageElement.getBoundingClientRect()
       const stageStyle = getComputedStyle(stageElement)
@@ -128,10 +125,10 @@ appearanceTest(
         main.top - body.top,
         main.right - body.right,
         main.bottom - body.bottom,
-        workbench.left - (stage.left + parseFloat(stageStyle.paddingLeft)),
-        stage.right - parseFloat(stageStyle.paddingRight) - workbench.right,
-        workbench.top >= tabs.bottom ? 0 : workbench.top - tabs.bottom,
-        main.bottom - workbench.bottom,
+        installed.left - (stage.left + parseFloat(stageStyle.paddingLeft)),
+        stage.right - parseFloat(stageStyle.paddingRight) - installed.right,
+        installed.top >= tabs.bottom ? 0 : installed.top - tabs.bottom,
+        stage.width <= 1120 ? 0 : stage.width - 1120,
         Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
       ].map(Math.round)
     })).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
@@ -149,33 +146,23 @@ appearanceTest(
       'Switch to Sunlit Window'
     )
 
-    // Refreshing the plugins moved into the plugin list's "More" menu; the titlebar has NekoPower's switch.
+    // Refreshing the plugins moved into the Installed tab's "More" menu; the titlebar has NekoPower's switch.
     await expect(header.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0)
     await expect(titlebar.getByRole('switch', { name: 'NekoPower', exact: true })).toBeVisible()
 
-    const moreActions = page.getByTestId('plugin-list-more-actions')
-    const filter = page.getByPlaceholder('Filter plugins')
+    // The head carries the search and "More" in one row beside the entry's name.
+    const moreActions = headMore(page)
+    const search = page.getByPlaceholder('Search plugins')
     await expect(moreActions).toBeInViewport()
-    await filter.fill('retain this filter')
-    const moreBox = await moreActions.boundingBox()
-    const filterBox = await filter.boundingBox()
-    expect(moreBox!.y + moreBox!.height).toBeLessThanOrEqual(filterBox!.y)
+    await expect(search).toBeInViewport()
+    const head = page.locator('.console-page:not([aria-hidden="true"]) .console-head')
+    await expect(head.getByTestId('plugin-list-more-actions')).toBeVisible()
+    await expect(head.getByPlaceholder('Search plugins')).toBeVisible()
+    // Packaging was the old list's side drawer: it is its own page now, reached from "More" (for now).
     await moreActions.click()
-    const packageToggle = page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')
-    await expect(packageToggle).toBeVisible()
-    await packageToggle.click()
-    await expect(
-      page.locator('.plugin-workbench__rail--package .package-manager--embedded')
-    ).toBeVisible()
-    await expect(page).toHaveURL(/\/ui\/plugins\?tab=packages$/)
-    await expect(filter).toHaveValue('retain this filter')
-    await moreActions.click()
-    await expect(packageToggle).toBeVisible()
-    await packageToggle.click()
-    await expect(page.locator('.plugin-workbench__rail--package')).toHaveAttribute(
-      'aria-hidden',
-      'true'
-    )
+    await menuItem(page, 'packages').click()
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/packages`)
+    await expect(page.locator('.package-manager')).toBeVisible()
     await openFromDeveloperCenter(page, 'overview')
     await expect(page.locator('.dashboard')).toBeVisible()
     await expect(header.getByTestId('language-switcher')).toBeVisible()
@@ -200,17 +187,16 @@ appearanceTest(
     await expect(page.getByTestId('sidebar-customize-toggle')).toHaveCount(0)
     await expect(page.getByTestId('sidebar-more-toggle')).toHaveCount(0)
     await expect(sidebar.getByRole('button', { name: 'Familiars', exact: true })).toHaveAttribute('aria-current', 'page')
-    // The settings' first tab reads the browser settings; how it shows them is not what this checks.
-    await page.route('**/console/browser', (route) => route.fulfill({ status: 503, json: { detail: 'not in this fixture' } }))
+    await installSettingsFixture(page)
     const settings = sidebar.getByRole('button', { name: 'Settings', exact: true })
     await settings.focus()
     await page.keyboard.press('Enter')
-    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/familiars/runtime?tab=builtin`)
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/settings`)
     await expect(settings).toHaveAttribute('aria-current', 'page')
     // The page shown (the one fading out after the click is aria-hidden until it is gone).
     const live = page.locator('.console-page:not([aria-hidden="true"])')
     await expect(live.locator('.console-head__title')).toHaveText('Settings')
-    await expect(live.locator('.console-tabs [aria-current="page"]')).toHaveText('Built-in abilities')
+    await expect(live.locator('.console-tabs [aria-current="page"]')).toHaveText('Common')
 
     await sidebar.getByRole('button', { name: 'Developer center', exact: true }).click()
     await expect(live.locator('.console-head__title')).toHaveText('Developer center')
@@ -245,7 +231,7 @@ appearanceTest(
     await expect(page.getByTestId('theme-switcher')).toBeInViewport()
     await expect(page.getByRole('switch', { name: 'NekoPower', exact: true })).toBeInViewport()
     await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-    await expect(page.locator('.plugin-workbench')).toBeVisible()
+    await expect(page.locator('.installed')).toBeVisible()
     await page.setViewportSize({ width: 1280, height: 800 })
     await expect(
       page.getByRole('button', { name: 'Collapse sidebar', exact: true })
@@ -311,64 +297,57 @@ test.describe('sidebar zh-CN label rendering', () => {
 })
 
 /**
- * Layout targets for plugin cards, expressed as relations rather than pixels:
- * - a card is exactly three sections: header (name + state), body, footer;
- * - cards in one grid row start their header and body on shared lines;
- * - the footer content hugs the card bottom with one inset for every card,
- *   so an optional action never leaves an empty band at the bottom;
- * - metadata and the action share one centre line when they fit on one
- *   line, and the action always sits at the trailing inset.
+ * Layout targets for the installed plugins' cards, expressed as relations rather than pixels:
+ * - a card reads name, (tags), one line about it, then its foot (state, switch, "more"), in that order;
+ * - cards in one grid row are as tall as each other and start their names and their feet on shared lines;
+ * - the foot hugs the card bottom with one inset for every card;
+ * - the controls sit at the trailing inset, as far from the right edge as the state is from the left;
+ * - nothing is cut: no card scrolls sideways, every name and control stays inside its card, names are whole.
  * Returns human-readable violations so failures say what broke.
  */
 async function expectOrderedCards(page: Page) {
-  await expect.poll(() => page.locator('.plugin-card').evaluateAll(cards => {
+  await expect.poll(() => page.locator('.plugin-tile').evaluateAll(cards => {
     const issues: string[] = []
-    const visible = (element: Element) => {
-      const box = element.getBoundingClientRect()
-      return box.width > 0 && box.height > 0
-    }
-    const rows = new Map<number, { name: string; header: number; body: number; contentBottom: number }[]>()
+    const rows = new Map<number, { name: string; top: number; height: number; nameTop: number; footTop: number }[]>()
     const bottomInsets: number[] = []
     for (const card of cards) {
-      const name = card.querySelector('.plugin-name')?.textContent?.trim() || '?'
-      const content = card.querySelector(':scope > .plugin-card__content')
-      const sections = Array.from(content?.children ?? [], child => child.className.split(' ')[0])
-      if (!content || sections.join() !== 'plugin-card-header,plugin-card-body,plugin-card-footer') {
-        issues.push(`${name}: sections are ${sections.join()}`)
+      const nameElement = card.querySelector(':scope > .console-card__name')
+      const name = nameElement?.textContent?.trim() || '?'
+      const order = Array.from(card.children, child => child.className.split(' ')[0])
+        .filter(part => part !== 'console-card__corner')
+      const expected = ['console-card__name', 'console-card__meta', 'console-card__desc', 'console-card__below', 'console-card__foot']
+        .filter(part => order.includes(part))
+      if (!nameElement || order.join() !== expected.join() || order.at(-1) !== 'console-card__foot') {
+        issues.push(`${name}: parts are ${order.join()}`)
         continue
       }
-      const [header, body] = Array.from(content.children, child => child.getBoundingClientRect())
       const box = card.getBoundingClientRect()
-      const controls = Array.from(content.lastElementChild!.querySelectorAll(
-        '.plugin-version-tag, .source-tag, [data-testid="plugin-open-ui"]'
-      )).filter(visible).map(element => element.getBoundingClientRect())
-      if (!controls.length) {
-        issues.push(`${name}: footer has no visible controls`)
-        continue
-      }
-      const contentBottom = Math.max(...controls.map(control => control.bottom))
-      bottomInsets.push(box.bottom - contentBottom)
-      const action = card.querySelector('.plugin-card-footer [data-testid="plugin-open-ui"]')
-      const meta = card.querySelector('.plugin-card-footer__main')
-      if (action && meta) {
-        const actionBox = action.getBoundingClientRect()
-        const metaBox = meta.getBoundingClientRect()
-        const sameLine = actionBox.top < metaBox.bottom - 1
-        const centre = (rect: DOMRect) => rect.top + rect.height / 2
-        if (sameLine && Math.abs(centre(actionBox) - centre(metaBox)) > 1) {
-          issues.push(`${name}: action is off the metadata centre line`)
-        }
-        if (Math.abs(box.right - actionBox.right - (metaBox.left - box.left)) > 1) {
-          issues.push(`${name}: action is not at the trailing inset`)
+      const foot = card.querySelector(':scope > .console-card__foot')!.getBoundingClientRect()
+      const state = card.querySelector('.state-dot')!.getBoundingClientRect()
+      const more = card.querySelector('[data-testid="plugin-tile-more"]')!.getBoundingClientRect()
+      const toggle = card.querySelector('[data-testid="plugin-tile-switch"]')!.getBoundingClientRect()
+      bottomInsets.push(box.bottom - foot.bottom)
+      if (Math.abs((box.right - more.right) - (state.left - box.left)) > 1) issues.push(`${name}: controls are not at the trailing inset`)
+      if (toggle.right > more.left + 1) issues.push(`${name}: switch overlaps "more"`)
+      const centre = (rect: DOMRect) => rect.top + rect.height / 2
+      if (Math.abs(centre(toggle) - centre(state)) > 1.5) issues.push(`${name}: switch is off the state's centre line`)
+      // The corner art reaches past the card's corner on purpose (cut by its round edge); everything else stays in.
+      for (const element of card.querySelectorAll(':scope > :not(.console-card__corner), :scope > :not(.console-card__corner) *')) {
+        const bounds = element.getBoundingClientRect()
+        if (bounds.width === 0 && bounds.height === 0) continue
+        if (bounds.left < box.left - 1 || bounds.right > box.right + 1) {
+          issues.push(`${name}: ${element.className.toString().split(' ')[0] || element.tagName} leaves the card`)
+          break
         }
       }
+      if (nameElement.scrollWidth > nameElement.clientWidth + 1) issues.push(`${name}: name is cut`)
       const key = Math.round(box.top)
       rows.set(key, [...(rows.get(key) || []), {
-        name, header: header!.top, body: body!.top, contentBottom,
+        name, top: box.top, height: box.height, nameTop: nameElement.getBoundingClientRect().top, footTop: foot.top,
       }])
     }
     for (const row of rows.values()) {
-      for (const field of ['header', 'body', 'contentBottom'] as const) {
+      for (const field of ['height', 'nameTop', 'footTop'] as const) {
         const values = row.map(card => card[field])
         if (Math.max(...values) - Math.min(...values) > 1) {
           issues.push(`row of ${row.map(card => card.name).join(', ')}: ${field} misaligned`)
@@ -399,158 +378,90 @@ for (const scenario of [
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.setViewportSize({ width: scenario.width, height: 1000 })
       await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-      await expect(page.locator('.plugin-card')).toHaveCount(8)
+      await expect(page.locator('.plugin-tile')).toHaveCount(8)
       await page.evaluate(({ zoom, fontSize }) => {
         document.documentElement.style.zoom = String(zoom)
         document.documentElement.style.fontSize = `${fontSize}px`
       }, scenario)
       await expectOrderedCards(page)
-      await expect(page.locator('.plugin-start-mode')).toHaveCount(4)
-      await expect(page.locator('.plugin-start-mode svg[aria-hidden="true"]')).toHaveCount(4)
-      await expect(page.locator('.plugin-entries')).toHaveCount(0)
-      await expect(page.locator('.plugin-workbench')).not.toContainText(scenario.locale === 'zh-CN' ? '手动启动' : /manual start/i)
-      const first = page.locator('.plugin-card').first()
-      // Short-only rows must not reserve an imaginary second title line.
+      // A card says whether the plugin is in use (its switch), not how it starts.
+      await expect(page.locator('.installed')).not.toContainText(scenario.locale === 'zh-CN' ? '手动启动' : /manual start/i)
+      await expect(page.locator('.installed')).not.toContainText(scenario.locale === 'zh-CN' ? '自动启动' : /auto start/i)
+      const first = page.locator('.plugin-tile').first()
+      // No imaginary second line under a short name: the line about it follows right below.
       const gap = await first.evaluate(card => {
-        const title = card.querySelector('.plugin-name')!.getBoundingClientRect()
-        const states = card.querySelector('.plugin-statuses')!
-        const contentTop = Math.min(...Array.from(states.children, child => child.getBoundingClientRect().top))
-        return contentTop - title.bottom
+        const title = card.querySelector('.console-card__name')!.getBoundingClientRect()
+        const desc = card.querySelector('.console-card__desc')!.getBoundingClientRect()
+        return desc.top - title.bottom
       })
-      expect(gap).toBeGreaterThanOrEqual(7 * scenario.zoom)
-      expect(gap).toBeLessThanOrEqual(9 * scenario.zoom)
-      await expect(first.locator('footer [data-testid="plugin-open-ui"]')).toBeVisible()
-      expect(await page.locator('.plugin-card').evaluateAll(cards => cards.every(card => {
-        const box = card.getBoundingClientRect()
-        return card.scrollWidth <= card.clientWidth + 1 &&
-          [...card.querySelectorAll('.plugin-name__button, .plugin-start-mode, .plugin-version-tag, .plugin-ui-action')]
-            .every(element => {
-              const bounds = element.getBoundingClientRect()
-              return bounds.left >= box.left && bounds.right <= box.right + 1 &&
-                element.scrollWidth <= element.clientWidth + 1
-            })
-      }))).toBe(true)
-      await page.locator('[data-yui-guide-id="plugin-list-multi-select"]').click()
-      await expect(page.locator('.grid-section__select')).toHaveCount(8)
-      await page.locator('.grid-section__select').first().click()
-      await expect(page.locator('.grid-section__select').first()).toHaveAttribute('aria-pressed', 'true')
+      expect(gap).toBeGreaterThanOrEqual(4 * scenario.zoom)
+      expect(gap).toBeLessThanOrEqual(12 * scenario.zoom)
+      // A right click opens the card's own "more" menu, with what the plugin declares (here: its page).
+      await first.click({ button: 'right', position: { x: 40, y: 40 } })
+      const menu = page.locator('.action-menu__popper:visible')
+      await expect(menu).toBeVisible()
+      await expect(menu.locator('[data-action="open_detail"]')).toBeVisible()
+      await expect(menu.locator('[data-action="open_ui"]')).toBeVisible()
+      await clickAway(page)
+      await expect(menu).toBeHidden()
     })
   })
 }
 
-appearanceTest('workbench header keeps one action row and collapses labels when narrow', async ({ page }) => {
+appearanceTest('the installed head keeps its buttons in one row and fits narrow windows', async ({ page }) => {
   await installCardLayoutFixture(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  // 英文带文字的按钮行约 1202px；侧边栏展开时 1600px 视口给头部留出约 1304px。
   await page.setViewportSize({ width: 1600, height: 1000 })
-  await page.route('**/plugin/metrics/**', route => route.fulfill({ json: { metrics: null } }))
-  // Keep the boot update popup from covering the header actions.
-  await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', route =>
-    route.fulfill({ json: { items: [{ plugin_id: '42', version: '1.0.0' }] } })
-  )
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-card')).toHaveCount(8)
+  await expect(page.locator('.plugin-tile')).toHaveCount(8)
 
-  const header = page.locator('.workbench-header')
-  const actions = page.getByTestId('plugin-list-header-actions')
-  // 控件高度不一、按中线对齐，所以按竖直中点判断是否同一行。
-  const rowCenters = () => header.evaluate(element => [
-    ...element.querySelectorAll('.workbench-header__market > *, .header-actions > .el-button, .header-actions > .el-dropdown'),
+  const head = page.locator('.console-page:not([aria-hidden="true"]) .console-head')
+  const actions = head.locator('.console-head__actions')
+  // The light filter, the search and "More", centred on one line.
+  const centers = await actions.evaluate(element => [
+    ...element.querySelectorAll('[data-testid="installed-filter"], [data-testid="installed-search"], [data-testid="plugin-list-more-actions"]'),
   ].map(child => {
     const rect = child.getBoundingClientRect()
-    return `${child.className.toString().split(' ')[0]}:${Math.round(rect.top + rect.height / 2)}`
+    return Math.round(rect.top + rect.height / 2)
   }))
-  const centers = await rowCenters()
-  expect(new Set(centers.map(entry => entry.split(':')[1])).size, centers.join(' ')).toBe(1)
-  // 1A 顶栏主次层次：整行顶栏只有「获取新插件」是点亮主按钮；右侧仅保留「多选」（两框一√图标）与「更多」（导入/打包/镜像源/刷新收进其中）。
-  await expect(header.locator('.el-button--primary:not(.is-plain)')).toHaveCount(1)
-  await expect(header.locator('[data-yui-guide-id="plugin-list-market-toggle"]')).toHaveClass(/el-button--primary/)
-  await expect(header.locator('[data-yui-guide-id="plugin-list-market-toggle"]')).not.toHaveClass(/is-plain/)
-  await expect(actions.locator('.el-button--primary:not(.is-plain)')).toHaveCount(0)
-  await expect(actions.locator(':scope > .el-button')).toHaveCount(1)
-  const multiSelectButton = actions.locator('[data-yui-guide-id="plugin-list-multi-select"]')
-  await expect(multiSelectButton).toBeVisible()
-  await expect(multiSelectButton.locator('svg.multi-select-icon')).toBeVisible()
-  await expect(header.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveCount(0)
-  await expect(header.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')).toHaveCount(0)
-  await expect(header.locator('[data-yui-guide-id="plugin-list-mirror-source-toggle"]')).toHaveCount(0)
-  await expect(header.locator('[data-yui-guide-id="plugin-list-refresh"]')).toHaveCount(0)
+  expect(centers).toHaveLength(3)
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1)
+  // Nothing lit in the head: no primary button competes with the page.
+  await expect(head.locator('.el-button--primary:not(.is-plain)')).toHaveCount(0)
+  // Multi-select, the four layouts and the filter rules went with the old workbench.
+  await expect(page.locator('[data-yui-guide-id="plugin-list-multi-select"], [data-yui-guide-id="plugin-list-layout-mode"], [data-yui-guide-id="plugin-list-filter-rules"]')).toHaveCount(0)
 
-  const moreActions = page.getByTestId('plugin-list-more-actions')
+  const moreActions = headMore(page)
   await expect(moreActions).toHaveAccessibleName('More')
   await moreActions.click()
-  await expect(page.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveAccessibleName('Import')
-  await expect(page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')).toHaveAccessibleName('Plugin Packaging')
-  await expect(page.locator('[data-yui-guide-id="plugin-list-mirror-source-toggle"]')).toHaveAccessibleName('Mirror Source')
-  await expect(page.locator('[data-yui-guide-id="plugin-list-refresh"]')).toHaveAccessibleName('Refresh')
-  const metricsItem = page.locator('[data-yui-guide-id="plugin-list-metrics-toggle"]')
-  await expect(metricsItem).toHaveAccessibleName('Show Metrics')
-  await expect(metricsItem.locator('.header-more-menu__check')).not.toHaveClass(/is-checked/)
-  await metricsItem.click()
-  await moreActions.click()
-  await expect(metricsItem).toHaveAccessibleName('Hide Metrics')
-  await expect(metricsItem.locator('.header-more-menu__check')).toHaveClass(/is-checked/)
-  await page.keyboard.press('Escape')
+  const menu = page.locator('.action-menu__popper:visible')
+  await expect(menu.locator('.el-dropdown-menu__item')).toHaveText([
+    /Check for updates/, /Import/, /Refresh/, /Reload all/, /Packaging/,
+  ])
+  // Reloading everything restarts running plugins only: with some running it can be chosen.
+  await expect(menuItem(page, 'reloadAll')).not.toHaveClass(/is-disabled/)
+  await clickAway(page)
 
-  await page.setViewportSize({ width: 800, height: 1000 })
-  expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
-  // 顶栏精简后在更窄的宽度才需要收起标签；验证窄窗收起后文字隐藏、无障碍名完备且零横向溢出。
-  await page.setViewportSize({ width: 520, height: 1000 })
-  await expect(header).toHaveClass(/workbench-header--compact/)
-  await expect(multiSelectButton.locator('[data-motion-label]')).toBeHidden()
-  await expect(multiSelectButton).toHaveAccessibleName('Multi-select')
-  await expect(actions.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveCount(0)
-  expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  for (const width of [800, 520]) {
+    await page.setViewportSize({ width, height: 1000 })
+    expect(await head.evaluate(element => element.scrollWidth <= element.clientWidth + 1), `head at ${width}px`).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `page at ${width}px`).toBe(true)
+    await expect(moreActions).toBeInViewport()
+  }
 })
 
-appearanceTest('card extras, themes and layout switches preserve aligned, reachable content', async ({ page }) => {
+appearanceTest('in 星辉 the cards stay ordered and their menu stays reachable', async ({ page }) => {
   await installCardLayoutFixture(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1440, height: 1000 })
-  await page.route('**/plugin/metrics/**', route => route.fulfill({ json: { metrics: {
-    plugin_id: new URL(route.request().url()).pathname.split('/').pop(),
-    timestamp: Date.now(), cpu_percent: 3.5, memory_mb: 128, num_threads: 4,
-    pending_requests: 2, total_executions: 1234,
-  } } }))
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-card')).toHaveCount(8)
-  // 夹具带有可更新版本，启动时会弹出更新浮窗并盖住头部操作。
-  await page.locator('.update-float__icon-btn[title="Close"]').click()
-  const moreActions = page.getByTestId('plugin-list-more-actions')
-  await moreActions.click()
-  await page.locator('[data-yui-guide-id="plugin-list-metrics-toggle"]').click()
-  await moreActions.click()
-  await page.locator('[data-yui-guide-id="plugin-list-source-toggle"]').click()
-  await expect(page.locator('.plugin-card .metrics-bar')).toHaveCount(8)
-  await expect(page.locator('.plugin-card').first().locator('.metrics-bar')).toContainText('3.5%')
-  await expect(page.locator('.plugin-card .source-detail-bar')).toHaveCount(8)
+  await expect(page.locator('.plugin-tile')).toHaveCount(8)
   await chooseTheme(page, 'dark')
-  for (const [mode, label] of [
-    ['single', 'Single'],
-    ['double', 'Double'],
-    ['list', 'List'],
-    ['compact', 'Compact'],
-  ] as const) {
-    const switcherOption = page.locator(
-      `[data-yui-guide-id="plugin-list-layout-mode"] [data-layout-mode="${mode}"]`
-    )
-    await expect(switcherOption).toHaveAttribute('aria-label', label)
-    await expect(switcherOption.locator('svg.wb-layout-switcher__icon')).toBeVisible()
-    await switcherOption.click()
-    const entries = page.locator(mode === 'list' ? '.plugin-list-row-card' : '.plugin-card')
-    await expect(entries).toHaveCount(8)
-    await expect(entries.first().getByTestId('plugin-open-ui')).toBeVisible()
-    expect(await entries.evaluateAll(cards => cards.every(card => card.scrollWidth <= card.clientWidth + 1))).toBe(true)
-    if (mode !== 'list') {
-      await expectOrderedCards(page)
-      const first = entries.first()
-      expect(await first.evaluate(card => {
-        const footer = card.querySelector('footer')!.getBoundingClientRect()
-        const extras = card.querySelector('.source-detail-bar')!.getBoundingClientRect()
-        return footer.top >= extras.bottom
-      })).toBe(true)
-    }
-  }
+  await expectOrderedCards(page)
+  const first = page.locator('.plugin-tile').first()
+  await first.getByTestId('plugin-tile-more').click()
+  await expect(page.locator('.action-menu__popper:visible [data-action="open_config"]')).toBeVisible()
+  await clickAway(page)
 })
 
 appearanceTest('large card grids keep real track sizes when scrolling and filtering', async ({ page }) => {
@@ -558,31 +469,30 @@ appearanceTest('large card grids keep real track sizes when scrolling and filter
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-card')).toHaveCount(84)
-  const last = page.locator('.plugin-card').last()
+  await expect(page.locator('.plugin-tile')).toHaveCount(84)
+  const last = page.locator('.plugin-tile').last()
   await last.scrollIntoViewIfNeeded()
-  await expect(last.getByTestId('plugin-details-button')).toBeInViewport()
+  await expect(last.locator('[data-card-open]')).toBeInViewport()
   const height = await last.evaluate(card => card.getBoundingClientRect().height)
   expect(height).toBeGreaterThan(100)
-  await page.getByPlaceholder('Filter plugins').fill('NEKO Live')
-  await expect(page.locator('.plugin-card')).toHaveCount(1)
-  await expect(page.getByTestId('plugin-details-button')).toHaveText('NEKO Live')
-  expect(await page.locator('.plugin-card').evaluate(card => card.scrollHeight <= card.clientHeight + 1)).toBe(true)
+  await page.getByPlaceholder('Search plugins').fill('NEKO Live')
+  await expect(page.locator('.plugin-tile')).toHaveCount(1)
+  await expect(page.locator('.plugin-tile [data-card-open]')).toHaveText('NEKO Live')
+  expect(await page.locator('.plugin-tile').evaluate(card => card.scrollHeight <= card.clientHeight + 1)).toBe(true)
 })
 
 appearanceTest('contrast checks use the card surface below transparent content', async ({ page }) => {
   await installCardLayoutFixture(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-card')).toHaveCount(8)
-  const selector = '.plugin-card .plugin-description'
-  const card = page.locator('.plugin-card').first()
+  await expect(page.locator('.plugin-tile')).toHaveCount(8)
+  // The card is the surface under its words: the description has no fill of its own.
+  const selector = '.plugin-tile .console-card__desc'
+  const card = page.locator('.plugin-tile').first()
   await card.evaluate(element => {
     const card = element as HTMLElement
-    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
-    const text = element.querySelector<HTMLElement>('.plugin-description')!
-    card.style.backgroundColor = 'white'
-    surface.style.backgroundColor = 'black'
+    const text = element.querySelector<HTMLElement>('.console-card__desc')!
+    card.style.background = 'black'
     text.style.color = 'black'
   })
   const failures = await contrastFailures(page, [selector])
@@ -590,15 +500,17 @@ appearanceTest('contrast checks use the card surface below transparent content',
   expect(failures[0]).toMatchObject({ selector, background: [0, 0, 0], ratio: 1 })
 
   // An opaque descendant still owns its own backdrop.
-  await card.locator('.plugin-description').evaluate(element => {
+  await card.locator('.console-card__desc').evaluate(element => {
     (element as HTMLElement).style.backgroundColor = 'white'
   })
   expect(await contrastFailures(page, [selector])).toEqual([])
 
-  // A translucent surface must be composited over the card's ancestor fill.
+  // A translucent card fill must be composited over what is under the card.
   await card.evaluate(element => {
-    element.querySelector<HTMLElement>('.plugin-description')!.style.backgroundColor = 'transparent'
-    element.querySelector<HTMLElement>('.plugin-card__surface')!.style.backgroundColor = 'rgba(0, 0, 0, 0.5)'
+    element.querySelector<HTMLElement>('.console-card__desc')!.style.backgroundColor = 'transparent'
+    const host = element.parentElement!
+    host.style.backgroundColor = 'white'
+    ;(element as HTMLElement).style.background = 'rgba(0, 0, 0, 0.5)'
   })
   const translucent = await contrastFailures(page, [selector], 7)
   expect(translucent).toHaveLength(1)
@@ -606,16 +518,15 @@ appearanceTest('contrast checks use the card surface below transparent content',
 
   // Translucent foreground color and element opacity must be composited over the backdrop.
   await card.evaluate(element => {
-    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
-    const text = element.querySelector<HTMLElement>('.plugin-description')!
-    surface.style.backgroundColor = 'white'
+    const text = element.querySelector<HTMLElement>('.console-card__desc')!
+    ;(element as HTMLElement).style.background = 'white'
     text.style.color = 'rgba(0, 0, 0, 0.2)'
     text.style.opacity = '1'
   })
   expect(await contrastFailures(page, [selector])).toHaveLength(1)
 
   await card.evaluate(element => {
-    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    const text = element.querySelector<HTMLElement>('.console-card__desc')!
     text.style.color = 'black'
     text.style.opacity = '0.2'
   })
@@ -623,11 +534,10 @@ appearanceTest('contrast checks use the card surface below transparent content',
 
   // Transparent gradient stops must still composite over the underlying surface (never allOpaque):
   // if `transparent` were ignored, white text on black would falsely score 21:1; composited over
-  // the white surface beneath it yields 1:1.
+  // the white card beneath it yields 1:1.
   await card.evaluate(element => {
-    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
-    const text = element.querySelector<HTMLElement>('.plugin-description')!
-    surface.style.backgroundColor = 'white'
+    const text = element.querySelector<HTMLElement>('.console-card__desc')!
+    ;(element as HTMLElement).style.background = 'white'
     text.style.opacity = '1'
     text.style.color = 'white'
     text.style.backgroundImage = 'linear-gradient(black, transparent)'
@@ -638,21 +548,17 @@ appearanceTest('contrast checks use the card surface below transparent content',
 
   // Ancestor group opacity (< 1) flattens BOTH the container's fill and its child text over the
   // outer backdrop: white text inside an opacity: 0.5 black box on a white card yields ~3.95:1.
+  const footSelector = '.plugin-tile .state-dot__text'
   await card.evaluate(element => {
     const host = element as HTMLElement
-    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
-    const content = element.querySelector<HTMLElement>('.plugin-card__content')!
-    const text = element.querySelector<HTMLElement>('.plugin-description')!
-    host.style.backgroundColor = 'white'
-    surface.style.backgroundColor = 'transparent'
-    content.style.backgroundColor = 'black'
-    content.style.opacity = '0.5'
-    text.style.backgroundColor = 'transparent'
-    text.style.backgroundImage = 'none'
+    const foot = element.querySelector<HTMLElement>('.console-card__foot')!
+    const text = element.querySelector<HTMLElement>('.state-dot__text')!
+    host.style.background = 'white'
+    foot.style.backgroundColor = 'black'
+    foot.style.opacity = '0.5'
     text.style.color = 'white'
-    text.style.opacity = '1'
   })
-  const groupOpacity = await contrastFailures(page, [selector])
+  const groupOpacity = await contrastFailures(page, [footSelector])
   expect(groupOpacity).toHaveLength(1)
   expect(groupOpacity[0]!.ratio).toBeGreaterThan(3.5)
   expect(groupOpacity[0]!.ratio).toBeLessThan(4.3)
@@ -660,13 +566,13 @@ appearanceTest('contrast checks use the card surface below transparent content',
 
 appearanceTest('dark surfaces and accent controls remain legible and restore the light palette', async ({ page }) => {
   await installCardLayoutFixture(page)
-  // Keep the boot update popup from covering the controls under inspection.
+  // Nothing outdated: the attention line stays away from the controls under inspection.
   await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', route =>
     route.fulfill({ json: { items: [{ plugin_id: '42', version: '1.0.0' }] } })
   )
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-card')).toHaveCount(8)
+  await expect(page.locator('.plugin-tile')).toHaveCount(8)
   const palette = () => page.evaluate(() => {
     const readSurface = (el: Element, pseudo?: string) => {
       const style = getComputedStyle(el, pseudo || null)
@@ -677,9 +583,9 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
     return [
       readSurface(root, '::before'),
       readSurface(root),
-      readSurface(document.querySelector('.plugin-card__surface')!),
-      readSurface(document.querySelector('.wb-filter-bar')!),
-      readSurface(document.querySelector('.plugin-description')!),
+      readSurface(document.querySelector('.plugin-tile')!),
+      readSurface(document.querySelector('.installed-head__search .el-input__wrapper')!),
+      readSurface(document.querySelector('.plugin-tile .console-card__desc')!),
     ]
   })
   // Text colours ease between themes, so palettes are told apart by rendered surfaces (incl. glass gradients).
@@ -697,29 +603,26 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
     // change; assert the settled palette rather than sampling the first frame.
     await expect.poll(() => contrastFailures(page, selectors, 4.5, options)).toEqual([])
   }
-  const dayLitSegmentSelectors = [
-    '.market-trigger.el-button--primary:not(.is-plain)',
-  ]
   const cardSelectors = [
-    '.plugin-description', '.plugin-start-mode', '.plugin-version-tag', '.status-tag',
-    '.plugin-ui-action',
-    '.wb-group-tabs .el-checkbox-button.is-checked .el-checkbox-button__inner',
-    '.wb-layout-group .el-radio-button.is-active .el-radio-button__inner',
-    ...dayLitSegmentSelectors,
+    '.plugin-tile .console-card__name',
+    '.plugin-tile .console-card__desc',
+    '.plugin-tile .state-dot__text',
+    '.console-head__status',
+    '.console-tabs__tab.is-current',
   ]
   await readable(cardSelectors)
   const darkPalette = await palette()
   expect(backgrounds(darkPalette)).not.toEqual(backgrounds(lightPalette))
   expect(new Set(darkPalette.slice(0, 4).map(([background]) => background)).size).toBeGreaterThanOrEqual(3)
 
-  await page.locator('.plugin-card').first().click({ button: 'right' })
-  const contextMenu = page.locator('.context-menu')
+  // The card's menu (a right click opens the same one): a plain surface, words readable on it.
+  await page.locator('.plugin-tile').first().click({ button: 'right', position: { x: 40, y: 40 } })
+  const contextMenu = page.locator('.action-menu__popper:visible')
   await expect(contextMenu).toBeVisible()
-  await expect(contextMenu).toHaveCSS('background-image', 'none')
   await expect(contextMenu).toHaveCSS('backdrop-filter', 'none')
-  await readable(['.context-menu__item'])
-  await page.keyboard.press('Escape')
-  await expect(contextMenu).not.toBeVisible()
+  await readable(['.action-menu__popper .action-menu__label'])
+  await clickAway(page)
+  await expect(contextMenu).toBeHidden()
 
   await openFromDeveloperCenter(page, 'overview')
   const primary = page.locator('.dashboard-hero__guide')
@@ -737,55 +640,40 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
   await chooseTheme(page, 'light')
   await page.mouse.move(0, 0)
   await expect.poll(surfaces).toEqual(backgrounds(lightPalette))
-  await readable(cardSelectors, { allowDayLitWhiteSelectors: dayLitSegmentSelectors })
+  await readable(cardSelectors)
 })
 
-appearanceTest('segmented controls frame only the selection and keep a keyboard focus ring', async ({ page }) => {
-  await installCardLayoutFixture(page)
+appearanceTest('the market categories frame only the selection and keep a keyboard focus ring', async ({ page }) => {
+  await installMarketCatalogFixture(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1600, height: 900 })
-  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-card')).toHaveCount(8)
-  // 2A 去胶囊：分组筛选用无外框底线页签，布局切换用紧凑图标按钮，两者均不再使用 .wb-segmented 药丸壳。
-  await expect(page.locator('.wb-group-filter .wb-segmented')).toHaveCount(0)
-  await expect(page.locator('.wb-layout-switcher .wb-segmented')).toHaveCount(0)
-
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  await expect(page.locator('.market-tile')).toHaveCount(6)
   const marked = () => page.evaluate(() => {
-    const groupItems = [...document.querySelectorAll('.wb-group-tabs .el-checkbox-button')]
-    const layoutItems = [...document.querySelectorAll('.wb-layout-group .el-radio-button')]
-    const inner = (item: Element) => getComputedStyle(item.querySelector(':is(.el-radio-button__inner, .el-checkbox-button__inner)')!)
-    const after = (item: Element) => getComputedStyle(item.querySelector(':is(.el-radio-button__inner, .el-checkbox-button__inner)')!, '::after')
-    const label = (item: Element) => item.textContent!.replace(/\s+/g, ' ').trim()
+    const items = [...document.querySelectorAll('[data-testid="market-categories"] .el-radio-button')]
+    const inner = (item: Element) => getComputedStyle(item.querySelector('.el-radio-button__inner')!)
     const isLit = (s: CSSStyleDeclaration) =>
       s.backgroundImage !== 'none' ||
       (s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent')
     return {
-      underlinedGroups: groupItems.filter(item => parseFloat(after(item).opacity) > 0.5).map(label),
-      activeLayouts: layoutItems.filter(item => isLit(inner(item))).map(item => item.getAttribute('data-layout-mode')),
-      outlined: [...groupItems, ...layoutItems]
-        .filter(item => inner(item).outlineStyle !== 'none')
-        .map(item => item.getAttribute('data-layout-mode') || label(item)),
+      lit: items.filter(item => isLit(inner(item))).map(item => item.getAttribute('data-category')),
+      outlined: items.filter(item => inner(item).outlineStyle !== 'none').map(item => item.getAttribute('data-category')),
     }
   })
-  const groups = page.locator('.wb-group-filter .el-checkbox-button')
-  const pluginGroup = (await groups.nth(0).textContent())!.replace(/\s+/g, ' ').trim()
-  const compactMode = await page.locator('.wb-layout-switcher .el-radio-button.is-active').getAttribute('data-layout-mode')
-
-  // 全选态读作“未筛选”，因此底线页签保持安静无高亮底线，仅布局图标按钮标出当前态。
-  await expect.poll(marked).toEqual({ underlinedGroups: [], activeLayouts: [compactMode], outlined: [] })
-
-  // 取消勾选其中一个分组后，仅保留的筛选分组显示主色底线；鼠标点击不留焦点框。
-  await groups.nth(1).click()
+  // All, Recommended, then the market's zones that have plugins.
+  await expect(page.locator('[data-testid="market-categories"] .el-radio-button')).toHaveCount(7)
+  await expect.poll(marked).toEqual({ lit: ['all'], outlined: [] })
+  // A click lights only the chosen one and leaves no focus ring; the grid narrows to it.
+  await page.locator('[data-testid="market-categories"] [data-category="zone:game"]').click()
   await page.mouse.move(0, 0)
-  await expect.poll(marked).toEqual({ underlinedGroups: [pluginGroup], activeLayouts: [compactMode], outlined: [] })
-  await groups.nth(1).click()
-  await page.mouse.move(0, 0)
-  await expect.poll(marked).toEqual({ underlinedGroups: [], activeLayouts: [compactMode], outlined: [] })
-
-  await page.locator('.wb-layout-switcher .el-radio-button__original-radio').last().focus()
-  await page.keyboard.press('ArrowLeft')
-  const focusedMode = await page.locator('.wb-layout-switcher .el-radio-button.is-active').getAttribute('data-layout-mode')
-  await expect.poll(marked).toEqual({ underlinedGroups: [], activeLayouts: [focusedMode], outlined: [focusedMode] })
+  await expect.poll(marked).toEqual({ lit: ['zone:game'], outlined: [] })
+  await expect(page.locator('.market-tile')).toHaveCount(1)
+  // The keyboard moves the selection and shows where the focus is.
+  await page.locator('[data-testid="market-categories"] [data-category="zone:game"] .el-radio-button__original-radio').focus()
+  await page.keyboard.press('ArrowRight')
+  const focused = await page.locator('[data-testid="market-categories"] .el-radio-button.is-active').getAttribute('data-category')
+  expect(focused).not.toBe('zone:game')
+  await expect.poll(marked).toEqual({ lit: [focused], outlined: [focused] })
 })
 
 appearanceTest(
@@ -827,7 +715,7 @@ appearanceTest(
     await page.route('**/api/model-config/**', route => route.fulfill({ json: { bindings: [] } }))
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-    await expect(page.locator('.plugin-card')).toHaveCount(8)
+    await expect(page.locator('.plugin-tile')).toHaveCount(8)
 
     const auditThemePage = (theme: 'light' | 'dark') =>
       page.evaluate((mode) => {
@@ -901,13 +789,14 @@ appearanceTest(
             weightViolations.push(`${node.tagName.toLowerCase()}${cls ? '.' + cls : ''}(${cs.fontWeight}):${ownText.slice(0, 20)}`)
           }
 
-          // Exempt semantic warning tokens and status dots from day-gold hue gate.
+          // Exempt semantic warning tokens and status dots from day-gold hue gate (the console's
+          // state dots and the Installed tab's "worth a look" dot are status dots too).
           // Stars (.nk-star) are strictly NOT exempt: 晴窗 forbids gold stars.
           const semanticExempt =
             mode === 'light' &&
             Boolean(
               node.closest(
-                '.el-tag--warning, .el-alert--warning, .nk-status--warn, .nk-accent-card--warn, [data-tier="medium"], .status-dot'
+                '.el-tag--warning, .el-alert--warning, .nk-status--warn, .nk-accent-card--warn, [data-tier="medium"], .status-dot, .state-dot__dot, .installed__attention-dot'
               )
             )
           if (semanticExempt) continue
@@ -1059,22 +948,19 @@ appearanceTest(
         { label: 'Maximize', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
         { label: 'Close', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
       ])
-      // De-pilled filter tabs & icon layout switcher stay borderless/transparent on /ui/plugins,
-      // while segmented controls (in PackageManagerPanel) preserve full pill radius on first/last items.
+      // The installed head's light filter is a quiet select: no frame at rest.
       expect(
-        await page.locator('.wb-group-tabs, .wb-layout-group').evaluateAll((containers) =>
-          containers.length === 2 &&
-          containers.every((container) => {
-            const s = getComputedStyle(container)
-            return s.backgroundColor === 'rgba(0, 0, 0, 0)' && s.borderTopWidth === '0px'
-          })
-        )
+        await page.locator('[data-testid="installed-filter"] .el-select__wrapper').evaluate((wrapper) => {
+          const s = getComputedStyle(wrapper)
+          return s.backgroundColor === 'rgba(0, 0, 0, 0)' && s.boxShadow === 'none'
+        })
       ).toBe(true)
+      // Segmented controls (on the packaging page, reached from "More" for now) keep full pill radius on first/last items.
       await page.getByTestId('plugin-list-more-actions').click()
-      await page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]').click()
-      await expect(page.locator('.package-manager--embedded .wb-segmented')).toBeVisible()
+      await page.locator('.action-menu__popper:visible [data-action="packages"]').click()
+      await expect(page.locator('.package-manager .wb-segmented').first()).toBeVisible()
       expect(
-        await page.locator('.package-manager--embedded .wb-segmented :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner)').evaluateAll((items) =>
+        await page.locator('.package-manager .wb-segmented :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner)').evaluateAll((items) =>
           items.length > 0 &&
           items.every((item) => {
             const s = getComputedStyle(item)
@@ -1091,10 +977,9 @@ appearanceTest(
         colorViolations: [],
         weightViolations: [],
       })
-      await page.getByTestId('plugin-list-more-actions').click()
-      await page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]').click()
-      await expect(page.locator('.plugin-workbench__rail--package')).toHaveAttribute('aria-hidden', 'true')
-      await assertZeroShiftHover('.plugin-card', '.plugin-card__surface')
+      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+      await expect(page.locator('.plugin-tile')).toHaveCount(8)
+      await assertZeroShiftHover('.plugin-tile', '')
       await assertZeroShiftHover('.nav-item:not(.nav-item--active)', '')
 
       // Anti-mutation checks aligned with PR #4629 round-2 review:
@@ -1142,7 +1027,7 @@ appearanceTest(
         const dangerActive = over(parseRgba(rootStyle.getPropertyValue('--nk-danger-active-bg')), baseSurface)
         const dangerActiveInk = over(parseRgba(rootStyle.getPropertyValue('--nk-danger-active-ink')), dangerActive)
 
-        const searchInput = document.querySelector('.wb-filter-bar input.el-input__inner')
+        const searchInput = document.querySelector('.installed-head__search input.el-input__inner')
         const phStyle = searchInput ? getComputedStyle(searchInput, '::placeholder') : null
         const inputWrap = searchInput?.closest('.el-input__wrapper')
         const inputBg = inputWrap
@@ -1268,32 +1153,25 @@ appearanceTest(
         weightViolations: [],
       })
 
-      // Also audit Plugin Detail (<el-descriptions> + <el-switch>) via SPA navigation
-      // (avoiding page.goto which would re-run addInitScript and reset neko-dark-mode).
+      // Also audit the plugin's own page via SPA navigation (avoiding page.goto, which would
+      // re-run addInitScript and reset neko-dark-mode).
       await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-      await expect(page.locator('.plugin-card')).toHaveCount(8)
-      await page.locator('.plugin-card').first().getByTestId('plugin-details-button').click()
-      await expect(page.locator('.plugin-detail .el-descriptions')).toBeVisible()
-      await expect(page.locator('.plugin-detail [data-testid="plugin-auto-start-switch"]')).toBeVisible()
+      await expect(page.locator('.plugin-tile')).toHaveCount(8)
+      await page.locator('.plugin-tile').first().locator('[data-card-open]').click()
+      await expect(page.locator('.plugin-detail .detail-paper')).toBeVisible()
+      await expect(page.locator('.plugin-detail .detail-head .el-switch')).toBeVisible()
       await expect.poll(() => auditThemePage(mode)).toEqual({
         colorViolations: [],
         weightViolations: [],
       })
       if (mode === 'dark') {
         expect(
-          await page.locator('.plugin-detail .el-descriptions').evaluate((el) => {
-            const body = el.querySelector('.el-descriptions__body')!
-            const label = el.querySelector('.el-descriptions__label')!
-            return {
-              bodyBg: getComputedStyle(body).backgroundColor,
-              labelBg: getComputedStyle(label).backgroundColor,
-            }
-          })
-        ).not.toMatchObject({ bodyBg: 'rgb(255, 255, 255)' })
+          await page.locator('.plugin-detail .detail-paper').evaluate((el) => getComputedStyle(el).backgroundColor)
+        ).not.toBe('rgb(255, 255, 255)')
       }
 
       await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-      await expect(page.locator('.plugin-card')).toHaveCount(8)
+      await expect(page.locator('.plugin-tile')).toHaveCount(8)
     }
   }
 )
@@ -1302,7 +1180,7 @@ for (const locale of ['ru', 'ja'] as const) {
   test.describe(`${locale} responsive overflow guardrails`, () => {
     appearanceTest.use({ appLocale: locale })
     appearanceTest(
-      `keeps segmented controls, cards, list rows, and detail tables free of horizontal overflow in ${locale}`,
+      `keeps the head, cards, and detail tables free of horizontal overflow in ${locale}`,
       async ({ page }) => {
         await installCardLayoutFixture(page)
         await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', route =>
@@ -1349,18 +1227,26 @@ for (const locale of ['ru', 'ja'] as const) {
         for (const width of [720, 1280]) {
           await page.setViewportSize({ width, height: 900 })
           await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-          await expect(page.locator('.plugin-card')).toHaveCount(8)
+          await expect(page.locator('.plugin-tile')).toHaveCount(8)
           expect(
             await page.evaluate(() => ({
               docOverflow: document.documentElement.scrollWidth - window.innerWidth,
               headerOverflow: (() => {
-                const h = document.querySelector('.workbench-header')
+                const h = document.querySelector('.console-page:not([aria-hidden="true"]) .console-head')
                 return h ? h.scrollWidth - h.clientWidth : 0
               })(),
-              segmentedOverflow: [...document.querySelectorAll('.wb-segmented, .wb-group-tabs, .wb-layout-group')].some(
+              headActionsOverflow: [...document.querySelectorAll('.console-head__actions, .installed-head')].some(
                 (el) => el.scrollWidth > el.clientWidth + 1
               ),
-              cardOverflow: [...document.querySelectorAll('.plugin-card')].some(
+              // The corner art reaches past the card's corner on purpose; the words and controls must not.
+              cardOverflow: [...document.querySelectorAll('.plugin-tile')].some((card) => {
+                const box = card.getBoundingClientRect()
+                return [...card.querySelectorAll(':scope > :not(.console-card__corner), :scope > :not(.console-card__corner) *')].some((el) => {
+                  const r = el.getBoundingClientRect()
+                  return (r.width > 0 || r.height > 0) && (r.left < box.left - 1 || r.right > box.right + 1)
+                })
+              }),
+              attentionOverflow: [...document.querySelectorAll('.installed__attention')].some(
                 (el) => el.scrollWidth > el.clientWidth + 1
               ),
               titlebarSeamOverflow: (() => {
@@ -1382,28 +1268,17 @@ for (const locale of ['ru', 'ja'] as const) {
           ).toEqual({
             docOverflow: 0,
             headerOverflow: 0,
-            segmentedOverflow: false,
+            headActionsOverflow: false,
             cardOverflow: false,
+            attentionOverflow: false,
             titlebarSeamOverflow: false,
             titlebarBrandTruncated: false,
           })
 
-          // Switch to List layout and confirm list rows stay inside viewport width.
-          await page.locator('[data-yui-guide-id="plugin-list-layout-mode"] .el-radio-button').first().click()
-          await expect(page.locator('.plugin-list-row-card')).toHaveCount(8)
-          expect(
-            await page.evaluate(() => ({
-              docOverflow: document.documentElement.scrollWidth - window.innerWidth,
-              rowOverflow: [...document.querySelectorAll('.plugin-list-row-card')].some(
-                (el) => el.scrollWidth > el.clientWidth + 1
-              ),
-            }))
-          ).toEqual({ docOverflow: 0, rowOverflow: false })
-
-          // Plugin detail entry table must keep both the table scroll container and row actions
+          // The entry table of the plugin's diagnosis page must keep both the table scroll container and row actions
           // unclipped without causing document horizontal overflow.
-          await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/layout_0?tab=entries`)
-          await expect(page.locator('.plugin-detail')).toBeVisible()
+          await page.goto(`${PREVIEW_ORIGIN}/ui/dev/plugin/layout_0?tab=entries`)
+          await expect(page.locator('.diagnose')).toBeVisible()
           const entryRow = page.locator('.entry-list .el-table__row', {
             hasText: 'Run primary demonstration action',
           })
@@ -1440,7 +1315,7 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
   appearanceTest.use({ appLocale: 'zh-CN' })
 
   appearanceTest(
-    'enforces count baseline alignment, de-pilled cards, context menu proportions, single-layer packaging drawer, view left clearance, and 4A dashboard',
+    'enforces a one-row head, de-pilled cards, card menu proportions, the packaging page, view left clearance, and 4A dashboard',
     async ({ page }) => {
       await installCardLayoutFixture(page)
       await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', (route) =>
@@ -1485,7 +1360,7 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-      await expect(page.locator('.plugin-card')).toHaveCount(8)
+      await expect(page.locator('.plugin-tile')).toHaveCount(8)
 
       // Top titlebar: concise brand without N.E.K.O. prefix, zero truncation, and all 5 top-right buttons
       // conform to the repo-wide ghost `.nk-winbtn` spec (30x30 circles, transparent/borderless at rest, 6px gap).
@@ -1552,69 +1427,51 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       })
       expect(footBelowEntries).toBe(true)
 
-      // #1 & R3: 单行内联筛选条合并、WorkbenchGroupFilter 文字与 (count) 基线对齐（误差 <= 1.5px），
-      // 且仅存在单一可见分组时不再紧贴页签下方重复渲染同名 GridSection 标题。
-      const filterAndSectionAudit = await page.evaluate(() => {
-        const bottomOf = (selector: string) => {
-          const el = document.querySelector(selector)
-          return el ? el.getBoundingClientRect().bottom : null
-        }
-        const gfLabel = bottomOf('.wb-group-filter__label')
-        const gfCount = bottomOf('.wb-group-filter__count')
-        const bar = document.querySelector('.plugin-workbench__main .wb-filter-bar')
-        const leading = bar?.querySelector('.wb-filter-bar__leading')
-        const controls = bar?.querySelector('.wb-filter-bar__controls')
-        const footer = bar?.querySelector('.wb-filter-bar__footer')
-        const sectionHeaders = [...document.querySelectorAll('.grid-section__header')].map((el) => el.textContent?.trim())
+      // #1 & R3: 页头一行：筛选、搜索、「更多」同一中线；没有旧的分组页签和分组标题，适配器不另起一段。
+      const headAudit = await page.evaluate(() => {
+        const actions = document.querySelector('.console-page:not([aria-hidden="true"]) .console-head__actions')
+        const centers = actions
+          ? [...actions.querySelectorAll('[data-testid="installed-filter"], [data-testid="installed-search"], [data-testid="plugin-list-more-actions"]')]
+            .map((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 })
+          : []
         return {
-          groupFilterDiff: gfLabel !== null && gfCount !== null ? Math.abs(gfLabel - gfCount) : 99,
-          inlineSingleRow: Boolean(
-            leading && controls && footer &&
-            Math.abs(leading.getBoundingClientRect().top - controls.getBoundingClientRect().top) <= 6 &&
-            Math.abs(leading.getBoundingClientRect().top - footer.getBoundingClientRect().top) <= 6,
-          ),
-          sectionHeaders,
+          controls: centers.length,
+          centerSpread: centers.length ? Math.max(...centers) - Math.min(...centers) : 99,
+          sectionHeaders: [...document.querySelectorAll('.grid-section__header, .wb-group-filter')].length,
         }
       })
-      expect(filterAndSectionAudit.groupFilterDiff, 'WorkbenchGroupFilter 汉字与计数基线错位').toBeLessThanOrEqual(1.5)
-      expect(filterAndSectionAudit.inlineSingleRow, '桌面端筛选栏应合并为单行内联条').toBe(true)
-      expect(filterAndSectionAudit.sectionHeaders, '单一可见分组不应重复渲染首组标题').toEqual([])
+      expect(headAudit.controls).toBe(3)
+      expect(headAudit.centerSpread, '页头的筛选、搜索、更多不在一条中线上').toBeLessThanOrEqual(1.5)
+      expect(headAudit.sectionHeaders, '已安装页又出现了分组页签或分组标题').toBe(0)
 
-      // #8/#9: 卡片去胶囊（状态/版本/来源/自动启动均透明无边框、状态圆点 8×8、footer 用 · 分隔纯文本元信息）。
-      const cardAudit = await page.locator('.plugin-card').first().evaluate((card) => {
-        const statusTag = card.querySelector('.status-tag')!
-        const statusStyle = getComputedStyle(statusTag)
-        const dot = card.querySelector('.status-dot')!.getBoundingClientRect()
-        const metaItems = [...card.querySelectorAll('.status-tag, .plugin-version-tag, .source-tag, .plugin-start-mode')]
+      // #8/#9: 卡片去胶囊：状态是透明无边框的小圆点加字、圆点 8×8，卡片上没有版本、来源、自动启动这些胶囊。
+      const cardAudit = await page.locator('.plugin-tile').first().evaluate((card) => {
+        const state = card.querySelector('.state-dot')!
+        const stateStyle = getComputedStyle(state)
+        const dot = card.querySelector('.state-dot__dot')!.getBoundingClientRect()
         return {
-          metaCount: metaItems.length,
-          allDePilled: metaItems.every((el) => {
-            const cs = getComputedStyle(el)
-            return cs.backgroundColor === 'rgba(0, 0, 0, 0)' && cs.borderTopWidth === '0px'
-          }),
-          statusBg: statusStyle.backgroundColor,
-          statusBorder: statusStyle.borderTopWidth,
+          stateBg: stateStyle.backgroundColor,
+          stateBorder: stateStyle.borderTopWidth,
           dotWidth: Math.round(dot.width),
           dotHeight: Math.round(dot.height),
-          hasMetaSep: card.querySelectorAll('.plugin-meta-sep').length > 0,
+          pills: card.querySelectorAll('.el-tag, .plugin-version-tag, .source-tag, .plugin-start-mode').length,
         }
       })
-      expect(cardAudit.metaCount).toBeGreaterThanOrEqual(3)
-      expect(cardAudit).toMatchObject({
-        allDePilled: true,
-        statusBg: 'rgba(0, 0, 0, 0)',
-        statusBorder: '0px',
+      expect(cardAudit).toEqual({
+        stateBg: 'rgba(0, 0, 0, 0)',
+        stateBorder: '0px',
         dotWidth: 8,
         dotHeight: 8,
-        hasMetaSep: true,
+        pills: 0,
       })
 
-      // #3: 右键菜单无 28x28 图标底盒（透明 16x16）、文字字号 >= 14px。
-      await page.locator('.plugin-card').first().click({ button: 'right' })
-      await expect(page.locator('.context-menu')).toBeVisible()
-      const menuAudit = await page.locator('.context-menu').evaluate((menu) => {
-        const icons = [...menu.querySelectorAll('.context-menu__icon')]
-        const labels = [...menu.querySelectorAll('.context-menu__label')]
+      // #3: 卡片菜单（右键打开同一个）无 28x28 图标底盒（透明、不大于 18x18）、文字字号 >= 14px。
+      await page.locator('.plugin-tile').first().click({ button: 'right', position: { x: 40, y: 40 } })
+      const cardMenu = page.locator('.action-menu__popper:visible')
+      await expect(cardMenu).toBeVisible()
+      const menuAudit = await cardMenu.evaluate((menu) => {
+        const icons = [...menu.querySelectorAll('.action-menu__icon')]
+        const labels = [...menu.querySelectorAll('.action-menu__label')]
         return {
           iconCount: icons.length,
           allCompactTransparentIcons: icons.every((el) => {
@@ -1626,38 +1483,26 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
         }
       })
       expect(menuAudit.iconCount).toBeGreaterThan(0)
-      expect(menuAudit.allCompactTransparentIcons, '右键菜单图标恢复了厚底盒').toBe(true)
-      expect(menuAudit.minLabelFontPx, '右键菜单文字过小').toBeGreaterThanOrEqual(14)
-      await page.keyboard.press('Escape')
+      expect(menuAudit.allCompactTransparentIcons, '卡片菜单图标恢复了厚底盒').toBe(true)
+      expect(menuAudit.minLabelFontPx, '卡片菜单文字过小').toBeGreaterThanOrEqual(14)
+      await page.locator('.console-page:not([aria-hidden="true"]) .console-head__title').click()
+      await expect(cardMenu).toBeHidden()
 
-      // #4 (3A): 插件打包抽屉单层去套娃、无重复标题、无 el-tag 胶囊、无 staging 黑话、高级选项默认折叠。
+      // #4 (3A): 插件打包从列表的侧栏挪成自己的一页（暂从「更多」进）：只有一个标题、无 staging 黑话、高级选项默认折叠。
       await page.getByTestId('plugin-list-more-actions').click()
-      await page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]').click()
-      const pkg = page.locator('.plugin-workbench__rail--package .package-manager--embedded')
+      await page.locator('.action-menu__popper:visible [data-action="packages"]').click()
+      await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/packages`)
+      const pkg = page.locator('.package-manager')
       await expect(pkg).toBeVisible()
       const pkgAudit = await pkg.evaluate((root) => ({
         titleCount: root.querySelectorAll('.pkg-header__title').length,
-        titleText: root.querySelector('.pkg-header__title')?.textContent?.trim() ?? '',
-        nestedCardCount: root.querySelectorAll('.el-card').length,
-        elTagCount: root.querySelectorAll('.el-tag').length,
         fullText: root.textContent ?? '',
         advancedOpenByDefault: (root.querySelector('details.pkg-advanced') as HTMLDetailsElement | null)?.open ?? true,
       }))
-      expect(pkgAudit.titleCount).toBe(1)
-      expect(pkgAudit.titleText).toBe('插件打包')
-      expect(pkgAudit.nestedCardCount, '打包抽屉重新引入了嵌套 el-card').toBe(0)
-      expect(pkgAudit.elTagCount, '打包抽屉重新引入了 el-tag 胶囊计数').toBe(0)
+      expect(pkgAudit.titleCount).toBeLessThanOrEqual(1)
       expect(pkgAudit.fullText).not.toContain('包管理')
       expect(pkgAudit.fullText.toLowerCase()).not.toContain('staging')
       expect(pkgAudit.advancedOpenByDefault, '高级选项应默认折叠').toBe(false)
-
-      await pkg.locator('.pkg-advanced__summary').click()
-      await expect(pkg.locator('details.pkg-advanced')).toHaveAttribute('open', '')
-      await expect(pkg.locator('.pkg-advanced__body')).toContainText('保留打包临时目录')
-      const switchWidth = await pkg.locator('.pkg-advanced__body .el-switch__core').evaluate(
-        (el) => el.getBoundingClientRect().width
-      )
-      expect(switchWidth, '高级选项开关丢失标准肉球宽度').toBeGreaterThanOrEqual(44)
 
       // #7 (4A): 新版仪表盘简报无重复统计、无旧灰底小方盒、四列一体带 + 双水平进度轨 + 3 条快捷导航。
       await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/_overview`)

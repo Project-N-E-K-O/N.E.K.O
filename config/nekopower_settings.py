@@ -316,11 +316,22 @@ request for approval chose (``LexicalDecisionModel._read_choice``). The small mo
 task brain; the decision model may take it over (its answer is a few labels
 and numbers)."""
 
-UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 256
-"""What that model may write: one line of JSON (what the sentence does, the
-numbers of the items, a choice, and an optional short ``also_new`` unrelated
-task tacked onto an answer), with headroom for a code fence, a longer CJK
-``also_new`` phrase, or a stop of a dozen items."""
+UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 128
+"""What that model may write for ``read_under_way``: one line of closed-set JSON
+(what the sentence does, the numbers of the items, and an optional boolean
+``also_new`` flag), with headroom for a code fence or a stop across all
+``UNDER_WAY_READ_ROWS`` items."""
+
+ANSWER_CHOICE_OUTPUT_MAX_TOKENS = 256
+"""What that model may write for ``_read_choice``: one line of JSON carrying
+``answers``, ``relation`` (``bare`` / ``condition_for_waiting`` /
+``independent_new_task``), ``choice``, ``has_note``, a short ``split_reason``,
+and an optional ``also_new_task`` clause, with headroom for CJK text and a
+code fence."""
+
+ANSWER_SPLIT_REASON_MAX_TOKENS = 80
+"""Cap on the small-model ``split_reason`` forwarded to the waiting task agent
+and to downstream Target 2 verification prompts."""
 
 UNDER_WAY_READ_SECONDS = 6.0
 """How long it is read for. A reading that does not come by then, like one

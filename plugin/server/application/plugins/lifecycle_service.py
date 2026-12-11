@@ -10,9 +10,11 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
     import tomli as tomllib  # type: ignore[no-redef]
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar, Token
 from functools import partial
 from dataclasses import dataclass
 from pathlib import Path
+from types import TracebackType
 from typing import Any, Protocol, runtime_checkable
 
 from fastapi import HTTPException
@@ -133,10 +135,92 @@ def create_plugin_host(
     *, plugin_id: str, entry_point: str, config_path: Path, source_only: bool = False
 ) -> PluginHostContract:
     from plugin.core.host import PluginProcessHost
+    from plugin.core.shared_host import SharedPluginHost, get_shared_host_manager
+    from plugin.server.application.runtime.tenant_planner import (
+        get_cached_capability_report_sync,
+        get_tenant_planner,
+        resolve_effective_plugin_config_sync,
+    )
 
+    bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
+    effective_conf: dict[str, Any] | None = None
+    config_resolution_failed = False
+    try:
+        effective_conf = resolve_effective_plugin_config_sync(plugin_id, config_path)
+    except Exception as exc:
+        logger.warning(
+            "Failed to resolve effective runtime config for '{}' during placement ({}); failing closed to dedicated",
+            plugin_id,
+            type(exc).__name__,
+        )
+        config_resolution_failed = True
+    capability_report = get_cached_capability_report_sync(
+        plugin_id,
+        config_path,
+        verify_revision=True,
+    )
+    placement = get_tenant_planner().resolve_placement(
+        plugin_id,
+        config_path,
+        source_only=source_only,
+        conf=effective_conf,
+        config_resolution_failed=config_resolution_failed,
+        vendor_key=bound_vendor_key,
+        capability_report=capability_report,
+        pool_member_counts=get_shared_host_manager().pool_member_counts(),
+    )
+    if placement.isolation_mode == "shared" and placement.pool_id:
+        return SharedPluginHost(
+            plugin_id,
+            entry_point,
+            config_path,
+            pool_id=placement.pool_id,
+            pool_instance_id=placement.pool_instance_id,
+            plugin_version=placement.eligibility.plugin_version,
+            install_channel=placement.eligibility.install_channel,
+            planned_reason_code=placement.reason_code,
+        )
     return PluginProcessHost(
         plugin_id, entry_point, config_path, source_only=source_only
     )
+
+
+async def _configure_plugin_host_before_start(
+    host: PluginHostContract,
+    *,
+    plugin_id: str,
+    bound_vendor_key: str | None,
+    conf: Mapping[str, Any],
+    pdata: Mapping[str, Any],
+) -> None:
+    """Apply vendor key, initial permissions, manifest entries, and service config before ``start()``."""
+    if bound_vendor_key is not None:
+        set_vendor_key = getattr(host, "set_vendor_key", None)
+        if callable(set_vendor_key):
+            set_vendor_key(bound_vendor_key)
+        else:
+            startup_options = getattr(host, "_startup_options", None)
+            if isinstance(startup_options, dict):
+                startup_options["vendor_key"] = bound_vendor_key
+    # The child starts with its permission snapshot, so ctx.permissions
+    # is filled before plugin code runs.
+    set_initial_permissions = getattr(host, "set_initial_permissions", None)
+    if callable(set_initial_permissions):
+        set_initial_permissions(
+            await asyncio.to_thread(permission_snapshot, plugin_id)
+        )
+    # The plugin_entry ids the effective manifest declares: the child
+    # resolves plain methods only for these (see EntryExecutor).
+    set_manifest_entry_ids = getattr(host, "set_manifest_entry_ids", None)
+    if callable(set_manifest_entry_ids):
+        set_manifest_entry_ids(_manifest_entry_ids(conf, pdata))
+    set_service_config = getattr(host, "set_service_config", None)
+    if callable(set_service_config):
+        svc_cfg = _extract_plugin_service_config(conf, pdata)
+        set_service_config(
+            enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+            websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+        )
 
 
 def scan_plugin_metadata_isolated(
@@ -1141,6 +1225,41 @@ async def _start_host_with_timeout(
 _RELOAD_ALL_BUDGET_SECONDS = env_seconds("NEKO_PLUGIN_RELOAD_ALL_BUDGET", 20.0)
 
 
+_RELOAD_SETTLED_OUTCOME: ContextVar[dict[str, Any] | None] = ContextVar(
+    "plugin_reload_settled_outcome", default=None
+)
+
+
+class capture_reload_settled_outcome:
+    """Capture a reload result settled under ``plugin_operation_lock`` even when caller-cancelled.
+
+    Implemented as a plain class rather than ``@contextmanager`` so
+    ``ServerDomainError`` (which forbids ``__traceback__`` assignment) propagates untouched.
+    """
+
+    __slots__ = ("_sink", "_token")
+
+    def __init__(self, sink: dict[str, Any]) -> None:
+        self._sink = sink
+        self._token: Token[dict[str, Any] | None] | None = None
+
+    def __enter__(self) -> dict[str, Any]:
+        self._token = _RELOAD_SETTLED_OUTCOME.set(self._sink)
+        return self._sink
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        del exc_type, exc, tb
+        if self._token is not None:
+            _RELOAD_SETTLED_OUTCOME.reset(self._token)
+            self._token = None
+        return False
+
+
 class PluginLifecycleService:
     @serialized_plugin_operation
     async def start_plugin(
@@ -1533,33 +1652,13 @@ class PluginLifecycleService:
                 current_plugin_id,
                 config_path,
             )
-            if bound_vendor_key is not None:
-                set_vendor_key = getattr(created_host, "set_vendor_key", None)
-                if callable(set_vendor_key):
-                    set_vendor_key(bound_vendor_key)
-                else:
-                    startup_options = getattr(created_host, "_startup_options", None)
-                    if isinstance(startup_options, dict):
-                        startup_options["vendor_key"] = bound_vendor_key
-            # The child starts with its permission snapshot, so ctx.permissions
-            # is filled before plugin code runs.
-            set_initial_permissions = getattr(created_host, "set_initial_permissions", None)
-            if callable(set_initial_permissions):
-                set_initial_permissions(
-                    await asyncio.to_thread(permission_snapshot, current_plugin_id)
-                )
-            # The plugin_entry ids the effective manifest declares: the child
-            # resolves plain methods only for these (see EntryExecutor).
-            set_manifest_entry_ids = getattr(created_host, "set_manifest_entry_ids", None)
-            if callable(set_manifest_entry_ids):
-                set_manifest_entry_ids(_manifest_entry_ids(conf, pdata))
-            set_service_config = getattr(created_host, "set_service_config", None)
-            if callable(set_service_config):
-                svc_cfg = _extract_plugin_service_config(conf, pdata)
-                set_service_config(
-                    enabled=bool(svc_cfg and svc_cfg.get("enabled")),
-                    websocket=bool(svc_cfg and svc_cfg.get("websocket")),
-                )
+            await _configure_plugin_host_before_start(
+                created_host,
+                plugin_id=current_plugin_id,
+                bound_vendor_key=bound_vendor_key,
+                conf=conf,
+                pdata=pdata,
+            )
 
             dependencies = _parse_plugin_dependencies(conf, logger, current_plugin_id)
             for dep in dependencies:
@@ -1665,12 +1764,123 @@ class PluginLifecycleService:
                     floor=_MIN_CLAMPED_START_TIMEOUT,
                 )
 
-            startup_result = await _start_host_with_timeout(
-                plugin_id=current_plugin_id,
-                host_obj=host_obj,
-                startup_timeout=startup_timeout_value,
-                startup_failure=startup_failure_policy,
-            )
+            try:
+                startup_result = await _start_host_with_timeout(
+                    plugin_id=current_plugin_id,
+                    host_obj=host_obj,
+                    startup_timeout=startup_timeout_value,
+                    startup_failure=startup_failure_policy,
+                )
+            except PluginLifecycleError as exc:
+                from plugin.core.shared_host import (
+                    PoolCapacityFullError,
+                    PoolUnavailableError,
+                    SharedPluginHost,
+                )
+
+                if not isinstance(exc, (PoolCapacityFullError, PoolUnavailableError)):
+                    raise
+                if isinstance(host_obj, SharedPluginHost) and not host_obj._local_resources_cleaned:
+                    try:
+                        await host_obj._shutdown_with_result(timeout=1.0)
+                    except Exception:
+                        # Retained in SharedHostManager._pending_cleanup_hosts for retry.
+                        pass
+                if isinstance(exc, PoolCapacityFullError):
+                    logger.info(
+                        "Shared pool '{}' reached capacity during concurrent startup; "
+                        "falling back plugin '{}' to dedicated host",
+                        exc.pool_id,
+                        current_plugin_id,
+                    )
+                else:
+                    logger.info(
+                        "Shared pool '{}' became unavailable ({}) during concurrent startup; "
+                        "reconciling host placement for plugin '{}'",
+                        exc.pool_id,
+                        exc.unavailable_reason,
+                        current_plugin_id,
+                    )
+                from plugin.core.host import PluginProcessHost
+
+                replanned_host: PluginHostContract | None = None
+                if (
+                    isinstance(exc, PoolUnavailableError)
+                    and exc.unavailable_reason
+                    in {
+                        "assignment_pool_changed",
+                        "assignment_override_cleared",
+                        "pool_policy_deleted",
+                        "pool_generation_changed",
+                    }
+                ):
+                    replanned_host = await asyncio.to_thread(
+                        create_plugin_host,
+                        plugin_id=current_plugin_id,
+                        entry_point=entry,
+                        config_path=config_path,
+                        source_only=project_dir is not None,
+                    )
+                if replanned_host is not None:
+                    await _configure_plugin_host_before_start(
+                        replanned_host,
+                        plugin_id=current_plugin_id,
+                        bound_vendor_key=bound_vendor_key,
+                        conf=conf,
+                        pdata=pdata,
+                    )
+                    host_obj = replanned_host
+                    created_host = replanned_host
+                    if start_deadline is not None and startup_timeout_value is not None:
+                        startup_timeout_value = _clamp_step_timeout(
+                            startup_timeout_value,
+                            _remaining_step_budget(start_deadline),
+                            floor=_MIN_CLAMPED_START_TIMEOUT,
+                        )
+                    try:
+                        startup_result = await _start_host_with_timeout(
+                            plugin_id=current_plugin_id,
+                            host_obj=host_obj,
+                            startup_timeout=startup_timeout_value,
+                            startup_failure=startup_failure_policy,
+                        )
+                    except PluginLifecycleError as replan_exc:
+                        if not isinstance(replan_exc, (PoolCapacityFullError, PoolUnavailableError)):
+                            raise
+                        if isinstance(host_obj, SharedPluginHost) and not host_obj._local_resources_cleaned:
+                            try:
+                                await host_obj._shutdown_with_result(timeout=1.0)
+                            except Exception:
+                                pass
+                        replanned_host = None
+                if replanned_host is None:
+                    fallback_host: PluginHostContract = PluginProcessHost(
+                        current_plugin_id,
+                        entry,
+                        config_path,
+                        source_only=project_dir is not None,
+                    )
+                    await _configure_plugin_host_before_start(
+                        fallback_host,
+                        plugin_id=current_plugin_id,
+                        bound_vendor_key=bound_vendor_key,
+                        conf=conf,
+                        pdata=pdata,
+                    )
+                    host_obj = fallback_host
+                    created_host = fallback_host
+                    if start_deadline is not None and startup_timeout_value is not None:
+                        startup_timeout_value = _clamp_step_timeout(
+                            startup_timeout_value,
+                            _remaining_step_budget(start_deadline),
+                            floor=_MIN_CLAMPED_START_TIMEOUT,
+                        )
+                    startup_result = await _start_host_with_timeout(
+                        plugin_id=current_plugin_id,
+                        host_obj=host_obj,
+                        startup_timeout=startup_timeout_value,
+                        startup_failure=startup_failure_policy,
+                    )
             startup_error = _extract_startup_error(startup_result)
             startup_degraded = bool(startup_error) and startup_failure_policy == "warn"
 
@@ -2220,6 +2430,8 @@ class PluginLifecycleService:
         *,
         only_if_running: bool = False,
         skip_in_development: bool = False,
+        only_if_in_pool: str | None = None,
+        expected_host_instance_id: str | None = None,
     ) -> dict[str, object]:
         """Restart a plugin (stop + start). When ``only_if_running`` is set, a
         plugin that is no longer running is left stopped instead of started.
@@ -2232,7 +2444,36 @@ class PluginLifecycleService:
         but a user may have stopped the plugin before this recheck. Without the parameter,
         reload's start phase would restart it and persist autostart intent, silently turning a code change into
         a change to the user's startup intent.
+
+        ``only_if_in_pool`` serves shared-pool deletion: re-verifies under the
+        plugin lifecycle lock that the running plugin is still hosted in the
+        deleted pool, skipping reload if a concurrent migration already moved it.
+
+        ``expected_host_instance_id`` serves shared-host crash/recycle/demotion
+        recovery callbacks: skips reloading if the faulting host instance has
+        already been replaced before the recovery callback acquired the lock.
         """
+        result = await self._reload_plugin_locked(
+            plugin_id,
+            only_if_running=only_if_running,
+            skip_in_development=skip_in_development,
+            only_if_in_pool=only_if_in_pool,
+            expected_host_instance_id=expected_host_instance_id,
+        )
+        sink = _RELOAD_SETTLED_OUTCOME.get()
+        if sink is not None:
+            sink["result"] = result
+        return result
+
+    async def _reload_plugin_locked(
+        self,
+        plugin_id: str,
+        *,
+        only_if_running: bool = False,
+        skip_in_development: bool = False,
+        only_if_in_pool: str | None = None,
+        expected_host_instance_id: str | None = None,
+    ) -> dict[str, object]:
         from plugin.server.application.plugin_project_commands import require_plugin_project_available
 
         await asyncio.to_thread(require_plugin_project_available, plugin_id)
@@ -2253,6 +2494,53 @@ class PluginLifecycleService:
         await _preflight_project_source(plugin_id)
 
         is_running = await asyncio.to_thread(_plugin_is_running_sync, plugin_id)
+        if expected_host_instance_id is not None:
+            if not is_running:
+                _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+                return {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "skipped": True,
+                    "reason": "host_replaced",
+                    "message": "Plugin host was already stopped or replaced before recovery ran",
+                }
+
+            def _host_matches_instance_sync() -> bool:
+                with state.acquire_plugin_hosts_read_lock():
+                    cur_host = state.plugin_hosts.get(plugin_id)
+                if cur_host is None:
+                    return False
+                return getattr(cur_host, "_host_instance_id", None) == expected_host_instance_id
+
+            if not await asyncio.to_thread(_host_matches_instance_sync):
+                _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+                return {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "skipped": True,
+                    "reason": "host_replaced",
+                    "message": "Plugin host was already replaced before recovery ran",
+                }
+        if only_if_in_pool is not None and is_running:
+            def _host_in_pool_sync() -> bool:
+                with state.acquire_plugin_hosts_read_lock():
+                    cur_host = state.plugin_hosts.get(plugin_id)
+                if cur_host is None:
+                    return True
+                return (
+                    getattr(cur_host, "isolation_mode", None) == "shared"
+                    and getattr(cur_host, "pool_id", None) == only_if_in_pool
+                )
+
+            if not await asyncio.to_thread(_host_in_pool_sync):
+                _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+                return {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "skipped": True,
+                    "reason": "pool_changed",
+                    "message": f"Plugin is no longer hosted in pool '{only_if_in_pool}'",
+                }
         if is_running:
             try:
                 await self.stop_plugin(plugin_id)

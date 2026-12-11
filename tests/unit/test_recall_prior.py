@@ -333,6 +333,8 @@ async def test_a_group_recall_shows_only_that_groups_own_prior(tmp_path):
                  subject_kind="group_chat"),
         _retired("group_a", "群里原先说周五去杭州", "new", at="2026-03-10T21:00:00",
                  **GROUP_A.as_entry_fields()),
+        _retired("group_a", "另一个群在同编号下留下的旧措辞", "new", at="2026-03-10T23:00:00",
+                 **GROUP_B.as_entry_fields()),
     ]
     # Both groups are readable by this call: the other group's line passes the
     # scope filter and still is not this entry's history.

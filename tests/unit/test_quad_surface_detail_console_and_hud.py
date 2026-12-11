@@ -751,6 +751,15 @@ async def test_agent_router_dashboard_deeplink_whitelist(monkeypatch: pytest.Mon
             assert parsed5.path == "/ui/familiars/space"
             assert parse_qs(parsed5.query) == {"tab": ["familiars"]}
 
+        # The knowledge base opens on its own page; what the opener adds to the link comes along.
+        knowledge = await client.get(
+            "/api/agent/user_plugin/dashboard",
+            params={"page": "knowledge", "v": "7", "yui_opener_origin": "http://127.0.0.1:48911", "tab": "diff"},
+        )
+        parsed_knowledge = urlparse(knowledge.headers["location"])
+        assert parsed_knowledge.path == "/ui/knowledge"
+        assert parse_qs(parsed_knowledge.query) == {"v": ["7"], "yui_opener_origin": ["http://127.0.0.1:48911"]}
+
         # Behind reverse proxy uses relative /ui path.
         monkeypatch.setenv("NEKO_BEHIND_PROXY", "1")
         r6 = await client.get(

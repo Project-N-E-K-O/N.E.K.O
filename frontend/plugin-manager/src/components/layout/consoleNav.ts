@@ -9,8 +9,9 @@
  * leads to) is opened from that entry and shows no head and tabs of the entry.
  */
 import { computed, inject } from 'vue'
-import type { ComputedRef, InjectionKey } from 'vue'
+import type { ComputedRef, InjectionKey, Ref } from 'vue'
 import type { LocationQuery, RouteMeta, RouteRecordNameGeneric } from 'vue-router'
+import { SETTINGS_ADVANCED_PATH, SETTINGS_PATH } from '@/components/settings/cards'
 
 export type SectionId = 'familiars' | 'plugins' | 'knowledge' | 'settings' | 'developer'
 export type NavIconName = 'cat' | 'puzzle' | 'book' | 'gear' | 'flask'
@@ -34,10 +35,16 @@ export interface ConsoleSection {
   guideId?: string
 }
 
-/** The runtime page's tabs that are settings, in the order shown. */
-export const SETTINGS_RUNTIME_TABS = ['builtin', 'permissions', 'roles', 'window', 'channels', 'places', 'settings'] as const
-/** The runtime page's tab that belongs to the familiars. The rest (the runtime itself, its plugins) are the developer center's. */
+/** The runtime page's tab that belongs to the familiars. The rest (the runtime itself, its plugins) are the developer
+ * center's; the ones that were settings are cards of the settings' pages now (components/settings/cards.ts). */
 export const FAMILIARS_RUNTIME_TAB = 'cron'
+
+/** The knowledge base's tabs, one page (`?tab=`, the first one without). */
+export const KNOWLEDGE_TABS = [
+  { id: 'overview', label: 'knowledge.tabOverview' },
+  { id: 'entries', label: 'knowledge.tabCatalog' },
+  { id: 'packs', label: 'knowledge.tabPacks' },
+] as const
 
 const runtimeTab = (id: string) => `/familiars/runtime?tab=${id}`
 
@@ -61,13 +68,13 @@ export const SECTIONS: readonly ConsoleSection[] = [
   },
   {
     id: 'knowledge', label: 'nav.knowledge', icon: 'book', to: '/knowledge',
-    tabs: [{ id: 'knowledge', label: 'nav.knowledge', to: '/knowledge' }],
+    tabs: KNOWLEDGE_TABS.map(({ id, label }, index) => ({ id, label, to: index ? `/knowledge?tab=${id}` : '/knowledge' })),
   },
   {
-    id: 'settings', label: 'nav.settings', icon: 'gear', to: runtimeTab(SETTINGS_RUNTIME_TABS[0]),
+    id: 'settings', label: 'nav.settings', icon: 'gear', to: SETTINGS_PATH,
     tabs: [
-      ...SETTINGS_RUNTIME_TABS.map((id) => ({ id, label: `power.runtime.tabs.${id}`, to: runtimeTab(id) })),
-      { id: 'mcp', label: 'power.nav.mcp', to: '/familiars/mcp' },
+      { id: 'common', label: 'console.settingsCommon', to: SETTINGS_PATH },
+      { id: 'advanced', label: 'console.settingsAdvanced', to: SETTINGS_ADVANCED_PATH },
     ],
   },
   {
@@ -88,18 +95,21 @@ export interface ConsolePlace {
 /** What of a route the console's place is read from (a loaded route or one only resolved). */
 export type RouteLike = { name?: RouteRecordNameGeneric | null; path: string; query: LocationQuery; meta: RouteMeta }
 
-const queryTab = (route: RouteLike) => {
+const queryTab = (route: RouteLike, fallback: string) => {
   const tab = route.query.tab
-  return typeof tab === 'string' && tab ? tab : 'runtime'
+  return typeof tab === 'string' && tab ? tab : fallback
 }
 
 export function placeOf(route: RouteLike): ConsolePlace {
-  // One page, three entries: its tabs are spread over the familiars, the settings and the developer center.
+  // One page, two entries: the schedule is the familiars', the rest the developer center's.
   if (route.name === 'FamiliarRuntime') {
-    const tab = queryTab(route)
+    const tab = queryTab(route, 'runtime')
     if (tab === FAMILIARS_RUNTIME_TAB) return { section: 'familiars', tab }
-    if ((SETTINGS_RUNTIME_TABS as readonly string[]).includes(tab)) return { section: 'settings', tab }
     return { section: 'developer', tab: null }
+  }
+  if (route.name === 'KnowledgeManager') {
+    const tab = queryTab(route, KNOWLEDGE_TABS[0].id)
+    return { section: 'knowledge', tab: KNOWLEDGE_TABS.some(({ id }) => id === tab) ? tab : KNOWLEDGE_TABS[0].id }
   }
   const section = SECTIONS.find((entry) => entry.id === route.meta.section)
   if (!section) return { section: null, tab: null }
@@ -127,4 +137,19 @@ export function useConsolePlace(): ComputedRef<ConsolePlace> | null {
 export function useConsoleEmbedded(): ComputedRef<boolean> {
   const place = useConsolePlace()
   return computed(() => !!place?.value.tab)
+}
+
+/**
+ * What a page puts in its entry's head: the line on where things stand (null: the entry's own),
+ * and the place for its buttons (a page teleports them there).
+ */
+export interface ConsoleHead {
+  status: Ref<string | null>
+  actions: Ref<HTMLElement | null>
+}
+export const CONSOLE_HEAD: InjectionKey<ConsoleHead> = Symbol('console head')
+
+/** The head the page is under, or null outside the console's shell (a test mounting the page alone). */
+export function useConsoleHead(): ConsoleHead | null {
+  return inject(CONSOLE_HEAD, null)
 }

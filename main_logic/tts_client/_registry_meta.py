@@ -70,7 +70,7 @@ TTS_PROVIDER_REGISTRY: dict[str, TTSProviderMeta] = {
         output_streaming=True,
         client_sentence_split=False,
         audio_format="WAV 24kHz → resample 48kHz",
-        notes="tts.text.delta 逐片发送；每个 speech_id 重建连接",
+        notes="stepaudio-3-tts；tts.text.delta 逐片发送；每个 speech_id 重建连接",
     ),
     "qwen": TTSProviderMeta(
         name="qwen",

@@ -20,19 +20,21 @@ describe('where each page of the console sits', () => {
       '/market': ['plugins', 'market'],
       '/plugins/_privacy': ['plugins', 'privacy'],
       '/plugins/demo?tab=config': ['plugins', null],
-      '/knowledge': ['knowledge', 'knowledge'],
-      '/familiars/runtime?tab=builtin': ['settings', 'builtin'],
-      '/familiars/runtime?tab=permissions': ['settings', 'permissions'],
-      '/familiars/runtime?tab=roles': ['settings', 'roles'],
-      '/familiars/runtime?tab=window': ['settings', 'window'],
-      '/familiars/runtime?tab=channels': ['settings', 'channels'],
-      '/familiars/runtime?tab=places': ['settings', 'places'],
-      '/familiars/runtime?tab=settings': ['settings', 'settings'],
-      '/familiars/mcp': ['settings', 'mcp'],
+      '/knowledge': ['knowledge', 'overview'],
+      '/knowledge?v=7&yui_opener_origin=http%3A%2F%2F127.0.0.1': ['knowledge', 'overview'],
+      '/knowledge?tab=entries': ['knowledge', 'entries'],
+      '/knowledge?tab=packs': ['knowledge', 'packs'],
+      '/knowledge?tab=unheard-of': ['knowledge', 'overview'],
+      '/knowledge/diagnostics': ['knowledge', null],
+      '/settings': ['settings', 'common'],
+      '/settings#permissions': ['settings', 'common'],
+      '/settings/advanced': ['settings', 'advanced'],
+      '/settings/advanced#tools': ['settings', 'advanced'],
       // The runtime itself and its plugins are the developer center's ("second runtime").
       '/familiars/runtime': ['developer', null],
       '/familiars/runtime?tab=plugins': ['developer', null],
       '/dev': ['developer', 'developer'],
+      '/dev/plugin/demo?tab=logs': ['developer', null],
       '/plugins/_overview': ['developer', null],
       '/plugins/_forge': ['developer', null],
       '/runs': ['developer', null],
@@ -73,12 +75,14 @@ describe('where each page of the console sits', () => {
   })
 
   it('swaps whole pages between entries and between pages opened from them, not between the tabs of one', () => {
-    expect(pageKeyOf(router.resolve('/familiars/runtime?tab=builtin'))).toBe(pageKeyOf(router.resolve('/familiars/mcp')))
+    expect(pageKeyOf(router.resolve('/settings'))).toBe(pageKeyOf(router.resolve('/settings/advanced')))
     expect(pageKeyOf(router.resolve('/'))).toBe(pageKeyOf(router.resolve('/familiars/runtime?tab=cron')))
-    expect(pageKeyOf(router.resolve('/familiars/runtime?tab=cron'))).not.toBe(pageKeyOf(router.resolve('/familiars/runtime?tab=builtin')))
+    expect(pageKeyOf(router.resolve('/familiars/runtime?tab=cron'))).not.toBe(pageKeyOf(router.resolve('/settings')))
     expect(pageKeyOf(router.resolve('/plugins'))).not.toBe(pageKeyOf(router.resolve('/plugins/demo')))
     expect(pageKeyOf(router.resolve('/plugins/demo'))).not.toBe(pageKeyOf(router.resolve('/plugins/other')))
     expect(pageKeyOf(router.resolve('/plugins/demo?tab=config'))).toBe(pageKeyOf(router.resolve('/plugins/demo?tab=logs')))
+    expect(pageKeyOf(router.resolve('/knowledge'))).toBe(pageKeyOf(router.resolve('/knowledge?tab=packs')))
+    expect(pageKeyOf(router.resolve('/knowledge'))).not.toBe(pageKeyOf(router.resolve('/knowledge/diagnostics')))
     expect(pageKeyOf(router.resolve('/dev'))).not.toBe(pageKeyOf(router.resolve('/runs')))
   })
 })
