@@ -380,12 +380,20 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
             page.reload()
             page.wait_for_function(MODEL_READY, arg=selected, timeout=60000)
             assert shared_expression in page.evaluate("window.live2dManager.emotionMapping.expressions['常驻']")
+            preview = page.evaluate_handle('window.live2dManager.currentModel')
+            assert shared_expression in page.evaluate('window.live2dManager.persistentExpressionNames')
             row = page.locator('#persistent-list .persistent-item').filter(has_text='workshop-smile')
             with page.expect_response(mapping_write) as removed:
                 row.locator('button').click()
             assert removed.value.ok and removed.value.json()['success'], removed.value.text()
             assert shared_expression not in json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
             assert (item / 'A.model3.json').read_text() == '{}'
+            # The list has been saved. Verify that the same live preview also releases the last expression.
+            page.wait_for_function("window.live2dManager.emotionMapping.expressions['常驻']?.length === 0")
+            assert page.evaluate('window.live2dManager.collectPersistentExpressionFiles()') == []
+            page.wait_for_function('''() => window.live2dManager.persistentExpressionNames.length === 0
+                && Object.keys(window.live2dManager.persistentExpressionParamsByName).length === 0''')
+            assert page.evaluate('model => window.live2dManager.currentModel === model', preview)
             # The character profile updates only the idle motion against the saved entry.
             endpoint = url + '/api/characters/catgirl/l2d/' + quote(NAME)
             partial = page.request.put(endpoint, data={'live2d_idle_animation': shared_motion, 'apply_runtime': False})

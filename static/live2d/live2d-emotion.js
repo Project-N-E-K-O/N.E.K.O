@@ -2435,21 +2435,17 @@ Live2DManager.prototype.syncEmotionMappingWithServer = async function(options = 
 
 // ========== 常驻表情：实现 ==========
 Live2DManager.prototype.collectPersistentExpressionFiles = function() {
-    // 1) EmotionMapping.expressions.常驻
-    const filesFromMapping = (this.emotionMapping && this.emotionMapping.expressions && this.emotionMapping.expressions['常驻']) || [];
+    const mapped = this.emotionMapping?.expressions?.['常驻'];
+    // 显式空数组表示已清空常驻表情，预览模型仍可能保留此前加载的别名。
+    if (typeof mapped === 'string') return mapped ? [mapped] : [];
+    if (mapped !== undefined) return Array.isArray(mapped) ? [...new Set(mapped)] : [];
 
-    // 2) 兼容：从 FileReferences.Expressions 里按前缀 "常驻_" 推导
-    let filesFromRefs = [];
-    if ((!filesFromMapping || filesFromMapping.length === 0) && this.fileReferences && Array.isArray(this.fileReferences.Expressions)) {
-        filesFromRefs = this.fileReferences.Expressions
-            .filter(e => (e.Name || '').startsWith('常驻_'))
-            .map(e => e.File)
-            .filter(Boolean);
-    }
-
-    const all = [...filesFromMapping, ...filesFromRefs];
-    // 去重
-    return Array.from(new Set(all));
+    // 旧模型未配置常驻分组时，从作者声明的名称推导。
+    const refs = this.fileReferences?.Expressions;
+    if (!Array.isArray(refs)) return [];
+    const files = refs.filter(ref => typeof ref?.Name === 'string' && ref.Name.startsWith('常驻_'))
+        .map(ref => ref.File).filter(Boolean);
+    return [...new Set(files)];
 };
 
 Live2DManager.prototype.setupPersistentExpressions = async function() {
