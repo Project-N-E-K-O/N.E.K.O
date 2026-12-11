@@ -84,7 +84,7 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // build time into virtual:neko-floatbar.js and loaded as its own ~13.0 KB
   // chunk right after mount, so the entry above only grows by the import
   // itself), and to 995_000 / 138_000 with the colony canvas on the home page
-  // (~990.2 KB JS / ~135.0 KB CSS measured, +12.3 KB / +8.1 KB over main at
+  // (~992.1 KB JS / ~135.0 KB CSS measured, +14.2 KB / +8.1 KB over main at
   // 977.9 / 126.9 KB after #4742: the layout that draws the colony standing
   // still on the first screen (hexagonal cells, relaxation, pads), its words
   // in the two packs, and the canvas's and the question bubble's styles; the

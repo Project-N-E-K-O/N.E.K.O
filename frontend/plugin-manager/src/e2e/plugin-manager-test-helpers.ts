@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // Where playwright.boot.config.ts serves the built app (NEKO_E2E_PORT: another port, where two runs share a machine).
-export const PREVIEW_ORIGIN = `http://127.0.0.1:${Number(process.env.NEKO_E2E_PORT) || 4173}`
+export const PREVIEW_ORIGIN = new URL(`http://127.0.0.1:${Number(process.env.NEKO_E2E_PORT) || 4173}`).origin
 
 // The plugin list's API (GET /plugins?…). Matched on the path: a URL glob ending in "plugins?*"
 // would also answer the page /ui/plugins?tab=… itself with JSON.
