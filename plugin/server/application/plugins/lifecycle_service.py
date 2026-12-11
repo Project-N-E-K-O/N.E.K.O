@@ -1338,6 +1338,7 @@ class PluginLifecycleService:
         start_deadline: float | None = None,
         operation_scope: _HeldPluginOperationLock | None = None,
         _waking_chain: frozenset[str] = frozenset(),
+        _attempted_standby_providers: set[str] | None = None,
     ) -> dict[str, object]:
         """Start under a caller-owned operation lock without reacquiring it.
 
@@ -1716,21 +1717,34 @@ class PluginLifecycleService:
             )
 
             dependencies = _parse_plugin_dependencies(conf, logger, current_plugin_id)
-            if dependencies:
+            unsatisfied_dependencies: list[tuple[Any, str]] = []
+            for dep in dependencies:
+                satisfied, error_message = _check_plugin_dependency(dep, logger, current_plugin_id)
+                if not satisfied:
+                    unsatisfied_dependencies.append((dep, error_message))
+
+            if unsatisfied_dependencies:
                 from plugin.server.application.plugins.consent_service import denied_plugin_ids
                 from plugin.server.application.runtime.lazy_activation_service import (
                     get_lazy_activation_service,
                 )
 
                 lazy_service = get_lazy_activation_service()
+                unsatisfied_only = [dep for dep, _msg in unsatisfied_dependencies]
                 standby_dep_providers = await asyncio.to_thread(
                     lazy_service._resolve_standby_dependency_providers_sync,
                     current_plugin_id,
-                    root_dependencies=dependencies,
+                    root_dependencies=unsatisfied_only,
                 )
                 next_waking_chain = _waking_chain | {current_plugin_id}
+                attempted_providers = (
+                    _attempted_standby_providers
+                    if _attempted_standby_providers is not None
+                    else set()
+                )
+                woke_any_provider = False
                 for prov_id in standby_dep_providers:
-                    if prov_id in next_waking_chain:
+                    if prov_id in next_waking_chain or prov_id in attempted_providers:
                         continue
                     prov_host = await asyncio.to_thread(_get_plugin_host_sync, prov_id)
                     if (
@@ -1749,6 +1763,7 @@ class PluginLifecycleService:
                         allow_freezing_host=True,
                     ):
                         continue
+                    attempted_providers.add(prov_id)
                     logger.info(
                         "Waking standby dependency '{}' while starting '{}'",
                         prov_id,
@@ -1762,6 +1777,7 @@ class PluginLifecycleService:
                             start_deadline=start_deadline,
                             operation_scope=operation_scope,
                             _waking_chain=next_waking_chain,
+                            _attempted_standby_providers=attempted_providers,
                         )
                     except asyncio.CancelledError:
                         raise
@@ -1774,17 +1790,21 @@ class PluginLifecycleService:
                         )
                     else:
                         lazy_service.record_standby_wake_completed(prov_id)
+                        woke_any_provider = True
 
-            for dep in dependencies:
-                satisfied, error_message = _check_plugin_dependency(dep, logger, current_plugin_id)
-                if not satisfied:
-                    raise _to_domain_error(
-                        code="PLUGIN_DEPENDENCY_CHECK_FAILED",
-                        message=f"Plugin dependency check failed for plugin '{current_plugin_id}': {error_message}",
-                        status_code=400,
-                        plugin_id=current_plugin_id,
-                        error_type="DependencyCheckFailed",
-                    )
+                for dep, initial_error in unsatisfied_dependencies:
+                    if woke_any_provider:
+                        satisfied, error_message = _check_plugin_dependency(dep, logger, current_plugin_id)
+                    else:
+                        satisfied, error_message = False, initial_error
+                    if not satisfied:
+                        raise _to_domain_error(
+                            code="PLUGIN_DEPENDENCY_CHECK_FAILED",
+                            message=f"Plugin dependency check failed for plugin '{current_plugin_id}': {error_message}",
+                            status_code=400,
+                            plugin_id=current_plugin_id,
+                            error_type="DependencyCheckFailed",
+                        )
 
             # Obtain metadata **before** starting the host: read packaged metadata directly when present;
             # otherwise spawn an isolated worker to import it.

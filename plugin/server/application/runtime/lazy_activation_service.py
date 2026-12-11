@@ -573,7 +573,7 @@ class LazyActivationService:
         self._wake_counts: dict[str, int] = {}
 
         self._wake_inflight: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]]]] = {}
-        self._wake_waiting_on: dict[str, set[str]] = {}
+        self._wake_waiting_on: dict[str, dict[int, set[str]]] = {}
         self._warm_trigger_tasks: set[asyncio.Task[Any]] = set()
         self._sweep_task: asyncio.Task[None] | None = None
         self._sweep_stop: asyncio.Event | None = None
@@ -792,8 +792,7 @@ class LazyActivationService:
         async def _maybe_warm() -> None:
             try:
                 needed = await asyncio.to_thread(self.has_enabled_dedicated_on_demand_plugins_sync)
-                if needed:
-                    await pool.ensure_warm(target_size=1)
+                await pool.ensure_warm(target_size=1 if needed else 0)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -820,16 +819,21 @@ class LazyActivationService:
                 if cur in seen:
                     continue
                 seen.add(cur)
-                stack.extend(self._wake_waiting_on.get(cur, ()))
+                for targets in self._wake_waiting_on.get(cur, {}).values():
+                    stack.extend(targets)
         return False
 
     def record_standby_wake_completed(self, plugin_id: str) -> None:
-        """Update standby wake counters and trigger standby shell warm after a wake."""
+        """Update standby wake counters and trigger standby shell warm after a wake.
+
+        Manual-stop flags are cleared inside ``PluginLifecycleService`` under the
+        operation lock, so this post-lock helper deliberately does not clear
+        ``_manually_stopped`` (avoiding races with a stop issued right after wake).
+        """
         pid = str(plugin_id or "").strip()
         if not pid:
             return
         with self._state_lock:
-            self._manually_stopped.discard(pid)
             self._scheduled_wakes.pop(pid, None)
             self._last_freeze_veto.pop(pid, None)
             self._wake_counts[pid] = self._wake_counts.get(pid, 0) + 1
@@ -1024,7 +1028,11 @@ class LazyActivationService:
                 for key, (entry_loop, entry_task) in list(self._wake_inflight.items()):
                     if entry_loop.is_closed() or not entry_loop.is_running() or entry_task.done():
                         self._wake_inflight.pop(key, None)
-                        self._wake_waiting_on.pop(key, None)
+                        by_task = self._wake_waiting_on.get(key)
+                        if by_task is not None:
+                            by_task.pop(id(entry_task), None)
+                            if not by_task:
+                                self._wake_waiting_on.pop(key, None)
                 existing = self._wake_inflight.get(pid)
                 if existing is not None:
                     return existing
@@ -1047,7 +1055,11 @@ class LazyActivationService:
                         cur_entry = self._wake_inflight.get(target_id)
                         if cur_entry is not None and cur_entry[1] is done_task:
                             self._wake_inflight.pop(target_id, None)
-                        self._wake_waiting_on.pop(target_id, None)
+                        by_task = self._wake_waiting_on.get(target_id)
+                        if by_task is not None:
+                            by_task.pop(id(done_task), None)
+                            if not by_task:
+                                self._wake_waiting_on.pop(target_id, None)
                     if not done_task.cancelled():
                         try:
                             done_task.exception()
@@ -1073,7 +1085,11 @@ class LazyActivationService:
                     cur_entry = self._wake_inflight.get(pid)
                     if cur_entry is not None and cur_entry[1] is task:
                         self._wake_inflight.pop(pid, None)
-                        self._wake_waiting_on.pop(pid, None)
+                    by_task = self._wake_waiting_on.get(pid)
+                    if by_task is not None:
+                        by_task.pop(id(task), None)
+                        if not by_task:
+                            self._wake_waiting_on.pop(pid, None)
                 owner_loop, task = _get_or_create_wake_task()
                 if owner_loop is cur_loop:
                     wait_target = asyncio.shield(task)
@@ -1150,9 +1166,9 @@ class LazyActivationService:
             plugin_id,
         )
         next_chain = _waking_chain | {plugin_id}
+        cur_task = asyncio.current_task()
+        cur_task_id = id(cur_task) if cur_task is not None else 0
         for prov_id in dep_providers:
-            if prov_id in next_chain or self._would_create_wake_cycle(plugin_id, prov_id):
-                continue
             if self.is_manually_stopped(plugin_id) or self.get_stop_generation(plugin_id) != expected_stop_gen:
                 raise ServerDomainError(
                     code="PLUGIN_STOPPED",
@@ -1161,8 +1177,10 @@ class LazyActivationService:
                     details={"plugin_id": plugin_id},
                 )
             with self._state_lock:
-                waiters = self._wake_waiting_on.setdefault(plugin_id, set())
-                waiters.add(prov_id)
+                if prov_id in next_chain or self._would_create_wake_cycle(plugin_id, prov_id):
+                    continue
+                task_edges = self._wake_waiting_on.setdefault(plugin_id, {})
+                task_edges.setdefault(cur_task_id, set()).add(prov_id)
             try:
                 await self.ensure_awake(
                     prov_id,
@@ -1180,9 +1198,15 @@ class LazyActivationService:
                 )
             finally:
                 with self._state_lock:
-                    cur_waiters = self._wake_waiting_on.get(plugin_id)
-                    if cur_waiters is not None:
-                        cur_waiters.discard(prov_id)
+                    by_task = self._wake_waiting_on.get(plugin_id)
+                    if by_task is not None:
+                        cur_waiters = by_task.get(cur_task_id)
+                        if cur_waiters is not None:
+                            cur_waiters.discard(prov_id)
+                            if not cur_waiters:
+                                by_task.pop(cur_task_id, None)
+                        if not by_task:
+                            self._wake_waiting_on.pop(plugin_id, None)
 
         from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
 
@@ -1422,12 +1446,15 @@ class LazyActivationService:
             if did_freeze:
                 frozen.append(pid)
 
-        # Periodically prune TTL-expired standby shells and replenish if needed.
+        # Periodically retire unneeded/expired standby shells and replenish when needed.
         try:
             from plugin.core.standby_pool import get_standby_shell_pool
 
             pool = get_standby_shell_pool()
-            if not pool.has_ready_shell():
+            needed = await asyncio.to_thread(self.has_enabled_dedicated_on_demand_plugins_sync)
+            if not needed:
+                await pool.ensure_warm(target_size=0)
+            elif not pool.has_ready_shell():
                 self._schedule_standby_shell_warm()
         except Exception:
             pass

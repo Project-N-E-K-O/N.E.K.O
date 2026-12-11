@@ -286,15 +286,17 @@ class StandbyShellPool:
         return None
 
     async def ensure_warm(self, *, target_size: int = 1) -> int:
-        """Ensure up to ``min(target_size, max_size)`` clean shells are ready."""
-        if not is_standby_pool_env_enabled() or self._max_size <= 0:
-            return 0
-        desired = min(max(0, int(target_size)), self._max_size)
-        if desired == 0:
-            return 0
+        """Ensure up to ``min(target_size, max_size)`` clean shells are ready.
 
-        # Phase 1: prune expired/dead shells before reserving warming slots so
-        # cancellation during stale cleanup can never leak self._warming.
+        Passing ``target_size=0`` retires all idle standby shells (both expired
+        and unneeded live shells) while keeping the pool open for future use.
+        """
+        env_enabled = is_standby_pool_env_enabled() and self._max_size > 0
+        desired = min(max(0, int(target_size)), self._max_size) if env_enabled else 0
+
+        # Phase 1: prune expired/dead shells and retire any surplus above
+        # desired before reserving warming slots so cancellation during cleanup
+        # can never leak self._warming.
         stale: list[_StandbyShell] = []
         now = time.monotonic()
         with self._lock:
@@ -303,7 +305,11 @@ class StandbyShellPool:
             live: deque[_StandbyShell] = deque()
             while self._shells:
                 shell = self._shells.popleft()
-                if shell.process.is_alive() and (now - shell.created_at) < self._shell_ttl_seconds:
+                if (
+                    len(live) < desired
+                    and shell.process.is_alive()
+                    and (now - shell.created_at) < self._shell_ttl_seconds
+                ):
                     live.append(shell)
                 else:
                     stale.append(shell)
@@ -311,6 +317,9 @@ class StandbyShellPool:
 
         for dead_shell in stale:
             await asyncio.to_thread(_terminate_shell_sync, dead_shell, timeout=0.5)
+
+        if desired == 0:
+            return 0
 
         to_spawn = 0
         with self._lock:

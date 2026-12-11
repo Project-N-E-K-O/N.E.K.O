@@ -663,10 +663,14 @@ async def test_tenant_kernel_can_freeze_pumps_downlink_for_sync_and_stops_pump_o
     assert pump_events == ["start", "stop"]
     assert pump_stopped.is_set() is True
 
-    # 2. Uncooperative async hook swallowing CancelledError still stops downlink pump BEFORE returning.
+    # 2. Uncooperative async hook swallowing CancelledError still stops downlink pump BEFORE returning,
+    #    and a follow-up probe while it is still running is vetoed without spawning a concurrent hook.
     release_stubborn = asyncio.Event()
+    stubborn_calls = 0
 
     async def _stubborn_async() -> bool:
+        nonlocal stubborn_calls
+        stubborn_calls += 1
         while not release_stubborn.is_set():
             try:
                 await asyncio.sleep(5.0)
@@ -676,12 +680,43 @@ async def test_tenant_kernel_can_freeze_pumps_downlink_for_sync_and_stops_pump_o
 
     pump_events.clear()
     k_stubborn = _make_kernel(_stubborn_async)
-    assert await k_stubborn.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "dl2", "timeout": 0.2}) is True
-    assert replies[-1]["data"]["allow"] is False
-    assert "timed out" in str(replies[-1]["data"]["reason"])
-    assert pump_events == ["start", "stop"]
-    assert pump_stopped.is_set() is True
-    release_stubborn.set()
+    loop = asyncio.get_running_loop()
+    fallback_release = loop.call_later(2.0, release_stubborn.set)
+    try:
+        assert await k_stubborn.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "dl2", "timeout": 0.2}) is True
+        # Returned before the independent 2.0s fallback timer fired.
+        assert not release_stubborn.is_set()
+        assert replies[-1]["data"]["allow"] is False
+        assert "timed out" in str(replies[-1]["data"]["reason"])
+        assert pump_events == ["start", "stop"]
+        assert pump_stopped.is_set() is True
+
+        # Follow-up probe while the abandoned async hook is still running must veto cleanly.
+        assert await k_stubborn.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "dl3", "timeout": 0.2}) is True
+        assert replies[-1]["data"]["allow"] is False
+        assert "still running" in str(replies[-1]["data"]["reason"])
+        assert stubborn_calls == 1
+    finally:
+        fallback_release.cancel()
+        release_stubborn.set()
+        for _ in range(50):
+            if not k_stubborn._async_can_freeze_inflight.is_set():
+                break
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_standby_pool_ensure_warm_zero_retires_idle_shells_without_closing() -> None:
+    pool = StandbyShellPool(max_size=1)
+    try:
+        assert await pool.ensure_warm(target_size=1) == 1
+        assert pool.snapshot()["ready_count"] == 1
+        assert await pool.ensure_warm(target_size=0) == 0
+        snap = pool.snapshot()
+        assert snap["ready_count"] == 0
+        assert snap["closed"] is False
+    finally:
+        await pool.shutdown(timeout=2.0)
 
 
 

@@ -128,10 +128,16 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     saved_hosts = dict(state.plugin_hosts)
     saved_handlers = dict(state.event_handlers)
     saved_frozen = set(state.get_frozen_plugins())
+    saved_lifecycle_queue = state._lifecycle_queue
+    with state._bus_store_lock:
+        saved_lifecycle_store = list(state._lifecycle_store)
     try:
         state.plugins.clear()
         state.plugin_hosts.clear()
         state.event_handlers.clear()
+        state._lifecycle_queue = None
+        with state._bus_store_lock:
+            state._lifecycle_store.clear()
         state.invalidate_snapshot_cache()
         for pid in list(saved_frozen):
             state.unmark_plugin_frozen(pid)
@@ -144,6 +150,10 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         state.plugin_hosts.update(saved_hosts)
         state.event_handlers.clear()
         state.event_handlers.update(saved_handlers)
+        state._lifecycle_queue = saved_lifecycle_queue
+        with state._bus_store_lock:
+            state._lifecycle_store.clear()
+            state._lifecycle_store.extend(saved_lifecycle_store)
         state.invalidate_snapshot_cache()
         for pid in list(state.get_frozen_plugins()):
             state.unmark_plugin_frozen(pid)
@@ -798,8 +808,9 @@ async def test_lazy_to_lazy_dependency_wakes_provider_before_consumer_and_breaks
     assert "lazy_conflict" not in start_order
 
     # Verify cycle-breaking terminates without deadlock and propagates a
-    # simulated dependency-check error from start_plugin (real dependency-check
-    # integration is exercised by test_explicit_start_plugin_wakes_standby_dependency_provider).
+    # simulated dependency-check error from start_plugin (provider-wake
+    # ordering before _check_plugin_dependency is exercised by
+    # test_explicit_start_plugin_wakes_standby_dependency_provider).
     from plugin.server.domain.errors import ServerDomainError
 
     async def _strict_dep_start(
@@ -1537,8 +1548,51 @@ async def test_explicit_start_plugin_wakes_standby_dependency_provider(
 
     assert exc_info.value.details.get("error_type") == "_StopAfterDepCheck"
     assert woken_providers == ["standby_provider"]
-    assert dep_checked_after_wake == [True]
+    assert dep_checked_after_wake == [False, True]
     assert service._wake_counts.get("standby_provider") == 1
+
+    # Already-satisfied alternative dependency (providers = ["running_p", "standby_p"])
+    # must NOT wake the unused standby candidate.
+    alt_dir = tmp_path / "alt_consumer"
+    alt_dir.mkdir()
+    alt_cfg = alt_dir / "plugin.toml"
+    alt_cfg.write_text(
+        '[plugin]\nid = "alt_consumer"\nname = "Alt Consumer"\nversion = "1.0.0"\n'
+        'entry = "plugins.alt_consumer:AltConsumer"\n'
+        '[[plugin.dependency]]\nproviders = ["running_p", "unused_standby_p"]\nuntested = ">=0.0.0"\n'
+        '[plugin_runtime]\nenabled = true\nauto_start = false\n',
+        encoding="utf-8",
+    )
+    with state.acquire_plugins_write_lock():
+        state.plugins["running_p"] = _sample_meta("running_p", activation="always")
+        state.plugins["unused_standby_p"] = _sample_meta("unused_standby_p", activation="on_demand")
+        state.plugins["alt_consumer"] = {
+            **_sample_meta("alt_consumer", activation="always", auto_start=False),
+            "config_path": str(alt_cfg),
+            "dependencies": [{"providers": ["running_p", "unused_standby_p"]}],
+        }
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["running_p"] = _FakeHost("running_p")
+
+    woken_alt: list[str] = []
+
+    async def _wrapped_alt_start(
+        self_svc: PluginLifecycleService,
+        plugin_id: str,
+        *args: Any,
+        **kwargs: Any,
+    ) -> dict[str, object]:
+        if plugin_id == "unused_standby_p":
+            woken_alt.append(plugin_id)
+            return {"success": True, "plugin_id": plugin_id}
+        return await real_start_under_lock(self_svc, plugin_id, *args, **kwargs)
+
+    monkeypatch.setattr(PluginLifecycleService, "_start_plugin_under_lock", _wrapped_alt_start)
+    monkeypatch.setattr(lc_mod, "_check_plugin_dependency", lambda *_a, **_kw: (True, ""))
+    with pytest.raises(ServerDomainError) as exc_alt:
+        await PluginLifecycleService().start_plugin("alt_consumer", refresh_registry=False)
+    assert exc_alt.value.details.get("error_type") == "_StopAfterDepCheck"
+    assert woken_alt == []
 
 
 @pytest.mark.asyncio
@@ -1576,6 +1630,13 @@ async def test_idempotent_create_run_preserves_original_wake_headroom_and_dispat
     )
     first = await runs_manager.create_run(req, client_host="127.0.0.1")
     assert first.wake_headroom_seconds == 120.0
+
+    # Updating the run record (queued -> running) must preserve wake_headroom_seconds
+    # while keeping it excluded from external model_dump() serialization.
+    updated_rec = runs_manager._run_store.update(first.run_id, status="running")
+    assert updated_rec is not None
+    assert updated_rec.wake_headroom_seconds == 120.0
+    assert "wake_headroom_seconds" not in updated_rec.model_dump()
 
     # Mutate provider to always (apply_now=False); idempotent retry must still return 120.0.
     store.set_assignment("idem_prov", target_mode="auto", activation_mode="always")
@@ -1740,13 +1801,49 @@ async def test_scheduler_rollback_restores_atomically_replaced_override_and_cros
     assert restored.activation_mode == "on_demand"
     assert restored.idle_freeze_seconds == 120
 
+    # Rollback must degrade a concurrently deleted shared pool to auto rather than
+    # restoring a dangling pool_id reference.
+    store.create_pool(pool_id="temp_shared_pool", description="Temp")
+    prev_shared = store.set_assignment(
+        "rb_deleted_pool",
+        target_mode="shared",
+        pool_id="temp_shared_pool",
+        activation_mode="on_demand",
+    )
+    saved_new, _ = store.set_assignment_with_previous(
+        "rb_deleted_pool",
+        target_mode="dedicated",
+        activation_mode="always",
+    )
+    store.delete_pool("temp_shared_pool")
+    assert store.rollback_assignment_if_unchanged(
+        "rb_deleted_pool",
+        expected_current=saved_new,
+        restore_previous=prev_shared,
+    ) is True
+    degraded = store.policy_snapshot().user_overrides.get("rb_deleted_pool")
+    assert degraded is not None
+    assert degraded.target_mode == "auto"
+    assert degraded.pool_id is None
+    assert degraded.activation_mode == "on_demand"
+
     # Cross-loop ensure_awake must coalesce onto one in-flight wake without dropping it.
     with state.acquire_plugins_write_lock():
         state.plugins["xloop_lazy"] = _sample_meta("xloop_lazy", activation="on_demand")
 
     wake_started = threading.Event()
+    bridge_submitted = threading.Event()
     release_wake = threading.Event()
     start_count = 0
+
+    real_run_coro_threadsafe = asyncio.run_coroutine_threadsafe
+
+    def _signaling_run_coro_threadsafe(coro: Any, loop: Any):
+        fut = real_run_coro_threadsafe(coro, loop)
+        bridge_submitted.set()
+        return fut
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", _signaling_run_coro_threadsafe)
 
     async def _slow_standby_start(self_svc: Any, plugin_id: str, **_kw: Any) -> dict[str, object]:
         del self_svc
@@ -1764,7 +1861,7 @@ async def test_scheduler_rollback_restores_atomically_replaced_override_and_cros
     )
 
     primary_task = asyncio.create_task(service.ensure_awake("xloop_lazy", reason="sweep"))
-    await asyncio.to_thread(wake_started.wait, 5.0)
+    assert await asyncio.to_thread(wake_started.wait, 5.0)
 
     other_loop_result: list[dict[str, object]] = []
     other_loop_error: list[BaseException] = []
@@ -1784,8 +1881,10 @@ async def test_scheduler_rollback_restores_atomically_replaced_override_and_cros
 
     t2 = threading.Thread(target=_run_second_loop, daemon=True)
     t2.start()
-    await asyncio.sleep(0.05)
-    release_wake.set()
+    try:
+        assert await asyncio.to_thread(bridge_submitted.wait, 5.0), "cross-loop bridge did not attach in time"
+    finally:
+        release_wake.set()
     res1 = await primary_task
     await asyncio.to_thread(t2.join, 5.0)
     assert not other_loop_error, other_loop_error

@@ -274,6 +274,8 @@ class InMemoryRunStore:
                     logger.warning("Blocked illegal run transition: {} -> {} (run={})", r.status, new_status, run_id)
                     return r.model_copy(deep=True)
             data = r.model_dump()
+            if r.wake_headroom_seconds is not None and "wake_headroom_seconds" not in patch:
+                data["wake_headroom_seconds"] = r.wake_headroom_seconds
             data.update(patch)
             data["updated_at"] = float(time.time())
             nr = RunRecord.model_validate(data)

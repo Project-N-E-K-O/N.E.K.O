@@ -754,7 +754,23 @@ class TenantPolicyStore:
                 if restore_previous is None:
                     snap.user_overrides.pop(pid, None)
                 else:
-                    snap.user_overrides[pid] = copy.deepcopy(restore_previous)
+                    restored = copy.deepcopy(restore_previous)
+                    if (
+                        restored.target_mode == "shared"
+                        and restored.pool_id is not None
+                        and restored.pool_id not in snap.pools
+                    ):
+                        # Target shared pool was concurrently deleted; degrade
+                        # to auto instead of restoring a dangling pool reference.
+                        restored = replace(restored, target_mode="auto", pool_id=None)
+                        if (
+                            not restored.lock_assignment
+                            and restored.activation_mode == "auto"
+                            and restored.idle_freeze_seconds is None
+                        ):
+                            snap.user_overrides.pop(pid, None)
+                            return True
+                    snap.user_overrides[pid] = restored
                 return True
 
             return self._mutate_policy_locked(_mut, skip_if_unchanged=True, lock_deadline=deadline)

@@ -483,6 +483,7 @@ class TenantCommandKernel:
         self.unreported_exit_reason: str | None = None
         self.pending_rollback_future: Any | None = None
         self._sync_can_freeze_inflight = threading.Event()
+        self._async_can_freeze_inflight = threading.Event()
 
     def _exec_scope(self) -> AbstractContextManager[Any]:
         return self._execution_scope_fn() if self._execution_scope_fn is not None else nullcontext()
@@ -721,15 +722,24 @@ class TenantCommandKernel:
                         callable(can_freeze_fn)
                         and inspect.iscoroutinefunction(getattr(can_freeze_fn, "__call__", None))
                     )
-                    if is_coro_fn:
+                    if self._sync_can_freeze_inflight.is_set() or self._async_can_freeze_inflight.is_set():
+                        decision["allow"] = False
+                        decision["reason"] = "previous can_freeze probe is still running"
+                        raw_res = None
+                        probe_timed_out = True
+                    elif is_coro_fn:
                         async def _run_async_can_freeze() -> Any:
-                            with self._exec_scope():
-                                with self.ctx._handler_scope("lifecycle.can_freeze"):
-                                    with self._sync_scope("lifecycle.can_freeze"):
-                                        coro = can_freeze_fn()
-                                    if inspect.isawaitable(coro):
-                                        return await coro
-                                    return coro
+                            self._async_can_freeze_inflight.set()
+                            try:
+                                with self._exec_scope():
+                                    with self.ctx._handler_scope("lifecycle.can_freeze"):
+                                        with self._sync_scope("lifecycle.can_freeze"):
+                                            coro = can_freeze_fn()
+                                        if inspect.isawaitable(coro):
+                                            return await coro
+                                        return coro
+                            finally:
+                                self._async_can_freeze_inflight.clear()
 
                         async def _bounded_async_probe() -> tuple[bool, Any]:
                             probe_task: asyncio.Task[Any] = asyncio.create_task(_run_async_can_freeze())
@@ -746,11 +756,6 @@ class TenantCommandKernel:
                         else:
                             raw_res = outcome
                             probe_timed_out = False
-                    elif self._sync_can_freeze_inflight.is_set():
-                        decision["allow"] = False
-                        decision["reason"] = "previous synchronous can_freeze probe is still running"
-                        raw_res = None
-                        probe_timed_out = True
                     else:
                         async def _run_sync_can_freeze() -> Any:
                             loop = asyncio.get_running_loop()
@@ -818,9 +823,13 @@ class TenantCommandKernel:
                                     return False, None
 
                                 async def _run_returned_awaitable(awaitable_obj: Any = outcome) -> Any:
-                                    with self._exec_scope():
-                                        with self.ctx._handler_scope("lifecycle.can_freeze"):
-                                            return await awaitable_obj
+                                    self._async_can_freeze_inflight.set()
+                                    try:
+                                        with self._exec_scope():
+                                            with self.ctx._handler_scope("lifecycle.can_freeze"):
+                                                return await awaitable_obj
+                                    finally:
+                                        self._async_can_freeze_inflight.clear()
 
                                 await_task: asyncio.Task[Any] = asyncio.create_task(_run_returned_awaitable())
                                 return await self._await_within_budget_fn(await_task, remaining)
