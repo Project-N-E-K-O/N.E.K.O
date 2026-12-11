@@ -7390,12 +7390,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             // Keep the preview button's filename-based SDK bindings alongside the author's Workshop names.
+            // Shared listing paths are URL-encoded; decode the basename so touch options match
+            // workshopExpressionIndex and remain playable after a main-page reload.
             const workshop = Live2DManager.workshopModelFilesUrl(modelJsonUrl);
             const declared = modelConfig.FileReferences.Expressions;
-            const previews = currentModelFiles.expression_files.map(file => ({
-                Name: file.split('/').pop().replace('.exp3.json', ''),
-                File: workshop ? Live2DManager.workshopExpressionFile(file) : file
-            }));
+            const previews = currentModelFiles.expression_files.map(file => {
+                let base = file.split('/').pop();
+                if (file.startsWith('../')) {
+                    try { base = decodeURIComponent(base); } catch (_) {}
+                }
+                return {
+                    Name: base.replace('.exp3.json', ''),
+                    File: workshop ? Live2DManager.workshopExpressionFile(file) : file
+                };
+            });
             modelConfig.FileReferences.Expressions = workshop && Array.isArray(declared) ? previews.concat(declared) : previews;
 
             // 5. Load preferences

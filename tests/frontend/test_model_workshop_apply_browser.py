@@ -785,6 +785,77 @@ def test_workshop_expression_bindings_on_first_load(full_manager_app, tmp_path, 
             browser.close()
 
 
+def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    model_dir = item / 'Nested'
+    shutil.copytree(ROOT / 'static/mao_pro', model_dir)
+    entry = 'Nested/mao_pro.model3.json'
+    config = json.loads((item / entry).read_text())
+    config.pop('EmotionMapping', None)
+    expression = {'Type': 'Live2D Expression', 'Parameters': [{'Id': 'ParamCheek', 'Value': 0.81, 'Blend': 'Add'}]}
+    shared_encoded = '../Shared/happy%20face.exp3.json'
+    shared_file = item / 'Shared' / 'happy face.exp3.json'
+    shared_file.parent.mkdir(parents=True)
+    shared_file.write_text(json.dumps(expression))
+    config['FileReferences']['Expressions'] = [
+        {'Name': 'shared_happy', 'File': shared_encoded},
+    ]
+    (item / entry).write_text(json.dumps(config))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='steam_workshop', asset_source_id='200')
+    reserved['avatar']['live2d']['model_path'] = entry
+    reserved['touch_set'] = {'Nested': {'default': {'motions': [], 'expressions': []}}}
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.evaluate('touchPage_open()')
+            select = page.locator('.touch-config-overlay [data-hit-area-id="default"][data-type="expression"]')
+            assert select.locator('input[value="happy%20face"]').count() == 0
+            assert select.locator('input[value="happy face"]').count() == 1
+            assert select.locator('input[value="shared_happy"]').count() == 1
+            select.locator('.multiselect-header').click()
+            select.locator('input[value="happy face"]').check()
+            assert page.evaluate('saveTouchSetToServer()')
+            assert cfg.load_characters()['猫娘'][NAME]['_reserved']['touch_set']['Nested']['default']['expressions'] == ['happy face']
+            assert page.evaluate("window.live2dManager._playTouchSetAnimation('default')")
+            assert page.evaluate("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                return sdk.currentExpression && !sdk.currentExpression._destroyed;
+            }""")
+
+            page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+            assert page.evaluate("window.live2dManager._playTouchSetAnimation('default')")
+            assert page.evaluate("""() => {
+                const names = (window.live2dManager.fileReferences?.Expressions || []).map(item => item.Name);
+                return names.includes('happy face') && !names.includes('happy%20face');
+            }""")
+            assert page.evaluate("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                return sdk.currentExpression && !sdk.currentExpression._destroyed;
+            }""")
+        finally:
+            browser.close()
+
+
 @pytest.mark.parametrize('full_manager_app', ['audio'], indirect=True)
 @pytest.mark.parametrize('kind', ['live2d', 'vrm'])
 def test_imported_preview_obeys_existing_audio_mode_lock(full_manager_app, tmp_path, kind):
