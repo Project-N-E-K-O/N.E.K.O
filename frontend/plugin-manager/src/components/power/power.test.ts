@@ -856,6 +856,46 @@ describe('the built-in abilities tab', () => {
     expect(page.textContent).toContain(words.errors.stale)
   })
 
+  it('keeps what went wrong with a change when a reading begun before it is answered after', async () => {
+    api.getSwitches.mockResolvedValue(switches())
+    api.getBrowser.mockResolvedValueOnce(browser())
+    const page = await mount(BuiltinTab)
+    const reading = async () => {
+      let end!: { answer: (value: unknown) => void, fail: (reason: unknown) => void }
+      api.getBrowser.mockReturnValueOnce(new Promise((answer, fail) => { end = { answer, fail } }))
+      announcePowerFlipped(true)
+      await flush()
+      return end
+    }
+    let end = await reading()
+    api.setDeviceSwitch.mockRejectedValueOnce(refusal('stale'))
+    await click(byTest('switch-keyboard')?.querySelector('input'))
+    expect(page.textContent).toContain(words.errors.stale)
+    end.answer(browser())
+    await flush()
+    expect(page.textContent).toContain(words.errors.stale)
+    // One asked for after it, which goes well, does.
+    end = await reading()
+    end.answer(browser())
+    await flush()
+    expect(page.textContent).not.toContain(words.errors.stale)
+  })
+
+  it('shows what came of changing the browser, not what was read of it meanwhile', async () => {
+    api.getSwitches.mockResolvedValue(switches())
+    api.getBrowser.mockResolvedValueOnce(browser({ headless: true }))
+    await mount(BuiltinTab)
+    let saved!: (value: unknown) => void
+    api.setBrowser.mockReturnValueOnce(new Promise(resolve => { saved = resolve }))
+    await click(byTest('browser-headless')?.querySelector('input'))
+    api.getBrowser.mockResolvedValueOnce(browser({ headless: true }))
+    announcePowerFlipped(true)
+    await flush()
+    saved(browser({ headless: false }))
+    await flush()
+    expect(byTest('browser-headless')).toBeNull()
+  })
+
   it('has no task HUD switch when an older agent process does not tell it', async () => {
     api.getSwitches.mockResolvedValue(switches())
     api.getBrowser.mockResolvedValue(browser())
