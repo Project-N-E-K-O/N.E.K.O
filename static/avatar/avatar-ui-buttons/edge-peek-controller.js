@@ -75,6 +75,7 @@
             clearTimeout(state.cursorExpiryTimer);
             state.cursorExpiryTimer = 0;
         }
+        state.fadeUsesDesktopCursor = false;
         setFade(state, false);
     }
     function clear(button) {
@@ -156,18 +157,31 @@
         const r = art.getBoundingClientRect(); const x = event.clientX; const y = event.clientY; const m = 24;
         return x >= r.left - m && x <= r.right + m && y >= r.top - m && y <= r.bottom + m;
     }
-    function scheduleFade(state) {
-        if (global.lockedHoverFadeEnabled === false || state.fadeActive || state.fadeTimer || !state.container) return;
+    function scheduleFade(state, fromDesktop) {
+        if (global.lockedHoverFadeEnabled === false || !state.container) return;
+        if (state.fadeActive) {
+            if (fromDesktop && !state.cursorExpiryTimer) clearFadeWhenDesktopCursorExpires(state);
+            return;
+        }
+        state.fadeUsesDesktopCursor = fromDesktop;
+        if (state.fadeTimer) return;
         state.fadeTimer = setTimeout(function () {
             state.fadeTimer = 0;
             if (state.button.isConnected === false || state.container.isConnected === false ||
                 global.lockedHoverFadeEnabled === false || state.phase !== 'peeking' || !state.locked) return;
+            if (state.fadeUsesDesktopCursor && desktopCursorSampleTimeLeft() <= 0) return;
             setFade(state, true);
+            if (state.fadeUsesDesktopCursor) clearFadeWhenDesktopCursorExpires(state);
         }, 1000);
     }
-    function onMouseMove(event) {
+    function onMouseMove(event, fromDesktop = false) {
         pruneDetached();
-        active.forEach(function (button) { const state=states.get(button); if (!state || state.phase !== 'peeking' || !state.locked) return; if (nearArt(state,event)) scheduleFade(state); else clearFade(state); });
+        for (const button of active) {
+            const state = states.get(button);
+            if (!isStateLocked(state)) continue;
+            if (nearArt(state, event)) scheduleFade(state, fromDesktop);
+            else clearFade(state);
+        }
     }
     function onLockChanged() { const enabled=global.edgePeekLockEnabled === true; active.forEach(b=>applyLock(b, enabled)); }
     function onLockedHoverFadeChanged() {
@@ -187,10 +201,13 @@
         const point = event.detail;
         if (!Number.isFinite(point?.clientX) || !Number.isFinite(point?.clientY)) return;
         lastDesktopCursorSampleAt = Date.now();
-        onMouseMove(point);
+        onMouseMove(point, true);
+    }
+    function desktopCursorSampleTimeLeft() {
+        return DESKTOP_CURSOR_SAMPLE_MAX_AGE_MS - (Date.now() - lastDesktopCursorSampleAt);
     }
     function clearFadeWhenDesktopCursorExpires(state) {
-        const remaining = DESKTOP_CURSOR_SAMPLE_MAX_AGE_MS - (Date.now() - lastDesktopCursorSampleAt);
+        const remaining = desktopCursorSampleTimeLeft();
         if (remaining <= 0) {
             clearFade(state);
         } else if (!state.cursorExpiryTimer) {
@@ -210,11 +227,12 @@
             else clearFade(state);
         }
     }
-    // Keep the locked cat inert for earlier presses and for synthetic or
-    // keyboard clicks that bypass pointer hit testing.
+    // Keep the locked cat inert for earlier presses and keyboard activation.
+    // Tutorial and visit flows can still use the return button programmatically.
     function blockLockedPointerInput(event) {
         const target = event.target;
         if (target?.closest?.(`.${PASSTHROUGH_CLASS}`)) {
+            if (event.type === 'click' && event.isTrusted === false) return;
             event.preventDefault();
         } else {
             if (event.type === 'click') return;

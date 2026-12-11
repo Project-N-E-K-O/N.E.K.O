@@ -184,6 +184,37 @@ test('the breathing-ball appearance keeps its return click', () => {
     }
 });
 
+test('a fade started after native handoff expires when desktop samples stop', () => {
+    const h = harness();
+    const nearCat = { detail: { clientX: 10, clientY: 10 } };
+    h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+    h.emit('neko:edge-peek-cursor-move', nearCat);
+    h.emit('blur');
+    assert.equal(h.faded, false);
+
+    h.emit('neko:edge-peek-cursor-move', nearCat);
+    h.advanceClock(900);
+    h.emit('neko:edge-peek-cursor-move', nearCat);
+    h.advanceClock(100);
+    h.fireTimers();
+    assert.equal(h.faded, true);
+
+    h.advanceClock(400);
+    h.fireTimers();
+    assert.equal(h.faded, false);
+    assert.equal(h.passthrough, true);
+});
+
+test('a stale desktop sample cannot start a hover fade', () => {
+    const h = harness();
+    h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+    h.emit('neko:edge-peek-cursor-move', { detail: { clientX: 10, clientY: 10 } });
+    h.advanceClock(1000);
+    h.fireTimers();
+    assert.equal(h.faded, false);
+    assert.equal(h.timers.size, 0);
+});
+
 test('the goodbye appearance event immediately updates a locked edge peek', () => {
     const h = harness();
     const changes = [];
@@ -266,6 +297,7 @@ for (const type of ['touchstart', 'pointerdown', 'mousedown', 'click']) {
         h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
         let prevented = false, stopped = false;
         h.emit(type, {
+            type, isTrusted: true,
             target: { closest: selector => selector === `.${PASSTHROUGH_CLASS}` && h.passthrough ? h.container : null },
             preventDefault() { prevented = true; },
             stopImmediatePropagation() { stopped = true; },
@@ -274,6 +306,18 @@ for (const type of ['touchstart', 'pointerdown', 'mousedown', 'click']) {
         assert.equal(prevented, true);
     });
 }
+
+test('internal return button clicks can recall a locked cat', () => {
+    const h = harness();
+    h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+    h.emit('click', {
+        type: 'click', isTrusted: false,
+        target: { closest: selector => selector === `.${PASSTHROUGH_CLASS}` ? h.container : null },
+        preventDefault() { assert.fail('programmatic recall was prevented'); },
+        stopImmediatePropagation() { assert.fail('programmatic recall was intercepted'); },
+    });
+    assert.equal(h.passthrough, true);
+});
 
 test('native edge placements register the controller and hide clears both native and drag-edge locks', () => {
     const h = harness();
