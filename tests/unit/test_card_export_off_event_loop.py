@@ -111,3 +111,55 @@ async def test_cancelled_export_keeps_temp_dir_until_archive_thread_finishes(
             await task
 
     assert not archive_dir.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["plain", "portrait"])
+async def test_shutdown_while_archive_is_still_queued_does_not_hang(tmp_path, endpoint):
+    """Cancelling every task while the archive job still waits for a free worker.
+
+    The job has not started yet, so nothing marks it finished from inside; the
+    cancel path must still return once the executor gets to it, instead of
+    waiting forever (which would stall ``asyncio.run`` shutdown).
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from main_routers.characters_router import cards
+
+    config = _config(tmp_path, _user_mmd_dir(tmp_path), "/user_mmd/Folder Model/folder.pmx")
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(executor)
+    busy = threading.Event()
+    release = threading.Event()
+
+    def occupy_worker():
+        busy.set()
+        release.wait(10)
+
+    async def export():
+        if endpoint == "plain":
+            return await cards.export_catgirl_card("Exported")
+        return await cards.export_catgirl_with_portrait(
+            "Exported", portrait=_portrait(), include_model=True,
+        )
+
+    try:
+        blocker = loop.run_in_executor(None, occupy_worker)
+        while not busy.is_set():
+            await asyncio.sleep(0.01)
+        with patch.object(cards, "get_config_manager", return_value=config):
+            task = asyncio.create_task(export())
+            await asyncio.sleep(0.1)  # the archive job is now queued behind the blocker
+            for other in asyncio.all_tasks():
+                if other is not asyncio.current_task():
+                    other.cancel()
+            await asyncio.sleep(0.05)
+            release.set()
+            await blocker
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(task), 10)
+    finally:
+        release.set()
+        executor.shutdown(wait=True)

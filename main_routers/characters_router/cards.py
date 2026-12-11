@@ -47,7 +47,6 @@ from .pngtuber_assets import (
 from .notify import notify_memory_server_reload
 
 import json
-import threading
 import io
 import os
 import shutil
@@ -74,6 +73,7 @@ from utils.config_manager import (
     get_reserved,
     set_reserved,
 )
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.file_utils import atomic_write_json_async, read_json_async
 from utils.frontend_utils import (
     is_user_imported_model,
@@ -263,43 +263,6 @@ def _load_obfuscated_json(path, key: bytes):
     with open(path, 'rb') as f:
         data = f.read()
     return json.loads(_xor_obfuscate(data, key).decode('utf-8'))
-
-
-async def _to_thread_until_done(func, *args):
-    """Run ``func`` in a worker thread; on cancellation, wait for the thread first.
-
-    ``asyncio.to_thread`` returns as soon as the awaiting task is cancelled
-    while the thread keeps running. The card endpoints clean up their temporary
-    directory right after, and a thread still writing the archive there would
-    keep files open (Windows cannot delete them). So on cancellation this waits
-    until the worker function itself has returned, then re-raises.
-
-    The wait follows a flag set by the worker, not the ``to_thread`` task: at
-    shutdown ``asyncio.run`` cancels every remaining task, including that one,
-    which then reports done while the thread is still running. Repeated
-    cancellation is ignored until the worker has finished.
-    """
-    finished = threading.Event()
-
-    def run():
-        try:
-            return func(*args)
-        finally:
-            finished.set()
-
-    task = asyncio.ensure_future(asyncio.to_thread(run))
-    # Retrieve the outcome even if nobody awaits it, so a failure after a
-    # cancellation is not reported as an unhandled task exception.
-    task.add_done_callback(lambda t: t.cancelled() or t.exception())
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        while not finished.is_set():
-            try:
-                await asyncio.sleep(0.05)
-            except asyncio.CancelledError:
-                pass
-        raise
 
 
 def _embed_zip_file_in_png(png_data: bytes, zip_path) -> bytes:
@@ -831,7 +794,7 @@ async def export_catgirl_card(name: str):
                             model_added = True
                 return model_added, model_type
 
-            model_added, model_type = await _to_thread_until_done(_write_card_archive)
+            model_added, model_type = await to_thread_through_cancellation(_write_card_archive)
 
             # 3. Read card-face metadata sidecar (author / creation time)
             _sidecar_meta_path = _config_manager.card_face_meta_path(name)
@@ -873,7 +836,7 @@ async def export_catgirl_card(name: str):
                 with zipfile.ZipFile(zip_path, 'a', zipfile.ZIP_DEFLATED) as zf:
                     zf.writestr('metadata.json', json.dumps(metadata, ensure_ascii=False, indent=2))
 
-            await _to_thread_until_done(_append_metadata)
+            await to_thread_through_cancellation(_append_metadata)
 
             # 5. Get card artwork: prefer saved card_faces/{name}.png,
             #    falling back to generated artwork only when absent.
@@ -915,7 +878,7 @@ async def export_catgirl_card(name: str):
                     png_data = f.read()
 
             # 6. Embed archive bytes in PNG neKo chunks, valid PNG chunks previewable in Electron
-            combined_data = await _to_thread_until_done(_embed_zip_file_in_png, png_data, zip_path)
+            combined_data = await to_thread_through_cancellation(_embed_zip_file_in_png, png_data, zip_path)
 
             # 7. Return a file download
             from urllib.parse import quote
@@ -1067,7 +1030,7 @@ async def import_character_card(
         if is_neko_file:
             # Decrypt .nekocfg directly
             try:
-                character_data = await _to_thread_until_done(_load_obfuscated_json, zip_path, XOR_KEY)
+                character_data = await to_thread_through_cancellation(_load_obfuscated_json, zip_path, XOR_KEY)
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 logger.warning(f"[导入角色卡] 解析 .nekocfg 文件失败: {e}")
                 return JSONResponse({'success': False, 'error': f'角色卡解析失败: {str(e)}'}, status_code=400)
@@ -1148,7 +1111,7 @@ async def import_character_card(
             elif character_json_encrypted_path.exists():
                 # Encrypted format requires decryption
                 try:
-                    character_data = await _to_thread_until_done(
+                    character_data = await to_thread_through_cancellation(
                         _load_obfuscated_json, character_json_encrypted_path, XOR_KEY,
                     )
                 except (json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -1981,7 +1944,7 @@ async def export_catgirl_with_portrait(
                 }
                 zf.writestr('metadata.json', json.dumps(metadata, ensure_ascii=False, indent=2))
 
-        await _to_thread_until_done(_write_card_archive)
+        await to_thread_through_cancellation(_write_card_archive)
 
         # 2. Read portrait artwork with size limits and validation
         MAX_PORTRAIT_SIZE = 50 * 1024 * 1024  # 50 MB
@@ -2041,7 +2004,7 @@ async def export_catgirl_with_portrait(
                 portrait_img.close()
 
         try:
-            await _to_thread_until_done(_render_card_png, portrait_data, name, png_path)
+            await to_thread_through_cancellation(_render_card_png, portrait_data, name, png_path)
         except _InvalidPortraitError as e:
             logger.warning(f"[导出角色卡] 图片验证失败: {e}")
             return JSONResponse({'success': False, 'error': f'无效的图片文件: {str(e)}'}, status_code=400)
@@ -2050,7 +2013,7 @@ async def export_catgirl_with_portrait(
         with open(png_path, 'rb') as f:
             png_data = f.read()
 
-        combined_data = await _to_thread_until_done(_embed_zip_file_in_png, png_data, zip_path)
+        combined_data = await to_thread_through_cancellation(_embed_zip_file_in_png, png_data, zip_path)
 
         # 7. Return the image file
         safe_name = "".join(c for c in name if c.isalnum() or c in (' ', '-', '_', '·', '•') or '\u4e00' <= c <= '\u9fff').strip()
