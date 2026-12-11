@@ -1466,13 +1466,13 @@ body.nk-standalone-page,
 }
 :root button.nk-card:hover { border-color: var(--nk-primary); filter: var(--nk-hover); }
 :root button.nk-card:active { transform: scale(var(--nk-press)); }
-:root .nk-card[aria-selected="true"], :root .nk-card[aria-pressed="true"] {
+:root .nk-card[aria-selected="true"], :root .nk-card[aria-pressed="true"], :root .nk-plancard[aria-current="true"] {
   border-color: var(--nk-primary);
   background: linear-gradient(180deg, var(--nk-primary-soft), transparent 70%), var(--nk-card);
   box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow);
 }
 /* 选中角标：右上角一颗星 */
-:root .nk-card[aria-selected="true"]::after, :root .nk-card[aria-pressed="true"]::after {
+:root .nk-card[aria-selected="true"]::after, :root .nk-card[aria-pressed="true"]::after, :root .nk-plancard[aria-current="true"]::after {
   content: ""; position: absolute; top: -9px; right: 14px; width: 20px; height: 20px;
   background: var(--nk-star-corner); scale: var(--nk-star-scale);
   -webkit-mask: var(--nk-star-mask) center / contain no-repeat; mask: var(--nk-star-mask) center / contain no-repeat;
@@ -2441,6 +2441,122 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 :root .nk-tile:hover { background: var(--nk-primary-soft); }
 :root .nk-tile:active { transform: scale(var(--nk-press)); }
 :root .nk-tile.nk-badge::after { top: 12px; right: 14px; }
+
+/* ---------- 9.5 她在场的页面：状态胶囊、大方案卡、屏标题那一行、安静的文字入口、她和气泡 ----------
+   「一步一屏、她在旁边带路」那种页面的五个零件。用 NekoUI 的工厂建：
+   createStatePill / createPlanCard / createScreenHead / createQuietLink / createGuide。
+   尺寸都留了变量（--nk-statepill-h、--nk-plancard-h 这些），页面按自己的窗口大小调变量，不改这里的规则。
+   材质是现成的：胶囊和方案卡都是卡片（.nk-card，六成白），选中的方案卡就是卡片的选中态（主色的边、一圈柔光、角上一颗星）。 */
+
+/* 状态胶囊：这一屏只回答一个问题「现在是好的吗」。卡片的材质，胶囊的外形。
+   从左到右：一个圆记号、一条竖线、一句大的状态（宋体）、一个小状态点加一句短话、右端一个动作。
+   data-kind 管圆记号：ok 是点亮的（好了）；idle 是没点亮的（存着，还不知道好不好）；wait 是等用户做一件事；error 是出了错。
+   圆记号点不点亮跟着事实走：没测过的东西不点亮。 */
+.nk-statepill {
+  display: flex; align-items: center; gap: var(--nk-statepill-gap, 28px);
+  min-height: var(--nk-statepill-h, 132px); padding: 0 32px 0 36px;
+  border-radius: var(--nk-r-pill);
+}
+.nk-statepill__seal {
+  flex: none; display: grid; place-items: center;
+  width: var(--nk-statepill-seal, 62px); height: var(--nk-statepill-seal, 62px); border-radius: 50%;
+  color: var(--nk-on-lit); background: var(--nk-lit);
+  box-shadow: 0 0 0 6px var(--nk-primary-soft), var(--nk-lit-shadow), var(--nk-lit-glow);
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+.nk-statepill__seal > .nk-icon { width: 46%; height: 46%; stroke-width: 2; }
+.nk-statepill:is([data-kind="idle"], [data-kind="wait"], [data-kind="error"]) > .nk-statepill__seal { color: var(--nk-ink-2); background: var(--nk-surface-sunken); }
+.nk-statepill[data-kind="idle"] > .nk-statepill__seal { box-shadow: 0 0 0 6px var(--nk-primary-soft); }
+.nk-statepill[data-kind="wait"] > .nk-statepill__seal { box-shadow: 0 0 0 6px var(--nk-warn-soft); }
+.nk-statepill[data-kind="error"] > .nk-statepill__seal { box-shadow: 0 0 0 6px var(--nk-danger-soft); }
+.nk-statepill__sep { flex: none; width: 1px; height: 46px; background: var(--nk-line-strong); }
+.nk-statepill__title {
+  min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-statepill-title, var(--nk-fs-2xl))/1.3 var(--nk-font-display);
+  letter-spacing: calc(var(--nk-ls, 1) * .18em);
+}
+.nk-statepill__status {
+  display: flex; align-items: center; gap: 12px; min-width: 0;
+  color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-lg)/1.3 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .2em); white-space: nowrap;
+}
+.nk-statepill__status > span:last-child { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
+.nk-statepill__status[data-kind="error"] { color: var(--nk-danger); }
+.nk-statepill__dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--nk-dot-off); box-shadow: 0 0 0 4px color-mix(in srgb, var(--nk-dot-off) 20%, transparent); }
+.nk-statepill__status[data-kind="ok"] > .nk-statepill__dot { background: var(--nk-dot-ok); box-shadow: 0 0 0 5px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent); }
+.nk-statepill__status[data-kind="warn"] > .nk-statepill__dot { background: var(--nk-dot-warn); box-shadow: 0 0 0 5px color-mix(in srgb, var(--nk-dot-warn) 22%, transparent); }
+.nk-statepill__status[data-kind="error"] > .nk-statepill__dot { background: var(--nk-danger); box-shadow: 0 0 0 5px var(--nk-danger-soft); }
+.nk-statepill__action { flex: none; margin-inline-start: auto; display: flex; align-items: center; gap: 10px; }
+/* 字母语言的译文长一倍：大字降一档，右端的动作不许被挤出去 */
+:lang(en) .nk-statepill__title, :lang(ru) .nk-statepill__title, :lang(es) .nk-statepill__title, :lang(pt) .nk-statepill__title { font-size: var(--nk-statepill-title-latin, var(--nk-fs-xl)); letter-spacing: calc(var(--nk-ls, 1) * .1em); }
+:lang(en) .nk-statepill__status, :lang(ru) .nk-statepill__status, :lang(es) .nk-statepill__status, :lang(pt) .nk-statepill__status { font-size: var(--nk-fs-md); }
+
+/* 大方案卡：几条路里选一条。一个大图标、一个名字（宋体）、一行小字。并排放进 .nk-plancards。
+   当前在用的那一张 aria-current="true"：卡片的选中态。别的几张是入口，点了去那条路的那一屏。 */
+/* 名字的字号跟着这一排有多宽走：三张卡一共不到 900 宽时是 22，够宽了才用 30（「用自己的 Key」这种名字在窄卡里用 30 会折成两行）。
+   页面想自己定就写 --nk-plancard-title */
+.nk-plancards { display: grid; grid-template-columns: repeat(var(--nk-plancards-cols, 3), minmax(0, 1fr)); gap: var(--nk-plancards-gap, 28px); container-type: inline-size; }
+:root button.nk-plancard {
+  display: grid; justify-items: center; align-content: center; gap: 14px;
+  min-height: var(--nk-plancard-h, 270px); padding: 20px 14px; text-align: center; cursor: pointer;
+  border-radius: var(--nk-r-panel);
+}
+.nk-plancard > .nk-icon { width: var(--nk-plancard-icon, 72px); height: var(--nk-plancard-icon, 72px); stroke-width: 1.1; margin-bottom: 8px; color: var(--nk-ink); }
+.nk-plancard__title { color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-plancard-title, var(--nk-fs-xl))/1.25 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .18em); }
+@container (min-width: 900px) { .nk-plancard__title { font-size: var(--nk-plancard-title, var(--nk-fs-2xl)); } }
+.nk-plancard__hint { color: var(--nk-ink-3); font: var(--nk-fw-text) var(--nk-plancard-hint, var(--nk-fs-lg))/1.35 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .2em); }
+:root .nk-plancard[aria-current="true"]::after { top: -12px; right: 24px; width: 26px; height: 26px; }
+:lang(en) .nk-plancard__title, :lang(ru) .nk-plancard__title, :lang(es) .nk-plancard__title, :lang(pt) .nk-plancard__title { font-size: var(--nk-plancard-title-latin, var(--nk-fs-xl)) !important; letter-spacing: calc(var(--nk-ls, 1) * .1em); }
+:lang(en) .nk-plancard__hint, :lang(ru) .nk-plancard__hint, :lang(es) .nk-plancard__hint, :lang(pt) .nk-plancard__hint { font-size: var(--nk-fs-md); }
+
+/* 屏标题那一行：一步一屏的页面里，每一屏最上面的一行。返回的圆钮、这一屏的名字（宋体）、名字后面可以跟一个小标签，
+   最右边是步骤指示（样式库的 .nk-steps）。 */
+.nk-screenhead { display: flex; align-items: center; gap: 18px; min-height: 48px; }
+.nk-screenhead__title { margin: 0; min-width: 0; color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .16em); }
+.nk-screenhead__extra { display: flex; align-items: center; gap: 10px; }
+.nk-screenhead > .nk-steps { margin-inline-start: auto; gap: 10px; }
+.nk-screenhead > .nk-steps > li { gap: 10px; }
+.nk-screenhead > .nk-steps > li + li::after { width: 36px; }
+:lang(en) .nk-screenhead__title, :lang(ru) .nk-screenhead__title, :lang(es) .nk-screenhead__title, :lang(pt) .nk-screenhead__title { font-size: var(--nk-fs-xl); letter-spacing: calc(var(--nk-ls, 1) * .08em); }
+
+/* 安静的文字入口：一般不用进去的地方（「进阶」）只留一行带下划线的字和一个小箭头，不做成按钮。
+   它不是只有字的按钮（.nk-btn--ghost）：下划线和箭头说明它能点、点了去别处。一屏最多一个。 */
+:root .nk-quietlink {
+  display: inline-flex; align-items: center; gap: 8px; padding: 0 0 5px; border-radius: 0;
+  border-bottom: 1px solid var(--nk-line-strong); text-decoration: none; cursor: pointer;
+  color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-xl)/1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .26em);
+  transition: color var(--nk-t-base) var(--nk-ease), border-color var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease);
+}
+.nk-quietlink > .nk-icon { width: 16px; height: 16px; }
+:root .nk-quietlink:hover { color: var(--nk-hover-ink, var(--nk-primary-ink)); border-bottom-color: var(--nk-primary); }
+:root .nk-quietlink:active { opacity: .7; }
+:root .nk-quietlink:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; border-radius: var(--nk-r-mark); }
+:lang(en) .nk-quietlink, :lang(ru) .nk-quietlink, :lang(es) .nk-quietlink, :lang(pt) .nk-quietlink { letter-spacing: calc(var(--nk-ls, 1) * .08em); }
+
+/* 她和气泡：页面角落里的她，加一句她说的话。气泡是样式库的 .nk-bubble（字体跟着形象走，Q 版小人用圆体）。
+   她的图多宽是 --nk-guide-pet；气泡不比她这一栏宽。换一句话时气泡重播一次进场（NekoUI 的工厂在 say() 里做）。
+   这页上除了这句气泡不放说明段落：要说的话让她说。 */
+.nk-guide { display: grid; justify-items: center; gap: 10px; width: min(100%, var(--nk-guide-w, 340px)); }
+.nk-guide__bubble.nk-bubble {
+  max-width: 100%; padding: 14px 20px; border-radius: var(--nk-r-popup); text-align: center; text-wrap: balance;
+  font-size: var(--nk-guide-font, var(--nk-fs-lg)); letter-spacing: calc(var(--nk-ls, 1) * .12em); line-height: 1.6;
+}
+.nk-guide__bubble:empty { visibility: hidden; }
+/* 气泡的小尾巴：和气泡同一个底、同一条边，朝着她 */
+.nk-guide__bubble::after {
+  content: ""; position: absolute; left: calc(34% - 7px); bottom: -8.5px; width: 14px; height: 14px; rotate: 45deg;
+  background: var(--nk-surface-solid); border: var(--nk-stroke) solid var(--nk-line-strong); border-top: 0; border-left: 0; border-bottom-right-radius: 3px;
+}
+.nk-guide[data-nk-tail="side"] { grid-auto-flow: column; align-items: end; width: auto; }
+.nk-guide[data-nk-tail="side"] > .nk-guide__bubble::after { left: auto; right: -8.5px; bottom: calc(50% - 7px); rotate: -45deg; }
+:root .nk-guide__pet { display: block; padding: 0; border: 0; border-radius: 40%; background: none; cursor: default; }
+:root button.nk-guide__pet { cursor: pointer; }
+:root button.nk-guide__pet:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; }
+.nk-guide__pet > img {
+  display: block; width: var(--nk-guide-pet, 284px); height: auto; user-select: none; -webkit-user-drag: none;
+  filter: drop-shadow(0 12px 16px color-mix(in srgb, var(--nk-ink) 22%, transparent));
+}
+/* 回落的那张图四周留了很多透明边：放大一点、收掉透明边，她看起来才和正常那张差不多大 */
+.nk-guide__pet > img[data-nk-fallback] { width: calc(var(--nk-guide-pet, 284px) * 1.24); margin: -9% -10% -14%; }
 
 /* ---------- 10. 各语言的字体 ---------- */
 /* 标题、正文用思源系列各语言的姊妹版（都是 OFL），和简体中文是同一套设计。
