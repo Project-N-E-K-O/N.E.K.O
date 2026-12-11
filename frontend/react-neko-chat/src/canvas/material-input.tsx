@@ -42,10 +42,13 @@ export function EditGate({ data, style, surface = false }: { data: MaterialConte
       const gesture = held.current; held.current = null;
       if (gesture?.target.hasPointerCapture?.(gesture.pointerId)) gesture.target.releasePointerCapture(gesture.pointerId);
     };
-    window.addEventListener('blur', cancel);
+    // Focusing an embedded editor blurs the parent Window without leaving the
+    // document. Preserve a subsequent native press already held by this gate.
+    const blur = () => { if (!document.hasFocus()) cancel(); };
+    window.addEventListener('blur', blur);
     window.addEventListener('neko:canvas-input-cancelled', cancel);
     if (!data.active) cancel();
-    return () => { window.removeEventListener('blur', cancel); window.removeEventListener('neko:canvas-input-cancelled', cancel); cancel(); };
+    return () => { window.removeEventListener('blur', blur); window.removeEventListener('neko:canvas-input-cancelled', cancel); cancel(); };
   }, [data.active]);
   const finish = (event: React.PointerEvent, cancelled = false) => {
     const gesture = held.current;

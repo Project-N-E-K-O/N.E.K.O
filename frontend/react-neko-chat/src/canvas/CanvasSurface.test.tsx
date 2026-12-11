@@ -797,7 +797,7 @@ it('does not route component Save or Save As into the separate Export copy opera
   expect(within(view.container).getByRole('status').textContent).toContain('Export copy'); view.unmount();
 });
 
-it('keeps the receiving gate connected while a newer claimed Word draft reloads, retaining the second click', async () => {
+it.each([true, false])('retains the second Word click only while the document remains focused (%s)', async focused => {
   const native = fakeNativeDesk([sampleMaterial({ name: 'handoff.docx', kind: 'word' })]);
   const source = native.api('source'), destination = native.api('destination'); window.nekoCanvasDesk = destination;
   const owner = await source.claim('one-material');
@@ -816,9 +816,31 @@ it('keeps the receiving gate connected while a newer claimed Word draft reloads,
   fireEvent.mouseDown(gate, { button: 0, detail: 1 }); fireEvent.pointerUp(gate, { pointerId: 1, clientX: 120, clientY: 140 });
   await waitFor(() => expect(vi.mocked(mountWord)).toHaveBeenCalledTimes(2)); expect(gate.isConnected).toBe(true);
   fireEvent.pointerDown(gate, { button: 0, pointerId: 2, clientX: 120, clientY: 140 });
-  fireEvent.mouseDown(gate, { button: 0, detail: 2 }); fireEvent.pointerUp(gate, { pointerId: 2, clientX: 120, clientY: 140 });
+  fireEvent.mouseDown(gate, { button: 0, detail: 2 });
+  const documentFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(focused);
+  fireEvent(window, new Event('blur'));
+  fireEvent.pointerUp(gate, { pointerId: 2, clientX: 120, clientY: 140 });
+  documentFocus.mockRestore();
   await act(async () => { finish(wordSession()); });
-  await waitFor(() => expect(destination.replayGesture).toHaveBeenCalledTimes(2));
-  expect(vi.mocked(destination.replayGesture!).mock.calls[1][1]).toMatchObject({ frame: true, clickCount: 2 });
+  await waitFor(() => expect(destination.replayGesture).toHaveBeenCalledTimes(focused ? 2 : 1));
+  if (focused) expect(vi.mocked(destination.replayGesture!).mock.calls[1][1]).toMatchObject({ frame: true, clickCount: 2 });
   view.unmount();
+});
+
+
+it('camera zoom converts resize distances and file placement without rewriting material content', async () => {
+  const native = fakeNativeDesk(undefined, { x: 0, y: 0, zoom: .5, bounds: { x: 0, y: 0, width: 1000, height: 900 } });
+  const api = native.api('view'); window.nekoCanvasDesk = api;
+  const open = vi.fn(async () => ({ status: 'cancelled' as const })); window.nekoCanvasFiles = { open, exportCopy: vi.fn() };
+  const rendered = render(<CanvasSurface state={state()} />); await readyCode(rendered.container);
+  const before = native.state().materials[0];
+  const handle = rendered.container.querySelector('.nk-canvas-resize-e')!;
+  fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 300, clientY: 150 });
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 350, clientY: 150 });
+  fireEvent.pointerUp(window, { button: 0, pointerId: 1, clientX: 350, clientY: 150 });
+  await waitFor(() => expect(native.state().materials[0].width).toBe(before.width + 100));
+  expect(native.state().materials[0].contentRevision).toBe(0); expect(native.state().materials[0].dirty).toBe(false);
+  fireEvent.click(within(rendered.container).getByRole('button', { name: 'Add material' }));
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ point: { x: 160, y: 144 } }));
+  rendered.unmount();
 });

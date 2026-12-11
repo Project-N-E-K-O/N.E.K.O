@@ -6,11 +6,12 @@ import { MaterialContent, contentTraits, canResizeContent, type MaterialContentD
 import { dispatchCanvasGesture, isReleasedMouseCapture } from './material-input';
 import { WorkdeskClient } from './workdesk-client';
 import './canvas.css';
+import { canvasBounds, screenToCanvas } from './canvas-view';
 const t = (key: string, fallback: string, vars?: Record<string, string>) => i18n('canvas.' + key, fallback, vars);
 
 type MaterialData = MaterialContentData & { exportCopy(id: string): void; resize(id: string, edge: string, event: React.PointerEvent): void };
 type MaterialNode = Node<MaterialData, 'material'>;
-type ResizeState = { id: string; pointerId: number; target: Element; edge: string; clientX: number; clientY: number; x: number; y: number; width: number; height: number; proportional: boolean };
+type ResizeState = { id: string; pointerId: number; target: Element; edge: string; clientX: number; clientY: number; x: number; y: number; width: number; height: number; proportional: boolean; zoom: number };
 function MaterialCard({ data }: NodeProps<MaterialNode>) {
   const { material, active } = data, traits = contentTraits(data.material.kind);
   const seen = useRef(data.visible); if (data.visible) seen.current = true;
@@ -37,7 +38,9 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
   const [, redraw] = useState(0), alive = useRef(true), busyRef = useRef(false), resizeState = useRef<ResizeState | null>(null);
   const report = useCallback((value: string) => { if (alive.current) setMessage(value); }, []);
   const [client] = useState(() => new WorkdeskClient(() => report(t('retainFailed', 'Your draft could not be retained. Please retry.'))));
-  const origin = useRef(state.bounds); origin.current = state.bounds;
+  const view = client.state.view, zoom = view?.zoom || 1;
+  const logicalBounds = canvasBounds(state.bounds, view);
+  const origin = useRef(logicalBounds); origin.current = logicalBounds;
   useEffect(() => {
     alive.current = true; const unsubscribe = client.subscribe(() => { if (alive.current) redraw(value => value + 1); });
     void client.start();
@@ -46,7 +49,7 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
   useEffect(() => { if (client.initialized) onReady?.(); }, [client.initialized, onReady]);
   const updateResize = useCallback((event: PointerEvent) => {
     const start = resizeState.current; if (!start || event.pointerId !== start.pointerId) return;
-    const dx = event.clientX - start.clientX, dy = event.clientY - start.clientY;
+    const dx = (event.clientX - start.clientX) / start.zoom, dy = (event.clientY - start.clientY) / start.zoom;
     let width: number, height: number;
     if (start.proportional) {
       const body = start.height - MATERIAL_HEADER_HEIGHT; if (body <= 0) return;
@@ -94,10 +97,10 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
     if (!canResizeContent(material, current, event.currentTarget.closest('section'))) return;
     event.preventDefault(); event.stopPropagation(); release(); event.currentTarget.setPointerCapture?.(event.pointerId);
     resizeState.current = { id, edge, pointerId: event.pointerId, target: event.currentTarget, clientX: event.clientX, clientY: event.clientY,
-      x: current.position.x, y: current.position.y, width: current.width, height: current.height, proportional: contentTraits(current.kind).proportional };
+      x: current.position.x, y: current.position.y, width: current.width, height: current.height, proportional: contentTraits(current.kind).proportional, zoom };
     dispatchCanvasGesture(true);
-  }, [client, release]);
-  const addPoint = () => ({ x: (origin.current?.x || 0) + 80, y: (origin.current?.y || 0) + 72 });
+  }, [client, release, zoom]);
+  const addPoint = () => screenToCanvas({ x: (state.bounds?.x || 0) + 80, y: (state.bounds?.y || 0) + 72 }, client.state.view);
   const open = useCallback(async () => {
     if (!window.nekoCanvasFiles || busyRef.current || !client.initialized || client.error) return;
     busyRef.current = true; setBusy(true); report('');
@@ -107,7 +110,7 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
       else if (result.status !== 'success') report(t('openFailed', 'The file could not be opened.'));
     } catch { report(t('openFailed', 'The file could not be opened.')); }
     finally { busyRef.current = false; if (alive.current) setBusy(false); }
-  }, [client, report]);
+  }, [client, report, state.bounds]);
   const exportCopy = useCallback(async (id: string) => {
     if (!window.nekoCanvasFiles || busyRef.current) return;
     busyRef.current = true; setBusy(true); report('');
@@ -126,7 +129,7 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
       { position: { x: change.position.x + (origin.current?.x || 0), y: change.position.y + (origin.current?.y || 0) } }, change.dragging === false);
   }, [client]);
   const rendered: MaterialNode[] = client.state.materials.map(material => {
-    const current = { ...material, ...client.layouts.get(material.id) }, bounds = state.bounds;
+    const current = { ...material, ...client.layouts.get(material.id) }, bounds = logicalBounds;
     const visible = !!bounds && current.position.x < bounds.x + bounds.width && current.position.y < bounds.y + bounds.height
       && current.position.x + current.width > bounds.x && current.position.y + current.height > bounds.y;
     return { id: material.id, type: 'material', dragHandle: '.nk-canvas-drag-target',
@@ -143,8 +146,8 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
       nodesConnectable={false} nodesFocusable={false} edgesFocusable={false} elementsSelectable={false}
       panOnDrag={false} panOnScroll={false} zoomOnScroll={false} zoomOnPinch={false} zoomOnDoubleClick={false}
       // Anchor dragging at press time, including when the first move already reaches the drop point.
-      nodeDragThreshold={0} autoPanOnNodeDrag={false} deleteKeyCode={null} minZoom={1} maxZoom={1}
-      defaultViewport={{ x: 0, y: 0, zoom: 1 }} proOptions={{ hideAttribution: true }} />
+      nodeDragThreshold={0} autoPanOnNodeDrag={false} deleteKeyCode={null} minZoom={zoom} maxZoom={zoom}
+      viewport={{ x: 0, y: 0, zoom }} proOptions={{ hideAttribution: true }} />
     <div className={'nk-canvas-tools' + (dragOver ? ' is-drag-over' : '')} data-neko-canvas-surface={state.active ? '' : undefined}>
       <button type="button" className="nk-canvas-add" aria-label={t('add', 'Add material')} title={t('addHint', 'Add material or drop files here')}
         disabled={busy || !client.initialized || !!client.error} onClick={open}
