@@ -26,6 +26,12 @@ const store = vi.hoisted(() => ({
   fetchPluginSummaries: vi.fn(async () => undefined),
 }))
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => store }))
+const review = vi.hoisted(() => ({ store: null as unknown as { saved: { pluginId: string; revision: number } | null } }))
+vi.mock('@/stores/permissionStartDialog', async () => {
+  const { reactive: live } = await import('vue')
+  review.store = live({ saved: null })
+  return { usePermissionStartDialog: () => review.store }
+})
 const part = vi.hoisted(() => async (name: string) => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({ inheritAttrs: false, props: ['pluginId', 'entries', 'pluginStatus', 'visible'], setup: (props) => () => h('div', { 'data-part': name, 'data-plugin': props.pluginId, 'data-status': props.pluginStatus, 'data-visible': String(props.visible) }) }) }
@@ -59,6 +65,7 @@ const shown = (root: HTMLElement) => root.querySelector('[data-section]')?.getAt
 beforeEach(() => {
   vi.clearAllMocks()
   store.pluginSummariesWithStatus = [plugins.demo, plugins.other]
+  if (review.store) review.store.saved = null
   api.getPermissionPanel.mockResolvedValue(panel({ developer: { findings: {}, blind_spots: [], not_analyzed: [], manifest_permissions: { ask: { 'system.network:connect': 'fetch' } } } }))
   api.getPluginScan.mockResolvedValue(null)
 })
@@ -142,7 +149,76 @@ describe('one plugin looked into', () => {
     expect(root.querySelector('[data-testid="diagnose-empty"]')!.textContent).toBe('diagnose.pick')
     expect(store.ensurePlugin).not.toHaveBeenCalled()
     cleanup()
+    // One that was removed may have left its log behind.
     root = await mount('gone')
-    expect(root.querySelector('[data-testid="diagnose-empty"]')!.textContent).toBe('plugins.pluginNotFound')
+    expect(root.querySelector('[data-testid="diagnose-missing"]')!.textContent).toBe('plugins.pluginNotFound')
+    expect(root.querySelector('[data-part="log"]')!.getAttribute('data-plugin')).toBe('gone')
+    expect(root.querySelector('[data-part="actions"]')).toBeNull()
+  })
+})
+
+describe('its manifest', () => {
+  const failedLine = (root: HTMLElement) => root.querySelector('[data-testid="diagnose-manifest-failed"]')
+  const retry = async (root: HTMLElement) => {
+    ;(failedLine(root)!.querySelector('button') as HTMLButtonElement).click()
+    await flush()
+  }
+
+  it('is shown without the scan’s warnings when those could not be read, and says so', async () => {
+    api.getPluginScan.mockRejectedValueOnce(new Error('down'))
+    const root = await mount('demo', { tab: 'manifest' })
+    expect(root.querySelector('[data-test="source-line"]')).not.toBeNull()
+    expect(failedLine(root)).not.toBeNull()
+    api.getPluginScan.mockResolvedValue({ analysis: { warnings: [{ code: 'budget' }] } })
+    await retry(root)
+    expect(failedLine(root)).toBeNull()
+    // No report yet is no failure.
+    cleanup()
+    api.getPluginScan.mockResolvedValue(null)
+    expect(failedLine(await mount('demo', { tab: 'manifest' }))).toBeNull()
+  })
+
+  it('is read again on coming back to it while the scan was running, not once it is done', async () => {
+    api.getPermissionPanel.mockResolvedValueOnce(panel({ analysis: { status: 'running', analyzer_version: null, analyzed_at: null, declarations: 'declared' } as never }))
+    const go = async (tab: string) => { routerMocks.route.query = { tab }; await flush() }
+    await mount('demo', { tab: 'manifest' })
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(1)
+    await go('logs')
+    await go('manifest')
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    await go('logs')
+    await go('manifest')
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the later reading when an earlier one comes back late', async () => {
+    let late: (value: unknown) => void = () => {}
+    api.getPermissionPanel.mockImplementationOnce(() => new Promise((resolve) => { late = resolve }))
+    const root = await mount('demo', { tab: 'manifest' })
+    routerMocks.route.query = { tab: 'logs' }
+    await flush()
+    routerMocks.route.query = { tab: 'manifest' }
+    await flush()
+    expect(root.querySelector('[data-test="source-line"]')).not.toBeNull()
+    late(null)
+    await flush()
+    expect(failedLine(root)).toBeNull()
+  })
+
+  it('follows the answers given in the review before a start of this plugin', async () => {
+    await mount('demo', { tab: 'manifest' })
+    review.store.saved = { pluginId: 'other', revision: 1 }
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(1)
+    review.store.saved = { pluginId: 'demo', revision: 2 }
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    cleanup()
+    // Not looked at yet: it is read when it is.
+    vi.clearAllMocks()
+    await mount('demo', { tab: 'logs' })
+    review.store.saved = { pluginId: 'demo', revision: 3 }
+    await flush()
+    expect(api.getPermissionPanel).not.toHaveBeenCalled()
   })
 })

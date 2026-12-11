@@ -15,6 +15,7 @@ const messages: PluginDetailMessages = {
     autoStartOff: '{name} no se iniciará solo la próxima vez; por ahora sigue funcionando',
     autoStartProject: 'No disponible para proyectos del banco de trabajo',
     autoStartHeld: 'Esperando tu aprobación',
+    autoStartDisabled: 'También habilita el complemento',
     on: 'Activado',
     off: 'Desactivado',
     uninstall: 'Desinstalar',

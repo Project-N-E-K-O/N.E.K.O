@@ -23,7 +23,7 @@ const messages: PluginConsoleMessages = {
       updatesGo: 'Обновить',
       errors: 'Остановлено из-за ошибки: {count}',
       errorsGo: 'Показать',
-      undecided: '{count} плагин ждёт вашего решения по разрешениям | {count} плагина ждут вашего решения по разрешениям | {count} плагинов ждут вашего решения по разрешениям',
+      undecided: 'Плагинов, ждущих решения по разрешениям: {count}',
       undecidedGo: 'Решить',
     },
     state: { running: 'Запущен', off: 'Выключен', stopped: 'Остановлен', starting: 'Запускается', waiting: 'Ожидает', deps: 'Зависимости не установлены' },

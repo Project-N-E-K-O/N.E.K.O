@@ -344,6 +344,25 @@ describe('the Installed tab through its real store and search', () => {
     expect(link()).toBe('/plugins/_privacy')
   })
 
+  it('asks about permissions to decide once the plugins were read, and again after a refresh from the head', async () => {
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' } } } as never)
+    pendingPermissions.mockResolvedValue({ to_confirm: [], upgraded: [], first_use: [], incomplete: [] })
+    let known!: (value: never) => void
+    vi.mocked(refreshPluginsRegistry).mockReturnValueOnce(new Promise((resolve) => { known = resolve }))
+    const { root } = await mount()
+    // A plugin new on the disk is not known to the server yet.
+    expect(pendingPermissions).not.toHaveBeenCalled()
+    known({ success: true, failed: [] } as never)
+    await flush()
+    expect(pendingPermissions).toHaveBeenCalledTimes(1)
+    pendingPermissions.mockResolvedValue({ to_confirm: [{ plugin_id: 'demo', items: ['a'] }], upgraded: [], first_use: [], incomplete: [] })
+    menuItem(root, 'refresh').click()
+    await flush()
+    expect(pendingPermissions).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-testid="installed-attention-undecided"]')).not.toBeNull()
+  })
+
   it('keeps the later answer about permissions to decide when an earlier one comes back late', async () => {
     vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo], message: '' } as never)
     vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' } } } as never)

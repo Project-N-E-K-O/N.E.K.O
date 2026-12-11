@@ -365,8 +365,10 @@ const update = computed(() => updates.candidates.find((candidate) => candidate.p
 async function flip(on: boolean) {
   const target = switchable.value
   if (!target) return
+  // Also when it did not work out: the plugin may have been stopped and started again on the way.
   // The panels are read again in the background: their refresh retries for a while on its own.
-  if (await useSwitch.flip(target, on)) void refreshHostedSurfaceContexts()
+  await useSwitch.flip(target, on)
+  void refreshHostedSurfaceContexts()
 }
 
 // The strip shows once the head left the top of the window.
@@ -629,10 +631,9 @@ async function fetchSurfaces(): Promise<boolean> {
   }
   syncSurfaceChoice(!userSurfaceIntent)
   if (awaitedSection) {
-    const section = awaitedSection
-    awaitedSection = null
     await nextTick()
-    jumpTo(section, true)
+    // Not there because the pages could not be read: it is gone to once they are (the retry).
+    if (jumpTo(awaitedSection, true) || !surfaceLoadError.value) awaitedSection = null
   }
   return true
 }
@@ -802,6 +803,9 @@ watch(
 .plugin-detail--focus [data-surface-slot='panel'] :deep(.hosted-surface-frame) { border: 0; border-radius: 0; }
 .plugin-detail--focus [data-surface-slot='panel'] > .section-tabs { margin: 0; padding-inline: var(--nk-s-4); }
 .plugin-detail--focus :is(.detail-strip, .detail-savebar) { display: none; }
+/* What the panel covers cannot be reached with the keyboard either (its places stay, so nothing scrolls). */
+.plugin-detail--focus .plugin-detail__stage { visibility: hidden; }
+.plugin-detail--focus [data-surface-slot='panel'] { visibility: visible; }
 
 .focus-bar {
   position: fixed; top: calc(var(--focus-top) + var(--nk-s-2)); left: 50%; transform: translateX(-50%); z-index: var(--nk-z-sheet);

@@ -43,7 +43,7 @@ const tabs = computed(() => [
   { id: 'overlay', label: t('plugins.configUi.draftOverlay') },
 ])
 // Opened again: what is stored may have changed meanwhile.
-watch(() => props.visible, (visible, was) => { if (visible && !was && ready.value) void loadAll(true) })
+watch(() => props.visible, (visible, was) => { if (visible && !was && !loading.value) void loadAll(true) })
 
 const json = computed(() => {
   const value = tab.value === 'effective' ? effective.value : current.value?.original ?? {}

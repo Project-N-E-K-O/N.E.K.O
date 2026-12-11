@@ -605,6 +605,47 @@ describe('PrivacyOverview: recent records', () => {
     expect(q(none, 'recent-empty')!.textContent).not.toContain('emptySince')
   })
 
+  it('waits for a kind already being read before it says there is nothing', async () => {
+    let answer: (value: PrivacyGroupDetail) => void = () => {}
+    serve(overview())
+    const root = await mount()
+    const first = overview().groups[0]!.group
+    api.getPrivacyGroup.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
+    await fold(root.querySelector('[data-test^="fold-"]'))
+    await fold(q(root, 'recent')!.querySelector('details'))
+    await flush()
+    await flush()
+    expect(q(root, 'recent-empty')).toBeNull()
+    expect(q(root, 'recent-failed')).toBeNull()
+    expect(q(root, 'recent')!.textContent).toContain('pluginConsent.privacy.detail.loading')
+    answer(detail({ group: first, recent: minutes('weather', '2026-11-28T06:30:00Z', 1) }))
+    await flush()
+    expect(qa(root, 'recent-use')).toHaveLength(1)
+    // It was not read twice.
+    expect(api.getPrivacyGroup.mock.calls.filter(([group]) => group === first)).toHaveLength(1)
+  })
+
+  it('says when some could not be read, with what could, and tries again', async () => {
+    serve(overview())
+    const root = await mount()
+    const [first, second] = overview().groups.map((group) => group.group)
+    api.getPrivacyGroup.mockImplementation(async (group: string) => {
+      if (group === first) throw new Error('down')
+      return detail({ group, plugins: [], recent: group === second ? minutes('weather', '2026-11-28T06:30:00Z', 1) : [] })
+    })
+    await fold(q(root, 'recent')!.querySelector('details'))
+    await flush()
+    await flush()
+    expect(q(root, 'recent-failed')!.textContent).toContain('pluginConsent.privacy.detail.loadFailed')
+    expect(q(root, 'recent-empty')).toBeNull()
+    expect(qa(root, 'recent-use')).toHaveLength(1)
+    api.getPrivacyGroup.mockImplementation(async (group: string) => detail({ group, plugins: [], recent: [] }))
+    q(root, 'recent-failed')!.querySelector('button')!.click()
+    await flush()
+    await flush()
+    expect(q(root, 'recent-failed')).toBeNull()
+  })
+
   it('puts every kind’s records in one list, newest first, and reads them only when opened', async () => {
     serve(overview(), {
       memory: detail({ recent: minutes('weather', '2026-11-28T06:30:00Z', 1) }),

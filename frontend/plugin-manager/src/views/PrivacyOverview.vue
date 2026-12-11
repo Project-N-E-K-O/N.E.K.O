@@ -130,7 +130,11 @@
                   <i class="nk-pawmark" aria-hidden="true" />
                   <span class="nk-capbox">{{ t('pluginConsent.privacy.recent.onlyWouldBlock') }}</span>
                 </label>
-                <p v-if="recentLoading && !recent.length" class="perm-muted">{{ t('pluginConsent.privacy.detail.loading') }}</p>
+                <p v-if="recentReading && !recent.length" class="perm-muted">{{ t('pluginConsent.privacy.detail.loading') }}</p>
+                <div v-else-if="recentIncomplete" class="privacy-state" data-test="recent-failed">
+                  {{ t('pluginConsent.privacy.detail.loadFailed') }}
+                  <el-button size="small" @click="openRecent(true)">{{ t('pluginConsent.tab.retry') }}</el-button>
+                </div>
                 <p v-else-if="!recent.length" class="perm-muted" data-test="recent-empty">{{ recentEmptyText }}</p>
                 <div v-for="run in recent.slice(0, recentShown)" :key="run.key" class="privacy-use" :data-count="run.count" data-test="recent-use">
                   <span class="privacy-use__time" data-test="recent-time">{{ formatRunTime(run, t) }}</span>
@@ -251,6 +255,10 @@ const multiPermission = (group: string) =>
 // Every kind's records in one list, newest first. Filtered first, then merged: what the filter leaves is merged the same way.
 const records = computed(() => [...details.values()].flatMap((detail) => recentUses(detail, onlyWouldBlock.value)))
 const recent = computed(() => mergeUses(records.value.slice().sort((a, b) => Date.parse(b.at) - Date.parse(a.at))))
+/** Some kind's records are still on their way: read for the list, or for a row opened just before. */
+const recentReading = computed(() => recentLoading.value || loadingGroups.size > 0)
+/** Some kind's records could not be read: what is listed is not all. */
+const recentIncomplete = computed(() => !recentReading.value && !!overview.value?.groups.some((group) => !details.has(group.group)))
 const recentEmptyText = computed(() => {
   if (onlyWouldBlock.value && [...details.values()].some((detail) => detail.recent.length)) return t('pluginConsent.privacy.recent.emptyFiltered')
   const since = overview.value?.history?.since

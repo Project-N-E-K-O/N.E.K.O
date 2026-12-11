@@ -15,6 +15,7 @@ const messages: PluginDetailMessages = {
     autoStartOff: '{name} は次回から自動で起動しません。今回はそのまま使えます',
     autoStartProject: 'ワークベンチのプロジェクトは対象外です',
     autoStartHeld: '承認待ち',
+    autoStartDisabled: 'プラグインも有効になります',
     on: 'オン',
     off: 'オフ',
     uninstall: 'アンインストール',

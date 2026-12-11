@@ -95,13 +95,18 @@ describe('addresses into the plugins and the pages around them', () => {
     await router.push('/plugins/demo')
     await router.push({ query: { tab: 'logs' } })
     expect(router.currentRoute.value.fullPath).toBe('/dev/plugin/demo?tab=logs')
+    router.back()
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/plugins/demo'))
   })
 
-  it.each(['/logs/_server', '/plugins/demo', '/plugins/demo?tab=config', '/plugins/demo?tab=panel&surface=main', '/plugins?tab=logs'])('%s stays where it is', (path) => {
+  it.each(['/logs/_server', '/plugins/demo', '/plugins/demo?tab=config', '/plugins/demo?tab=panel&surface=main', '/plugins?tab=logs',
+    // Names every object has are no tabs.
+    '/plugins/demo?tab=constructor', '/plugins/demo?tab=toString'])('%s stays where it is', (path) => {
     expect(diagnoseRedirect(router.resolve(path))).toBe(true)
   })
 
   it('reads the old tabs of a plugin’s page as the parts it has now', () => {
+    expect(sectionOfTab('constructor')).toBeNull()
     expect(['info', 'panel', 'ui', 'guide', 'config', 'permissions'].map(sectionOfTab))
       .toEqual(['intro', 'panel', 'panel', 'guide', 'settings', 'permissions'])
     expect(sectionOfTab('something-else')).toBeNull()

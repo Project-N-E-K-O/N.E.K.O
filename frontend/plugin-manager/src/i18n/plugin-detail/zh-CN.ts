@@ -15,6 +15,7 @@ const messages: PluginDetailMessages = {
     autoStartOff: '{name} 下次不会自己启动，这次照常用',
     autoStartProject: '工作台项目不支持',
     autoStartHeld: '等你批准',
+    autoStartDisabled: '会一并启用插件',
     on: '开着',
     off: '关着',
     uninstall: '卸载',

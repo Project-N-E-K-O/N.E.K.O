@@ -14,7 +14,7 @@ export function diagnoseLocation(pluginId: string, tab?: DiagnoseTab): { path: s
 }
 
 /** The old tabs of the plugin's page that are the diagnosis page's now. */
-const MOVED_TABS: Readonly<Record<string, DiagnoseTab>> = { logs: 'logs', entries: 'entries', metrics: 'metrics' }
+const MOVED_TABS: ReadonlyMap<string, DiagnoseTab> = new Map([['logs', 'logs'], ['entries', 'entries'], ['metrics', 'metrics']])
 
 type Place = { name?: unknown; params: Record<string, string | string[]>; query: LocationQuery }
 
@@ -31,7 +31,7 @@ export function diagnoseRedirect(to: Place): true | { path: string; query: Locat
     return { ...diagnoseLocation(id), query: { ...to.query, tab: 'logs' } }
   }
   if (to.name === 'PluginDetail') {
-    const tab = typeof to.query.tab === 'string' ? MOVED_TABS[to.query.tab] : undefined
+    const tab = typeof to.query.tab === 'string' ? MOVED_TABS.get(to.query.tab) : undefined
     if (!tab) return true
     const query = { ...to.query }
     delete query.surface
@@ -41,10 +41,10 @@ export function diagnoseRedirect(to: Place): true | { path: string; query: Locat
 }
 
 /** The old tabs that are parts of the plugin's page now. */
-const SECTION_OF_TAB: Readonly<Record<string, string>> = {
-  info: 'intro', panel: 'panel', ui: 'panel', guide: 'guide', config: 'settings', permissions: 'permissions', models: 'models',
-}
+const SECTION_OF_TAB: ReadonlyMap<string, string> = new Map([
+  ['info', 'intro'], ['panel', 'panel'], ['ui', 'panel'], ['guide', 'guide'], ['config', 'settings'], ['permissions', 'permissions'], ['models', 'models'],
+])
 
 export function sectionOfTab(tab: unknown): string | null {
-  return typeof tab === 'string' ? SECTION_OF_TAB[tab] ?? null : null
+  return typeof tab === 'string' ? SECTION_OF_TAB.get(tab) ?? null : null
 }

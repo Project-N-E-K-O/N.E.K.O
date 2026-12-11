@@ -183,7 +183,7 @@ async function mountDetail(surfaces: PluginUiSurface[], { seedStore = true, over
       return () => h('div', slots.default?.())
     },
   })
-  app.component('router-link', defineComponent({ props: { to: [String, Object] }, setup: (props, { slots, attrs }) => () => h('a', { ...attrs, href: typeof props.to === 'string' ? props.to : `${props.to?.path}?tab=${props.to?.query?.tab ?? ''}` }, slots.default?.()) }))
+  app.component('router-link', defineComponent({ props: { to: [String, Object] }, setup: (props, { slots, attrs }) => () => h('a', { ...attrs, href: typeof props.to === 'string' ? props.to : `${props.to?.path}${new URLSearchParams(props.to?.query ?? {}).size ? `?${new URLSearchParams(props.to?.query)}` : ''}` }, slots.default?.()) }))
   app.component('el-switch', defineComponent({ props: { modelValue: Boolean, disabled: Boolean }, emits: ['update:modelValue'], setup: (props, { attrs, emit }) => () => h('button', { ...attrs, 'aria-checked': String(props.modelValue), disabled: props.disabled, onClick: () => emit('update:modelValue', !props.modelValue) }) }))
   app.component('el-icon', passthrough)
   app.component('el-button', passthrough)
@@ -550,6 +550,29 @@ describe('PluginDetail: one sheet', () => {
     mounted.unmount()
   })
 
+  it('goes to the panel an old address names once the plugin’s pages, not read at first, are', async () => {
+    routerMocks.route.query = { tab: 'panel' }
+    navMocks.jumpTo.mockImplementation(((id: string) => document.querySelector(`#${id}`) !== null) as never)
+    let fail: (error: Error) => void = () => {}
+    apiMocks.getPluginUiSurfaceInfo.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const mounted = await mountDetail([surface({ id: 'main' })])
+    fail(new Error('offline'))
+    for (let index = 0; index < 10; index += 1) { await Promise.resolve(); await nextTick() }
+    const retry = mounted.container.querySelector<HTMLElement>('[data-testid="surfaces-retry"]')!
+    expect(navMocks.jumpTo.mock.results.some((result) => result.value === true)).toBe(false)
+    navMocks.jumpTo.mockClear()
+    retry.click()
+    for (let index = 0; index < 10; index += 1) { await Promise.resolve(); await nextTick() }
+    expect(navMocks.jumpTo).toHaveBeenCalledWith('panel', { instant: true })
+    expect(navMocks.jumpTo.mock.results.at(-1)!.value).toBe(true)
+    // Once there, reading the pages again does not take the page back to it.
+    navMocks.jumpTo.mockClear()
+    localeRef.value = 'zh-CN'
+    for (let index = 0; index < 10; index += 1) { await Promise.resolve(); await nextTick() }
+    expect(navMocks.jumpTo).not.toHaveBeenCalled()
+    mounted.unmount()
+  })
+
   it('opens at the top without one', async () => {
     const mounted = await mountDetail([surface({ id: 'main' })])
     expect(navMocks.jumpTo).not.toHaveBeenCalled()
@@ -569,10 +592,23 @@ describe('PluginDetail: one sheet', () => {
     mounted.unmount()
   })
 
+  it('reads the panels again also after a switch that did not work out: the plugin was restarted on the way', async () => {
+    const mounted = await mountDetail([surface({ id: 'main' })], { over: { status: 'running', runtime_auto_start: true } })
+    const store = usePluginStore()
+    const setAutoStart = vi.spyOn(store, 'setAutoStart').mockRejectedValue(new Error('offline'))
+    vi.spyOn(store, 'stop').mockResolvedValue(undefined as never)
+    vi.spyOn(store, 'start').mockResolvedValue(undefined as never)
+    hostedFrameMocks.refreshContext.mockClear()
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="plugin-detail-switch"]')!.click()
+    await vi.waitFor(() => expect(hostedFrameMocks.refreshContext).toHaveBeenCalledWith('main'))
+    expect(setAutoStart).toHaveBeenCalledWith('study_companion', false)
+    mounted.unmount()
+  })
+
   it('says a plugin stopped by an error is stopped, with a link to its diagnosis', async () => {
     const mounted = await mountDetail([], { over: { status: 'crashed' } })
     expect(mounted.container.querySelector('[data-testid="detail-state"]')!.textContent).toBe('installed.state.stopped')
-    expect(mounted.container.querySelector('[data-testid="detail-diagnose"]')!.getAttribute('href')).toBe('/dev/plugin/study_companion?tab=')
+    expect(mounted.container.querySelector('[data-testid="detail-diagnose"]')!.getAttribute('href')).toBe('/dev/plugin/study_companion')
     mounted.unmount()
   })
 

@@ -15,6 +15,7 @@ const messages = {
     autoStartOff: '{name} will not start by itself next time; it keeps running for now',
     autoStartProject: 'Not for workbench projects',
     autoStartHeld: 'Awaiting your approval',
+    autoStartDisabled: 'Turns the plugin on too',
     on: 'On',
     off: 'Off',
     uninstall: 'Uninstall',

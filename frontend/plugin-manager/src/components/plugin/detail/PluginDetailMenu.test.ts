@@ -162,6 +162,8 @@ describe('"start with N.E.K.O"', () => {
     const { item } = await mount({ autoStart: true, ...over })
     expect(item('autoStart')!.getAttribute('data-checked')).toBe('false')
     expect(item('autoStart')!.textContent!.includes('menu.autoStartHeld')).toBe(awaited)
+    // One that is turned off is turned on by it too.
+    expect(item('autoStart')!.textContent!.includes('menu.autoStartDisabled')).toBe(!awaited)
     item('autoStart')!.click()
     await flush()
     expect(store.setAutoStart).toHaveBeenCalledWith('word book', true)

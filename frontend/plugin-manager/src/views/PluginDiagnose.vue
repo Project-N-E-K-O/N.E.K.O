@@ -27,7 +27,12 @@
     </header>
 
     <div v-if="loading" class="diagnose__loading" role="status">{{ t('common.loading') }}</div>
-    <ConsoleEmpty v-else-if="!plugin" :text="pluginId ? t('plugins.pluginNotFound') : d('diagnose.pick')" data-testid="diagnose-empty" />
+    <ConsoleEmpty v-else-if="!pluginId" :text="d('diagnose.pick')" data-testid="diagnose-empty" />
+    <template v-else-if="!plugin">
+      <p class="diagnose__missing" data-testid="diagnose-missing">{{ t('plugins.pluginNotFound') }}</p>
+      <!-- Removed, it may have left its log behind. -->
+      <div class="nk-card diagnose__paper diagnose__paper--log"><LogViewer :plugin-id="pluginId" standalone /></div>
+    </template>
     <template v-else>
       <SectionTabs :model-value="tab" :items="tabs" :label="d('diagnose.title')" :id-prefix="prefix" @update:model-value="choose" />
       <div :id="`${prefix}-panel`" class="diagnose__body" role="tabpanel" :aria-labelledby="`${prefix}-tab-${tab}`">
@@ -41,11 +46,13 @@
             </div>
             <div v-else-if="tab === 'metrics'" class="nk-card diagnose__paper"><MetricsCard :plugin-id="pluginId" /></div>
             <div v-else-if="tab === 'manifest'" class="nk-card diagnose__paper">
-              <PermissionDeveloper v-if="panel" :panel="panel" :scan="scan" />
-              <p v-else class="diagnose__muted" role="status">
-                {{ panelFailed ? t('pluginConsent.tab.loadFailed') : t('common.loading') }}
-                <el-button v-if="panelFailed" size="small" @click="loadManifest">{{ t('pluginConsent.tab.retry') }}</el-button>
+              <!-- The panel, or the scan's own warnings, could not be read: what could is shown. -->
+              <p v-if="manifestFailed" class="diagnose__muted" role="status" data-testid="diagnose-manifest-failed">
+                {{ t('pluginConsent.tab.loadFailed') }}
+                <el-button size="small" @click="loadManifest">{{ t('pluginConsent.tab.retry') }}</el-button>
               </p>
+              <p v-else-if="!panel" class="diagnose__muted" role="status">{{ t('common.loading') }}</p>
+              <PermissionDeveloper v-if="panel" :panel="panel" :scan="scan" />
             </div>
             <div v-else class="nk-card diagnose__paper">
               <dl class="diagnose__facts">
@@ -86,13 +93,15 @@ import { useConfigEditorI18n } from '@/composables/useConfigEditorI18n'
 import MotionTransition from '@/motion/MotionTransition.vue'
 import { getPermissionPanel, type PermissionPanel } from '@/api/pluginPermissions'
 import { getPluginScan, type PluginScanRecord } from '@/api/pluginScan'
+import { usePermissionStartDialog } from '@/stores/permissionStartDialog'
 import { usePluginStore } from '@/stores/plugin'
 import { resolvePluginDisplayText } from '@/utils/pluginDisplay'
-import { validPanel } from '@/utils/permissionTab'
+import { scanPending, validPanel } from '@/utils/permissionTab'
 
 const route = useRoute()
 const router = useRouter()
 const pluginStore = usePluginStore()
+const startDialog = usePermissionStartDialog()
 const { locale } = useI18n()
 // The "configuration data" words come with the configuration editor's.
 const { t } = useConfigEditorI18n()
@@ -147,19 +156,28 @@ async function load() {
 // ── Its manifest: read when that part is first shown
 const panel = ref<PermissionPanel | null>(null)
 const scan = ref<PluginScanRecord | null>(null)
-const panelFailed = ref(false)
+const manifestFailed = ref(false)
+let manifestRead = 0
 async function loadManifest() {
   if (!pluginId) return
-  panelFailed.value = false
+  const read = ++manifestRead
+  manifestFailed.value = false
+  const failed = Symbol('failed')
   const [nextPanel, nextScan] = await Promise.all([
     getPermissionPanel(pluginId).catch(() => null),
-    getPluginScan(pluginId).catch(() => null),
+    getPluginScan(pluginId).catch((): typeof failed => failed),
   ])
-  if (validPanel(nextPanel)) panel.value = nextPanel
-  else panelFailed.value = true
-  scan.value = nextScan?.analysis ? nextScan : null
+  // A later read wins over an answer that comes back late.
+  if (read !== manifestRead) return
+  const valid = validPanel(nextPanel)
+  if (valid) panel.value = nextPanel
+  if (nextScan !== failed) scan.value = nextScan?.analysis ? nextScan : null
+  manifestFailed.value = !valid || nextScan === failed
 }
-watch(tab, (next) => { if (next === 'manifest' && !panel.value) void loadManifest() })
+// Looked at again while the scan was still running: there may be more of it by now.
+watch(tab, (next) => { if (next === 'manifest' && (!panel.value || manifestFailed.value || scanPending(panel.value))) void loadManifest() })
+// Answers given in the review before a start (its "start" button is here too).
+watch(() => startDialog.saved, (saved) => { if (saved?.pluginId === pluginId && panel.value) void loadManifest() })
 
 // ── What it is
 const facts = computed(() => {
@@ -195,6 +213,7 @@ onMounted(() => {
 .diagnose__actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-3) var(--nk-s-4); margin-inline-start: auto; }
 .diagnose__link { color: var(--nk-primary-ink); font: var(--nk-type-hint); font-weight: 500; letter-spacing: var(--nk-type-hint-track); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px; }
 .diagnose__link:hover { text-decoration-color: currentColor; }
+.diagnose__missing { margin: 0 0 var(--nk-s-4); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .diagnose__loading { padding: var(--nk-s-8) 0; text-align: center; color: var(--nk-ink-2); }
 .diagnose__body { position: relative; display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; padding-top: var(--nk-s-5); }
 .diagnose__section { display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }

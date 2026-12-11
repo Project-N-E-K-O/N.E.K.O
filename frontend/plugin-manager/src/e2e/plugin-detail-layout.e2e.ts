@@ -63,11 +63,10 @@ async function stubLayoutPluginApis(page: Page, logs: typeof LOGS = LOGS, panelH
   await page.route(`**/plugin/${PLUGIN_ID}/surfaces*`, (route) =>
     route.fulfill({ json: { surfaces: SURFACES, warnings: [] } }),
   )
-  await page.route(`**/plugin/${PLUGIN_ID}/logs*`, (route) =>
-    route.fulfill({
-      json: { plugin_id: PLUGIN_ID, logs, total_lines: logs.length, returned_lines: logs.length },
-    }),
-  )
+  // 日志只从这条流来，没有别的接口
+  await page.routeWebSocket((url) => url.pathname === `/ws/logs/${PLUGIN_ID}`, (socket) => {
+    socket.send(JSON.stringify({ type: 'initial', logs, total_lines: logs.length, log_file: 'layout_demo.log' }))
+  })
   await page.route('**/stub-panel.html', (route) =>
     route.fulfill({
       contentType: 'text/html',
@@ -96,6 +95,11 @@ async function openDiagnose(page: Page, viewportHeight: number, tab: string, log
   await stubLayoutPluginApis(page, logs)
   await page.goto(`${PREVIEW_ORIGIN}/ui/dev/plugin/${PLUGIN_ID}?tab=${tab}`, { waitUntil: 'load' })
   await page.waitForSelector(`.diagnose__section[data-section="${tab}"]`, { timeout: 15_000 })
+  // 量之前日志要真的在屏幕上，不然量到的是空列表
+  if (tab === 'logs') {
+    await expect(page.locator('.log-viewer')).toContainText('layout_demo.log')
+    await expect(page.locator('.log-item')).toHaveCount(logs.length)
+  }
   await page.evaluate(() => document.getElementById('plugin-manager-boot-shell')?.remove())
 }
 
@@ -204,6 +208,17 @@ test('放大查看：面板占满窗口，回来还在原处，里面的页面�
   expect(Math.abs(focused.y - main.y)).toBeLessThanOrEqual(1)
   expect(Math.abs(focused.y + focused.height - 768)).toBeLessThanOrEqual(1)
 
+  // 盖在下面的东西用键盘也够不着：焦点只落在面板、退出按钮和标题栏上
+  await page.getByTestId('focus-exit').focus()
+  for (let press = 0; press < 12; press += 1) {
+    await page.keyboard.press('Tab')
+    const stray = await page.evaluate(() => {
+      const at = document.activeElement
+      return !!at?.closest('.plugin-detail__stage') && !at.closest('[data-surface-slot="panel"]') ? at.outerHTML.slice(0, 120) : null
+    })
+    expect(stray).toBeNull()
+  }
+
   await page.getByTestId('focus-exit').click()
   await expect(page.locator('.app-sidebar')).toBeVisible()
   await expect.poll(() => iframe.boundingBox()).toEqual(before.box)
@@ -221,7 +236,7 @@ async function openDisconnected(page: Page, path: string, ready: string) {
   // The service is gone: the titlebar's NekoPower switch, read every few seconds on every page,
   // no longer gets an answer from it either (an answer would count as the service being back).
   await page.route('**/console/switches', (route) => route.abort('connectionrefused'))
-  await expect(page.locator(ready)).toBeVisible()
+  await expect(page.locator(ready).first()).toBeVisible()
   // Successful initial API reads reset the health failure count. Allow three
   // subsequent failed checks, letting each fetch settle before the next one.
   for (let check = 0; check < 3; check += 1) {
@@ -439,7 +454,7 @@ for (const height of [1340, 768, 2000]) {
 }
 
 test('断连横幅在的时候，日志只占剩下的地方', async ({ page }) => {
-  await openDisconnected(page, `/ui/dev/plugin/${PLUGIN_ID}`, '.log-viewer')
+  await openDisconnected(page, `/ui/dev/plugin/${PLUGIN_ID}`, '.log-item')
   await page.clock.runFor(400)
   const m = await measureDiagnose(page)
   expect(m.overflow, '横幅让外层出现了滚动').toBe(0)

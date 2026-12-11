@@ -97,7 +97,9 @@ const items = computed<ActionMenuItem[]>(() => {
     { id: 'profiles', label: t('plugins.profiles'), icon: 'sliders', note: props.profile ? d('menu.profileNow', { name: props.profile }) : undefined },
     {
       id: 'autoStart', label: d('menu.autoStart'), icon: 'power', disabled: !autoStartable.value || settingAutoStart.value,
-      note: !autoStartable.value ? d('menu.autoStartProject') : autoStartHeld.value ? d('menu.autoStartHeld') : undefined,
+      note: !autoStartable.value ? d('menu.autoStartProject')
+        : props.plugin.runtime_enabled === false ? d('menu.autoStartDisabled')
+          : autoStartHeld.value ? d('menu.autoStartHeld') : undefined,
       checked: autoStarts.value, checkedLabel: d('menu.on'), uncheckedLabel: d('menu.off'), divided: true,
     },
     { id: 'export', label: t('plugins.export'), icon: 'export', disabled: exporting.value, divided: true },

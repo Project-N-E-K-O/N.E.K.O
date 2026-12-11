@@ -15,6 +15,7 @@ const messages: PluginDetailMessages = {
     autoStartOff: '{name}은(는) 다음부터 자동으로 시작되지 않으며, 이번에는 그대로 사용할 수 있습니다',
     autoStartProject: '워크벤치 프로젝트는 지원하지 않습니다',
     autoStartHeld: '승인 대기 중',
+    autoStartDisabled: '플러그인도 활성화됩니다',
     on: '켜짐',
     off: '꺼짐',
     uninstall: '제거',

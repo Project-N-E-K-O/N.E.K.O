@@ -298,6 +298,11 @@ for (const initialAutoStart of [undefined, false]) {
     // Turned off there alone: the plugin goes on running, and is still in use.
     await choice.click()
     await expect.poll(() => mutations.at(-1)).toEqual({ method: 'PUT', action: 'auto-start', body: { auto_start: false } })
+    // The answer was taken in (the choice shows it) before looking at what it did not do.
+    await expect(page.locator('.el-message--success').last()).toContainText('Demo')
+    await expect(page.locator('.action-menu__popper:visible')).toHaveCount(0)
+    await page.getByTestId('plugin-detail-more').click()
+    await expect(choice).toHaveAttribute('data-checked', 'false')
     await expect(page.getByTestId('detail-state')).toHaveAttribute('data-state', 'on')
     await expect(page.locator('.detail-head').getByRole('switch')).toBeChecked()
     expect(mutations).toHaveLength(3)

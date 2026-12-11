@@ -39,7 +39,12 @@
             <span class="action-menu__label">{{ item.label }}</span>
             <span v-if="item.note" class="action-menu__note">{{ item.note }}</span>
             <!-- A choice that is on or off: a tick when it is on (its place is kept while it is off). -->
-            <span v-if="item.checked !== undefined" class="action-menu__check" :class="{ 'is-on': item.checked }" role="img" :aria-label="item.checked ? item.checkedLabel : item.uncheckedLabel">
+            <span
+              v-if="item.checked !== undefined"
+              class="action-menu__check"
+              :class="{ 'is-on': item.checked }"
+              v-bind="checkWords(item) ? { role: 'img', 'aria-label': checkWords(item) } : { 'aria-hidden': 'true' }"
+            >
               <ConsoleIcon name="check" />
             </span>
           </span>
@@ -84,6 +89,8 @@ withDefaults(defineProps<{
   menuGuideId?: string
 }>(), { size: 'md', placement: 'bottom-end', testid: undefined, triggerGuideId: undefined, menuGuideId: undefined })
 
+/** How the tick is read out. */
+const checkWords = (item: ActionMenuItem) => (item.checked ? item.checkedLabel : item.uncheckedLabel)
 const emit = defineEmits<{ select: [id: string]; 'visible-change': [open: boolean] }>()
 const dropdown = ref<{ handleOpen: () => void; handleClose: () => void } | null>(null)
 

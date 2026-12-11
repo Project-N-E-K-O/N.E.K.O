@@ -15,6 +15,7 @@ const messages: PluginDetailMessages = {
     autoStartOff: '{name} não vai iniciar sozinho na próxima vez; por enquanto continua funcionando',
     autoStartProject: 'Indisponível para projetos da bancada',
     autoStartHeld: 'Aguardando sua aprovação',
+    autoStartDisabled: 'Também ativa o plugin',
     on: 'Ativado',
     off: 'Desativado',
     uninstall: 'Desinstalar',

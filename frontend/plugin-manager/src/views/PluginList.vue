@@ -211,8 +211,10 @@ function clearFilters() {
   installedView.filter = 'all'
 }
 
+// Read each time the plugins were (here, or from the page's head): the server knows a new plugin only then.
+watch(() => installedView.pending, (pending) => { if (pending === 0) void readPending() }, { flush: 'sync' })
+
 function refresh(mode: RefreshMode) {
-  void readPending()
   return refreshInstalled(mode, t)
 }
 
