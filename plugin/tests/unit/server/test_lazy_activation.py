@@ -1436,6 +1436,25 @@ async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncatio
     assert "source_unreadable" in lazy_mod.detect_standby_blocking_capabilities("unreadable_plugin", unreadable_meta)
     assert service.is_standby_for_meta("unreadable_plugin", unreadable_meta) is False
 
+    # Aliased decorator import (e.g. `from plugin.sdk.plugin import llm_tool as expose_tool`)
+    # must still be detected statically as push-only.
+    alias_dir = tmp_path / "alias_llm_plugin"
+    alias_dir.mkdir()
+    (alias_dir / "plugin.toml").write_text("[plugin]\nid = 'alias_llm_plugin'\n", encoding="utf-8")
+    (alias_dir / "__init__.py").write_text(
+        "from plugin.sdk.plugin import llm_tool as expose_tool\n"
+        "@expose_tool(name='search')\n"
+        "def run():\n"
+        "    return {}\n",
+        encoding="utf-8",
+    )
+    alias_meta = {
+        **_sample_meta("alias_llm_plugin", activation="on_demand"),
+        "config_path": str(alias_dir / "plugin.toml"),
+    }
+    assert "llm_tool" in lazy_mod.detect_standby_blocking_capabilities("alias_llm_plugin", alias_meta)
+    assert service.is_standby_for_meta("alias_llm_plugin", alias_meta) is False
+
     # Canceling a scheduled wake while a due wake attempt is in flight must
     # suppress transient-error retry rescheduling.
     with state.acquire_plugins_write_lock():
@@ -1801,13 +1820,14 @@ async def test_scheduler_rollback_restores_atomically_replaced_override_and_cros
     assert restored.activation_mode == "on_demand"
     assert restored.idle_freeze_seconds == 120
 
-    # Rollback must degrade a concurrently deleted shared pool to auto rather than
-    # restoring a dangling pool_id reference.
+    # Rollback must degrade a concurrently deleted shared pool to auto (clearing
+    # lock_assignment too, matching delete_pool semantics) in raw persisted state.
     store.create_pool(pool_id="temp_shared_pool", description="Temp")
     prev_shared = store.set_assignment(
         "rb_deleted_pool",
         target_mode="shared",
         pool_id="temp_shared_pool",
+        lock_assignment=True,
         activation_mode="on_demand",
     )
     saved_new, _ = store.set_assignment_with_previous(
@@ -1821,10 +1841,17 @@ async def test_scheduler_rollback_restores_atomically_replaced_override_and_cros
         expected_current=saved_new,
         restore_previous=prev_shared,
     ) is True
+    raw_doc = store.host_state_store.snapshot()
+    raw_ov = raw_doc["runtime_policy"]["user_overrides"]["rb_deleted_pool"]
+    assert raw_ov["target_mode"] == "auto"
+    assert raw_ov["pool_id"] is None
+    assert raw_ov["lock_assignment"] is False
+    assert raw_ov["activation_mode"] == "on_demand"
     degraded = store.policy_snapshot().user_overrides.get("rb_deleted_pool")
     assert degraded is not None
     assert degraded.target_mode == "auto"
     assert degraded.pool_id is None
+    assert degraded.lock_assignment is False
     assert degraded.activation_mode == "on_demand"
 
     # Cross-loop ensure_awake must coalesce onto one in-flight wake without dropping it.
@@ -1850,7 +1877,9 @@ async def test_scheduler_rollback_restores_atomically_replaced_override_and_cros
         nonlocal start_count
         start_count += 1
         wake_started.set()
-        await asyncio.to_thread(release_wake.wait, 5.0)
+        released = await asyncio.to_thread(release_wake.wait, 5.0)
+        if not released:
+            raise AssertionError("timed out waiting for release_wake before completing standby start")
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
         return {"success": True, "plugin_id": plugin_id}

@@ -1791,6 +1791,14 @@ class PluginLifecycleService:
                     else:
                         lazy_service.record_standby_wake_completed(prov_id)
                         woke_any_provider = True
+                        remaining_unsatisfied: list[tuple[Any, str]] = []
+                        for dep, _prev_err in unsatisfied_dependencies:
+                            dep_ok, dep_err = _check_plugin_dependency(dep, logger, current_plugin_id)
+                            if not dep_ok:
+                                remaining_unsatisfied.append((dep, dep_err))
+                        unsatisfied_dependencies = remaining_unsatisfied
+                        if not unsatisfied_dependencies:
+                            break
 
                 for dep, initial_error in unsatisfied_dependencies:
                     if woke_any_provider:

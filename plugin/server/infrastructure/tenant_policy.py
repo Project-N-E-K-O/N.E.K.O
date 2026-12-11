@@ -760,9 +760,15 @@ class TenantPolicyStore:
                         and restored.pool_id is not None
                         and restored.pool_id not in snap.pools
                     ):
-                        # Target shared pool was concurrently deleted; degrade
-                        # to auto instead of restoring a dangling pool reference.
-                        restored = replace(restored, target_mode="auto", pool_id=None)
+                        # Target shared pool was concurrently deleted; match
+                        # delete_pool() semantics by clearing pool_id and
+                        # lock_assignment while preserving activation fields.
+                        restored = replace(
+                            restored,
+                            target_mode="auto",
+                            pool_id=None,
+                            lock_assignment=False,
+                        )
                         if (
                             not restored.lock_assignment
                             and restored.activation_mode == "auto"

@@ -293,9 +293,26 @@ def _scan_python_file_push_capabilities(py_path: Path) -> tuple[str, ...]:
     except (OSError, UnicodeDecodeError, SyntaxError):
         return ("source_unreadable",)
 
+    tracked_symbols = frozenset(
+        {
+            "llm_tool",
+            "custom_event",
+            "register_llm_tool",
+            "register_llm_tool_async",
+            "register_reply_hook",
+            "subscribe_reply_completed",
+        }
+    )
+    import_aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in tracked_symbols:
+                    import_aliases[alias.asname or alias.name] = alias.name
+
     def _tail_name(node: ast.AST) -> str | None:
         if isinstance(node, ast.Name):
-            return node.id
+            return import_aliases.get(node.id, node.id)
         if isinstance(node, ast.Attribute):
             return node.attr
         if isinstance(node, ast.Call):
@@ -572,7 +589,7 @@ class LazyActivationService:
         self._idle_freeze_counts: dict[str, int] = {}
         self._wake_counts: dict[str, int] = {}
 
-        self._wake_inflight: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]]]] = {}
+        self._wake_inflight: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]], int]] = {}
         self._wake_waiting_on: dict[str, dict[int, set[str]]] = {}
         self._warm_trigger_tasks: set[asyncio.Task[Any]] = set()
         self._sweep_task: asyncio.Task[None] | None = None
@@ -1022,10 +1039,15 @@ class LazyActivationService:
             )
 
         cur_loop = asyncio.get_running_loop()
+        target_stop_gen = (
+            int(expected_stop_generation)
+            if expected_stop_generation is not None
+            else self.get_stop_generation(pid)
+        )
 
         def _get_or_create_wake_task() -> tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]]]:
             with self._state_lock:
-                for key, (entry_loop, entry_task) in list(self._wake_inflight.items()):
+                for key, (entry_loop, entry_task, _entry_gen) in list(self._wake_inflight.items()):
                     if entry_loop.is_closed() or not entry_loop.is_running() or entry_task.done():
                         self._wake_inflight.pop(key, None)
                         by_task = self._wake_waiting_on.get(key)
@@ -1034,18 +1056,18 @@ class LazyActivationService:
                             if not by_task:
                                 self._wake_waiting_on.pop(key, None)
                 existing = self._wake_inflight.get(pid)
-                if existing is not None:
-                    return existing
+                if existing is not None and existing[2] == target_stop_gen:
+                    return existing[0], existing[1]
                 created_task = cur_loop.create_task(
                     self._perform_wake(
                         pid,
                         reason=reason,
                         _waking_chain=_waking_chain,
-                        expected_stop_generation=expected_stop_generation,
+                        expected_stop_generation=target_stop_gen,
                     ),
                     name=f"lazy_wake:{pid}",
                 )
-                self._wake_inflight[pid] = (cur_loop, created_task)
+                self._wake_inflight[pid] = (cur_loop, created_task, target_stop_gen)
 
                 def _cleanup(
                     done_task: asyncio.Task[dict[str, object]],

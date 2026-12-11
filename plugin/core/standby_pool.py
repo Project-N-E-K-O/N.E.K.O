@@ -149,6 +149,7 @@ class StandbyShellPool:
         self._shells: deque[_StandbyShell] = deque()
         self._in_flight_parent_conns: set[Any] = set()
         self._warming: int = 0
+        self._target_size: int = self._max_size
         self._warm_tasks: set[asyncio.Task[Any]] = set()
         self._closed: bool = False
         self._claimed_count: int = 0
@@ -302,6 +303,7 @@ class StandbyShellPool:
         with self._lock:
             if self._closed:
                 return 0
+            self._target_size = desired
             live: deque[_StandbyShell] = deque()
             while self._shells:
                 shell = self._shells.popleft()
@@ -381,7 +383,7 @@ class StandbyShellPool:
                     self._warming = max(0, self._warming - 1)
                     if shell is not None:
                         self._spawned_count += 1
-                        if self._closed or len(self._shells) >= self._max_size:
+                        if self._closed or len(self._shells) >= min(self._max_size, self._target_size):
                             discard_shell = shell
                         else:
                             self._shells.append(shell)

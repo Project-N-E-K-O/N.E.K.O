@@ -708,14 +708,22 @@ async def test_tenant_kernel_can_freeze_pumps_downlink_for_sync_and_stops_pump_o
 @pytest.mark.asyncio
 async def test_standby_pool_ensure_warm_zero_retires_idle_shells_without_closing() -> None:
     pool = StandbyShellPool(max_size=1)
+    shell_proc: Any = None
     try:
         assert await pool.ensure_warm(target_size=1) == 1
         assert pool.snapshot()["ready_count"] == 1
+        with pool._lock:
+            shell_proc = pool._shells[0].process
+        assert shell_proc.is_alive() is True
         assert await pool.ensure_warm(target_size=0) == 0
+        assert shell_proc.is_alive() is False
         snap = pool.snapshot()
         assert snap["ready_count"] == 0
         assert snap["closed"] is False
     finally:
+        if shell_proc is not None and shell_proc.is_alive():
+            shell_proc.kill()
+            shell_proc.join(timeout=1.0)
         await pool.shutdown(timeout=2.0)
 
 
