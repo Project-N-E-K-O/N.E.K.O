@@ -728,13 +728,16 @@ class TenantCommandKernel:
                                     with self._sync_scope("lifecycle.can_freeze"):
                                         coro = can_freeze_fn()
                                     if inspect.isawaitable(coro):
-                                        return await self._run_with_downlink_fn(
-                                            coro, "lifecycle.can_freeze"
-                                        )
+                                        return await coro
                                     return coro
 
-                        probe_task: asyncio.Task[Any] = asyncio.create_task(_run_async_can_freeze())
-                        completed, outcome = await self._await_within_budget_fn(probe_task, probe_timeout)
+                        async def _bounded_async_probe() -> tuple[bool, Any]:
+                            probe_task: asyncio.Task[Any] = asyncio.create_task(_run_async_can_freeze())
+                            return await self._await_within_budget_fn(probe_task, probe_timeout)
+
+                        completed, outcome = await self._run_with_downlink_fn(
+                            _bounded_async_probe(), "lifecycle.can_freeze"
+                        )
                         if not completed:
                             decision["allow"] = False
                             decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
@@ -802,40 +805,35 @@ class TenantCommandKernel:
                                 raise
                             return await fut
 
-                        sync_task: asyncio.Task[Any] = asyncio.create_task(_run_sync_can_freeze())
-                        completed, outcome = await self._await_within_budget_fn(sync_task, probe_timeout)
+                        async def _bounded_sync_probe() -> tuple[bool, Any]:
+                            sync_task: asyncio.Task[Any] = asyncio.create_task(_run_sync_can_freeze())
+                            completed, outcome = await self._await_within_budget_fn(sync_task, probe_timeout)
+                            if not completed:
+                                return False, None
+                            if inspect.isawaitable(outcome):
+                                remaining = probe_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    if inspect.iscoroutine(outcome):
+                                        outcome.close()
+                                    return False, None
+
+                                async def _run_returned_awaitable(awaitable_obj: Any = outcome) -> Any:
+                                    with self._exec_scope():
+                                        with self.ctx._handler_scope("lifecycle.can_freeze"):
+                                            return await awaitable_obj
+
+                                await_task: asyncio.Task[Any] = asyncio.create_task(_run_returned_awaitable())
+                                return await self._await_within_budget_fn(await_task, remaining)
+                            return True, outcome
+
+                        completed, outcome = await self._run_with_downlink_fn(
+                            _bounded_sync_probe(), "lifecycle.can_freeze"
+                        )
                         if not completed:
                             decision["allow"] = False
                             decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
                             raw_res = None
                             probe_timed_out = True
-                        elif inspect.isawaitable(outcome):
-                            remaining = probe_deadline - time.monotonic()
-                            if remaining <= 0:
-                                if inspect.iscoroutine(outcome):
-                                    outcome.close()
-                                decision["allow"] = False
-                                decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
-                                raw_res = None
-                                probe_timed_out = True
-                            else:
-                                async def _run_returned_awaitable(awaitable_obj: Any = outcome) -> Any:
-                                    with self._exec_scope():
-                                        with self.ctx._handler_scope("lifecycle.can_freeze"):
-                                            return await self._run_with_downlink_fn(
-                                                awaitable_obj, "lifecycle.can_freeze"
-                                            )
-
-                                await_task: asyncio.Task[Any] = asyncio.create_task(_run_returned_awaitable())
-                                completed2, outcome2 = await self._await_within_budget_fn(await_task, remaining)
-                                if not completed2:
-                                    decision["allow"] = False
-                                    decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
-                                    raw_res = None
-                                    probe_timed_out = True
-                                else:
-                                    raw_res = outcome2
-                                    probe_timed_out = False
                         else:
                             raw_res = outcome
                             probe_timed_out = False

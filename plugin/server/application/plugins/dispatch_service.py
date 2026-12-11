@@ -206,12 +206,38 @@ class PluginDispatchService:
                     to_plugin,
                     allow_freezing_host=True,
                 ):
-                    raise ServerDomainError(
-                        code="PLUGIN_NOT_FOUND",
-                        message=f"Plugin '{to_plugin}' not found",
-                        status_code=404,
-                        details={"plugin_id": to_plugin},
-                    )
+                    try:
+                        refreshed = await asyncio.to_thread(_resolve_host, to_plugin, force_refresh=True)
+                    except ServerDomainError as refresh_err:
+                        if refresh_err.code == "PLUGIN_NOT_FOUND":
+                            raise ServerDomainError(
+                                code="PLUGIN_NOT_FOUND",
+                                message=f"Plugin '{to_plugin}' not found",
+                                status_code=404,
+                                details={"plugin_id": to_plugin},
+                            ) from refresh_err
+                        raise
+                    refreshed_health = await asyncio.to_thread(refreshed.health_check)
+                    if bool(refreshed_health.alive) and not bool(getattr(refreshed, "is_freezing", False)):
+                        return refreshed
+                    if not bool(getattr(refreshed, "is_freezing", False)):
+                        raise ServerDomainError(
+                            code="PLUGIN_NOT_READY",
+                            message=f"Plugin '{to_plugin}' process is not alive",
+                            status_code=409,
+                            details={"plugin_id": to_plugin},
+                        )
+                    if not await asyncio.to_thread(
+                        lazy_service.is_standby_sync,
+                        to_plugin,
+                        allow_freezing_host=True,
+                    ):
+                        raise ServerDomainError(
+                            code="PLUGIN_NOT_READY",
+                            message=f"Plugin '{to_plugin}' is freezing into standby; please retry",
+                            status_code=409,
+                            details={"plugin_id": to_plugin},
+                        )
                 await lazy_service.ensure_awake(
                     to_plugin,
                     reason=f"custom_event:{event_type}:{event_id}",

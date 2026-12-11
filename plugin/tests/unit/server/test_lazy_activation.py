@@ -77,8 +77,16 @@ def _sample_meta(
 
 @pytest.fixture
 def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from plugin.core.standby_pool import StandbyShellPool
+
     store = TenantPolicyStore(path=tmp_path / "policy.json", fault_dedup_seconds=0.0)
     service = LazyActivationService(policy_store=store, sweep_interval=10.0)
+    local_pool = StandbyShellPool(max_size=1)
+    monkeypatch.setattr(service, "_schedule_standby_shell_warm", lambda: None)
+    monkeypatch.setattr(
+        "plugin.core.standby_pool.get_standby_shell_pool",
+        lambda: local_pool,
+    )
     monkeypatch.setattr(
         "plugin.server.infrastructure.tenant_policy.get_tenant_policy_store",
         lambda: store,
@@ -660,7 +668,7 @@ def test_standby_trigger_redacts_write_only_args_and_scales_wake_headroom(
         entry_id="ping",
     )
     assert timeout == 12.0
-    assert headroom == 125.0
+    assert headroom == 135.0
 
 
 @pytest.mark.asyncio
@@ -789,8 +797,9 @@ async def test_lazy_to_lazy_dependency_wakes_provider_before_consumer_and_breaks
     assert start_order == ["lazy_provider", "lazy_consumer"]
     assert "lazy_conflict" not in start_order
 
-    # Verify cycle-breaking terminates without deadlock and propagates real
-    # dependency check failure rather than hanging forever.
+    # Verify cycle-breaking terminates without deadlock and propagates a
+    # simulated dependency-check error from start_plugin (real dependency-check
+    # integration is exercised by test_explicit_start_plugin_wakes_standby_dependency_provider).
     from plugin.server.domain.errors import ServerDomainError
 
     async def _strict_dep_start(
@@ -831,7 +840,7 @@ async def test_lazy_to_lazy_dependency_wakes_provider_before_consumer_and_breaks
             "runtime_timeout": 50.0,
             "dependencies": [{"entry": "lazy_p2:ping", "untested": ">=0.0.0"}],
         }
-    assert service.resolve_cumulative_wake_headroom_sync("lazy_c2") == 100.0
+    assert service.resolve_cumulative_wake_headroom_sync("lazy_c2") == 120.0
 
 
 @pytest.mark.asyncio
@@ -1298,7 +1307,7 @@ async def test_run_guard_budget_and_create_run_include_headroom_for_freezing_and
         entry_id="ping",
     )
     assert timeout is not None
-    assert headroom == 55.0
+    assert headroom == 65.0
 
     async def _noop_exec(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -1308,7 +1317,7 @@ async def test_run_guard_budget_and_create_run_include_headroom_for_freezing_and
         RunCreateRequest(plugin_id="freeze_budget", entry_id="ping", args={}),
         client_host="127.0.0.1",
     )
-    assert resp.wake_headroom_seconds == 55.0
+    assert resp.wake_headroom_seconds == 65.0
 
 
 @pytest.mark.asyncio
@@ -1344,17 +1353,42 @@ async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncatio
         wake_at_iso=datetime.fromtimestamp(1000.0, tz=timezone.utc).isoformat(),
     )
 
-    async def _transient_fail(*_args: Any, **_kwargs: Any) -> dict[str, object]:
-        raise RuntimeError("temporary ipc glitch")
+    clock_now = [1000.0]
+    start_attempts = 0
+
+    async def _flaky_start(self_svc: Any, plugin_id: str, *_args: Any, **_kwargs: Any) -> dict[str, object]:
+        del self_svc
+        nonlocal start_attempts
+        start_attempts += 1
+        if start_attempts == 1:
+            # Failure happens 40s after sweep start; backoff must count from 1040.0 -> 1055.0.
+            clock_now[0] = 1040.0
+            raise RuntimeError("temporary ipc glitch")
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
+        return {"success": True, "plugin_id": plugin_id}
 
     monkeypatch.setattr(
         "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
-        _transient_fail,
+        _flaky_start,
     )
-    res = await service.run_sweep_once(now_epoch=1000.0)
+    res = await service.run_sweep_once(clock=lambda: clock_now[0])
     assert res["woken"] == []
-    # Alarm is preserved with retry backoff rather than silently dropped.
-    assert service.get_next_wake_at("flaky_wake") is not None
+    assert start_attempts == 1
+    assert service.get_next_wake_at("flaky_wake") == datetime.fromtimestamp(1055.0, tz=timezone.utc).isoformat()
+
+    # Sweeping before backoff expiry (1054.0 < 1055.0) must not retry early.
+    clock_now[0] = 1054.0
+    res_early = await service.run_sweep_once(clock=lambda: clock_now[0])
+    assert res_early["woken"] == []
+    assert start_attempts == 1
+
+    # Sweeping at/after backoff expiry (1055.0) retries once and wakes the plugin.
+    clock_now[0] = 1055.0
+    res_retry = await service.run_sweep_once(clock=lambda: clock_now[0])
+    assert res_retry["woken"] == ["flaky_wake"]
+    assert start_attempts == 2
+    assert service.get_next_wake_at("flaky_wake") is None
 
     # Truncated source tree (> _PUSH_CAPABILITY_MAX_FILES) must fail closed.
     big_dir = tmp_path / "big_plugin"
@@ -1369,6 +1403,396 @@ async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncatio
     }
     assert "source_scan_truncated" in lazy_mod.detect_standby_blocking_capabilities("big_plugin", big_meta)
     assert service.is_standby_for_meta("big_plugin", big_meta) is False
+
+    # os.walk subdirectory enumeration error must fail closed via onerror.
+    import os
+
+    real_walk = os.walk
+
+    def _walk_with_onerror(top: Any, *args: Any, onerror: Any = None, **kwargs: Any):
+        if onerror is not None:
+            onerror(PermissionError("denied subdir"))
+        return real_walk(top, *args, onerror=onerror, **kwargs)
+
+    monkeypatch.setattr(lazy_mod.os, "walk", _walk_with_onerror)
+    unreadable_dir = tmp_path / "unreadable_plugin"
+    unreadable_dir.mkdir()
+    (unreadable_dir / "plugin.toml").write_text("[plugin]\nid = 'unreadable_plugin'\n", encoding="utf-8")
+    unreadable_meta = {
+        **_sample_meta("unreadable_plugin", activation="on_demand"),
+        "config_path": str(unreadable_dir / "plugin.toml"),
+    }
+    assert "source_unreadable" in lazy_mod.detect_standby_blocking_capabilities("unreadable_plugin", unreadable_meta)
+    assert service.is_standby_for_meta("unreadable_plugin", unreadable_meta) is False
+
+    # Canceling a scheduled wake while a due wake attempt is in flight must
+    # suppress transient-error retry rescheduling.
+    with state.acquire_plugins_write_lock():
+        state.plugins["cancel_during_wake"] = _sample_meta("cancel_during_wake", activation="on_demand")
+    service.schedule_wake(
+        "cancel_during_wake",
+        wake_at_epoch=1000.0,
+        wake_at_iso=datetime.fromtimestamp(1000.0, tz=timezone.utc).isoformat(),
+    )
+
+    async def _fail_and_cancel(*_args: Any, **_kwargs: Any) -> dict[str, object]:
+        service.cancel_scheduled_wake("cancel_during_wake")
+        raise RuntimeError("transient_after_cancel")
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _fail_and_cancel,
+    )
+    res_cancel = await service.run_sweep_once(now_epoch=1000.0)
+    assert res_cancel["woken"] == []
+    assert service.get_next_wake_at("cancel_during_wake") is None
+
+
+@pytest.mark.asyncio
+async def test_explicit_start_plugin_wakes_standby_dependency_provider(
+    isolated_lazy_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.plugins import lifecycle_service as lc_mod
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+    _store, service = isolated_lazy_env
+    consumer_dir = tmp_path / "manual_consumer"
+    consumer_dir.mkdir()
+    consumer_cfg = consumer_dir / "plugin.toml"
+    consumer_cfg.write_text(
+        '[plugin]\nid = "manual_consumer"\nname = "Manual Consumer"\nversion = "1.0.0"\n'
+        'entry = "plugins.manual_consumer:Consumer"\n'
+        '[[plugin.dependency]]\nentry = "standby_provider:ping"\nuntested = ">=0.0.0"\n'
+        '[plugin_runtime]\nenabled = true\nauto_start = false\n',
+        encoding="utf-8",
+    )
+
+    with state.acquire_plugins_write_lock():
+        state.plugins["standby_provider"] = _sample_meta("standby_provider", activation="on_demand")
+        state.plugins["manual_consumer"] = {
+            **_sample_meta("manual_consumer", activation="always", auto_start=False),
+            "config_path": str(consumer_cfg),
+            "dependencies": [{"entry": "standby_provider:ping"}],
+        }
+
+    woken_providers: list[str] = []
+    dep_checked_after_wake: list[bool] = []
+    real_start_under_lock = PluginLifecycleService._start_plugin_under_lock
+
+    async def _wrapped_start_under_lock(
+        self_svc: PluginLifecycleService,
+        plugin_id: str,
+        *args: Any,
+        **kwargs: Any,
+    ) -> dict[str, object]:
+        if plugin_id == "standby_provider":
+            woken_providers.append(plugin_id)
+            with state.acquire_plugin_hosts_write_lock():
+                state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
+            return {"success": True, "plugin_id": plugin_id}
+        return await real_start_under_lock(self_svc, plugin_id, *args, **kwargs)
+
+    class _FakeConsumerHost(lc_mod.PluginHostContract):
+        def __init__(self, plugin_id: str) -> None:
+            self.plugin_id = plugin_id
+            self.alive = True
+
+        def is_alive(self) -> bool:
+            return self.alive
+
+    monkeypatch.setattr(PluginLifecycleService, "_start_plugin_under_lock", _wrapped_start_under_lock)
+    monkeypatch.setattr(lc_mod, "create_plugin_host", lambda **kw: _FakeConsumerHost(kw["plugin_id"]))
+
+    async def _noop_configure(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(lc_mod, "_configure_plugin_host_before_start", _noop_configure)
+
+    def _check_dep(dep: Any, _logger: Any, _pid: str) -> tuple[bool, str]:
+        del dep
+        with state.acquire_plugin_hosts_read_lock():
+            provider_alive = "standby_provider" in state.plugin_hosts
+        dep_checked_after_wake.append(provider_alive)
+        if not provider_alive:
+            return False, "provider not awake"
+        return True, ""
+
+    monkeypatch.setattr(lc_mod, "_check_plugin_dependency", _check_dep)
+    monkeypatch.setattr(lc_mod, "_read_packaged_isolated_metadata", lambda *_a, **_kw: {"entries": []})
+
+    class _StopAfterDepCheck(RuntimeError):
+        pass
+
+    async def _stop_at_host_start(*_args: Any, **_kwargs: Any) -> Any:
+        raise _StopAfterDepCheck("reached_host_start")
+
+    monkeypatch.setattr(lc_mod, "_start_host_with_timeout", _stop_at_host_start)
+
+    from plugin.server.domain.errors import ServerDomainError
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await PluginLifecycleService().start_plugin("manual_consumer", refresh_registry=False)
+
+    assert exc_info.value.details.get("error_type") == "_StopAfterDepCheck"
+    assert woken_providers == ["standby_provider"]
+    assert dep_checked_after_wake == [True]
+    assert service._wake_counts.get("standby_provider") == 1
+
+
+@pytest.mark.asyncio
+async def test_idempotent_create_run_preserves_original_wake_headroom_and_dispatch_refreshes_host(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin._types.models import RunCreateRequest
+    from plugin.runs import manager as runs_manager
+    from plugin.server.application.plugins import dispatch_service as ds_mod
+    from plugin.server.application.plugins.dispatch_service import PluginDispatchService
+    from plugin.server.domain.errors import ServerDomainError
+
+    store, _service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["idem_prov"] = {
+            **_sample_meta("idem_prov", activation="on_demand"),
+            "runtime_timeout": 40.0,
+        }
+        state.plugins["idem_cons"] = {
+            **_sample_meta("idem_cons", activation="on_demand"),
+            "runtime_timeout": 50.0,
+            "dependencies": [{"entry": "idem_prov:ping"}],
+        }
+
+    async def _noop_exec(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(runs_manager, "_execute_run_guarded", _noop_exec)
+    req = RunCreateRequest(
+        plugin_id="idem_cons",
+        entry_id="ping",
+        args={},
+        idempotency_key="idem-wake-headroom-1",
+    )
+    first = await runs_manager.create_run(req, client_host="127.0.0.1")
+    assert first.wake_headroom_seconds == 120.0
+
+    # Mutate provider to always (apply_now=False); idempotent retry must still return 120.0.
+    store.set_assignment("idem_prov", target_mode="auto", activation_mode="always")
+    retry = await runs_manager.create_run(req, client_host="127.0.0.1")
+    assert retry.run_id == first.run_id
+    assert retry.wake_headroom_seconds == 120.0
+
+    # Concurrent wake before dispatch_service checks is_standby_sync -> force refresh succeeds instead of 404.
+    with state.acquire_plugins_write_lock():
+        state.plugins["race_dispatch"] = _sample_meta("race_dispatch", activation="on_demand")
+
+    class _ReadyDispatchHost(_FakeHost):
+        def health_check(self) -> Any:
+            return type("H", (), {"alive": True})()
+
+        async def trigger_custom_event(self, **_kw: Any) -> dict[str, Any]:
+            return {"ok": True, "source": "refreshed"}
+
+    ready_host = _ReadyDispatchHost("race_dispatch")
+    resolve_calls = 0
+
+    def _resolve_race(plugin_id: str, *, force_refresh: bool = False) -> Any:
+        nonlocal resolve_calls
+        resolve_calls += 1
+        if not force_refresh:
+            # First cached read misses; meanwhile another request finishes waking the host.
+            with state.acquire_plugin_hosts_write_lock():
+                state.plugin_hosts[plugin_id] = ready_host
+            raise ServerDomainError(code="PLUGIN_NOT_FOUND", message="missing", status_code=404)
+        return ready_host
+
+    monkeypatch.setattr(ds_mod, "_resolve_host", _resolve_race)
+    res = await PluginDispatchService().trigger_custom_event(
+        to_plugin="race_dispatch",
+        event_type="plugin_entry",
+        event_id="ping",
+        args={},
+        timeout=5.0,
+    )
+    assert res == {"ok": True, "source": "refreshed"}
+    assert resolve_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_parse_wake_at_overflow_full_confirm_budget_and_stale_alarm_generation(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.runtime.lazy_activation_service import parse_wake_at_iso
+
+    _store, service = isolated_lazy_env
+    # Out-of-range UTC conversion must return None instead of raising OverflowError.
+    assert parse_wake_at_iso("0001-01-01T00:00:00+01:00") is None
+
+    # Confirm probe must use full can_freeze_timeout (not clamped to 2s) and abort_freeze on error.
+    service._can_freeze_timeout = 4.0
+    observed_timeouts: list[float] = []
+
+    class _HostCheckingConfirm(_FakeHost):
+        def __init__(self, pid: str) -> None:
+            super().__init__(pid)
+            self._freeze_pending = False
+            self.aborted = False
+
+        def idle_seconds(self, _now: float | None = None) -> float:
+            return 999.0
+
+        def try_begin_freeze(self) -> bool:
+            self._freeze_pending = True
+            return True
+
+        def abort_freeze(self) -> None:
+            self._freeze_pending = False
+            self.aborted = True
+
+        async def can_freeze(self, timeout: float = 5.0) -> dict[str, Any]:
+            observed_timeouts.append(timeout)
+            return {"allow": True, "wake_at": "0001-01-01T00:00:00+01:00"}
+
+        async def freeze(self, timeout: float = 10.0) -> dict[str, Any]:
+            del timeout
+            return {"success": True}
+
+    host = _HostCheckingConfirm("confirm_full")
+    with state.acquire_plugins_write_lock():
+        state.plugins["confirm_full"] = _sample_meta("confirm_full", activation="on_demand", idle_freeze_seconds=30)
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["confirm_full"] = host
+
+    sweep_res = await service.run_sweep_once(now_epoch=2000.0, now_monotonic=2000.0)
+    assert sweep_res["frozen"] == ["confirm_full"]
+    assert observed_timeouts == [4.0, 4.0]
+
+    # Stale due alarm whose stop_generation changed during an earlier due wake must be skipped.
+    with state.acquire_plugins_write_lock():
+        state.plugins["alarm_a"] = _sample_meta("alarm_a", activation="on_demand")
+        state.plugins["alarm_b"] = _sample_meta("alarm_b", activation="on_demand")
+    service.schedule_wake("alarm_a", 1000.0, datetime.fromtimestamp(1000.0, tz=timezone.utc).isoformat())
+    service.schedule_wake("alarm_b", 1000.0, datetime.fromtimestamp(1000.0, tz=timezone.utc).isoformat())
+
+    woken_calls: list[str] = []
+
+    async def _wake_stub(plugin_id: str, **_kwargs: Any) -> dict[str, object]:
+        woken_calls.append(plugin_id)
+        if plugin_id == "alarm_a":
+            # User stops and restarts alarm_b while alarm_a is waking (generation advances).
+            service.mark_manually_stopped("alarm_b")
+            service.clear_manually_stopped("alarm_b")
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(service, "ensure_awake", _wake_stub)
+    res_stale = await service.run_sweep_once(now_epoch=1001.0)
+    assert res_stale["woken"] == ["alarm_a"]
+    assert woken_calls == ["alarm_a"]
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rollback_restores_atomically_replaced_override_and_cross_loop_coalesce(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+
+    store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["rb_race"] = _sample_meta("rb_race", activation="on_demand")
+
+    # Simulate Request B saving idle_freeze_seconds=120 AFTER Request A's initial read and BEFORE A's write.
+    real_aset_with_prev = store.aset_assignment_with_previous
+    injected_b = False
+
+    async def _interleaved_aset(*args: Any, **kwargs: Any):
+        nonlocal injected_b
+        if not injected_b:
+            injected_b = True
+            store.set_assignment("rb_race", target_mode="auto", activation_mode="on_demand", idle_freeze_seconds=120)
+        return await real_aset_with_prev(*args, **kwargs)
+
+    async def _fail_start(*_args: Any, **_kwargs: Any) -> dict[str, object]:
+        raise RuntimeError("boom_start")
+
+    monkeypatch.setattr(store, "aset_assignment_with_previous", _interleaved_aset)
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _fail_start,
+    )
+
+    scheduler = RuntimeSchedulerService(policy_store=store)
+    with pytest.raises(RuntimeError, match="boom_start"):
+        await scheduler.set_assignment(
+            "rb_race",
+            target_mode="auto",
+            activation_mode="always",
+            apply_now=True,
+        )
+
+    # Rollback must restore B's override (idle_freeze_seconds=120), not None from before B!
+    restored = store.policy_snapshot().user_overrides.get("rb_race")
+    assert restored is not None
+    assert restored.activation_mode == "on_demand"
+    assert restored.idle_freeze_seconds == 120
+
+    # Cross-loop ensure_awake must coalesce onto one in-flight wake without dropping it.
+    with state.acquire_plugins_write_lock():
+        state.plugins["xloop_lazy"] = _sample_meta("xloop_lazy", activation="on_demand")
+
+    wake_started = threading.Event()
+    release_wake = threading.Event()
+    start_count = 0
+
+    async def _slow_standby_start(self_svc: Any, plugin_id: str, **_kw: Any) -> dict[str, object]:
+        del self_svc
+        nonlocal start_count
+        start_count += 1
+        wake_started.set()
+        await asyncio.to_thread(release_wake.wait, 5.0)
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_standby_plugin",
+        _slow_standby_start,
+    )
+
+    primary_task = asyncio.create_task(service.ensure_awake("xloop_lazy", reason="sweep"))
+    await asyncio.to_thread(wake_started.wait, 5.0)
+
+    other_loop_result: list[dict[str, object]] = []
+    other_loop_error: list[BaseException] = []
+
+    def _run_second_loop() -> None:
+        loop2 = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop2)
+        try:
+            async def _call() -> dict[str, object]:
+                return await service.ensure_awake("xloop_lazy", reason="http_trigger")
+
+            other_loop_result.append(loop2.run_until_complete(_call()))
+        except BaseException as exc:
+            other_loop_error.append(exc)
+        finally:
+            loop2.close()
+
+    t2 = threading.Thread(target=_run_second_loop, daemon=True)
+    t2.start()
+    await asyncio.sleep(0.05)
+    release_wake.set()
+    res1 = await primary_task
+    await asyncio.to_thread(t2.join, 5.0)
+    assert not other_loop_error, other_loop_error
+    assert res1["success"] is True
+    assert other_loop_result == [res1]
+    assert start_count == 1
+
 
 
 

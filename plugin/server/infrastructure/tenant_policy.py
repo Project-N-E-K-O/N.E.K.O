@@ -581,7 +581,7 @@ class TenantPolicyStore:
     async def adelete_pool(self, pool_id: str, *, lock_deadline: Any = _UNSET_DEADLINE) -> list[str]:
         return await self._run_with_deadline(self.delete_pool, pool_id, lock_deadline=lock_deadline)
 
-    def set_assignment(
+    def set_assignment_with_previous(
         self,
         plugin_id: str,
         *,
@@ -591,7 +591,8 @@ class TenantPolicyStore:
         activation_mode: Any = UNSET_FIELD,
         idle_freeze_seconds: Any = UNSET_FIELD,
         lock_deadline: Any = _UNSET_DEADLINE,
-    ) -> PluginAssignmentOverride | None:
+    ) -> tuple[PluginAssignmentOverride | None, PluginAssignmentOverride | None]:
+        """Atomically update ``plugin_id`` assignment and return ``(saved_override, replaced_previous)``."""
         pid = str(plugin_id or "").strip()
         if not pid:
             raise ValueError("plugin_id must be non-empty")
@@ -623,8 +624,11 @@ class TenantPolicyStore:
                 resolved_idle_override = idle_freeze_seconds
         deadline = _resolve_lock_deadline(lock_deadline)
         with self._acquire_policy_lock(deadline):
-            def _mut(snap: TenantPolicySnapshot) -> PluginAssignmentOverride | None:
+            def _mut(
+                snap: TenantPolicySnapshot,
+            ) -> tuple[PluginAssignmentOverride | None, PluginAssignmentOverride | None]:
                 existing = snap.user_overrides.get(pid)
+                replaced_previous = copy.deepcopy(existing) if existing is not None else None
                 final_activation: TargetActivationMode = (
                     norm_activation_override
                     if norm_activation_override is not None
@@ -642,7 +646,7 @@ class TenantPolicyStore:
                     and final_idle is None
                 ):
                     snap.user_overrides.pop(pid, None)
-                    return None
+                    return None, replaced_previous
                 resolved_pool: str | None = None
                 if target_mode == "shared":
                     if not pool_id or not str(pool_id).strip():
@@ -659,9 +663,53 @@ class TenantPolicyStore:
                     idle_freeze_seconds=final_idle,
                 )
                 snap.user_overrides[pid] = override
-                return override
+                return override, replaced_previous
 
             return self._mutate_policy_locked(_mut, lock_deadline=deadline)
+
+    def set_assignment(
+        self,
+        plugin_id: str,
+        *,
+        target_mode: TargetIsolationMode,
+        pool_id: str | None = None,
+        lock_assignment: bool = False,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> PluginAssignmentOverride | None:
+        saved, _previous = self.set_assignment_with_previous(
+            plugin_id,
+            target_mode=target_mode,
+            pool_id=pool_id,
+            lock_assignment=lock_assignment,
+            activation_mode=activation_mode,
+            idle_freeze_seconds=idle_freeze_seconds,
+            lock_deadline=lock_deadline,
+        )
+        return saved
+
+    async def aset_assignment_with_previous(
+        self,
+        plugin_id: str,
+        *,
+        target_mode: TargetIsolationMode,
+        pool_id: str | None = None,
+        lock_assignment: bool = False,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> tuple[PluginAssignmentOverride | None, PluginAssignmentOverride | None]:
+        return await self._run_with_deadline(
+            self.set_assignment_with_previous,
+            plugin_id,
+            target_mode=target_mode,
+            pool_id=pool_id,
+            lock_assignment=lock_assignment,
+            activation_mode=activation_mode,
+            idle_freeze_seconds=idle_freeze_seconds,
+            lock_deadline=lock_deadline,
+        )
 
     async def aset_assignment(
         self,

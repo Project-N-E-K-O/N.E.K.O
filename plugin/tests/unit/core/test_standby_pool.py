@@ -596,3 +596,92 @@ def test_standby_shell_runner_exits_when_parent_pid_changes() -> None:
         parent_conn.close()
 
 
+@pytest.mark.asyncio
+async def test_tenant_kernel_can_freeze_pumps_downlink_for_sync_and_stops_pump_on_timeout() -> None:
+    import threading
+
+    replies: list[dict[str, Any]] = []
+    pump_events: list[str] = []
+    pump_active = threading.Event()
+    pump_stopped = asyncio.Event()
+
+    class _DummySender:
+        def put(self, payload: dict[str, Any], timeout: float | None = None) -> None:
+            del timeout
+            replies.append(payload)
+
+    async def _tracking_downlink(awaitable: Any, label: str) -> Any:
+        assert label == "lifecycle.can_freeze"
+        pump_events.append("start")
+        pump_active.set()
+        pump_stopped.clear()
+        try:
+            return await awaitable
+        finally:
+            pump_active.clear()
+            pump_events.append("stop")
+            pump_stopped.set()
+
+    def _make_kernel(hook: Any) -> TenantCommandKernel:
+        return TenantCommandKernel(
+            plugin_id="kdownlink",
+            instance=object(),
+            ctx=_DummyCtx(),
+            logger=type("L", (), {"info": lambda *a: None, "warning": lambda *a: None, "debug": lambda *a: None, "exception": lambda *a: None})(),
+            res_sender=_DummySender(),
+            events_by_type={"lifecycle": {"can_freeze": hook}},
+            entry_map={},
+            entry_meta_map={},
+            freezable_keys=[],
+            ui_context_map={},
+            persist_mode="off",
+            executor=object(),  # type: ignore[arg-type]
+            run_tasks={},
+            iter_methods=lambda _inst: (),
+            ui_context_budget_fn=lambda _val: 5.0,
+            await_within_budget_fn=_await_within_budget,
+            resolve_cancel_run_id_fn=lambda _msg: None,
+            resolve_trigger_task_key_fn=lambda _msg: "t",
+            persist_state_fn=lambda *_a: asyncio.sleep(0),
+            run_with_downlink_fn=_tracking_downlink,
+            handle_config_update_fn=lambda _msg: asyncio.sleep(0),
+            send_control_response_via_thread=False,
+        )
+
+    # 1. Sync can_freeze hook observes active downlink pump while running in worker thread.
+    saw_pump_in_sync = False
+
+    def _sync_rpc_hook() -> dict[str, Any]:
+        nonlocal saw_pump_in_sync
+        saw_pump_in_sync = pump_active.is_set()
+        return {"allow": True}
+
+    k_sync = _make_kernel(_sync_rpc_hook)
+    assert await k_sync.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "dl1", "timeout": 1.0}) is True
+    assert saw_pump_in_sync is True
+    assert replies[-1]["data"]["allow"] is True
+    assert pump_events == ["start", "stop"]
+    assert pump_stopped.is_set() is True
+
+    # 2. Uncooperative async hook swallowing CancelledError still stops downlink pump BEFORE returning.
+    release_stubborn = asyncio.Event()
+
+    async def _stubborn_async() -> bool:
+        while not release_stubborn.is_set():
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                await release_stubborn.wait()
+        return True
+
+    pump_events.clear()
+    k_stubborn = _make_kernel(_stubborn_async)
+    assert await k_stubborn.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "dl2", "timeout": 0.2}) is True
+    assert replies[-1]["data"]["allow"] is False
+    assert "timed out" in str(replies[-1]["data"]["reason"])
+    assert pump_events == ["start", "stop"]
+    assert pump_stopped.is_set() is True
+    release_stubborn.set()
+
+
+

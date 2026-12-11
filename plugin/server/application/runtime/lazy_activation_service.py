@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
@@ -51,9 +51,10 @@ logger = get_logger("server.application.runtime.lazy_activation")
 PROJECT_SOURCE = "project"
 DEFAULT_SWEEP_INTERVAL_SECONDS = 10.0
 DEFAULT_CAN_FREEZE_TIMEOUT_SECONDS = 5.0
-DEFAULT_WAKE_TIMEOUT_SECONDS = 35.0
+_METADATA_SCAN_HEADROOM_SECONDS = 10.0
 _WAKE_TIMEOUT_MARGIN_SECONDS = 5.0
-_MAX_WAKE_TIMEOUT_SECONDS = 305.0
+DEFAULT_WAKE_TIMEOUT_SECONDS = 45.0
+_MAX_WAKE_TIMEOUT_SECONDS = 315.0
 _MAX_CUMULATIVE_WAKE_TIMEOUT_SECONDS = 600.0
 _MIN_SWEEP_INTERVAL_SECONDS = 1.0
 _MAX_WAKE_AT_RETRY_ATTEMPTS = 5
@@ -69,7 +70,7 @@ _NON_RETRYABLE_WAKE_ERROR_CODES = frozenset(
 
 
 def resolve_wake_headroom_seconds(plugin_meta: Mapping[str, Any] | None) -> float:
-    """Derive standby wake headroom from ``[plugin_runtime].timeout`` when configured."""
+    """Derive standby wake headroom from ``[plugin_runtime].timeout`` plus cold metadata-scan budget."""
     if isinstance(plugin_meta, Mapping):
         raw = plugin_meta.get("runtime_timeout")
         if isinstance(raw, (int, float)) and not isinstance(raw, bool):
@@ -77,7 +78,10 @@ def resolve_wake_headroom_seconds(plugin_meta: Mapping[str, Any] | None) -> floa
             if math.isfinite(val) and val > 0:
                 return min(
                     _MAX_WAKE_TIMEOUT_SECONDS,
-                    max(DEFAULT_WAKE_TIMEOUT_SECONDS, val + _WAKE_TIMEOUT_MARGIN_SECONDS),
+                    max(
+                        DEFAULT_WAKE_TIMEOUT_SECONDS,
+                        val + _METADATA_SCAN_HEADROOM_SECONDS + _WAKE_TIMEOUT_MARGIN_SECONDS,
+                    ),
                 )
     return DEFAULT_WAKE_TIMEOUT_SECONDS
 
@@ -132,13 +136,13 @@ def parse_wake_at_iso(raw: object) -> tuple[float, str] | None:
     normalized = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
     try:
         dt = datetime.fromisoformat(normalized)
-    except ValueError:
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        epoch = dt.timestamp()
+    except (ValueError, OverflowError, OSError):
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    else:
-        dt = dt.astimezone(timezone.utc)
-    epoch = dt.timestamp()
     if not math.isfinite(epoch):
         return None
     return epoch, dt.isoformat()
@@ -366,7 +370,10 @@ def detect_standby_blocking_capabilities(
         if plugin_dir.is_dir():
             scanned = 0
             try:
-                for dirpath, dirnames, filenames in os.walk(plugin_dir):
+                for dirpath, dirnames, filenames in os.walk(
+                    plugin_dir,
+                    onerror=lambda _err: reasons.add("source_unreadable"),
+                ):
                     dirnames[:] = sorted(
                         d for d in dirnames
                         if d not in _PUSH_CAPABILITY_SKIP_DIRS and not d.startswith(".")
@@ -559,15 +566,15 @@ class LazyActivationService:
         self._state_lock = threading.RLock()
         self._manually_stopped: set[str] = set()
         self._stop_generations: dict[str, int] = {}
+        self._wake_schedule_generations: dict[str, int] = {}
         self._scheduled_wakes: dict[str, _ScheduledWake] = {}
         self._last_freeze_veto: dict[str, dict[str, Any]] = {}
         self._idle_freeze_counts: dict[str, int] = {}
         self._wake_counts: dict[str, int] = {}
 
-        self._wake_inflight: dict[str, asyncio.Task[dict[str, object]]] = {}
+        self._wake_inflight: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]]]] = {}
         self._wake_waiting_on: dict[str, set[str]] = {}
         self._warm_trigger_tasks: set[asyncio.Task[Any]] = set()
-        self._wake_loop: asyncio.AbstractEventLoop | None = None
         self._sweep_task: asyncio.Task[None] | None = None
         self._sweep_stop: asyncio.Event | None = None
 
@@ -580,6 +587,7 @@ class LazyActivationService:
         with self._state_lock:
             self._manually_stopped.clear()
             self._stop_generations.clear()
+            self._wake_schedule_generations.clear()
             self._scheduled_wakes.clear()
             self._last_freeze_veto.clear()
 
@@ -588,13 +596,13 @@ class LazyActivationService:
         with self._state_lock:
             self._manually_stopped.clear()
             self._stop_generations.clear()
+            self._wake_schedule_generations.clear()
             self._scheduled_wakes.clear()
             self._last_freeze_veto.clear()
             self._idle_freeze_counts.clear()
             self._wake_counts.clear()
-        self._wake_inflight.clear()
-        self._wake_waiting_on.clear()
-        self._wake_loop = None
+            self._wake_inflight.clear()
+            self._wake_waiting_on.clear()
 
     def mark_manually_stopped(self, plugin_id: str) -> None:
         """Record an explicit user stop so an on-demand plugin stays ``stopped``."""
@@ -604,6 +612,7 @@ class LazyActivationService:
         with self._state_lock:
             self._manually_stopped.add(pid)
             self._stop_generations[pid] = self._stop_generations.get(pid, 0) + 1
+            self._wake_schedule_generations[pid] = self._wake_schedule_generations.get(pid, 0) + 1
             self._scheduled_wakes.pop(pid, None)
             self._last_freeze_veto.pop(pid, None)
 
@@ -640,6 +649,7 @@ class LazyActivationService:
         if not pid:
             return
         with self._state_lock:
+            self._wake_schedule_generations[pid] = self._wake_schedule_generations.get(pid, 0) + 1
             self._scheduled_wakes[pid] = _ScheduledWake(
                 wake_at_epoch=float(wake_at_epoch),
                 wake_at_iso=str(wake_at_iso),
@@ -648,6 +658,7 @@ class LazyActivationService:
 
     def cancel_scheduled_wake(self, plugin_id: str) -> None:
         with self._state_lock:
+            self._wake_schedule_generations[plugin_id] = self._wake_schedule_generations.get(plugin_id, 0) + 1
             self._scheduled_wakes.pop(plugin_id, None)
 
     def get_next_wake_at(self, plugin_id: str) -> str | None:
@@ -796,32 +807,43 @@ class LazyActivationService:
         except RuntimeError:
             pass
 
-    def _ensure_wake_loop_clean(self) -> None:
-        loop = asyncio.get_running_loop()
-        if self._wake_loop is not loop:
-            self._wake_inflight.clear()
-            self._wake_waiting_on.clear()
-            self._wake_loop = loop
-
     def _would_create_wake_cycle(self, waiter_id: str, target_id: str) -> bool:
         if waiter_id == target_id:
             return True
-        stack = [target_id]
-        seen: set[str] = set()
-        while stack:
-            cur = stack.pop()
-            if cur == waiter_id:
-                return True
-            if cur in seen:
-                continue
-            seen.add(cur)
-            stack.extend(self._wake_waiting_on.get(cur, ()))
+        with self._state_lock:
+            stack = [target_id]
+            seen: set[str] = set()
+            while stack:
+                cur = stack.pop()
+                if cur == waiter_id:
+                    return True
+                if cur in seen:
+                    continue
+                seen.add(cur)
+                stack.extend(self._wake_waiting_on.get(cur, ()))
         return False
 
-    def _resolve_standby_dependency_providers_sync(self, plugin_id: str) -> list[str]:
+    def record_standby_wake_completed(self, plugin_id: str) -> None:
+        """Update standby wake counters and trigger standby shell warm after a wake."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return
+        with self._state_lock:
+            self._manually_stopped.discard(pid)
+            self._scheduled_wakes.pop(pid, None)
+            self._last_freeze_veto.pop(pid, None)
+            self._wake_counts[pid] = self._wake_counts.get(pid, 0) + 1
+        self._schedule_standby_shell_warm()
+
+    def _resolve_standby_dependency_providers_sync(
+        self,
+        plugin_id: str,
+        *,
+        root_dependencies: Sequence[Any] | None = None,
+    ) -> list[str]:
         """Return transitive standby dependency providers in provider-first topological order."""
         plugins_map, hosts_map = _snapshot_plugins_and_hosts_sync()
-        if plugin_id not in plugins_map:
+        if plugin_id not in plugins_map and not root_dependencies:
             return []
         try:
             snap = self.policy_store.policy_snapshot()
@@ -874,8 +896,12 @@ class LazyActivationService:
         visiting: set[str] = set()
 
         def _direct_standby_deps(cur_id: str) -> list[str]:
-            deps = plugins_map.get(cur_id, {}).get("dependencies")
-            if not isinstance(deps, list):
+            deps = (
+                root_dependencies
+                if cur_id == plugin_id and root_dependencies is not None
+                else plugins_map.get(cur_id, {}).get("dependencies")
+            )
+            if not isinstance(deps, (list, tuple)):
                 return []
             matched: list[str] = []
             seen_local: set[str] = set()
@@ -966,8 +992,9 @@ class LazyActivationService:
         reason: str = "trigger",
         wake_timeout: float | None = None,
         _waking_chain: frozenset[str] = frozenset(),
+        expected_stop_generation: int | None = None,
     ) -> dict[str, object]:
-        """Wake a standby plugin on demand, coalescing concurrent callers onto one start.
+        """Wake a standby plugin on demand, coalescing concurrent callers across event loops.
 
         Cancelling an individual caller does not cancel the shared wake task for
         other concurrent waiters.
@@ -979,34 +1006,91 @@ class LazyActivationService:
                 message="Plugin id is required",
                 status_code=400,
             )
-
-        self._ensure_wake_loop_clean()
-        existing = self._wake_inflight.get(pid)
-        if existing is None or existing.done():
-            task = asyncio.create_task(
-                self._perform_wake(pid, reason=reason, _waking_chain=_waking_chain),
-                name=f"lazy_wake:{pid}",
+        if expected_stop_generation is not None and (
+            self.is_manually_stopped(pid)
+            or self.get_stop_generation(pid) != expected_stop_generation
+        ):
+            raise ServerDomainError(
+                code="PLUGIN_STOPPED",
+                message=f"Plugin '{pid}' was manually stopped while wake was pending",
+                status_code=409,
+                details={"plugin_id": pid},
             )
-            self._wake_inflight[pid] = task
 
-            def _cleanup(done_task: asyncio.Task[dict[str, object]], target_id: str = pid) -> None:
-                if self._wake_inflight.get(target_id) is done_task:
-                    self._wake_inflight.pop(target_id, None)
-                self._wake_waiting_on.pop(target_id, None)
-                if not done_task.cancelled():
-                    try:
-                        done_task.exception()
-                    except BaseException:
-                        pass
+        cur_loop = asyncio.get_running_loop()
 
-            task.add_done_callback(_cleanup)
+        def _get_or_create_wake_task() -> tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]]]:
+            with self._state_lock:
+                for key, (entry_loop, entry_task) in list(self._wake_inflight.items()):
+                    if entry_loop.is_closed() or not entry_loop.is_running() or entry_task.done():
+                        self._wake_inflight.pop(key, None)
+                        self._wake_waiting_on.pop(key, None)
+                existing = self._wake_inflight.get(pid)
+                if existing is not None:
+                    return existing
+                created_task = cur_loop.create_task(
+                    self._perform_wake(
+                        pid,
+                        reason=reason,
+                        _waking_chain=_waking_chain,
+                        expected_stop_generation=expected_stop_generation,
+                    ),
+                    name=f"lazy_wake:{pid}",
+                )
+                self._wake_inflight[pid] = (cur_loop, created_task)
+
+                def _cleanup(
+                    done_task: asyncio.Task[dict[str, object]],
+                    target_id: str = pid,
+                ) -> None:
+                    with self._state_lock:
+                        cur_entry = self._wake_inflight.get(target_id)
+                        if cur_entry is not None and cur_entry[1] is done_task:
+                            self._wake_inflight.pop(target_id, None)
+                        self._wake_waiting_on.pop(target_id, None)
+                    if not done_task.cancelled():
+                        try:
+                            done_task.exception()
+                        except BaseException:
+                            pass
+
+                created_task.add_done_callback(_cleanup)
+                return cur_loop, created_task
+
+        owner_loop, task = _get_or_create_wake_task()
+        if owner_loop is cur_loop:
+            wait_target: Any = asyncio.shield(task)
         else:
-            task = existing
+            async def _bridge(target_task: asyncio.Task[dict[str, object]] = task) -> dict[str, object]:
+                return await asyncio.shield(target_task)
 
-        shielded = asyncio.shield(task)
+            bridge_coro = _bridge()
+            try:
+                cfut = asyncio.run_coroutine_threadsafe(bridge_coro, owner_loop)
+            except RuntimeError:
+                bridge_coro.close()
+                with self._state_lock:
+                    cur_entry = self._wake_inflight.get(pid)
+                    if cur_entry is not None and cur_entry[1] is task:
+                        self._wake_inflight.pop(pid, None)
+                        self._wake_waiting_on.pop(pid, None)
+                owner_loop, task = _get_or_create_wake_task()
+                if owner_loop is cur_loop:
+                    wait_target = asyncio.shield(task)
+                else:
+                    retry_coro = _bridge(task)
+                    try:
+                        cfut = asyncio.run_coroutine_threadsafe(retry_coro, owner_loop)
+                    except RuntimeError:
+                        retry_coro.close()
+                        raise
+                    wait_target = asyncio.wrap_future(cfut)
+            else:
+                wait_target = asyncio.wrap_future(cfut)
+
         if wake_timeout is not None and wake_timeout > 0:
-            return await asyncio.wait_for(shielded, timeout=wake_timeout)
-        return await shielded
+            return await asyncio.wait_for(wait_target, timeout=wake_timeout)
+        return await wait_target
 
     async def _perform_wake(
         self,
@@ -1014,8 +1098,20 @@ class LazyActivationService:
         *,
         reason: str,
         _waking_chain: frozenset[str] = frozenset(),
+        expected_stop_generation: int | None = None,
     ) -> dict[str, object]:
-        expected_stop_gen = self.get_stop_generation(plugin_id)
+        expected_stop_gen = (
+            self.get_stop_generation(plugin_id)
+            if expected_stop_generation is None
+            else int(expected_stop_generation)
+        )
+        if self.is_manually_stopped(plugin_id) or self.get_stop_generation(plugin_id) != expected_stop_gen:
+            raise ServerDomainError(
+                code="PLUGIN_STOPPED",
+                message=f"Plugin '{plugin_id}' was manually stopped while wake was pending",
+                status_code=409,
+                details={"plugin_id": plugin_id},
+            )
         meta, host = await asyncio.to_thread(_get_plugin_meta_and_host_sync, plugin_id)
         if host is not None and _host_is_alive(host) and not bool(getattr(host, "is_freezing", False)):
             return {"success": True, "plugin_id": plugin_id, "already_running": True}
@@ -1064,8 +1160,9 @@ class LazyActivationService:
                     status_code=409,
                     details={"plugin_id": plugin_id},
                 )
-            waiters = self._wake_waiting_on.setdefault(plugin_id, set())
-            waiters.add(prov_id)
+            with self._state_lock:
+                waiters = self._wake_waiting_on.setdefault(plugin_id, set())
+                waiters.add(prov_id)
             try:
                 await self.ensure_awake(
                     prov_id,
@@ -1082,7 +1179,10 @@ class LazyActivationService:
                     exc,
                 )
             finally:
-                waiters.discard(prov_id)
+                with self._state_lock:
+                    cur_waiters = self._wake_waiting_on.get(plugin_id)
+                    if cur_waiters is not None:
+                        cur_waiters.discard(prov_id)
 
         from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
 
@@ -1093,12 +1193,7 @@ class LazyActivationService:
             restore_state=True,
             refresh_registry=False,
         )
-        with self._state_lock:
-            self._manually_stopped.discard(plugin_id)
-            self._scheduled_wakes.pop(plugin_id, None)
-            self._last_freeze_veto.pop(plugin_id, None)
-            self._wake_counts[plugin_id] = self._wake_counts.get(plugin_id, 0) + 1
-        self._schedule_standby_shell_warm()
+        self.record_standby_wake_completed(plugin_id)
         return result
 
     async def start(self) -> None:
@@ -1157,28 +1252,57 @@ class LazyActivationService:
         *,
         now_epoch: float | None = None,
         now_monotonic: float | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> dict[str, list[str]]:
         """Execute one deterministic sweep of due ``wake_at`` alarms and idle plugins."""
-        cur_epoch = time.time() if now_epoch is None else float(now_epoch)
+        now_fn = clock if clock is not None else (time.time if now_epoch is None else None)
+        cur_epoch = (
+            float(now_epoch)
+            if now_epoch is not None
+            else (float(now_fn()) if now_fn is not None else time.time())
+        )
         cur_mono = time.monotonic() if now_monotonic is None else float(now_monotonic)
         woken: list[str] = []
         frozen: list[str] = []
         vetoed: list[str] = []
 
         # 1. Process due host-managed wake_at alarms.
-        due_entries: list[tuple[str, _ScheduledWake, int]] = []
+        due_entries: list[tuple[str, _ScheduledWake, int, int]] = []
         with self._state_lock:
             for pid, rec in list(self._scheduled_wakes.items()):
                 if rec.wake_at_epoch <= cur_epoch:
-                    due_entries.append((pid, rec, self._stop_generations.get(pid, 0)))
+                    due_entries.append(
+                        (
+                            pid,
+                            rec,
+                            self._stop_generations.get(pid, 0),
+                            self._wake_schedule_generations.get(pid, 0),
+                        )
+                    )
                     self._scheduled_wakes.pop(pid, None)
 
-        for pid, rec, stop_gen_before in due_entries:
-            if self.is_manually_stopped(pid):
-                continue
+        for pid, rec, stop_gen_before, wake_gen_before in due_entries:
+            with self._state_lock:
+                if (
+                    pid in self._manually_stopped
+                    or self._stop_generations.get(pid, 0) != stop_gen_before
+                    or self._wake_schedule_generations.get(pid, 0) != wake_gen_before
+                ):
+                    continue
             try:
                 if await asyncio.to_thread(self.is_standby_sync, pid):
-                    await self.ensure_awake(pid, reason="wake_at")
+                    with self._state_lock:
+                        if (
+                            pid in self._manually_stopped
+                            or self._stop_generations.get(pid, 0) != stop_gen_before
+                            or self._wake_schedule_generations.get(pid, 0) != wake_gen_before
+                        ):
+                            continue
+                    await self.ensure_awake(
+                        pid,
+                        reason="wake_at",
+                        expected_stop_generation=stop_gen_before,
+                    )
                     woken.append(pid)
             except asyncio.CancelledError:
                 raise
@@ -1190,12 +1314,14 @@ class LazyActivationService:
                     and rec.attempts < _MAX_WAKE_AT_RETRY_ATTEMPTS
                 ):
                     backoff = min(300.0, 15.0 * (2 ** min(rec.attempts, 4)))
-                    retry_epoch = cur_epoch + backoff
+                    failed_epoch = float(now_fn()) if now_fn is not None else cur_epoch
+                    retry_epoch = failed_epoch + backoff
                     retry_iso = datetime.fromtimestamp(retry_epoch, tz=timezone.utc).isoformat()
                     with self._state_lock:
                         if (
                             pid not in self._manually_stopped
                             and self._stop_generations.get(pid, 0) == stop_gen_before
+                            and self._wake_schedule_generations.get(pid, 0) == wake_gen_before
                             and pid not in self._scheduled_wakes
                         ):
                             self._scheduled_wakes[pid] = _ScheduledWake(
@@ -1378,54 +1504,50 @@ class LazyActivationService:
         if callable(try_begin_freeze) and not try_begin_freeze():
             return False
 
-        # Re-confirm can_freeze after closing trigger admission under the
-        # operation lock so work started between pre-probe and lock acquisition
-        # can still veto the freeze.
-        final_decision = decision
-        can_freeze_confirm = getattr(cur_host, "can_freeze", None)
-        if callable(can_freeze_confirm):
+        freeze_succeeded = False
+        try:
+            # Re-confirm can_freeze after closing trigger admission under the
+            # operation lock so work started between pre-probe and lock acquisition
+            # can still veto the freeze.
+            final_decision = decision
+            can_freeze_confirm = getattr(cur_host, "can_freeze", None)
+            if callable(can_freeze_confirm):
+                try:
+                    raw_confirm = await can_freeze_confirm(timeout=self._can_freeze_timeout)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    raw_confirm = {"allow": False, "reason": str(exc) or type(exc).__name__}
+                final_decision = normalize_can_freeze_decision(raw_confirm)
+                if not final_decision.allow:
+                    with self._state_lock:
+                        self._last_freeze_veto[plugin_id] = {
+                            "reason": final_decision.reason,
+                            "at": now_iso(),
+                            "wake_at": final_decision.wake_at_iso,
+                        }
+                    return False
+
+            logger.info("Idle-freezing standby plugin '{}'", plugin_id)
             try:
-                raw_confirm = await can_freeze_confirm(timeout=min(self._can_freeze_timeout, 2.0))
+                freeze_result = await freeze_fn(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
             except asyncio.CancelledError:
-                if callable(abort_freeze):
-                    abort_freeze()
                 raise
             except Exception as exc:
-                raw_confirm = {"allow": False, "reason": str(exc) or type(exc).__name__}
-            final_decision = normalize_can_freeze_decision(raw_confirm)
-            if not final_decision.allow:
-                if callable(abort_freeze):
-                    abort_freeze()
-                with self._state_lock:
-                    self._last_freeze_veto[plugin_id] = {
-                        "reason": final_decision.reason,
-                        "at": now_iso(),
-                        "wake_at": final_decision.wake_at_iso,
-                    }
+                logger.warning("Idle freeze failed for plugin '{}': {}", plugin_id, exc)
                 return False
 
-        logger.info("Idle-freezing standby plugin '{}'", plugin_id)
-        try:
-            freeze_result = await freeze_fn(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
-        except asyncio.CancelledError:
-            if callable(abort_freeze):
+            if not isinstance(freeze_result, Mapping) or not freeze_result.get("success"):
+                logger.warning(
+                    "Idle freeze rejected for plugin '{}': {}",
+                    plugin_id,
+                    freeze_result.get("error") if isinstance(freeze_result, Mapping) else freeze_result,
+                )
+                return False
+            freeze_succeeded = True
+        finally:
+            if not freeze_succeeded and callable(abort_freeze):
                 abort_freeze()
-            raise
-        except Exception as exc:
-            if callable(abort_freeze):
-                abort_freeze()
-            logger.warning("Idle freeze failed for plugin '{}': {}", plugin_id, exc)
-            return False
-
-        if not isinstance(freeze_result, Mapping) or not freeze_result.get("success"):
-            if callable(abort_freeze):
-                abort_freeze()
-            logger.warning(
-                "Idle freeze rejected for plugin '{}': {}",
-                plugin_id,
-                freeze_result.get("error") if isinstance(freeze_result, Mapping) else freeze_result,
-            )
-            return False
 
         await asyncio.to_thread(_pop_plugin_host_sync, plugin_id)
         await asyncio.to_thread(_remove_event_handlers_sync, plugin_id)

@@ -1337,6 +1337,7 @@ class PluginLifecycleService:
         persist_user_intent: bool = False,
         start_deadline: float | None = None,
         operation_scope: _HeldPluginOperationLock | None = None,
+        _waking_chain: frozenset[str] = frozenset(),
     ) -> dict[str, object]:
         """Start under a caller-owned operation lock without reacquiring it.
 
@@ -1715,6 +1716,65 @@ class PluginLifecycleService:
             )
 
             dependencies = _parse_plugin_dependencies(conf, logger, current_plugin_id)
+            if dependencies:
+                from plugin.server.application.plugins.consent_service import denied_plugin_ids
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                lazy_service = get_lazy_activation_service()
+                standby_dep_providers = await asyncio.to_thread(
+                    lazy_service._resolve_standby_dependency_providers_sync,
+                    current_plugin_id,
+                    root_dependencies=dependencies,
+                )
+                next_waking_chain = _waking_chain | {current_plugin_id}
+                for prov_id in standby_dep_providers:
+                    if prov_id in next_waking_chain:
+                        continue
+                    prov_host = await asyncio.to_thread(_get_plugin_host_sync, prov_id)
+                    if (
+                        isinstance(prov_host, PluginHostContract)
+                        and prov_host.is_alive()
+                        and not bool(getattr(prov_host, "is_freezing", False))
+                    ):
+                        continue
+                    if lazy_service.is_manually_stopped(prov_id):
+                        continue
+                    if prov_id in await asyncio.to_thread(denied_plugin_ids, (prov_id,)):
+                        continue
+                    if not await asyncio.to_thread(
+                        lazy_service.is_standby_sync,
+                        prov_id,
+                        allow_freezing_host=True,
+                    ):
+                        continue
+                    logger.info(
+                        "Waking standby dependency '{}' while starting '{}'",
+                        prov_id,
+                        current_plugin_id,
+                    )
+                    try:
+                        await self._start_plugin_under_lock(
+                            prov_id,
+                            restore_state=True,
+                            refresh_registry=False,
+                            start_deadline=start_deadline,
+                            operation_scope=operation_scope,
+                            _waking_chain=next_waking_chain,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as dep_wake_exc:
+                        logger.warning(
+                            "Failed to wake standby dependency '{}' for '{}': {}",
+                            prov_id,
+                            current_plugin_id,
+                            dep_wake_exc,
+                        )
+                    else:
+                        lazy_service.record_standby_wake_completed(prov_id)
+
             for dep in dependencies:
                 satisfied, error_message = _check_plugin_dependency(dep, logger, current_plugin_id)
                 if not satisfied:

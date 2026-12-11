@@ -74,6 +74,7 @@ class RunRecord(BaseModel):
     task_id: Optional[str] = None
     trace_id: Optional[str] = None
     idempotency_key: Optional[str] = None
+    wake_headroom_seconds: Optional[float] = Field(default=None, exclude=True)
 
     # ── lifecycle timestamps ──
     started_at: Optional[float] = None
@@ -1004,6 +1005,7 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
         task_id=req.task_id,
         trace_id=req.trace_id,
         idempotency_key=req.idempotency_key,
+        wake_headroom_seconds=wake_headroom,
         cancel_requested=False,
         result_refs=[],
     )
@@ -1018,7 +1020,7 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
                 run_id=stored.run_id,
                 status=stored.status,
                 wake_headroom_seconds=(
-                    wake_headroom if stored.status not in _TERMINAL_STATUSES else None
+                    stored.wake_headroom_seconds if stored.status not in _TERMINAL_STATUSES else None
                 ),
             )
     else:

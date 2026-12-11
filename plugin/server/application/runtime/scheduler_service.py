@@ -695,15 +695,9 @@ class RuntimeSchedulerService:
                     status_code=404,
                     details={"plugin_id": plugin_id},
                 )
-            prev_override = None
             was_standby_before = False
             is_running_before = False
             if apply_now:
-                try:
-                    prev_snap = await asyncio.to_thread(self.policy_store.policy_snapshot)
-                    prev_override = prev_snap.user_overrides.get(plugin_id)
-                except Exception:
-                    prev_override = None
                 was_standby_before = bool(
                     await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id)
                 )
@@ -716,7 +710,7 @@ class RuntimeSchedulerService:
                 )
 
             try:
-                saved_override = await self.policy_store.aset_assignment(
+                saved_override, prev_override = await self.policy_store.aset_assignment_with_previous(
                     plugin_id,
                     target_mode=target_mode,
                     pool_id=pool_id,
