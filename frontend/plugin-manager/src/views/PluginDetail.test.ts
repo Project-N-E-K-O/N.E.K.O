@@ -188,7 +188,7 @@ const sideOf = (mounted: MountedDetail) => {
   return shown('panel') ? (shown('detail') ? 'both' : 'panel') : shown('detail') ? 'detail' : null
 }
 
-async function mountDetail(surfaces: PluginUiSurface[], { seedStore = true, over = {} }: { seedStore?: boolean; over?: Record<string, unknown> } = {}): Promise<MountedDetail> {
+async function mountDetail(surfaces: PluginUiSurface[], { seedStore = true, over = {} }: { seedStore?: boolean | 'listed'; over?: Record<string, unknown> } = {}): Promise<MountedDetail> {
   apiMocks.getPluginUiSurfaceInfo.mockResolvedValue({ surfaces, warnings: [] })
   apiMocks.get.mockResolvedValue({ has_ui: true })
   const plugin = {
@@ -206,7 +206,8 @@ async function mountDetail(surfaces: PluginUiSurface[], { seedStore = true, over
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = usePluginStore()
-  if (seedStore) store.pluginDetails = { [plugin.id]: plugin }
+  if (seedStore === 'listed') store.pluginSummaries = [plugin] as never
+  else if (seedStore) store.pluginDetails = { [plugin.id]: plugin }
   const app = createApp(PluginDetail)
   app.use(pinia)
   app.config.globalProperties.$t = (key: string) => key
@@ -707,6 +708,23 @@ describe('PluginDetail: the two sides', () => {
     expect(sideOf(mounted)).not.toBe('panel')
     expect(configEditorMocks.openProfiles).toHaveBeenCalledTimes(1)
     mounted.unmount()
+  })
+
+  it('opens all the same where only the list knows the plugin: its own data could not be read', async () => {
+    // A running one with a panel, and one without: neither is left waiting.
+    apiMocks.getPlugin.mockRejectedValue(new Error('network down'))
+    for (const [surfaces, side] of [[[panel()], 'panel'], [[], 'detail']] as const) {
+      const mounted = await mountDetail([...surfaces], { seedStore: 'listed' })
+      expect(sideOf(mounted)).toBe(side)
+      mounted.unmount()
+    }
+    // One the list comes to know later on; nothing was read about it till then.
+    const late = await mountDetail([panel()], { seedStore: false })
+    expect(sideOf(late)).toBeNull()
+    usePluginStore().pluginSummaries = [{ id: 'study_companion', name: 'Study Companion', status: 'running' }] as never
+    await settle()
+    expect(sideOf(late)).toBe('detail')
+    late.unmount()
   })
 
   it('goes to the panel once the plugin’s pages, not read at first, are', async () => {

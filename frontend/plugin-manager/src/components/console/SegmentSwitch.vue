@@ -50,7 +50,9 @@ function onKey(event: KeyboardEvent) {
   const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
   if (!step) return
   event.preventDefault()
-  const index = props.items.findIndex((item) => item.id === props.modelValue)
+  // From the one the key was pressed on: while it is not known which is looked at, that is not the current one.
+  const from = (event.currentTarget as HTMLElement).dataset.segment
+  const index = props.items.findIndex((item) => item.id === from)
   const next = props.items[(index + step + props.items.length) % props.items.length]
   if (!next) return
   choose(next.id)

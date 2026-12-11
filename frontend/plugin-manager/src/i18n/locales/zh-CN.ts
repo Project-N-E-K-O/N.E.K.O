@@ -1427,7 +1427,7 @@ export default {
       },
       pluginDetail: {
         title: '插件详情页',
-        body: '有面板的插件，先看到的就是它的面板；介绍、设置、权限在「详情」里。'
+        body: '有面板的插件，运行时先看到的就是它的面板；介绍、设置、权限在「详情」里。'
       },
       pluginDetailActions: {
         title: '详情页操作',

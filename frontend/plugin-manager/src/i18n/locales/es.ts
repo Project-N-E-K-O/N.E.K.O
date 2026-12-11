@@ -1427,7 +1427,7 @@ export default {
       },
       pluginDetail: {
         title: 'Detalles del plugin',
-        body: 'Si el plugin tiene panel, se abre en él; su presentación, ajustes y permisos están en Detalles.'
+        body: 'Si el plugin tiene panel y está en ejecución, se abre en él; su presentación, ajustes y permisos están en Detalles.'
       },
       pluginDetailActions: {
         title: 'Acciones del detalle',

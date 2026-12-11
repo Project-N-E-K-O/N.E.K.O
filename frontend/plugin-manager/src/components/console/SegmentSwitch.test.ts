@@ -47,10 +47,13 @@ describe('a switch between a few sides of one thing', () => {
   })
 
   it('has none lit while it is not known which, and can still be reached by Tab', () => {
-    const { root, tab } = mount(null)
+    const { root, chosen, tab } = mount(null)
     expect(root.querySelector('[aria-selected="true"]')).toBeNull()
     expect(root.querySelector('.segment__light')!.classList.contains('is-off')).toBe(true)
     expect([tab('panel').tabIndex, tab('detail').tabIndex]).toEqual([0, -1])
+    // From there the arrow keys go to the next one, not to the one they were pressed on.
+    tab('panel').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    expect(chosen).toEqual(['detail'])
   })
 
   it('puts a dot on one, and says what it means', async () => {

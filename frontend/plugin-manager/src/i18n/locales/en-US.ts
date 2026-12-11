@@ -1427,7 +1427,7 @@ export default {
       },
       pluginDetail: {
         title: 'Plugin Details',
-        body: 'A plugin with a panel opens on it; its introduction, settings and permissions are under Details.'
+        body: 'A running plugin with a panel opens on it; its introduction, settings and permissions are under Details.'
       },
       pluginDetailActions: {
         title: 'Detail Actions',

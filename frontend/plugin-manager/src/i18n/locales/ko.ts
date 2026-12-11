@@ -1427,7 +1427,7 @@ export default {
       },
       pluginDetail: {
         title: '플러그인 상세',
-        body: '패널이 있는 플러그인은 패널부터 보여. 소개, 설정, 권한은 "상세"에 있어.'
+        body: '패널이 있는 플러그인은 실행 중이면 패널부터 보여. 소개, 설정, 권한은 "상세"에 있어.'
       },
       pluginDetailActions: {
         title: '상세 페이지 작업',

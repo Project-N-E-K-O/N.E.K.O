@@ -728,7 +728,20 @@ async function loadDetail() {
   const isCurrent = () => detailMounted && generation === detailGeneration && requestLocale === locale.value
   loading.value = true
   try {
-    await pluginStore.ensurePlugin(currentPluginId)
+    try {
+      await pluginStore.ensurePlugin(currentPluginId)
+    } catch (error) {
+      if (!isCurrent()) return
+      console.warn(`Failed to load plugin ${currentPluginId}:`, error)
+      if (!plugin.value) {
+        // The template falls back to the not-found state. Should the list come to know the plugin
+        // after all, it opens on its details.
+        landing.value = 'detail'
+        pagesRead.value = true
+        return
+      }
+      // The list knows it: which side it opens on is still to be found out.
+    }
     if (!isCurrent()) return
     // Basic information and navigation do not wait for /surfaces or an optional
     // renderer. Requests below retain their existing API semantics.
@@ -736,9 +749,6 @@ async function loadDetail() {
     const asked = pluginStore.fetchPluginStatus(currentPluginId).catch(() => undefined)
     void Promise.race([asked, new Promise((resolve) => setTimeout(resolve, LANDING_WAIT_MS))]).then(() => { statusRead.value = true })
     await Promise.all([followAddress(true), fetchSurfaces()])
-  } catch (error) {
-    // The template falls back to the not-found state once loading clears.
-    if (isCurrent()) console.warn(`Failed to load plugin ${currentPluginId}:`, error)
   } finally {
     if (isCurrent()) loading.value = false
   }

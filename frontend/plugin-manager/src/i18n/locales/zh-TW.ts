@@ -1427,7 +1427,7 @@ export default {
       },
       pluginDetail: {
         title: '外掛詳情頁',
-        body: '有面板的外掛，先看到的就是它的面板；介紹、設定、權限在「詳情」裡。'
+        body: '有面板的外掛，執行時先看到的就是它的面板；介紹、設定、權限在「詳情」裡。'
       },
       pluginDetailActions: {
         title: '詳情頁操作',
