@@ -15403,7 +15403,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 /* ── 猫爪 ──
-   一个爪印一个元素：肉垫画在 ::before 上（mask 只裁它，不裁 ::after 的金光圈）。--fx-tilt 是左右爪各歪的方向。
+   一个爪印一个元素：肉垫画在 ::before 上（mask 只裁它，不裁 ::after 的金光圈）。--fx-tilt 是这一步歪多少（见 typingEffect.ts 的 PAW_STEPS）。
    晴窗：轻轻踩下去（从上面一点、略大、略歪落到位，软着陆不回弹），停一会儿，慢慢淡掉。肉垫是粉的，不发光。
    落下来的量用样式库 3.3「猫爪记号」的变量；样式库没加载时用括号里的晴窗值。 */
 .neko-typing-fx--paw {

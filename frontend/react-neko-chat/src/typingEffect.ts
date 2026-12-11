@@ -853,20 +853,26 @@ export function createComboEffect(): TypingEffectInstance {
 
 // ── 猫爪 ─────────────────────────────────────────────────────────
 // 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），光标所在那一行的字脚下面落一个小爪印，
-// 左右爪交替（一只偏上、一只偏下，各歪一点，爪尖朝右），一句话打下来是一串往右走的脚印，停一会儿再淡掉。
+// 落点按 PAW_STEPS 三步一轮地换（右上 → 左下 → 右下，再回到右上），各歪一点、爪尖朝右，
+// 一句话打下来是一串错落着往右走的脚印，不是一高一低来回跳，看久了不累眼；停一会儿再淡掉。
 // 晴窗是轻轻踩下去、软着陆不回弹；星辉是啪地按上去，按上的那一刻爪印微微一沉、过曝、一圈金光散开。
 // 落下来的量和设计语言 3.3「猫爪记号」用同一套变量（--nk-paw-drop / --nk-paw-tilt / --nk-paw-from），见 styles.css。
 // 字删掉了，那段上的爪印跟着抬起来（略放大、往上、淡出，比踩下去快，同 3.3 的取消勾选）；消息发出去了，剩下的爪印也一起抬走。
 // 删字、换行、组字中不落新的；长按空格、连打标点时至少隔 PAW_MIN_GAP_MS 才落一个。每个爪印只有一个元素，日夜都看得见。
 export const PAW_MIN_GAP_MS = 160;
-// 爪印中心在行的下沿再往下 PAW_DROP_PX：整只落在字脚下面，不压字（字的底边大约在行下沿往上四五像素，
-// 爪印 13px，偏上的那只顶上也要在这下面）。左右爪再各往上、往下错开 PAW_STAGGER_PX，各歪 PAW_TILT_DEG。
+// 爪印的基准点在行的下沿再往下 PAW_DROP_PX：整只落在字脚下面，不压字（字的底边大约在行下沿往上四五像素，
+// 爪印 13px，PAW_STEPS 里偏上的那一步顶上也要在这下面）。
 const PAW_DROP_PX = 4;
-const PAW_STAGGER_PX = 1.5;
-const PAW_TILT_DEG = 12;
+// 一轮里的每一步：相对基准点往右（dx）、往下（dy）挪多少 px，歪多少度。要调错落的样子只改这张表：
+// dy 再往上（更小）会压到字，dx 拉大脚印更散。
+export const PAW_STEPS = [
+  { name: 'upper-right', dx: 3, dy: -1.5, tilt: -14 },
+  { name: 'lower-left', dx: -3, dy: 2.5, tilt: 10 },
+  { name: 'lower-right', dx: 3, dy: 2.5, tilt: -4 },
+] as const;
 // 爪印落在光标左边一点：词尾的空白上，不压后面要打的字。
 const PAW_BACK_PX = 3;
-// 停了这么久再打，或换了一行，重新从左爪迈起。
+// 停了这么久再打，或换了一行，从第一步（右上）重新迈起。
 const PAW_RESTART_MS = 1500;
 
 interface PawPrint {
@@ -878,7 +884,7 @@ interface PawPrint {
 
 export function createPawEffect(): TypingEffectInstance {
   let lastAt = -Infinity;
-  let leftNext = true;
+  let step = 0;
   let lastLineTop: number | null = null;
   let prints: PawPrint[] = [];
 
@@ -900,21 +906,21 @@ export function createPawEffect(): TypingEffectInstance {
       const caret = getVisibleCaretBox(textarea, position);
       if (!caret) return;
       if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
-        leftNext = true;
+        step = 0;
       }
       lastAt = now;
       lastLineTop = caret.top;
-      const left = leftNext;
+      const { dx, dy, tilt } = PAW_STEPS[step];
       const element = placeItem(
         textarea.ownerDocument,
         'paw',
-        caret.x - PAW_BACK_PX,
-        caret.top + caret.lineHeight + PAW_DROP_PX + (left ? -PAW_STAGGER_PX : PAW_STAGGER_PX),
-        { '--fx-tilt': `${left ? -PAW_TILT_DEG : PAW_TILT_DEG}deg` },
+        caret.x - PAW_BACK_PX + dx,
+        caret.top + caret.lineHeight + PAW_DROP_PX + dy,
+        { '--fx-tilt': `${tilt}deg` },
       );
-      // 层满了没落下去：下一个还是这只爪。
+      // 层满了没落下去：下一个还落这一步。
       if (!element) return;
-      leftNext = !left;
+      step = (step + 1) % PAW_STEPS.length;
       live().push({ element, textarea, position });
     },
     onDelete: (textarea) => {
@@ -932,7 +938,7 @@ export function createPawEffect(): TypingEffectInstance {
     },
     dispose: () => {
       lastAt = -Infinity;
-      leftNext = true;
+      step = 0;
       lastLineTop = null;
       prints = [];
     },

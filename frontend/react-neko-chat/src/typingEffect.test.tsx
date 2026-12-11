@@ -14,6 +14,7 @@ import {
   NOTES_MIN_GAP_MS,
   NOTE_GLYPHS,
   PAW_MIN_GAP_MS,
+  PAW_STEPS,
   STARBURST_IDLE_MS,
   TYPING_EFFECT_CHANGED_EVENT,
   TYPING_EFFECT_ITEM_CLASS,
@@ -917,20 +918,40 @@ describe('paw prints', () => {
     expect(count('paw')).toBe(2);
   });
 
-  it('alternates left and right paws along the line', () => {
+  it('cycles the paws upper-right, lower-left, lower-right, then upper-right again', () => {
     useFakeTimers();
     const { typeChar } = setupStyle('paw');
-    typeChar('a');
+    // 连打四个空格（每个隔开最短间隔）：光标每次右移一个字，爪印按 PAW_STEPS 换落点。
+    for (let i = 0; i < 4; i += 1) {
+      typeChar(' ');
+      vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    }
+    const paws = items('paw');
+    expect(paws).toHaveLength(4);
+    const order = [0, 1, 2, 0];
+    expect(paws.map((paw) => prop(paw, '--fx-tilt'))).toEqual(order.map((i) => `${PAW_STEPS[i].tilt}deg`));
+    // 去掉光标每次右移的那一个字，剩下的横竖偏移就是表里的那一步。
+    const baseX = px(paws[0], '--fx-x') - PAW_STEPS[0].dx;
+    const baseY = px(paws[0], '--fx-y') - PAW_STEPS[0].dy;
+    paws.forEach((paw, index) => {
+      expect(px(paw, '--fx-x')).toBeCloseTo(baseX + index * CHAR_PX + PAW_STEPS[order[index]].dx);
+      expect(px(paw, '--fx-y')).toBeCloseTo(baseY + PAW_STEPS[order[index]].dy);
+    });
+    // 右上那一步在上面，左下、右下在下面。
+    expect(PAW_STEPS[0].dy).toBeLessThan(PAW_STEPS[1].dy);
+    expect(PAW_STEPS[1].dx).toBeLessThan(PAW_STEPS[2].dx);
+  });
+
+  it('starts over from the first step after a pause', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
     typeChar(' ');
     vi.advanceTimersByTime(PAW_MIN_GAP_MS);
-    typeChar('b');
-    typeChar(',');
-    const [first, second] = items('paw');
-    expect(prop(first, '--fx-tilt')).toBe('-12deg');
-    expect(prop(second, '--fx-tilt')).toBe('12deg');
-    // 左右爪一只偏上、一只偏下，后一只在前一只右边。
-    expect(px(first, '--fx-y')).toBeLessThan(px(second, '--fx-y'));
-    expect(px(second, '--fx-x')).toBeGreaterThan(px(first, '--fx-x'));
+    typeChar(' ');
+    vi.advanceTimersByTime(5000);
+    typeChar(' ');
+    const paws = items('paw');
+    expect(prop(paws[paws.length - 1], '--fx-tilt')).toBe(`${PAW_STEPS[0].tilt}deg`);
   });
 
   it('does not stack paws when space is held down', () => {
