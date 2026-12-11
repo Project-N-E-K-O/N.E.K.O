@@ -49,7 +49,8 @@ class CodeMaterial extends HTMLElement {
             source.value = update.state.doc.toString();
             this.dispatchEvent(new Event('input', {bubbles:true}));
           }
-          if (update.docChanged || update.selectionSet || update.transactions.length)
+          // Configuration-only transactions (such as the read-only toggle) are not reading-state changes.
+          if (update.docChanged || update.selectionSet)
             this.dispatchEvent(new Event('sessionchange', {bubbles:true}));
         }),
       ];

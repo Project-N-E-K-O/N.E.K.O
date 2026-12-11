@@ -7,7 +7,8 @@ export interface MaterialEditor {
   available?(): Promise<boolean>;
 }
 type Writer = { claimId?: string; ready?: boolean; revision: number; changed: number; committed: number;
-  edited: boolean; running?: Promise<void>; claiming?: Promise<CanvasMaterial>; timer?: ReturnType<typeof setTimeout> };
+  /** The `changed` count of the latest text edit; anything newer is reading state only. */
+  edit: number; edited: boolean; running?: Promise<void>; claiming?: Promise<CanvasMaterial>; timer?: ReturnType<typeof setTimeout> };
 type Layout = { position?: { x: number; y: number }; width?: number; height?: number };
 
 /** A view's pending operations, never a second material store. Durable state belongs to the native desk. */
@@ -35,7 +36,7 @@ export class WorkdeskClient {
   material(id: string) { return this.state.materials.find(material => material.id === id); }
   private writer(id: string) {
     let value = this.writers.get(id);
-    if (!value) { value = { revision: this.material(id)?.contentRevision || 0, changed: 0, committed: 0, edited: false }; this.writers.set(id, value); }
+    if (!value) { value = { revision: this.material(id)?.contentRevision || 0, changed: 0, committed: 0, edit: 0, edited: false }; this.writers.set(id, value); }
     return value;
   }
   accept = (state: CanvasDeskState) => {
@@ -85,9 +86,15 @@ export class WorkdeskClient {
     return !!writer.claimId && !!writer.ready && !writer.claiming && (!material?.editingOwner || material.editingOwner === this.state.clientId);
   }
   pending(id: string) { const writer = this.writers.get(id); return !!writer && writer.changed > writer.committed; }
+  /** Reading state (scroll, selection, zoom) is not a draft: once the claim is lost it is dropped instead of conflicting. */
+  private dropReadingState(writer: Writer) {
+    if (writer.edit > writer.committed) return false;
+    writer.committed = writer.changed; this.notify(); return true;
+  }
   async claim(id: string, focus = false, canFocus = () => true): Promise<CanvasMaterial> {
     const writer = this.writer(id);
-    if (this.pending(id) && (!writer.claimId || (this.material(id)?.contentRevision ?? 0) > writer.revision)) throw Error('draft_conflict');
+    if (this.pending(id) && (!writer.claimId || (this.material(id)?.contentRevision ?? 0) > writer.revision)
+      && !this.dropReadingState(writer)) throw Error('draft_conflict');
     if (writer.claiming) {
       const material = await writer.claiming;
       if (focus && canFocus()) await this.editors.get(id)?.focus?.(() => canFocus() && this.owns(id));
@@ -130,7 +137,8 @@ export class WorkdeskClient {
     return material;
   }
   changed(id: string, edited = true) {
-    const writer = this.writer(id); writer.changed++; writer.edited ||= edited;
+    const writer = this.writer(id); writer.changed++;
+    if (edited) { writer.edited = true; writer.edit = writer.changed; }
     this.notify();
     if (writer.timer) clearTimeout(writer.timer);
     // Text input is retained immediately; frequent reading/selection changes are coalesced.
@@ -146,7 +154,7 @@ export class WorkdeskClient {
     const requireCurrent = () => { if (!api || this.api !== api || this.generation !== generation) throw Error('client-stopped'); };
     writer.running = (async () => {
       if (writer.claiming) await writer.claiming;
-      if (!writer.claimId) throw Error('draft_conflict');
+      if (!writer.claimId) { if (this.dropReadingState(writer)) return; throw Error('draft_conflict'); }
       while (writer.changed > writer.committed) {
         requireCurrent();
         const version = writer.changed, editor = this.editors.get(id), material = this.material(id);
@@ -158,13 +166,15 @@ export class WorkdeskClient {
         requireCurrent();
         if (result.status !== 'success') {
           if (result.error === 'stale_claim' || result.error === 'stale_content') {
-            writer.claimId = undefined; throw Error('draft_conflict');
+            writer.claimId = undefined;
+            if (this.dropReadingState(writer)) return;
+            throw Error('draft_conflict');
           }
           throw Error(result.error);
         }
         this.accept(result.state);
         writer.revision = Math.max(writer.revision, result.material?.contentRevision ?? this.material(id)!.contentRevision);
-        writer.committed = version; this.notify();
+        writer.committed = Math.max(writer.committed, version); this.notify();
       }
     })();
     try { await writer.running; } finally { writer.running = undefined; }
@@ -244,9 +254,13 @@ export class WorkdeskClient {
     const current = () => this.api === api && this.generation === generation
       && (rescue ? this.pending(id) && !this.writer(id).claimId : this.owns(id));
     if (!current()) throw Error('stale_claim');
+    const writer = this.writer(id), version = writer.changed;
     const content = await editor.snapshot();
     if (!current() || this.editors.get(id) !== editor)
       throw Error('stale_claim');
+    // The exported copy now holds the conflicting draft. Release it so the next
+    // activation adopts the other view's content instead of staying blocked.
+    if (rescue) { writer.committed = Math.max(writer.committed, version); this.notify(); }
     return { name: content.name, mime: content.mime, bytes: content.bytes.slice() };
   }
   activating(id: string) { return (this.activations.get(id)?.pending || 0) > 0; }

@@ -19,7 +19,27 @@ it('never reacquires a lost claim from background flush or overwrites another vi
   expect(api.claim).not.toHaveBeenCalled(); expect(api.updateContent).toHaveBeenCalledOnce();
   expect(new TextDecoder().decode((await client.exportCurrent('one-material')).bytes)).toBe('local rescue');
   expect(new TextDecoder().decode(client.material('one-material')!.bytes)).toBe('newer remote');
-  expect(client.pending('one-material')).toBe(true); client.stop();
+  // Exporting the rescue copy releases the conflicting draft; the view can edit again with the other view's content.
+  expect(client.pending('one-material')).toBe(false);
+  await client.claim('one-material');
+  expect(api.claim).toHaveBeenCalledOnce(); expect(client.owns('one-material')).toBe(true); client.stop();
+});
+
+it('drops reading-state-only changes on a lost claim instead of raising a draft conflict', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), report = vi.fn(), client = new WorkdeskClient(report);
+  await client.start(api);
+  const apply = vi.fn();
+  client.register('one-material', { apply, snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('original')) }) });
+  await client.claim('one-material');
+  api.updateContent = vi.fn(async () => ({ status: 'failed' as const, error: 'stale_claim' }));
+  client.changed('one-material', false); await client.flush('one-material');
+  expect(api.updateContent).toHaveBeenCalledOnce(); expect(client.pending('one-material')).toBe(false);
+  const remote = sampleMaterial({ bytes: textBytes('newer remote'), contentRevision: 2, editingOwner: 'b', lastContentWriter: 'b' });
+  client.accept({ revision: 2, ownerRevision: 3, clientId: 'a', materials: [remote] });
+  client.changed('one-material', false); await client.flushAll();
+  expect(api.updateContent).toHaveBeenCalledOnce();
+  await client.claim('one-material');
+  expect(client.owns('one-material')).toBe(true); expect(report).not.toHaveBeenCalled(); client.stop();
 });
 
 it.each([null, 'a', 'b'])('exports acknowledged bytes from an unavailable editor only without another live owner (%s)', async owner => {

@@ -22,6 +22,17 @@ it('opens inherited-property extensions as plain text and keeps unclaimed editor
   element.readOnly = true; expect(element.view.state.readOnly).toBe(true);
 });
 
+it('does not report a reading-state change when only the read-only configuration toggles', () => {
+  const element = document.createElement('neko-inline-code'); element.readOnly = true;
+  const source = document.createElement('textarea'); source.value = 'unchanged'; element.append(source); document.body.append(element);
+  const changed = vi.fn(), input = vi.fn();
+  element.addEventListener('sessionchange', changed); element.addEventListener('input', input);
+  element.readOnly = false; element.readOnly = true; element.readOnly = false;
+  expect(changed).not.toHaveBeenCalled(); expect(input).not.toHaveBeenCalled();
+  element.view.dispatch({ selection: { anchor: 3 } });
+  expect(changed).toHaveBeenCalledTimes(1); expect(input).not.toHaveBeenCalled();
+});
+
 it('round-trips real CodeMirror document, selection, history and scroll without echoing remote edits', async () => {
   const errors = vi.fn(event => event.preventDefault());
   const loggedErrors = vi.spyOn(console, 'error');

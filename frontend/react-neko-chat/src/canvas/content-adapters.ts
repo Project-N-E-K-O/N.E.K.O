@@ -320,9 +320,15 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
   });
   async function checkpoint(): Promise<WordCheckpoint> {
     if (disposed) throw new Error('Word editor unavailable');
+    const since = revision;
     if (!draining) {
       const deadline = Date.now() + timeoutMs;
       let timer: ReturnType<typeof setTimeout>;
+      // A complete export overtaken by later input. The deadline bounds stalled
+      // requests, not continuous typing: when it expires with such an export in
+      // hand, that export is returned and the newer input is retained by the next checkpoint.
+      let overtaken: WordCheckpoint | undefined;
+      const fallback = () => overtaken && { ...overtaken, bytes: overtaken.bytes.slice() };
       const remaining = () => {
         const ms = deadline - Date.now();
         if (ms <= 0) throw new Error('Document operation timed out');
@@ -334,27 +340,37 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
           const current = revision;
           if (latest && latest.revision === current) {
             const session = wordViewState(await request('getSession', {}, [], remaining()));
-            remaining();
-            if (revision !== current) continue;
+            if (revision !== current) { overtaken = latest; continue; }
             return { ...latest, bytes: latest.bytes.slice(), session };
           }
           const value = await request('checkpoint', {}, [], remaining()) as { bytes?: unknown; session?: unknown };
-          remaining();
           if (!(value?.bytes instanceof ArrayBuffer)) throw new Error('Invalid document output');
           const session = wordViewState(value.session);
-          if (revision !== current) continue;
+          if (revision !== current) {
+            overtaken = { bytes: new Uint8Array(value.bytes).slice(), session, revision: current };
+            continue;
+          }
           const candidate = { bytes: new Uint8Array(value.bytes).slice(), session, revision: current };
           await callbacks.onCheckpoint?.({ ...candidate, bytes: candidate.bytes.slice() });
-          remaining();
           latest = candidate;
           if (revision === current) return { ...latest, bytes: latest.bytes.slice() };
+          overtaken = latest;
         }
       })();
-      draining = Promise.race([drain, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Document operation timed out')), timeoutMs);
-      })]).finally(() => { clearTimeout(timer); draining = null; });
+      const timeout = () => new Error('Document operation timed out');
+      draining = Promise.race([
+        drain.catch(error => {
+          const result = error instanceof Error && error.message === timeout().message ? fallback() : undefined;
+          if (result) return result; throw error;
+        }),
+        new Promise<WordCheckpoint>((resolve, reject) => {
+          timer = setTimeout(() => { const result = fallback(); if (result) resolve(result); else reject(timeout()); }, timeoutMs);
+        }),
+      ]).finally(() => { clearTimeout(timer); draining = null; });
     }
-    return draining;
+    const result = await draining;
+    // Joining an older drain may settle on an export that predates this caller's input.
+    return result.revision >= since ? result : checkpoint();
   }
   function finish(error: Error) {
     if (disposed) return;
