@@ -9,11 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+import shutil
 import threading
 
 import pytest
 
 from services.knowledge import archive
+from services.knowledge.models import KnowledgePackError
 from services.knowledge.service import KnowledgeService
 from tests.knowledge_archive_fixtures import _prepare_export_vectors
 from tests.knowledge_fixtures import _finished, _import, _pack
@@ -21,7 +23,7 @@ from tests.knowledge_fixtures import _finished, _import, _pack
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("artifact_state", ["published", "missing", "damaged", "unreadable"])
+@pytest.mark.parametrize("artifact_state", ["published", "missing", "damaged", "unreadable", "retry", "discard"])
 async def test_restart_recovers_export_at_publication_boundary(tmp_path, monkeypatch, artifact_state):
     root = tmp_path / "live"
     restart = tmp_path / "restart"
@@ -60,11 +62,14 @@ async def test_restart_recovers_export_at_publication_boundary(tmp_path, monkeyp
             (restart / "artifacts" / artifact.name).write_bytes(
                 b"damaged archive" if artifact_state == "damaged" else archive_bytes
             )
+        if artifact_state == "retry":
+            shutil.copy2(root / "registry.json", restart / "registry.json")
+            shutil.copytree(root / "packs", restart / "packs")
     finally:
         release.set()
         await service.stop()
 
-    if artifact_state == "unreadable":
+    if artifact_state in {"unreadable", "retry", "discard"}:
         temporarily_unavailable = KnowledgeService(restart)
         unreadable_path = restart / "artifacts" / artifact.name
         open_file = Path.open
@@ -74,26 +79,42 @@ async def test_restart_recovers_export_at_publication_boundary(tmp_path, monkeyp
                 raise PermissionError("synthetic archive read failure")
             return open_file(path, *args, **kwargs)
 
-        with monkeypatch.context() as patch:
-            patch.setattr(Path, "open", refuse_archive_read)
-            await temporarily_unavailable.start()
-            try:
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "open", refuse_archive_read)
+                await temporarily_unavailable.start()
                 assert temporarily_unavailable.availability()["ready"]
                 (job,) = temporarily_unavailable.list_jobs()
                 assert (job["job_id"], job["state"], job["reason"], job["result"]) == (
                     job_id, "failed", "process_interrupted", None,
                 )
+                if artifact_state == "retry":
+                    with pytest.raises(KnowledgePackError, match="operation_failed"):
+                        await temporarily_unavailable.retry_job(job_id)
+                elif artifact_state == "discard":
+                    assert not await temporarily_unavailable.discard_job(job_id)
                 written = json.loads((restart / "jobs" / record.name).read_bytes())
                 assert written["pending_export_id"] == snapshot["pending_export_id"]
-            finally:
-                await temporarily_unavailable.stop()
+            if artifact_state == "retry":
+                retried = await temporarily_unavailable.retry_job(job_id)
+                assert (retried["job_id"], retried["state"]) == (job_id, "active")
+            elif artifact_state == "discard":
+                assert not await temporarily_unavailable.discard_job(job_id)
+            if artifact_state in {"retry", "discard"}:
+                (job,) = temporarily_unavailable.list_jobs()
+                assert job["result"]["artifact_id"] == snapshot["pending_export_id"]
+                written = json.loads((restart / "jobs" / record.name).read_bytes())
+                assert written["state"] == "active"
+                assert "pending_export_id" not in written
+        finally:
+            await temporarily_unavailable.stop()
 
     reopened = KnowledgeService(restart)
     await reopened.start()
     try:
         (job,) = reopened.list_jobs()
         assert job["job_id"] == job_id
-        if artifact_state in {"published", "unreadable"}:
+        if artifact_state in {"published", "unreadable", "retry", "discard"}:
             assert job["state"] == "active"
             digest = job["result"]["artifact_id"]
             path, filename = await reopened.artifact_download(digest)

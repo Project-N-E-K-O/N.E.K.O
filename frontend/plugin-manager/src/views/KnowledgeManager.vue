@@ -478,6 +478,8 @@ async function discardJob(job: KnowledgePackJob) {
     lastJobStates.delete(job.job_id)
   } catch (error) {
     ElMessage.error(errorMessage(error))
+    // A refused discard can mean the original export was recovered.
+    if (job.kind === 'pack_export') void loadJobs({ silent: true })
   } finally {
     pendingJobs.delete(job.job_id)
   }
@@ -489,9 +491,8 @@ async function retryJob(job: KnowledgePackJob) {
   try {
     // Only terminal tasks reach this action; busy work stays in its original queue.
     const response = await knowledgeApi.retryPackJob({ job_id: job.job_id })
-    // An unchanged retry has no replacement task; its retained input still
-    // belongs to this card, so keep retry/discard available.
-    if (response.job_id) retriedJobs.add(job.job_id)
+    // Only a replacement task supersedes this row.
+    if (response.job_id && response.job_id !== job.job_id) retriedJobs.add(job.job_id)
     else if (response.unchanged) ElMessage.info(t('knowledge.importUnchanged', { name: response.pack_id || job.pack_id }))
     jobsGate.invalidate()
     // Show the admitted retry immediately, before the follow-up list is available.

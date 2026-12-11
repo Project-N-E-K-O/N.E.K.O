@@ -535,6 +535,33 @@ describe('KnowledgeManager overview', () => {
     expect(api.retryPackJob).toHaveBeenLastCalledWith({ job_id: 'cancelled-1' })
   })
 
+  it.each(['retry', 'discard'])('shows the original ZIP recovered during %s', async action => {
+    const failed = { ...job('failed'), kind: 'pack_export', reason: 'process_interrupted' }
+    const digest = 'f'.repeat(64)
+    const recovered: KnowledgePackJob = {
+      ...job('active'), kind: 'pack_export',
+      result: { artifact_id: digest, sha256: digest, name: 'Recovered archive', filename: 'recovered.neko-knowledge.zip',
+        pack_id: 'fixture-pack', version: 'auto-job-1', format_version: 2, bytes: 1024 },
+    }
+    api.packJobs.mockResolvedValue({ ok: true, jobs: [failed] })
+    const request = action === 'retry' ? api.retryPackJob : api.discardPackJob
+    request.mockImplementationOnce(async () => {
+      api.packJobs.mockResolvedValue({ ok: true, jobs: [recovered] })
+      if (action === 'discard') throw new KnowledgeApiError()
+      return { ok: true, ...recovered }
+    })
+    const container = await mount()
+    await openTab('packs')
+    const label = action === 'retry' ? enUS.knowledge.retryJob : enUS.knowledge.discardJob
+    const button = [...container.querySelectorAll<HTMLButtonElement>('[data-job-id="job-1"] button')]
+      .find(button => button.textContent?.trim() === label)!
+    button.click()
+    await flush()
+    expect(request).toHaveBeenCalledWith({ job_id: 'job-1' })
+    expect(container.querySelector('[data-testid="knowledge-unfinished-jobs"]')).toBeNull()
+    expect(container.querySelector('.artifact-name')?.textContent).toBe('Recovered archive')
+  })
+
   it('does not revive retry or discard actions from a stale post-retry polling snapshot', async () => {
     vi.useFakeTimers()
     api.packJobs.mockResolvedValue({ ok: true, jobs: [job('failed')] })
