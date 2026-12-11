@@ -14,6 +14,7 @@ import {
   NOTES_MIN_GAP_MS,
   NOTE_GLYPHS,
   PAW_MIN_GAP_MS,
+  PAW_MIN_SPACING_PX,
   PAW_STEPS,
   STARBURST_IDLE_MS,
   TYPING_EFFECT_CHANGED_EVENT,
@@ -921,8 +922,10 @@ describe('paw prints', () => {
   it('cycles the paws upper-right, lower-left, upper-left, lower-right, then upper-right again', () => {
     useFakeTimers();
     const { typeChar } = setupStyle('paw');
-    // 连打五个空格（每个隔开最短间隔）：光标每次右移一个字，爪印按 PAW_STEPS 换落点。
+    // 打五个两个字母的词（每个隔开最短间隔）：光标每次右移三个字，爪印按 PAW_STEPS 换落点。
     for (let i = 0; i < 5; i += 1) {
+      typeChar('a');
+      typeChar('b');
       typeChar(' ');
       vi.advanceTimersByTime(PAW_MIN_GAP_MS);
     }
@@ -930,11 +933,11 @@ describe('paw prints', () => {
     expect(paws).toHaveLength(5);
     const order = [0, 1, 2, 3, 0];
     expect(paws.map((paw) => prop(paw, '--fx-tilt'))).toEqual(order.map((i) => `${PAW_STEPS[i].tilt}deg`));
-    // 去掉光标每次右移的那一个字，剩下的横竖偏移就是表里的那一步。
+    // 去掉光标每次右移的那三个字，剩下的横竖偏移就是表里的那一步。
     const baseX = px(paws[0], '--fx-x') - PAW_STEPS[0].dx;
     const baseY = px(paws[0], '--fx-y') - PAW_STEPS[0].dy;
     paws.forEach((paw, index) => {
-      expect(px(paw, '--fx-x')).toBeCloseTo(baseX + index * CHAR_PX + PAW_STEPS[order[index]].dx);
+      expect(px(paw, '--fx-x')).toBeCloseTo(baseX + index * 3 * CHAR_PX + PAW_STEPS[order[index]].dx);
       expect(px(paw, '--fx-y')).toBeCloseTo(baseY + PAW_STEPS[order[index]].dy);
     });
     // 右上、左上在上面，左下、右下在下面；右上、右下在右边，左下、左上在左边。
@@ -969,11 +972,12 @@ describe('paw prints', () => {
   it('starts over from the first step after a pause', () => {
     useFakeTimers();
     const { typeChar } = setupStyle('paw');
-    typeChar(' ');
+    const word = () => ['a', 'b', ' '].forEach((ch) => typeChar(ch));
+    word();
     vi.advanceTimersByTime(PAW_MIN_GAP_MS);
-    typeChar(' ');
+    word();
     vi.advanceTimersByTime(5000);
-    typeChar(' ');
+    word();
     const paws = items('paw');
     expect(prop(paws[paws.length - 1], '--fx-tilt')).toBe(`${PAW_STEPS[0].tilt}deg`);
   });
@@ -985,9 +989,39 @@ describe('paw prints', () => {
     typeChar(' ');
     typeChar(' ');
     expect(count('paw')).toBe(1);
+    // 一直按着：时间够了也要离开够远才落，脚印隔开、不叠。
+    for (let i = 0; i < 12; i += 1) {
+      vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+      typeChar(' ');
+    }
+    const xs = items('paw').map((paw) => px(paw, '--fx-x'));
+    expect(xs.length).toBeGreaterThan(1);
+    expect(xs.length).toBeLessThan(13);
+    xs.slice(1).forEach((x, index) => expect(x - xs[index]).toBeGreaterThanOrEqual(PAW_MIN_SPACING_PX));
+  });
+
+  it('never lets paws on a line overlap when typing short words fast', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
+    // 「a 」「I 」、逗号后跟空格：词尾挨得很近。
+    for (const ch of 'a I go, ok. a b c ') {
+      typeChar(ch);
+      vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    }
+    const xs = items('paw').map((paw) => px(paw, '--fx-x')).sort((a, b) => a - b);
+    expect(xs.length).toBeGreaterThan(2);
+    xs.slice(1).forEach((x, index) => expect(x - xs[index]).toBeGreaterThanOrEqual(PAW_MIN_SPACING_PX));
+  });
+
+  it('drops one paw for a comma followed by a space', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
+    typeChar('o');
+    typeChar('k');
+    typeChar(',');
     vi.advanceTimersByTime(PAW_MIN_GAP_MS);
     typeChar(' ');
-    expect(count('paw')).toBe(2);
+    expect(count('paw')).toBe(1);
   });
 
   it('drops nothing while composing, deleting or breaking a line', () => {
@@ -1004,12 +1038,14 @@ describe('paw prints', () => {
     useFakeTimers();
     const { input, typeChar } = setupStyle('paw');
     typeChar('a');
-    typeChar(' ');
-    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
     typeChar('b');
     typeChar(' ');
+    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    typeChar('c');
+    typeChar('d');
+    typeChar(' ');
     const [first, second] = items('paw');
-    input.value = input.value.slice(0, -2);
+    input.value = input.value.slice(0, -3);
     input.selectionStart = input.selectionEnd = input.value.length;
     typeInto(input, 'deleteContentBackward', null);
     expect(first.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(false);
@@ -1020,9 +1056,11 @@ describe('paw prints', () => {
     useFakeTimers();
     const { input, typeChar } = setupStyle('paw');
     typeChar('a');
+    typeChar('b');
     typeChar(' ');
     vi.advanceTimersByTime(PAW_MIN_GAP_MS);
-    typeChar('b');
+    typeChar('c');
+    typeChar('d');
     typeChar(' ');
     input.value = '';
     notifyTypingEffectSend(input.closest('section'));

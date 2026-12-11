@@ -860,7 +860,10 @@ export function createComboEffect(): TypingEffectInstance {
 // 落下来的量和设计语言 3.3「猫爪记号」用同一套变量（--nk-paw-drop / --nk-paw-tilt / --nk-paw-from），见 styles.css。
 // 字删掉了，那段上的爪印跟着抬起来（略放大、往上、淡出，比踩下去快，同 3.3 的取消勾选）；消息发出去了，剩下的爪印也一起抬走。
 // 删字、换行、组字中不落新的；长按空格、连打标点时至少隔 PAW_MIN_GAP_MS 才落一个。每个爪印只有一个元素，日夜都看得见。
+// 打得快、词很短（「a 」「I 」、一两个字的上屏、「cat, 」里逗号和空格各算一次）时，新爪印离同一行上还在的爪印
+// 不到 PAW_MIN_SPACING_PX 就不落（这一步留给下一个词）：猫不会在同一个地方踩两下，脚印也不叠在一起。
 export const PAW_MIN_GAP_MS = 160;
+export const PAW_MIN_SPACING_PX = 14;
 // 爪印的基准点在行的下沿再往下 PAW_DROP_PX：整只落在字脚下面，不压字（字的底边大约在行下沿往上四五像素，
 // 爪印 13px，PAW_STEPS 里偏上的那一步顶上也要在这下面）。
 const PAW_DROP_PX = 4;
@@ -888,6 +891,9 @@ interface PawPrint {
   textarea: HTMLTextAreaElement;
   /** 落在第几个字符后面（落下时光标的位置）。 */
   position: number;
+  /** 爪印中心的横坐标、所在那一行的上沿（判断离得近不近）。 */
+  x: number;
+  lineTop: number;
 }
 
 /** 词后空隙的正中：这次插入末尾的空白从哪到哪，取中间；没有空白（标点、输入法上屏）就在词尾往前一点。 */
@@ -926,20 +932,29 @@ export function createPawEffect(): TypingEffectInstance {
       if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
         step = 0;
       }
+      const { dx, dy, tilt } = PAW_STEPS[step];
+      const x = gapCenter(textarea, position, caret, insert.text) + dx;
+      // 离同一行上还没抬走的爪印太近：这次不落，也不换步。
+      const crowded = live().some((print) => (
+        print.textarea === textarea
+        && Math.abs(print.lineTop - caret.top) < 1
+        && Math.abs(print.x - x) < PAW_MIN_SPACING_PX
+        && !print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)
+      ));
+      if (crowded) return;
       lastAt = now;
       lastLineTop = caret.top;
-      const { dx, dy, tilt } = PAW_STEPS[step];
       const element = placeItem(
         textarea.ownerDocument,
         'paw',
-        gapCenter(textarea, position, caret, insert.text) + dx,
+        x,
         caret.top + caret.lineHeight + PAW_DROP_PX + dy,
         { '--fx-tilt': `${tilt}deg` },
       );
       // 层满了没落下去：下一个还落这一步。
       if (!element) return;
       step = (step + 1) % PAW_STEPS.length;
-      live().push({ element, textarea, position });
+      live().push({ element, textarea, position, x, lineTop: caret.top });
     },
     onDelete: (textarea) => {
       // 落在光标后面的爪印，它脚下的字已经没了（或被挪走了）：抬起来。
