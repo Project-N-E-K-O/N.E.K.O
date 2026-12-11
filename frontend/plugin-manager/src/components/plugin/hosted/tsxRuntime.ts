@@ -12,6 +12,13 @@ export type HostedTsxErrorLabels = {
 
 type BuildHostedTsxDocumentOptions = {
   source: string
+  /**
+   * Path of the file `source` came from, relative to the plugin root (the
+   * `/hosted-ui/source` `source_path`). For a localized entry it differs from
+   * `surface.entry`; using it as the entry module name keeps an import of the
+   * unsuffixed sibling (`./panel`) from resolving back to the entry itself.
+   */
+  sourcePath?: string
   dependencies?: HostedTsxDependency[]
   pluginId: string
   surface: PluginUiSurface
@@ -74,7 +81,11 @@ function buildPayload(options: BuildHostedTsxDocumentOptions) {
 }
 
 export function buildHostedTsxDocument(options: BuildHostedTsxDocumentOptions) {
-  const compiled = compileHostedTsx(options.source, options.dependencies, options.surface.entry || 'entry.tsx')
+  const compiled = compileHostedTsx(
+    options.source,
+    options.dependencies,
+    options.sourcePath || options.surface.entry || 'entry.tsx',
+  )
   const payload = escapeJsonForInlineScript(JSON.stringify(buildPayload(options)))
   const errorLabels = escapeJsonForInlineScript(JSON.stringify({
     renderFailed: options.errorLabels?.renderFailed || DEFAULT_HOSTED_ERROR_LABELS.renderFailed,

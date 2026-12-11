@@ -689,7 +689,13 @@ def test_surface_source_resolves_dotted_basename_dependency(tmp_path) -> None:
     ]
 
 
-def _run_single_surface(tmp_path, panel_source: str, extra_files: dict[str, str]):
+def _run_single_surface(
+    tmp_path,
+    panel_source: str,
+    extra_files: dict[str, str],
+    *,
+    locale: str | None = None,
+):
     plugin_dir = tmp_path / "demo_plugin"
     ui_dir = plugin_dir / "ui"
     ui_dir.mkdir(parents=True)
@@ -722,11 +728,43 @@ def _run_single_surface(tmp_path, panel_source: str, extra_files: dict[str, str]
                 "plugin_ui": plugin_ui,
                 "entries": [],
             }
-        return asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
+        return asyncio.run(
+            PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main", locale=locale)
+        )
     finally:
         with state.acquire_plugins_write_lock():
             state.plugins.clear()
             state.plugins.update(plugins_backup)
+
+
+def test_surface_source_reports_served_source_path_for_default_entry(tmp_path) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        "export default function Panel() { return <strong>ok</strong> }\n",
+        {},
+    )
+    assert payload["entry"] == "ui/panel.tsx"
+    assert payload["source_path"] == "ui/panel.tsx"
+
+
+def test_surface_source_reports_localized_source_path_and_unsuffixed_sibling_dependency(tmp_path) -> None:
+    # A localized entry that re-uses the default one: `./panel` must stay a
+    # separate module from the served `panel.zh-TW.tsx`, not a cycle.
+    payload = _run_single_surface(
+        tmp_path,
+        "export function Body() { return <strong>default</strong> }\n",
+        {
+            "panel.zh-TW.tsx": (
+                "import { Body } from './panel'\n"
+                "export default function Panel() { return <Body /> }\n"
+            ),
+        },
+        locale="zh-TW",
+    )
+    assert payload["entry"] == "ui/panel.tsx"
+    assert payload["source_path"] == "ui/panel.zh-TW.tsx"
+    assert payload["source_locale"] == "zh-TW"
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/panel.tsx"]
 
 
 def test_surface_source_includes_empty_named_imports_as_side_effect_deps(tmp_path) -> None:

@@ -1997,6 +1997,17 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
     return specifiers
 
 
+def _hosted_source_path_sync(plugin_meta: Mapping[str, object], entry_path: Path) -> str | None:
+    """POSIX path of the served entry file relative to the plugin root, if inside it."""
+    root = _plugin_root_from_meta(plugin_meta)
+    if root is None:
+        return None
+    try:
+        return entry_path.resolve().relative_to(root).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
 def _load_hosted_tsx_dependencies_sync(
     plugin_meta: Mapping[str, object],
     entry_path: Path,
@@ -2413,12 +2424,18 @@ class PluginUiQueryService:
                 if mode == "hosted-tsx"
                 else []
             )
+            source_path = await asyncio.to_thread(_hosted_source_path_sync, plugin_meta, entry_path)
             return {
                 "plugin_id": plugin_id,
                 "kind": kind,
                 "surface_id": surface_id,
                 "mode": mode,
                 "entry": entry_obj,
+                # The file actually served (e.g. `ui/panel.zh-TW.tsx` for a localized
+                # entry), relative to the plugin root like `dependencies[].path`.
+                # The frontend uses it as the entry module name so a localized entry
+                # importing its unsuffixed sibling (`./panel`) is not a cycle.
+                "source_path": source_path or entry_obj,
                 "source": source,
                 "source_locale": hit_locale or translations_payload["source_locale"],
                 "translations": translations_payload["translations"],
