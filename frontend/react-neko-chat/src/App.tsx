@@ -4460,6 +4460,9 @@ function CompactChatApp({
   const setCompactSpeechExpandedState = useCallback((expanded: boolean, options?: { quiet?: boolean }) => {
     if (expanded === compactSpeechExpandedRef.current) return;
     if (expanded && !compactSpeechExpandableRef.current) return;
+    // 收放途中（字藏着的那一段）不展开：点球那一下已经把全文收回了（见毛线球的 onClick），之后鼠标扫过她那一行
+    // 也不再长高。收到头时桌面壳要量条的位置和大小，量到的得是条再放回来时的样子
+    if (expanded && compactContentHiddenRef.current) return;
     compactSpeechExpandedRef.current = expanded;
     setCompactSpeechExpanded(expanded);
     const scroll = compactSpeechRef.current?.querySelector<HTMLElement>('.compact-chat-speech-scroll');
@@ -5083,10 +5086,12 @@ function CompactChatApp({
         if (!onCompactMinimizeRequest) {
           return;
         }
-        // 真要开始收时才收工具、收历史区：被当成双击第二下丢掉的那一下什么都不动
+        // 真要开始收时才收工具、收她的全文、收历史区：被当成双击第二下丢掉的那一下什么都不动。
+        // 这几样一收外框就该变矮，但收放期间外框钉在点球这一刻的样子（compactYarnFold），由控制器自己从整块收到一行
         compactYarnFold.toggle(() => {
           clearActiveAvatarToolSelection();
           closeCompactToolDrawer();
+          setCompactSpeechExpandedState(false, { quiet: true });
           // #3 折叠时若历史区已开，触发其收回动画（与折叠并行，不阻塞）。
           // 用 persist:false：只播收回动画、不把「关闭」写进偏好；并记下恢复后重开。
           if (compactExportHistoryOpen) {

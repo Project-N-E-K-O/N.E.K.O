@@ -7049,9 +7049,25 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
                               外框自己的描边、阴影先撤掉，描边由 .compact-chat-yarn-fold 那层 SVG 按同一个形状画（到头时和原来的描边重合）；
                               右边圆钮、加号跟着线头末端的小圈缩放、淡进淡出，星辉里圆钮角上的星闪一下。
    data-compact-yarn-folded   字、把手、小麦克风这些藏起来（往小球收的一路，和放线还没放到头的一路）。
+   data-compact-yarn-pinned   外框的盒子钉在量快照那一刻的样子（见下）。
    只动 clip-path、透明度、transform，不引起重排；「减少动效」下控制器直接跳到那一头。 */
 .compact-chat-surface-shell {
   --compact-yarn-fold-scale: .75;   /* 一行的条收成小球用 --nk-t-shell 的几成（晴窗约 0.98 秒、星辉约 0.57 秒）；多行时再加 --nk-t-base 先收成一行 */
+}
+
+/* 收放期间外框多高、往下伸多少只归收放控制器管：它量快照那一刻是多少（--compact-fold-frame-h / --compact-fold-down），
+   就钉在多少，线、描边、玻璃的裁切都照这个盒子画。这段时间 App.tsx 写上来的新几何（她的全文收回、抽屉收起、行数变了）
+   先不生效。App.tsx 的数写在行内样式里，要带 !important 才压得过。 */
+.compact-chat-surface-shell[data-compact-yarn-pinned] {
+  --compact-frame-h: var(--compact-fold-frame-h) !important;
+  --compact-down: var(--compact-fold-down) !important;
+}
+
+/* 收放期间外框的高度和往下伸的那一截不走过渡（上沿小字让位的那一个照旧）：控制器换钉子（收到头、掉头时换到
+   条眼下的样子）、重新量快照都要当场生效。放回到头时钉子和 data-compact-yarn-rolling 一起拿掉，
+   外框从钉着的样子到 App.tsx 眼下的几何照常走过渡 */
+.compact-chat-surface-shell[data-compact-yarn-rolling] {
+  transition: --compact-ticker-lift var(--nk-t-base) var(--compact-ease);
 }
 
 .compact-chat-yarn-fold {
