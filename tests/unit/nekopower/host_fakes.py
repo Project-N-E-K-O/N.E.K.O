@@ -94,7 +94,7 @@ def _choose_like_a_model(messages: list[dict[str, Any]]) -> dict[str, Any]:
     said = next(line for line in lines if line.startswith("REQUEST: "))[len("REQUEST: ") :].strip().lower()
     marked = next((mark for mark in _ANSWER_MARKS if said.startswith(mark)), None)
     said = said[len(marked) :].strip() if marked else said
-    return {"answers": 1, "choice": _BARE_ANSWERS.get(said, "unclear")}
+    return {"answers": 1, "choice": _BARE_ANSWERS.get(said, "unclear"), "has_note": False}
 
 
 class FakeDecisionLLM:
