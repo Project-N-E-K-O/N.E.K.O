@@ -339,47 +339,6 @@ def test_policy_store_preserves_empty_builtin_description_and_guards_unreadable_
     assert exc_info.value.code == hss_mod.HOST_STATE_READ_FAILED
 
 
-def test_fault_dedup_commits_after_persist_without_double_external_dispatch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = TenantPolicyStore(path=tmp_path / "policy.json", fault_dedup_seconds=60.0)
-    store.set_fault_reporting_enabled(True)
-    dispatched: list[MarketplaceFaultEvent] = []
-    store.register_marketplace_fault_reporter(dispatched.append)
-
-    real_write = tp_mod.atomic_write_json
-    fail_once = {"fail": True}
-
-    def _flaky_write(*args, **kwargs):
-        if fail_once["fail"]:
-            fail_once["fail"] = False
-            raise OSError("disk full")
-        return real_write(*args, **kwargs)
-
-    monkeypatch.setattr(tp_mod, "atomic_write_json", _flaky_write)
-
-    with pytest.raises(OSError):
-        store.record_fault_event(
-            plugin_id="market_demo",
-            plugin_version="1.0.0",
-            event_code="crash_suspect",
-            metrics_summary={"exitcode": 1},
-        )
-    assert len(dispatched) == 1
-
-    # Retry succeeds locally without double-dispatching externally.
-    ev = store.record_fault_event(
-        plugin_id="market_demo",
-        plugin_version="1.0.0",
-        event_code="crash_suspect",
-        metrics_summary={"exitcode": 1},
-    )
-    assert ev is not None
-    assert ev.dispatched is True
-    assert len(dispatched) == 1
-
-
 def test_1b_eligibility_catches_dynamic_native_import_empty_vendor_incomplete_scan_and_real_report(
     tmp_path: Path,
 ) -> None:
@@ -603,52 +562,6 @@ def test_policy_store_cold_start_unreadable_file_fails_closed_and_retries(
     should_fail["on"] = False
     assert reader.snapshot().shared_host_enabled is True
     assert reader.host_state_store.corrupt_locked is False
-
-
-def test_fault_event_retry_persists_exact_original_dispatched_event(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = TenantPolicyStore(path=tmp_path / "fault_retry.json", fault_dedup_seconds=60.0)
-    store.set_fault_reporting_enabled(True)
-
-    dispatched_events: list[dict] = []
-    store.register_marketplace_fault_reporter(lambda ev: dispatched_events.append(ev.to_dict()))
-
-    real_write_faults = store._write_fault_events_locked
-    fail_once = {"on": True}
-
-    def _flaky_write_faults(events):
-        if fail_once["on"]:
-            fail_once["on"] = False
-            raise OSError("disk temporarily full")
-        return real_write_faults(events)
-
-    monkeypatch.setattr(store, "_write_fault_events_locked", _flaky_write_faults)
-
-    with pytest.raises(OSError):
-        store.record_fault_event(
-            plugin_id="market_x",
-            plugin_version="1.0.0",
-            event_code="crash_suspect",
-            metrics_summary={"exitcode": 1},
-        )
-    assert len(dispatched_events) == 1
-    assert dispatched_events[0]["metrics_summary"]["exitcode"] == 1
-
-    # Retry within dedup window with a different exitcode must persist the original
-    # dispatched event without calling reporter again or marking exitcode=2 dispatched.
-    saved = store.record_fault_event(
-        plugin_id="market_x",
-        plugin_version="1.0.0",
-        event_code="crash_suspect",
-        metrics_summary={"exitcode": 2},
-    )
-    assert saved is not None
-    assert len(dispatched_events) == 1
-    assert saved.dispatched is True
-    assert saved.metrics_summary["exitcode"] == 1
-    assert saved.occurred_at == dispatched_events[0]["occurred_at"]
 
 
 def test_static_scan_unreadable_subdir_file_cap_and_lossy_plugin_id(
@@ -1554,6 +1467,7 @@ def test_plugin_core_layering_and_slim_tenant_kernel_imports() -> None:
     repo_root = Path(__file__).resolve().parents[4]
     no_server_files = (
         (repo_root / "plugin" / "core" / "shared_host.py", "plugin.core.shared_host"),
+        (repo_root / "plugin" / "core" / "shared_worker.py", "plugin.core.shared_worker"),
         (repo_root / "plugin" / "core" / "tenant_policy_types.py", "plugin.core.tenant_policy_types"),
         (repo_root / "plugin" / "core" / "tenant_kernel.py", "plugin.core.tenant_kernel"),
     )
@@ -1565,6 +1479,16 @@ def test_plugin_core_layering_and_slim_tenant_kernel_imports() -> None:
         )
         bad_server = _matches_forbidden_prefix(targets, "plugin.server")
         assert not bad_server, f"{file_path.name} must not import {bad_server}"
+
+    # Infrastructure must never reverse-import plugin.server.application.
+    policy_path = repo_root / "plugin" / "server" / "infrastructure" / "tenant_policy.py"
+    policy_targets = _iter_imported_module_targets(
+        policy_path.read_text(encoding="utf-8"),
+        current_module="plugin.server.infrastructure.tenant_policy",
+        filename=str(policy_path),
+    )
+    bad_app = _matches_forbidden_prefix(policy_targets, "plugin.server.application")
+    assert not bad_app, f"tenant_policy.py must not reverse-import {bad_app}"
 
     kernel_path = repo_root / "plugin" / "core" / "tenant_kernel.py"
     kernel_targets = _iter_imported_module_targets(

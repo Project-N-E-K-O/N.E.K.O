@@ -71,15 +71,12 @@ from __future__ import annotations
 
 import collections
 import contextvars
-import functools
-import inspect
 import ipaddress
 import os
 import re
 import sys
 import threading
 import time
-import types
 import weakref
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -1103,103 +1100,6 @@ class MultiPluginSystemAuditor:
         ]
         pairs.sort(key=lambda item: len(item[0]), reverse=True)
         self._dir_index = tuple(pairs)
-
-    def match_plugin_frame(self, frame) -> str | None:
-        """Return the owning ``plugin_id`` if ``frame`` belongs to a registered plugin, else ``None``."""
-        kind, pid = self._match_frame(frame)
-        if kind == _PLUGIN and pid:
-            return pid
-        return None
-
-    def match_plugin_coroutine(self, coro: object) -> str | None:
-        """Return the owning ``plugin_id`` if ``coro`` is a coroutine/generator defined in a plugin."""
-        frame = getattr(coro, "cr_frame", None)
-        if frame is None:
-            frame = getattr(coro, "gi_frame", None)
-        if frame is not None:
-            return self.match_plugin_frame(frame)
-        code = getattr(coro, "cr_code", None)
-        if code is None:
-            code = getattr(coro, "gi_code", None)
-        filename = getattr(code, "co_filename", "") if code is not None else ""
-        if filename and not filename.startswith("<"):
-            norm_file = _norm(filename)
-            for plugin_dir, pid in self._dir_index:
-                if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
-                    return pid
-        return None
-
-    def _match_code_owner(self, code: object) -> str | None:
-        filename = getattr(code, "co_filename", "") if code is not None else ""
-        if filename and not filename.startswith("<"):
-            norm_file = _norm(filename)
-            for plugin_dir, pid in self._dir_index:
-                if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
-                    return pid
-        return None
-
-    def match_plugin_callable(self, fn: object) -> str | None:
-        """Return the owning ``plugin_id`` if ``fn`` is a callable defined in a plugin."""
-        target = fn
-        unwraps = 0
-        max_unwraps = 8
-        while target is not None:
-            if isinstance(target, functools.partial):
-                subclass_call = inspect.getattr_static(type(target), "__call__", None)
-                owner = None
-                if isinstance(subclass_call, (types.FunctionType, types.MethodType)):
-                    owner = self._match_code_owner(subclass_call.__code__)
-                elif type(subclass_call) in (staticmethod, classmethod):
-                    inner_call = subclass_call.__func__
-                    if isinstance(inner_call, (types.FunctionType, types.MethodType)):
-                        owner = self._match_code_owner(inner_call.__code__)
-                elif subclass_call is not None:
-                    desc_get = inspect.getattr_static(type(subclass_call), "__get__", None)
-                    if desc_get is staticmethod.__get__ and isinstance(subclass_call, staticmethod):
-                        inner_call = staticmethod.__func__.__get__(subclass_call, staticmethod)
-                        if isinstance(inner_call, (types.FunctionType, types.MethodType)):
-                            owner = self._match_code_owner(inner_call.__code__)
-                    elif desc_get is classmethod.__get__ and isinstance(subclass_call, classmethod):
-                        inner_call = classmethod.__func__.__get__(subclass_call, classmethod)
-                        if isinstance(inner_call, (types.FunctionType, types.MethodType)):
-                            owner = self._match_code_owner(inner_call.__code__)
-                    elif isinstance(desc_get, (types.FunctionType, types.MethodType)):
-                        owner = self._match_code_owner(desc_get.__code__)
-                if owner is not None:
-                    return owner
-                if unwraps >= max_unwraps:
-                    break
-                inner_fn = target.func
-                inner_args = target.args
-                unwraps += 1
-                if (
-                    getattr(inner_fn, "__name__", "") == "run"
-                    and isinstance(getattr(inner_fn, "__self__", None), contextvars.Context)
-                    and inner_args
-                ):
-                    target = inner_args[0]
-                    continue
-                target = inner_fn
-                continue
-            code = getattr(target, "__code__", None)
-            if code is None:
-                func = getattr(target, "__func__", None)
-                code = getattr(func, "__code__", None) if func is not None else None
-            if code is None and callable(target):
-                call_fn = getattr(target, "__call__", None)
-                code = getattr(call_fn, "__code__", None) if call_fn is not None else None
-            owner = self._match_code_owner(code)
-            if owner is not None:
-                return owner
-            if unwraps >= max_unwraps:
-                break
-            wrapped = getattr(target, "__wrapped__", None)
-            if wrapped is not None and wrapped is not target:
-                target = wrapped
-                unwraps += 1
-                continue
-            break
-        return None
 
     def _match_frame(self, frame) -> tuple[int, str | None]:
         """Classify one stack frame as ``(_PLUGIN, plugin_id)``, ``(_HOST, None)``, or ``(_OTHER, None)``."""
