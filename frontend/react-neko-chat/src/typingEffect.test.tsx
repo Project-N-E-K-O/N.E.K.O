@@ -12,7 +12,6 @@ import {
   GLOW_TRAIL_IDLE_MS,
   GLOW_TRAIL_MAX_PX,
   NOTES_MIN_GAP_MS,
-  NOTES_PER_INSERT_MAX,
   PAW_MIN_GAP_MS,
   STARBURST_IDLE_MS,
   TYPING_EFFECT_CHANGED_EVENT,
@@ -31,7 +30,6 @@ import {
   endsSentence,
   findSentenceStart,
   isSentenceEndInsert,
-  notePitch,
   notifyTypingEffectSend,
   readTypingEffectEnabled,
   readTypingEffectStyle,
@@ -955,6 +953,38 @@ describe('paw prints', () => {
     expect(count('paw')).toBe(0);
   });
 
+  it('lifts the paws whose words were deleted, and keeps the rest', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    typeChar('a');
+    typeChar(' ');
+    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    typeChar('b');
+    typeChar(' ');
+    const [first, second] = items('paw');
+    input.value = input.value.slice(0, -2);
+    input.selectionStart = input.selectionEnd = input.value.length;
+    typeInto(input, 'deleteContentBackward', null);
+    expect(first.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(false);
+    expect(second.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true);
+  });
+
+  it('lifts every paw once the message is sent', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    typeChar('a');
+    typeChar(' ');
+    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    typeChar('b');
+    typeChar(' ');
+    input.value = '';
+    notifyTypingEffectSend(input.closest('section'));
+    flushFrames();
+    const paws = items('paw');
+    expect(paws).toHaveLength(2);
+    paws.forEach((paw) => expect(paw.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true));
+  });
+
   it('keeps the paw until its own animation ends, not its glow ring', () => {
     const { typeChar } = setupStyle('paw');
     typeChar(' ');
@@ -985,9 +1015,10 @@ describe('paw prints', () => {
 describe('music notes', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
-  it('floats one note per character, at most one per short gap', () => {
+  it('floats one note per input, at most one per short gap', () => {
     useFakeTimers();
     const { typeChar } = setupStyle('notes');
     typeChar('a');
@@ -999,54 +1030,37 @@ describe('music notes', () => {
     expect(count('note')).toBe(2);
   });
 
-  it('rises by the pitch of the typed character, the same every time', () => {
+  it('floats a single note for a sentence end, an IME commit or a paste', () => {
     useFakeTimers();
-    const { typeChar } = setupStyle('notes');
-    typeChar('a');
-    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
-    typeChar('b');
-    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
-    typeChar('a');
-    const [first, second, third] = items('note');
-    expect(notePitch('a')).not.toBe(notePitch('b'));
-    expect(prop(first, '--fx-rise')).toBe(prop(third, '--fx-rise'));
-    expect(prop(first, '--fx-rise')).not.toBe(prop(second, '--fx-rise'));
-  });
-
-  it('ends a word with a beamed pair of notes', () => {
-    const { typeChar } = setupStyle('notes');
-    typeChar(' ');
-    expect(prop(items('note')[0], '--fx-glyph')).toContain('beamed');
-  });
-
-  it('plays a rising three-note phrase at the end of a sentence, even right after a note', () => {
-    useFakeTimers();
-    const { typeChar } = setupStyle('notes');
-    typeChar('好');
+    const { input, typeChar, ime } = setupStyle('notes');
     typeChar('。');
-    const phrase = items('note').slice(1);
-    expect(phrase).toHaveLength(3);
-    expect(phrase.map((note) => prop(note, '--fx-delay'))).toEqual(['0ms', '90ms', '180ms']);
-    const rises = phrase.map((note) => px(note, '--fx-rise'));
-    expect(rises[0]).toBeLessThan(rises[1]);
-    expect(rises[1]).toBeLessThan(rises[2]);
-    expect(prop(phrase[2], '--fx-glyph')).toContain('beamed');
+    expect(count('note')).toBe(1);
+    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
+    ime('你好世界。');
+    expect(count('note')).toBe(2);
+    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
+    input.value += 'hello world. ';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    typeInto(input, 'insertFromPaste', 'hello world. ');
+    expect(count('note')).toBe(3);
   });
 
-  it('floats a few staggered notes for an IME commit or a paste, not one per character', () => {
+  it('picks a random note and rise, never the same note twice in a row', () => {
     useFakeTimers();
-    const { input, ime } = setupStyle('notes');
-    ime('你好世界');
-    const committed = items('note');
-    expect(committed).toHaveLength(NOTES_PER_INSERT_MAX);
-    expect(committed.map((note) => prop(note, '--fx-delay'))).toEqual(['0ms', '90ms', '180ms']);
-    expect(prop(committed[NOTES_PER_INSERT_MAX - 1], '--fx-glyph')).toContain('beamed');
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { typeChar } = setupStyle('notes');
+    for (const ch of 'abcd') {
+      typeChar(ch);
+      vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
+    }
+    const glyphs = items('note').map((note) => prop(note, '--fx-glyph'));
+    expect(glyphs).toHaveLength(4);
+    glyphs.slice(1).forEach((glyph, index) => expect(glyph).not.toBe(glyphs[index]));
 
-    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
-    input.value += 'hello world';
-    input.selectionStart = input.selectionEnd = input.value.length;
-    typeInto(input, 'insertFromPaste', 'hello world');
-    expect(count('note')).toBe(NOTES_PER_INSERT_MAX * 2);
+    random.mockReturnValue(0.999);
+    typeChar('e');
+    const notes = items('note');
+    expect(px(notes[notes.length - 1], '--fx-rise')).toBeGreaterThan(px(notes[0], '--fx-rise'));
   });
 
   it('floats nothing while composing, deleting or breaking a line', () => {
@@ -1063,11 +1077,11 @@ describe('music notes', () => {
     const hidden = document.createElement('textarea');
     document.body.appendChild(hidden);
     const effect = createNotesEffect();
-    effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: true });
+    effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: false });
     expect(document.querySelector(`.${TYPING_EFFECT_LAYER_CLASS}`)).toBeNull();
     fillLayer();
     giveSize(hidden);
-    effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: true });
+    effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: false });
     expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
     effect.dispose();
     hidden.remove();

@@ -15397,7 +15397,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
    晴窗：轻轻踩下去（从上面一点、略大、略歪落到位，软着陆不回弹），停一会儿，慢慢淡掉。肉垫是粉的，不发光。
    落下来的量用样式库 3.3「猫爪记号」的变量；样式库没加载时用括号里的晴窗值。 */
 .neko-typing-fx--paw {
-  --fx-s: 11px;
+  --fx-s: 13px;
   width: var(--fx-s);
   height: var(--fx-s);
   margin: calc(var(--fx-s) / -2) 0 0 calc(var(--fx-s) / -2);
@@ -15413,7 +15413,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   mask: var(--fx-paw-mask) center / contain no-repeat;
 }
 
-/* 星辉：啪地按上去（越落越快），按上的那一刻过曝、肉垫外面一圈金光散开，余辉慢慢收 */
+/* 星辉：啪地按上去（越落越快），按上的那一刻微微一沉再回来、过曝、肉垫外面一圈金光散开，余辉慢慢收 */
 [data-theme="dark"] .neko-typing-fx--paw {
   animation: neko-typing-paw-press 1500ms linear forwards;
 }
@@ -15452,12 +15452,28 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   }
   10% {
     opacity: 1;
-    transform: rotate(var(--fx-tilt, 0deg));
+    transform: rotate(var(--fx-tilt, 0deg)) scale(var(--nk-paw-sink, 0.84));
     filter: brightness(1.8) drop-shadow(0 0 6px var(--fx-lit-a));
     animation-timing-function: cubic-bezier(0.1, 0.8, 0.2, 1);
   }
+  26% { opacity: 1; transform: rotate(var(--fx-tilt, 0deg)); filter: brightness(1.35) drop-shadow(0 0 4px var(--fx-lit-a)); }
   45% { opacity: 1; transform: rotate(var(--fx-tilt, 0deg)); filter: brightness(1.15) drop-shadow(0 0 3px var(--fx-lit-a)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
   100% { opacity: 0; transform: rotate(var(--fx-tilt, 0deg)) scale(0.92); filter: brightness(1) drop-shadow(0 0 0 transparent); }
+}
+
+/* 字删掉了、消息发出去了：爪印抬起来（略放大、往上、淡出），比踩下去快（3.3 的 --nk-t-paw-lift） */
+.neko-typing-fx--paw.neko-typing-fx--leaving,
+[data-theme="dark"] .neko-typing-fx--paw.neko-typing-fx--leaving {
+  animation: neko-typing-paw-lift var(--nk-t-paw-lift, 200ms) cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+[data-theme="dark"] .neko-typing-fx--paw.neko-typing-fx--leaving::after {
+  animation: none;
+  opacity: 0;
+}
+
+@keyframes neko-typing-paw-lift {
+  to { opacity: 0; transform: translateY(-5px) rotate(var(--fx-tilt, 0deg)) scale(1.25); }
 }
 
 @keyframes neko-typing-paw-ring {
@@ -15466,24 +15482,23 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 /* ── 音符 ──
-   --fx-glyph 是哪种音符（♩ ♪ ♫ 的 mask），--fx-rise 飘多高，--fx-dx 往哪边晃，--fx-delay 一次飘好几个时错开多久
-   （动画用 both：轮到它之前一直是看不见的第一帧）。
+   --fx-glyph 是哪种音符（♩ ♪ ♫ 的 mask），--fx-rise 飘多高，--fx-dx 往哪边晃（都是随机的，见 typingEffect.ts）。
    晴窗：蓝到粉的音符，从光标上方慢慢漫上去，左右轻轻摆，淡掉。不发光。 */
 .neko-typing-fx--note {
-  --fx-s: 13px;
+  --fx-s: 14px;
   width: var(--fx-s);
   height: var(--fx-s);
   margin: calc(var(--fx-s) * -1) 0 0 calc(var(--fx-s) / -2);
   background: var(--fx-lit);
   -webkit-mask: var(--fx-glyph, var(--fx-note-eighth)) center / contain no-repeat;
   mask: var(--fx-glyph, var(--fx-note-eighth)) center / contain no-repeat;
-  animation: neko-typing-note-drift 1400ms cubic-bezier(0.45, 0.05, 0.25, 1) var(--fx-delay, 0ms) both;
+  animation: neko-typing-note-drift 1400ms cubic-bezier(0.45, 0.05, 0.25, 1) both;
 }
 
 /* 星辉：金色的音符一下点亮（过曝、放大一点再落回），然后飘起、余辉收掉 */
 [data-theme="dark"] .neko-typing-fx--note {
   background: var(--fx-star-fill, var(--fx-lit));
-  animation: neko-typing-note-flare 1100ms linear var(--fx-delay, 0ms) both;
+  animation: neko-typing-note-flare 1100ms linear both;
 }
 
 @keyframes neko-typing-note-drift {

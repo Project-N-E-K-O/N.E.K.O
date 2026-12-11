@@ -202,11 +202,11 @@ function createItem(doc: Document, variant: string, x: number, y: number, vars: 
   return item;
 }
 
-/** 往特效层里放一个播完就走的元素，位置和其余参数写成 CSS 变量。层满了返回 false。 */
-function placeItem(doc: Document, variant: string, x: number, y: number, vars: Record<string, string> = {}): boolean {
+/** 往特效层里放一个播完就走的元素，位置和其余参数写成 CSS 变量。层满了返回 null。 */
+function placeItem(doc: Document, variant: string, x: number, y: number, vars: Record<string, string> = {}): HTMLElement | null {
   const layer = ensureLayer(doc);
-  if (!layer) return false;
-  if (layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) return false;
+  if (!layer) return null;
+  if (layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) return null;
   const item = createItem(doc, variant, x, y, vars);
   const fallback = window.setTimeout(() => removeItem(item), ITEM_FALLBACK_REMOVE_MS);
   item.addEventListener('animationend', (event) => {
@@ -215,7 +215,7 @@ function placeItem(doc: Document, variant: string, x: number, y: number, vars: R
     removeItem(item);
   });
   layer.appendChild(item);
-  return true;
+  return item;
 }
 
 export interface TypingInsert {
@@ -854,29 +854,48 @@ export function createComboEffect(): TypingEffectInstance {
 // ── 猫爪 ─────────────────────────────────────────────────────────
 // 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），光标所在那一行的下沿落一个小爪印，
 // 左右爪交替（一只偏上、一只偏下，各歪一点，爪尖朝右），一句话打下来是一串往右走的脚印，停一会儿再淡掉。
-// 晴窗是轻轻踩下去、软着陆不回弹；星辉是啪地按上去，按上的那一刻过曝、一圈金光散开。
+// 晴窗是轻轻踩下去、软着陆不回弹；星辉是啪地按上去，按上的那一刻爪印微微一沉、过曝、一圈金光散开。
 // 落下来的量和设计语言 3.3「猫爪记号」用同一套变量（--nk-paw-drop / --nk-paw-tilt / --nk-paw-from），见 styles.css。
-// 删字、换行、组字中不落；长按空格、连打标点时至少隔 PAW_MIN_GAP_MS 才落一个。每个爪印只有一个元素，日夜都看得见。
+// 字删掉了，那段上的爪印跟着抬起来（略放大、往上、淡出，比踩下去快，同 3.3 的取消勾选）；消息发出去了，剩下的爪印也一起抬走。
+// 删字、换行、组字中不落新的；长按空格、连打标点时至少隔 PAW_MIN_GAP_MS 才落一个。每个爪印只有一个元素，日夜都看得见。
 export const PAW_MIN_GAP_MS = 160;
-// 左右爪离行的下沿各偏多少（px），和各歪多少。
-const PAW_STAGGER_PX = 2.5;
+// 爪印中心落在行的下沿（字脚下的留白里，少压字），左右爪再各往上、往下错开 PAW_STAGGER_PX，各歪 PAW_TILT_DEG。
+const PAW_STAGGER_PX = 2;
 const PAW_TILT_DEG = 12;
 // 爪印落在光标左边一点：词尾的空白上，不压后面要打的字。
 const PAW_BACK_PX = 3;
 // 停了这么久再打，或换了一行，重新从左爪迈起。
 const PAW_RESTART_MS = 1500;
 
+interface PawPrint {
+  element: HTMLElement;
+  textarea: HTMLTextAreaElement;
+  /** 落在第几个字符后面（落下时光标的位置）。 */
+  position: number;
+}
+
 export function createPawEffect(): TypingEffectInstance {
   let lastAt = -Infinity;
   let leftNext = true;
   let lastLineTop: number | null = null;
+  let prints: PawPrint[] = [];
+
+  const live = () => {
+    prints = prints.filter((print) => print.element.isConnected);
+    return prints;
+  };
+
+  const lift = (print: PawPrint) => {
+    if (!print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)) fadeOutItem(print.element);
+  };
 
   return {
     onInsert: (textarea, insert) => {
       if (!insert.wordEnd) return;
       const now = Date.now();
       if (now - lastAt < PAW_MIN_GAP_MS) return;
-      const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+      const position = textarea.selectionEnd ?? textarea.value.length;
+      const caret = getVisibleCaretBox(textarea, position);
       if (!caret) return;
       if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
         leftNext = true;
@@ -884,96 +903,84 @@ export function createPawEffect(): TypingEffectInstance {
       lastAt = now;
       lastLineTop = caret.top;
       const left = leftNext;
-      const placed = placeItem(
+      const element = placeItem(
         textarea.ownerDocument,
         'paw',
         caret.x - PAW_BACK_PX,
-        caret.top + caret.lineHeight - 1 + (left ? -PAW_STAGGER_PX : PAW_STAGGER_PX),
+        caret.top + caret.lineHeight + (left ? -PAW_STAGGER_PX : PAW_STAGGER_PX),
         { '--fx-tilt': `${left ? -PAW_TILT_DEG : PAW_TILT_DEG}deg` },
       );
       // 层满了没落下去：下一个还是这只爪。
-      if (placed) leftNext = !left;
+      if (!element) return;
+      leftNext = !left;
+      live().push({ element, textarea, position });
+    },
+    onDelete: (textarea) => {
+      // 落在光标后面的爪印，它脚下的字已经没了（或被挪走了）：抬起来。
+      const position = textarea.selectionEnd ?? textarea.value.length;
+      live().forEach((print) => {
+        if (print.textarea === textarea && print.position > position) lift(print);
+      });
+      lastLineTop = null;
+    },
+    onSend: () => {
+      live().forEach(lift);
+      prints = [];
+      lastLineTop = null;
     },
     dispose: () => {
       lastAt = -Infinity;
       leftNext = true;
       lastLineTop = null;
+      prints = [];
     },
   };
 }
 
 // ── 音符 ─────────────────────────────────────────────────────────
-// 只有画面、不出声：打一个字，光标上方飘起一个音符，飘多高由这个字定（同一句话每次飘出来的「旋律」一样），
-// 左右轻轻晃着淡掉。打完一个词那一个是连着的两个八分音符（♫）；打完一句，三个音符一个接一个往上走，像一句旋律收了个尾。
+// 只有画面、不出声：每输入一次，光标上方飘起一个音符，左右轻轻晃着淡掉。
+// 哪种音符（♩ ♪ ♫）、飘多高、往哪边晃都是随机的；相邻两个不会是同一种，看着是在「换音」。
+// 一次进来很多字（输入法上屏一句、粘贴）也只飘一个：一下子冒一串反而乱。打完一句也不另外加。
 // 晴窗：蓝到粉的音符慢慢漫上去；星辉：金色的音符一下点亮（过曝）再飘起、余辉收掉。
-// 粘贴、输入法上屏一次出几个字，最多飘 NOTES_PER_INSERT_MAX 个，一个接一个错开。
-// 连着很快地打时至少隔 NOTES_MIN_GAP_MS 才飘一个，不挤成一团（打完一句的那一串不受限）。组字中、删字、换行不飘。
-export const NOTES_MIN_GAP_MS = 70;
-export const NOTES_PER_INSERT_MAX = 3;
-// 一次飘好几个时，相邻两个错开多久、横着错开多远。
-const NOTES_STAGGER_MS = 90;
-const NOTES_STAGGER_PX = 6;
-// 音符飘多高：最低 NOTES_RISE_BASE_PX，按「音高」每级再高 NOTES_RISE_STEP_PX，一共 NOTES_PITCHES 级。
-const NOTES_RISE_BASE_PX = 14;
-const NOTES_RISE_STEP_PX = 4;
-const NOTES_PITCHES = 5;
-export type NoteGlyph = 'quarter' | 'eighth' | 'beamed';
-
-/** 这个字的「音高」（0 起）：只看字本身，所以同一句话每次飘出来一样。 */
-export function notePitch(char: string | undefined): number {
-  const code = char ? char.codePointAt(0) ?? 0 : 0;
-  return code % NOTES_PITCHES;
-}
+// 连着很快地打时至少隔 NOTES_MIN_GAP_MS 才飘一个，不挤成一团。组字中、删字、换行不飘。
+export const NOTES_MIN_GAP_MS = 80;
+export const NOTE_GLYPHS = ['quarter', 'eighth', 'beamed'] as const;
+export type NoteGlyph = typeof NOTE_GLYPHS[number];
+// 音符飘多高（px）、最多往左右晃多远（px）。
+const NOTES_RISE_MIN_PX = 16;
+const NOTES_RISE_MAX_PX = 30;
+const NOTES_SWAY_PX = 7;
 
 export function createNotesEffect(): TypingEffectInstance {
   let lastAt = -Infinity;
+  let lastGlyph: NoteGlyph | null = null;
 
-  const float = (
-    doc: Document,
-    caret: CaretBox,
-    glyph: NoteGlyph,
-    pitch: number,
-    order: number,
-    sway: number,
-  ) => placeItem(doc, 'note', caret.x + 4 + order * NOTES_STAGGER_PX, caret.top + 2, {
-    '--fx-glyph': `var(--fx-note-${glyph})`,
-    '--fx-rise': `${NOTES_RISE_BASE_PX + pitch * NOTES_RISE_STEP_PX}px`,
-    '--fx-dx': `${sway.toFixed(1)}px`,
-    '--fx-delay': `${order * NOTES_STAGGER_MS}ms`,
-  });
+  // 随机挑一种，和上一个不同。
+  const pickGlyph = (): NoteGlyph => {
+    const choices = NOTE_GLYPHS.filter((glyph) => glyph !== lastGlyph);
+    const glyph = choices[Math.min(choices.length - 1, Math.floor(Math.random() * choices.length))];
+    lastGlyph = glyph;
+    return glyph;
+  };
 
   return {
-    onInsert: (textarea, insert) => {
+    onInsert: (textarea) => {
+      const now = Date.now();
+      if (now - lastAt < NOTES_MIN_GAP_MS) return;
       const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
       if (!caret) return;
-      const doc = textarea.ownerDocument;
-      const now = Date.now();
-      if (insert.sentenceEnd) {
-        // 一句收尾：三个音符一级比一级高，最后一个是连着的两个。
-        lastAt = now;
-        float(doc, caret, 'eighth', 1, 0, -4);
-        float(doc, caret, 'eighth', 3, 1, 0);
-        float(doc, caret, 'beamed', NOTES_PITCHES - 1, 2, 4);
-        return;
-      }
-      if (now - lastAt < NOTES_MIN_GAP_MS) return;
       lastAt = now;
-      const chars = Array.from(insert.text ?? '');
-      const total = Math.min(NOTES_PER_INSERT_MAX, Math.max(1, insert.length));
-      // 一次进来好几个字：取最后几个字各飘一个。
-      const tail = chars.slice(-total);
-      for (let order = 0; order < total; order += 1) {
-        const char = tail[order];
-        const pitch = notePitch(char);
-        const last = order === total - 1;
-        const glyph: NoteGlyph = last && insert.wordEnd ? 'beamed' : (pitch % 2 === 0 ? 'eighth' : 'quarter');
-        // 往哪边晃也跟着音高走，再加一点随机，不排成一条直线。
-        const sway = (pitch - (NOTES_PITCHES - 1) / 2) * 2 + (Math.random() * 4 - 2);
-        float(doc, caret, glyph, pitch, order, sway);
-      }
+      const rise = NOTES_RISE_MIN_PX + Math.random() * (NOTES_RISE_MAX_PX - NOTES_RISE_MIN_PX);
+      const sway = (Math.random() * 2 - 1) * NOTES_SWAY_PX;
+      placeItem(textarea.ownerDocument, 'note', caret.x + 4, caret.top + 2, {
+        '--fx-glyph': `var(--fx-note-${pickGlyph()})`,
+        '--fx-rise': `${rise.toFixed(1)}px`,
+        '--fx-dx': `${sway.toFixed(1)}px`,
+      });
     },
     dispose: () => {
       lastAt = -Infinity;
+      lastGlyph = null;
     },
   };
 }
