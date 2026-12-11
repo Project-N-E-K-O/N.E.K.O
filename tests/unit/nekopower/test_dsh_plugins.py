@@ -734,6 +734,31 @@ async def test_a_list_that_cannot_be_read_is_told_as_that(dsh: Dsh) -> None:
 # ---------------------------------------------------------------------------
 
 
+async def test_an_uninstall_ends_a_dsh_that_is_only_asked_what_it_loads(
+    dsh: Dsh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await dsh.change("enable", OFFICIAL, confirmed=True)
+    manager, ended = dsh.plugin_manager, []
+    manager._loads = None
+
+    async def asked() -> Any:
+        try:
+            await asyncio.sleep(60)
+        finally:
+            ended.append(dsh.installed())
+
+    monkeypatch.setattr(manager, "_check", asked)
+    await manager.look()
+    await asyncio.sleep(0)
+    await dsh.uninstall()
+    # Before its program was taken away under it; nor is one started meanwhile.
+    assert ended == [True] and not dsh.installed()
+    async with dsh._lock:
+        manager._looking = None
+        await manager.look()
+        assert manager._looking is None
+
+
 async def test_an_uninstall_keeps_the_plugins_with_what_was_confirmed_and_a_purge_neither(dsh: Dsh) -> None:
     await dsh.change("install", "good", confirmed=True)
     await dsh.uninstall()
@@ -824,6 +849,21 @@ async def test_a_path_is_meant_from_where_the_command_ran(dsh: Dsh, tmp_path: Pa
     code, said = await dsh.plugin_manager.serve_command(str(directory.parent), ["add", "./mine"])
     assert code == 0, said
     assert dsh.calls()[0]["arguments"] == ["add", str(directory)] and dsh.listed("mine")["confirmed"] is True
+
+
+async def test_a_directory_that_is_copied_is_added_without_a_registry_when_there_is_none(
+    dsh: Dsh, tmp_path: Path, registries: Registries
+) -> None:
+    """``file:`` installs what the directory depends on as well, which may be nothing."""
+    directory, manager = _directory(tmp_path), dsh.plugin_manager
+    for silent, named in (({FIRST, SECOND}, None), ({FIRST}, SECOND + "/")):
+        registries.silent = silent
+        manager.approve("neko-dsh-plugin add file:./mine", str(directory.parent))
+        code, said = await manager.serve_command(str(directory.parent), ["add", "file:./mine"])
+        assert code == 0, said
+        assert dsh.calls()[-1]["arguments"] == ["add", f"file:{directory}"]
+        assert dsh.calls()[-1]["environment"].get("pnpm_config_registry") == named
+        assert dsh.listed("mine")["source"] == "local" and dsh.listed("mine")["confirmed"] is True
 
 
 async def test_the_command_says_why_it_did_not_work(dsh: Dsh) -> None:

@@ -318,7 +318,8 @@ async def test_a_confirmed_plugin_works_and_leaves_dsh_its_commands(world: World
 
 async def test_a_task_agent_adds_a_plugin_by_its_command_once_the_user_allowed_it(world: World) -> None:
     source = _write_plugin(world.tmp_path / "probe", _plugin("neko-probe"))
-    line = f"neko-dsh-plugin add '{source}'"
+    # As a model likes to write it: with what goes wrong in the output.
+    line = f"neko-dsh-plugin add '{source}' 2>&1"
     # Whatever was allowed before, this one is asked about.
     await world.host.permission_store.set_mode("run_command", "allow")
     world.answer = "deny"
@@ -344,6 +345,20 @@ async def test_a_task_agent_adds_a_plugin_by_its_command_once_the_user_allowed_i
 
     said, tools = await world.run(world.command("echo and-after"), ("neko_probe", {"note": "loaded"}), text="Use it")
     assert "and-after" in said[0] and "loaded" in said[1]
+
+
+async def test_a_directory_is_added_either_way_with_no_registry_to_be_had(world: World) -> None:
+    world.npm.close()
+    _write_plugin(world.tmp_path / "linked", _plugin("neko-linked"))
+    _write_plugin(world.tmp_path / "copied", _plugin("neko-copied"))
+    for word in ("./linked", "file:./copied"):
+        world.plugins.approve(f"neko-dsh-plugin add {word}", str(world.tmp_path))
+        code, said = await world.plugins.serve_command(str(world.tmp_path), ["add", word])
+        assert code == 0, said
+    assert {name: (await world.one(name))["load"] for name in ("neko-linked", "neko-copied")} == {
+        "neko-linked": "loaded", "neko-copied": "loaded",
+    }
+    assert (await world.view())["plugins_confirmed"] is True
 
 
 async def test_what_is_changed_while_dsh_works_waits_and_the_user_can_have_it_at_once(world: World) -> None:

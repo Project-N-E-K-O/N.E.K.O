@@ -425,6 +425,7 @@ class DshInstallation:
         async with self._lock:
             if self.plugin_manager.busy:
                 raise DshUnavailable("dsh is in use: its plugins are being changed")
+            await self.plugin_manager.stop_looking()
             root = await asyncio.to_thread(self.root)
             names = ["runtime", "cache", "resources", "download", "bin", "pnpm"] + (["home"] if purge else [])
             try:

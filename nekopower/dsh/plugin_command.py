@@ -70,7 +70,8 @@ HARMLESS_COMMANDS = tuple(command for command in LOCAL_COMMANDS if command != "a
 _CALL = re.compile(rf"{COMMAND}(?:\.cmd)?['\"]?(?:[ \t]+['\"]?([^\s'\"]*))?", re.IGNORECASE)
 # A call, and each word behind it up to what ends it for a shell; a quoted part may stand anywhere in a word.
 _NAMED = re.compile(rf"{COMMAND}(?:\.cmd)?['\"]?", re.IGNORECASE)
-_WORD = re.compile(r"""[ \t]+((?:'[^'\r\n]*'|"[^"\r\n]*"|[^\s'";&|<>()])+)""")
+# Neither a comment is one, nor what stands in front of ``>`` to say which output is meant (``2>&1``).
+_WORD = re.compile(r"""[ \t]+(?!\#|(?:\d+|\*)[<>])((?:'[^'\r\n]*'|"[^"\r\n]*"|[^\s'";&|<>()])+)""")
 
 _HEADER = (
     "Written by N.E.K.O when it starts dsh; a change made here is lost.",

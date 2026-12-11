@@ -338,6 +338,13 @@ async def test_an_uninstall_removes_the_command_and_its_pnpm(tmp_path):
     # What the shell will put there is not what the user was shown.
     ("p=evil; neko-dsh-plugin add $p", [("add", "$p")]),
     ("(neko-dsh-plugin add a)>log", [("add", "a")]),
+    # Where its output goes, and a comment, are no arguments of it.
+    *((f"neko-dsh-plugin add a {end}", [("add", "a")]) for end in (
+        "2>&1", "2>/dev/null", "> log.txt", "1>log 2>&1", "2>&1 | tail -5", "*>&1", "*> $null", "</dev/null", "# for later",
+    )),
+    ("neko-dsh-plugin add a>log", [("add", "a")]),
+    ("neko-dsh-plugin add a2>log", [("add", "a2")]),
+    ("neko-dsh-plugin add a#b '#c' 2", [("add", "a#b", "#c", "2")]),
     ("echo nothing", []),
 ])
 def test_what_a_command_line_asks_to_add_is_read_as_it_is_written(command, calls):

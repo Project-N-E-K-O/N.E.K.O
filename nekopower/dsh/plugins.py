@@ -384,7 +384,7 @@ class DshPlugins:
         from config.nekopower_settings import DSH_PLUGIN_LOOK_AGAIN_SECONDS
 
         state = await asyncio.to_thread(self.state)
-        if not state or self.busy:
+        if not state or self.busy or self._installation.changing:
             return
         if self._loads is not None and self._loads.of == state:
             unanswered_at = self._loads.unanswered_at
@@ -524,6 +524,12 @@ class DshPlugins:
             raise DshPluginError("dsh_plugin_cancelled", "it was stopped")
         part.result()
 
+    async def stop_looking(self) -> None:
+        """End a dsh that is only asked what it loads: its program is about to be removed."""
+        if self._looking is not None and not self._looking.done():
+            self._looking.cancel()
+            await asyncio.wait({self._looking})
+
     async def settled(self) -> None:
         """Wait until no operation is under way."""
         if self._task is not None:
@@ -532,10 +538,10 @@ class DshPlugins:
     async def aclose(self) -> None:
         """Stop what is under way and wait for it: no pnpm outlives the host."""
         self.cancel()
-        for task in (self._looking, self._task):
-            if task is not None and not task.done():
-                task.cancel()
-                await asyncio.wait({task})
+        await self.stop_looking()
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await asyncio.wait({self._task})
 
     async def _install(self, operation: Operation, name: str, argument: str) -> None:
         async def packages() -> None:
@@ -674,11 +680,18 @@ class DshPlugins:
 
         delivered = await pnpm.fetch(root, tag, transport=self._transport, on_progress=progress)
         operation.phase = "packages"
-        fetches = await asyncio.to_thread(_fetches, arguments)
-        registries = await pnpm.registries_for(root, fetches=fetches, first=delivered, transport=self._transport)
+        fetches, may_fetch = await asyncio.to_thread(_fetches, arguments)
+        try:
+            registries = await pnpm.registries_for(
+                root, fetches=fetches or may_fetch, first=delivered, transport=self._transport
+            )
+        except DshPluginError:
+            if fetches:
+                raise
+            registries = []
         saved = await asyncio.to_thread(self._save)
         try:
-            output = await self._try_registries(root, arguments, registries, saved, fetches=fetches)
+            output = await self._try_registries(root, arguments, registries, saved, fetches=fetches or may_fetch)
             brought = await to_thread_through_cancellation(self._accept, saved, confirmed, target, named)
             operation.phase = "checking"
             loads = await self._check()
@@ -859,6 +872,8 @@ class DshPlugins:
             return 0, await asyncio.to_thread(self._listed)
         if self.busy:
             return 1, "Another change of dsh's plugins is under way. Nothing was done; try again once it is through."
+        if not await asyncio.to_thread(self._installation.installed):
+            return 1, "dsh is not installed. Nothing was done."
         adds = word not in HARMLESS_COMMANDS
         if adds and not await self._take_approval(given, directory):
             return 1, (
@@ -879,8 +894,6 @@ class DshPlugins:
             await self._apply(operation)
 
         try:
-            if not await asyncio.to_thread(self._installation.installed):
-                raise DshPluginError("dsh_not_installed", "dsh is not installed")
             operation = self._begin(COMMAND_ACTION, " ".join(given), work)
         except DshPluginError as exc:
             return 1, f"Nothing was done: {exc}."
@@ -969,16 +982,20 @@ def _asked_to_add(arguments: Sequence[str]) -> list[str]:
     return names
 
 
-def _fetches(arguments: Sequence[str]) -> bool:
-    """Blocking: whether a pnpm command needs a registry.
+def _fetches(arguments: Sequence[str]) -> tuple[bool, bool]:
+    """Blocking: whether a pnpm command needs a registry, and whether it may need one.
 
-    Not to look or remove, nor for directories, which it links. (With
-    ``file:`` in front it copies one and installs what that depends on.)
+    Neither to look or remove, nor for directories, which it links. With
+    ``file:`` in front it copies one and installs what that depends on:
+    nothing, for many, and then it does without.
     """
     if arguments[0].lower() in LOCAL_COMMANDS:
-        return False
-    named = [argument.removeprefix("link:") for argument in arguments[1:] if not argument.startswith("-")]
-    return not named or not all(os.path.isabs(name) and os.path.isdir(name) for name in named)
+        return False, False
+    named = [argument for argument in arguments[1:] if not argument.startswith("-")]
+    places = [re.sub("^(?:link|file):", "", name) for name in named]
+    if not places or not all(os.path.isabs(place) and os.path.isdir(place) for place in places):
+        return True, True
+    return False, any(name.startswith("file:") for name in named)
 
 
 def _tail(text: str) -> str:

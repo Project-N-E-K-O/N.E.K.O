@@ -71,10 +71,11 @@ def fail(text):
 
 def add(spec):
     package = read()
-    path = Path(spec)
+    kind, _, place = spec.rpartition("file:")
+    path = Path(place)
     if path.is_absolute():
         manifest = json.loads((path / "package.json").read_text("utf-8"))
-        name, source = manifest["name"], f"link:{path.as_posix()}"
+        name, source = manifest["name"], f"{'file' if 'file:' in spec else 'link'}:{path.as_posix()}"
     else:
         scope, _, rest = spec[1:].partition("/") if spec.startswith("@") else ("", "", spec)
         name, _, wanted = rest.partition("@")
