@@ -124,6 +124,55 @@ it.each([[false, false], [false, true], [true, false], [true, true]])('clears a 
   expect(session.focus).toHaveBeenCalledOnce(); expect(native.state().materials[0].contentRevision).toBe(0); view.unmount();
 });
 
+it('clears an earlier queued activation failure when the already queued retry succeeds', async () => {
+  const reading: WordViewState = { version: 1, zoom: 1, page: 1, scroll: { top: 0, left: 0 }, selection: { from: 1, to: 1 }, undoTransfer: false };
+  const native = fakeNativeDesk([sampleMaterial({ name: 'queued.docx', kind: 'word', editorState: reading })]);
+  window.nekoCanvasDesk = native.api('queued'); const session = wordSession();
+  vi.mocked(mountWord).mockImplementation(async (_frame, _bytes, _name, callbacks) => {
+    callbacks.onRegions([{ x: 0, y: 0, width: 500, height: 300 }], { x: 0, y: 0, width: 500, height: 300 }); return session;
+  });
+  const view = render(<CanvasSurface state={state()} />);
+  await waitFor(() => expect(session.getSession).toHaveBeenCalled());
+  let reject!: (error: Error) => void;
+  vi.mocked(session.restoreSession).mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+  const gate = view.container.querySelector('.nk-canvas-edit-gate')!;
+  fireEvent.keyDown(gate, { key: 'Enter' }); fireEvent.keyDown(gate, { key: 'Enter' });
+  await waitFor(() => expect(reject).toBeTypeOf('function'));
+  await act(async () => { reject(Error('restore failed')); });
+  await waitFor(() => expect(view.container.querySelector('.nk-canvas-edit-gate')).toBeNull());
+  expect(within(view.container).getByRole('status').textContent).not.toContain('could not be retained');
+  expect(session.focus).toHaveBeenCalledOnce(); view.unmount();
+});
+
+it('keeps a claimed replacement Word frame gated until restoration finishes and it is activated', async () => {
+  const reading: WordViewState = { version: 1, zoom: 1, page: 1, scroll: { top: 0, left: 0 }, selection: { from: 1, to: 1 }, undoTransfer: false };
+  const native = fakeNativeDesk([sampleMaterial({ name: 'claimed.docx', kind: 'word', editorState: reading })]);
+  window.nekoCanvasDesk = native.api('claimed'); const first = wordSession(), replacement = wordSession();
+  let restore!: () => void;
+  vi.mocked(replacement.restoreSession).mockImplementationOnce(() => new Promise<void>(resolve => { restore = resolve; }));
+  vi.mocked(mountWord).mockImplementation(async (_frame, _bytes, _name, callbacks) => {
+    callbacks.onRegions([{ x: 0, y: 0, width: 500, height: 300 }], { x: 0, y: 0, width: 500, height: 300 });
+    return vi.mocked(mountWord).mock.calls.length === 1 ? first : replacement;
+  });
+  const view = render(<CanvasSurface state={state()} />);
+  await waitFor(() => expect(first.getSession).toHaveBeenCalled()); await claim(view.container);
+  expect(view.container.querySelector('iframe')!.style.pointerEvents).toBe('auto');
+  await act(async () => { vi.mocked(mountWord).mock.calls[0][3].onError(Object.assign(Error('frame failed'), { fatal: true })); });
+  fireEvent.click(await within(view.container).findByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(restore).toBeTypeOf('function'));
+  expect(view.container.querySelector('iframe')!.style.pointerEvents).toBe('none');
+  expect(view.container.querySelector('iframe')!.tabIndex).toBe(-1);
+  expect(view.container.querySelector('.nk-canvas-edit-gate')).not.toBeNull();
+  fireEvent.keyDown(view.container.querySelector('.nk-canvas-edit-gate')!, { key: 'Enter' });
+  expect(replacement.focus).not.toHaveBeenCalled();
+  await act(async () => { restore(); });
+  await waitFor(() => expect(view.container.querySelector('.nk-canvas-edit-gate')).toBeNull());
+  expect(replacement.focus).toHaveBeenCalledOnce();
+  expect(view.container.querySelector('iframe')!.style.pointerEvents).toBe('auto');
+  expect(native.state().materials).toHaveLength(1); expect(native.state().materials[0].bytes).toEqual(textBytes('original'));
+  view.unmount();
+});
+
 it('projects one native material into both displays and carries the same latest draft through editing ownership', async () => {
   const native = fakeNativeDesk();
   window.nekoCanvasDesk = native.api('left'); const left = render(<CanvasSurface state={state()} />);

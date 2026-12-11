@@ -40,9 +40,8 @@ function reportInputFailure(error: unknown, data: MaterialContentData) {
 export function EditGate({ data, style, surface = false, failure }: { data: MaterialContentData; style?: React.CSSProperties; surface?: boolean;
   failure: React.MutableRefObject<(() => void) | undefined> }) {
   const settle = (operation: Promise<void>) => {
-    const previous = failure.current;
     void operation.then(() => {
-      previous?.(); if (failure.current === previous) failure.current = undefined;
+      failure.current?.(); failure.current = undefined;
     }, error => { const clear = reportInputFailure(error, data); if (clear) failure.current = clear; });
   };
   const held = useRef<{ pointerId: number; points: Array<{ x: number; y: number }>; modifiers: string[]; clickCount: number; target: Element } | null>(null);

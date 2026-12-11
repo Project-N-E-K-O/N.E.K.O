@@ -22,6 +22,12 @@ it('can rescue retained bytes when real CodeMirror loads but cannot restore its 
   const view = render(<CanvasSurface state={{ context: 'viewport', active: true,
     bounds: { x: 0, y: 0, width: 1000, height: 900 } }} />);
   await waitFor(() => expect(view.getByRole('status').textContent).toContain('could not be opened'));
+  const style = document.createElement('style'); style.textContent = readFileSync(resolve(process.cwd(), 'src/canvas/canvas.css'), 'utf8');
+  document.head.append(style);
+  try {
+    const retry = view.getByRole('button', { name: 'Retry' }), gate = view.container.querySelector('.nk-canvas-edit-gate');
+    expect(Number(getComputedStyle(retry).zIndex)).toBeGreaterThan(Number(getComputedStyle(gate).zIndex));
+  } finally { style.remove(); }
   fireEvent.click(view.getByRole('button', { name: 'Export copy…' }));
   await waitFor(() => expect(exportCopy).toHaveBeenCalledOnce());
   expect(exportCopy).toHaveBeenCalledWith(expect.objectContaining({ bytes: new Uint8Array(material.bytes) }));

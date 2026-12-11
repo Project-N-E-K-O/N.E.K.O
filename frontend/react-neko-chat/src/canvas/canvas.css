@@ -13,7 +13,7 @@
 .nk-canvas-drag-handle button, .nk-canvas-tools button { font: 12px/1.4 system-ui, sans-serif; color: inherit; border: 1px solid var(--neko-popup-border-color, #cbd0dc); background: var(--neko-popup-bg, #fff); padding: 5px 9px; border-radius: 6px; cursor: pointer; }
 .nk-canvas-drag-handle button:focus-visible, .nk-canvas-tools button:focus-visible { outline: 2px solid #5278d4; outline-offset: 2px; }
 .nk-canvas-content { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; border-radius: 0 0 8px 8px; }
-.nk-canvas-editor-retry { position: absolute; left: 8px; top: 8px; z-index: 4; pointer-events: auto; }
+.nk-canvas-editor-retry { position: absolute; left: 8px; top: 8px; z-index: 5; pointer-events: auto; }
 .nk-canvas-text, .nk-canvas-text neko-inline-code, .nk-canvas-text .cm-editor { display: block; width: 100%; height: 100%; }
 .nk-canvas-text .cm-editor { font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .nk-canvas-text .cm-scroller { overflow: auto; scrollbar-width: none; }

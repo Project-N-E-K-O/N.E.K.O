@@ -71,7 +71,14 @@ export class WorkdeskClient {
     for (const writer of this.writers.values()) { writer.claimId = undefined; if (writer.timer) clearTimeout(writer.timer); }
     for (const timer of this.layoutTimers.values()) clearTimeout(timer); this.layoutTimers.clear();
   }
-  register(id: string, editor: MaterialEditor | null) { if (editor) this.editors.set(id, editor); else this.editors.delete(id); }
+  register(id: string, editor: MaterialEditor | null) {
+    if (this.editors.get(id) === editor) return;
+    // Editing permission does not make a replacement editor ready. Its first
+    // activation must restore the retained content and session through claim().
+    this.writer(id).ready = false;
+    if (editor) this.editors.set(id, editor); else this.editors.delete(id);
+    this.notify();
+  }
   owns(id: string) {
     const material = this.material(id);
     const writer = this.writer(id);

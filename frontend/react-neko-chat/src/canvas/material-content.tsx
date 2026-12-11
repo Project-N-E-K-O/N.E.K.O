@@ -115,7 +115,7 @@ function wordPresentation(geometry: WordGeometry, frame: MaterialData['frame']) 
 }
 function WordContent({ data }: { data: MaterialData }) {
   const frame = useRef<HTMLIFrameElement>(null), latest = useRef(data), binding = useRef<MaterialEditor | null>(null);
-  const [geometry, onGeometry] = useState<WordGeometry>({ regions: [] }), [failed, setFailed] = useState(false);
+  const [geometry, onGeometry] = useState<WordGeometry>({ regions: [] }), [failed, setFailed] = useState(false), [retry, setRetry] = useState(0);
   const applied = useRef(-1), sessionRef = useRef<WordSession | null>(null), readingZoom = useRef<number>();
   const loadedBytes = useRef<Uint8Array | null>(null), viewportWidth = useRef(data.frame.width), geometryRef = useRef(geometry);
   const clearFailure = useRef<() => void>();
@@ -203,7 +203,7 @@ function WordContent({ data }: { data: MaterialData }) {
       disposed = true; controller?.abort(); sessionRef.current?.destroy(); sessionRef.current = null;
       client.register(material.id, null); binding.current = null; dispatchCanvasGesture(false);
     };
-  }, [data.material.id]);
+  }, [data.material.id, retry]);
   useEffect(() => {
     if (applied.current === data.material.contentRevision || data.client.pending(data.material.id)) return;
     if (data.material.lastContentWriter === data.client.state.clientId && applied.current >= 0) {
@@ -218,12 +218,12 @@ function WordContent({ data }: { data: MaterialData }) {
   const receivingGeometry = useRef(geometry);
   if (!activating) receivingGeometry.current = geometry;
   const receiving = activating ? wordPresentation(receivingGeometry.current, data.frame) : presentation;
-  const visible = data.active && presentation.ready ? presentation.regions : [];
-  const gates = data.active && receiving.ready ? receiving.regions : [];
-  const owned = data.client.owns(data.material.id) && !activating;
+  const visible = data.active && !failed && presentation.ready ? presentation.regions : [];
+  const gates = data.active && !failed && receiving.ready ? receiving.regions : [];
+  const owned = data.client.owns(data.material.id) && !activating && !failed;
   const path = visible.map(rect => 'M' + rect.x + ' ' + rect.y + 'h' + rect.width + 'v' + rect.height + 'h' + -rect.width + 'Z').join(' ');
   return <>{failed && <button type="button" className="nk-canvas-editor-retry nodrag" data-neko-canvas-surface={data.active ? '' : undefined}
-    onClick={() => { void binding.current?.apply(latest.current.material).catch(() => {}); }}>{t('retry', 'Retry')}</button>}
+    onClick={() => setRetry(value => value + 1)}>{t('retry', 'Retry')}</button>}
     {(owned ? visible : gates).map((rect, index) => owned
     ? <div key={index} aria-hidden="true" className="nk-canvas-word-region" data-neko-canvas-surface="" style={{ left: presentation.left + rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale }} />
     : <EditGate key={index} data={data} failure={inputFailure} surface style={{ left: receiving.left + rect.x * receiving.scale, top: rect.y * receiving.scale, width: rect.width * receiving.scale, height: rect.height * receiving.scale }} />)}
