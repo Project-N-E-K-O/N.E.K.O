@@ -1,8 +1,14 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import router from '@/router'
 import { placeOf } from '@/components/layout/consoleNav'
 import { ADVANCED_CARDS, COMMON_CARDS, OLD_RUNTIME_TABS, cardLocation, settingsRedirect } from './cards'
+
+// Where the links pass through is not what this checks: the pages themselves are left out.
+const blank = vi.hoisted(() => async () => ({ __esModule: true, default: { render: () => null } }))
+vi.mock('@/components/layout/AppLayout.vue', blank)
+vi.mock('@/views/FamiliarRuntime.vue', blank)
+vi.mock('@/views/SettingsAdvanced.vue', blank)
 
 /**
  * The settings were tabs of the runtime page and a page for the MCP tools; they are cards of two

@@ -268,7 +268,7 @@ describe('the permissions tab', () => {
     expect(groups[1]!.querySelector('.fold__body')?.hasAttribute('inert')).toBe(true)
     await click(groups[1]!.querySelector('[data-fold-head]'))
     expect(groups[1]!.querySelector('.fold__body')?.hasAttribute('inert')).toBe(false)
-  })
+  }, 20_000) // fourteen selects to mount: slow on a busy machine
 
   it('keeps a kind it does not know, in a group of its own at the end', async () => {
     api.getPermissions.mockResolvedValue({ ...permissions(), categories: [

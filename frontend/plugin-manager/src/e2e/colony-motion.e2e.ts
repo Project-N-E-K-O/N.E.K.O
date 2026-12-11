@@ -2,6 +2,7 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
+import { bodyPoint, colonyReady } from './colony-review-helpers'
 import { installSettingsFixture } from './settings-fixture'
 
 const roles = ['boss', 'worker', 'scout', 'inspector', 'planner', 'general', 'messenger']
@@ -170,7 +171,7 @@ async function fixture(page: Page) {
   return data
 }
 
-test('all professions and shadows retain registered costumes and readable poses at 42 and 54px', async ({
+test('all professions and shadows retain registered costumes and readable poses on the canvas, led or not', async ({
   page,
 }, info) => {
   test.setTimeout(90000)
@@ -181,6 +182,7 @@ test('all professions and shadows retain registered costumes and readable poses 
       data.state = state
       data.size = size
       await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+      await colonyReady(page)
       const figures = page.locator('[data-testid="colony-field"] .sprite')
       await expect(figures).toHaveCount(14)
       await expect(page.locator(`.sprite[data-state="${pose}"]`)).toHaveCount(14)
@@ -211,7 +213,8 @@ test('all professions and shadows retain registered costumes and readable poses 
         for (const clone of [false, true]) {
           const f = page.locator(`[data-cat="${role}${clone ? '-shadow' : ''}"] .sprite`)
           await expect(f).toHaveAttribute('data-role', role)
-          expect(await f.evaluate((el) => [el.clientWidth, el.clientHeight])).toEqual([size, size])
+          // Every one is laid out at 160 pixels; the canvas scales it (a leader a little larger).
+          expect(await f.evaluate((el) => [el.clientWidth, el.clientHeight])).toEqual([160, 160])
         }
       await expect(page.locator('[data-cat="planner"] [data-part="glasses"]')).toHaveCSS(
         'opacity',
@@ -223,10 +226,11 @@ test('all professions and shadows retain registered costumes and readable poses 
       )
       await capture(page, info, `${size}-${pose}`)
       if (size === 42 && state === 'waiting_user') {
-        await page.locator('[data-ask-label="worker"]').click()
+        // One question is open beside its familiar; the others wait with a mark.
+        await expect(page.locator('[data-ask-bubble]')).toHaveCount(1)
         await expect(page.locator('[data-ask-bubble]')).toBeVisible()
+        await expect(page.locator('[data-ask-label]')).toHaveCount(13)
         await capture(page, info, 'question-expanded')
-        await page.keyboard.press('Escape')
       }
     }
 })
@@ -241,6 +245,7 @@ test('real pointer drags restore every profession and shadow, including an updat
     data.size = size
     data.state = 'resolving'
     await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await colonyReady(page)
     await expect(page.locator('.sprite')).toHaveCount(14)
     for (const role of roles)
       for (const clone of [false, true]) {
@@ -248,9 +253,7 @@ test('real pointer drags restore every profession and shadow, including an updat
         const cat = page.locator(`[data-cat="${id}"]`),
           f = cat.locator('.sprite')
         await cat.scrollIntoViewIfNeeded()
-        const rect = (await cat.boundingBox())!
-        const x = rect.x + rect.width / 2,
-          y = rect.y + rect.height / 2
+        const { x, y } = await bodyPoint(page, id)
         await page.mouse.move(x, y)
         await page.mouse.down()
         await page.mouse.move(x + 16, y + 8, { steps: 4 })
@@ -267,10 +270,10 @@ test('real pointer drags restore every profession and shadow, including an updat
   const cat = page.locator('[data-cat="planner-shadow"]'),
     f = cat.locator('.sprite')
   await cat.scrollIntoViewIfNeeded()
-  const rect = (await cat.boundingBox())!
-  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2)
+  const at = await bodyPoint(page, 'planner-shadow')
+  await page.mouse.move(at.x, at.y)
   await page.mouse.down()
-  await page.mouse.move(rect.x + rect.width / 2 + 20, rect.y + rect.height / 2 + 10)
+  await page.mouse.move(at.x + 20, at.y + 10, { steps: 3 })
   await expect(f).toHaveAttribute('data-state', 'dragging')
   data.state = 'asleep'
   await expect(cat).toHaveAttribute('data-look', 'asleep', { timeout: 10000 })
@@ -369,16 +372,21 @@ test('real project, loose, channel, team and replay surfaces work in both themes
   }))
   await page.setViewportSize({ width: 1660, height: 1140 })
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-  await expect(page.locator('[data-territory]')).toHaveCount(4)
-  await expect(page.locator('[data-territory="loose"] .sprite')).toHaveCount(1)
-  await expect(page.locator('[data-territory="channels"] .sprite')).toHaveCount(1)
-  await expect(page.locator('[data-team]')).toHaveCount(2)
+  await colonyReady(page)
+  // Two projects, the loose ones and the messengers: four groups, each with its tag and pad.
+  await expect(page.locator('[data-tag]')).toHaveCount(4)
+  await expect(page.locator('path[data-pad]')).toHaveCount(4)
+  await expect(page.locator('[data-group="loose"] .sprite')).toHaveCount(1)
+  await expect(page.locator('[data-group="channels"] .sprite')).toHaveCount(1)
+  // The team with its leader there opens its list from beside the project's name.
+  await expect(page.locator('[data-tag="project:七种职业"] [data-team-list]')).toHaveCount(1)
+  await expect(page.locator('[data-team-list]')).toHaveCount(1)
   await capture(page, info, 'contexts-day')
-  for (const [territory, name] of [
+  for (const [group, name] of [
     ['loose', 'loose-member'],
     ['channels', 'dialogue-messenger'],
   ] as const) {
-    await page.locator(`[data-territory="${territory}"]`).scrollIntoViewIfNeeded()
+    await page.locator(`[data-tag="${group}"]`).scrollIntoViewIfNeeded()
     await capture(page, info, name)
   }
   await page.getByTestId('replay-slider').press('Home')
@@ -395,7 +403,7 @@ test('real project, loose, channel, team and replay surfaces work in both themes
   await expect(page.locator('html')).toHaveClass(/dark/)
   await expect(page.locator('html')).toHaveCSS('filter', 'none')
   await expect(page.locator('.mark.sleep-z').first()).toHaveCSS('filter', 'brightness(1.55)')
-  await page.locator('[data-territory="project:七种职业"]').scrollIntoViewIfNeeded()
+  await page.locator('[data-tag="project:七种职业"]').scrollIntoViewIfNeeded()
   await capture(page, info, 'contexts-night')
   await page.setViewportSize({ width: 430, height: 920 })
   await capture(page, info, 'contexts-narrow-night')
@@ -413,11 +421,13 @@ test('idle familiars stroll in the real territory while a picked-up familiar sta
   data.state = 'idle'
   await page.setViewportSize({ width: 1660, height: 1140 })
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await colonyReady(page)
   const cats = page.locator('[data-testid="colony-field"] [data-cat]')
   await expect(cats).toHaveCount(14)
+  // Where each stands and how it hops, as the frame loop writes them.
   const positions = () =>
     cats.evaluateAll((els) =>
-      els.map((el) => (el as HTMLElement).style.left + ',' + (el as HTMLElement).style.top)
+      els.map((el) => (el as HTMLElement).style.transform + '|' + el.querySelector<HTMLElement>('[data-wander]')!.style.transform)
     )
   const before = await positions()
   await expect
@@ -428,14 +438,15 @@ test('idle familiars stroll in the real territory while a picked-up familiar sta
   await capture(page, info, 'idle-strolling')
   const worker = page.locator('[data-cat="worker"]')
   await worker.scrollIntoViewIfNeeded()
-  const rect = (await worker.boundingBox())!
-  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2)
+  const at = await bodyPoint(page, 'worker')
+  await page.mouse.move(at.x, at.y)
   await page.mouse.down()
-  await page.mouse.move(rect.x + rect.width / 2 + 12, rect.y + rect.height / 2 + 6)
+  await page.mouse.move(at.x + 12, at.y + 6, { steps: 3 })
   await expect(worker.locator('.sprite')).toHaveAttribute('data-state', 'dragging')
-  const held = await worker.getAttribute('style')
+  // Held still, it stays under the pointer while the others go on strolling.
+  const held = await worker.evaluate((el) => (el as HTMLElement).style.transform)
   await page.waitForTimeout(3000)
-  expect(await worker.getAttribute('style')).toBe(held)
+  expect(await worker.evaluate((el) => (el as HTMLElement).style.transform)).toBe(held)
   await page.mouse.up()
   await expect(worker.locator('.sprite')).toHaveAttribute('data-state', 'idle')
 })

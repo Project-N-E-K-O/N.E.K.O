@@ -16,7 +16,7 @@ import powerEs from '@/i18n/power/es'
 import powerPt from '@/i18n/power/pt'
 import AskBox from './AskBox.vue'
 import SettingChangesTab from './SettingChangesTab.vue'
-import AskBubble from './colony/AskBubble.vue'
+import ColonyAsk from './colony/ColonyAsk.vue'
 import {
   askFacts,
   askLines,
@@ -198,7 +198,7 @@ describe('ask.ts setting_change helpers', () => {
       .toBe(powerEn.errors.setting_drifted)
   })
 
-  it('computes AskBubble quick-approve blocking rules accurately', () => {
+  it('computes the bubble quick-approve blocking rules accurately', () => {
     expect(blocksBubbleQuickApprove({
       category: 'self_persona',
       detail: {
@@ -347,8 +347,8 @@ describe('AskBox.vue setting_change rendering and safety guards', () => {
   })
 })
 
-describe('AskBubble.vue self-settings quick-approve guard', () => {
-  it('blocks direct quick-approve for self_persona and risky self_setting, keeping deny and more', async () => {
+describe('ColonyAsk.vue self-settings quick-approve guard', () => {
+  it('blocks direct quick-approve for self_persona and risky self_setting, leaving them to the whole question', async () => {
     const personaAsk: BoardAsk = {
       id: 'q-b-persona',
       kind: 'permission',
@@ -363,10 +363,9 @@ describe('AskBubble.vue self-settings quick-approve guard', () => {
         },
       },
     }
-    const r1 = await mount(AskBubble, { ask: personaAsk, name: 'Lanlan', busy: '', error: '' })
+    const r1 = await mount(ColonyAsk, { ask: personaAsk, name: 'Lanlan', busy: '', error: '' })
     expect(r1.container.querySelector('[data-choice="once"]')).toBeNull()
-    expect(r1.container.querySelector('[data-choice="deny"]')).toBeTruthy()
-    expect(r1.container.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
+    expect(r1.container.querySelector('[data-testid="bubble-answer"]')).toBeTruthy()
 
     const warnedAsk: BoardAsk = {
       id: 'q-b-warned',
@@ -382,10 +381,9 @@ describe('AskBubble.vue self-settings quick-approve guard', () => {
         },
       },
     }
-    const r2 = await mount(AskBubble, { ask: warnedAsk, name: 'Lanlan', busy: '', error: '' })
+    const r2 = await mount(ColonyAsk, { ask: warnedAsk, name: 'Lanlan', busy: '', error: '' })
     expect(r2.container.querySelector('[data-choice="once"]')).toBeNull()
-    expect(r2.container.querySelector('[data-choice="deny"]')).toBeTruthy()
-    expect(r2.container.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
+    expect(r2.container.querySelector('[data-testid="bubble-answer"]')).toBeTruthy()
 
     const safeMediumAsk: BoardAsk = {
       id: 'q-b-safe',
@@ -401,15 +399,15 @@ describe('AskBubble.vue self-settings quick-approve guard', () => {
         },
       },
     }
-    const r3 = await mount(AskBubble, { ask: safeMediumAsk, name: 'Lanlan', busy: '', error: '' })
+    const r3 = await mount(ColonyAsk, { ask: safeMediumAsk, name: 'Lanlan', busy: '', error: '' })
     expect(r3.container.querySelector('[data-choice="once"]')).toBeTruthy()
     expect(r3.container.querySelector('[data-choice="deny"]')).toBeTruthy()
-    // AskBubble renders frontend-localized setting summary rather than raw backend question.line/question.
+    // The bubble renders frontend-localized setting summary rather than raw backend question.line/question.
     expect(r3.container.querySelector('[data-testid="bubble-asked"]')?.textContent)
       .toBe(`${powerEn.settings.keys.autoMemoryRecallEnabled} · Lanlan: ${powerEn.settings.values.off} → ${powerEn.settings.values.on}`)
 
     // Even when backend fallback question is English, zh-CN UI renders Chinese setting summary and boolean labels.
-    const r3Zh = await mount(AskBubble, {
+    const r3Zh = await mount(ColonyAsk, {
       ask: { ...safeMediumAsk, question: 'Change autoMemoryRecallEnabled: off -> on' },
       name: 'Lanlan',
       busy: '',
