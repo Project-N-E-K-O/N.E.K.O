@@ -967,6 +967,96 @@ def _build_plugin_list_sync(
     return result
 
 
+def _overlay_standby_status_sync(
+    normalized: dict[str, object],
+    plugin_id: str | None,
+) -> dict[str, object]:
+    """Promote synthetic ``stopped`` status entries to ``standby`` when lazy standby is active."""
+
+    def _is_synthetic_stopped(entry: object) -> bool:
+        if not isinstance(entry, Mapping):
+            return False
+        if entry.get("source") != "main_process_synthetic":
+            return False
+        inner = entry.get("status")
+        if isinstance(inner, Mapping):
+            return inner.get("status") == "stopped"
+        return inner == "stopped"
+
+    if plugin_id is not None:
+        if not _is_synthetic_stopped(normalized):
+            return normalized
+        candidate_ids = [plugin_id]
+    else:
+        candidate_ids = [
+            pid for pid, entry in normalized.items()
+            if isinstance(pid, str) and _is_synthetic_stopped(entry)
+        ]
+        if not candidate_ids:
+            return normalized
+
+    snapshots = _read_registry_snapshots("plugin status")
+    if snapshots is None:
+        return normalized
+    plugins_snapshot, running_plugin_ids, _ = snapshots
+    relevant_meta = {
+        pid: plugins_snapshot[pid]
+        for pid in candidate_ids
+        if pid in plugins_snapshot and isinstance(plugins_snapshot[pid], Mapping)
+    }
+    if not relevant_meta:
+        return normalized
+
+    autostart_pending_ids, autostart_store_readable = _read_autostart_pending_for_query()
+    policy_snapshot = _read_policy_snapshot_for_query()
+    denied_ids = _read_denied_ids_for_query(relevant_meta)
+
+    from plugin.server.application.runtime.lazy_activation_service import (
+        get_lazy_activation_service,
+    )
+
+    lazy_service = get_lazy_activation_service()
+
+    def _mark_standby(entry: Mapping[str, object]) -> dict[str, object]:
+        updated = dict(entry)
+        inner = updated.get("status")
+        if isinstance(inner, Mapping):
+            updated["status"] = {**inner, "status": "standby"}
+        else:
+            updated["status"] = "standby"
+        return updated
+
+    if plugin_id is not None:
+        pmeta = relevant_meta.get(plugin_id)
+        if pmeta is not None and lazy_service.is_standby_for_meta(
+            plugin_id,
+            pmeta,
+            running_plugin_ids=running_plugin_ids,
+            autostart_pending_ids=autostart_pending_ids,
+            autostart_store_readable=autostart_store_readable,
+            denied_ids=denied_ids,
+            policy_snapshot=policy_snapshot,
+        ):
+            return _mark_standby(normalized)
+        return normalized
+
+    updated_map = dict(normalized)
+    for pid, pmeta in relevant_meta.items():
+        if lazy_service.is_standby_for_meta(
+            pid,
+            pmeta,
+            running_plugin_ids=running_plugin_ids,
+            autostart_pending_ids=autostart_pending_ids,
+            autostart_store_readable=autostart_store_readable,
+            denied_ids=denied_ids,
+            policy_snapshot=policy_snapshot,
+        ):
+            entry = updated_map.get(pid)
+            if isinstance(entry, Mapping):
+                updated_map[pid] = _mark_standby(entry)
+    return updated_map
+
+
 class PluginQueryService:
     async def get_plugin_status(self, plugin_id: str | None) -> dict[str, object]:
         try:
@@ -979,8 +1069,10 @@ class PluginQueryService:
                         status_code=500,
                         details={"result_type": type(raw_status).__name__},
                     )
+                normalized_map = _normalize_mapping(raw_status, context="plugin_status")
+                overlaid = await asyncio.to_thread(_overlay_standby_status_sync, normalized_map, None)
                 return {
-                    "plugins": _normalize_mapping(raw_status, context="plugin_status"),
+                    "plugins": overlaid,
                     "time": now_iso(),
                 }
 
@@ -993,6 +1085,7 @@ class PluginQueryService:
                     details={"plugin_id": plugin_id, "result_type": type(raw_status).__name__},
                 )
             normalized = _normalize_mapping(raw_status, context=f"plugin_status[{plugin_id}]")
+            normalized = await asyncio.to_thread(_overlay_standby_status_sync, normalized, plugin_id)
             if "time" not in normalized:
                 normalized["time"] = now_iso()
             return normalized

@@ -25,7 +25,7 @@ const messages: PluginConsoleMessages = {
       undecided: '{count} 个插件有权限等你决定',
       undecidedGo: '去决定',
     },
-    state: { running: '运行中', off: '已停用', stopped: '已停止', starting: '启动中', waiting: '等待中', deps: '依赖未安装' },
+    state: { running: '运行中', standby: '按需待命', off: '已停用', stopped: '已停止', starting: '启动中', waiting: '等待中', deps: '依赖未安装' },
     diagnose: '诊断',
     adapter: '适配器',
     openLabel: '{name}，看详情',

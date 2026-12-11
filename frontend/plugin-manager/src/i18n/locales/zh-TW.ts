@@ -82,6 +82,7 @@ export default {
     installed: '已安裝',
     marketTab: '市集',
     privacyTab: '權限總覽',
+    runtimeTab: '執行與租戶',
     diagnoseTitle: '外掛診斷',
     familiarsStatus: '它們替你辦事，拿不準的會來問你',
     familiarsStatusOff: '大家都在睡覺',

@@ -76,7 +76,10 @@ const status = computed(() => {
       // Said once both what is installed and what runs were read: a count read halfway would be wrong.
       if (!pluginStore.pluginSummarySnapshotLoaded || !pluginStore.pluginStatusSnapshotLoaded) return ''
       const plugins = pluginStore.pluginSummariesWithStatus
-      const counts = { count: plugins.length, running: plugins.filter((plugin) => plugin.status === 'running').length }
+      const counts = {
+        count: plugins.length,
+        running: plugins.filter((plugin) => plugin.status === 'running' || plugin.status === 'standby').length,
+      }
       const failed = plugins.filter((plugin) => PLUGIN_ERROR_STATUSES.has(plugin.status)).length
       return failed > 0
         ? t('console.pluginsStatusFailed', { ...counts, failed })

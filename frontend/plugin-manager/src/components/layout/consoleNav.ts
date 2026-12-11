@@ -64,6 +64,7 @@ export const SECTIONS: readonly ConsoleSection[] = [
       { id: 'installed', label: 'console.installed', to: '/plugins' },
       { id: 'market', label: 'console.marketTab', to: '/market' },
       { id: 'privacy', label: 'console.privacyTab', to: '/plugins/_privacy' },
+      { id: 'runtime', label: 'console.runtimeTab', to: '/plugins/_runtime' },
     ],
   },
   {

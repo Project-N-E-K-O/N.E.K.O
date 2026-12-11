@@ -143,8 +143,8 @@ const updatable = computed(() => new Set(updates.candidates.map((candidate) => c
 function matchesFilter(plugin: PluginWorkbenchItem): boolean {
   const status = plugin.status || 'stopped'
   switch (installedView.filter) {
-    case 'running': return status === 'running'
-    case 'stopped': return status !== 'running' && !ERROR_STATUSES.has(status)
+    case 'running': return status === 'running' || status === 'standby'
+    case 'stopped': return status !== 'running' && status !== 'standby' && !ERROR_STATUSES.has(status)
     case 'error': return ERROR_STATUSES.has(status)
     case 'update': return updatable.value.has(plugin.id)
     default: return true

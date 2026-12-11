@@ -29,6 +29,8 @@ SHARED_MODE = "shared"
 _RESERVED_POOL_IDS = frozenset({"dedicated", "auto", "none", "default"})
 _POOL_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _SAFE_ENUM_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+_ADVISORY_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_MAX_DISMISSED_ADVISORIES = 200
 
 WatchdogSensitivity = Literal["standard", "strict", "relaxed"]
 TargetIsolationMode = Literal["auto", "shared", "dedicated"]
@@ -114,6 +116,16 @@ def validate_pool_id(pool_id: str, *, allow_builtin: bool = True) -> str:
         raise ValueError(f"pool_id '{normalized}' is reserved")
     if not allow_builtin and normalized in {BUILTIN_SHARED_POOL_ID, MARKET_SHARED_POOL_ID}:
         raise ValueError(f"pool_id '{normalized}' is a built-in pool")
+    return normalized
+
+
+def validate_advisory_id(advisory_id: str) -> str:
+    """Validate and normalize a runtime advisory identifier."""
+    if not isinstance(advisory_id, str):
+        raise ValueError("advisory_id must be a string")
+    normalized = advisory_id.strip()
+    if not normalized or not _ADVISORY_ID_RE.fullmatch(normalized):
+        raise ValueError("advisory_id must match ^[A-Za-z0-9_.:-]{1,128}$")
     return normalized
 
 
@@ -408,6 +420,7 @@ class TenantPolicySnapshot:
     user_overrides: dict[str, PluginAssignmentOverride] = field(default_factory=dict)
     watchdog_demotions: dict[str, WatchdogDemotionRecord] = field(default_factory=dict)
     market_reputations: dict[str, MarketReputationRecord] = field(default_factory=dict)
+    dismissed_advisories: dict[str, str] = field(default_factory=dict)
     fault_events: list[MarketplaceFaultEvent] = field(default_factory=list)
     updated_at: str = field(default_factory=_utc_now_iso)
 
@@ -428,6 +441,7 @@ class TenantPolicySnapshot:
             "market_reputations": {
                 pid: rec.to_dict() for pid, rec in sorted(self.market_reputations.items())
             },
+            "dismissed_advisories": dict(sorted(self.dismissed_advisories.items())),
             "updated_at": self.updated_at,
         }
 
@@ -532,6 +546,25 @@ class TenantPolicySnapshot:
                 if isinstance(pid, str) and pid.strip() and isinstance(entry, Mapping):
                     reputations[pid.strip()] = MarketReputationRecord.from_dict(pid.strip(), entry)
         snap.market_reputations = reputations
+
+        dismissed: dict[str, str] = {}
+        raw_dismissed = raw.get("dismissed_advisories")
+        if isinstance(raw_dismissed, Mapping):
+            valid_pairs: list[tuple[str, str]] = []
+            for raw_aid, raw_ts in raw_dismissed.items():
+                if not isinstance(raw_aid, str):
+                    continue
+                try:
+                    aid = validate_advisory_id(raw_aid)
+                except ValueError:
+                    continue
+                ts = str(raw_ts or "").strip() or _utc_now_iso()
+                valid_pairs.append((aid, ts))
+            if len(valid_pairs) > _MAX_DISMISSED_ADVISORIES:
+                valid_pairs.sort(key=lambda pair: (pair[1], pair[0]))
+                valid_pairs = valid_pairs[-_MAX_DISMISSED_ADVISORIES:]
+            dismissed = dict(valid_pairs)
+        snap.dismissed_advisories = dismissed
 
         events: list[MarketplaceFaultEvent] = []
         raw_events = raw.get("fault_events")
