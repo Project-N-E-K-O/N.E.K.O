@@ -603,6 +603,8 @@ class _SharedWorkerRuntime:
         self._load_gen: dict[str, int] = {}
         self._loading_tasks: dict[str, tuple[int, asyncio.Task[Any]]] = {}
         self._unloading_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
+        self._tenant_bg_sinks: dict[str, tuple[str, int, weakref.WeakSet[asyncio.Task[Any]]]] = {}
+        self._pending_unload_reports: dict[str, dict[str, Any]] = {}
         self._cold_start_gens: dict[str, int] = {}
         self._internal_task_coros: set[int] = set()
         self._reserved_package_keys: dict[str, str] = {}
@@ -708,9 +710,19 @@ class _SharedWorkerRuntime:
                 cold_start_active = bool(_ACTIVE_COLD_START.get())
             is_internal = id(coro) in self._internal_task_coros
             tenant = self.tenants.get(exec_tenant_id) if exec_tenant_id else None
+            sink = self._tenant_bg_sinks.get(exec_tenant_id) if (tenant is None and exec_tenant_id) else None
+            service_name = tenant.service_name if tenant is not None else (sink[0] if sink is not None else None)
+            watcher_gen = (
+                (tenant.watcher_gen or None)
+                if tenant is not None
+                else ((sink[1] or None) if sink is not None else None)
+            )
+            bg_sink = tenant.bg_tasks if tenant is not None else (sink[2] if sink is not None else None)
+            orig_coro = coro
             if (
                 exec_tenant_id
-                and tenant is not None
+                and service_name is not None
+                and bg_sink is not None
                 and not is_internal
                 and not isinstance(coro, _TimedTenantCoroutine)
             ):
@@ -722,16 +734,25 @@ class _SharedWorkerRuntime:
                     coro = _drive_timed_coro(
                         coro,
                         exec_tenant_id,
-                        tenant.service_name,
+                        service_name,
                         str(handler_name),
                         self,
                         cold_start=False,
                         cold_start_gen=active_cs_gen,
-                        watcher_gen=tenant.watcher_gen or None,
+                        watcher_gen=watcher_gen,
                     )
             task = asyncio.Task(coro, loop=target_loop, **kwargs)
-            if not is_internal and tenant is not None:
-                tenant.bg_tasks.add(task)
+            if coro is not orig_coro and inspect.iscoroutine(orig_coro):
+                def _close_unstarted(_t: asyncio.Task[Any], _c: Any = orig_coro) -> None:
+                    if _c.cr_frame is not None and not _c.cr_running:
+                        try:
+                            _c.close()
+                        except Exception:
+                            pass
+
+                task.add_done_callback(_close_unstarted)
+            if not is_internal and bg_sink is not None:
+                bg_sink.add(task)
             return task
 
         loop.set_task_factory(_factory)
@@ -1153,12 +1174,22 @@ class _SharedWorkerRuntime:
         load_gen = self._load_gen.get(plugin_id, 0) + 1
         self._load_gen[plugin_id] = load_gen
         watcher_gen = allocate_watcher_generation()
+        self._pending_unload_reports.pop(plugin_id, None)
+        load_bg_tasks: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
+        self._tenant_bg_sinks[plugin_id] = (service_name, watcher_gen, load_bg_tasks)
         current_task = asyncio.current_task()
         if current_task is not None:
             self._loading_tasks[plugin_id] = (load_gen, current_task)
         self._cold_start_gens[plugin_id] = load_gen
 
         async def _cleanup_failed_load() -> None:
+            unclean_load_tasks = await self._cancel_and_drain_tasks(
+                [],
+                tracked_set=load_bg_tasks,
+                deadline=time.monotonic() + 1.0,
+            )
+            if self._tenant_bg_sinks.get(plugin_id, (None, None, None))[2] is load_bg_tasks:
+                self._tenant_bg_sinks.pop(plugin_id, None)
             unregister_plugin_watchers(plugin_id, generation=watcher_gen)
             lingering_exec_jobs: list[str] = []
             if self._shared_executor is not None:
@@ -1187,7 +1218,7 @@ class _SharedWorkerRuntime:
             lingering = sorted(
                 set(self.multi_auditor.live_threads_for_plugin(plugin_id)) | set(lingering_exec_jobs)
             )
-            if not lingering:
+            if unclean_load_tasks == 0 and not lingering:
                 for pkg_key in [k for k, owner in self._reserved_package_keys.items() if owner == plugin_id]:
                     self._reserved_package_keys.pop(pkg_key, None)
                 _evict_tenant_modules(
@@ -1196,6 +1227,16 @@ class _SharedWorkerRuntime:
                     config_path=config_path,
                     skip_package_keys=frozenset(self._reserved_package_keys),
                 )
+            else:
+                self._pending_unload_reports[plugin_id] = {
+                    "unloaded": True,
+                    "plugin_id": plugin_id,
+                    "pool_id": self.pool_id,
+                    "lingering_threads": lingering,
+                    "unclean_tasks_count": unclean_load_tasks,
+                    "clean": False,
+                    "unload_ms": 0.0,
+                }
 
         for pkg_key in package_keys:
             self._reserved_package_keys[pkg_key] = plugin_id
@@ -1324,6 +1365,10 @@ class _SharedWorkerRuntime:
                 )
                 if self._shutdown_requested:
                     raise asyncio.CancelledError("LOAD_PLUGIN cancelled before activation")
+                for bg_task in list(load_bg_tasks):
+                    tenant.bg_tasks.add(bg_task)
+                if self._tenant_bg_sinks.get(plugin_id, (None, None, None))[2] is load_bg_tasks:
+                    self._tenant_bg_sinks.pop(plugin_id, None)
                 self.tenants[plugin_id] = tenant
 
             # Launch lifecycle.startup / unfreeze + command loop asynchronously so
@@ -1381,6 +1426,8 @@ class _SharedWorkerRuntime:
                 await _cleanup_failed_load()
             return {"success": False, "error": str(exc)}
         finally:
+            if self._tenant_bg_sinks.get(plugin_id, (None, None, None))[2] is load_bg_tasks:
+                self._tenant_bg_sinks.pop(plugin_id, None)
             cur_entry = self._loading_tasks.get(plugin_id)
             if cur_entry is not None and cur_entry[0] == load_gen:
                 self._loading_tasks.pop(plugin_id, None)
@@ -1848,85 +1895,91 @@ class _SharedWorkerRuntime:
 
         unclean_tasks_count = 0
         watcher_gen_fence = tenant.watcher_gen if tenant.watcher_gen > 0 else None
+        # Keep task-factory tracking active across phase-1 cancellation and lifecycle.shutdown
+        # so child tasks created in cancellation handlers or shutdown hooks are drained cleanly.
+        self._tenant_bg_sinks[tenant.plugin_id] = (tenant.service_name, tenant.watcher_gen, tenant.bg_tasks)
+        try:
+            current = asyncio.current_task()
+            to_cancel: list[asyncio.Task[Any]] = []
+            for task in (
+                tenant.startup_task,
+                tenant.command_loop_task,
+                *list(tenant.timer_tasks),
+                *list(tenant.run_tasks.values()),
+                *list(tenant.bg_tasks),
+            ):
+                if task is not None and task is not current and not task.done():
+                    to_cancel.append(task)
 
-        current = asyncio.current_task()
-        to_cancel: list[asyncio.Task[Any]] = []
-        for task in (
-            tenant.startup_task,
-            tenant.command_loop_task,
-            *list(tenant.timer_tasks),
-            *list(tenant.run_tasks.values()),
-            *list(tenant.bg_tasks),
-        ):
-            if task is not None and task is not current and not task.done():
-                to_cancel.append(task)
+            phase1_deadline = time.monotonic() + max(0.1, min(deadline - time.monotonic(), 5.0))
+            unclean_tasks_count += await self._cancel_and_drain_tasks(
+                to_cancel,
+                tracked_set=tenant.bg_tasks,
+                deadline=phase1_deadline,
+            )
+            tenant.timer_tasks.clear()
+            tenant.run_tasks.clear()
 
-        phase1_deadline = time.monotonic() + max(0.1, min(deadline - time.monotonic(), 5.0))
-        unclean_tasks_count += await self._cancel_and_drain_tasks(
-            to_cancel,
-            tracked_set=tenant.bg_tasks,
-            deadline=phase1_deadline,
-        )
-        tenant.timer_tasks.clear()
-        tenant.run_tasks.clear()
-
-        shutdown_fn = (
-            tenant.events_by_type.get("lifecycle", {}).get("shutdown")
-            if run_shutdown_hook
-            else None
-        )
-        if shutdown_fn is not None:
-            unregister_plugin_watchers(tenant.plugin_id)
-            try:
-                with _tenant_execution_scope(
-                    tenant.plugin_id,
-                    tenant.service_name,
-                    watcher_gen=watcher_gen_fence,
-                ):
-                    with tenant.ctx._handler_scope("lifecycle.shutdown"):
-                        with self._sync_owner_scope(
-                            tenant.plugin_id,
-                            "lifecycle.shutdown",
-                            host_instance_id=tenant.host_instance_id,
-                        ):
-                            res = shutdown_fn()
-                        if inspect.isawaitable(res):
-                            sd_task = self._create_internal_task(
-                                self._run_tenant_with_downlink(
-                                    tenant,
-                                    res,
-                                    handler_name="lifecycle.shutdown",
-                                ),
-                                name=f"shared-shutdown-hook:{tenant.plugin_id}",
-                            )
-                            sd_budget = max(0.1, deadline - time.monotonic())
-                            _sd_done, sd_pending = await asyncio.wait({sd_task}, timeout=sd_budget)
-                            if sd_pending:
-                                sd_task.cancel()
-                                _sd_done2, sd_pending2 = await asyncio.wait({sd_task}, timeout=0.1)
-                                if sd_pending2:
-                                    unclean_tasks_count += 1
-                                    tenant.logger.warning(
-                                        "lifecycle.shutdown for '{}' exceeded unload deadline",
-                                        tenant.plugin_id,
-                                    )
-                            else:
-                                try:
-                                    sd_task.result()
-                                except asyncio.CancelledError:
-                                    pass
-            except Exception as exc:
-                tenant.logger.exception("Error in lifecycle.shutdown: {}", exc)
-            finally:
-                hook_deadline = time.monotonic() + max(0.1, min(deadline - time.monotonic(), 2.0))
-                unclean_tasks_count += await self._cancel_and_drain_tasks(
-                    [],
-                    tracked_set=tenant.bg_tasks,
-                    deadline=hook_deadline,
-                )
+            shutdown_fn = (
+                tenant.events_by_type.get("lifecycle", {}).get("shutdown")
+                if run_shutdown_hook
+                else None
+            )
+            if shutdown_fn is not None:
+                unregister_plugin_watchers(tenant.plugin_id)
+                try:
+                    with _tenant_execution_scope(
+                        tenant.plugin_id,
+                        tenant.service_name,
+                        watcher_gen=watcher_gen_fence,
+                    ):
+                        with tenant.ctx._handler_scope("lifecycle.shutdown"):
+                            with self._sync_owner_scope(
+                                tenant.plugin_id,
+                                "lifecycle.shutdown",
+                                host_instance_id=tenant.host_instance_id,
+                            ):
+                                res = shutdown_fn()
+                            if inspect.isawaitable(res):
+                                sd_task = self._create_internal_task(
+                                    self._run_tenant_with_downlink(
+                                        tenant,
+                                        res,
+                                        handler_name="lifecycle.shutdown",
+                                    ),
+                                    name=f"shared-shutdown-hook:{tenant.plugin_id}",
+                                )
+                                sd_budget = max(0.1, deadline - time.monotonic())
+                                _sd_done, sd_pending = await asyncio.wait({sd_task}, timeout=sd_budget)
+                                if sd_pending:
+                                    sd_task.cancel()
+                                    _sd_done2, sd_pending2 = await asyncio.wait({sd_task}, timeout=0.1)
+                                    if sd_pending2:
+                                        unclean_tasks_count += 1
+                                        tenant.logger.warning(
+                                            "lifecycle.shutdown for '{}' exceeded unload deadline",
+                                            tenant.plugin_id,
+                                        )
+                                else:
+                                    try:
+                                        sd_task.result()
+                                    except asyncio.CancelledError:
+                                        pass
+                except Exception as exc:
+                    tenant.logger.exception("Error in lifecycle.shutdown: {}", exc)
+                finally:
+                    hook_deadline = time.monotonic() + max(0.1, min(deadline - time.monotonic(), 2.0))
+                    unclean_tasks_count += await self._cancel_and_drain_tasks(
+                        [],
+                        tracked_set=tenant.bg_tasks,
+                        deadline=hook_deadline,
+                    )
+                    unregister_plugin_watchers(tenant.plugin_id, generation=watcher_gen_fence)
+            else:
                 unregister_plugin_watchers(tenant.plugin_id, generation=watcher_gen_fence)
-        else:
-            unregister_plugin_watchers(tenant.plugin_id, generation=watcher_gen_fence)
+        finally:
+            if self._tenant_bg_sinks.get(tenant.plugin_id, (None, None, None))[2] is tenant.bg_tasks:
+                self._tenant_bg_sinks.pop(tenant.plugin_id, None)
 
         # Wait within remaining unload budget for any synchronous jobs running on the
         # shared thread-pool executor (asyncio.to_thread / run_in_executor) BEFORE
@@ -1938,6 +1991,18 @@ class _SharedWorkerRuntime:
                 tenant.plugin_id,
                 timeout=exec_budget,
             )
+
+        # Wait within remaining unload budget for any in-flight startup-result put() thread
+        # before closing child_transport; flag unclean if it stays blocked.
+        if not tenant.startup_send_lock.acquire(blocking=False):
+            send_budget = max(0.05, min(deadline - time.monotonic(), 2.0))
+            acquired = await asyncio.to_thread(tenant.startup_send_lock.acquire, True, send_budget)
+            if acquired:
+                tenant.startup_send_lock.release()
+            else:
+                unclean_tasks_count += 1
+        else:
+            tenant.startup_send_lock.release()
 
         # Drain any timed-out FREEZE checkpoint rollback future before unload finishes
         # so a delayed _clear_state() cannot delete a replacement instance's checkpoint.
@@ -2029,6 +2094,7 @@ class _SharedWorkerRuntime:
         }
         tenant.cleanup_done = True
         tenant.last_cleanup_result = dict(result)
+        self._pending_unload_reports[tenant.plugin_id] = dict(result)
         return result
 
     async def _handle_unload_plugin(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -2071,6 +2137,7 @@ class _SharedWorkerRuntime:
             wait_budget = max(0.2, deadline - time.monotonic())
             done, _pending = await asyncio.wait({existing_cleanup}, timeout=wait_budget)
             if done:
+                self._pending_unload_reports.pop(plugin_id, None)
                 return {"success": True, "data": existing_cleanup.result()}
             return {
                 "success": True,
@@ -2087,6 +2154,9 @@ class _SharedWorkerRuntime:
 
         tenant = self.tenants.get(plugin_id)
         if tenant is None:
+            pending_report = self._pending_unload_reports.pop(plugin_id, None)
+            if pending_report is not None:
+                return {"success": True, "data": pending_report}
             return {
                 "success": True,
                 "data": {
@@ -2104,6 +2174,7 @@ class _SharedWorkerRuntime:
             run_shutdown_hook=True,
             timeout=max(0.2, deadline - time.monotonic()),
         )
+        self._pending_unload_reports.pop(plugin_id, None)
         return {"success": True, "data": data}
 
     async def _dispatch_control_command(self, msg: dict[str, Any]) -> None:

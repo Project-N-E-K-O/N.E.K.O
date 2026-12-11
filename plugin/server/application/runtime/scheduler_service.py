@@ -781,9 +781,8 @@ class RuntimeSchedulerService:
             failed_pool_shutdowns: list[str] = []
 
             if apply_now and not effective_enabled:
-                plugins_map, hosts_map = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
+                _, hosts_map = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
                 targets_by_pool, orphan_targets = self._collect_live_shared_targets(set(snap.pools), hosts_map)
-                handled_pids: set[str] = set()
 
                 for norm_pool_id in sorted(targets_by_pool):
                     async with self._pool_lock(norm_pool_id):
@@ -793,7 +792,6 @@ class RuntimeSchedulerService:
                             pool_targets.update(live_pool.member_plugin_ids())
                         pool_had_failure = False
                         for pid in sorted(pool_targets):
-                            handled_pids.add(pid)
                             cur_host = await asyncio.to_thread(_get_plugin_host_sync, pid)
                             if cur_host is not None and getattr(cur_host, "isolation_mode", None) != "shared":
                                 continue
@@ -822,11 +820,8 @@ class RuntimeSchedulerService:
                             if attempted:
                                 (shutdown_pools if exited else failed_pool_shutdowns).append(norm_pool_id)
 
-                # Reload any orphan shared hosts or plugins needing hot-reload recovery from an earlier failure.
-                extra_targets = set(orphan_targets) | {
-                    pid for pid in plugins_map if pid not in handled_pids and plugin_needs_hot_reload_recovery(pid)
-                }
-                for pid in sorted(extra_targets):
+                # Reload any live shared host without a pool_id (never touch offline dedicated plugins).
+                for pid in sorted(orphan_targets):
                     cur_host = await asyncio.to_thread(_get_plugin_host_sync, pid)
                     if cur_host is not None and getattr(cur_host, "isolation_mode", None) != "shared":
                         continue

@@ -532,15 +532,23 @@ async def test_set_shared_host_enabled_drains_live_pools_and_respects_env_overri
     store = TenantPolicyStore(path=tmp_path / "policy_settings.json")
 
     live_members = ["plug_a"]
+    pool_alive = True
     fake_pool = MagicMock()
     fake_pool.pool_id = BUILTIN_SHARED_POOL_ID
     fake_pool.member_plugin_ids.side_effect = lambda: list(live_members)
-    fake_pool.is_alive.side_effect = lambda: bool(live_members)
+    fake_pool.is_alive.side_effect = lambda: pool_alive
+
+    async def _shutdown_pool(pid: str, **_kwargs) -> bool:
+        nonlocal pool_alive
+        if pid == BUILTIN_SHARED_POOL_ID:
+            pool_alive = False
+            return True
+        return False
 
     shared_mgr = MagicMock()
-    shared_mgr.list_pools.side_effect = lambda: [fake_pool] if live_members else []
-    shared_mgr.get_pool.side_effect = lambda pid: fake_pool if pid == BUILTIN_SHARED_POOL_ID and live_members else None
-    shared_mgr.shutdown_pool = AsyncMock(return_value=True)
+    shared_mgr.list_pools.side_effect = lambda: [fake_pool] if pool_alive else []
+    shared_mgr.get_pool.side_effect = lambda pid: fake_pool if pid == BUILTIN_SHARED_POOL_ID and pool_alive else None
+    shared_mgr.shutdown_pool = AsyncMock(side_effect=_shutdown_pool)
 
     async def _reload(pid: str, *, only_if_running: bool = False, only_if_in_pool: str | None = None):
         del only_if_running, only_if_in_pool
@@ -556,14 +564,28 @@ async def test_set_shared_host_enabled_drains_live_pools_and_respects_env_overri
         shared_manager=shared_mgr,
         lifecycle_service=lifecycle,
     )
-    monkeypatch.setattr(sched_mod, "_snapshot_plugins_and_hosts_sync", lambda: ({}, {}))
+    monkeypatch.setattr(
+        sched_mod,
+        "_snapshot_plugins_and_hosts_sync",
+        lambda: ({"plug_a": {"id": "plug_a"}, "offline_dedicated": {"id": "offline_dedicated"}}, {}),
+    )
     monkeypatch.setattr(sched_mod, "_get_plugin_host_sync", lambda _pid: None)
+    monkeypatch.setattr(
+        sched_mod,
+        "plugin_needs_hot_reload_recovery",
+        lambda pid: pid == "offline_dedicated",
+    )
 
     res = await svc.set_shared_host_enabled(False, apply_now=True)
     assert res["success"] is True
     assert res["shared_host_enabled"] is False
     assert res["migrated_plugins"] == ["plug_a"]
+    assert res["failed_migrations"] == []
+    assert res["shutdown_pools"] == [BUILTIN_SHARED_POOL_ID]
     assert res["remaining_shared_plugins"] == []
+    shared_mgr.shutdown_pool.assert_awaited_once()
+    assert shared_mgr.shutdown_pool.await_args.args[0] == BUILTIN_SHARED_POOL_ID
+    assert [call.args[0] for call in lifecycle.reload_plugin.await_args_list] == ["plug_a"]
 
     # Env override forcing shared host enabled reports env_overridden=True when disabling.
     monkeypatch.setenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", "1")

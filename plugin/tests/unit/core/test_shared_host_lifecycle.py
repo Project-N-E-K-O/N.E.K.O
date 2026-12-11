@@ -240,10 +240,12 @@ async def test_watchdog_tiered_events_stale_instance_filter_and_version_reset(
     host._worker_gen = 1
 
     migrations: list[tuple[str, str]] = []
+    migrated_ev = asyncio.Event()
 
     async def _on_migrate(plugin_id: str, reason: str, *, host_instance_id: str | None = None) -> None:
         del host_instance_id
         migrations.append((plugin_id, reason))
+        migrated_ev.set()
 
     manager.set_migration_handler(_on_migrate)
     try:
@@ -287,7 +289,7 @@ async def test_watchdog_tiered_events_stale_instance_filter_and_version_reset(
                 "handler": "entry.block",
             }
         )
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(migrated_ev.wait(), timeout=2.0)
         dem = store.get_active_demotion("wd_plug", "1.0.0")
         assert dem is not None and dem.reason_code == "event_loop_blocking_demotion"
         assert ("wd_plug", "event_loop_blocking_demotion") in migrations
@@ -392,4 +394,103 @@ async def test_freeze_fails_when_remote_unload_unconfirmed_and_manager_evicts_in
         assert manager.get_or_create_pool("test_pool") is not None
     finally:
         host.transport.close()
+        await manager.shutdown_all(timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_cross_loop_pool_shutdown_forwards_to_owner_loop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Embedded dual-loop mode: shutdown from another event loop must cleanly cancel owner-loop tasks."""
+    import threading
+
+    _store, manager = _make_store_and_manager(tmp_path, monkeypatch)
+    pool = manager.get_or_create_pool("test_pool")
+
+    owner_loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def _run_owner() -> None:
+        asyncio.set_event_loop(owner_loop)
+        ready.set()
+        owner_loop.run_forever()
+
+    thread = threading.Thread(target=_run_owner, daemon=True)
+    thread.start()
+    assert ready.wait(timeout=2.0)
+
+    cancelled: list[str] = []
+
+    async def _setup_owner_resources() -> None:
+        pool._get_lock()
+        pool._worker_gen = 1
+        pool._process = _FakeProc(pid=8811, alive=True)
+        pool._control_transport = MagicMock()
+
+        async def _loop_task(name: str) -> None:
+            try:
+                await asyncio.sleep(60.0)
+            except asyncio.CancelledError:
+                cancelled.append(name)
+                raise
+
+        pool._monitor_task = asyncio.create_task(_loop_task("monitor"))
+        pool._uplink_task = asyncio.create_task(_loop_task("uplink"))
+
+    try:
+        asyncio.run_coroutine_threadsafe(_setup_owner_resources(), owner_loop).result(timeout=2.0)
+        # Call shutdown from the test's separate event loop (simulating embedded plugin-server thread).
+        exited = await pool.shutdown(timeout=2.0, retire=True)
+        assert exited is True
+        assert pool.is_alive() is False
+        assert set(cancelled) == {"monitor", "uplink"}
+    finally:
+        owner_loop.call_soon_threadsafe(owner_loop.stop)
+        thread.join(timeout=2.0)
+        owner_loop.close()
+
+
+@pytest.mark.asyncio
+async def test_pending_policy_update_retries_on_refresh_telemetry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transiently failed SET_WATCHDOG_CONFIG must be retained and retried on refresh_telemetry."""
+    store, manager = _make_store_and_manager(tmp_path, monkeypatch, sensitivity="standard")
+    pool = manager.get_or_create_pool("test_pool")
+    pool._worker_gen = 1
+    pool._process = _FakeProc(pid=8822, alive=True)
+    pool._control_transport = MagicMock()
+
+    calls: list[str] = []
+    fail_first_set = True
+
+    async def _fake_send(cmd: str, _payload: dict[str, Any], *, timeout: float = 15.0) -> dict[str, Any]:
+        nonlocal fail_first_set
+        del timeout
+        calls.append(cmd)
+        if cmd == "SET_WATCHDOG_CONFIG":
+            if fail_first_set:
+                fail_first_set = False
+                raise TimeoutError("transient worker timeout")
+            return {"success": True, "data": {}}
+        if cmd == "GET_TELEMETRY":
+            return {"success": True, "data": {"worker_pid": 8822, "tenants": {}}}
+        return {"success": True, "data": {}}
+
+    monkeypatch.setattr(pool, "_send_control_request", _fake_send)
+    try:
+        strict_policy = store.update_pool("test_pool", watchdog_sensitivity="strict")
+        first = await pool.apply_policy_update(strict_policy)
+        assert first["applied"] is False
+        assert first["pending_sync"] is True
+        assert pool._pending_policy_update is strict_policy
+        assert pool._effective_sensitivity == "standard"
+
+        await pool.refresh_telemetry(timeout=2.0)
+        assert calls == ["SET_WATCHDOG_CONFIG", "SET_WATCHDOG_CONFIG", "GET_TELEMETRY"]
+        assert pool._pending_policy_update is None
+        assert pool._effective_sensitivity == "strict"
+    finally:
         await manager.shutdown_all(timeout=2.0)

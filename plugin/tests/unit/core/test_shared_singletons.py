@@ -526,6 +526,8 @@ async def test_install_task_factory_honors_explicit_clean_context_argument(tmp_p
     )
     runtime.tenants["ctx_plug"] = tenant
     runtime.install_task_factory(loop)
+    clean_task: asyncio.Task[str] | None = None
+    inherited_task: asyncio.Task[str] | None = None
     try:
         seen_clean_tenant: list[str | None] = []
         seen_inherited_tenant: list[str | None] = []
@@ -553,6 +555,125 @@ async def test_install_task_factory_honors_explicit_clean_context_argument(tmp_p
         assert await asyncio.wait_for(clean_task, timeout=2.0) == "clean-ok"
         assert seen_clean_tenant == [None]
         assert sw_mod._ACTIVE_TENANT_ID.get() is None
+    finally:
+        for task in (clean_task, inherited_task):
+            if task is not None and not task.done():
+                task.cancel()
+        pending = [t for t in (clean_task, inherited_task) if t is not None and not t.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        loop.set_task_factory(prev_factory)
+        multi.close()
+
+
+@pytest.mark.asyncio
+async def test_task_factory_tracks_pre_registration_and_shutdown_tasks_and_retains_unload_report(
+    tmp_path: Path,
+) -> None:
+    """Task tracking works via _tenant_bg_sinks before registration and during shutdown; unload reports are retained."""
+    import weakref
+
+    from plugin.core.shared_worker import (
+        _SharedPluginTenant,
+        _SharedWorkerRuntime,
+        _tenant_execution_scope,
+    )
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+
+    loop = asyncio.get_running_loop()
+    prev_factory = loop.get_task_factory()
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    runtime = _SharedWorkerRuntime(
+        pool_id="sink_pool",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    runtime.install_task_factory(loop)
+    try:
+        # 1. Pre-registration sink (e.g. task created inside plugin __init__ before self.tenants[pid] = tenant).
+        load_sink: weakref.WeakSet[asyncio.Task[object]] = weakref.WeakSet()
+        runtime._tenant_bg_sinks["init_plug"] = ("Plugin_init_plug", 0, load_sink)
+        init_cancelled = False
+
+        async def _init_bg() -> None:
+            nonlocal init_cancelled
+            try:
+                await asyncio.sleep(60.0)
+            except asyncio.CancelledError:
+                init_cancelled = True
+                raise
+
+        with _tenant_execution_scope("init_plug", "Plugin_init_plug"):
+            t_init = loop.create_task(_init_bg())
+        assert t_init in load_sink
+        await asyncio.sleep(0)
+        unclean = await runtime._cancel_and_drain_tasks([], tracked_set=load_sink, deadline=loop.time() + 1.0)
+        assert unclean == 0
+        assert init_cancelled is True
+        runtime._tenant_bg_sinks.pop("init_plug", None)
+
+        # 2. Cleanup tracks tasks spawned inside lifecycle.shutdown and retains the report for UNLOAD_PLUGIN.
+        cfg = tmp_path / "plugin.toml"
+        cfg.write_text('[plugin]\nid = "sd_plug"\nversion = "1.0.0"\nentry = "x:Y"\n', encoding="utf-8")
+        sd_child_cancelled = False
+
+        async def _sd_child() -> None:
+            nonlocal sd_child_cancelled
+            try:
+                await asyncio.sleep(60.0)
+            except asyncio.CancelledError:
+                sd_child_cancelled = True
+                raise
+
+        async def _shutdown_hook() -> None:
+            asyncio.create_task(_sd_child())
+            await asyncio.sleep(0)
+
+        tenant = _SharedPluginTenant(
+            plugin_id="sd_plug",
+            service_name="Plugin_sd_plug",
+            entry_point="x:Y",
+            config_path=cfg,
+            logger=MagicMock(),
+            ctx=MagicMock(),
+            instance=MagicMock(),
+            child_transport=MagicMock(),
+            res_sender=MagicMock(),
+            status_sender=MagicMock(),
+            message_sender=MagicMock(),
+            comm_sender=MagicMock(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={"lifecycle": {"shutdown": _shutdown_hook}},
+            ui_context_map={},
+            freezable_keys=[],
+            persist_mode="none",
+            executor=MagicMock(),
+            load_gen=1,
+        )
+        runtime.tenants["sd_plug"] = tenant
+
+        # Simulate worker-initiated cleanup with a lingering thread so clean=False.
+        multi.live_threads_for_plugin = lambda pid: ["leaked-thread"] if pid == "sd_plug" else []  # type: ignore[method-assign]
+        cleanup_res = await runtime._cleanup_tenant(tenant, run_shutdown_hook=True, timeout=2.0)
+        assert sd_child_cancelled is True
+        assert cleanup_res["clean"] is False
+        assert cleanup_res["lingering_threads"] == ["leaked-thread"]
+        assert "sd_plug" not in runtime.tenants
+
+        # Subsequent host UNLOAD_PLUGIN must receive the retained unclean report rather than clean=True.
+        unload_reply = await runtime._handle_unload_plugin({"plugin_id": "sd_plug", "timeout": 2.0})
+        assert unload_reply["success"] is True
+        assert unload_reply["data"]["clean"] is False
+        assert unload_reply["data"]["lingering_threads"] == ["leaked-thread"]
+
+        # Once consumed, a redundant UNLOAD_PLUGIN falls back to idempotent clean=True.
+        second_reply = await runtime._handle_unload_plugin({"plugin_id": "sd_plug", "timeout": 2.0})
+        assert second_reply["data"]["clean"] is True
     finally:
         loop.set_task_factory(prev_factory)
         multi.close()
