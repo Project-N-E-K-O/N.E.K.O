@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: '예약 작업을 저장했습니다.',
     deleted: '예약 작업을 삭제했습니다.',
     triggered: '"{name}" 작업을 바로 실행했습니다.',
+    lowDisk: '"{name}"을(를) 실행하지 않았습니다: 디스크 공간이 부족합니다. 먼저 공간을 비워 주세요.',
     skipped: '"{name}" 실행을 건너뛰었습니다(스케줄러 일시정지 또는 작업 불가).',
     required: '이름, 일정, 실행 지시를 모두 입력해야 합니다.',
     cronHint: '5필드 로컬 Cron 표현식: 분 시 일 월 요일 (예: 0 9 * * 1-5).',

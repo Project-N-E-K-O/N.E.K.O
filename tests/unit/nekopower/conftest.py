@@ -30,6 +30,12 @@ GENEROUS_FIRST_ROUND_SECONDS = 30.0
 
 
 @pytest.fixture(autouse=True)
+def _roomy_disk(monkeypatch: Any) -> None:
+    """Keep how full the machine's own disk is out of the tests: new work is refused on a full one."""
+    monkeypatch.setattr("nekopower.host.disk_space.read_disk_free", lambda path: ("disk", 500 * 1024**3))
+
+
+@pytest.fixture(autouse=True)
 def _generous_dispatch_first_round(monkeypatch: Any) -> None:
     """Keep the "received" fallback out of tests that do not exercise it.
 

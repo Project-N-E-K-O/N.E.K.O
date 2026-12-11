@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: '排程任務已儲存。',
     deleted: '排程任務已刪除。',
     triggered: '已立即觸發「{name}」。',
+    lowDisk: '未觸發「{name}」：磁碟空間不夠，先騰出一些。',
     skipped: '未觸發「{name}」：排程器已暫停或任務目前不可執行。',
     required: '名稱、觸發時間與執行指令皆為必填。',
     cronHint: '5 欄本機 Cron 運算式：分 時 日 月 星期（例如 0 9 * * 1-5）。',

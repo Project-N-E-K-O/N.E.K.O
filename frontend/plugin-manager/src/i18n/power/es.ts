@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: 'Tarea programada guardada.',
     deleted: 'Tarea programada eliminada.',
     triggered: 'Se lanzó "{name}".',
+    lowDisk: 'No se ejecutó «{name}»: queda poco espacio en el disco. Libera un poco primero.',
     skipped: 'Se omitió la ejecución de «{name}»: el planificador está en pausa o la tarea no está disponible.',
     required: 'El nombre, el horario y la instrucción son obligatorios.',
     cronHint: 'Cron local de 5 campos: minuto hora día mes día_semana (ej. 0 9 * * 1-5).',

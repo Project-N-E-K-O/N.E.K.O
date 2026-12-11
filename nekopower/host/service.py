@@ -74,6 +74,7 @@ from nekopower.host.channel_adapter import (
 from nekopower.host.channel_consolidation import ChannelConsolidator
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
+from nekopower.host.disk_space import DiskGate, DiskShortage
 from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id, is_approval_task_id
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.shared_artifacts import SharedArtifactStore
@@ -257,6 +258,13 @@ class NekoPowerHost:
         )
         self.outbox = OutboxSender(self.ledger, send_report)
         self.reporter = Reporter(self.ledger, self.outbox)
+        # Whether the disks have room for new work; asked by every way in from outside.
+        self.disk_gate = DiskGate(
+            self.paths.root,
+            workdir_of=self._project_workdir,
+            project_workdirs=self._project_workdirs,
+            tell=self._tell_low_disk,
+        )
         # Which commission is using the desktop, and which the browser.
         self.leases = BuiltinLeases(
             root_of=self._root_of,
@@ -330,6 +338,7 @@ class NekoPowerHost:
             enabled=self._cron_enabled,
             on_active=self.task_agents.poke_queue,
             has_queued=self.task_agents.has_deferred_queued,
+            admit=self._cron_has_room,
         )
         self.task_agents.set_cron(self.cron)
         self.task_agents.set_deferred_queue_notifier(self.cron.ensure_running)
@@ -436,6 +445,7 @@ class NekoPowerHost:
             task_agents=self.task_agents,
             enabled=enabled,
             on_progress=on_progress,
+            disk_gate=self.disk_gate,
         )
         # 1:1 channel-bound silent dialogue sessions (Messenger task agents).
         self.channels = ChannelService(
@@ -3203,6 +3213,68 @@ class NekoPowerHost:
         ]
 
     # -- disk space management --------------------------------------------
+
+    async def _project_workdir(self, project: str) -> str | None:
+        """Return where a project that is not archived works, None where nothing is set."""
+        record, _readable = await self.space.read_project(project)
+        return record.workdir if record is not None else None
+
+    async def _project_workdirs(self) -> list[tuple[str, str]]:
+        """Return the name and the directory of each project that is not archived and has one."""
+        return [
+            (project.name, project.workdir)
+            for project in await self.space.list_projects(include_archived=False)
+            if project.workdir
+        ]
+
+    async def _cron_has_room(self, job: CronJob) -> bool:
+        """Whether the disks a scheduled job would work on have room; the user is told when they do not."""
+        session = await self.ledger.get_session(job.session_id) if job.session_id else None
+        # Only one it would run in (``_dispatch_cron_job``): where a session
+        # that takes no more work once worked is no reason to hold it back.
+        if session is not None and (
+            (job.project is not None and job.project != session.project)
+            or not await self.ledger.session_alive(session)
+        ):
+            session = None
+        workdir = session.workdir if session is not None else None
+        if session is None and job.project is None:
+            # It is given the project its words name, once it is filed
+            # (``Families.decide``): looked for here, where nothing is filed yet.
+            try:
+                named = await self.space.project_named(job.prompt)
+                workdir = named.workdir if named is not None else None
+            except Exception:  # noqa: BLE001 - as one that names none
+                logger.warning("looking for the project cron job %s names failed", job.id, exc_info=True)
+        short = await self.disk_gate.refuse(
+            job.lanlan_name or "default",
+            project=job.project or (session.project if session is not None else None),
+            directories=(workdir,),
+        )
+        return short is None
+
+    async def _tell_low_disk(self, lanlan_name: str, short: DiskShortage) -> None:
+        """Show the user on the HUD that a disk is too full for new work."""
+        from config.prompts.prompts_nekopower_brain import (
+            LOW_DISK_NOTICE_FALLBACK_EN,
+            LOW_DISK_PROJECT_NOTICE_FALLBACK_EN,
+        )
+
+        words = short.words()
+        key, fallback = (
+            ("lowDisk", LOW_DISK_NOTICE_FALLBACK_EN) if short.data else ("lowDiskProject", LOW_DISK_PROJECT_NOTICE_FALLBACK_EN)
+        )
+        text = fallback.format(**words)
+        await self.reporter.note(
+            lanlan_name,
+            about="low_disk",
+            text=text,
+            ui_notice={"parts": [{"key": f"agent.hudNotice.{key}", "params": words, "fallback": text}]},
+        )
+
+    async def disk_overview(self) -> dict[str, Any]:
+        """Return how the disks NekoPower works on stand, cheaply enough to be asked for over and over."""
+        return await self.disk_gate.overview()
 
     async def storage_overview(self) -> dict[str, Any]:
         """Return a disk space breakdown, cleanable worktrees and working dirs, and retention settings."""
