@@ -627,6 +627,7 @@ class _KnowledgeJobsMixin:
         from . import service as _svc
         def references(value):
             return (value.get("archive_sha256") == artifact_id
+                    or value.get("pending_export_id") == artifact_id
                     or isinstance(value.get("result"), dict) and value["result"].get("artifact_id") == artifact_id)
 
         if (any(record.archive_sha256 == artifact_id for record in self._registry.packs.values())
@@ -690,6 +691,7 @@ class _KnowledgeJobsMixin:
         if state in TERMINAL_JOB_STATES:
             # Retry reads the retained archive, never this transient RAM copy.
             job.seed_vectors = []
+            job.pending_export_id = ""
 
     async def _discard_staging(self, job_id: str) -> None:
         """Best effort: a staged file that cannot go now is removed at the next start."""

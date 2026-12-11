@@ -76,7 +76,7 @@ class ExportManager:
 
     async def run(self, job: ImportJob) -> None:
         """Snapshot under the mutation lock, then serialize after releasing it."""
-        from .archive import export_archive
+        from .archive import prepare_export_archive
 
         # Durable jobs are another input boundary: an old text-export task
         # cannot bypass admission by reaching the worker or retry path.
@@ -122,10 +122,18 @@ class ExportManager:
         async def publish():
             # The runner may stop waiting after the publication gate. Keep
             # one owner for the native result and its durable download record.
-            job.result = await self._runtime._thread(export_archive, self._runtime.root / "artifacts", payload,
-                                            version=job.export_version, specification=spec,
-                                            vectors=vectors, created_at=job.created_at,
-                                            check_cancelled=check, commit_gate=commit_gate)
+            staged = await self._runtime._thread(prepare_export_archive, self._runtime.root / "artifacts", payload,
+                                                 version=job.export_version, specification=spec,
+                                                 vectors=vectors, created_at=job.created_at, check_cancelled=check)
+            try:
+                if not commit_gate():
+                    raise InterruptedError("cancelled")
+                job.pending_export_id = staged.result["artifact_id"]
+                await self._runtime._persist_job(job)
+            except BaseException:
+                await self._runtime._thread(staged.discard)
+                raise
+            job.result = await self._runtime._thread(staged.publish)
             job.published = True
             if self._runtime._stopping:
                 self._runtime._finish_job(job, "active")
@@ -134,6 +142,20 @@ class ExportManager:
         owner = asyncio.create_task(publish(), name="knowledge-export-publication")
         self._runtime._own_background_task(owner)
         await asyncio.shield(owner)
+
+    def recover_published_export(self, job: ImportJob) -> dict[str, Any] | None:
+        """Restore a download only if the recorded publication actually landed."""
+        if (not job.pending_export_id or job.committed is not True or job.cancel_requested
+                or type(job.export_format) is not int or job.export_format != 2
+                or not isinstance(job.pack_id, str) or not isinstance(job.export_version, str)):
+            return None
+        from .archive import recover_export_result
+
+        try:
+            return recover_export_result(self.artifact_path(job.pending_export_id), artifact_id=job.pending_export_id,
+                                         pack_id=job.pack_id, version=job.export_version, created_at=job.created_at)
+        except ValueError:
+            return None
 
     def artifact_path(self, artifact_id: str) -> Path:
         """Resolve only retained SHA identities; never accept an arbitrary path."""
