@@ -258,12 +258,15 @@ async def test_runtime_mutation_routes_reject_cross_site_and_missing_token_befor
 ) -> None:
     app, store, _ = runtime_app
     transport = httpx.ASGITransport(app=app)
+    body_kwargs: dict[str, object] = (
+        {"json": payload} if payload is not None else {"content": b"{}"}
+    )
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48912") as client:
         app.body_reads = 0
         resp_originless_no_tok = await client.request(
             method,
             path,
-            json=payload,
+            **body_kwargs,
         )
         assert resp_originless_no_tok.status_code == 403
         assert resp_originless_no_tok.headers.get("X-Error-Code") == "csrf_validation_failed"
@@ -274,11 +277,11 @@ async def test_runtime_mutation_routes_reject_cross_site_and_missing_token_befor
         resp_evil = await client.request(
             method,
             path,
-            json=payload,
             headers={
                 "Origin": "https://evil.example",
                 "X-CSRF-Token": mutation_auth.AUTOSTART_CSRF_TOKEN,
             },
+            **body_kwargs,
         )
         assert resp_evil.status_code == 403
         assert resp_evil.headers.get("X-CSRF-Failure") == "origin"
@@ -288,8 +291,8 @@ async def test_runtime_mutation_routes_reject_cross_site_and_missing_token_befor
         resp_no_tok = await client.request(
             method,
             path,
-            json=payload,
             headers={"Origin": f"http://127.0.0.1:{mutation_auth.MAIN_SERVER_PORT}"},
+            **body_kwargs,
         )
         assert resp_no_tok.status_code == 403
         assert resp_no_tok.headers.get("X-CSRF-Failure") == "token"
@@ -299,11 +302,11 @@ async def test_runtime_mutation_routes_reject_cross_site_and_missing_token_befor
         resp_bad_tok = await client.request(
             method,
             path,
-            json=payload,
             headers={
                 "Origin": f"http://127.0.0.1:{mutation_auth.MAIN_SERVER_PORT}",
                 "X-CSRF-Token": "wrong-token",
             },
+            **body_kwargs,
         )
         assert resp_bad_tok.status_code == 403
         assert resp_bad_tok.headers.get("X-CSRF-Failure") == "token"

@@ -78,7 +78,7 @@ export const usePluginStore = defineStore('plugin', () => {
   let lifecycleMutationSeq = 0
   const activeStartOrReloadSeqs = new Map<string, Set<number>>()
   const latestConfirmedStartOrReloadSeq = new Map<string, number>()
-  const latestConfirmedStopSeq = new Map<string, number>()
+  const deferredStopInvalidation = new Map<string, { stopSeq: number; metadataTicket: number }>()
   const runtimeStatusTickets = new Map<string, number>()
   // Request ticket of the latest running status per plugin. Metadata and
   // status requests share one sequence, so one rule covers every arrival
@@ -153,6 +153,10 @@ export const usePluginStore = defineStore('plugin', () => {
     if (typeof plugin.status !== 'string' || !plugin.status) return
     if (ticket < (metadataStatuses.value[plugin.id]?.ticket ?? 0)) return
     metadataStatuses.value[plugin.id] = { status: plugin.status, ticket }
+    const deferred = deferredStopInvalidation.get(plugin.id)
+    if (deferred && ticket > deferred.metadataTicket) {
+      deferredStopInvalidation.delete(plugin.id)
+    }
   }
 
   function displayStatus(plugin: PluginListSummary): string {
@@ -691,8 +695,7 @@ export const usePluginStore = defineStore('plugin', () => {
     return true
   }
 
-  function hasPendingOrConfirmedStartAfter(pluginId: string, stopSeq: number): boolean {
-    if ((latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0) > stopSeq) return true
+  function hasInFlightStartAfter(pluginId: string, stopSeq: number): boolean {
     const inFlight = activeStartOrReloadSeqs.get(pluginId)
     if (!inFlight) return false
     for (const seq of inFlight) {
@@ -701,8 +704,12 @@ export const usePluginStore = defineStore('plugin', () => {
     return false
   }
 
-  function invalidateStandbyMetadataIfStopped(pluginId: string, stopSeq: number): void {
-    if (hasPendingOrConfirmedStartAfter(pluginId, stopSeq)) return
+  function hasPendingOrConfirmedStartAfter(pluginId: string, stopSeq: number): boolean {
+    if ((latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0) > stopSeq) return true
+    return hasInFlightStartAfter(pluginId, stopSeq)
+  }
+
+  function clearStaleStandbyMetadata(pluginId: string): void {
     const currentMetaStatus =
       metadataStatuses.value[pluginId]?.status
       || pluginDetails.value[pluginId]?.status
@@ -738,10 +745,17 @@ export const usePluginStore = defineStore('plugin', () => {
         pluginId,
         Math.max(seq, latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0),
       )
+      const deferred = deferredStopInvalidation.get(pluginId)
+      if (deferred && seq > deferred.stopSeq) {
+        deferredStopInvalidation.delete(pluginId)
+      }
     } else {
-      const lastStopSeq = latestConfirmedStopSeq.get(pluginId) ?? 0
-      if (lastStopSeq > 0) {
-        invalidateStandbyMetadataIfStopped(pluginId, lastStopSeq)
+      const deferred = deferredStopInvalidation.get(pluginId)
+      if (deferred && !hasPendingOrConfirmedStartAfter(pluginId, deferred.stopSeq)) {
+        deferredStopInvalidation.delete(pluginId)
+        if ((metadataStatuses.value[pluginId]?.ticket ?? 0) <= deferred.metadataTicket) {
+          clearStaleStandbyMetadata(pluginId)
+        }
       }
     }
   }
@@ -771,15 +785,25 @@ export const usePluginStore = defineStore('plugin', () => {
     const mutationSeq = ++lifecycleMutationSeq
     const pendingRevision = pendingReloadRevision(pluginId)
     await stopPlugin(pluginId)
-    latestConfirmedStopSeq.set(
-      pluginId,
-      Math.max(mutationSeq, latestConfirmedStopSeq.get(pluginId) ?? 0),
-    )
     // Invalidate stale standby metadata immediately after stop succeeds so a
     // failed follow-up metadata refresh cannot leave the UI showing "standby"
-    // or counting it as running, while guarding against a newer in-flight or
-    // succeeded start/reload (a failed newer start/reload does not block this).
-    invalidateStandbyMetadataIfStopped(pluginId, mutationSeq)
+    // or counting it as running. If a newer start/reload is still in flight,
+    // arm a one-shot deferred invalidation bounded to the current metadata ticket;
+    // any newer confirmed start/reload or fresher metadata refresh clears it.
+    if ((latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0) > mutationSeq) {
+      // A newer start/reload already succeeded; do not clobber or defer.
+    } else if (hasInFlightStartAfter(pluginId, mutationSeq)) {
+      const prev = deferredStopInvalidation.get(pluginId)
+      if (!prev || mutationSeq >= prev.stopSeq) {
+        deferredStopInvalidation.set(pluginId, {
+          stopSeq: mutationSeq,
+          metadataTicket: metadataStatuses.value[pluginId]?.ticket ?? 0,
+        })
+      }
+    } else {
+      deferredStopInvalidation.delete(pluginId)
+      clearStaleStandbyMetadata(pluginId)
+    }
     await syncPluginApplicationState(pluginId, pendingRevision)
     if (options.refresh !== false) await refreshAfterMutation(pluginId)
   }

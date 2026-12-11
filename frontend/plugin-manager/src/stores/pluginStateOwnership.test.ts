@@ -680,5 +680,15 @@ describe('plugin state ownership and registry cache invalidation', () => {
     slowFailingStart.reject(new Error('start failed later'))
     await expect(startB).rejects.toThrow('start failed later')
     expectVisibleStatus(store, 'stopped')
+
+    // After a prior stop, a later fresh summary refresh reporting standby must NOT
+    // be wiped if a subsequent start fails.
+    vi.mocked(getPluginSummaries).mockResolvedValueOnce({ plugins: [plugin({ status: 'standby' })], message: '' })
+    await store.fetchPluginSummaries(true)
+    expectVisibleStatus(store, 'standby')
+
+    vi.mocked(startPlugin).mockRejectedValueOnce(new Error('later start failed'))
+    await expect(store.start('demo', { refresh: false })).rejects.toThrow('later start failed')
+    expectVisibleStatus(store, 'standby')
   })
 })
