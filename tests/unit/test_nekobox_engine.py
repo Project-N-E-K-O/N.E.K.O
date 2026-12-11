@@ -1435,36 +1435,36 @@ def test_a_resume_is_refused_when_she_is_written_otherwise_than_the_run_began(tm
 
 def test_what_was_counted_before_a_resume_keeps_the_names_of_the_ports_of_then(tmp_path):
     engine = _engine(tmp_path, page=FakePage())
-    engine._ports = {"main": 47911, "monitor": 47913}
+    engine._ports = {"main": 47911, "user_plugin": 47916}
     engine.layout = SimpleNamespace()
     names = engine._port_names()
-    assert names == {47911: "main", 47913: "monitor"}
+    assert names == {47911: "main", 47916: "user_plugin"}
     # Taken up again, the run got another block of ports.
     second = _engine(tmp_path / "second", page=FakePage())
     second._earlier_port_names = {int(port): name for port, name in {str(port): name for port, name in names.items()}.items()}
-    second._ports = {"main": 48911, "monitor": 48913}
-    second._totals_done.update({"local_calls:47913": 3, "local_failed:47913": 3})
-    second._totals_current = {"local_calls:48913": 5, "local_failed:48913": 5}
+    second._ports = {"main": 48911, "user_plugin": 48916}
+    second._totals_done.update({"local_calls:47916": 3, "local_failed:47916": 3})
+    second._totals_current = {"local_calls:48916": 5, "local_failed:48916": 5}
     assert second._local_calls_by_port() == [
-        {"port": 47913, "service": "monitor", "calls": 3, "failed": 3, "started_by_sandbox": False},
-        {"port": 48913, "service": "monitor", "calls": 5, "failed": 5, "started_by_sandbox": False},
+        {"port": 47916, "service": "user_plugin", "calls": 3, "failed": 3, "started_by_sandbox": False},
+        {"port": 48916, "service": "user_plugin", "calls": 5, "failed": 5, "started_by_sandbox": False},
     ]
-    assert second._port_names() == {47911: "main", 47913: "monitor", 48911: "main", 48913: "monitor"}
+    assert second._port_names() == {47911: "main", 47916: "user_plugin", 48911: "main", 48916: "user_plugin"}
 
 
 def test_calls_to_this_machine_are_summed_per_port_under_the_service_each_port_was_planned_for(tmp_path):
     engine = _engine(tmp_path, page=FakePage())
-    engine._ports = {"main": 47911, "monitor": 47913}
-    engine._totals_done.update({"local_calls:47913": 3, "local_failed:47913": 3})
+    engine._ports = {"main": 47911, "user_plugin": 47916}
+    engine._totals_done.update({"local_calls:47916": 3, "local_failed:47916": 3})
     engine._totals_current = {
-        "loopback_calls": 12, "loopback_failed": 9, "local_calls:47911": 2, "local_calls:47913": 5, "local_failed:47913": 5,
+        "loopback_calls": 12, "loopback_failed": 9, "local_calls:47911": 2, "local_calls:47916": 5, "local_failed:47916": 5,
         "local_calls:9": 1, "local_failed:9": 1, "local_calls:5555": 1,
     }
     assert engine._local_calls_by_port() == [
         {"port": 9, "service": "community (pointed at a dead address)", "calls": 1, "failed": 1, "started_by_sandbox": False},
         {"port": 5555, "service": "not in the port plan", "calls": 1, "failed": 0, "started_by_sandbox": False},
         {"port": 47911, "service": "main", "calls": 2, "failed": 0, "started_by_sandbox": True},
-        {"port": 47913, "service": "monitor", "calls": 8, "failed": 8, "started_by_sandbox": False},
+        {"port": 47916, "service": "user_plugin", "calls": 8, "failed": 8, "started_by_sandbox": False},
     ]
 
 

@@ -54,11 +54,8 @@ export default {
     noData: '暂无数据',
     unknown: '未知',
     nA: 'N/A',
-    chooseTheme: '选择主题',
-    lightModeNeko: '浅色模式（N.E.K.O）',
-    lightModePaper: '浅色模式（宣纸）',
-    darkModeNeko: '深色模式（N.E.K.O）',
-    darkModeGraphite: '深色模式（石墨）',
+    switchToLight: '切换到晴窗',
+    switchToDark: '切换到星辉',
     logoutConfirmTitle: '提示',
     disconnected: '服务器已断开连接',
     languageAuto: '自动'
@@ -66,18 +63,38 @@ export default {
   nav: {
     collapseSidebar: '收起侧边栏',
     expandSidebar: '展开侧边栏',
-    dashboard: '仪表盘',
+    familiars: '使魔',
+    pluginsSection: '插件',
+    settings: '设置',
+    developer: '开发者中心',
     plugins: '插件管理',
     privacy: '隐私',
-    metrics: '性能指标',
-    logs: '日志',
     runs: '运行记录',
     serverLogs: '服务器日志',
-    adapters: '适配器',
     adapterUI: '适配器界面',
-    packageManager: '包管理',
+    packageManager: '插件打包',
     market: '插件市场',
     knowledge: "知识库",
+  },
+  console: {
+    now: '现在',
+    rules: '守则与经验',
+    installed: '已安装',
+    marketTab: '市场',
+    privacyTab: '权限总览',
+    diagnoseTitle: '插件诊断',
+    powerOn: '开着',
+    powerOff: '关着',
+    familiarsStatus: '它们替你办事，拿不准的会来问你',
+    familiarsStatusOff: '喵能力关着，大家都在睡觉',
+    pluginsStatus: '已安装 {count} 个，{running} 个运行中',
+    pluginsStatusFailed: '已安装 {count} 个，{running} 个运行中，{failed} 个出错停下了',
+    pluginsHaveUpdates: '有插件可以更新',
+    knowledgeStatus: '她聊天时能翻的资料',
+    settingsCommon: '常用',
+    settingsAdvanced: '进阶',
+    settingsStatus: '使魔和插件怎么干活',
+    developerStatus: '面向插件开发与问题诊断',
   },
   knowledge: {
     title: "知识库",
@@ -536,7 +553,7 @@ export default {
     updateAll: '全部更新',
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
-    manualRequired: '请到插件市场页更新此插件',
+    manualRequired: '请到「市场」页签更新此插件',
     bundleUpgradeUnavailable: '插件市场目前仅支持单插件包原地升级。',
     previewTitle: '升级预览',
     previewVersions: '版本 {from} → {to}',
@@ -555,7 +572,7 @@ export default {
     previewPythonMismatch: '新版本要求 Python {required}，本机 N.E.K.O 使用 {current}。',
     previewLockPythonUnknown: '无法检查依赖锁文件中的 Python 版本要求。',
     previewConfirm: '确认升级',
-    previewUnavailable: '当前无法预览此升级，可到插件市场页查看。',
+    previewUnavailable: '当前无法预览此升级，可到「市场」页签查看。',
     previewExpired: '升级预览已过期，请重新发起更新。',
     previewConfirmFailed: '无法确认此次升级，请检查任务状态后重试。',
   },
@@ -598,28 +615,34 @@ export default {
     noMetricsData: '暂无性能数据',
     failedToLoadServerInfo: '无法加载服务器信息',
     startTutorial: '教程引导',
-    tutorialHint: '第一次使用插件管理器？点这里让我带你快速认识一下。'
+    tutorialHint: '第一次使用插件管理器？点这里让我带你快速认识一下。',
+    serviceOnline: '服务运行正常',
+    serviceOffline: '服务未连接',
+    topConsumers: '资源占用排行',
+    noActiveMetrics: '暂无运行指标数据',
+    attentionTitle: '运行状态与快捷入口',
+    allRunningWell: '全部已启插件运行平稳',
+    crashedAlert: '{count} 个插件异常停止，点击前往查看',
+    quickOpenPlugins: '管理插件',
+    quickOpenPrivacy: '检查权限与隐私',
+    quickOpenLogs: '查看服务器日志'
   },
   mirrorSource: {
-    title: '镜像源',
-    description: '选择插件市场的插件包和插件工具（uv、Python）从 GitHub Release 下载、以及插件依赖访问 PyPI 索引时使用的连接方式。',
-    close: '关闭镜像源',
     sourceMode: '下载来源',
     direct: 'GitHub 直连',
     modeDirect: '直连官方源（GitHub / PyPI）',
     auto: '自动选源与并发下载',
     specified: '指定镜像',
-    source: '镜像源',
-    autoPending: '安装时按实际插件包选择线路；下载中会调整。',
+    autoPending: '安装时按实际插件包选路，下载中自动调整',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 镜像（插件依赖）',
     pypiAuto: '自动（测速后选最快的）',
     resetHistory: '下次安装重新选源',
-    resetSuccess: '已清除短期记录，下次安装将重新选源。',
-    resetFailed: '无法清除短期下载记录。',
-    notice: '仅代理 github.com 的 Release 下载链接；插件包仍按 Market 提供的 SHA-256 校验，uv 按应用内置的固定 SHA-256 校验，Python 由 uv 按其自带的 SHA-256 校验。',
-    preferenceNotice: '设置仅影响后续任务；下方下载进度显示实际线路。',
-    saveFailed: '无法保存下载设置，请重试。',
+    resetSuccess: '已清除短期记录，下次安装将重新选源',
+    resetFailed: '无法清除短期下载记录',
+    notice: '仅代理 github.com 的 Release 下载链接，所有插件包与工具仍按 SHA-256 校验',
+    preferenceNotice: '设置仅影响后续任务，下载进度中会显示实际线路',
+    saveFailed: '无法保存下载设置，请重试',
     actualSources: '实际线路：{sources}',
   },
   plugins: {
@@ -743,10 +766,6 @@ export default {
     disabled: '已禁用',
     autoStart: '自动启动',
     manualStart: '手动启动',
-    autoStartHint: 'N.E.K.O 启动时自动启动此插件。手动启动或停止不会改变此设置。',
-    autoStartDisabledHint: '该插件当前已禁用。开启自动启动会同时启用它，使其下次启动时运行，但不会立即启动。',
-    autoStartBlockedHint: '偏好已开启，但插件被禁用或仍待批准，下次不会自启。关闭再开启可启用并批准自启。',
-    autoStartUnsupportedProject: '工作台项目不会自动启动，请手动启动。',
     fetchFailed: '获取插件列表失败',
     pluginType: '类型',
     pluginTypeNormal: '插件',
@@ -759,10 +778,11 @@ export default {
     layoutSingle: '单排',
     layoutDouble: '双排',
     layoutCompact: '紧凑',
-    openPackageManager: '包管理',
+    openPackageManager: '插件打包',
+    closePackageManager: '关闭插件打包',
     openMirrorSource: '镜像源',
-    packageManagerOpened: '包管理已展开',
-    packageManagerSyncHint: '当前筛选和多选结果会直接同步到右侧包管理面板。',
+    packageManagerOpened: '插件打包已展开',
+    packageManagerSyncHint: '当前筛选和多选结果会直接同步到右侧插件打包面板',
     multiSelect: '多选',
     exitMultiSelect: '退出多选',
     moreActions: '更多',
@@ -878,8 +898,15 @@ export default {
       unsafeTargetBlocked: '目标地址不安全，已拦截'
     },
     hostedUi: {
-      pluginNotRunning: '插件未运行。请先启动该插件，再执行这个操作。'
-    }
+      pluginNotRunning: '插件未运行。请先启动该插件，再执行这个操作。',
+      renderFailed: '插件界面渲染失败',
+      rerender: '重新渲染',
+      copyError: '复制错误',
+      openLogs: '查看日志'
+    },
+    argsJson: '参数 (JSON)',
+    invalidJsonArgs: '参数不是有效的 JSON 格式',
+    loadFailed: '加载插件失败'
   },
   package: {
     install: {
@@ -934,10 +961,10 @@ export default {
       }
     },
     dialog: {
-      title: '包管理执行记录',
+      title: '插件打包执行记录',
       subtitle: '保留最近 {count} 条执行结果'
     },
-    empty: '执行包管理操作后，这里会显示记录',
+    empty: '执行插件打包操作后，这里会显示记录',
     viewDetail: '查看详情',
     detail: {
       title: '结果详情',
@@ -1032,6 +1059,62 @@ export default {
       }
     }
   },
+  packageManager: {
+    title: '插件打包',
+    history: '执行记录',
+    summarySelected: '已选',
+    summaryBuildable: '可构建',
+    summaryTargets: '目标',
+    tabBuild: '构建',
+    tabInspect: '检查校验',
+    tabInstall: '安装',
+    tabAnalyze: '整合包分析',
+    buildMode: '构建模式',
+    modeSelected: '选中插件',
+    modeSingle: '单个插件',
+    modeBundle: '整合包',
+    modeAll: '全部插件',
+    plugin: '插件',
+    selectPlugin: '选择插件',
+    bundleId: '整合包 ID',
+    bundleIdPlaceholder: '默认按插件 ID 自动生成',
+    bundleName: '整合包名称',
+    bundleNamePlaceholder: '默认自动生成',
+    bundleDesc: '整合包描述',
+    optional: '可选',
+    bundleVersion: '整合包版本',
+    bundleVersionPlaceholder: '默认 0.1.0',
+    advancedOptions: '高级选项',
+    outputDir: '输出目录',
+    outputDirPlaceholder: '默认使用应用插件包目录',
+    keepTempDir: '保留打包临时目录',
+    keepTempDirHint: '排查打包内容时开启，默认打包后自动清理',
+    buildTargetHint: '将处理 {count} 个插件',
+    runBuild: '执行构建',
+    packagePathOrName: '包路径或输出目录中的包名',
+    packageExample: '例如 qq_auto_reply.neko-plugin',
+    inspectPackage: '检查包',
+    verifyPackage: '校验包',
+    packagePath: '包路径',
+    pluginsDir: '插件目录',
+    pluginsDirPlaceholder: '默认写入文档中的用户插件目录',
+    runInstall: '执行安装',
+    pluginList: '插件列表',
+    selectMultiplePlugins: '选择多个插件',
+    currentSdkVersion: '当前 SDK 版本',
+    sdkExample: '例如 0.1.0',
+    runAnalyze: '执行分析',
+    localPackages: '本地包',
+    filterPackages: '筛选本地包',
+    filterAll: '全部',
+    filterPlugin: '插件包',
+    filterBundle: '整合包',
+    dirLabel: '目录',
+    emptyArchives: '没有匹配的本地包',
+    actionInspect: '检查',
+    actionVerify: '校验',
+    actionInstall: '安装'
+  },
   metrics: {
     title: '性能指标',
     pluginMetrics: '插件性能指标',
@@ -1047,7 +1130,9 @@ export default {
     memoryPercent: '内存占比',
     pendingRequests: '待处理请求',
     totalExecutions: '总执行次数',
-    noData: '暂无数据'
+    noData: '暂无数据',
+    memoryMb: '内存使用 (MB)',
+    updatedAt: '更新时间'
   },
   logs: {
     title: '日志',
@@ -1204,8 +1289,6 @@ export default {
     pluginDeletedPermissionsNotCleared: '插件 {plugin} 已删除，但权限记录文件已损坏或版本不兼容，未能清除它可能留有的授权；记录文件恢复可读后，这些授权可能仍然有效。',
     pluginsDeletedPermissionsNotCleared: '插件 {plugins} 已删除，但权限记录文件已损坏或版本不兼容，未能清除它们可能留有的授权；记录文件恢复可读后，这些授权可能仍然有效。',
     startFailed: '启动失败',
-    autoStartEnabled: '已开启自动启动',
-    autoStartDisabled: '已关闭自动启动',
     autoStartUpdateFailed: '更新自动启动设置失败',
     stopFailed: '停止失败',
     reloadFailed: '重载失败',
@@ -1264,6 +1347,7 @@ export default {
     }
   },
   app: {
+    brand: '喵能力',
     titleSuffix: 'N.E.K.O 喵能力'
   },
   tutorial: {
@@ -1318,40 +1402,36 @@ export default {
         body: '这里可以看到 SDK 版本、插件数量和更新时间，用来确认当前插件服务是否正常。'
       },
       plugins: {
-        title: '插件列表入口',
-        body: '要启动、停止、配置插件，或者查看单个插件日志，就从左侧的插件管理进入。'
+        title: '插件',
+        body: '要启动、停止、配置插件，或者查看单个插件的日志，就从左侧的「插件」进入。'
       },
       pluginWorkbench: {
-        title: '插件管理工作台',
-        body: '这里集中展示插件和适配器，是日常管理插件的主要页面。'
+        title: '已安装的插件',
+        body: '每个插件一张卡片：开关决定用不用它，点卡片看详情。'
       },
       pluginFilters: {
         title: '筛选和搜索',
-        body: '可以按名称、状态、类型或高级规则筛选插件，插件很多时会特别好用。'
-      },
-      pluginLayout: {
-        title: '视图布局',
-        body: '这里可以切换列表、单排、双排和紧凑布局，按你的屏幕空间调整显示方式。'
+        body: '按名字搜索插件，旁边还能按状态筛选，插件很多时会特别好用。'
       },
       pluginContextMenu: {
-        title: '右键操作',
-        body: '对插件右键可以快速打开详情、配置、日志，也能执行启停、重载等常用操作。'
+        title: '更多操作',
+        body: '卡片上的「更多」（或在卡片上右键）可以打开详情、配置、日志，也能启停、重载。'
       },
       packageManager: {
-        title: '包管理侧栏',
-        body: '包管理会复用当前筛选和选择结果，用来构建、检查、校验或安装插件包。'
+        title: '打包',
+        body: '在这里选好插件，用来构建、检查、校验或安装插件包。'
       },
       packageOperations: {
-        title: '包管理操作区',
+        title: '插件打包操作区',
         body: '这里可以选择构建模式、检查插件包、安装或分析整合包；本指南不会自动执行危险操作。'
       },
       pluginDetail: {
         title: '插件详情页',
-        body: '进入详情页后可以查看插件元信息、入口点、性能、配置和日志。'
+        body: '有面板的插件，运行时先看到的就是它的面板；介绍、设置、权限在「详情」里。'
       },
       pluginDetailActions: {
         title: '详情页操作',
-        body: '右上角保留了针对当前插件的快捷操作，适合在确认详情后再启动、停止或重载。'
+        body: '右上角是放大查看、开关和「更多」，都只管当前这个插件。'
       },
       runs: {
         title: '运行记录',

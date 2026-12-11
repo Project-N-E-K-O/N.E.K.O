@@ -124,7 +124,8 @@ class LLMSessionManager(
         self.lock = asyncio.Lock()  # Use asynchronous rather than synchronous lock.
         self.websocket_lock = None  # Shared WebSocket-operation lock, assigned by main_server.
         self._bg_tasks: set = set()  # Prevent garbage collection of fire-and-forget tasks.
-        self._screenshot_future: asyncio.Future | None = None
+        # Pending frontend screenshot requests by request ID (see request_fresh_screenshot).
+        self._screenshot_requests: dict = {}
         self._proactive_screenshot_request_id: str | None = None
         # Live browser consent can arrive before the settings POST is persisted.
         self._proactive_vision_enabled: bool | None = None
@@ -133,12 +134,6 @@ class LLMSessionManager(
         # declined proactive screenshot); voice-turn live frames are fenced by it.
         self._screen_consent_revocation_epoch: int = 0
         self._avatar_position: dict | None = None  # Frontend normalized Avatar coordinates {centerX, centerY, width, height}.
-        # One-shot handoff slot between request_fresh_screenshot and resolve_screenshot_request.
-        # Deliberately separate from _avatar_position, overwritten by every stream_data (screen-share frames,
-        # proactive single-frame vision). Pairing it with Phase 2 screenshot would let intervening frames
-        # replace coordinates or clear them to None. Only resolve_screenshot_request writes, and only its paired
-        # request reads.
-        self._pending_screenshot_avatar_position: dict | None = None
         self.current_speech_id = None
         # Per-speech playback overrides are bounded and released on audio_done,
         # interruption, or session teardown. Ordinary speech is absent and

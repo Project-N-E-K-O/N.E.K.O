@@ -194,6 +194,10 @@ class NumericV2EvaluationResult:
     departure_attempt_observed: bool = False
     # Verified player wording only; it does not authorize the claimed stage change.
     departure_attempt_quote: str = ""
+    # Structured departure classification from Evaluator ("none" | "approaching_exit" | "left_scene").
+    player_departure_state: str = "none"
+    # Pending player_handoff_item fact keys grounded by a verbatim quote from this turn's player input.
+    confirmed_player_handoffs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -391,6 +395,7 @@ class NumericV2MetricEvaluator:
         player_action_projection: Mapping[str, Any] | None = None,
         confirmed_silent_choice: bool = False,
         allow_history_lookup: bool = True,
+        verified_suggestion: bool = False,
     ) -> NumericV2EvaluationResult:
         config = await _model_config(self.config_manager)
         set_call_type("theater_numeric_v2_evaluator")
@@ -399,9 +404,13 @@ class NumericV2MetricEvaluator:
             not key.startswith("scene:") or key.startswith(current_scene_prefix)
             for key in engine.fact_contract
         )
-        output_budget = (NUMERIC_V2_EVALUATOR_MAX_OUTPUT_TOKENS
-                         + NUMERIC_V2_EVALUATOR_FACT_OUTPUT_TOKENS
-                         * min(writable_fact_count, _FACT_CANDIDATE_MAX_ITEMS))
+        pending_handoffs = engine.pending_player_handoffs(session)
+        output_budget = (
+            NUMERIC_V2_EVALUATOR_MAX_OUTPUT_TOKENS
+            + NUMERIC_V2_EVALUATOR_FACT_OUTPUT_TOKENS
+            * min(writable_fact_count, _FACT_CANDIDATE_MAX_ITEMS)
+            + (64 * len(pending_handoffs) if pending_handoffs else 0)
+        )
         try:
             client = await create_chat_llm_async(
                 str(config["model"]),
@@ -430,6 +439,7 @@ class NumericV2MetricEvaluator:
                         player_action_projection=player_action_projection,
                         confirmed_silent_choice=confirmed_silent_choice,
                         allow_history_lookup=allow_history_lookup,
+                        verified_suggestion=verified_suggestion,
                         committed_evidence=committed_evidence,
                         committed_player_route_evidence=committed_player_route_evidence,
                         fact_evidence_refs=fact_evidence_refs,
@@ -469,6 +479,7 @@ class NumericV2MetricEvaluator:
             fact_evidence_refs=fact_evidence_refs,
             runtime_fact_evidence=runtime_fact_evidence[0] if runtime_fact_evidence else "",
             public_destination_evidence=public_destination_evidence,
+            pending_handoffs=pending_handoffs,
         )
 
     async def review_story_evidence(
@@ -1197,6 +1208,7 @@ class NumericV2MetricEvaluator:
         bound_completion_batch: CompletionFactBatch | None = None,
         bound_completion_sink: list[tuple[int, ...]] | None = None,
         single_pass: bool = False,
+        blocked_player_handoffs: Mapping[str, Sequence[str]] | None = None,
     ) -> tuple[str, ...]:
         """Narrow evaluation confirms conflicts only from supplied prohibitions and current visible text.
 
@@ -1232,6 +1244,7 @@ class NumericV2MetricEvaluator:
             bound_completion_batch=bound_completion_batch,
             bound_completion_sink=bound_completion_sink,
             single_pass=single_pass,
+            blocked_player_handoffs=blocked_player_handoffs,
         )
 
 

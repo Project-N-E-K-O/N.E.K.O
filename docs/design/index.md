@@ -4,6 +4,10 @@ These documents preserve design intent and implementation context. They are grou
 
 > The current code and tests are authoritative. Read [Documentation Maintenance](/contributing/documentation) before treating a proposal or dated record as a current contract.
 
+## UI design language
+
+- [Qingchuang and Xinghui: the UI design language](/design/ui-overhaul/00-design-language) — Chinese-only. Current contract and the single canonical spec for the user interface: philosophy, rules and variable values, motion, templates, self-checks and design decisions. The [directory overview](/design/ui-overhaul/README) lists the playground, the check tools and where the code lives. Changing the spec needs the project owner's approval label; see [UI Changes](/contributing/ui-changes).
+
 ## Architecture and long-lived contracts
 
 - [Avatar performance module maintenance](./avatar-performance-module-maintenance)

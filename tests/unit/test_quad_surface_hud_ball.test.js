@@ -747,8 +747,8 @@ test('AgentHUD.openPowerWindow falls back to URL navigation once booting handsha
     }
 });
 
-test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', () => {
-    const { win, body } = loadHudAndAsk();
+test('HUD rows show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', async () => {
+    const { win } = loadHudAndAsk();
     const openedRefs = [];
     win.AgentHUD.openPowerWindow = (ref) => { openedRefs.push(ref); return {}; };
 
@@ -784,36 +784,39 @@ test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until 
         queued_count: 0,
     });
 
-    const parentCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_parent');
-    assert.ok(parentCard);
-    assert.equal(parentCard.querySelector('.task-card-desc').textContent, '运行 pytest · test_auth.py');
-    assert.equal(parentCard.querySelector('.task-card-desc').dataset.displayMode, 'doing');
-    assert.equal(parentCard.querySelector('.task-card-detail').style.display, 'inline-flex');
-    parentCard.querySelector('.task-card-detail').click();
+    // The HUD (static/agent-hud/agent-hud-view.js) draws what AgentHUD hands it: one row a task.
+    const rows = () => win.AgentHUD._hudTasksNow();
+    const parent = rows().find((r) => r.id === 'c_parent');
+    assert.ok(parent);
+    assert.equal(parent.status, 'running');
+    assert.equal(parent.doing, '运行 pytest · test_auth.py');
+    assert.equal(parent.detail, true);
+    win.AgentHUD._hudViewOptions().onOpenDetail(parent);
     assert.equal(openedRefs.at(-1).commission, 'c_parent');
 
     // Sub-question deep link binds child commission c_child_01, NEVER outer c_parent!
-    const subRow = body.querySelector('.task-sub-ask');
-    assert.ok(subRow);
-    const subBox = subRow.querySelector('.task-ask');
+    assert.equal(parent.subs.length, 1);
+    const sub = parent.subs[0];
+    assert.equal(sub.ask.taskId, 'c_child_01');
+    const subBox = win.AgentHUD._makeHudAsk({ key: 'c_parent/c_child_01', ask: sub.ask });
     assert.equal(subBox.dataset.tier, 'words');
     assert.equal(typeof subBox.settle, 'function');
     subBox.querySelector('[data-ask-action="open-detail"]').click();
     assert.deepEqual(JSON.parse(JSON.stringify(openedRefs.at(-1))), { page: 'commission', commission: 'c_child_01', tab: 'overview' });
 
-    // Failed card is sticky and shows outcome_brief + dismiss [x]
-    const failedCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_failed');
-    assert.ok(failedCard);
-    assert.equal(failedCard.querySelector('.task-card-desc').textContent, '单测 2 处断言失败');
-    assert.equal(failedCard.querySelector('.task-card-desc').dataset.displayMode, 'outcome');
+    // Failed row is sticky and shows outcome_brief; 「知道了，收走」 takes it away
+    const failed = rows().find((r) => r.id === 'c_failed');
+    assert.ok(failed);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.note, '单测 2 处断言失败');
     assert.equal(win.AgentHUD.isStickyTerminalTask(win._agentTaskMap.get('c_failed')), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed', familiar: { leveled: true } }), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed', has_artifacts: true }), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed' }), false);
 
-    failedCard.querySelector('.task-card-dismiss').click();
+    assert.equal(await win.AgentHUD._stopHudTask(failed), true);
     assert.equal(win._agentTaskMap.has('c_failed'), false);
-    assert.equal(body.querySelectorAll('.task-card').some((c) => c.dataset.taskId === 'c_failed'), false);
+    assert.equal(rows().some((r) => r.id === 'c_failed'), false);
 });
 
 test('all 5 terminal auto-remove linger points are updated from 10s to 25s', () => {
@@ -945,7 +948,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_done', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: '全部完成', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'done');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '✓');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'done');
     assert.equal(h.emitted.at(-1).detail.waiting, false);
     assert.equal(h.emitted.at(-1).detail.badge_text, '✓');
 
@@ -956,7 +959,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_done', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: '完成', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'running');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '2');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), '');
 
     // P2: failed_unread overrides running -> '!'
     h.parts.syncAgentTaskBadge([
@@ -964,7 +967,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_f1', type: 'task_agent', status: 'failed', terminal_at: Date.now(), outcome_brief: '编译失败', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
 
     // P1: waiting (including sub_questions.length!) overrides failed -> single digit '3'
     h.parts.syncAgentTaskBadge([
@@ -1099,7 +1102,7 @@ test('markBallBadgeSeen only marks failed/completed tasks for the active charact
     h.win.lanlan_config = { lanlan_name: 'CharB' };
     h.parts.syncAgentTaskBadge(tasks);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
 });
 
 test('closing ball hover preview with >3 failed tasks only marks the 3 displayed failures read and promotes the 4th unread failure first', () => {
@@ -1125,7 +1128,7 @@ test('closing ball hover preview with >3 failed tasks only marks the 3 displayed
     // 4th failure was NOT displayed -> badge must stay red '!' with failed_unread === 1,
     // and fail_4 must be promoted ahead of already-read failures on the next preview!
     assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
     assert.equal(web.parts.ballBadgeState.counts.failed_unread, 1);
     assert.equal(web.parts.getBallTasksPreview()[0].id, 'fail_4');
 
@@ -1167,7 +1170,7 @@ test('a task shown as running in hover preview that later fails off-preview is n
         { id: 't_race', type: 'task_agent', status: 'failed', terminal_at: now, outcome_brief: '编译失败', familiar: { title: '小码' } },
     ]);
     assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
     assert.equal(web.parts.getBallTasksPreview()[0].id, 't_race');
 });
 
@@ -1238,7 +1241,9 @@ test('goodbye mode suppresses page-in HUD while still publishing task updates fo
     assert.equal(taskEvents[0].detail.tasks[0].id, 'c_cat');
 });
 
-test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colors, animation hiding, legacy-full-ball offset, and no glow', () => {
+test('ball mark CSS draws the head marks of the task HUD above the ball, never takes a pointer, and hides while it morphs', () => {
+    // 小球头顶的记号和任务悬浮窗定稿的头顶记号同一套：等你回话 = 点亮的问号，出错 = 淡红圈里的感叹号，办完 = 点亮的圆里一个猫爪。
+    // 在办的使魔不挂记号（悬浮窗里也不挂）。颜色只引用样式库变量。
     const cssRules = [];
     const ruleRe = /([^{}@]+)\{([^}]*)\}/g;
     let m;
@@ -1250,51 +1255,30 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
             .filter(Boolean);
         cssRules.push({ selectors, body: m[2] });
     }
-    const assertNoOverflowGlow = (body, label) => {
-        const cleanBody = body.replace(/\/\*[\s\S]*?\*\//g, '');
-        for (const shadow of cleanBody.matchAll(/\bbox-shadow\s*:\s*([^;}]+)(?:;|$)/gi)) {
-            assert.equal(shadow[1].trim().toLowerCase(), 'none', `${label} must have no overflow box-shadow`);
-        }
-        assert.doesNotMatch(cleanBody, /\banimation\s*:/i, `${label} must have no animation`);
-    };
-    assert.throws(() => assertNoOverflowGlow('box-shadow: 0 0 4px red\n', 'unterminated shadow'));
-    assert.throws(() => assertNoOverflowGlow('box-shadow:\n  0 0 4px red\n', 'multiline shadow'));
-    assert.doesNotThrow(() => assertNoOverflowGlow('box-shadow:\n  none\n', 'multiline none shadow'));
+    const find = (selector) => cssRules.find((r) => r.selectors.includes(selector));
+    const base = find('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])');
+    assert.ok(base, 'shared mark rule found');
+    assert.match(base.body, /\bwidth:\s*16px;/);
+    assert.match(base.body, /\bheight:\s*16px;/);
+    assert.match(base.body, /\bborder-radius:\s*50%;/);
+    assert.match(base.body, /\bpointer-events:\s*none;/);
+    assert.match(base.body, /\btop:\s*-8px;/);
+    assert.doesNotMatch(base.body, /#[0-9a-f]{3,8}\b/i, 'no literal colours');
+    const kind = (k) => find(`body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="${k}"]`);
+    assert.match(kind('ask').body, /background:\s*var\(--nk-lit\)/);
+    assert.match(kind('ask').body, /color:\s*var\(--nk-on-lit\)/);
+    assert.match(kind('done').body, /background:\s*var\(--nk-lit\)/);
+    const paw = find('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="done"]::after');
+    assert.match(paw.body, /mask:\s*var\(--nk-paw-mask\)/);
+    assert.match(kind('failed').body, /color:\s*var\(--nk-danger\)/);
+    // running：没有 data-kind="running" 的规则，不画记号
+    assert.equal(kind('running'), undefined);
 
-    const baseRule = cssRules.find((r) =>
-        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge')
-        && r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge')
-    );
-    assert.ok(baseRule, 'shared 14px badge base rule found');
-    assert.match(baseRule.body, /\bwidth:\s*14px;?/);
-    assert.match(baseRule.body, /\bheight:\s*14px;?/);
-    assert.match(baseRule.body, /\bbox-sizing:\s*border-box;?/);
-    assert.match(baseRule.body, /\bborder:\s*1px solid #fff;?/);
-    assert.match(baseRule.body, /\bbackground:\s*#E8962A;?/);
-    assert.match(baseRule.body, /\boverflow:\s*hidden;?/);
-    assert.match(baseRule.body, /\btext-align:\s*center;?/);
-    assertNoOverflowGlow(baseRule.body, 'base badge');
-
-    const modeColors = [
-        ['waiting', '#E8962A'],
-        ['failed', '#DC3545'],
-        ['running', '#2A7BC4'],
-        ['done', '#1FA866'],
-    ];
-    for (const [mode, color] of modeColors) {
-        const exactSelector = `body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="${mode}"] .react-chat-minimized-ask-badge`;
-        const modeRule = cssRules.find((r) => r.selectors.length === 1 && r.selectors[0] === exactSelector);
-        assert.ok(modeRule, `dedicated rule found for mode="${mode}"`);
-        assert.match(modeRule.body, new RegExp(`\\bbackground:\\s*${color};`));
-        assertNoOverflowGlow(modeRule.body, `${mode} badge`);
-    }
-
-    const legacyRule = cssRules.find((r) =>
-        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
-    );
-    assert.ok(legacyRule, 'legacy-full-ball badge offset rule found');
-    assert.match(legacyRule.body, /\btop:\s*0;/);
-    assert.match(legacyRule.body, /\bright:\s*0;/);
+    // 和上面显示记号那条带同样的 kind 条件，选择器才压得过它的定位
+    const legacyRule = find('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])');
+    assert.ok(legacyRule, 'legacy-full-ball mark offset rule found');
+    assert.match(legacyRule.body, /\btop:\s*-2px;/);
+    assert.match(legacyRule.body, /\bright:\s*-2px;/);
 
     const hideRule = cssRules.find((r) =>
         r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
@@ -1302,6 +1286,13 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
     );
     assert.ok(hideRule, 'high-specificity collapsing/expanding hide rule found');
     assert.match(hideRule.body, /\bdisplay:\s*none;/);
+
+    // 记号的样子和任务悬浮窗是同一套：两个 SVG 的路径和悬浮窗的 MARKS 一字不差
+    const hud = fs.readFileSync(path.join(ROOT, 'static/agent-hud/agent-hud-view.js'), 'utf8');
+    for (const k of ['ask', 'failed']) {
+        const hudSvg = hud.match(new RegExp(`${k}: '(<svg[^']*</svg>)'`))[1];
+        assert.ok(DOCK_SOURCE.includes(`${k}: '${hudSvg}'`), `${k} mark matches the task HUD`);
+    }
 });
 
 // =========================================================================
@@ -1533,12 +1524,12 @@ test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (
     });
 });
 
-test('HUD card and yarn-ball preview localize task.ui_notice ahead of English outcome_brief', () => {
+test('HUD row and yarn-ball preview localize task.ui_notice ahead of English outcome_brief', () => {
     const dict = {
         'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
         'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
     };
-    const { win, body } = loadHudAndAsk({
+    const { win } = loadHudAndAsk({
         t: (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key),
     });
     const tasks = [
@@ -1571,10 +1562,9 @@ test('HUD card and yarn-ball preview localize task.ui_notice ahead of English ou
         },
     ];
     win.AgentHUD.updateAgentTaskHUD({ tasks, running_count: 0, queued_count: 0 });
-    const restartCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_restart');
-    const usageCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_usage');
-    assert.equal(restartCard.querySelector('.task-card-desc').textContent, '喵能力中途重启了，这件事没有办完。');
-    assert.equal(usageCard.querySelector('.task-card-desc').textContent, '已达单件用量上限（已用 5M token），任务已停止。');
+    const rows = win.AgentHUD._hudTasksNow();
+    assert.equal(rows.find((r) => r.id === 'c_restart').note, '喵能力中途重启了，这件事没有办完。');
+    assert.equal(rows.find((r) => r.id === 'c_usage').note, '已达单件用量上限（已用 5M token），任务已停止。');
 
     // Yarn-ball hover preview also consumes AgentHUD._renderUiNotice for task.ui_notice.
     const ball = loadBallAndPreview();
@@ -1693,6 +1683,7 @@ test('app-websocket.js agent_task_update clears stale ui_notice when a failed ta
         AGENT_TASK_TERMINAL_LINGER_MS: 25000,
         isStickyTerminalAgentTask: () => true,
         isGoodbyeUiSuppressed: () => false,
+        isLateWordOfDismissedTask: () => false,
         emitAgentTasksUpdated: () => {},
         scheduleAgentTaskReconciliation: () => {},
     });

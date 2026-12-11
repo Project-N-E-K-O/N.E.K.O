@@ -278,10 +278,10 @@ async def test_synth_concurrent_dedup_returns_empty(tmp_path):
         load_call_count = {"n": 0}
         original_aload = re.aload_reflections
 
-        async def mock_aload(name):
+        async def mock_aload(name, *, include_archived=False):
             load_call_count["n"] += 1
             if load_call_count["n"] == 1:
-                return await original_aload(name)
+                return await original_aload(name, include_archived=include_archived)
             # Simulate concurrent persistence by another coroutine
             return [ghost_reflection]
 
@@ -290,7 +290,7 @@ async def test_synth_concurrent_dedup_returns_empty(tmp_path):
 
         async def mock_asave(name, refs):
             save_called["n"] += 1
-            await original_asave(name, refs)
+            return await original_asave(name, refs)
 
         with patch("utils.llm_client.create_chat_llm", _FakeLLM), \
              patch("config.prompts.prompts_memory.get_reflection_prompt", lambda lang: "{FACTS}|{LANLAN_NAME}|{MASTER_NAME}"), \

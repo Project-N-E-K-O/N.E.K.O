@@ -1,6 +1,12 @@
 <template>
-  <div v-loading="loading && !view" class="permissions-tab">
-    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
+  <SettingCard
+    :id="cardElementId('permissions')"
+    v-loading="loading && !view"
+    :title="w('cards.permissions')"
+    :hint="w('permissions.hint')"
+    class="permissions-tab"
+  >
+    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="permissions-error" />
     <template v-if="view">
       <el-alert
         v-if="view.unreadable"
@@ -11,64 +17,95 @@
         class="block"
         data-testid="permissions-unreadable"
       />
-      <section class="panel">
-        <h2>{{ t('power.runtime.permissions.title') }}</h2>
-        <p class="muted">{{ t('power.runtime.permissions.hint') }}</p>
-        <table class="rows">
-          <thead>
-            <tr>
-              <th>{{ t('power.runtime.permissions.category') }}</th>
-              <th>{{ t('power.runtime.permissions.setting') }}</th>
-              <th>{{ t('power.runtime.permissions.autoIs') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in view.categories" :key="row.category" :data-category="row.category">
-              <td>{{ t(`power.runtime.permissions.categories.${row.category}`) }}</td>
-              <td>
-                <el-select
-                  :model-value="row.mode"
-                  :disabled="view.unreadable || saving !== ''"
-                  :loading="saving === row.category"
-                  :aria-label="t(`power.runtime.permissions.categories.${row.category}`)"
-                  class="mode"
-                  @change="(mode: PermissionMode) => change(row.category, mode)"
-                >
-                  <el-option
-                    v-for="mode in view.modes"
-                    :key="mode"
-                    :value="mode"
-                    :label="t(`power.runtime.permissions.modes.${mode}`)"
-                  />
-                </el-select>
-              </td>
-              <td class="muted">
-                {{ t(`power.runtime.permissions.modes.${row.auto}`) }}
-                <template v-if="te(`power.runtime.permissions.notes.${row.category}`)">
-                  · {{ t(`power.runtime.permissions.notes.${row.category}`) }}
-                </template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p class="muted fixed">{{ t('power.runtime.permissions.fixed') }}</p>
-      </section>
+      <ConsoleFold
+        v-for="(group, index) in groups"
+        :key="group.id"
+        :title="w(`permissions.groups.${group.id}`)"
+        :hint="summary(group.rows)"
+        :start-open="index === 0"
+        :data-permission-group="group.id"
+      >
+        <SettingRow
+          v-for="row in group.rows"
+          :key="row.category"
+          compact
+          :name="t(`power.runtime.permissions.categories.${row.category}`)"
+          :hint="row.mode === 'auto' ? w('permissions.autoIs', { mode: modeName(row.auto) }) : ''"
+          :more="noteOf(row.category)"
+          :more-label="w('more')"
+          :data-category="row.category"
+        >
+          <el-select
+            :model-value="row.mode"
+            :disabled="view.unreadable || saving !== ''"
+            :loading="saving === row.category"
+            :aria-label="t(`power.runtime.permissions.categories.${row.category}`)"
+            class="mode"
+            :class="{ 'mode--deny': row.mode === 'deny' }"
+            @change="(mode: PermissionMode) => change(row.category, mode)"
+          >
+            <el-option v-for="mode in view.modes" :key="mode" :value="mode" :label="modeName(mode)" />
+          </el-select>
+        </SettingRow>
+      </ConsoleFold>
     </template>
-  </div>
+    <template v-if="view" #foot>{{ t('power.runtime.permissions.fixed') }}</template>
+  </SettingCard>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ConsoleFold from '@/components/console/ConsoleFold.vue'
+import SettingCard from '@/components/console/SettingCard.vue'
+import SettingRow from '@/components/console/SettingRow.vue'
+import { cardElementId } from '@/components/settings/cards'
+import { useSettingsWords } from '@/components/settings/words'
 import { consoleErrorCode, getPermissions, setPermission } from '@/api/console'
-import type { PermissionMode, PermissionsView } from '@/api/console'
+import type { PermissionMode, PermissionRow, PermissionsView } from '@/api/console'
 import { describeConsoleError } from './powerFormat'
 
+/**
+ * The four groups the kinds of things are shown in, in order. They hold every kind the host shows here (the MCP
+ * servers' one it leaves to their own card); a kind it adds later goes to a group of its own at the end.
+ */
+const GROUPS: ReadonlyArray<{ id: string; categories: readonly string[] }> = [
+  { id: 'files', categories: ['workdir_files', 'outside_read', 'outside_write'] },
+  { id: 'computer', categories: ['run_command', 'keyboard_mouse', 'browser', 'headless_browser'] },
+  { id: 'code', categories: ['plugin_entry', 'other', 'plugin_run', 'github_pr'] },
+  { id: 'crew', categories: ['open_session', 'open_beside', 'managed_delivery'] },
+]
 const { t, te } = useI18n()
+const { w } = useSettingsWords()
 const view = ref<PermissionsView | null>(null)
 const loading = ref(false)
 const saving = ref('')
 const error = ref('')
+
+const groups = computed(() => {
+  const rows = view.value?.categories ?? []
+  const known = new Set(GROUPS.flatMap((group) => group.categories))
+  return [
+    ...GROUPS.map((group) => ({
+      id: group.id,
+      rows: group.categories.map((category) => rows.find((row) => row.category === category)).filter((row) => !!row),
+    })),
+    { id: 'rest', rows: rows.filter((row) => !known.has(row.category)) },
+  ].filter((group) => group.rows.length > 0)
+})
+const modeName = (mode: string) => t(`power.runtime.permissions.modes.${mode}`)
+const noteOf = (category: string) => {
+  const key = `power.runtime.permissions.notes.${category}`
+  return te(key) ? t(key) : ''
+}
+/** What a folded group is set to: "4, 3 ask the first time, 1 every time". */
+function summary(rows: PermissionRow[]): string {
+  const counts = new Map<PermissionMode, number>()
+  for (const row of rows) counts.set(row.mode, (counts.get(row.mode) ?? 0) + 1)
+  if (counts.size === 1) return w('permissions.allSame', { count: rows.length, mode: modeName(rows[0]!.mode) })
+  const parts = [...counts].map(([mode, count]) => w('permissions.some', { count, mode: modeName(mode) }))
+  return w('permissions.mixed', { count: rows.length, parts: parts.join(w('listSeparator')) })
+}
 
 async function load() {
   loading.value = true
@@ -109,13 +146,9 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-.panel h2 { margin: 0 0 6px; font-size: 16px; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
-.rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: middle; }
-.rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }
-.mode { width: 180px; max-width: 100%; }
-.fixed { margin: 14px 0 0; }
-.block { margin-bottom: 12px; }
+.block { margin: 8px 0; }
+.mode { width: 148px; }
+/* Longer words: cut short, "ask the first time" and "ask every time" would read alike. */
+.mode:not(:lang(zh)):not(:lang(ja)):not(:lang(ko)) { width: 232px; }
+.mode--deny :deep(.el-select__selected-item) { color: var(--nk-danger); }
 </style>

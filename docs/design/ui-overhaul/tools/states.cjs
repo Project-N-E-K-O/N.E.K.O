@@ -39,7 +39,7 @@ const seedAll = JSON.parse(fs.readFileSync(path.join(__dirname, 'ls-seed.json'),
         await page.route((u) => u.pathname === item.url.split('?')[0], async (route) => {
           const resp = await route.fetch();
           let body = await resp.text();
-          body = body.replace('<body class="subtitle-web-host"', '<body class="subtitle-web-host" data-initial-chat-surface-mode="compact"');
+          body = body.replace(/<body class="([^"]*subtitle-web-host[^"]*)"(?![^>]*data-initial-chat-surface-mode)/, '<body class="$1" data-initial-chat-surface-mode="compact"');
           await route.fulfill({ response: resp, body });
         });
       }

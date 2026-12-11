@@ -1243,19 +1243,23 @@
             return true;
         }
 
+        if (sender === 'gemini') {
+            var cleanText = cleanMusicFromChunk(text);
+            if (!options.skipMutedLipSync) {
+                window.appMutedLipSync?.appendText(cleanText, resolvedTurnId, startNewSegment);
+            }
+        }
+
         // ---------- gemini + realistic 模式 ----------
         if (sender === 'gemini' && !isMergeMessagesEnabled()) {
             if (startNewSegment) {
                 window._realisticGeminiBuffer = '';
                 window._realisticGeminiQueue = [];
                 window._lastBubbleTime = 0;
-                window._pendingMusicCommand = '';
             }
 
-            var incoming = cleanMusicFromChunk(text);
-
             var prev = typeof window._realisticGeminiBuffer === 'string' ? window._realisticGeminiBuffer : '';
-            var combined = prev + incoming;
+            var combined = prev + cleanText;
             combined = combined.replace(/\[play_music:[^\]]*(\]|$)/g, '');
 
             // structured text detection
@@ -1287,12 +1291,10 @@
             window._realisticGeminiQueue = [];
             window._lastBubbleTime = 0;
 
-            var cleanNewText = cleanMusicFromChunk(text);
-
-            if (cleanNewText.trim() && host) {
+            if (cleanText.trim() && host) {
                 var msgId = nextReactMessageId('assistant');
                 var timeStr = getCurrentTimeString();
-                var msg = buildMessage(msgId, 'assistant', getCurrentAssistantName(), timeStr, cleanNewText, 'streaming');
+                var msg = buildMessage(msgId, 'assistant', getCurrentAssistantName(), timeStr, cleanText, 'streaming');
                 var preparedMergeNew = null;
                 if (msg) {
                     _applySpokenStreamTextToMessageObject(msg);
@@ -1314,8 +1316,6 @@
 
         // ---------- gemini + merge 模式 + 段内续写 ----------
         } else if (sender === 'gemini' && isMergeMessagesEnabled()) {
-            var cleanText = cleanMusicFromChunk(text);
-
             // 场景 A: 本段尚无气泡（每个 startNewSegment 都已把
             // currentTurnGeminiBubbles 清空 + currentGeminiMessage 置 null，
             // 所以两个判断等价；保留 length===0 作为主条件与历史代码对齐）。

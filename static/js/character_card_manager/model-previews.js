@@ -969,7 +969,7 @@ function updateCardPreview() {
 
         // 创建属性行
         const row = document.createElement('div');
-        row.style.cssText = `color: #000; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1.5px solid #d5efff; word-wrap: break-word; overflow-wrap: break-word; max-width: 100%;`;
+        row.className = 'card-prop-row';
 
         // 格式化值
         let displayValue = '';
@@ -987,14 +987,14 @@ function updateCardPreview() {
             displayValue = String(value);
         }
 
-        // 构建HTML - 使用黑色文字，添加自动换行
-        row.innerHTML = '<strong style="color: #000;">' + escapeHtml(key) + ':</strong> <span style="font-weight: normal; color: #000; word-wrap: break-word; overflow-wrap: break-word; display: inline-block; max-width: 100%;">' + escapeHtml(displayValue) + '</span>';
+        // 构建HTML
+        row.innerHTML = '<span class="card-prop-key">' + escapeHtml(key) + ':</span> <span class="card-prop-val">' + escapeHtml(displayValue) + '</span>';
         container.appendChild(row);
     }
 
     // 如果没有任何属性显示，显示提示
     if (container.children.length === 0) {
-        container.innerHTML = `<p style="color: #999; text-align: center;">` +
+        container.innerHTML = `<p class="card-prop-empty">` +
             (window.t ? window.t('steam.noCardProperties') : '暂无属性信息') + '</p>';
     }
 }
@@ -1544,7 +1544,7 @@ function selectPreviewImage() {
             if (file.size > maxSize) {
                 // 文件超过1MB，将提示文字变为红色
                 if (hintElement) {
-                    hintElement.style.color = 'red';
+                    hintElement.classList.add('is-error');
                 }
                 showMessage(window.t ? window.t('steam.previewImageSizeExceeded') : '预览图片大小超过1MB，请选择较小的图片', 'error');
                 // 清空文件选择
@@ -1553,7 +1553,7 @@ function selectPreviewImage() {
             } else {
                 // 文件大小符合要求，将提示文字恢复为默认色
                 if (hintElement) {
-                    hintElement.style.color = '#333';
+                    hintElement.classList.remove('is-error');
                 }
             }
 

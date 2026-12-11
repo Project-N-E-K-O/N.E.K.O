@@ -78,7 +78,15 @@ from utils.cloudsave_runtime import (
 )
 from utils.cloudsave_autocloud import get_cloudsave_manager
 from utils.config_manager import get_config_manager, reset_config_manager_cache
-from utils.storage_layout import clear_storage_layout_env, export_storage_layout_to_env, resolve_storage_layout
+from utils.storage_layout import (
+    NEKO_STORAGE_ANCHOR_ROOT_ENV,
+    NEKO_STORAGE_SELECTED_ROOT_ENV,
+    build_storage_layout,
+    clear_storage_layout_env,
+    export_storage_layout_to_env,
+    get_runtime_anchor_override,
+    resolve_storage_layout,
+)
 from utils.storage_migration import load_storage_migration, run_pending_storage_migration
 from utils.storage_policy import paths_equal
 from services.character_operation_journal import (
@@ -434,18 +442,22 @@ def _resolve_storage_layout_for_launch() -> dict:
     # explicit pairing so two local accounts do not silently share one data
     # root after the launcher clears inherited layout state.
     isolated_runtime_dir = os.environ.get(single_instance.RUNTIME_STATE_DIR_ENV, "").strip()
-    isolated_selected_root = os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip()
-    isolated_anchor_root = os.environ.get("NEKO_STORAGE_ANCHOR_ROOT", "").strip()
-    clear_storage_layout_env()
+    isolated_selected_root = os.environ.get(NEKO_STORAGE_SELECTED_ROOT_ENV, "").strip()
+    isolated_layout = None
     if isolated_runtime_dir and isolated_selected_root:
-        isolated_anchor_root = isolated_anchor_root or isolated_selected_root
-        export_storage_layout_to_env(
-            {
-                "selected_root": isolated_selected_root,
-                "anchor_root": isolated_anchor_root,
-                "cloudsave_root": str(Path(isolated_anchor_root) / "cloudsave"),
-            }
+        # Resolve the inherited state anchor before clearing the layout used to validate it.
+        policy_anchor = os.environ.get(NEKO_STORAGE_ANCHOR_ROOT_ENV, "").strip() or isolated_selected_root
+        isolated_layout = build_storage_layout(
+            selected_root=isolated_selected_root,
+            anchor_root=get_runtime_anchor_override() or policy_anchor,
+            policy_anchor_root=policy_anchor,
+            source="isolated_runtime",
         )
+    clear_storage_layout_env()
+    anchor_kwargs = {}
+    if isolated_layout is not None:
+        export_storage_layout_to_env(isolated_layout)
+        anchor_kwargs["anchor_root"] = isolated_layout["anchor_root"]
     reset_config_manager_cache()
     config_manager = get_config_manager(APP_NAME, migrate=False)
 
@@ -454,10 +466,7 @@ def _resolve_storage_layout_for_launch() -> dict:
     _recover_interrupted_character_operations(config_manager)
 
     try:
-        migration_result = run_pending_storage_migration(
-            config_manager,
-            **({"anchor_root": isolated_anchor_root} if isolated_runtime_dir and isolated_selected_root else {}),
-        )
+        migration_result = run_pending_storage_migration(config_manager, **anchor_kwargs)
     except Exception as exc:
         print(f"[Launcher] Warning: pending storage migration processing failed: {exc}", flush=True)
         migration_result = {
@@ -471,26 +480,20 @@ def _resolve_storage_layout_for_launch() -> dict:
     _carry_character_operation_journals(
         resolved_config_manager,
         migration_result,
-        **({"anchor_root": isolated_anchor_root} if isolated_runtime_dir and isolated_selected_root else {}),
+        **anchor_kwargs,
     )
-    if isolated_runtime_dir and isolated_selected_root:
+    if isolated_layout is not None:
         # The inherited selected-root override intentionally pins an isolated instance,
         # but a migration completed above has just committed a newer selected root.  The
         # cached manager still reflects the old override, so prefer the authoritative
-        # migration target for this launch while retaining the instance's policy anchor.
+        # migration target for this launch while retaining both anchors.
         committed_target = (
             str(migration_result.get("target_root") or "").strip()
             if migration_result.get("completed") is True
             else ""
         )
         selected_root = Path(committed_target or resolved_config_manager.app_docs_dir).resolve(strict=False)
-        anchor_root = Path(isolated_anchor_root or resolved_config_manager.anchor_root).resolve(strict=False)
-        layout = {
-            "selected_root": str(selected_root),
-            "anchor_root": str(anchor_root),
-            "cloudsave_root": str(anchor_root / "cloudsave"),
-            "source": "isolated_runtime",
-        }
+        layout = {**isolated_layout, "selected_root": str(selected_root)}
     else:
         layout = resolve_storage_layout(resolved_config_manager)
     export_storage_layout_to_env(layout)

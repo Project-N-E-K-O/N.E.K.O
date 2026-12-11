@@ -756,14 +756,14 @@ async def test_final_swap_passive_prime_failure_aborts_pending_session():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("is_gemini", [False, True])
+@pytest.mark.parametrize("separate_passive_prime", [True, False])
 async def test_final_swap_native_media_retraction_before_text_aborts_pending(
-    is_gemini,
+    separate_passive_prime,
 ):
     mgr = _make_swap_manager()
     old_session = _FakeSession("old")
     new_session = _make_fake_realtime_session("pending")
-    new_session._is_gemini = is_gemini
+    new_session.supports_separate_passive_swap_prime = lambda: separate_passive_prime
     mgr.session = old_session
     mgr.pending_session = new_session
     mgr.is_hot_swap_imminent = True
@@ -776,7 +776,7 @@ async def test_final_swap_native_media_retraction_before_text_aborts_pending(
     mgr._stage_passive_callback_media = AsyncMock(return_value={
         "safe_to_continue": True,
         "native_prefix_committed": True,
-        "native_rejection_pending": not is_gemini,
+        "native_rejection_pending": separate_passive_prime,
         "rejected": False,
     })
     mgr._render_claimed_passive_callbacks_for_swap_prime = MagicMock(
@@ -1626,7 +1626,9 @@ async def test_passive_native_rejection_retires_replacement_before_callback_ack(
     new_session = OmniRealtimeClient.__new__(OmniRealtimeClient)
     new_session.ws = object()
     new_session._fatal_error_occurred = False
-    new_session._is_gemini = False
+    new_session.supports_separate_passive_swap_prime = lambda: True
+    new_session.supports_async_native_image_rejection = lambda: True
+    new_session.uses_websocket_native_image_delivery = lambda: False
     new_session._session_update_ack_waiters = []
     new_session.get_multimodal_turn_delivery = MagicMock(
         return_value=MultimodalTurnDelivery.DIRECT_ATOMIC
@@ -1719,7 +1721,9 @@ async def test_passive_native_rejection_preserves_concurrent_session_takeover(
     new_session = OmniRealtimeClient.__new__(OmniRealtimeClient)
     new_session.ws = object()
     new_session._fatal_error_occurred = False
-    new_session._is_gemini = False
+    new_session.supports_separate_passive_swap_prime = lambda: True
+    new_session.supports_async_native_image_rejection = lambda: True
+    new_session.uses_websocket_native_image_delivery = lambda: False
     new_session._session_update_ack_waiters = []
     new_session.get_multimodal_turn_delivery = MagicMock(
         return_value=MultimodalTurnDelivery.DIRECT_ATOMIC
@@ -1820,7 +1824,9 @@ async def test_passive_native_session_update_ack_commits_callback():
     new_session = OmniRealtimeClient.__new__(OmniRealtimeClient)
     new_session.ws = object()
     new_session._fatal_error_occurred = False
-    new_session._is_gemini = False
+    new_session.supports_separate_passive_swap_prime = lambda: True
+    new_session.supports_async_native_image_rejection = lambda: True
+    new_session.uses_websocket_native_image_delivery = lambda: False
     new_session._session_update_ack_waiters = []
     new_session.instructions = "initial instructions"
     new_session.closed = False
@@ -1900,7 +1906,9 @@ async def test_settled_media_barrier_releases_image_rejection_handlers():
     mgr = _make_swap_manager()
     old_session = _FakeSession("old")
     new_session = _make_fake_realtime_session("pending")
-    new_session._is_gemini = False
+    new_session.supports_separate_passive_swap_prime = lambda: True
+    new_session.supports_async_native_image_rejection = lambda: True
+    new_session.uses_websocket_native_image_delivery = lambda: False
     new_session._inject_rejection_handlers = {}
     new_session.instructions = "prompt"
     _ack_waiters = []

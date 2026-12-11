@@ -54,6 +54,10 @@ class ChatSyncScheduler:
             if 'last_success' not in {row[1] for row in conn.execute('PRAGMA table_info(scheduler_tasks)')}:
                 # Existing attempts are not evidence of a successful sync.
                 conn.execute('ALTER TABLE scheduler_tasks ADD COLUMN last_success INTEGER')
+            # Older consent polls could permanently block a generation on a stale role name.
+            conn.execute("UPDATE scheduler_tasks SET blocked_generation=NULL,blocked_session=NULL "
+                         "WHERE channel='profile_sharing' AND last_error='chat_sync_character_not_found' "
+                         "AND blocked_generation IS NOT NULL")
 
     def _connect(self):
         """Persist admission before HTTP; a killed process cannot erase its gate."""
@@ -64,7 +68,7 @@ class ChatSyncScheduler:
 
     def request_check(self, domain, channel, *, verified_login=None) -> None:
         """Coalesce hints; a fresh subscription may repair a local login pause."""
-        if channel not in {"pull", "profile", "model", "long_term"}:
+        if channel not in {"pull", "profile", "model", "long_term", "profile_sharing"}:
             raise ValueError("invalid_chat_sync_channel")
         with closing(self._connect()) as conn, conn:
             conn.execute("INSERT OR IGNORE INTO scheduler_tasks(domain,channel) VALUES (?,?)", (domain, channel))
@@ -114,7 +118,7 @@ class ChatSyncScheduler:
                 # schema/integrity errors require explicit re-enabling instead.
                 if task["blocked_session"] is None or task["blocked_session"] == session:
                     return False
-            if channel in {"pull", "profile", "model", "long_term"} and not manual and now < task["due_at"]:
+            if channel in {"pull", "profile", "model", "long_term", "profile_sharing"} and not manual and now < task["due_at"]:
                 return False
         return True
 
@@ -136,7 +140,7 @@ class ChatSyncScheduler:
             conn.execute("UPDATE scheduler_tasks SET last_attempt=?,retry_at=? WHERE domain=? AND channel=?", (
                 now, now + RETRY_BASE_MS, domain, channel,
             ))
-            if channel in {"pull", "profile", "model", "long_term"}:
+            if channel in {"pull", "profile", "model", "long_term", "profile_sharing"}:
                 # The next periodic poll survives a restart.
                 conn.execute("UPDATE scheduler_tasks SET due_at=MAX(due_at,?) WHERE domain=? AND channel=?", (
                     now + PULL_INTERVAL_MS, domain, channel,

@@ -112,10 +112,6 @@ INTERNAL_SENSITIVE_ENV_NAMES: frozenset[str] = frozenset(
         "NEKO_INSTANCE_ID",
         "NEKO_INSTANCE_ACCESS_KEY",
         "NEKO_OWNER_START_TOKEN",
-        "NEKO_MONITOR_TOKEN",
-        "NEKO_MONITOR_VIEWER_TOKEN",
-        "MONITOR_TOKEN",
-        "MONITOR_VIEWER_TOKEN",
         "NEKO_RUN_TOKEN_SECRET",
         "NEKO_SURVEY_HMAC_SECRET",
         "NEKO_TELEMETRY_HMAC_SECRET",
@@ -125,6 +121,10 @@ INTERNAL_SENSITIVE_ENV_NAMES: frozenset[str] = frozenset(
         "VISIT_DEV_LIVEKIT_API_KEY",
         "VISIT_DEV_LIVEKIT_SECRET",
         "VISIT_DEV_KEYFILE",
+        # Legacy monitor tokens retained so stale entries in old .env files are
+        # still scrubbed before spawning subprocesses.
+        "MONITOR_TOKEN",
+        "MONITOR_VIEWER_TOKEN",
         "NEKOPOWER_DSH_ENDPOINT_TOKEN",
         "ANTIGRAVITY_CSRF_TOKEN",
     }

@@ -11,8 +11,9 @@ import type {
   BoardAsk, CommissionRow, McpView, RoleModelsView, SessionUsage, TranscriptEntry, UsageLimit,
 } from '@/api/console'
 import Commissions from '@/views/CommissionList.vue'
-import McpTools from '@/views/McpTools.vue'
+import { elSelect } from '@/components/console/elSelectTesting'
 import AskBox from './AskBox.vue'
+import McpCard from './McpCard.vue'
 import RoleModelsTab from './RoleModelsTab.vue'
 import UsageLimitCard from './UsageLimitCard.vue'
 import { askFacts, askLines, askSummary, askWarning, askWhole } from './ask'
@@ -68,6 +69,10 @@ async function choose(select: Element | null, value: string) {
   expect(select).toBeTruthy()
   ;(select as HTMLSelectElement).value = value
   select!.dispatchEvent(new Event('change', { bubbles: true }))
+  await flush()
+}
+async function pick(select: string, value: string) {
+  elSelect(select).choose(value)
   await flush()
 }
 async function type(testId: string, value: string) {
@@ -485,9 +490,7 @@ const roles = (over: Partial<RoleModelsView> = {}): RoleModelsView => ({
   slots_error: null,
   ...over,
 })
-const options = (preset: string) => [...document.querySelectorAll(`[data-setting="${preset}"] option`)].map(option => [
-  (option as HTMLOptionElement).value, option.textContent?.trim(),
-])
+const options = (preset: string) => elSelect(`[data-setting="${preset}"]`).options
 
 describe('the model of each kind of familiar', () => {
   it('offers whatever slots the host lists, the default, and following the starter only where one can', async () => {
@@ -504,7 +507,7 @@ describe('the model of each kind of familiar', () => {
     expect(options('scout')[1]).toEqual(['inherit', words.roles.inherit])
     // A slot that is set and gone is still named, so that what is set can be read.
     expect(options('scout').at(-1)).toEqual(['slot_gone', words.roles.goneSlot])
-    expect((document.querySelector('[data-setting="scout"]') as HTMLSelectElement).value).toBe('slot_gone')
+    expect(elSelect('[data-setting="scout"]').value).toBe('slot_gone')
 
     expect(document.querySelector('[data-effect="boss"]')?.textContent).toContain('agent-model')
     expect(document.querySelector('[data-effect="boss"]')?.textContent).toContain(words.roles.free)
@@ -536,18 +539,18 @@ describe('the model of each kind of familiar', () => {
     const next = roles()
     next.presets[0].setting = 'slot_own'
     api.setRoleModel.mockResolvedValueOnce(next)
-    await choose(document.querySelector('[data-setting="boss"]'), 'slot_own')
+    await pick('[data-setting="boss"]', 'slot_own')
     expect(api.setRoleModel).toHaveBeenCalledWith('boss', 'slot_own')
-    expect((document.querySelector('[data-setting="boss"]') as HTMLSelectElement).value).toBe('slot_own')
+    expect(elSelect('[data-setting="boss"]').value).toBe('slot_own')
     // Its default is no slot: asked for as nothing.
     api.setRoleModel.mockResolvedValueOnce(roles())
-    await choose(document.querySelector('[data-setting="boss"]'), '')
+    await pick('[data-setting="boss"]', '')
     expect(api.setRoleModel).toHaveBeenLastCalledWith('boss', null)
 
     api.setRoleModel.mockRejectedValueOnce(refused('capability_missing'))
-    await choose(document.querySelector('[data-setting="boss"]'), 'slot_premium')
+    await pick('[data-setting="boss"]', 'slot_premium')
     expect(byTest('roles-error')?.textContent).toContain(words.errors.capability_missing)
-    expect((document.querySelector('[data-setting="boss"]') as HTMLSelectElement).value).toBe('')
+    expect(elSelect('[data-setting="boss"]').value).toBe('')
     // What is shown was read anew: the slots may be others by now.
     expect(api.getRoleModels).toHaveBeenCalledTimes(2)
   })
@@ -574,8 +577,9 @@ describe('the usage limit', () => {
     const amount = byTest('limit-amount') as HTMLInputElement
     // English counts in thousands: five million tokens is five thousand of them.
     expect(amount.value).toBe('5000')
-    expect((byTest('limit-save') as HTMLButtonElement).disabled).toBe(true)
-    expect((byTest('limit-default') as HTMLButtonElement).disabled).toBe(true)
+    // Nothing to save and nothing set: neither is offered yet.
+    expect(byTest('limit-save')).toBeNull()
+    expect(byTest('limit-default')).toBeNull()
     expect(byTest('usage-limit')?.textContent).toContain(
       words.limit.range.replace('{min}', '500').replace('{max}', '50000').replace('{default}', '5000'),
     )
@@ -601,7 +605,7 @@ describe('the usage limit', () => {
     language!.value = 'zh-CN'
     await flush()
     expect(amount.value).toBe('500')
-    expect((byTest('limit-save') as HTMLButtonElement).disabled).toBe(true)
+    expect(byTest('limit-save')).toBeNull()
     // What was typed and not saved yet is turned as well, and saved as the tokens it meant.
     await type('limit-amount', '80')
     language!.value = 'en-US'
@@ -618,11 +622,11 @@ describe('the usage limit', () => {
     await mount(UsageLimitCard)
     const amount = byTest('limit-amount') as HTMLInputElement
     expect(amount.value).toBe('5000.001')
-    expect((byTest('limit-save') as HTMLButtonElement).disabled).toBe(true)
+    expect(byTest('limit-save')).toBeNull()
     language!.value = 'zh-CN'
     await flush()
     expect(amount.value).toBe('500.0001')
-    expect((byTest('limit-save') as HTMLButtonElement).disabled).toBe(true)
+    expect(byTest('limit-save')).toBeNull()
     // Typed in one unit and saved in the other: the tokens that were typed.
     await type('limit-amount', '123.4567')
     language!.value = 'en-US'
@@ -676,7 +680,7 @@ describe('the usage limit', () => {
     expect((byTest('limit-amount') as HTMLInputElement).value).toBe('3')
     // Nothing typed is no number to save.
     await type('limit-amount', '')
-    expect((byTest('limit-save') as HTMLButtonElement).disabled).toBe(true)
+    expect(byTest('limit-save')).toBeNull()
   })
 })
 
@@ -692,70 +696,80 @@ const mcp = (over: Partial<McpView> = {}): McpView => ({
 describe('the MCP tools', () => {
   it('lists the servers with their tools and how each is set, and sets one on its own', async () => {
     api.getMcp.mockResolvedValue(mcp())
-    await mount(McpTools)
+    await mount(McpCard)
     const notes = document.querySelector('[data-mcp="notes"]')
     expect(notes?.textContent).toContain('search')
     expect(notes?.textContent).toContain(words.mcp.denied)
-    expect((document.querySelector('[data-server="notes"]') as HTMLSelectElement).value).toBe('deny')
+    expect(elSelect('[data-server="notes"]').value).toBe('deny')
+    // The tools are listed when asked for.
+    const tools = notes?.querySelector('ul') as HTMLElement
+    expect(tools.hidden).toBe(true)
+    await click(notes?.querySelector('[data-mcp-list="notes"]'))
+    expect(tools.hidden).toBe(false)
     const calendar = document.querySelector('[data-mcp="calendar"]')?.textContent ?? ''
     expect(calendar).toContain(words.mcp.follows.replace('{mode}', words.runtime.permissions.modes.first_ask))
     expect(byTest('mcp-notice')).toBeNull()
 
     api.setMcpPermission.mockResolvedValueOnce(mcp({ version: 5 }))
-    await choose(document.querySelector('[data-server="calendar"]'), 'allow')
+    await pick('[data-server="calendar"]', 'allow')
     expect(api.setMcpPermission).toHaveBeenCalledWith('calendar', 'allow', 4)
     // All of them at once is no server's name; the version is the one just read.
     api.setMcpPermission.mockResolvedValueOnce(mcp({ version: 6 }))
-    await choose(document.querySelector('[data-server=""]'), 'always_ask')
+    await pick('[data-server=""]', 'always_ask')
     expect(api.setMcpPermission).toHaveBeenLastCalledWith(null, 'always_ask', 5)
-    await click(byTest('mcp-configure'))
-    expect(push).toHaveBeenCalledWith('/plugins/mcp_adapter')
+    expect(byTest('mcp-configure')?.getAttribute('to')).toBe('/plugins/mcp_adapter')
   })
 
   it('reads anew when a change was made on an older view, and says what went wrong', async () => {
     api.getMcp.mockResolvedValue(mcp())
-    await mount(McpTools)
+    await mount(McpCard)
     api.setMcpPermission.mockRejectedValueOnce(refused('stale', 409))
-    await choose(document.querySelector('[data-server="notes"]'), 'allow')
+    await pick('[data-server="notes"]', 'allow')
     expect(byTest('mcp-error')?.textContent).toContain(words.errors.stale)
     expect(api.getMcp).toHaveBeenCalledTimes(2)
-    expect((document.querySelector('[data-server="notes"]') as HTMLSelectElement).value).toBe('deny')
+    expect(elSelect('[data-server="notes"]').value).toBe('deny')
   })
 
   it('shows a server as it is still set when the change did not reach the service at all', async () => {
     api.getMcp.mockResolvedValue(mcp())
-    await mount(McpTools)
-    const notes = () => document.querySelector('[data-server="notes"]') as HTMLSelectElement
+    await mount(McpCard)
+    const notes = () => elSelect('[data-server="notes"]')
     // No answer with a code: the service is not there. Read anew, which works again by then.
     api.setMcpPermission.mockRejectedValueOnce(new Error('Network Error'))
-    await choose(notes(), 'allow')
+    await pick('[data-server="notes"]', 'allow')
     expect(api.getMcp).toHaveBeenCalledTimes(2)
     expect(notes().value).toBe('deny')
     expect(document.querySelector('.el-alert')).toBeTruthy()
     // Nor can it be read anew: what is shown is still what was read last, not what was picked.
     api.setMcpPermission.mockRejectedValueOnce(new Error('Network Error'))
     api.getMcp.mockRejectedValueOnce(new Error('Network Error'))
-    await choose(notes(), 'allow')
+    await pick('[data-server="notes"]', 'allow')
     expect(notes().value).toBe('deny')
     expect(document.querySelector('.el-alert')).toBeTruthy()
   })
 
   it('says why no tool is on offer, and lets nothing be set while the permission file cannot be read', async () => {
     api.getMcp.mockResolvedValueOnce(mcp({ adapter: 'missing', servers: [] }))
-    await mount(McpTools)
+    await mount(McpCard)
     expect(byTest('mcp-notice')?.textContent).toContain(words.mcp.adapterMissing)
-    expect(byTest('mcp-empty')).toBeTruthy()
+    // Why there is none is said once, not next to "none connected".
+    expect(byTest('mcp-empty')).toBeNull()
+    cleanup?.()
+    api.getMcp.mockResolvedValueOnce(mcp({ servers: [] }))
+    await mount(McpCard)
+    expect(byTest('mcp-notice')).toBeNull()
+    expect(byTest('mcp-empty')?.textContent).toContain(words.mcp.empty)
     cleanup?.()
     api.getMcp.mockResolvedValueOnce(mcp({ adapter: 'stopped' }))
-    await mount(McpTools)
+    await mount(McpCard)
     expect(byTest('mcp-notice')?.textContent).toContain(words.mcp.adapterStopped)
     cleanup?.()
     // Switched off outweighs the rest: that is why nothing is there.
     api.getMcp.mockResolvedValueOnce(mcp({ plugins_on: false, adapter: 'missing', unreadable: true }))
-    await mount(McpTools)
+    await mount(McpCard)
     expect(byTest('mcp-notice')?.textContent).toContain(words.mcp.pluginsOff)
     expect(byTest('mcp-unreadable')).toBeTruthy()
-    expect((document.querySelector('[data-server="notes"]') as HTMLSelectElement).disabled).toBe(true)
+    expect(elSelect('[data-server="notes"]').disabled).toBe(true)
   })
 })
 

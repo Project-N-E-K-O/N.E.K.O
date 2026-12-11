@@ -475,6 +475,7 @@ class NumericV2Actor:
         transition_source: Mapping[str, Any] | None = None,
         source_delivery_task: Mapping[str, Any] | None = None,
         draft_provenance_sink: dict[str, Any] | None = None,
+        blocked_player_handoffs: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, Any]:
         if draft_provenance_sink is not None:
             draft_provenance_sink.clear()
@@ -597,6 +598,7 @@ class NumericV2Actor:
                 departure_attempt_observed=departure_attempt_observed,
                 transition_source=transition_source,
                 source_delivery_task=source_delivery_task,
+                blocked_player_handoffs=blocked_player_handoffs,
             ),
             transition_required=route_changed,
             transition_tail_only=transition_source is not None,

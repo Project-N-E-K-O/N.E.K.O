@@ -81,6 +81,7 @@ def install_voice_popover_harness(
         '<button id="outside-target" '
         'style="position:fixed;left:700px;top:500px;width:80px;height:40px">'
         "outside</button>"
+        '<button id="screenButton" hidden></button>'
     )
 
     harness = r"""
@@ -235,16 +236,15 @@ def install_voice_popover_harness(
         }
     }
     function ensureMicPopupScrollbarStyle() {}
-    function attachTransientMicPopupScrollbar() { return () => {}; }
+    // Sharing state is the hidden #screenButton's .active class in production;
+    // tests flip either that class (the panel watches it) or __screenActive.
     window.__screenToggleCalls = 0;
-    function isScreenShareActive() { return !!window.__screenActive; }
-    function createScreenShareToggleButton() {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.nekoScreenShareAction = 'toggle';
-        button.addEventListener('click', () => { window.__screenToggleCalls += 1; });
-        return button;
+    function screenButton() { return document.getElementById('screenButton'); }
+    function isScreenShareActive() {
+        return !!window.__screenActive
+            || !!screenButton()?.classList.contains('active');
     }
+    async function toggleScreenSharingFromPanel() { window.__screenToggleCalls += 1; }
     let deferScreenSources = false;
     const screenSourceResolvers = [];
     // 可选的桌面来源桥（desktop_bridge=True）：复用缓存的屏幕面板前会用它
@@ -401,10 +401,6 @@ def install_voice_popover_harness(
         ),
         actionRow: (key) => document.querySelector(
             '[data-neko-mic-main-action-row="' + key + '"]'
-        ),
-        screenToggle: () => document.querySelector(
-            '[data-neko-mic-main-action-row="screen"] '
-            + '[data-neko-screen-share-action="toggle"]'
         ),
         panel: (key) => document.querySelector(
             '.neko-mic-subwindow[data-neko-mic-action-key="' + key + '"]'

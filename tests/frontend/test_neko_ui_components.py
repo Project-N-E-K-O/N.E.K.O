@@ -1274,6 +1274,47 @@ def test_marquee_keeps_long_text_on_one_line_and_scrolls_it_only_while_its_row_i
     assert after_update["scrolling"] == "true" and after_update["oneLine"] is True
 
 
+@pytest.mark.frontend
+def test_marquee_text_is_never_a_scroll_container_even_when_the_caller_sets_overflow_hidden(page: Page) -> None:
+    # The voice panel builds its sub-label with an inline overflow: hidden. A scroll container whose
+    # text only changes text-indent is not repainted by Chrome until its scrollable range changes, so
+    # the label twitched in place for about a second before it started to scroll. The marquee must
+    # stay a clip (not a scroll container) whatever the caller wrote on the element.
+    _install(page)
+    page.evaluate(
+        """() => {
+            const row = document.createElement('div');
+            row.id = 'legacy-row';
+            row.style.cssText = 'width:160px;padding:8px;font:12px/1.35 sans-serif';
+            const text = document.createElement('span');
+            text.style.cssText = 'display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+            text.textContent = 'Microphone (2- Yeti Stereo Microphone)';
+            row.appendChild(text);
+            document.getElementById('host').appendChild(row);
+            NekoUI.attachMarquee(text, row);
+            window.__legacy = text;
+        }"""
+    )
+    read = """() => {
+        const text = window.__legacy;
+        const style = getComputedStyle(text);
+        text.scrollLeft = 8;
+        const scrolled = text.scrollLeft;
+        text.scrollLeft = 0;
+        return { x: style.overflowX, y: style.overflowY, scrolled };
+    }"""
+    idle = page.evaluate(read)
+    page.hover("#legacy-row")
+    page.wait_for_timeout(200)
+    hovered = page.evaluate(read)
+    scrolling = page.evaluate("() => window.__legacy.getAttribute('data-nk-marquee')")
+
+    assert scrolling == "true"
+    for state in (idle, hovered):
+        # A scroll container would accept a programmatic scrollLeft; a clip ignores it.
+        assert state == {"x": "clip", "y": "visible", "scrolled": 0}
+
+
 SELECT_SETUP = """(value) => {
     window.__picked = [];
     window.__select = NekoUI.createSelect({
@@ -2718,6 +2759,199 @@ def test_legacy_switches_and_check_boxes_get_the_same_moment_when_the_user_flips
     assert seen == 0
 
 
+# --- A control that stops being lit ends its moment there and then --------------------------------
+# The moment (is-just-lit) paints the lit fill over the control whatever state it is in. Picking the
+# other option of a pair, or another section, while the first one was still lighting up left the first
+# one with the lit fill under the ink of an unpicked control until its animation ran out, and then the
+# fill went in one frame. A switch flipped back off kept spreading its fill by day the same way.
+
+UNLIT_PAIR_SETUP = """(kind) => {
+    const host = document.getElementById('host');
+    if (kind === 'seg') {
+        // A segmented choice marking the picked one with aria-pressed; the library lights it on click.
+        host.innerHTML = '<div class="nk-seg"><button type="button" aria-pressed="false">A</button>'
+            + '<button type="button" aria-pressed="false">B</button></div>';
+        const seg = host.firstElementChild;
+        seg.addEventListener('click', (event) => {
+            const picked = event.target.closest('button');
+            seg.querySelectorAll('button').forEach((button) => button.setAttribute('aria-pressed', String(button === picked)));
+        });
+        [window.__first, window.__second] = seg.children;
+        window.__pick = (button) => button.click();
+    } else if (kind === 'tabs') {
+        // The voice clone page: tabs inside .nk-seg, marked with the active class and aria-selected.
+        host.innerHTML = '<div class="nk-seg" role="tablist">'
+            + '<button type="button" role="tab" class="active" aria-selected="true">A</button>'
+            + '<button type="button" role="tab" aria-selected="false">B</button></div>';
+        const seg = host.firstElementChild;
+        seg.addEventListener('click', (event) => {
+            const picked = event.target.closest('button');
+            seg.querySelectorAll('button').forEach((button) => {
+                button.classList.toggle('active', button === picked);
+                button.setAttribute('aria-selected', button === picked ? 'true' : 'false');
+            });
+        });
+        [window.__second, window.__first] = seg.children;
+        window.__pick = (button) => button.click();
+    } else {
+        // The settings window's section list: the current one carries aria-current and is lit by hand.
+        host.innerHTML = '<nav><button type="button">A</button><button type="button">B</button></nav>';
+        const nav = host.firstElementChild;
+        [window.__first, window.__second] = nav.children;
+        window.__pick = (button) => {
+            Array.from(nav.children).forEach((item) => item.toggleAttribute('aria-current', false));
+            button.setAttribute('aria-current', 'page');
+            NekoUI.flash(button);
+        };
+    }
+}"""
+
+UNLIT_PAIR_RUN = """async () => {
+    const first = window.__first;
+    const second = window.__second;
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    const read = () => ({
+        first: first.classList.contains('is-just-lit'),
+        image: getComputedStyle(first).backgroundImage,
+        second: second.classList.contains('is-just-lit'),
+    });
+    window.__pick(first);
+    await wait(150);
+    const litWhenLeft = first.classList.contains('is-just-lit');
+    window.__pick(second);
+    // The first frame after the second pick, then every 50 ms past the longest moment.
+    await frame();
+    const samples = [read()];
+    for (let index = 0; index < 16; index += 1) {
+        await wait(50);
+        samples.push(read());
+    }
+    return { litWhenLeft, samples };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("kind", ["seg", "tabs", "nav"])
+def test_picking_the_other_one_mid_moment_leaves_the_first_one_plain(page: Page, kind: str, dark: bool) -> None:
+    # A fresh page for each case: the library's click watcher sits on the document, which set_content clears.
+    _wide_host(page, dark=dark)
+    page.evaluate(UNLIT_PAIR_SETUP, kind)
+    result = page.evaluate(UNLIT_PAIR_RUN)
+    # The case really happens: the first one is still lighting up when the second is picked.
+    assert result["litWhenLeft"] is True
+    # The second one gets its own moment.
+    assert any(sample["second"] for sample in result["samples"])
+    # Read the plain background-image: the shorthand is serialised differently by Chromium builds.
+    assert [(sample["first"], sample["image"]) for sample in result["samples"]] == [(False, "none")] * len(result["samples"])
+
+
+UNLIT_SWITCH_RUN = """async (kind) => {
+    const host = document.getElementById('host');
+    let target;
+    let flip;
+    let flipOff;
+    if (kind === 'switch' || kind === 'switch-set-from-code') {
+        const control = NekoUI.createSwitch({ checked: false });
+        host.appendChild(control.element);
+        target = control.input;
+        flip = () => target.click();
+        // Turned back off by the page (a save that failed, say): no change event, no attribute.
+        if (kind === 'switch-set-from-code') flipOff = () => control.setChecked(false);
+    } else {
+        // A legacy switch row: its own click handler flips aria-checked on the shim.
+        host.innerHTML = '<div class="nk-toggle-row" id="row"><label>Row</label>'
+            + '<div class="nk-switch-shim" id="shim" aria-checked="false"><div></div></div></div>';
+        target = document.getElementById('shim');
+        const row = document.getElementById('row');
+        row.addEventListener('click', () => {
+            target.setAttribute('aria-checked', target.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+        });
+        flip = () => row.click();
+    }
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    const read = () => ({
+        lit: target.classList.contains('is-just-lit'),
+        // How far the lit fill reaches across the groove (0 to 1).
+        fill: parseFloat(getComputedStyle(target).getPropertyValue('--nk-wash')),
+    });
+    flip();
+    await wait(150);
+    const litWhenOff = target.classList.contains('is-just-lit');
+    (flipOff || flip)();
+    await frame();
+    const samples = [read()];
+    for (let index = 0; index < 16; index += 1) {
+        await wait(50);
+        samples.push(read());
+    }
+    return { litWhenOff, samples };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("kind", ["switch", "switch-set-from-code", "shim"])
+def test_a_switch_flipped_back_off_mid_moment_stops_lighting_up(page: Page, kind: str, dark: bool) -> None:
+    _wide_host(page, dark=dark)
+    page.add_style_tag(path=str(AVATAR_MENU_CSS))
+    result = page.evaluate(UNLIT_SWITCH_RUN, kind)
+    samples = result["samples"]
+    assert result["litWhenOff"] is True
+    assert [sample["lit"] for sample in samples] == [False] * len(samples)
+    # The fill only goes back from where it was; by day it used to keep spreading to the end first.
+    fills = [sample["fill"] for sample in samples]
+    assert all(later <= earlier + 1e-6 for earlier, later in zip(fills, fills[1:])), fills
+    assert fills[-1] == 0
+
+
+@pytest.mark.frontend
+def test_only_losing_the_lit_state_ends_a_moment(page: Page) -> None:
+    _wide_host(page)
+    result = page.evaluate(
+        """async () => {
+            const host = document.getElementById('host');
+            host.innerHTML = '<nav><button type="button" id="a">A</button><button type="button" id="b">B</button></nav>';
+            const a = document.getElementById('a');
+            const show = (button) => {
+                // What the settings window does on every show: all off, then the current one back on.
+                host.querySelectorAll('nav button').forEach((item) => item.toggleAttribute('aria-current', false));
+                button.setAttribute('aria-current', 'page');
+            };
+            const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+            show(a);
+            NekoUI.flash(a);
+            await wait(100);
+            show(a);
+            await frame();
+            const stillLit = a.classList.contains('is-just-lit');
+            // Unticking a box mid-moment is its own moment (the paw lifts), not the end of one.
+            const check = NekoUI.createCheck({ title: 'Topic', checked: false });
+            host.appendChild(check.element);
+            const mark = check.element.querySelector('.nk-pawmark');
+            const marks = () => ['is-just-lit', 'is-just-unlit'].filter((name) => mark.classList.contains(name));
+            check.input.click();
+            await wait(150);
+            check.input.click();
+            // The page syncing the state it just saved: the paw keeps lifting.
+            check.setChecked(false);
+            await frame();
+            const unticked = marks();
+            await wait(900);
+            // Unticked by the page mid-moment: the stamp stops there.
+            check.input.click();
+            await wait(150);
+            check.setChecked(false);
+            const setFromCode = marks();
+            return { stillLit, unticked, setFromCode };
+        }"""
+    )
+    assert result == {"stillLit": True, "unticked": ["is-just-unlit"], "setFromCode": []}
+
+
 @pytest.mark.frontend
 def test_the_day_paw_is_white_with_a_soft_shadow_under_it_and_the_night_paw_has_none(page: Page) -> None:
     read = """() => {
@@ -2845,3 +3079,146 @@ def test_hover_brightens_without_moving_and_press_does_not_reshape(page: Page) -
     assert hovered == {"transform": "none", "filter": "brightness(1.06)", "radius": "20px"}
     assert pressed["transform"] == "matrix(0.97, 0, 0, 0.97, 0, 0)"
     assert pressed["radius"] == "20px"
+
+
+# Mirrors the global rules in static/css/dark-mode.css that a multi-line text box must beat.
+LEGACY_GLOBAL_TEXTAREA_CSS = """
+[data-theme="dark"] textarea:focus-visible { outline: 2px solid #4aa3df; box-shadow: 0 0 0 4px rgba(74, 163, 223, 0.25); }
+[data-theme="dark"] .modal-input { background: #1a1a1a; color: #e0e0e0; border-color: #777; }
+[data-theme="dark"] .modal-input:focus { border-color: #4aa3df; box-shadow: 0 0 0 3px rgba(74, 163, 223, 0.15); }
+"""
+
+
+@pytest.mark.frontend
+def test_text_area_follows_its_text_and_reports_only_user_edits(page: Page) -> None:
+    _install(page)
+    page.evaluate(
+        """() => {
+            window.__inputs = [];
+            window.__commits = [];
+            const control = NekoUI.createTextArea({
+                value: 'one line',
+                ariaLabel: 'Intro',
+                placeholder: 'A few words',
+                onInput: (value) => window.__inputs.push(value),
+                onCommit: (value) => window.__commits.push(value),
+            });
+            control.input.id = 'probe';
+            window.__control = control;
+            document.getElementById('host').appendChild(control.element);
+        }"""
+    )
+    read = """() => {
+        const node = document.getElementById('probe');
+        const cs = getComputedStyle(node);
+        return {
+            height: node.getBoundingClientRect().height, lineHeight: parseFloat(cs.lineHeight),
+            maxHeight: parseFloat(cs.maxHeight), scrolls: node.scrollHeight > node.clientHeight + 1,
+        };
+    }"""
+    shape = page.evaluate(
+        """() => {
+            const node = document.getElementById('probe');
+            const cs = getComputedStyle(node);
+            return {
+                same: window.__control.element === window.__control.input, tag: node.tagName, classes: node.className,
+                rows: node.rows, label: node.getAttribute('aria-label'), placeholder: node.placeholder,
+                resize: cs.resize, radius: cs.borderTopLeftRadius, width: node.getBoundingClientRect().width,
+                grows: CSS.supports('field-sizing', 'content'),
+            };
+        }"""
+    )
+    assert shape == {
+        "same": True, "tag": "TEXTAREA", "classes": "nk-textarea", "rows": 4, "label": "Intro",
+        "placeholder": "A few words", "resize": "none", "radius": "14px", "width": 240, "grows": True,
+    }
+
+    # One line of text still gives four lines of room: 4 lines + 12px padding and 1.5px edge on each side.
+    short = page.evaluate(read)
+    assert short["height"] == pytest.approx(4 * short["lineHeight"] + 27, abs=0.6)
+    assert short["scrolls"] is False
+
+    # Set from the program: grows with the text, no callbacks.
+    page.evaluate("() => window.__control.setValue(Array.from({ length: 7 }, (_, i) => 'line ' + i).join('\\n'))")
+    medium = page.evaluate(read)
+    # (the browser snaps the height it derives from the text to whole pixels, hence the looser bound)
+    assert medium["height"] == pytest.approx(7 * medium["lineHeight"] + 27, abs=1.5)
+    assert medium["scrolls"] is False
+
+    # Past the cap it stops growing and scrolls inside instead.
+    page.evaluate("() => window.__control.setValue(Array.from({ length: 60 }, (_, i) => 'line ' + i).join('\\n'))")
+    tall = page.evaluate(read)
+    assert tall["height"] == pytest.approx(tall["maxHeight"], abs=0.6)
+    assert tall["scrolls"] is True
+    assert page.evaluate("() => [window.__inputs.length, window.__commits.length]") == [0, 0]
+
+    # A person typing: one onInput per edit, one onCommit when the caret leaves, Enter is a new line.
+    page.evaluate("() => window.__control.setValue('')")
+    page.locator("#probe").click()
+    page.keyboard.type("ab")
+    page.keyboard.press("Enter")
+    page.keyboard.type("c")
+    assert page.evaluate("() => window.__inputs") == ["a", "ab", "ab\n", "ab\nc"]
+    assert page.evaluate("() => window.__commits") == []
+    page.evaluate("() => document.getElementById('probe').blur()")
+    assert page.evaluate("() => window.__commits") == ["ab\nc"]
+    assert page.evaluate("() => window.__control.getValue()") == "ab\nc"
+
+    state = page.evaluate(
+        """() => {
+            const node = document.getElementById('probe');
+            window.__control.setInvalid(true);
+            const invalid = [node.classList.contains('is-error'), node.getAttribute('aria-invalid')];
+            window.__control.setInvalid(false);
+            const valid = [node.classList.contains('is-error'), node.getAttribute('aria-invalid')];
+            window.__control.setDisabled(true);
+            return { invalid, valid, disabled: node.disabled };
+        }"""
+    )
+    assert state == {"invalid": [True, "true"], "valid": [False, None], "disabled": True}
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+def test_text_area_keeps_its_look_under_legacy_dark_mode_rules(page: Page, dark: bool) -> None:
+    page.set_content("<main id='host' style='width:240px;padding:20px'></main>")
+    if dark:
+        page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+    # Same order as the templates: legacy global rules first, components after.
+    page.add_style_tag(content=LEGACY_GLOBAL_TEXTAREA_CSS)
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.add_script_tag(path=str(NEKO_UI))
+    # An existing text area that only gets the class (and also carries the shared dialog's input class).
+    tokens = page.evaluate(
+        """() => {
+            const node = document.createElement('textarea');
+            node.id = 'probe';
+            node.className = 'modal-input nk-textarea';
+            node.value = 'hello';
+            document.getElementById('host').appendChild(node);
+            const probe = document.createElement('div');
+            document.body.appendChild(probe);
+            const read = (name) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+            const out = { surface: read('--nk-surface-solid'), ink: read('--nk-ink'), primary: read('--nk-primary'), soft: read('--nk-primary-soft') };
+            probe.remove();
+            return out;
+        }"""
+    )
+    read = """() => {
+        const cs = getComputedStyle(document.getElementById('probe'));
+        return { bg: cs.backgroundColor, color: cs.color, edge: cs.borderTopColor, outline: cs.outlineStyle, shadow: cs.boxShadow };
+    }"""
+    rest = page.evaluate(read)
+    assert rest["bg"] == tokens["surface"]
+    assert rest["color"] == tokens["ink"]
+    assert rest["shadow"] == "none"
+
+    # Keyboard focus: the edge turns the theme's primary colour with a soft ring, and no outline is drawn on top.
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(500)
+    focused = page.evaluate(read)
+    assert page.evaluate("() => document.activeElement.id === 'probe' && document.activeElement.matches(':focus-visible')")
+    assert focused["edge"] == tokens["primary"]
+    assert focused["outline"] == "none"
+    assert focused["shadow"].startswith(tokens["soft"]) and focused["shadow"].endswith("0px 0px 0px 4px")
+    assert "74, 163, 223" not in focused["shadow"] and "74, 163, 223" not in focused["edge"]

@@ -15,7 +15,8 @@ from uuid import uuid4
 from memory.long_term_sync import DesktopLongTermAdapter, JOURNAL, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
 from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, RetirementSubjectConflict, retirement_evidence, validate_retirement_subjects
 from memory.long_term_sync import LongTermEvidenceCapacityExceeded
-from memory.long_term_merge import EVIDENCE_MAX, coldened, merge_documents, prune_cold, prune_evidence, same_content, upgraded
+from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, merge_reconciled_fact_votes
+from memory.long_term_merge import EVIDENCE_MAX, coldened, prune_cold, prune_evidence, same_content, upgraded
 from utils.long_term_memory_protocol import MAX_ENTRIES, MAX_INTEGER
 from memory.recent import _await_recent_mutation_to_completion as _complete_file_commit
 from services.chat_sync.long_term_protocol import head
@@ -102,8 +103,13 @@ async def _auid(name):
     return _extract_uid(data, name)
 
 
+def _vote_binding_key(binding):
+    identity = [binding[key] for key in ('service_url', 'owner_id', 'character_uid', 'binding_id')]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
 def _binding(uid):
-    from services.chat_sync.runtime import _BUILTIN_SERVICE_URL
+    from services.chat_sync.runtime import _BUILTIN_SERVICE_URL, long_term_storage_origin
 
     writer = _authority()
     if writer is None:
@@ -113,7 +119,9 @@ def _binding(uid):
         row = conn.execute('SELECT * FROM sync_bindings WHERE character_uid=?', (uid,)).fetchone()
         service = conn.execute('SELECT service_url FROM sync_settings WHERE singleton=1').fetchone()
     service_url = (service[0] or _BUILTIN_SERVICE_URL) if service else None
-    return {**dict(row), 'service_url': service_url} if row and row['enabled'] and row['binding_id'] and service_url else None
+    if row and row['enabled'] and row['binding_id'] and service_url:
+        return {**dict(row), 'service_url': long_term_storage_origin(service_url)}
+    return None
 
 
 def _publishable(uid):
@@ -314,7 +322,10 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
                 # organizer's next snapshot is merged in; until then the reason is shown.
                 # Checked before the export, which refuses such lists as an invalid document.
                 raise LongTermEvidenceCapacityExceeded()
-            document = export_document(views, completed, source_evidence=_snapshot_source_evidence(name, views))
+            projected_seeds = {}
+            document = export_document(views, completed, source_evidence=_snapshot_source_evidence(name, views),
+                                       projected_seeds=projected_seeds, base_document=base['document'] if base else None,
+                                       binding_key=_vote_binding_key(binding))
         except (LongTermMemoryCapacityExceeded, LongTermArchiveSubjectUnavailable) as error:
             if _uid(name) != uid or _binding(uid) != binding:
                 return None if expected_uid is not None else False
@@ -343,7 +354,8 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
             # The replaced snapshot may be on its way to the server right now; it is kept
             # so that its acceptance, or its return as the next revision, is recognized.
             adapter.write_local(binding, epoch, base=base, sent=[pending, *local['sent']] if pending else local['sent'],
-                                pending={'operationId': uuid4().hex, 'baseRevision': revision, 'document': document})
+                                pending={'operationId': uuid4().hex, 'baseRevision': revision, 'document': document,
+                                         **({'synthesisSeeds': projected_seeds} if projected_seeds else {})})
             # Everything saved so far is in a snapshot (or needs none), so nothing is owed.
             adapter.owed_path(uid).unlink(missing_ok=True)
         except OSError as error:
@@ -950,8 +962,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # accepted (a lost reply, or a capture that replaced it mid-upload). It is
             # already in the native views, so it becomes the base as it stands: merging
             # it in again would add its increments a second time.
-            adapter.write_local(binding, epoch, pending=None, republish=True, base={
-                'revision': remote['revision'], 'document': remote['document'], 'nativeEntries': own['document']['entries']})
+            adapter.write_local(binding, epoch, pending=None, republish=True,
+                                base=accepted_upload_base(own, remote['revision'], remote['document']))
             _unpublished_after_apply.add(name)
             return True
         directory = Path(runtime._config_manager.memory_dir) / name
@@ -963,24 +975,48 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # What this device holds, the base both sides started from and the
             # published document become one document; an upload the server never
             # accepted is part of what this device holds, never of the base.
-            current = export_document(existing, remote['completedAt'], source_evidence=source_evidence)
+            base_document = base['document'] if base else None
+            vote_binding = _vote_binding_key(binding)
+            current = export_document(existing, remote['completedAt'], source_evidence=source_evidence, binding_key=vote_binding,
+                                      base_document=base_document if base_document and
+                                      base_document.get('lineage', 0) == remote['document'].get('lineage', 0) else None)
+            repriced = {}
             report = {}
-            merged = merge_documents(base if base and base['document'] is not None else None,
-                                     current, remote['document'], remote['completedAt'], report=report)
+            merged = merge_reconciled_fact_votes(current, existing, base, remote['document'], remote['completedAt'],
+                                                 repriced=repriced, report=report)
             if len(merged['entries']) > MAX_ENTRIES:
                 raise LongTermMemoryCapacityExceeded()
             unpublished = not same_content(merged, remote['document'])
-            if unpublished:
-                _unpublished_after_apply.add(name)
-            views = import_document(merged, existing, merged=True, source_evidence=source_evidence)
+            withdrawals = {}
+            base_seeds = base.get('synthesisSeeds') if base else None
+            views = import_document(merged, existing, merged=True, source_evidence=source_evidence,
+                                    published=remote['document'], base_document=base_document, base_seeds=base_seeds, binding_key=vote_binding,
+                                    scoped_withdrawals=withdrawals, merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'))
+            acknowledge_fact_votes(views, remote['document'], repriced, base_document=base_document,
+                                   retained_document=merged, scoped_withdrawals=withdrawals)
             # The base keeps the published entries as this device would export them,
             # so whatever the merge kept from this device still differs from it and
             # the next capture uploads it; so do retirements the remote does not
             # carry as superseded yet.
+            published_seeds, published_withdrawals = {}, {}
             native_entries = export_document(import_document(
                 remote['document'], existing, merged=True, source_evidence=source_evidence,
-                keep_unpublished_retirements=False,
-            ), remote['completedAt'], source_evidence=source_evidence)['entries']
+                keep_unpublished_retirements=False, published=remote['document'], base_document=base_document, base_seeds=base_seeds,
+                binding_key=vote_binding, scoped_withdrawals=published_withdrawals,
+                merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'),
+            ), remote['completedAt'], source_evidence=source_evidence, projected_seeds=published_seeds,
+                base_document=remote['document'], binding_key=vote_binding)['entries']
+            # Keep the sender's explicit proofs in the comparison base until it accepts our scoped withdrawal.
+            if published_withdrawals:
+                explicit = {(r['kind'], r['subject'], r['id'], r['text']) for r in remote['document']['entries']
+                            if 'signalVotes' in r['metadata']}
+                for entry in native_entries:
+                    key = entry['kind'], entry['subject'], entry['id'], entry['text']
+                    if key in explicit and key in published_withdrawals:
+                        entry['metadata']['signalVotes'] = published_withdrawals[key][0]
+                        unpublished |= key in withdrawals
+            if unpublished:
+                _unpublished_after_apply.add(name)
             from memory.archive_shards import (
                 FACT_ARCHIVE_DIRNAME,
                 MIGRATION_SENTINEL_FILENAME,
@@ -1011,7 +1047,9 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                 # The mark is saved with the new base: if the process exits before the
                 # capture below is queued, the periodic check still finds it.
                 adapter.write_local(binding, epoch, pending=None, republish=unpublished, base={
-                    'revision': remote['revision'], 'document': remote['document'], 'nativeEntries': native_entries})
+                    'revision': remote['revision'], 'document': remote['document'], 'nativeEntries': native_entries,
+                    **({'synthesisSeeds': published_seeds} if published_seeds else {}),
+                    **({'settledVoteScores': report['settledVoteScores']} if report.get('settledVoteScores') else {})})
                 _replace_fact_index(name, views)
                 runtime.fact_store._facts.pop(name, None)
                 runtime.persona_manager._personas.pop(name, None)

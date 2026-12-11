@@ -90,16 +90,21 @@ class StartupReconciler:
             from plugin.server.application.plugins.operation_lock import (
                 plugin_operation_lock,
             )
+            from plugin.utils.asyncio_utils import await_cancellation_safe
 
             async with plugin_operation_lock.hold():
-                await asyncio.to_thread(self.manager.load)
-                await asyncio.to_thread(self.manager.reconcile)
+                # Drain any in-flight worker thread before exiting the lock on
+                # startup cancellation so host state is never mutated unlocked.
+                await await_cancellation_safe(
+                    asyncio.ensure_future(asyncio.to_thread(self.manager.load))
+                )
+                await await_cancellation_safe(
+                    asyncio.ensure_future(asyncio.to_thread(self.manager.reconcile))
+                )
                 if self.prune_uninstalled_grants:
                     from plugin.server.application.plugins.permission_service import (
                         prune_uninstalled_plugin_grants,
                     )
-
-                    from plugin.utils.asyncio_utils import await_cancellation_safe
 
                     # Never raises; skipped when the lock is degraded. A
                     # cancelled startup waits for the worker thread so the

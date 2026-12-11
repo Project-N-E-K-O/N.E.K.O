@@ -26,6 +26,7 @@ from plugin.server.install_registry import (
     register_tutorial_migration_hook,
 )
 from plugin.sdk.shared.core.base_runtime import resolve_runtime_data_root
+from plugin.utils.long_path import is_symlink_or_junction
 from ._install_task_store import (
     INSTALL_TERMINAL_STATUSES,
     build_install_task_state,
@@ -146,11 +147,10 @@ def _read_ui_locale_payload(
 
         opened_metadata = os.fstat(file_descriptor)
         current_metadata = os.stat(candidate, follow_symlinks=False)
-        reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
         if (
             not stat.S_ISREG(opened_metadata.st_mode)
             or not stat.S_ISREG(current_metadata.st_mode)
-            or bool(getattr(current_metadata, "st_file_attributes", 0) & reparse_attribute)
+            or is_symlink_or_junction(candidate)
             or not os.path.samestat(opened_metadata, current_metadata)
         ):
             return None

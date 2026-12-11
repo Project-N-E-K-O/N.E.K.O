@@ -411,6 +411,12 @@ COMMISSION_CLEANUP_SPECS: tuple[CleanupSpec, ...] = (
         scopes=frozenset({CleanupScope.COMMISSION_TERMINAL}),
         reason="ASR-origin flag kept across transient failed starts retried via tell",
     ),
+    CleanupSpec(
+        attr="_also_new_context",
+        kind="dict",
+        scopes=frozenset({CleanupScope.COMMISSION_TERMINAL}),
+        reason="small-model split verdict and verbatim turn reference kept across transient failed starts retried via tell",
+    ),
 )
 
 

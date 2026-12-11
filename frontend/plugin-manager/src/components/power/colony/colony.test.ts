@@ -1,21 +1,24 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, markRaw, nextTick, reactive } from 'vue'
+import { createApp, h, markRaw, nextTick, provide, reactive, ref } from 'vue'
 import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import type { Board, BoardCard, TimelineEntry } from '@/api/console'
+import { CONSOLE_HEAD } from '@/components/layout/consoleNav'
 import ActivityFeed from './ActivityFeed.vue'
-import ColonyTerritory from './ColonyTerritory.vue'
-import type { ColonyMember, Territory } from './ColonyTerritory.vue'
+import ColonyCanvas, { resetColonyMemory } from './ColonyCanvas.vue'
 import FamiliarColony from './FamiliarColony.vue'
-import { SAID_SECONDS, describeEntry, firstSeen, ghostsOf, sceneAt, toldInFeed } from './activity'
-import { defaultSpots, inTerritory, intoTerritory, keepSpots, keptSpots, territorySize } from './layout'
+import FamiliarBoard from '../home/FamiliarBoard.vue'
+import { SAID_SECONDS, describeEntry, firstSeen, ghostsOf, newLandingCues, sceneAt, toldInFeed } from './activity'
+import type { ColonyEngine } from './canvas/engine'
+import { resetColonyPlaces } from './canvas/places'
+import type { ColonyMember, Territory } from './members'
 
 const api = vi.hoisted(() => ({
   getBoard: vi.fn(), getTimeline: vi.fn(), getTimelineStart: vi.fn(), getWaits: vi.fn(),
-  answerCommission: vi.fn(), archiveProject: vi.fn(),
+  answerCommission: vi.fn(), archiveProject: vi.fn(), getColonyLayout: vi.fn(), saveColonyLayout: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -83,20 +86,38 @@ async function mount(component: Component, props: Record<string, unknown> = {}) 
   return { container, state }
 }
 const byTest = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
-const cat = (id: string) => document.querySelector(`[data-cat="${id}"]`) as HTMLElement | null
-function pointer(element: Element | null, type: string, x: number, y: number, id = 1) {
-  expect(element).toBeTruthy()
+/** A familiar that is there (one that left walks off the canvas for a moment, and is no more there for that). */
+const cat = (id: string) => document.querySelector(`[data-cat="${id}"]:not(.is-leaving)`) as HTMLElement | null
+const tagOf = (key: string) => document.querySelector(`[data-tag="${key}"]:not(.is-leaving)`)
+/** A press, move or lift of a pointer: on a familiar where it is pressed, on the window as it goes on (the drag listens there). */
+function pointer(target: EventTarget | null, type: string, x: number, y: number, id = 1) {
+  expect(target).toBeTruthy()
   const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 })
   Object.defineProperty(event, 'pointerId', { value: id })
-  element!.dispatchEvent(event)
+  target!.dispatchEvent(event)
 }
-/** Every territory is 400 by 300 at the top left; the gate is the 100 by 40 at its bottom right. */
+/**
+ * The canvas is 800 wide at the top left of the page (the page lays nothing out here, so it is told);
+ * the gate is the 100 by 40 at its bottom right.
+ */
 function sized() {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc') ? 800 : 0 })
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     const gate = this.hasAttribute('data-colony-gate')
-    const box = gate ? { left: 300, top: 260, width: 100, height: 40 } : { left: 0, top: 0, width: 400, height: 300 }
+    const box = gate ? { left: 700, top: 460, width: 100, height: 40 } : { left: 0, top: 0, width: 800, height: 500 }
     return { ...box, right: box.left + box.width, bottom: box.top + box.height, x: box.left, y: box.top, toJSON: () => box } as DOMRect
   })
+}
+/** The frame loop of the canvas, once it was loaded (after the first screen). */
+const colonyEngine = () => (byTest('colony-field') as (HTMLElement & { __colony?: ColonyEngine }) | null)?.__colony ?? null
+async function engineThere() {
+  await vi.waitFor(() => expect(colonyEngine()).toBeTruthy(), { timeout: 3000 })
+  await frames()
+}
+/** A few frames of the loop, and what the page does with them. */
+async function frames() {
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await flush()
 }
 
 beforeEach(() => {
@@ -106,6 +127,11 @@ beforeEach(() => {
   // Reset, not only cleared: an answer queued for a test that never asked for it is not the next one's.
   vi.resetAllMocks()
   localStorage.clear()
+  // Where the groups were moved is kept while the page is open: each test starts from nothing moved.
+  resetColonyMemory()
+  resetColonyPlaces()
+  api.getColonyLayout.mockResolvedValue({ positions: {} })
+  api.saveColonyLayout.mockResolvedValue({ positions: {} })
   api.getBoard.mockResolvedValue(board())
   api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e9.m0' })
   // All of it at first, and nothing new whenever it is asked again.
@@ -296,358 +322,681 @@ describe('how the familiars stood at a moment of what happened', () => {
   })
 })
 
-describe('where the familiars of a territory stand', () => {
-  it('puts a single leader in the middle, its own around it, and whoever one started beside that one', () => {
-    const spots = defaultSpots([
-      { id: 'lead', leader: true, parent: null }, { id: 'a', leader: false, parent: null }, { id: 'b', leader: false, parent: null },
-      { id: 'a1', leader: false, parent: 'a' }, { id: 'l1', leader: false, parent: 'lead' }, { id: 'l2', leader: false, parent: 'lead' },
-    ])
-    expect(spots.lead).toEqual({ x: 0.5, y: 0.52 })
-    const far = (p: string, q: string) => Math.hypot(spots[p].x - spots[q].x, spots[p].y - spots[q].y)
-    // Closer to the one that started it than to anyone else of the territory's own.
-    expect(far('a1', 'a')).toBeLessThan(far('a1', 'b'))
-    expect(far('a1', 'a')).toBeLessThan(far('a1', 'lead'))
-    expect(far('l1', 'lead')).toBeLessThan(far('l1', 'a'))
-    expect(far('l1', 'lead')).toBeLessThan(0.35)
-    expect(far('l2', 'lead')).toBeLessThan(0.35)
-    expect(far('a1', 'a')).toBeLessThan(0.3)
-    // Beside its starter, not between it and the leader, where it would look like one of the leader's.
-    expect(far('a1', 'lead')).toBeGreaterThan(far('a', 'lead') * 0.9)
-    // The two the leader started stand below it, one on either side.
-    expect(spots.l1.x).toBeLessThan(spots.lead.x)
-    expect(spots.l2.x).toBeGreaterThan(spots.lead.x)
-    expect(Math.min(spots.l1.y, spots.l2.y)).toBeGreaterThan(spots.lead.y)
-    for (const spot of Object.values(spots)) expect(inTerritory(spot)).toBe(true)
-    // No two on one spot.
-    expect(new Set(Object.values(spots).map(spot => `${spot.x.toFixed(3)},${spot.y.toFixed(3)}`)).size).toBe(6)
-  })
-
-  it('puts one that another started beside it where nobody stands yet', () => {
-    // Four of its own around a leader: the fourth stands right below it, where the one the leader started would.
-    const spots = defaultSpots([
-      { id: 'lead', leader: true, parent: null }, ...['a', 'b', 'c', 'd'].map(id => ({ id, leader: false, parent: null })),
-      { id: 'l1', leader: false, parent: 'lead' },
-    ])
-    const ids = Object.keys(spots)
-    expect(ids.length).toBe(6)
-    for (const p of ids) {
-      for (const q of ids) {
-        if (p >= q) continue
-        // Far enough apart to be told apart: a tenth of the width, or an eighth of the height.
-        expect(Math.hypot((spots[p].x - spots[q].x) / 0.1, (spots[p].y - spots[q].y) / 0.12), `${p} and ${q}`).toBeGreaterThanOrEqual(1)
-      }
-    }
-    // Still beside the one that started it, and within the territory.
-    expect(Math.hypot(spots.l1.x - spots.lead.x, spots.l1.y - spots.lead.y)).toBeLessThan(0.35)
-    expect(inTerritory(spots.l1)).toBe(true)
-  })
-
-  it('keeps nothing, and does not fail, where the page may not use the store of the browser', () => {
-    const own = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new DOMException('denied', 'SecurityError') } })
-    try {
-      expect(keptSpots('project:Blog')).toEqual({})
-      expect(() => keepSpots('project:Blog', { lead: { x: 0.3, y: 0.4 } }, ['lead'])).not.toThrow()
-    } finally {
-      if (own) Object.defineProperty(globalThis, 'localStorage', own)
-      else delete (globalThis as { localStorage?: Storage }).localStorage
-    }
-  })
-
-  it('needs no leader: one alone stands in the middle, several stand around it', () => {
-    expect(defaultSpots([{ id: 'only', leader: false, parent: null }]).only).toEqual({ x: 0.5, y: 0.52 })
-    const three = defaultSpots([1, 2, 3].map(n => ({ id: `m${n}`, leader: false, parent: null })))
-    expect(Object.values(three).some(spot => spot.x === 0.5 && spot.y === 0.52)).toBe(false)
-    // Two leaders are no single one either: neither stands in the middle.
-    const two = defaultSpots([{ id: 'x', leader: true, parent: null }, { id: 'y', leader: true, parent: null }])
-    expect(two.x).not.toEqual(two.y)
-    expect([two.x, two.y].some(spot => spot.x === 0.5 && spot.y === 0.52)).toBe(false)
-    // Twenty of its own still all stand within it, each on a spot of its own.
-    const many = defaultSpots(Array.from({ length: 20 }, (_, n) => ({ id: `m${n}`, leader: false, parent: null })))
-    expect(Object.values(many).every(inTerritory)).toBe(true)
-    expect(new Set(Object.values(many).map(spot => `${spot.x.toFixed(3)},${spot.y.toFixed(3)}`)).size).toBe(20)
-    // One whose starter is not among them stands with the territory's own.
-    expect(inTerritory(defaultSpots([{ id: 'orphan', leader: false, parent: 'gone' }]).orphan)).toBe(true)
-  })
-
-  it('brings a spot outside back to the edge and leaves one inside where it is', () => {
-    expect(intoTerritory({ x: 0.5, y: 0.5 })).toEqual({ x: 0.5, y: 0.5 })
-    const edge = intoTerritory({ x: 3, y: 0.52 })
-    expect(edge.x).toBeCloseTo(0.9)
-    expect(inTerritory({ x: edge.x - 0.001, y: edge.y })).toBe(true)
-    expect(inTerritory({ x: 0.99, y: 0.99 })).toBe(false)
-    expect(territorySize(1).width).toBeLessThan(territorySize(6).width)
-    expect(territorySize(500)).toEqual({ width: 760, height: 460 })
-  })
-
-  it('keeps where the user put them by territory, and forgets those that are gone', () => {
-    keepSpots('project:Blog', { lead: { x: 0.3, y: 0.4 }, gone: { x: 0.6, y: 0.6 } }, ['lead', 'kid'])
-    keepSpots('loose', { odd: { x: 0.5, y: 0.5 } }, ['odd'])
-    expect(keptSpots('project:Blog')).toEqual({ lead: { x: 0.3, y: 0.4 } })
-    expect(keptSpots('loose')).toEqual({ odd: { x: 0.5, y: 0.5 } })
-    expect(keptSpots('project:Other')).toEqual({})
-    // Nothing left of a territory: it is forgotten, the others stay.
-    keepSpots('project:Blog', {}, ['lead'])
-    expect(keptSpots('project:Blog')).toEqual({})
-    expect(keptSpots('loose')).toEqual({ odd: { x: 0.5, y: 0.5 } })
-    expect(Object.keys(JSON.parse(localStorage.getItem('neko-power-colony-spots') ?? '{}'))).toEqual(['loose'])
-    // What is in the storage is not trusted: no spot, a spot outside, something else altogether.
-    localStorage.setItem('neko-power-colony-spots', JSON.stringify({ a: { one: { x: 'left', y: 1 }, two: { x: 9, y: 0.52 } }, b: 3 }))
-    expect(keptSpots('a').one).toBeUndefined()
-    expect(keptSpots('a').two.x).toBeCloseTo(0.9)
-    expect(keptSpots('b')).toEqual({})
-    localStorage.setItem('neko-power-colony-spots', '{not json')
-    expect(keptSpots('a')).toEqual({})
-  })
-})
-
 const member = (over: Partial<ColonyMember> = {}): ColonyMember => ({
   id: 'lead', name: 'Blog', avatar: 'boss', leader: true, parent: null, look: 'working', said: '', hidden: false, ...over,
 })
-const territory = (members: ColonyMember[]): Territory => ({ key: 'project:Blog', name: 'Blog', loose: false, members })
+const territory = (members: ColonyMember[], over: Partial<Territory> = {}): Territory => ({ key: 'project:Blog', name: 'Blog', loose: false, members, ...over })
 const pair = () => territory([
   member(), member({ id: 'kid', name: 'Kid', avatar: 'worker', leader: false, parent: 'lead', look: 'waiting_user' }),
   member({ id: 'other', name: 'Other', avatar: 'general', leader: false, look: 'idle', said: 'found it' }),
 ])
+/** The canvas with the props it needs, and what it says back. */
+function canvas(lands: Territory[], over: Record<string, unknown> = {}) {
+  const said: Record<string, unknown[][]> = {}
+  const told = (name: string) => (...args: unknown[]) => { (said[name] ??= []).push(args) }
+  const props = {
+    lands, askId: null, replaying: false, answering: {}, failed: {},
+    onOpen: told('open'), onOpenLand: told('openLand'), onAsk: told('ask'), onPickAsk: told('pickAsk'), onAnswer: told('answer'),
+    onTeam: told('team'), onHolding: told('holding'), onPart: told('part'),
+    ...over,
+  }
+  return { props, said }
+}
+const lines = () => [...document.querySelectorAll('[data-testid="colony-lines"] line')].map(line => line.getAttribute('data-line'))
 
-describe('a territory of the colony', () => {
-  it('draws each familiar by how it stands, with what it said above it, and none that is not there yet', async () => {
-    const { state } = await mount(ColonyTerritory, { territory: pair() })
-    expect([...document.querySelectorAll('[data-cat]')].map(element => [element.getAttribute('data-cat'), element.getAttribute('data-look')])).toEqual([
-      ['lead', 'working'], ['kid', 'waiting_user'], ['other', 'idle'],
+describe('the colony canvas', () => {
+  it('draws each familiar by how it stands, with what it said above it, and none that is not there now', async () => {
+    const { props } = canvas([pair()])
+    const { state } = await mount(ColonyCanvas, props)
+    expect([...document.querySelectorAll('[data-cat]')].map(element => [element.getAttribute('data-cat'), element.getAttribute('data-look'), element.getAttribute('data-group')])).toEqual([
+      ['lead', 'working', 'project:Blog'], ['kid', 'waiting_user', 'project:Blog'], ['other', 'idle', 'project:Blog'],
     ])
-    expect(cat('kid')?.querySelector('.bubble')?.textContent).toBe(words.colony.waitingBubble)
-    expect(cat('other')?.querySelector('.bubble')?.textContent).toBe('found it')
-    expect(cat('lead')?.querySelector('.bubble')).toBeNull()
-    // Nothing is drawn between them while none is held.
-    expect(byTest('colony-lines')).toBeNull()
+    expect(document.querySelector('[data-said="other"]')?.textContent).toBe('found it')
+    expect(document.querySelector('[data-said="lead"]')).toBeNull()
+    // Named for whoever reads the page aloud, with how it stands.
+    expect(cat('kid')?.getAttribute('aria-label')).toBe(words.colony.catLabel.replace('{name}', 'Kid').replace('{state}', words.home.states.waiting_user))
+    // One pad and one tag for the project; the one that waits makes it a group that waits.
+    expect(document.querySelector('path[data-pad="project:Blog"]')?.getAttribute('class')).toContain('cc-pad--ask')
+    const tag = document.querySelector('[data-tag="project:Blog"]')
+    expect(tag?.querySelector('.cc-tag__name')?.textContent).toBe('Blog')
+    expect(tag?.querySelector('.cc-tag__note')?.textContent).toBe(words.colony.tags.waiting)
+    // It waits without a question to show: no bubble, no mark.
+    expect(document.querySelector('[data-ask-of]')).toBeNull()
+    expect(document.querySelector('[data-ask-label]')).toBeNull()
+    // Nothing is drawn between them while none is held, and nothing is offered to put back before anything was moved.
+    expect(lines()).toEqual([])
+    expect(byTest('colony-tidy')).toBeNull()
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(false)
     const now = pair()
-    now.members[2].hidden = true
-    state.props = { territory: now }
+    now.members[2]!.hidden = true
+    state.props = { ...state.props, lands: [now] }
     await flush()
     expect(cat('other')).toBeNull()
+    expect(document.querySelector('[data-said="other"]')).toBeNull()
+    // Where the frame loop is there it walks off first: no more to be pressed or reached with the keys meanwhile.
+    const going = document.querySelector('[data-cat="other"]')
+    if (going) {
+      expect(going.classList.contains('is-leaving')).toBe(true)
+      expect(going.getAttribute('tabindex')).toBe('-1')
+    }
   })
 
-  it('opens a familiar that is pressed without being moved', async () => {
-    sized()
-    const opened: string[] = []
-    await mount(ColonyTerritory, { territory: pair(), onOpen: (id: string) => opened.push(id) })
-    pointer(cat('kid'), 'pointerdown', 100, 100)
-    pointer(cat('kid'), 'pointermove', 102, 101)
-    pointer(cat('kid'), 'pointerup', 102, 101)
+  it('opens a familiar that is pressed, or has the focus when Enter or Space is pressed, and a project by its name', async () => {
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    const { props, said } = canvas([pair(), loose])
+    await mount(ColonyCanvas, props)
     cat('kid')!.click()
-    expect(opened).toEqual(['kid'])
-    expect(keptSpots('project:Blog')).toEqual({})
+    cat('lead')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    cat('odd')!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
+    // Another key opens nothing.
+    cat('odd')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+    expect(said.open).toEqual([['project:Blog', 'kid'], ['project:Blog', 'lead'], ['loose', 'odd']])
+    const projectName = document.querySelector('[data-tag="project:Blog"] .cc-tag__main') as HTMLElement
+    expect(projectName.tagName).toBe('BUTTON')
+    projectName.click()
+    // The loose ones are no project: their name is only a name.
+    const looseName = document.querySelector('[data-tag="loose"] .cc-tag__main') as HTMLElement
+    expect(looseName.tagName).toBe('SPAN')
+    looseName.click()
+    expect(said.openLand).toEqual([['project:Blog']])
   })
 
-  it('moves a familiar that is dragged, shows whom it has to do with only while it is held, and keeps where it was put', async () => {
+
+  it('takes a group that is leaving out of the keyboard’s way while its tag fades', async () => {
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
     sized()
-    const opened: string[] = []
-    const holding: boolean[] = []
-    await mount(ColonyTerritory, {
-      territory: pair(), links: { lead: ['other'] },
-      onOpen: (id: string) => opened.push(id), onHolding: (held: boolean) => holding.push(held),
+    const { props } = canvas([pair(), loose])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    expect(tagOf('loose')?.hasAttribute('inert')).toBe(false)
+    state.props = { ...state.props, lands: [pair()] }
+    await flush()
+    // Still there a moment, fading: nothing in it is reached with the keys.
+    const going = document.querySelector('[data-tag="loose"]')
+    expect(going?.classList.contains('is-leaving')).toBe(true)
+    expect(going?.hasAttribute('inert')).toBe(true)
+    expect(tagOf('project:Blog')?.hasAttribute('inert')).toBe(false)
+  })
+  it('lets one that came back and left again go its whole way, not cut short by the first time it left', async () => {
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    sized()
+    const { props } = canvas([pair(), loose])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const show = async (lands: Territory[]) => { state.props = { ...state.props, lands }; await flush() }
+    const later = async (ms: number) => { vi.advanceTimersByTime(ms); await flush() }
+    const tag = () => document.querySelector('[data-tag="loose"]')
+    const odd = () => document.querySelector('[data-cat="odd"]')
+    await show([pair()])
+    await later(1000)
+    await show([pair(), loose])
+    await show([pair()])
+    // 1.7 seconds after it first left, 0.7 after it left again: its tag still fades, it still walks.
+    await later(700)
+    expect(tag()).not.toBeNull()
+    expect(odd()).not.toBeNull()
+    // 4.2 seconds after it first left: the tag is gone, it walks on.
+    await later(2500)
+    expect(tag()).toBeNull()
+    expect(odd()).not.toBeNull()
+    await later(1000)
+    expect(odd()).toBeNull()
+  })
+
+  it('shows what one asks beside it, a mark at the shoulders of the others, and answers from there', async () => {
+    const ask = (id: string) => ({ id, kind: 'permission', category: 'run_command', detail: { command: `npm run ${id}` }, options: ['once', 'deny'] })
+    const lands = [territory([
+      member({ id: 's1', name: 'Tabby', avatar: 'worker', leader: false, look: 'waiting_user', ask: ask('q1'), commission: 'c1' }),
+      member({ id: 's2', name: 'Soot', avatar: 'worker', leader: false, look: 'waiting_user', ask: ask('q2'), commission: 'c2' }),
+      // At work again, whatever its card still carries: it asks nothing.
+      member({ id: 's3', name: 'Ash', avatar: 'general', leader: false, look: 'working', said: 'half way', ask: ask('q3'), commission: 'c3' }),
+      // Not there yet: what it asks is answered in full.
+      member({ id: 'beside:c9', name: 'Newcomer', avatar: 'general', leader: false, parent: 's1', look: 'unborn' }),
+    ])]
+    const { props, said } = canvas(lands, { askId: 's1' })
+    await mount(ColonyCanvas, props)
+    const bubble = document.querySelector('[data-ask-of="s1"]')!
+    expect(bubble).toBeTruthy()
+    // Beside its button, not in it: a press in it neither picks the familiar up nor opens it.
+    expect(bubble.closest('[data-cat]')).toBeNull()
+    expect(bubble.querySelector('[data-testid="bubble-asked"]')?.textContent).toContain('npm run q1')
+    expect([...document.querySelectorAll('[data-ask-label]')].map(mark => mark.getAttribute('data-ask-label'))).toEqual(['s2', 'beside:c9'])
+    expect(document.querySelector('[data-said="s3"]')?.textContent).toBe('half way')
+    ;(document.querySelector('[data-ask-label="s2"]') as HTMLElement).click()
+    ;(document.querySelector('[data-ask-label="beside:c9"]') as HTMLElement).click()
+    expect(said.pickAsk).toEqual([['s2']])
+    ;(bubble.querySelector('[data-choice="deny"]') as HTMLElement).click()
+    ;(bubble.querySelector('[data-testid="bubble-more"]') as HTMLElement).click()
+    expect(said.answer).toEqual([['s1', { choice: 'deny' }]])
+    expect(said.ask).toEqual([['beside:c9'], ['s1']])
+    expect(said.open).toBeUndefined()
+  })
+
+  it('marks one that waits without a question to show as well, and opens its talk from there', async () => {
+    const lands = [territory([
+      member(), member({ id: 'kid', name: 'Kid', avatar: 'worker', leader: false, parent: 'lead', look: 'waiting_user', ask: null, commission: 'c1' }),
+    ])]
+    const { props, said } = canvas(lands)
+    await mount(ColonyCanvas, props)
+    // Nothing for the bubble: the mark at its shoulder is how it is answered.
+    expect(document.querySelector('[data-ask-of]')).toBeNull()
+    const mark = document.querySelector('[data-ask-label="kid"]') as HTMLElement | null
+    expect(mark).toBeTruthy()
+    mark!.click()
+    // Waiting for a word in its talk: that is where it is answered.
+    expect(said.open).toEqual([['project:Blog', 'kid']])
+    expect(said.ask).toBeUndefined()
+    expect(said.pickAsk).toBeUndefined()
+  })
+
+  it('makes room for the bubble anew when it grows (another question of the same familiar)', async () => {
+    sized()
+    let tall = 150
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc-ask') ? 260 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc-ask') ? tall : 0 })
+    const watched: Array<{ el: Element; tell: () => void }> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(el: Element) { watched.push({ el, tell: () => this.callback([], this as unknown as ResizeObserver) }) }
+      disconnect() {}
+      unobserve() {}
     })
-    pointer(cat('lead'), 'pointerdown', 200, 156)
-    pointer(cat('lead'), 'pointermove', 120, 150)
+    const ask = { id: 'q1', kind: 'permission', category: 'run_command', detail: { command: 'npm run q1' }, options: ['once', 'deny'] }
+    const lands = [territory([
+      member(), member({ id: 'kid', name: 'Kid', avatar: 'worker', leader: false, parent: 'lead', look: 'waiting_user', ask, commission: 'c1' }),
+    ])]
+    await mount(ColonyCanvas, canvas(lands, { askId: 'kid' }).props)
+    const frame = document.querySelector('[data-ask-of="kid"]') as HTMLElement
+    const before = frame.style.transform
+    expect(before).toContain('translate')
+    // The same one asks something longer: the bubble is higher, and stands where that fits.
+    tall = 420
+    for (const each of watched.filter(item => item.el === frame)) each.tell()
     await flush()
-    // To the one it started and the one it waits for: two lines, and they go when it is let go.
-    expect(byTest('colony-lines')?.querySelectorAll('line').length).toBe(2)
-    expect(holding).toEqual([true])
-    pointer(cat('lead'), 'pointerup', 120, 150)
+    expect(frame.style.transform).not.toBe(before)
+  })
+
+  it('puts what one says where it belongs at once, while the loop stands still with reduced motion', async () => {
+    sized()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }))
+    const { props } = canvas([pair()])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    await frames()
+    expect(colonyEngine()!.running).toBe(false)
+    const now = pair()
+    now.members[0]!.said = 'finished the draft'
+    state.props = { ...state.props, lands: [now] }
+    await flush()
+    await frames()
+    expect((document.querySelector('[data-said="lead"]') as HTMLElement | null)?.style.transform).toContain('translate')
+  })
+
+  it('carries a familiar that is dragged, draws whom it has to do with while it is held, and opens nothing with the click that ends it', async () => {
+    sized()
+    const { props, said } = canvas([pair()], { links: { lead: ['other'] } })
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    pointer(cat('lead'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    pointer(window, 'pointermove', 120, 150)
+    await frames()
+    // To the one it started and the one it waits for: two lines; held, it is drawn as held.
+    expect(lines().sort()).toEqual(['kid', 'other'])
+    expect(said.holding).toEqual([[true]])
+    expect(cat('lead')?.classList.contains('is-held')).toBe(true)
+    pointer(window, 'pointerup', 120, 150)
     cat('lead')!.click()
-    await flush()
-    expect(byTest('colony-lines')).toBeNull()
-    expect(holding).toEqual([true, false])
-    // The click that ends a drag opens nothing.
-    expect(opened).toEqual([])
-    expect(keptSpots('project:Blog')).toEqual({ lead: { x: 0.3, y: 0.5 } })
-    expect([cat('lead')!.style.left, cat('lead')!.style.top]).toEqual(['30%', '50%'])
-
-    // One that another started: a line to that one, and none to the third.
-    pointer(cat('kid'), 'pointerdown', 100, 200)
-    pointer(cat('kid'), 'pointermove', 110, 215)
-    await flush()
-    expect(byTest('colony-lines')?.querySelectorAll('line').length).toBe(1)
-    pointer(cat('kid'), 'pointerup', 110, 215)
-    // No click came after this drag (the pointer was let go elsewhere): the next one opens it all the same.
-    await new Promise(resolve => setTimeout(resolve, 5))
-    cat('kid')!.click()
-    expect(opened).toEqual(['kid'])
+    await frames()
+    expect(lines()).toEqual([])
+    expect(said.holding).toEqual([[true], [false]])
+    // The click that ends a drag opens nothing; a click a while later does.
+    expect(said.open).toBeUndefined()
+    await new Promise(resolve => setTimeout(resolve, 150))
+    cat('lead')!.click()
+    expect(said.open).toEqual([['project:Blog', 'lead']])
   })
 
-  it('leaves a familiar dropped outside at the edge of its territory', async () => {
+  it('keeps the gate in view where the canvas grows below the window while a familiar is held', async () => {
     sized()
-    await mount(ColonyTerritory, { territory: pair() })
-    pointer(cat('other'), 'pointerdown', 200, 150)
-    pointer(cat('other'), 'pointermove', 5000, 156)
-    pointer(cat('other'), 'pointerup', 5000, 156)
+    // A narrow canvas as high as it was laid out, in a window 768 high.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc') ? 390 : 0 })
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(768)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const height = this.classList.contains('cc') ? parseFloat(this.style.height) : 768
+      return { left: 0, top: 0, width: 390, height, right: 390, bottom: height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    })
+    const { props } = canvas([pair()])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    const high = () => parseFloat(byTest('colony-field')!.style.height)
+    const lift = () => parseFloat(byTest('colony-gate')!.style.getPropertyValue('--cc-gate-lift') || '0')
+    expect(high()).toBeLessThan(768)
+    pointer(cat('lead'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    pointer(window, 'pointermove', 220, 250)
+    await frames()
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(lift()).toBe(0)
+    // More come meanwhile: the canvas runs on below the window, the gate stays at the window's foot.
+    const more = Array.from({ length: 6 }, (_, i) => territory([member({ id: `lead-${i}` }), member({ id: `kid-${i}`, leader: false, parent: `lead-${i}` })], { key: `project:P${i}`, name: `P${i}` }))
+    state.props = { ...state.props, lands: [pair(), ...more] }
     await flush()
-    expect(parseFloat(cat('other')!.style.left)).toBeLessThan(91)
-    const kept = keptSpots('project:Blog').other
-    expect(kept.x).toBeCloseTo(0.9)
-    expect(inTerritory({ x: kept.x - 0.001, y: kept.y })).toBe(true)
+    expect(high()).toBeGreaterThan(900)
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(lift()).toBe(high() - 768)
+  }, 15_000)
+
+  it('keeps where a group was dragged to: the group gathers there, it is sent to the host, and can be put back', async () => {
+    sized()
+    const { props } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    const before = (colonyEngine()!.debug().cats as Array<{ id: string; ax: number }>).find(each => each.id === 'lead')!.ax
+    // The leader dragged far to the left: the whole group follows it there once it was let go.
+    pointer(cat('lead'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 310, 300)
+    pointer(window, 'pointermove', 100, 300)
+    pointer(window, 'pointerup', 100, 300)
+    expect(colonyEngine()!.debug().pending).toEqual(['project:Blog'])
+    await vi.waitFor(() => expect(byTest('colony-tidy')).toBeTruthy(), { timeout: 3000 })
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalled(), { timeout: 3000 })
+    const [sent, how] = api.saveColonyLayout.mock.calls[0]!
+    expect(how).toEqual({ merge: true })
+    // One key for the group, of its own kind; nothing of the familiars one by one.
+    expect(Object.keys(sent)).toEqual(['colony.group:project:Blog'])
+    expect((sent as Record<string, { x: number }>)['colony.group:project:Blog']!.x).toBeLessThan(before / 8)
+    // Put back: the place is forgotten at the host, and nothing is offered to put back any more.
+    byTest('colony-tidy')!.click()
+    await flush()
+    expect(byTest('colony-tidy')).toBeNull()
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenLastCalledWith({ 'colony.group:project:Blog': null }, { merge: true }), { timeout: 3000 })
   })
 
-  it('sends the territory away when a familiar is dropped at the gate, where that is allowed', async () => {
+  it('moves no group before where they were left was read from the host', async () => {
     sized()
-    const gate = document.createElement('div')
-    gate.setAttribute('data-colony-gate', '')
-    document.body.append(gate)
-    let parted = 0
-    const { state } = await mount(ColonyTerritory, { territory: pair(), canDismiss: true, onDismiss: () => { parted += 1 } })
-    pointer(cat('kid'), 'pointerdown', 100, 100)
-    pointer(cat('kid'), 'pointermove', 350, 280)
-    pointer(cat('kid'), 'pointerup', 350, 280)
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const { props } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    const press = () => {
+      const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+      cat('kid')!.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    // Still on its way: the keys are the page's, and nothing is moved (nor sent).
+    expect(press()).toBe(false)
+    // A swipe from a pad scrolls the page then (nothing would be dragged).
+    const touch = () => {
+      const start = new Event('touchstart', { bubbles: true, cancelable: true })
+      document.querySelector('path[data-pad="project:Blog"]')!.dispatchEvent(start)
+      return start.defaultPrevented
+    }
+    expect(touch()).toBe(false)
+    pointer(cat('lead'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 300)
+    pointer(window, 'pointermove', 100, 300)
+    pointer(window, 'pointerup', 100, 300)
     await flush()
-    expect(parted).toBe(1)
-    // It goes back to where it stood: nothing is kept of the drag.
-    expect(keptSpots('project:Blog')).toEqual({})
-    // Dropped anywhere else it is only put there.
-    pointer(cat('kid'), 'pointerdown', 100, 100)
-    pointer(cat('kid'), 'pointermove', 160, 150)
-    pointer(cat('kid'), 'pointerup', 160, 150)
+    expect(colonyEngine()!.debug().manual).toBe(false)
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
+    answer({ positions: {} })
     await flush()
-    expect(parted).toBe(1)
-    expect(keptSpots('project:Blog').kid).toEqual({ x: 0.4, y: 0.5 })
-    // Dropped at the gate from where the user put it: asked about, and it stands there again
-    // (the user may say no), not where it stands by itself.
-    pointer(cat('kid'), 'pointerdown', 160, 150)
-    pointer(cat('kid'), 'pointermove', 350, 280)
-    pointer(cat('kid'), 'pointerup', 350, 280)
-    await flush()
-    expect(parted).toBe(2)
-    expect(keptSpots('project:Blog').kid).toEqual({ x: 0.4, y: 0.5 })
-
-    state.props = { territory: pair(), canDismiss: false, onDismiss: () => { parted += 1 } }
-    await flush()
-    pointer(cat('kid'), 'pointerdown', 100, 100)
-    pointer(cat('kid'), 'pointermove', 350, 280)
-    pointer(cat('kid'), 'pointerup', 350, 280)
-    await flush()
-    expect(parted).toBe(2)
-    expect(keptSpots('project:Blog').kid).toBeTruthy()
+    expect(touch()).toBe(true)
+    expect(press()).toBe(true)
+    expect(colonyEngine()!.debug().manual).toBe(true)
   })
 
-  it('puts a familiar back where it stood when the drag is called off, and keeps nothing of it', async () => {
+  it('moved after the first read failed: sends only that group, and the others stand where the host kept them once read', async () => {
     sized()
-    await mount(ColonyTerritory, { territory: pair() })
-    const stood = [cat('other')!.style.left, cat('other')!.style.top]
-    pointer(cat('other'), 'pointerdown', 200, 150)
-    pointer(cat('other'), 'pointermove', 390, 10)
-    await flush()
-    expect([cat('other')!.style.left, cat('other')!.style.top]).not.toEqual(stood)
-    // The browser takes the pointer away (a gesture of its own): as if it had not been picked up.
-    pointer(cat('other'), 'pointercancel', 390, 10)
-    await flush()
-    expect([cat('other')!.style.left, cat('other')!.style.top]).toEqual(stood)
-    // Where the others are put is kept afterwards without it.
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    const { props } = canvas([pair(), loose])
+    await mount(ColonyCanvas, props)
+    await engineThere()
     cat('kid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await flush()
-    expect(Object.keys(keptSpots('project:Blog'))).toEqual(['kid'])
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    // Not the loose ones too, though they stand somewhere: where the host keeps them is not known yet.
+    expect(Object.keys(api.saveColonyLayout.mock.calls[0]![0])).toEqual(['colony.group:project:Blog'])
+    const blog = (colonyEngine()!.debug().pads as Record<string, { cx: number }>)['project:Blog']!.cx
+    // The window grows higher meanwhile; then the host is read again (the network is back), and answers.
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1500)
+    window.dispatchEvent(new Event('resize'))
+    await flush()
+    window.dispatchEvent(new Event('online'))
+    answer({ positions: { 'colony.group:loose': { x: 15, y: 85 }, 'colony.group:project:Blog': { x: 5, y: 5 } } })
+    await vi.waitFor(() => {
+      const d = colonyEngine()!.debug()
+      // Where the loose one is to stand: where the host keeps it, on the canvas as it is drawn now (not as high as it was).
+      const odd = (d.cats as Array<{ id: string; ax: number; ay: number }>).find(each => each.id === 'odd')!
+      expect(Math.abs(odd.ax / d.W - 0.15)).toBeLessThan(0.04)
+      expect(Math.abs(odd.ay / d.H - 0.85)).toBeLessThan(0.04)
+      // The group moved here stays where it was moved to.
+      expect(Math.abs((d.pads as Record<string, { cx: number }>)['project:Blog']!.cx - blog)).toBeLessThan(40)
+    }, { timeout: 3000 })
+  })
 
-    // Put somewhere by the user before: back there, not to where it stands by itself.
-    pointer(cat('other'), 'pointerdown', 200, 150)
-    pointer(cat('other'), 'pointermove', 160, 150)
-    pointer(cat('other'), 'pointerup', 160, 150)
-    await flush()
-    expect(keptSpots('project:Blog').other).toEqual({ x: 0.4, y: 0.5 })
-    pointer(cat('other'), 'pointerdown', 160, 150)
-    pointer(cat('other'), 'pointermove', 390, 10)
-    pointer(cat('other'), 'pointercancel', 390, 10)
-    await flush()
-    expect(cat('other')!.style.left).toBe('40%')
+  // Clear of the Blog group and of the edges, so that nothing but the scale decides where it is drawn.
+  const PLACE = { x: 25, y: 25 }
+  it('puts places read late on the canvas as drawn now, also where the window got narrower and the colony is drawn smaller', async () => {
+    sized()
+    let wide = 800
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc') ? wide : 0 })
+    // The host as it is: it keeps what it is sent (merged) and answers with all it keeps.
+    const kept: Record<string, unknown> = { 'colony.group:loose': { ...PLACE } }
+    api.saveColonyLayout.mockImplementation(async (changes: Record<string, unknown>) => {
+      for (const [key, value] of Object.entries(changes)) { if (value === null) delete kept[key]; else kept[key] = value }
+      return { positions: { ...kept } }
+    })
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    await mount(ColonyCanvas, canvas([pair(), loose]).props)
+    await engineThere()
     cat('kid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await flush()
-    expect(keptSpots('project:Blog').other).toEqual({ x: 0.4, y: 0.5 })
+    const s0 = colonyEngine()!.debug().s
+    // Narrower: the colony as the user left it no longer fits, and is drawn smaller.
+    wide = 520
+    window.dispatchEvent(new Event('resize'))
+    await flush()
+    expect(colonyEngine()!.debug().s).toBeLessThan(s0 - 10)
+    window.dispatchEvent(new Event('online'))
+    answer({ positions: { ...kept } })
+    await flush()
+    // Where the loose group is laid out to stand (its familiars walk there in their own time), as the host keeps it.
+    const odd = () => {
+      const d = colonyEngine()!.debug()
+      const at = (d.middles as Record<string, { x: number; y: number }>).loose!
+      return { x: (100 * at.x) / d.W, y: (100 * at.y) / d.H }
+    }
+    await vi.waitFor(() => {
+      expect(Math.abs(odd().x - PLACE.x)).toBeLessThan(4)
+      expect(Math.abs(odd().y - PLACE.y)).toBeLessThan(4)
+    }, { timeout: 3000 })
+    // Another step of the Blog group: the loose ones are not sent anywhere else than where the host keeps them.
+    api.saveColonyLayout.mockClear()
+    cat('kid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalled(), { timeout: 3000 })
+    // What the host keeps of them afterwards: still where it kept them (sent again only within rounding, if at all).
+    await flush()
+    const now = kept['colony.group:loose'] as { x: number; y: number }
+    expect(Math.abs(now.x - PLACE.x)).toBeLessThan(2)
+    expect(Math.abs(now.y - PLACE.y)).toBeLessThan(2)
+  })
 
-    // Another one is put with the keys while this one is held, which keeps where they all are;
-    // the drag is called off afterwards: what is kept is without where it was dragged to.
-    const kid = keptSpots('project:Blog').kid
-    pointer(cat('other'), 'pointerdown', 160, 150)
-    pointer(cat('other'), 'pointermove', 390, 10)
+  it('leaves a group the user put somewhere where it is, when places read late come in', async () => {
+    sized()
+    // The host as it is: it keeps what it is sent (merged) and answers with all it keeps. B is kept far to the right.
+    const kept: Record<string, unknown> = { 'colony.group:project:B': { x: 94, y: 50 } }
+    api.saveColonyLayout.mockImplementation(async (changes: Record<string, unknown>) => {
+      for (const [key, value] of Object.entries(changes)) { if (value === null) delete kept[key]; else kept[key] = value }
+      return { positions: { ...kept } }
+    })
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const one = (key: string, id: string) => territory([member({ id, name: id, avatar: 'general', leader: false, look: 'idle' })], { key: `project:${key}`, name: key })
+    await mount(ColonyCanvas, canvas([one('A', 'a1'), one('B', 'b1')]).props)
+    await engineThere()
+    // A taken to the left edge.
+    for (let step = 0; step < 8; step += 1) {
+      cat('a1')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+      await flush()
+    }
+    const mid = () => (colonyEngine()!.debug().middles as Record<string, { x: number; y: number }>)['project:A']!
+    const before = mid()
+    const s0 = colonyEngine()!.debug().s
+    // Read at last: with B far to the right, the colony as it stands then is wider than before.
+    window.dispatchEvent(new Event('online'))
+    answer({ positions: { ...kept } })
+    await flush()
+    expect((colonyEngine()!.debug().middles as Record<string, { x: number }>)['project:B']!.x / 800).toBeGreaterThan(0.85)
+    const after = mid()
+    // Drawn the same size as before, and A where the user left it.
+    expect(colonyEngine()!.debug().s).toBeCloseTo(s0, 3)
+    expect(Math.abs(after.x - before.x)).toBeLessThan(1)
+    expect(Math.abs(after.y - before.y)).toBeLessThan(1)
+  })
+
+  /** The host is read again (the network is back) while the Blog group is dragged by its pad; then it is put down or called off. */
+  async function readWhileDragged(end: 'pointerup' | 'pointercancel', loosePlace = { x: 8, y: 8 }) {
+    sized()
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    await mount(ColonyCanvas, canvas([pair(), loose]).props)
+    await engineThere()
+    const middle = () => {
+      const blog = (colonyEngine()!.debug().cats as Array<{ ax: number; group: string }>).filter(each => each.group === 'project:Blog')
+      return blog.reduce((sum, each) => sum + each.ax, 0) / blog.length
+    }
+    const before = middle()
+    const pad = document.querySelector('path[data-pad="project:Blog"]')
+    pointer(pad, 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 310, 300)
+    pointer(window, 'pointermove', 360, 300)
+    window.dispatchEvent(new Event('online'))
+    // By default far from where Blog is dragged to (so it is not put against it): only where each is kept matters here.
+    const origin = () => ({ ...(colonyEngine()!.debug().pos as Record<string, { x: number; y: number }>)['project:Blog']! })
+    const startedAt = origin()
+    answer({ positions: { 'colony.group:project:Blog': { x: 85, y: 85 }, 'colony.group:loose': loosePlace } })
+    await flush()
+    const originWhileHeld = origin()
+    // Where the group is laid out to stand (its middle, in percent of the canvas), as the host keeps it.
+    const laidOut = () => {
+      const d = colonyEngine()!.debug()
+      const at = (d.middles as Record<string, { x: number; y: number }>)['project:Blog']!
+      return { x: (100 * at.x) / d.W, y: (100 * at.y) / d.H }
+    }
+    const held = laidOut()
+    pointer(window, end, 360, 300)
+    // How far that went the moment it is let go (before anything else lays the canvas out again).
+    const now = laidOut()
+    const atRelease = { x: now.x - held.x, y: now.y - held.y }
+    await flush()
+    await frames()
+    return { before, middle, atRelease, startedAt, originWhileHeld }
+  }
+
+  it('keeps a group dragged while the host is read where the user puts it, and the others where the host kept them', async () => {
+    const { middle } = await readWhileDragged('pointerup')
+    await vi.waitFor(() => {
+      const d = colonyEngine()!.debug()
+      // Where the drag took it (and put against the loose ones, as a drop near them is), not to where the host kept it
+      // (far right, far down).
+      expect(middle() / d.W).toBeLessThan(0.72)
+      expect((d.pads as Record<string, { cy: number }>)['project:Blog']!.cy / d.H).toBeLessThan(0.75)
+      // The loose ones, not in hand, where the host kept them (top left, as far as the canvas lets them go).
+      const odd = (d.cats as Array<{ id: string; ax: number; ay: number }>).find(each => each.id === 'odd')!
+      expect(odd.ax / d.W).toBeLessThan(0.2)
+      expect(odd.ay / d.H).toBeLessThan(0.3)
+    }, { timeout: 3000 })
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalled(), { timeout: 3000 })
+    const sent = api.saveColonyLayout.mock.calls.at(-1)![0] as Record<string, { x: number } | null>
+    expect(sent['colony.group:project:Blog']!.x).toBeLessThan(70)
+  })
+
+  it('lets a group dragged while the host is read take the host’s place once the drag is called off', async () => {
+    const { atRelease } = await readWhileDragged('pointercancel')
+    // Not moved by the user: as soon as it is let go, towards where the host kept it (right and down, as far as the
+    // canvas lets a group this large go).
+    expect(atRelease.x).toBeGreaterThan(5)
+    expect(atRelease.y).toBeGreaterThan(5)
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
+  })
+
+  it('makes the others give way to a group in hand when the host is read, so the drag goes on from where it began', async () => {
+    // The host keeps the loose ones right where Blog stands as it is picked up.
+    const { startedAt, originWhileHeld } = await readWhileDragged('pointerup', { x: 60, y: 64 })
+    // Where it began, within the rounding of laying the canvas out again (a fiftieth of a body).
+    expect(Math.abs(originWhileHeld.x - startedAt.x)).toBeLessThan(0.02)
+    expect(Math.abs(originWhileHeld.y - startedAt.y)).toBeLessThan(0.02)
+  })
+
+  it('does not send where a group held back in hand stands, when another group is moved meanwhile', async () => {
+    sized()
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    await mount(ColonyCanvas, canvas([pair(), loose]).props)
+    await engineThere()
+    pointer(document.querySelector('path[data-pad="project:Blog"]'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 310, 300)
+    window.dispatchEvent(new Event('online'))
+    answer({ positions: { 'colony.group:project:Blog': { x: 85, y: 85 } } })
+    await flush()
+    // Blog still in hand; the loose ones moved with the keys.
+    cat('odd')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalled(), { timeout: 3000 })
+    pointer(window, 'pointercancel', 310, 300)
+    await flush()
+    for (const [changes] of api.saveColonyLayout.mock.calls) expect(Object.keys(changes as object)).not.toContain('colony.group:project:Blog')
+  })
+
+  it('leaves the arrow keys to the page until the frame loop is there', async () => {
+    sized()
+    const { props } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    const press = () => {
+      const key = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+      cat('kid')!.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    expect(colonyEngine()).toBeNull()
+    expect(press()).toBe(false)
+    await engineThere()
+    expect(press()).toBe(true)
+  })
+
+  it('moves the whole group of the familiar that has the focus with the arrow keys', async () => {
+    sized()
+    const { props } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    cat('kid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
+    await flush()
+    expect(byTest('colony-tidy')).toBeNull()
     cat('kid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await flush()
-    pointer(cat('other'), 'pointercancel', 390, 10)
+    expect(byTest('colony-tidy')).toBeTruthy()
+    expect(colonyEngine()!.debug().manual).toBe(true)
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalledWith(
+      { 'colony.group:project:Blog': expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }) }, { merge: true },
+    ), { timeout: 3000 })
+  })
+
+  it('sends where a group was put on the way out when the page is left, and again once the network is back', async () => {
+    sized()
+    api.saveColonyLayout.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ positions: {} })
+    const { props } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    cat('kid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await flush()
-    expect(keptSpots('project:Blog').other).toEqual({ x: 0.4, y: 0.5 })
-    // What the keys did stays.
-    expect(keptSpots('project:Blog').kid.x).toBeCloseTo(kid.x + 0.03)
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
+    // Left before the moment it would have been sent: it is sent on the way out.
+    cleanup?.()
+    cleanup = undefined
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalledTimes(1))
+    const sent = api.saveColonyLayout.mock.calls[0]![0]
+    // Not taken: back on the page, it goes again once the network is back, and the group is where it was put.
+    await mount(ColonyCanvas, canvas([pair()]).props)
+    expect(byTest('colony-tidy')).toBeTruthy()
+    window.dispatchEvent(new Event('online'))
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalledTimes(2))
+    expect(api.saveColonyLayout.mock.calls[1]![0]).toEqual(sent)
+  })
+
+  it('puts the project away when one of it is dropped at the gate, and only a project, and not while replayed', async () => {
+    sized()
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    const { props, said } = canvas([pair(), loose])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    pointer(cat('kid'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    await flush()
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(byTest('colony-gate')?.classList.contains('is-over')).toBe(false)
+    pointer(window, 'pointermove', 750, 480)
+    await flush()
+    expect(byTest('colony-gate')?.classList.contains('is-over')).toBe(true)
+    pointer(window, 'pointerup', 750, 480)
+    await flush()
+    expect(said.part).toEqual([['Blog']])
+    // It walks back where it stands: the group is not gathered elsewhere for it.
+    expect(colonyEngine()!.debug().pending).toEqual([])
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(false)
+    // Dropped anywhere else it is only put down.
+    pointer(cat('kid'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    pointer(window, 'pointerup', 200, 200)
+    await flush()
+    expect(said.part).toEqual([['Blog']])
+    // The loose ones are no project: no gate, nothing put away.
+    pointer(cat('odd'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    await flush()
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(false)
+    pointer(window, 'pointerup', 750, 480)
+    await flush()
+    expect(said.part).toEqual([['Blog']])
+    // While what happened is replayed nobody is picked up at all.
+    const held = said.holding.length
+    state.props = { ...state.props, replaying: true }
+    await flush()
+    pointer(cat('kid'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 750, 480)
+    pointer(window, 'pointerup', 750, 480)
+    await flush()
+    expect(said.holding.length).toBe(held)
+    expect(said.part).toEqual([['Blog']])
   })
 
   it('is moved only by the pointer that picked it up, whatever another finger does meanwhile', async () => {
     sized()
-    await mount(ColonyTerritory, { territory: pair() })
-    pointer(cat('kid'), 'pointerdown', 100, 100)
-    // A second finger comes down on another one, lifts, is taken away, moves: none of that is this drag.
-    pointer(cat('other'), 'pointerdown', 200, 150, 2)
-    pointer(cat('kid'), 'pointermove', 160, 150)
-    pointer(cat('other'), 'pointerup', 300, 220, 2)
-    pointer(cat('other'), 'pointercancel', 300, 220, 2)
-    // The first finger goes on after the second lifted, and is the one that says where it is put.
-    pointer(cat('kid'), 'pointermove', 200, 180)
-    pointer(cat('other'), 'pointermove', 300, 220, 2)
-    pointer(cat('kid'), 'pointerup', 200, 180)
+    const { props, said } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    pointer(cat('kid'), 'pointerdown', 300, 300)
+    // A second finger comes down on another one, lifts, is taken away: none of that is this drag.
+    pointer(cat('other'), 'pointerdown', 400, 300, 2)
+    pointer(window, 'pointermove', 320, 330)
+    pointer(window, 'pointerup', 400, 300, 2)
+    pointer(window, 'pointercancel', 400, 300, 2)
     await flush()
-    expect(keptSpots('project:Blog')).toEqual({ kid: { x: 0.5, y: 0.6 } })
+    expect(said.holding).toEqual([[true]])
+    expect(cat('kid')?.classList.contains('is-held')).toBe(true)
+    expect(cat('other')?.classList.contains('is-held')).toBe(false)
+    pointer(window, 'pointerup', 320, 330)
+    await flush()
+    expect(said.holding).toEqual([[true], [false]])
   })
 
   it('ends the drag, and says so, when what is held goes away', async () => {
     sized()
-    const holds: boolean[] = []
-    const { state } = await mount(ColonyTerritory, { territory: pair(), onHolding: (held: boolean) => holds.push(held) })
-    pointer(cat('kid'), 'pointerdown', 100, 100)
-    pointer(cat('kid'), 'pointermove', 160, 150)
-    expect(holds).toEqual([true])
-    // The one that is held is not among them any more.
+    const { props, said } = canvas([pair()])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    pointer(cat('kid'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 360, 350)
+    expect(said.holding).toEqual([[true]])
     const without = pair()
-    without.members = without.members.filter(member => member.id !== 'kid')
-    state.props = { ...state.props, territory: without }
+    without.members = without.members.filter(each => each.id !== 'kid')
+    state.props = { ...state.props, lands: [without] }
     await flush()
-    expect(holds).toEqual([true, false])
-    expect(keptSpots('project:Blog')).toEqual({})
-    // The whole territory goes while one of it is held (its project was put away elsewhere).
-    pointer(cat('other'), 'pointerdown', 200, 150)
-    pointer(cat('other'), 'pointermove', 260, 200)
-    expect(holds).toEqual([true, false, true])
+    expect(said.holding).toEqual([[true], [false]])
+    // The whole canvas goes while one of it is held (the page is left).
+    pointer(cat('other'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 360, 350)
+    expect(said.holding).toEqual([[true], [false], [true]])
     cleanup?.()
     cleanup = undefined
-    expect(holds).toEqual([true, false, true, false])
-  })
-
-  it('moves the familiar that has the focus with the arrow keys, and puts all back when tidied', async () => {
-    const { state } = await mount(ColonyTerritory, { territory: pair(), tidy: 0 })
-    const before = cat('lead')!.style.left
-    cat('lead')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
-    await flush()
-    expect(cat('lead')!.style.left).not.toBe(before)
-    expect(keptSpots('project:Blog').lead.x).toBeCloseTo(0.47)
-    cat('lead')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))
-    expect(keptSpots('project:Blog').lead.x).toBeCloseTo(0.47)
-    state.props = { territory: pair(), tidy: 1 }
-    await flush()
-    expect(cat('lead')!.style.left).toBe(before)
-    expect(keptSpots('project:Blog')).toEqual({})
-  })
-
-  it('lets only the idle stroll, never out of the territory, and not at all when motion is to be reduced', async () => {
-    vi.useFakeTimers()
-    vi.spyOn(Math, 'random').mockReturnValue(0.9)
-    await mount(ColonyTerritory, { territory: pair() })
-    const stood = { lead: cat('lead')!.style.left, other: cat('other')!.style.left }
-    await vi.advanceTimersByTimeAsync(3000)
-    expect(cat('other')!.style.left).not.toBe(stood.other)
-    expect(cat('lead')!.style.left).toBe(stood.lead)
-    const left = parseFloat(cat('other')!.style.left) / 100
-    const top = parseFloat(cat('other')!.style.top) / 100
-    expect(inTerritory({ x: left, y: top })).toBe(true)
-
-    cleanup?.()
-    vi.stubGlobal('matchMedia', () => ({ matches: true }))
-    await mount(ColonyTerritory, { territory: pair() })
-    const still = cat('other')!.style.left
-    await vi.advanceTimersByTimeAsync(9000)
-    expect(cat('other')!.style.left).toBe(still)
+    expect(said.holding).toEqual([[true], [false], [true], [false]])
   })
 })
 
@@ -744,20 +1093,39 @@ describe('the list of what happened', () => {
 })
 
 describe('the colony on the home page', () => {
-  it('shows the projects as territories with who waits for the user said first', async () => {
+  it.each(['translator', 'shadow', 'scout'])('replays a departed %s with its own costume or the shadow source', async preset => {
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValue({ entries: [
+      entry('child_started', { cursor: 'e1.m0', peer: { type: 'session', session_id: 'gone' }, detail: { preset } }),
+      entry('child_returned', { cursor: 'e2.m0', session_id: 'gone', peer: { type: 'session', session_id: 'lead' } }),
+    ], next: 'e2.m0', more: false })
     await mount(FamiliarColony)
-    expect([...document.querySelectorAll('[data-territory]')].map(element => element.getAttribute('data-territory'))).toEqual(['project:Blog', 'loose'])
+    const slider = byTest('replay-slider') as HTMLInputElement
+    slider.value = '0'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const sprite = cat('gone')?.querySelector('.sprite')
+    expect(sprite?.getAttribute('data-role')).toBe(preset === 'shadow' ? 'boss' : preset === 'scout' ? 'scout' : 'general')
+    expect(Boolean(sprite?.querySelector('[data-part="crown"]'))).toBe(preset === 'shadow')
+  })
+  it('shows the projects as groups with what the one that waits asks beside it', async () => {
+    await mount(FamiliarColony)
+    expect([...document.querySelectorAll('[data-tag]')].map(element => element.getAttribute('data-tag'))).toEqual(['project:Blog', 'loose'])
     expect(cat('lead')?.getAttribute('data-look')).toBe('working')
     expect(cat('kid')?.getAttribute('data-look')).toBe('waiting_user')
     // What it said long ago is not above it now.
-    expect(cat('lead')?.querySelector('.bubble')).toBeNull()
-    const waiting = byTest('colony-waiting')
+    expect(document.querySelector('[data-said="lead"]')).toBeNull()
+    const asked = document.querySelector('[data-ask-of="kid"]')
     // One that another familiar started is called by what kind it is: its own name is the starter's with a number.
-    expect(waiting?.textContent).toContain(words.home.presets.worker)
-    expect(cat('kid')?.textContent).toContain(words.home.presets.worker)
-    expect(cat('lead')?.textContent).toContain('Blog')
-    expect(waiting?.textContent).toContain('npm run build -- --mode production')
-    expect(byTest('board-tally')?.textContent).toContain(words.home.waiting.replace('{count}', '1'))
+    expect(asked?.textContent).toContain(words.colony.asksYou.replace('{name}', words.home.presets.worker))
+    expect(cat('kid')?.getAttribute('aria-label')).toContain(words.home.presets.worker)
+    expect(cat('lead')?.getAttribute('aria-label')).toContain('Blog')
+    expect(asked?.querySelector('[data-testid="bubble-asked"]')?.textContent).toContain('npm run build -- --mode production')
+    expect(asked?.textContent).toContain(words.colony.forProject.replace('{project}', 'Blog'))
+    // What happened last is said below the colony, the latest first, as the list of what happened says it.
+    const said = [...document.querySelectorAll('[data-testid="activity-feed"] .row .line')].map(line => line.textContent ?? '')
+    const recent = [...document.querySelectorAll('[data-testid="colony-recent"] .recent__item')].map(item => item.textContent)
+    expect(recent).toEqual([said[said.length - 1], said[said.length - 2]])
     // It began where the host said to, and read on from there.
     expect(api.getTimeline).toHaveBeenCalledWith({ project: null, after: undefined, limit: 1000 })
     expect(document.querySelectorAll('.row').length).toBe(story.length)
@@ -774,13 +1142,13 @@ describe('the colony on the home page', () => {
     api.getTimeline.mockResolvedValue({ entries: [], next: 'e1.m0', more: false, latest: 'e1.m0' })
     api.getTimeline.mockResolvedValueOnce({ next: 'e1.m0', more: false, latest: 'e1.m0', entries: [entry('reported', { at: 100, text: 'half way' })] })
     await mount(FamiliarColony)
-    expect(cat('kid')?.textContent).toContain('Build checker')
-    expect(byTest('colony-waiting')?.textContent).toContain('Build checker')
-    expect(cat('lead')?.querySelector('.bubble')).toBeNull()
+    expect(cat('kid')?.getAttribute('aria-label')).toContain('Build checker')
+    expect(document.querySelector('[data-ask-of="kid"]')?.textContent).toContain('Build checker')
+    expect(document.querySelector('[data-said="lead"]')).toBeNull()
     // Replayed to the moment it was said, it is above it.
     ;(document.querySelector('.row button') as HTMLElement).click()
     await flush()
-    expect(cat('lead')?.querySelector('.bubble')?.textContent).toBe('half way')
+    expect(document.querySelector('[data-said="lead"]')?.textContent).toBe('half way')
   })
 
   it('does not show a familiar of the board at a moment before it was first named', async () => {
@@ -853,55 +1221,79 @@ describe('the colony on the home page', () => {
       { kind: 'session', waiter: { session_id: 'peer' }, target: { type: 'session', session_id: 'lead' }, since: 0, text: '', projects: [] },
     ] })
     await mount(FamiliarColony)
+    await engineThere()
     // Picked up, put down, picked up again: the first read is still out when the second answers.
-    pointer(cat('peer'), 'pointerdown', 100, 100)
-    pointer(cat('peer'), 'pointermove', 160, 150)
-    pointer(cat('peer'), 'pointerup', 160, 150)
-    pointer(cat('peer'), 'pointerdown', 160, 150)
-    pointer(cat('peer'), 'pointermove', 170, 160)
-    await flush()
-    const lines = () => document.querySelectorAll('[data-testid="colony-lines"] line').length
+    pointer(cat('peer'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 360, 350)
+    pointer(window, 'pointerup', 360, 350)
+    pointer(cat('peer'), 'pointerdown', 360, 350)
+    pointer(window, 'pointermove', 380, 360)
+    await frames()
     expect(api.getWaits).toHaveBeenCalledTimes(2)
-    expect(lines()).toBe(1)
+    // It waits for the leader: one line, to it.
+    expect(lines()).toEqual(['lead'])
     late({ more: false, waits: [] })
-    await flush()
-    expect(lines()).toBe(1)
+    await frames()
+    expect(lines()).toEqual(['lead'])
 
     // The same when the read that was asked for first fails after the other answered.
-    pointer(cat('peer'), 'pointerup', 170, 160)
+    pointer(window, 'pointerup', 380, 360)
     let fail: (why: unknown) => void = () => {}
     api.getWaits.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
     api.getWaits.mockResolvedValueOnce({ more: false, waits: [
       { kind: 'session', waiter: { session_id: 'peer' }, target: { type: 'session', session_id: 'lead' }, since: 0, text: '', projects: [] },
     ] })
-    pointer(cat('peer'), 'pointerdown', 170, 160)
-    pointer(cat('peer'), 'pointermove', 180, 170)
-    pointer(cat('peer'), 'pointerup', 180, 170)
-    pointer(cat('peer'), 'pointerdown', 180, 170)
-    pointer(cat('peer'), 'pointermove', 190, 180)
-    await flush()
-    expect(lines()).toBe(1)
+    pointer(cat('peer'), 'pointerdown', 380, 360)
+    pointer(window, 'pointermove', 400, 370)
+    pointer(window, 'pointerup', 400, 370)
+    pointer(cat('peer'), 'pointerdown', 400, 370)
+    pointer(window, 'pointermove', 420, 380)
+    await frames()
+    expect(lines()).toEqual(['lead'])
     fail(new Error('Network Error'))
-    await flush()
-    expect(lines()).toBe(1)
+    await frames()
+    expect(lines()).toEqual(['lead'])
   })
 
   it('answers a familiar that waits from the colony, with what it asks shown whole', async () => {
     api.answerCommission.mockResolvedValue({ success: true })
     await mount(FamiliarColony)
-    ;(document.querySelector('[data-waiting="kid"] button') as HTMLElement).click()
+    ;(document.querySelector('[data-ask-of="kid"] [data-testid="bubble-more"]') as HTMLElement).click()
     await flush()
     expect(byTest('ask-whole')?.textContent).toBe('npm run build -- --mode production')
-    ;(document.querySelector('[data-choice="once"]') as HTMLElement).click()
+    ;(byTest('ask-whole')!.closest('.el-dialog')!.querySelector('[data-choice="once"]') as HTMLElement).click()
     await flush()
     expect(api.answerCommission).toHaveBeenCalledWith('c3', { choice: 'once', text: undefined, question_id: 'q1' })
     expect(api.getBoard).toHaveBeenCalledTimes(2)
   })
 
+  it('opens the talk of one that waits with no question to show, from the mark at its shoulder', async () => {
+    const quiet = board()
+    quiet.projects![0]!.members[1]!.commission = { id: 'c3', title: 'Swap the template', status: 'waiting_user', started_at: 0, ask: null }
+    api.getBoard.mockResolvedValue(quiet)
+    await mount(FamiliarColony)
+    expect(document.querySelector('[data-ask-of]')).toBeNull()
+    ;(document.querySelector('[data-ask-label="kid"]') as HTMLElement).click()
+    await flush()
+    expect(push).toHaveBeenCalledWith({ path: '/familiars/space', query: { project: 'Blog', familiar: 'kid', view: 'talk' } })
+    // No dialog with nothing in it to answer.
+    expect(document.querySelector('.el-dialog')).toBeNull()
+  })
+
+  it('answers this once from beside the one that asks, without opening anything', async () => {
+    api.answerCommission.mockResolvedValue({ success: true })
+    await mount(FamiliarColony)
+    ;(document.querySelector('[data-ask-of="kid"] [data-choice="once"]') as HTMLElement).click()
+    await flush()
+    expect(api.answerCommission).toHaveBeenCalledWith('c3', expect.objectContaining({ choice: 'once', question_id: 'q1' }))
+    expect(byTest('ask-whole')).toBeNull()
+    expect(push).not.toHaveBeenCalled()
+  })
+
   it('closes the question of one that waits no more, and does not open it by itself when it asks again', async () => {
     vi.useFakeTimers()
     await mount(FamiliarColony)
-    ;(document.querySelector('[data-waiting="kid"] button') as HTMLElement).click()
+    ;(document.querySelector('[data-ask-of="kid"] [data-testid="bubble-more"]') as HTMLElement).click()
     await flush()
     expect(byTest('ask-whole')).toBeTruthy()
     // Answered elsewhere: it works on.
@@ -913,11 +1305,12 @@ describe('the colony on the home page', () => {
     await vi.advanceTimersByTimeAsync(2100)
     await flush()
     expect(byTest('ask-whole')).toBeNull()
-    // It asks the next thing: said among those that wait, and opened only when the user asks for it.
+    expect(document.querySelector('[data-ask-of]')).toBeNull()
+    // It asks the next thing: said beside it, and opened in full only when the user asks for it.
     api.getBoard.mockResolvedValue(board({ revision: 'r3' }))
     await vi.advanceTimersByTimeAsync(2100)
     await flush()
-    expect(document.querySelector('[data-waiting="kid"]')).toBeTruthy()
+    expect(document.querySelector('[data-ask-of="kid"]')).toBeTruthy()
     expect(byTest('ask-whole')).toBeNull()
   })
 
@@ -935,12 +1328,13 @@ describe('the colony on the home page', () => {
     expect(cat('scout')).toBeNull()
     expect(cat('kid')?.getAttribute('data-look')).toBe('idle')
     // Nobody is asked to answer what is long over.
-    expect(byTest('colony-waiting')).toBeNull()
+    expect(document.querySelector('[data-ask-of]')).toBeNull()
+    expect(document.querySelector('[data-ask-label]')).toBeNull()
     expect(byTest('replay-moment')?.textContent).toContain(words.colony.at.split('{')[0].trim())
 
     await to(4)
     expect(cat('scout')?.getAttribute('data-look')).toBe('working')
-    expect(cat('scout')?.textContent).toContain('Find the templates')
+    expect(cat('scout')?.getAttribute('aria-label')).toContain('Find the templates')
     await to(7)
     expect(cat('lead')?.getAttribute('data-look')).toBe('waiting_user')
     expect(document.querySelector('.row.now')?.textContent).toContain('Blog asks you')
@@ -949,7 +1343,7 @@ describe('the colony on the home page', () => {
     await flush()
     expect(cat('scout')).toBeNull()
     expect(cat('kid')?.getAttribute('data-look')).toBe('waiting_user')
-    expect(byTest('colony-waiting')).toBeTruthy()
+    expect(document.querySelector('[data-ask-of="kid"]')).toBeTruthy()
     expect(byTest('replay-moment')?.textContent).toBe(words.colony.live)
   })
 
@@ -1008,13 +1402,15 @@ describe('the colony on the home page', () => {
   it('sends a project away only once the user said so, and says why when it stays', async () => {
     sized()
     await mount(FamiliarColony)
-    pointer(cat('lead'), 'pointerdown', 100, 100)
-    pointer(cat('lead'), 'pointermove', 350, 280)
+    await engineThere()
+    pointer(cat('lead'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    pointer(window, 'pointermove', 750, 480)
     await flush()
     // Whom it waits for is read when it is picked up, and the gate shows.
     expect(api.getWaits).toHaveBeenCalledTimes(1)
     expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
-    pointer(cat('lead'), 'pointerup', 350, 280)
+    pointer(window, 'pointerup', 750, 480)
     await flush()
     expect(api.archiveProject).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain(words.colony.partTitle.replace('{project}', 'Blog'))
@@ -1029,29 +1425,88 @@ describe('the colony on the home page', () => {
     api.getBoard.mockResolvedValue(board({ projects: [] }))
     byTest('colony-part-confirm')!.click()
     await flush()
-    expect(document.querySelector('[data-territory="project:Blog"]')).toBeNull()
-    expect(document.querySelector('[data-territory="loose"]')).toBeTruthy()
+    expect(tagOf('project:Blog')).toBeNull()
+    expect(tagOf('loose')).toBeTruthy()
   })
 
   it('does not offer to send the loose ones away, nor anything while what happened is replayed', async () => {
     sized()
     await mount(FamiliarColony)
-    pointer(cat('odd'), 'pointerdown', 100, 100)
-    pointer(cat('odd'), 'pointermove', 350, 280)
-    pointer(cat('odd'), 'pointerup', 350, 280)
+    await engineThere()
+    pointer(cat('odd'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    pointer(window, 'pointermove', 750, 480)
+    await flush()
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(false)
+    pointer(window, 'pointerup', 750, 480)
     await flush()
     expect(document.body.textContent).not.toContain(words.colony.partText)
-    // Nor a project while a moment of the past is shown: one dropped at the gate then is only put down.
+    // Nor a project while a moment of the past is shown: nobody is picked up then.
     const slider = byTest('replay-slider') as HTMLInputElement
     slider.value = '2'
     slider.dispatchEvent(new Event('input', { bubbles: true }))
     await flush()
-    pointer(cat('lead'), 'pointerdown', 100, 100)
-    pointer(cat('lead'), 'pointermove', 350, 280)
-    pointer(cat('lead'), 'pointerup', 350, 280)
+    const reads = api.getWaits.mock.calls.length
+    pointer(cat('lead'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 750, 480)
+    pointer(window, 'pointerup', 750, 480)
     await flush()
+    expect(api.getWaits.mock.calls.length).toBe(reads)
     expect(document.body.textContent).not.toContain(words.colony.partText)
     expect(api.archiveProject).not.toHaveBeenCalled()
+  })
+
+  it('says where things stand beside the page’s title: who waits first, then how many are at what', async () => {
+    const status = ref<string | null>(null)
+    const head = { status, actions: ref(null) }
+    const Under = { setup: () => { provide(CONSOLE_HEAD, head); return () => h(FamiliarColony) } }
+    await mount(Under)
+    expect(status.value).toBe(words.colony.status.withRest
+      .replace('{lead}', words.colony.status.waitingOne.replace('{name}', words.home.presets.worker))
+      .replace('{rest}', [words.colony.status.busy.replace('{count}', '1'), words.colony.status.idle.replace('{count}', '1')].join(words.colony.status.sep)))
+    // Gone with the page: the head says its own line again.
+    cleanup?.()
+    cleanup = undefined
+    expect(status.value).toBeNull()
+  })
+
+  it('leaves the line beside the title to the newer page while the one switched away from fades out', async () => {
+    const status = ref<string | null>(null)
+    const head = { status, actions: ref(null) }
+    const Under = { setup: () => { provide(CONSOLE_HEAD, head); return () => h(FamiliarColony) } }
+    await mount(Under)
+    const leaving = cleanup!
+    cleanup = undefined
+    // Switched away and back at once: the new page is there before the old one is gone.
+    await mount(Under)
+    const said = status.value
+    expect(said).toBeTruthy()
+    leaving()
+    await flush()
+    expect(status.value).toBe(said)
+  })
+
+  it('draws the sleeper of an empty colony by its stand-in first, and by its artwork only after the first screen', async () => {
+    // As first opened: what the page keeps from one visit to the next is of no visit yet.
+    vi.resetModules()
+    const { default: Opened } = await import('./FamiliarColony.vue')
+    vi.useFakeTimers()
+    api.getBoard.mockResolvedValue(board({ projects: [], loose: [] }))
+    await mount(Opened)
+    const sleeper = () => document.querySelector('[data-testid="board-empty"] .empty__cat')!
+    const plain = () => !!sleeper().querySelector('.placeholder')
+    await vi.advanceTimersByTimeAsync(1100)
+    await flush()
+    expect(sleeper().children).toHaveLength(1)
+    expect(plain()).toBe(true)
+    await vi.advanceTimersByTimeAsync(200)
+    await flush()
+    expect(sleeper().children).toHaveLength(1)
+    expect(plain()).toBe(false)
+    // Back on the page later: no stand-in again.
+    cleanup?.()
+    await mount(Opened)
+    expect(plain()).toBe(false)
   })
 
   it('says so when there are no familiars, and when the service has no board', async () => {
@@ -1067,6 +1522,7 @@ describe('the colony on the home page', () => {
     await flush()
     expect(cat('scout')?.getAttribute('data-look')).toBe('working')
     expect(byTest('board-empty')).toBeNull()
+    expect(byTest('colony-field')).toBeTruthy()
     cleanup?.()
     // Nobody and nothing that happened: nothing to replay either.
     api.getTimeline.mockReset()
@@ -1363,29 +1819,25 @@ describe('several familiars at work in one project', () => {
       .toBe(t('power.activity.kinds.answered', { who: 'Kid', text: 'the blue one' }))
   })
 
-  it('frames those of one team together, and none for a team of one or of nobody', async () => {
+  it('offers the list of a team of two or more with its leader there, beside the project’s name, and keeps each one’s own artwork', async () => {
     const lead = member({ team: 'c1' })
     const kid = member({ id: 'kid', name: 'Kid', leader: false, parent: 'lead', look: 'resolving', team: 'c1' })
     const other = member({ id: 'other', name: 'Other', leader: false, look: 'unlanded', team: null })
     const alone = member({ id: 'alone', name: 'Alone', leader: false, look: 'held', team: 'c9' })
-    const { state } = await mount(ColonyTerritory, { territory: territory([lead, kid, other, alone]) })
-    const frames = [...document.querySelectorAll('[data-team]')]
-    expect(frames.map(frame => frame.getAttribute('data-team'))).toEqual(['c1'])
-    expect(frames[0].textContent).toContain(words.colony.team)
+    const { props } = canvas([territory([lead, kid, other, alone])])
+    const { state } = await mount(ColonyCanvas, props)
+    expect([...document.querySelectorAll('[data-team-list]')].map(button => button.getAttribute('data-team-list'))).toEqual(['c1'])
+    expect(document.querySelector('[data-tag="project:Blog"] [data-team-list="c1"]')?.textContent).toContain(words.colony.team)
     expect(cat('kid')?.getAttribute('data-look')).toBe('resolving')
-    expect(cat('other')?.classList.contains('cat--unlanded')).toBe(true)
-    // Waiting and resolving keep their distinct artwork without changing the team's membership.
-    expect(cat('other')?.classList.contains('cat--waits')).toBe(true)
-    expect(cat('alone')?.classList.contains('cat--waits')).toBe(true)
-    expect(cat('kid')?.classList.contains('cat--waits')).toBe(false)
+    expect(cat('other')?.classList.contains('cc-cat--unlanded')).toBe(true)
     expect(cat('kid')?.querySelector('.figure--resolving')).toBeTruthy()
     expect(cat('other')?.querySelector('.figure--working')).toBeNull()
     // Being dragged is not what one waiting for the user to merge looks like.
-    expect(document.querySelector('.cat--grabbed')).toBeNull()
-    // One that is not there at the moment shown is not framed.
-    state.props = { territory: territory([lead, { ...kid, hidden: true }, other]) }
+    expect(document.querySelector('.cc-cat.is-held')).toBeNull()
+    // One that is not there at the moment shown leaves a team of one: nothing to open.
+    state.props = { ...state.props, lands: [territory([lead, { ...kid, hidden: true }, other])] }
     await flush()
-    expect(document.querySelector('[data-team]')).toBeNull()
+    expect(document.querySelector('[data-team-list]')).toBeNull()
   })
 
   it('renders bound dialogue channel cards from board.channels in their own territory', async () => {
@@ -1421,5 +1873,238 @@ describe('several familiars at work in one project', () => {
     await mount(FamiliarColony)
     expect(cat('dlg-1')).toBeTruthy()
     expect(document.body.textContent).toContain(words.home.presets.messenger)
+  })
+})
+
+describe('successful delivery feedback', () => {
+  it('compares server event row IDs numerically and independently of message cursors', () => {
+    expect([...newLandingCues([], [
+      entry('landed', { cursor: 'e9.m999', session_id: 'old' }),
+      entry('landed', { cursor: 'e10.m1', session_id: 'new' }),
+      entry('landed', { cursor: 'invalid', session_id: 'invalid' }),
+    ], 'e9.m100')]).toEqual([['new', 'e10.m1']])
+    expect([...newLandingCues([], [entry('landed', { cursor: 'e9007199254740993.m0' })], 'e9007199254740992.m0')]).toEqual([['lead', 'e9007199254740993.m0']])
+    expect(newLandingCues([], [entry('landed', { cursor: 'e10.m0' })], 'invalid').size).toBe(0)
+  })
+  it('uses unseen landed cursors only and excludes cancellation, retention, expiry and repeated polls', () => {
+    const previous = [entry('landed', { cursor: 'e1.m0', session_id: 'old' })]
+    const current = [...previous,
+      entry('tree_discarded', { cursor: 'e2.m0' }),
+      entry('tree_kept', { cursor: 'e3.m0' }),
+      entry('tree_expired', { cursor: 'e4.m0' }),
+      entry('not_landed', { cursor: 'e5.m0' }),
+      entry('landed', { cursor: 'e6.m0', session_id: 'worker' }),
+    ]
+    expect([...newLandingCues(previous, current)]).toEqual([['worker', 'e6.m0']])
+    expect(newLandingCues(current, current).size).toBe(0)
+    expect(newLandingCues(current, current.slice(2)).size).toBe(0)
+  })
+})
+
+describe('delivery cues after an initial timeline failure', () => {
+  it('ignores recovered history, then celebrates a genuinely new successful delivery', async () => {
+    vi.useFakeTimers()
+    api.getTimelineStart.mockRejectedValueOnce({ code: 'agent_unreachable' })
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValue({ entries: [entry('landed', { cursor: 'e1.m0', at: (Date.now() + 15000) / 1000 })], next: 'e1.m0', more: false, latest: 'e1.m0' })
+    await mount(FamiliarColony)
+    expect(byTest('timeline-error')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(15000)
+    await flush()
+    expect(byTest('timeline-error')).toBeNull()
+    expect(document.querySelector('.pose-success')).toBeNull()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e2.m0', at: (Date.now() + 2000) / 1000 })], next: 'e2.m0', more: false, latest: 'e2.m0' })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-success')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-working')).toBeTruthy()
+  })
+})
+
+describe.each([['colony', FamiliarColony], ['list', FamiliarBoard]] as const)('delivery recovery in the %s', (_name, component) => {
+  it('lets a delayed animation finish after the real parent cue expires', async () => {
+    vi.useFakeTimers()
+    const waiting = board()
+    waiting.projects![0].members[0].state = 'held'
+    api.getBoard.mockResolvedValue(waiting)
+    await mount(component)
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1000.m0', at: (Date.now() + 2000) / 1000 })], next: 'e1000.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1000.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+    const ready = board()
+    ready.projects![0].members[0].state = 'idle'
+    api.getBoard.mockResolvedValue(ready)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(200)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1749)
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('celebrates events created during a slow read while excluding old catch-up history', async () => {
+    vi.useFakeTimers()
+    const oldDelivery = entry('landed', { cursor: 'e1000.m0', session_id: 'odd', at: Date.now() / 1000 - 60 })
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [oldDelivery], next: 'e1000.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1000.m0', more: false })
+    await mount(component)
+    let finish!: (page: unknown) => void
+    api.getTimeline.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await vi.advanceTimersByTimeAsync(2000)
+    const started = Date.now()
+    await vi.advanceTimersByTimeAsync(8000)
+    finish({ entries: [
+      oldDelivery,
+      entry('landed', { cursor: 'e1001.m0', at: started / 1000 + 1 }),
+    ], next: 'e1001.m0', more: false })
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    const old = document.querySelector('[data-cat="odd"], [data-familiar="odd"]')
+    expect(old?.querySelector('.pose-success')).toBeNull()
+    await vi.advanceTimersByTimeAsync(2200)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('keeps resumed initial history silent until every page has been read', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    let firstPage!: (page: unknown) => void
+    api.getTimeline.mockReset()
+    api.getTimeline.mockReturnValueOnce(new Promise(resolve => { firstPage = resolve }))
+    await mount(component)
+    hidden.mockReturnValue(true)
+    firstPage({ entries: [entry('started', { cursor: 'e1000.m0' })], next: 'e1000.m0', more: true })
+    await flush()
+    expect(api.getTimeline).toHaveBeenCalledTimes(1)
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1001.m0', at: Date.now() / 1000 })], next: 'e1001.m0', more: false })
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(api.getTimeline).toHaveBeenLastCalledWith({ project: null, after: 'e1000.m0', limit: 1000 })
+    expect(document.querySelector('.pose-success')).toBeNull()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1002.m0', at: (Date.now() + 2000) / 1000 })], next: 'e1002.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1002.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+  })
+  it('keeps the initial history silent and celebrates fresh increments after a later failure', async () => {
+    vi.useFakeTimers()
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1.m0', at: Date.now() / 1000 })], next: 'e1.m0', more: false })
+    api.getTimeline.mockRejectedValueOnce({ code: 'agent_unreachable' })
+    api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e1.m0' })
+    await mount(component)
+    expect(document.querySelector('.pose-success')).toBeNull()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e2.m0', at: (Date.now() + 15000) / 1000 })], next: 'e2.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e2.m0', more: false })
+    await vi.advanceTimersByTimeAsync(15000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2200)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('ignores old catch-up deliveries while celebrating a recent one', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    await mount(component)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(2000)
+    api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e1000.m0' })
+    api.getTimeline.mockResolvedValueOnce({ entries: [
+      entry('landed', { cursor: 'e1000.m0', session_id: 'odd', at: Date.now() / 1000 - 60 }),
+      entry('landed', { cursor: 'e1001.m0', at: (Date.now() + 2000) / 1000 }),
+    ], next: 'e1001.m0', more: false })
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    const old = document.querySelector('[data-cat="odd"], [data-familiar="odd"]')
+    expect(old?.querySelector('.pose-success')).toBeNull()
+  })
+  it.each([-3600, 3600])('celebrates new server cursors with a %ss client/server clock difference', async skew => {
+    vi.useFakeTimers()
+    const serverTime = Date.now() / 1000 + skew
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e9.m8', at: serverTime })], next: 'e9.m8', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e9.m8', more: false })
+    await mount(component)
+    expect(document.querySelector('.pose-success')).toBeNull()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e10.m8', at: serverTime + 1 })], next: 'e10.m8', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2200)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('retries a stale resume snapshot after another background interval', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    await mount(component)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(2000)
+    let snapshot!: (answer: unknown) => void
+    api.getTimelineStart.mockReturnValueOnce(new Promise(resolve => { snapshot = resolve }))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    const calls = api.getTimeline.mock.calls.length
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    snapshot({ after: '', latest: 'e9.m0' })
+    await flush()
+    expect(api.getTimeline).toHaveBeenCalledTimes(calls)
+    api.getTimelineStart.mockResolvedValueOnce({ after: '', latest: 'e1000.m0' })
+    api.getTimeline.mockResolvedValueOnce({ entries: [
+      entry('landed', { cursor: 'e1000.m0', session_id: 'odd' }),
+      entry('landed', { cursor: 'e1001.m0' }),
+    ], next: 'e1001.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1001.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    const old = document.querySelector('[data-cat="odd"], [data-familiar="odd"]')
+    expect(old?.querySelector('.pose-success')).toBeNull()
+  })
+})
+
+describe('live success during replay', () => {
+  it('cancels an animation on entering replay even when the replay has the same idle look', async () => {
+    vi.useFakeTimers()
+    const idle = board()
+    idle.projects![0].members[0].state = 'idle'
+    api.getBoard.mockResolvedValue(idle)
+    await mount(FamiliarColony)
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1000.m0', at: (Date.now() + 2000) / 1000 })], next: 'e1000.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1000.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-success')).toBeTruthy()
+    const slider = byTest('replay-slider') as HTMLInputElement
+    slider.value = String(Number(slider.max))
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-idle')).toBeTruthy()
+    expect(document.querySelector('.pose-success')).toBeNull()
+    byTest('replay-now')!.click()
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
   })
 })

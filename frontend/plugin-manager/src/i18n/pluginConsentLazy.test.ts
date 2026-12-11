@@ -503,7 +503,7 @@ describe('plugin pages', () => {
   it('the privacy page title comes from the first-screen words', async () => {
     const { router } = await freshRouter('ja')
     await router.push('/plugins/_privacy')
-    expect(document.title.startsWith(`${words('ja')} - `)).toBe(true)
+    expect(document.title.startsWith('権限の一覧 - ')).toBe(true)
   })
 
   it.each(['/', '/knowledge'])('%s does not load the consent words', async (path) => {

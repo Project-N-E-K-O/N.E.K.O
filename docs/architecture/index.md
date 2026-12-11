@@ -16,7 +16,7 @@ Project N.E.K.O. uses three principal Python service processes. The Main Server 
 
 Each service's FastAPI application and implementation live in the matching package. In particular, the Agent implementation is `app/agent_server/`.
 
-The Agent process also hosts an embedded user-plugin FastAPI service on `127.0.0.1:48916` in an isolated thread. It is a second HTTP listener, not a fourth principal process. The optional Monitor Server on `:48913` receives the per-character mirror stream and is also outside the core three-service control path.
+The Agent process also hosts an embedded user-plugin FastAPI service on `127.0.0.1:48916` in an isolated thread. It is a second HTTP listener, not a fourth principal process.
 
 ## Communication map
 
@@ -28,7 +28,6 @@ Main Server :48911
   ├── HTTP ───────────────> Memory Server :48912
   ├── HTTP control ───────> Agent Tool Server :48915
   ├── HTTP proxy/calls ───> Embedded User-Plugin :48916
-  ├── WebSocket mirror ───> Monitor Server :48913 (optional)
   └── ZeroMQ bridge
        PUB  :48961 ───────> Agent SUB       session/lifecycle events
        PUSH :48963 ───────> Agent PULL      reliable turn-check requests

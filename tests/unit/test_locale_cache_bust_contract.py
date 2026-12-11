@@ -66,10 +66,52 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        # Both sides of the 2026-12-11 chat-typing-effect main merge.
+        "2026-12-09-chat-typing-combo",
+        "2026-12-11-console-settings-memory-merge",
         "2026-12-08-chat-typing-effect",
         "2026-12-08-peek-power-save",
+        "2026-12-11-chara-card-stellar-overhaul",
+        "2026-11-29-memory-browser",
+        "2026-12-11-console-settings-places",
+        "2026-12-11-memory-browser-takeover",
+        "2026-12-10-live2d-params-emotion-mgrs-merge",
+        "2026-12-10-live2d-params-main-merge",
+        "2026-12-10-stellar-emotion-mgrs-main-merge",
+        "2026-12-10-live2d-params-all-groups",
+        "2026-12-10-stellar-emotion-mgrs-i18n",
+        "2026-12-10-remove-monitor-viewer",
+        "2026-12-10-terminal-control-i18n-audit-merge",
+        "2026-12-10-emotion-mgrs-i18n-localization",
+        # Both sides of the second 2026-12-10 terminal-control main merge.
+        "2026-12-10-terminal-control-visit-denied",
+        "2026-12-10-i18n-audit-missing-keys-and-aria",
+        "2026-12-10-terminal-control-compact-composer-merge",
+        # Both sides of the 2026-12-10 terminal-control main merge, and the
+        # terminal-control values before it.
+        "2026-12-09-terminal-control-pr-ci-repair-merge",
+        "2026-12-10-compact-composer-hide-cat-option-merge",
+        "2026-12-08-terminal-control-peek-power-save-merge",
+        "2026-12-10-compact-composer-drawer-task-hud-merge",
+        "2026-12-09-hide-cat-appearance-option",
+        "2026-12-09-compact-composer-tool-drawer",
+        "2026-12-09-agent-task-hud-redesign",
+        "2026-12-09-project-pr-ci-repair",
+        "2026-12-09-voice-identity-flow-rework",
+        "2026-12-09-project-pr-delivery-main-merge",
+        "2026-12-08-standalone-copy-doubao-guide",
+        "2026-12-08-project-pr-delivery",
+        "2026-12-08-standalone-ui-motion-guidance",
+        "2026-12-08-standalone-ui-polish-main-merge",
+        "2026-12-08-standalone-ui-copy-polish",
+        "2026-12-08-terminal-control-child-window-refused",
+        "2026-12-07-terminal-control-pet-click-again",
+        "2026-12-07-terminal-control-persona-v2-merge",
+        "2026-12-07-terminal-control-locked-hint",
         "2026-12-07-qingchuang-xinghui-ui",
         "2026-12-07-persona-v2-upgrade-main-merge",
+        "2026-12-06-terminal-control-api-protocol-merge",
+        "2026-12-04-terminal-control-activity-context-merge",
         "2026-12-07-persona-v2-upgrade",
         "2026-12-07-content-filter-notice",
         "2026-12-06-api-protocol-dialects-worldrouter-merge",
@@ -93,8 +135,10 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-04-gal-curtain-consent-cheaper-inference-merge",
         "2026-12-04-messenger-governance-cards-main-merge-4",
         "2026-12-04-messenger-governance-cards-main-merge-3",
-        "2026-12-04-activity-context-prompt-cheaper-inference-merge",
         "2026-12-04-messenger-governance-cards-main-merge-2",
+        "2026-12-03-terminal-control-i18n-boundary-merge",
+        "2026-12-03-terminal-control-main-merge",
+        "2026-12-03-terminal-control",
         "2026-12-04-cheaperinference-assist-provider-main-merge",
         "2026-12-04-messenger-governance-cards-main-merge",
         "2026-12-04-standardcompute-assist-provider-main-merge",
@@ -819,7 +863,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "8951a5b81880239b1790c534fb9c12de613a477d4d24812bf431be1530550cf6"
+LOCALE_KEY_SIGNATURE = "ee41982d328c4448ef1942fc6b76d4a3228193c40435152a3b185a5e2dd68cbf"
 
 
 _BUMP_INSTRUCTIONS = (

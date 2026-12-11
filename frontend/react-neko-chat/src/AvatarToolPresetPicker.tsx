@@ -190,7 +190,7 @@ export function AvatarToolPresetPicker({
     >
       <button
         ref={triggerRef}
-        className="avatar-tool-preset-trigger"
+        className="avatar-tool-preset-trigger nk-btn nk-btn--secondary nk-btn--sm"
         type="button"
         aria-expanded={open}
         aria-controls="avatar-tool-preset-menu"

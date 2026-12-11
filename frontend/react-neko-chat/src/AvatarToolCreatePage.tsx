@@ -4,6 +4,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -905,7 +906,7 @@ export default function AvatarToolCreatePage({
         onEdit?.();
       }}
     >
-      <div className="avatar-tool-create-pane-tabs" role="tablist" aria-label={i18n(
+      <div className="avatar-tool-create-pane-tabs nk-seg" role="tablist" aria-label={i18n(
         'chat.avatarToolCreateEditArea',
         'Edit area',
       )}>
@@ -1051,7 +1052,7 @@ export default function AvatarToolCreatePage({
               </span>
             </label>
             {normalSound || normalSoundResource ? (
-              <button className="avatar-tool-create-remove-file" type="button" disabled={busy} onClick={removeNormalSound}>
+              <button className="avatar-tool-create-remove-file nk-btn nk-btn--danger nk-btn--sm" type="button" disabled={busy} onClick={removeNormalSound}>
                 {i18n('chat.avatarToolUpdateRemoveAudio', 'Remove')}
               </button>
             ) : null}
@@ -1070,6 +1071,7 @@ export default function AvatarToolCreatePage({
           <label className="avatar-tool-create-special-toggle">
             <span>{i18n('chat.avatarToolCreateSpecial', 'Surprise')}</span>
             <input
+              className="nk-switch avatar-tool-create-special-switch"
               type="checkbox"
               checked={specialEnabled}
               disabled={busy}
@@ -1090,7 +1092,6 @@ export default function AvatarToolCreatePage({
                 setError('');
               }}
             />
-            <span className="avatar-tool-create-special-switch" aria-hidden="true" />
           </label>
 
           {specialEnabled ? (
@@ -1098,12 +1099,17 @@ export default function AvatarToolCreatePage({
               <label className="avatar-tool-create-field avatar-tool-create-special-probability" data-error-key="special_probability">
                 <span>{i18n('chat.avatarToolCreateSpecialProbability', 'Trigger chance')}</span>
                 <input
+                  className="nk-slider"
                   type="range"
                   min="1"
                   max="100"
                   step="1"
                   value={specialProbabilityPercent}
                   aria-valuetext={`${specialProbabilityPercent}%`}
+                  style={{
+                    '--p': `${specialProbabilityPercent}%`,
+                    '--p-inv': `${100 / Math.max(specialProbabilityPercent, 0.5)}`,
+                  } as CSSProperties}
                   disabled={busy}
                   onChange={(event) => {
                     setSpecialProbabilityPercent(Number(event.target.value));
@@ -1208,7 +1214,7 @@ export default function AvatarToolCreatePage({
                     </span>
                   </label>
                   {specialSound || specialSoundResource ? (
-                    <button className="avatar-tool-create-remove-file" type="button" disabled={busy} onClick={removeSpecialSound}>
+                    <button className="avatar-tool-create-remove-file nk-btn nk-btn--danger nk-btn--sm" type="button" disabled={busy} onClick={removeSpecialSound}>
                       {i18n('chat.avatarToolUpdateRemoveAudio', 'Remove')}
                     </button>
                   ) : null}
@@ -1239,7 +1245,7 @@ export default function AvatarToolCreatePage({
 
       <div className={`avatar-tool-manager-actions avatar-tool-create-actions${editing ? ' is-editing' : ''}`}>
         {editing && onDelete ? (
-          <button className="avatar-tool-manager-action danger" type="button" disabled={busy} onClick={() => void deleteTool()}>
+          <button className="avatar-tool-manager-action danger nk-btn nk-btn--danger" type="button" disabled={busy} onClick={() => void deleteTool()}>
             {deleting
               ? i18n('chat.avatarToolUpdateDeleting', 'Deleting…')
               : i18n('chat.avatarToolUpdateDelete', 'Delete tool')}
@@ -1247,11 +1253,11 @@ export default function AvatarToolCreatePage({
         ) : null}
         <div className="avatar-tool-create-action-group">
           {showCancelAction ? (
-            <button className="avatar-tool-manager-action secondary" type="button" disabled={busy} onClick={onCancel}>
+            <button className="avatar-tool-manager-action secondary nk-btn nk-btn--ghost" type="button" data-nk-ghost-exit="true" disabled={busy} onClick={onCancel}>
               {i18n('chat.avatarToolCreateBack', 'Back')}
             </button>
           ) : null}
-          <button className="avatar-tool-manager-action primary" type="submit" disabled={busy}>
+          <button className="avatar-tool-manager-action primary nk-btn nk-btn--primary" type="submit" disabled={busy}>
             {saving
               ? i18n('chat.avatarToolCreateSaving', 'Saving…')
               : editing

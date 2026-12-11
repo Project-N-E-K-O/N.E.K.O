@@ -126,6 +126,7 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         on_tool_call: Optional[OnToolCallCallback] = None,
         tool_definitions: Optional[List[ToolDefinition]] = None,
         max_tool_iterations: int = 3,
+        screen_tool_iterations: Optional[int] = None,
         enable_long_response_summary: bool = False,
         user_language_provider: Optional[Callable[[], Optional[str]]] = None,
         image_choice: Any = None,
@@ -267,6 +268,12 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         self.on_tool_round_start: Optional[Callable[[], Awaitable[None]]] = None
         self._tool_definitions: List[ToolDefinition] = list(tool_definitions or [])
         self.max_tool_iterations = max(1, int(max_tool_iterations))
+        # A reply that captured the screen may go on to a window, a crop and a
+        # re-check; only such a reply gets these extra rounds.
+        self.screen_tool_iterations = max(
+            self.max_tool_iterations,
+            int(screen_tool_iterations or 0),
+        )
         self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url, dialect=self.api_protocol)
         self._genai_client = None  # initialized lazily inside _stream_text_genai
         self._genai_tools_unsupported = False  # set True if genai path falls back at runtime

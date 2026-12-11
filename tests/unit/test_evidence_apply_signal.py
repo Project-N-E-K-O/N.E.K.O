@@ -472,3 +472,808 @@ async def test_persona_entry_handler_sha_mismatch_skips_old_event(tmp_path):
         on_disk = json.load(f)
     assert on_disk["master"]["facts"][0]["text"] == "current text"
     assert "reinforcement" not in on_disk["master"]["facts"][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('peer_reinforces', [False, True])
+@pytest.mark.parametrize('upgraded', [False, True])
+async def test_offline_fact_votes_reconcile_once_with_the_surviving_combo(tmp_path, peer_reinforces, upgraded):
+    from copy import deepcopy
+    from pathlib import Path
+    from memory.long_term_sync import export_document, read_views, reconcile_fact_votes, acknowledge_fact_votes
+    from memory.long_term_merge import merge_documents
+    from memory.evidence_handlers import make_reflection_evidence_handler
+    from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
+
+    events, _, _, engine, _ = _install(str(tmp_path))
+    name, target = 'Neko', 'r'
+    await engine.asave_reflections(name, [{
+        'id': target, 'text': 'Enjoys cycling', 'entity': 'master', 'status': 'pending', 'source_fact_ids': [],
+        'created_at': '2026-04-22T10:00:00', 'reinforcement': 0.5, 'user_fact_reinforce_count': 1,
+    }])
+    directory = Path(engine._reflections_path(name)).parent
+    def document(judged):
+        doc = export_document(read_views(directory), 100)
+        doc['entries'].extend({'kind': 'fact', 'subject': 'master', 'id': fid, 'text': fid,
+                               'metadata': {'signalJudged': fid in judged}} for fid in ('overlap', 'independent'))
+        return doc
+    def evidence(doc):
+        return next(r['metadata'] for r in doc['entries'] if r['kind'] == 'reflection')
+
+    start = document(set())
+    if upgraded:
+        next(r for r in start['entries'] if r['id'] == 'overlap')['metadata'].update(
+            source='ai_disclosure', signalJudged=True)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for fid in ('overlap', 'independent', 'independent'):
+        assert await engine.aapply_signal(name, target, {'reinforcement': 0.5, 'source_fact_id': fid,
+                                                         'source_fact_subject': 'master'}, source='user_fact')
+    local = document({'overlap', 'independent'})
+    assert evidence(local)['reinforcement'] == 2
+    log = [e for e in events.read_since(name, None) if e['type'] == EVT_REFLECTION_EVIDENCE_UPDATED]
+    assert len(log) == 2
+    assert make_reflection_evidence_handler(engine)(name, log[-1]['payload']) is False
+    peer = deepcopy(start)
+    next(row for row in peer['entries'] if row['id'] == 'overlap')['metadata'].update(
+        signalJudged=True, source='user_observation')
+    if peer_reinforces:
+        evidence(peer).update(reinforcement=1, userFactReinforceCount=2)
+    else:
+        evidence(peer)['disputation'] = 1
+    views = read_views(directory)
+    if upgraded:
+        # The old disclosure has no user vote to acknowledge.
+        acknowledge_fact_votes(views, start)
+        assert {v['id'] for v in views['reflections'][0]['_local_fact_votes'].values()} == {'overlap', 'independent'}
+    ours = reconcile_fact_votes(local, views, base, peer)
+    merged = merge_documents(base, ours, peer, 101)
+    assert evidence(merged)['reinforcement'] == (2 if peer_reinforces else 1)
+    assert evidence(merged)['userFactReinforceCount'] == (3 if peer_reinforces else 2)
+    acknowledge_fact_votes(views, peer)
+    assert {v['id'] for v in views['reflections'][0]['_local_fact_votes'].values()} == {'independent'}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prior_count, prior_score, manual, expected', [(1, 0.5, False, 2), (3, 2.5, False, 3), (0, 1, True, 3)])
+async def test_independent_fact_votes_match_sequential_supports(tmp_path, prior_count, prior_score, manual, expected):
+    from copy import deepcopy
+    from pathlib import Path
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, read_views, reconcile_fact_votes
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    await engine.asave_reflections('Neko', [{
+        'id': 'r', 'text': 'Enjoys cycling', 'entity': 'master', 'status': 'confirmed', 'source_fact_ids': [],
+        'created_at': '2026-04-22T10:00:00', 'reinforcement': prior_score, 'user_fact_reinforce_count': prior_count,
+    }])
+    directory = Path(engine._reflections_path('Neko')).parent
+    start = export_document(read_views(directory), 100)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    assert await engine.aapply_signal('Neko', 'r', {'reinforcement': 0.5, 'source_fact_id': 'a',
+                                                   'source_fact_subject': 'master'}, source='user_fact')
+    views = read_views(directory)
+    local = export_document(views, 101)
+    peer = deepcopy(local)
+    if manual:
+        assert await engine.amanual_review_reflection('Neko', 'r', 'confirm')
+        views = read_views(directory)
+        local = export_document(views, 101)
+    for packet, fid in ((local, 'a'), (peer, 'b')):
+        packet['entries'].append({'kind': 'fact', 'subject': 'master', 'id': fid, 'text': fid,
+                                  'metadata': {'signalJudged': True}})
+    repriced = {}
+    merged = merge_documents(base, reconcile_fact_votes(local, views, base, peer, repriced=repriced), peer, 102)
+    acknowledge_fact_votes(views, peer, repriced)
+    surviving = list(views['reflections'][0]['_local_fact_votes'].values())
+    assert [vote['amount'] for vote in surviving] == [0 if manual else expected - (prior_score + 0.5)]
+    meta = next(row['metadata'] for row in merged['entries'] if row['id'] == 'r')
+    assert (meta['userFactReinforceCount'], meta['reinforcement']) == (prior_count + 2, expected)
+
+
+@pytest.mark.asyncio
+async def test_manual_edit_advances_wire_version_even_if_clock_moves_back(tmp_path):
+    from memory.long_term_sync import timestamp
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    original = "2098-11-01T12:34:56.765432"
+    await engine.asave_reflections("Neko", [{"id": "tea", "entity": "master", "status": "confirmed",
+                                            "text": "Green tea", "created_at": original}])
+    versions = [timestamp(original)]
+    for words in ("Black tea", "Herbal tea", "Herbal tea"):
+        await engine.amanual_review_reflection("Neko", "tea", "edit", edited_text=words)
+        row = _find_by_id(await engine.aload_reflections("Neko"), "tea")
+        assert row["text"] == words
+        versions.append(timestamp(row["updated_at"]))
+    assert versions[0] < versions[1] < versions[2] == versions[3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('local_sources, peer_support, duplicate', [
+    (['recent:' + '1' * 32], True, True), (['recent:' + '1' * 32, 'another-chat'], True, False),
+    (['m1'], True, True), (['m1'], False, True), (['m1', 'm2'], True, False), (['m2'], True, False),
+])
+async def test_peer_judgment_consumes_only_its_targets_message_sources(tmp_path, local_sources, peer_support, duplicate):
+    peer_chat = 'sync:' + '1' * 32 if local_sources[0].startswith('recent:') else 'm1'
+    from copy import deepcopy
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views, reconcile_fact_votes, view_files
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    directory = tmp_path / 'Neko'
+    await engine.asave_reflections('Neko', [
+        {'id': rid, 'entity': 'master', 'text': rid, 'status': 'confirmed', 'source_fact_ids': [],
+         'created_at': '2026-04-22T10:00:00', 'reinforcement': 1} for rid in ('first', 'other')])
+    start = export_document(read_views(directory), 100)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    (directory / 'facts.json').write_text(json.dumps([
+        {'id': 'local', 'entity': 'master', 'text': 'Local fact', 'source': 'user_observation',
+         'source_message_ids': local_sources, 'signal_processed': True}]))
+    for target in ('first', 'other'):
+        assert await engine.aapply_signal('Neko', target, {'reinforcement': 0.5, 'source_fact_id': 'local',
+                                                         'source_fact_subject': 'master'}, source='user_fact')
+    views = read_views(directory)
+    local = export_document(views, 101)
+    peer = deepcopy(start)
+    peer['entries'].append({'kind': 'fact', 'id': 'peer', 'text': 'Peer fact', 'subject': 'master',
+                            'metadata': {'source': 'user_observation', 'signalJudged': True, 'sourceMessageIds': [peer_chat]}})
+    first = next(row['metadata'] for row in peer['entries'] if row['id'] == 'first')
+    first.update(signalFactIds=['peer'])
+    if peer_support:
+        first.update(reinforcement=1.5, userFactReinforceCount=1, sourceFactIds=['peer'], sourceMessageIds=[peer_chat])
+    else:
+        first.update(disputation=1)
+    for _ in range(2):
+        changes = {}
+        merged = merge_documents(base, reconcile_fact_votes(local, views, base, peer, repriced=changes), peer, 102)
+        views = import_document(merged, views, merged=True)
+        acknowledge_fact_votes(views, peer, changes)
+        for filename, value in view_files(views).items():
+            (directory / filename).write_text(json.dumps(value))
+        views = read_views(directory)
+        first, other = (_find_by_id(views['reflections'], rid) for rid in ('first', 'other'))
+        assert first['reinforcement'] == 1 + 0.5 * (int(peer_support) + int(not duplicate))
+        assert first.get('user_fact_reinforce_count', 0) == int(peer_support) + int(not duplicate)
+        assert bool(first.get('_local_fact_votes')) == (not duplicate)
+        assert other['reinforcement'] == 1.5 and len(other['_local_fact_votes']) == 1
+        base = {'document': peer, 'nativeEntries': export_document(import_document(peer, views, merged=True), 102)['entries']}
+        local = export_document(views, 103)
+
+
+@pytest.mark.asyncio
+async def test_export_records_which_target_processed_a_native_fact_vote(tmp_path):
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    await engine.asave_reflections('Neko', [
+        {'id': rid, 'entity': 'master', 'text': rid, 'status': 'confirmed', 'source_fact_ids': [],
+         'created_at': '2026-04-22T10:00:00'} for rid in ('target', 'other')])
+    directory = tmp_path / 'Neko'
+    (directory / 'facts.json').write_text(json.dumps([
+        {'id': 'f', 'entity': 'master', 'text': 'Fact', 'source': 'user_observation',
+         'source_message_ids': ['m1'], 'signal_processed': True}]))
+    await engine.aapply_signal('Neko', 'target', {'disputation': 1, 'source_fact_id': 'f', 'source_fact_subject': 'master'}, source='user_fact')
+    views = read_views(directory)
+    target = _find_by_id(views['reflections'], 'target')
+    # Scoped targets can share the same ID with an unrelated private row.
+    views['reflections'].append({**target, 'id': 'other', 'scope': 'group:one'})
+    old_ids = [str(i) for i in range(1000)]
+    target['_sync_metadata'] = {'signalFactIds': old_ids}
+    # A corroborating message after the decision must not become a second device's vote proof.
+    views['facts'][0]['source_message_ids'].append('later')
+    views['facts'][0]['signal_processed'] = False
+    partial_doc = export_document(views, 99)
+    partial = partial_doc['entries']
+    assert not _find_by_id(partial, 'f')['metadata']['signalJudged']
+    assert _find_by_id(partial, 'target')['metadata']['signalVotes'][0]['sourceMessageIds'] == ['m1']
+    from copy import deepcopy
+    saved = deepcopy(views)
+    acknowledge_fact_votes(saved, partial_doc)
+    assert '_local_fact_votes' not in _find_by_id(saved['reflections'], 'target')
+    views['facts'][0]['signal_processed'] = True
+    from memory.long_term_sync import reconcile_fact_votes
+    complete = export_document(views, 100)
+    replay = reconcile_fact_votes(complete, views, {'document': partial_doc, 'nativeEntries': partial}, complete)
+    assert _find_by_id(replay['entries'], 'target')['metadata']['disputation'] == 1
+    packet = export_document(views, 100)
+    entries = packet['entries']
+    assert _find_by_id(entries, 'target')['metadata'].get('signalFactIds') == [*old_ids[1:], 'f']
+    assert not _find_by_id(entries, 'other')['metadata'].get('signalFactIds')
+    received = import_document(packet, views, merged=True)
+    assert _find_by_id(packet['entries'], 'target')['metadata']['signalVotes'] == [
+        {'factId': 'f', 'subject': 'master', 'sourceMessageIds': ['m1']}]
+    acknowledge_fact_votes(received, packet)
+    assert '_local_fact_votes' not in _find_by_id(received['reflections'], 'target')
+    exported = export_document(received, 101)
+    assert _find_by_id(exported['entries'], 'target')['metadata']['signalFactIds'] == [*old_ids[1:], 'f']
+
+
+@pytest.mark.parametrize('same_time', [False, True])
+@pytest.mark.parametrize('rollback', [False, True])
+def test_reprice_surviving_native_vote_after_replaying_partial_sources_in_order(same_time, rollback):
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, reconcile_fact_votes
+
+    def snapshot(count, sources):
+        rows = [{'kind': 'fact', 'subject': 'master', 'id': fid, 'text': fid,
+                 'metadata': {'sourceMessageIds': messages, 'signalJudged': True}} for fid, messages in sources]
+        rows.append({'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Music',
+                     'metadata': {'reinforcement': {1: 0.5, 2: 1, 3: 2}[count], 'userFactReinforceCount': count,
+                                  'signalFactIds': [fid for fid, _ in sources]}})
+        return {'schemaVersion': 3, 'completedAt': 100, 'entries': rows, 'progress': {'a': [], 'b': []},
+                'evidence': {'retirements': [], 'confirmations': []}}
+    start = snapshot(1, [])
+    base = {'document': start, 'nativeEntries': start['entries']}
+    peer = snapshot(2, [('peer', ['x'])])
+    sources = [('a-later', ['x', 'y']), ('z-first', ['y'])]
+    local = snapshot(3, sources)
+    votes = {fid: {'id': fid, 'subject': 'master', 'at': at, 'field': 'reinforcement', 'amount': amount}
+             for fid, at, amount in [('z-first', 10, 0.5), ('a-later', 10 if same_time else 20, 1)]}
+    if rollback:
+        votes['z-first'].update(order=1, at=50)
+        votes['a-later'].update(order=2, at=10)
+    views = {'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': votes}], 'persona': {},
+             'facts': [{'id': fid, 'entity': 'master', 'source_message_ids': messages} for fid, messages in sources]}
+    repriced = {}
+    merged = merge_documents(base, reconcile_fact_votes(local, views, base, peer, repriced=repriced), peer, 102)
+    meta = _find_by_id(merged['entries'], 'r')['metadata']
+    assert (meta['reinforcement'], meta['userFactReinforceCount']) == (2, 3)
+    acknowledge_fact_votes(views, peer, repriced)
+    assert {fid: vote['amount'] for fid, vote in views['reflections'][0]['_local_fact_votes'].items()} == {'z-first': 1}
+
+
+def test_judged_fact_without_the_target_preserves_its_local_votes():
+    from memory.long_term_sync import acknowledge_fact_votes, reconcile_fact_votes
+
+    target = {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Music'}
+    before = dict(target, metadata={'reinforcement': 2.75, 'userFactReinforceCount': 3})
+    local = dict(target, metadata={'reinforcement': 3, 'userFactReinforceCount': 5})
+    removed = {'kind': 'fact', 'subject': 'master', 'id': 'a', 'text': 'A', 'metadata': {'signalJudged': True}}
+    base = {'document': {'entries': []}, 'nativeEntries': [before]}
+    votes = {fid: {'id': fid, 'subject': 'master', 'at': i, 'field': 'reinforcement', 'amount': amount}
+             for i, (fid, amount) in enumerate([('a', 0.25), ('b', 0)])}
+    views = {'persona': {}, 'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': votes}]}
+    repriced = {}
+    result = reconcile_fact_votes({'entries': [local]}, views, base, {'entries': [removed]}, repriced=repriced)
+    assert result['entries'][0]['metadata'] == local['metadata']
+    assert not repriced
+    acknowledge_fact_votes(views, {'entries': [removed]}, repriced)
+    assert set(views['reflections'][0]['_local_fact_votes']) == {'a', 'b'}
+
+
+def test_acknowledgement_requires_the_target_and_source_subject_even_for_a_completed_fact():
+    from memory.long_term_sync import acknowledge_fact_votes
+
+    vote = {'id': 'f', 'subject': 'master', 'at': 10, 'field': 'reinforcement', 'amount': 1}
+    views = {'persona': {}, 'reflections': [{'id': key, 'entity': 'master', '_local_fact_votes': {'f': vote}}
+                                            for key in ('accepted', 'other-source', 'unseen', 'explicit-empty')]}
+    def target(key, subject):
+        return {'id': key, 'kind': 'reflection', 'subject': 'master', 'metadata': {
+            'signalVotes': [{'subject': subject, 'factId': 'f', 'sourceMessageIds': ['original']}]}}
+    remote = {'entries': [target('accepted', 'master'), target('other-source', 'neko'),
+                          {'id': 'explicit-empty', 'kind': 'reflection', 'subject': 'master',
+                           'metadata': {'signalFactIds': ['f'], 'signalVotes': []}},
+                          {'id': 'f', 'kind': 'fact', 'subject': 'master', 'metadata': {'signalJudged': True}}]}
+    acknowledge_fact_votes(views, remote)
+    accepted, other_source, unseen, explicit_empty = views['reflections']
+    assert '_local_fact_votes' not in accepted
+    assert accepted['_sync_metadata']['signalVotes'] == remote['entries'][0]['metadata']['signalVotes']
+    assert all(row['_local_fact_votes'] == {'f': vote} for row in (other_source, unseen, explicit_empty))
+
+
+def test_expanding_a_previously_judged_fact_does_not_consume_an_independent_vote():
+    from copy import deepcopy
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import reconcile_fact_votes
+
+    target = {'kind': 'persona', 'subject': 'master', 'id': 'p', 'text': 'Music',
+              'metadata': {'reinforcement': 1.5, 'userFactReinforceCount': 1, 'signalFactIds': ['peer']}}
+    source = {'kind': 'fact', 'subject': 'master', 'id': 'peer', 'text': 'Before',
+              'metadata': {'signalJudged': True, 'sourceMessageIds': ['old']}}
+    start = {'schemaVersion': 3, 'completedAt': 10, 'entries': [source, target], 'progress': {'a': [], 'b': []},
+             'evidence': {'retirements': [], 'confirmations': []}}
+    base = {'document': start, 'nativeEntries': start['entries']}
+    peer = deepcopy(start)
+    peer['entries'][0]['metadata']['sourceMessageIds'].append('new')
+    local = deepcopy(start)
+    local['entries'][1]['metadata'].update(reinforcement=2, userFactReinforceCount=2, signalFactIds=['peer', 'local'])
+    vote = {'id': 'local', 'subject': 'master', 'at': 20, 'field': 'reinforcement', 'amount': 0.5}
+    views = {'reflections': [], 'persona': {'master': {'facts': [{'id': 'p', '_local_fact_votes': {'local': vote}}]}},
+             'facts': [{'id': 'local', 'entity': 'master', 'source_message_ids': ['new']}]}
+    for _ in range(2):
+        local = merge_documents(base, reconcile_fact_votes(local, views, base, peer), peer, 12)
+        assert _find_by_id(local['entries'], 'p')['metadata']['reinforcement'] == 2
+        base = {'document': peer, 'nativeEntries': peer['entries']}
+
+
+@pytest.mark.asyncio
+async def test_desktop_organizer_counts_each_original_chat_once_per_target(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from app.memory_server import signal_extraction
+
+    _, facts, persona, reflections, _ = _install(str(tmp_path))
+    role = 'Neko'
+    await reflections.asave_reflections(role, [dict(id='target', entity='master', text='Enjoys hiking',
+        status='confirmed', created_at='2026-04-22T10:00:00', reinforcement=1, source_fact_ids=[])])
+
+    async def respond(_name, rows, targets):
+        return [dict(signal='reinforces', source_fact_id=row['id'], target_type='reflection', target_id='target') for row in rows]
+
+    runtime = SimpleNamespace(fact_store=facts, persona_manager=persona, reflection_engine=reflections,
+                              _get_settle_lock=lambda _name: asyncio.Lock())
+    judge = AsyncMock(side_effect=respond)
+    with patch.object(facts, '_allm_detect_signals', judge), patch.object(signal_extraction, 'runtime', runtime), \
+            patch('app.memory_server.long_term_sync._published_organizer', return_value='desktop'), \
+            patch.object(signal_extraction, '_organizes', return_value=True):
+        for fid, chat, votes in [('a', 'same-chat', 1), ('b', 'same-chat', 1), ('c', 'other-chat', 2)]:
+            rows = await facts.aload_facts(role)
+            rows.append(dict(id=fid, entity='master', text='Hiking fact ' + fid, source='user_observation', importance=6,
+                             source_message_ids=[chat], signal_processed=False, created_at='2026-10-10T00:00:00'))
+            facts._facts[role] = rows
+            await facts.asave_facts(role)
+            signals, batch = await facts.adetect_pending_signals(role, reflection_engine=reflections, persona_manager=persona)
+            assert await signal_extraction._commit_fact_judgments(role, signals, batch)
+            target, = await reflections.aload_reflections(role)
+            assert judge.await_count == votes
+            assert target['user_fact_reinforce_count'] == votes
+            assert target['reinforcement'] == 1 + 0.5 * votes
+
+
+@pytest.mark.asyncio
+async def test_persona_commit_rechecks_imported_and_concurrent_chat_votes_per_target(tmp_path):
+    from pathlib import Path
+
+    _, _, manager, _, _ = _install(str(tmp_path))
+    path = Path(manager._persona_path('Neko'))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    remote = {'subject': 'master', 'factId': 'remote', 'sourceMessageIds': ['shared-chat']}
+    path.write_text(json.dumps({'master': {'facts': [
+        {'id': 'first', 'text': 'First claim.', 'reinforcement': 1.5, 'user_fact_reinforce_count': 1,
+         '_sync_metadata': {'signalVotes': [remote]}},
+        {'id': 'other', 'text': 'Other claim.', 'reinforcement': 1},
+    ]}}))
+    async def apply(target, fact, messages):
+        return await manager.aapply_signal('Neko', 'master', target, {'reinforcement': 0.5, 'source_fact_subject': 'master',
+            'source_fact_id': fact, 'source_message_ids': messages}, source='user_fact')
+
+    assert await apply('first', 'local', ['shared-chat'])
+    assert await apply('other', 'local', ['shared-chat'])
+    assert await apply('first', 'independent', ['shared-chat', 'fresh-chat'])
+    assert await apply('first', 'repeated', ['fresh-chat'])
+    entries = (await manager.aensure_persona('Neko'))['master']['facts']
+    assert _find_by_id(entries, 'first')['reinforcement'] == 2
+    assert _find_by_id(entries, 'first')['user_fact_reinforce_count'] == 2
+    assert _find_by_id(entries, 'other')['reinforcement'] == 1.5
+
+
+def test_legacy_vote_freezes_only_a_single_unambiguous_judged_chat():
+    from copy import deepcopy
+    from memory.long_term_sync import _freeze_legacy_votes
+
+    def fact(fid, messages, subject='master', **extra):
+        return dict(kind='fact', subject=subject, id=fid, metadata=dict(sourceMessageIds=messages, **extra))
+
+    rows = [fact('single', ['a']), fact('expanded', ['b', 'c']), fact('pending', ['d'], signalJudged=False),
+            fact('shared', ['e']), fact('shared', ['e'], 'neko'), fact('cold', ['f'])]
+    target = dict(kind='reflection', subject='master', id='target', metadata={'signalFactIds': [r['id'] for r in rows]})
+    doc = dict(entries=[target, *rows], cold=[dict(kind='fact', id='cold', subject='neko')])
+    saved = deepcopy(doc)
+    saved = _freeze_legacy_votes(saved, doc, {}, {})
+    expected = [dict(subject='master', factId='single', sourceMessageIds=['a'])]
+    assert saved['entries'][0]['metadata']['signalVotes'] == expected
+    rows[0]['metadata']['sourceMessageIds'].append('later')
+    replay = deepcopy(doc)
+    replay = _freeze_legacy_votes(replay, doc, {}, {('master', 'target'): {'_sync_metadata': saved['entries'][0]['metadata']}})
+    assert replay['entries'][0]['metadata']['signalVotes'] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('withdrawn', [False, True])
+async def test_upgraded_desktop_checks_stored_vote_before_its_first_sync(tmp_path, withdrawn):
+    _, store, persona, engine, _ = _install(str(tmp_path))
+    role = 'Neko'
+    await engine.asave_reflections(role, [{
+        'id': 'target', 'entity': 'master', 'text': 'Likes hiking.', 'status': 'confirmed',
+        'created_at': '2026-04-22T10:00:00', 'reinforcement': 1.5, 'source_fact_ids': ['old'],
+        '_sync_metadata': {'signalFactIds': ['old'], **({'signalVotes': []} if withdrawn else {})},
+    }])
+    old = dict(id='old', entity='master', source='user_observation', text='Earlier fact', signal_processed=True,
+               source_message_ids=['first', 'later'], _sync_metadata={'signalJudged': True, 'sourceMessageIds': ['first']})
+    store._facts[role] = [old]
+    await store.asave_facts(role)
+    candidates = [dict(id=mid, entity='master', text='Hiking', source_message_ids=[mid]) for mid in ('first', 'later')]
+    targets = await store._aload_signal_targets(role, reflection_engine=engine, persona_manager=persona, new_facts=candidates)
+    assert next(t for t in targets if t['raw_id'] == 'target')['covered_fact_ids'] == ([] if withdrawn else ['first'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('next_id', 'votes'), [('hike-1', 1), ('hike-2', 2)], ids=['restored-alias', 'independent-chat'])
+async def test_restored_mobile_chat_only_votes_once(tmp_path, next_id, votes):
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+    from app.memory_server import signal_extraction
+    from memory.long_term_sync import import_document
+
+    packet = json.loads((Path(__file__).parents[1] / 'fixtures' / 'mobile_restored_chat_votes.json').read_text())
+    imported = import_document(packet, {'persona': {}, 'facts': [], 'reflections': [], 'archive': []})
+    received = {row['id']: row for row in imported['facts']}
+    _, facts, persona, reflections, _ = _install(str(tmp_path))
+    role = 'Neko'
+    await reflections.asave_reflections(role, [dict(id='target', entity='master', text='Enjoys hiking',
+        status='confirmed', created_at='2026-04-22T10:00:00', reinforcement=1, source_fact_ids=[])])
+
+    async def respond(_name, rows, _targets):
+        return [dict(signal='reinforces', source_fact_id=row['id'], target_type='reflection', target_id='target') for row in rows]
+
+    runtime = SimpleNamespace(fact_store=facts, persona_manager=persona, reflection_engine=reflections,
+                              _get_settle_lock=lambda _name: asyncio.Lock())
+    judge = AsyncMock(side_effect=respond)
+    with patch.object(facts, '_allm_detect_signals', judge), patch.object(signal_extraction, 'runtime', runtime), \
+            patch('app.memory_server.long_term_sync._published_organizer', return_value='desktop'), \
+            patch.object(signal_extraction, '_organizes', return_value=True):
+        for fact_id in ('hike-0', next_id):
+            rows = await facts.aload_facts(role)
+            facts._facts[role] = [*rows, received[fact_id]]
+            await facts.asave_facts(role)
+            signals, batch = await facts.adetect_pending_signals(role, reflection_engine=reflections, persona_manager=persona)
+            assert await signal_extraction._commit_fact_judgments(role, signals, batch)
+            if fact_id == 'hike-0':
+                first, = await reflections.aload_reflections(role)
+                assert (judge.await_count, first['user_fact_reinforce_count'], first['reinforcement']) == (1, 1, 1.5)
+        final, = await reflections.aload_reflections(role)
+        actual = (judge.await_count, final['user_fact_reinforce_count'], final['reinforcement'])
+        assert actual == (votes, votes, 1 + votes * 0.5)
+
+@pytest.mark.asyncio
+async def test_edit_at_last_supported_millisecond_preserves_new_wording(tmp_path):
+    _, _, _, engine, _ = _install(str(tmp_path))
+    last = '9999-12-31T23:59:59.999000'
+    await engine.asave_reflections('Neko', [{'id': 'tea', 'entity': 'master', 'status': 'confirmed',
+                                            'text': 'Green tea', 'created_at': last}])
+    await engine.amanual_review_reflection('Neko', 'tea', 'edit', edited_text='Black tea')
+    row = _find_by_id(await engine.aload_reflections('Neko'), 'tea')
+    assert row['text'] == 'Black tea' and row['updated_at'] == last
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('other_chats', [198, 199, 200])
+async def test_native_vote_source_cap_survives_handoff_and_rejudgment(tmp_path, other_chats):
+    from memory.long_term_sync import export_document, import_document, read_views, view_files
+    from utils.file_utils import atomic_write_json
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    await engine.asave_reflections('Local', [{'id': 'r', 'entity': 'master', 'text': 'Tea', 'status': 'pending'}])
+    chats = [f'chat-{index}' for index in range(other_chats)]
+    original = 'a' * 32
+    recent = 'recent:' + original
+    restored = 'chat-sync-' + 'b' * 32 + '-' + 'c' * 32 + '-' + original
+    frozen = [*chats, recent, restored]
+    local, peer = tmp_path / 'Local', tmp_path / 'Peer'
+    peer.mkdir()
+    atomic_write_json(local / 'facts.json', [{'id': 'f', 'entity': 'master', 'text': 'Original fact',
+                                             'source_message_ids': frozen}])
+    delta = {'source_fact_subject': 'master', 'reinforcement': 0.5}
+    assert await engine.aapply_signal('Local', 'r', {**delta, 'source_fact_id': 'f'}, source='user_fact')
+    written = read_views(local)
+    assert written['reflections'][0]['_local_fact_votes']['master:f']['sourceMessageIds'] == frozen
+    packet = export_document(written, 100)
+    imported = import_document(packet, read_views(peer))
+    for filename, views in view_files(imported).items():
+        atomic_write_json(peer / filename, views)
+    resent = export_document(read_views(peer), 200)
+    expected = frozen if len(frozen) <= 200 else [*chats, restored][-200:]
+    for message in (expected[0], 'sync:' + original):
+        assert await engine.aapply_signal('Peer', 'r', {**delta, 'source_fact_id': 'another',
+                                          'source_message_ids': [message]}, source='user_fact')
+        target = read_views(peer)['reflections'][0]
+        assert (target['user_fact_reinforce_count'], target['reinforcement']) == (1, 0.5)
+    for doc in (packet, resent):
+        assert _find_by_id(doc['entries'], 'r')['metadata']['signalVotes'][0]['sourceMessageIds'] == expected
+    fresh = chats[0] if other_chats == 200 else 'independent'
+    assert await engine.aapply_signal('Peer', 'r', {**delta, 'source_fact_id': 'new',
+                                      'source_message_ids': [fresh]}, source='user_fact')
+    target = read_views(peer)['reflections'][0]
+    assert (target['user_fact_reinforce_count'], target['reinforcement']) == (2, 1)
+
+
+def test_export_freezes_legacy_vote_before_native_evidence_grows_again():
+    from memory.long_term_sync import export_document
+    views = {'facts': [{'id': 'old', 'text': 'Tea', 'entity': 'master',
+                        'source_message_ids': ['first', 'later'], '_sync_metadata': {'sourceMessageIds': ['first']}}],
+             'archive': [], 'reflections': [], 'persona': {'master': {'facts': [
+                 {'id': 'target', 'text': 'Likes tea', '_sync_metadata': {'signalFactIds': ['old']}}]}}}
+    meta = _find_by_id(export_document(views, 100)['entries'], 'target')['metadata']
+    assert meta['signalVotes'] == [{'subject': 'master', 'factId': 'old', 'sourceMessageIds': ['first']}]
+
+
+@pytest.mark.asyncio
+async def test_confirmation_before_first_shared_vote_preserves_the_offline_fact_vote(tmp_path):
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, read_views, reconcile_fact_votes
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    target = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Likes cycling',
+              'source_fact_ids': [], 'reinforcement': 0.5, 'created_at': '2026-04-22T10:00:00'}
+    observation = {'id': 'f', 'entity': 'master', 'source': 'user_observation', 'text': 'Goes cycling',
+                   'source_message_ids': ['original'], 'signal_processed': False}
+    for device in ('Local', 'Peer'):
+        await engine.asave_reflections(device, [dict(target)])
+        (tmp_path / device / 'facts.json').write_text(json.dumps([observation]))
+    start = export_document(read_views(tmp_path / 'Local'), 100)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for device in ('Local', 'Peer'):
+        (tmp_path / device / 'facts.json').write_text(json.dumps([{**observation, 'signal_processed': True}]))
+    assert await engine.aapply_signal('Local', 'r', {'reinforcement': 0.5, 'source_fact_id': 'f',
+                                     'source_fact_subject': 'master'}, source='user_fact')
+    assert await engine.amanual_review_reflection('Peer', 'r', 'confirm')
+    local = read_views(tmp_path / 'Local')
+    peer = export_document(read_views(tmp_path / 'Peer'), 101)
+    manual = _find_by_id(peer['entries'], 'r')['metadata']
+    assert manual['userConfirmCount'] == 1 and 'signalVotes' not in manual and 'signalFactIds' not in manual
+
+    repriced = {}
+    adjusted = reconcile_fact_votes(export_document(local, 101), local, base, peer, repriced=repriced)
+    merged = _find_by_id(merge_documents(base, adjusted, peer, 102)['entries'], 'r')['metadata']
+    acknowledge_fact_votes(local, peer, repriced, base_document=start)
+    assert merged['userFactReinforceCount'] == 1 and merged['userConfirmCount'] == 1
+    assert merged['signalVotes'] == [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': ['original']}]
+    assert {v['id'] for v in local['reflections'][0]['_local_fact_votes'].values()} == {'f'}
+
+
+def test_source_less_native_vote_is_acknowledged_without_borrowing_later_chat():
+    from copy import deepcopy
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, reconcile_fact_votes
+
+    known = {'subject': 'master', 'factId': 'known', 'sourceMessageIds': ['earlier-chat']}
+    native = {'persona': {}, 'archive': [], 'facts': [
+        {'id': 'f', 'entity': 'master', 'text': 'Cycling', 'source': 'user_observation',
+         'source_message_ids': ['later-chat'], 'signal_processed': True}],
+        'reflections': [{'id': 'r', 'entity': 'master', 'status': 'confirmed', 'text': 'Likes cycling',
+                         'source_fact_ids': [], '_sync_metadata': {'signalVotes': [known]},
+                         '_local_fact_votes': {'master:f': {'id': 'f', 'subject': 'master', 'at': 1,
+                                                            'field': 'reinforcement', 'amount': 0.5}}}]}
+    sent = export_document(native, 100)
+    expected = [known, {'subject': 'master', 'factId': 'f', 'sourceMessageIds': []}]
+    assert _find_by_id(sent['entries'], 'r')['metadata']['signalVotes'] == expected
+    # The same later chat may independently vote for a different fact on the other device.
+    base = deepcopy(sent)
+    target = _find_by_id(base['entries'], 'r')['metadata']
+    target.update(signalFactIds=['known'], signalVotes=[known])
+    peer = deepcopy(base)
+    _find_by_id(peer['entries'], 'r')['metadata']['signalVotes'].append({
+        'subject': 'master', 'factId': 'other-fact', 'sourceMessageIds': ['later-chat']})
+    adjusted = reconcile_fact_votes(sent, native, {'document': base, 'nativeEntries': base['entries']}, peer)
+    assert _find_by_id(adjusted['entries'], 'r')['metadata']['signalVotes'] == expected
+
+    saved = import_document(sent, native, merged=True, published=sent)
+    acknowledge_fact_votes(saved, sent)
+    assert '_local_fact_votes' not in saved['reflections'][0]
+    frozen = _find_by_id(export_document(saved, 101)['entries'], 'r')['metadata']['signalVotes']
+    assert sorted(frozen, key=lambda vote: vote['factId']) == sorted(expected, key=lambda vote: vote['factId'])
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prior_score,peer_action', [
+    (8, 'confirm'), (8, 'separate'), (8, 'duplicate'), (8, 'negates'), (8, 'legacy'), (8, 'all_legacy'),
+    (8, 'ignored'), (8, 'ignored_half'), (3, 'ignored'), (3, 'ignored_half'),
+])
+async def test_vote_prices_on_capped_and_uncapped_reflections(tmp_path, prior_score, peer_action):
+    from config import IGNORED_REINFORCEMENT_DELTA
+    from memory.event_log import EVIDENCE_SOURCE_USER_IGNORE
+    from copy import deepcopy
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views, reconcile_fact_votes
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    def fact(device):
+        return {'id': device, 'entity': 'master', 'text': device, 'source': 'user_observation',
+                'source_message_ids': ['first' if device == 'Local' or peer_action == 'duplicate' else 'second'],
+                'signal_processed': True}
+
+    target = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Tea', 'source_fact_ids': [],
+              'reinforcement': prior_score, 'user_fact_reinforce_count': 2, 'created_at': '2026-04-22T10:00:00'}
+    for device in ('Local', 'Peer'):
+        await engine.asave_reflections(device, [dict(target)])
+    start = export_document(read_views(tmp_path / 'Local'), 100)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for device in ('Local', 'Peer'):
+        if device == 'Peer' and peer_action.startswith('ignored'):
+            delta = IGNORED_REINFORCEMENT_DELTA if peer_action == 'ignored' else -0.5
+            assert await engine.aapply_signal(device, 'r', {'reinforcement': delta}, source=EVIDENCE_SOURCE_USER_IGNORE)
+            continue
+        if device == 'Peer' and peer_action == 'confirm':
+            assert await engine.amanual_review_reflection(device, 'r', 'confirm')
+            continue
+        (tmp_path / device / 'facts.json').write_text(json.dumps([fact(device)]))
+        delta = {'disputation': 1} if device == 'Peer' and peer_action == 'negates' else {'reinforcement': 0.5}
+        assert await engine.aapply_signal(device, 'r', {**delta, 'source_fact_id': device,
+                                                       'source_fact_subject': 'master'}, source='user_fact')
+    def score(packet):
+        return _find_by_id(packet['entries'], 'r')['metadata']
+    for mine, theirs in [('Local', 'Peer'), ('Peer', 'Local')]:
+        remote = export_document(read_views(tmp_path / theirs), 101)
+        native = read_views(tmp_path / mine)
+        local = export_document(native, 101)
+        local_votes = native['reflections'][0].get('_local_fact_votes', {})
+        if peer_action in ('legacy', 'all_legacy'):
+            if mine == 'Peer' or peer_action == 'all_legacy':
+                score(local)['reinforcement'] = 9
+                local_votes['master:' + mine]['amount'] = 1
+            if theirs == 'Peer' or peer_action == 'all_legacy':
+                score(remote)['reinforcement'] = 9
+        # Older native clients priced an otherwise identical support by subtracting the original eight.
+        for old_receipt in (False, True):
+            saved = deepcopy(native)
+            votes = saved['reflections'][0].get('_local_fact_votes', {})
+            if old_receipt and prior_score == 8 and mine == 'Local' and peer_action != 'all_legacy':
+                votes['master:Local']['amount'] = -5
+            repriced = {}
+            merged = merge_documents(base, reconcile_fact_votes(local, saved, base, remote, repriced=repriced), remote, 102)
+            meta = score(merged)
+            expected = {'legacy': 9, 'all_legacy': 10, 'ignored': 3 + IGNORED_REINFORCEMENT_DELTA, 'ignored_half': 2.5}.get(peer_action, 3)
+            assert meta['reinforcement'] == expected, (mine, theirs, repriced)
+            assert meta['userFactReinforceCount'] == (4 if peer_action in ('separate', 'legacy', 'all_legacy') else 3)
+            assert meta.get('userConfirmCount', 0) == int(peer_action == 'confirm')
+            assert meta.get('disputation', 0) == int(peer_action == 'negates')
+            saved = import_document(merged, saved, merged=True, published=remote, base_document=start)
+            acknowledge_fact_votes(saved, remote, repriced, base_document=start)
+            remaining = saved['reflections'][0].get('_local_fact_votes', {})
+            if peer_action == 'all_legacy':
+                assert remaining['master:' + mine]['amount'] == 1
+            elif mine == 'Local' and peer_action != 'duplicate':
+                assert remaining['master:Local']['amount'] == 0
+            elif peer_action == 'duplicate':
+                assert not remaining
+            sent = export_document(saved, 103)
+            assert score(sent)['reinforcement'] == expected
+            baseline_rows = export_document(import_document(remote, native, merged=True, base_document=start), 101)['entries']
+            resume = {'document': remote, 'nativeEntries': baseline_rows}
+            replay = merge_documents(resume, reconcile_fact_votes(sent, saved, resume, remote), remote, 104)
+            assert score(replay)['reinforcement'] == expected
+            assert score(replay)['userFactReinforceCount'] == meta['userFactReinforceCount']
+    assert read_views(tmp_path / 'Local')['reflections'][0]['_local_fact_votes']['master:Local']['amount'] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prior_score,prior_count,local_actions,peer_actions,expected', [
+    (3, 2, ('support', 'ignore'), ('support',), 2.8),
+    (8, 2, ('support', 'ignore'), ('support',), 2.8),
+    (2.8, 2, ('support',), ('legacy_support',), 3),
+    (2.8, 2, ('overlap',), ('legacy_overlap',), 3),
+    (2.8, 2, ('overlap', 'ignore'), ('legacy_overlap',), 2.8),
+    (2.8, 2, ('support', 'ignore'), ('legacy_support',), 2.8),
+    (2.8, 2, ('support',), ('legacy_support', 'legacy_ignore'), 2.8),
+    (2.8, 2, ('support', 'ignore'), ('legacy_support', 'legacy_ignore'), 2.6),
+    (2.8, 2, ('ignore', 'support'), ('legacy_support',), 3),
+    (2.8, 2, ('ignore',), ('legacy_support',), 2.8),
+    (2.8, 2, (), ('legacy_support',), 3.8),
+    (3, 2, ('support',), ('legacy_support',), 3),
+    (8, 2, ('ignore', 'support'), ('legacy_support',), 9),
+    (8, 2, ('support', 'ignore'), ('legacy_support',), 8.8),
+    (2.5, 2, ('support',), ('ignore',), 2.8),
+    (3, 2, ('ignore', 'support'), ('support',), 3),
+    (2.5, 2, ('ignore', 'support'), ('ignore',), 2.8),
+    (1, 1, ('support',), ('support',), 2.5),
+    (1.8, 1, ('support', 'ignore', 'ignore', 'ignore'), ('support',), 2.7),
+    (2, 1, ('overlap', 'support', 'ignore'), ('overlap',), 2.8),
+])
+async def test_capped_vote_keeps_earned_points_without_using_later_debits(
+    tmp_path, prior_score, prior_count, local_actions, peer_actions, expected,
+):
+    from config import IGNORED_REINFORCEMENT_DELTA
+    from memory.event_log import EVIDENCE_SOURCE_USER_IGNORE
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, merge_reconciled_fact_votes, read_views, reconcile_fact_votes, view_files
+    from utils.file_utils import atomic_write_json
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    target = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Tea', 'source_fact_ids': [],
+              'reinforcement': prior_score, 'user_fact_reinforce_count': prior_count, 'created_at': '2026-04-22T10:00:00'}
+    for device in ('Local', 'Peer'):
+        await engine.asave_reflections(device, [dict(target)])
+    start = export_document(read_views(tmp_path / 'Local'), 100)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for device, actions in [('Local', local_actions), ('Peer', peer_actions)]:
+        facts = [{'id': device + action, 'entity': 'master', 'text': action, 'source': 'user_observation',
+                  'source_message_ids': ['shared-turn' if action in ('overlap', 'legacy_overlap') else device + '-turn'], 'signal_processed': True}
+                 for action in actions if action not in ('ignore', 'legacy_ignore')]
+        (tmp_path / device / 'facts.json').write_text(json.dumps(facts))
+        for action in actions:
+            if action == 'legacy_ignore':
+                # The old writer debited the stored 3.8 directly, without switching to the capped scale.
+                [row] = await engine.aload_reflections(device)
+                row['reinforcement'] += IGNORED_REINFORCEMENT_DELTA
+                await engine.asave_reflections(device, [row])
+                continue
+            if action == 'ignore':
+                delta, source = {'reinforcement': IGNORED_REINFORCEMENT_DELTA}, EVIDENCE_SOURCE_USER_IGNORE
+            else:
+                delta, source = {'reinforcement': 0.5, 'source_fact_id': device + action,
+                                 'source_fact_subject': 'master'}, 'user_fact'
+            assert await engine.aapply_signal(device, 'r', delta, source=source)
+            if action in ('legacy_support', 'legacy_overlap'):
+                # An uncapped writer stores its third vote at full price on the original scale.
+                [row] = await engine.aload_reflections(device)
+                row['reinforcement'] = prior_score + 1
+                row['_local_fact_votes']['master:' + device + action]['amount'] = 1
+                await engine.asave_reflections(device, [row])
+
+    expected_count = prior_count + sum(action in ('support', 'legacy_support') for action in (*local_actions, *peer_actions))
+    expected_count += int('overlap' in local_actions)
+    for mine, theirs in [('Local', 'Peer'), ('Peer', 'Local')]:
+        remote = export_document(read_views(tmp_path / theirs), 101)
+        native = read_views(tmp_path / mine)
+        local = export_document(native, 101)
+        repriced = {}
+        merged = merge_reconciled_fact_votes(local, native, base, remote, 102, repriced=repriced)
+        if prior_score <= 3 and 'legacy_support' in peer_actions and local_actions:
+            wire = merge_documents(base, local, remote, 102)
+            assert _find_by_id(wire['entries'], 'r')['metadata']['reinforcement'] == pytest.approx(expected)
+            # A debit on the peer does not reopen headroom for a vote which had already crossed the cap.
+            expected_price = 3 - prior_score if mine == 'Peer' and local_actions == ('ignore',) else 0
+            assert all(amount == pytest.approx(expected_price) for amount in repriced.values())
+        saved = import_document(merged, native, merged=True, published=remote, base_document=start)
+        acknowledge_fact_votes(saved, remote, repriced, base_document=start)
+        directory = tmp_path / (mine + '-received')
+        directory.mkdir()
+        for filename, value in view_files(saved).items():
+            atomic_write_json(directory / filename, value)
+        saved = read_views(directory)
+        sent = export_document(saved, 103)
+        baseline_rows = export_document(import_document(remote, native, merged=True, base_document=start), 101)['entries']
+        resume = {'document': remote, 'nativeEntries': baseline_rows}
+        replay = merge_documents(resume, reconcile_fact_votes(sent, saved, resume, remote), remote, 104)
+        for packet in (merged, sent, replay):
+            meta = _find_by_id(packet['entries'], 'r')['metadata']
+            assert meta['reinforcement'] == pytest.approx(expected), (mine, theirs, repriced)
+            assert meta['userFactReinforceCount'] == expected_count
+
+
+def test_new_chat_on_an_existing_published_vote_deduplicates_a_parallel_fact():
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import reconcile_fact_votes
+
+    def packet(ids, proofs, count):
+        return {'schemaVersion': 3, 'completedAt': 100, 'progress': {'a': [], 'b': []},
+                'evidence': {'retirements': [], 'confirmations': []}, 'entries': [
+                    {'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'Tea',
+                     'metadata': {'signalJudged': True, 'sourceMessageIds': ['first', 'second', 'not-voted']}},
+                    {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Tea drinker',
+                     'metadata': {'reinforcement': count * 0.5, 'userFactReinforceCount': count,
+                                  'signalFactIds': ids, 'signalVotes': [
+                                      {'factId': fid, 'subject': 'master', 'sourceMessageIds': chats} for fid, chats in proofs]}},
+                ]}
+    start = packet(['f'], [('f', ['first'])], 1)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    peer = packet(['f'], [('f', ['first', 'second'])], 2)
+    for message, expected in [('second', 2), ('not-voted', 3)]:
+        local = packet(['f', 'g'], [('f', ['first']), ('g', [message])], 2)
+        vote = {'id': 'g', 'subject': 'master', 'sourceMessageIds': [message], 'at': 2, 'order': 1,
+                'field': 'reinforcement', 'amount': 0.5}
+        views = {'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': {'master:g': vote}}], 'persona': {}}
+        merged = merge_documents(base, reconcile_fact_votes(local, views, base, peer), peer, 101)
+        meta = _find_by_id(merged['entries'], 'r')['metadata']
+        assert meta['userFactReinforceCount'] == expected
+        assert meta['reinforcement'] == (1 if expected == 2 else 2)
+
+
+def test_absent_vote_target_cannot_settle_a_crossing_from_an_assumed_zero_base():
+    from memory.long_term_sync import merge_reconciled_fact_votes
+
+    def snapshot(fid, points):
+        return {'schemaVersion': 3, 'completedAt': 100, 'evidence': {'retirements': [], 'confirmations': []},
+                'progress': {'a': [], 'b': []}, 'entries': [
+                    {'kind': 'fact', 'subject': 'master', 'id': fid, 'text': fid,
+                     'metadata': {'signalJudged': True, 'sourceMessageIds': ['same-turn']}},
+                    {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Tea',
+                     'metadata': {'reinforcement': points, 'userFactReinforceCount': 1, 'signalFactIds': [fid],
+                                  'signalVotes': [{'subject': 'master', 'factId': fid, 'sourceMessageIds': ['same-turn']}]}}]}
+
+    mine, peer = snapshot('local', 2), snapshot('peer', 4)
+    empty = {**mine, 'entries': []}
+    base = {'document': empty, 'nativeEntries': []}
+    vote = {'id': 'local', 'field': 'reinforcement', 'amount': .5, 'at': 2, 'order': 1, 'sourceMessageIds': ['same-turn']}
+    views = {'persona': {}, 'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': {'master:local': vote}}]}
+    merged = merge_reconciled_fact_votes(mine, views, base, peer, 101)
+    target = _find_by_id(merged['entries'], 'r')['metadata']
+    assert target['reinforcement'] == 4
+    assert target['userFactReinforceCount'] == 1

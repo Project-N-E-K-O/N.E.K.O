@@ -21,7 +21,8 @@
         <div class="type-filter-bar">
           <el-checkbox-group
             :model-value="selectedTypes"
-            class="type-filter-group"
+            size="small"
+            class="wb-segmented type-filter-group"
             :aria-label="t('plugins.pluginType')"
             @update:model-value="$emit('update:selectedTypes', $event)"
           >
@@ -34,6 +35,7 @@
           <el-radio-group
             :model-value="layoutMode"
             size="small"
+            class="wb-segmented selector-layout-group"
             :aria-label="t('plugins.layoutLabel')"
             @update:model-value="$emit('update:layoutMode', $event)"
           >
@@ -44,9 +46,9 @@
           </el-radio-group>
 
           <div class="selector-actions">
-            <el-button text @click="$emit('selectAllVisible')">{{ t('plugins.selectAllVisible') }}</el-button>
-            <el-button text @click="$emit('clearSelection')">{{ t('plugins.clearSelection') }}</el-button>
-            <el-button :loading="loading" text @click="$emit('refresh')">{{ t('common.refresh') }}</el-button>
+            <el-button size="small" @click="$emit('selectAllVisible')">{{ t('plugins.selectAllVisible') }}</el-button>
+            <el-button size="small" @click="$emit('clearSelection')">{{ t('plugins.clearSelection') }}</el-button>
+            <el-button size="small" :loading="loading" @click="$emit('refresh')">{{ t('common.refresh') }}</el-button>
           </div>
         </div>
       </div>
@@ -175,17 +177,17 @@ function isSelected(pluginId: string): boolean {
 
 <style scoped>
 .selector-card {
-  border-radius: var(--radius-card);
-  background: var(--surface-card);
-  border-color: var(--surface-border);
-  box-shadow: var(--surface-shadow);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  border-color: var(--nk-card-edge);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .card-header--stack {
@@ -197,14 +199,14 @@ function isSelected(pluginId: string): boolean {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
   flex-wrap: wrap;
 }
 
 .selector-topline__meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   flex-wrap: wrap;
 }
 
@@ -212,35 +214,30 @@ function isSelected(pluginId: string): boolean {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-2);
   flex-wrap: wrap;
+  max-width: 100%;
 }
 
-.selector-toolbar :deep(.el-radio-group) {
-  display: flex;
-  flex-wrap: wrap;
+.selector-layout-group,
+.type-filter-group {
+  max-width: 100%;
+}
+
+.selector-toolbar :deep(.el-radio-button__inner),
+.type-filter-group :deep(.el-checkbox-button__inner) {
+  padding: 4px 10px;
 }
 
 .selector-actions {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .type-filter-bar {
   padding: 2px 0;
-}
-
-.type-filter-group {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.type-filter-group .el-checkbox-button__inner {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  max-width: 100%;
 }
 
 .selector-sections {
@@ -250,22 +247,22 @@ function isSelected(pluginId: string): boolean {
 }
 
 .section-header {
-  margin-bottom: 12px;
+  margin-bottom: var(--nk-s-3);
 }
 
 .section-header--adapter {
-  margin-top: 24px;
+  margin-top: var(--nk-s-6);
 }
 
 .section-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  color: var(--nk-ink);
 }
 
 .plugin-selector-grid {
   display: grid;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .plugin-selector-grid--single {
@@ -274,7 +271,7 @@ function isSelected(pluginId: string): boolean {
 
 .plugin-selector-grid--list {
   grid-template-columns: 1fr;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .plugin-selector-grid--double {
@@ -289,8 +286,8 @@ function isSelected(pluginId: string): boolean {
   position: relative;
   cursor: pointer;
   transition:
-    transform var(--motion-duration-normal) var(--motion-ease-standard),
-    border-color var(--motion-duration-normal) var(--motion-ease-standard);
+    border-color var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease);
 }
 
 @supports (grid-template-rows: subgrid) {
@@ -303,13 +300,19 @@ function isSelected(pluginId: string): boolean {
 }
 
 .plugin-select-item--list {
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-control);
-  background: var(--surface-card);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
 }
 
 .plugin-select-item--list:hover {
-  transform: translateY(-2px);
+  border-color: var(--nk-primary);
+  box-shadow: var(--nk-hover-ring);
+}
+
+.plugin-select-card--active.plugin-select-item--list {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft), var(--nk-lit-glow);
 }
 
 .plugin-select-item__checkbox {
@@ -318,8 +321,8 @@ function isSelected(pluginId: string): boolean {
   right: 10px;
   z-index: 2;
   padding: 0 6px;
-  border-radius: 999px;
-  background: var(--surface-card);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
 }
 
 .plugin-select-item :deep(.plugin-card) {
@@ -335,18 +338,18 @@ function isSelected(pluginId: string): boolean {
   align-items: center;
   gap: 10px;
   min-height: 42px;
-  padding: 0 12px;
+  padding: 0 var(--nk-s-3);
 }
 
 .plugin-list-row__name {
   min-width: 0;
-  padding: 4px 0;
+  padding: var(--nk-s-1) 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--nk-r-mark);
   background: transparent;
   font: inherit;
-  font-size: 14px;
-  color: var(--el-text-color-primary);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink);
   line-height: 1.4;
   word-break: break-all;
   text-align: left;
@@ -354,7 +357,7 @@ function isSelected(pluginId: string): boolean {
 }
 
 .plugin-list-row__name:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 3px;
 }
 
@@ -368,10 +371,6 @@ function isSelected(pluginId: string): boolean {
 @media (prefers-reduced-motion: reduce) {
   .plugin-select-item {
     transition: none;
-  }
-
-  .plugin-select-item:hover {
-    transform: none;
   }
 }
 </style>

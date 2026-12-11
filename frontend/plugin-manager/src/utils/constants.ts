@@ -90,11 +90,11 @@ export const STATUS_TEXT_KEYS = {
 
 // 日志级别颜色映射
 export const LOG_LEVEL_COLORS = {
-  [LogLevel.DEBUG]: '#909399',
-  [LogLevel.INFO]: '#409EFF',
-  [LogLevel.WARNING]: '#E6A23C',
-  [LogLevel.ERROR]: '#F56C6C',
-  [LogLevel.CRITICAL]: '#F56C6C'
+  [LogLevel.DEBUG]: 'var(--nk-ink-3)',
+  [LogLevel.INFO]: 'var(--nk-primary-ink)',
+  [LogLevel.WARNING]: 'var(--nk-warn)',
+  [LogLevel.ERROR]: 'var(--nk-danger)',
+  [LogLevel.CRITICAL]: 'var(--nk-danger)'
 } as const
 
 // 分页配置

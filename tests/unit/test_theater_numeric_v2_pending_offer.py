@@ -953,8 +953,16 @@ async def test_completed_scene_uses_author_fallback_when_safe_actor_reply_has_no
     reviews = []
 
     async def evaluate(self, **kwargs):
+        dep_state = (
+            'left_scene' if departed and '离开' in message
+            else 'approaching_exit' if departed
+            else 'none'
+        )
         return ev.NumericV2EvaluationResult(
-            (), False, transition_intent='unclear', )
+            (), False, transition_intent='unclear',
+            player_departure_state=dep_state,
+            departure_attempt_quote=message if departed else '',
+        )
 
     async def generate(self, **kwargs):
         generations.append(kwargs)

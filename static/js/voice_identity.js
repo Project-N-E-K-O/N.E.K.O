@@ -66,12 +66,12 @@
     });
 
     const READINESS_HINT_FALLBACKS = Object.freeze({
-        'voiceIdentity.setupBusy': '正在准备或检查，请稍候。',
-        'voiceIdentity.resourcesChecking': '录入资源尚未确认，请检查并加载。',
-        'voiceIdentity.resourcesNeeded': '录入资源未就绪，请检查并加载资源。',
-        'voiceIdentity.resourcesNeedRepair': '录入所需资源缺失或不可用，请点击「修复资源」。',
-        'voiceIdentity.inputTestRequired': '请先完成试录，再开始录入。',
-        'voiceIdentity.enrollmentReady': '试录与资源检查已通过，可以开始录入。'
+        'voiceIdentity.setupBusy': '正在准备或检查，请稍候',
+        'voiceIdentity.resourcesChecking': '录入资源尚未确认，请点击「检查资源」',
+        'voiceIdentity.resourcesNeeded': '录入资源未就绪，请点击「检查资源」',
+        'voiceIdentity.resourcesNeedRepair': '录入所需资源缺失或不可用，请点击「修复资源」',
+        'voiceIdentity.inputTestRequired': '请先完成试录，再开始录入',
+        'voiceIdentity.enrollmentReady': '试录与资源检查已通过，可以开始录入'
     });
 
     const state = {
@@ -123,13 +123,17 @@
         // response. Keep the result in page state so the subsequent status
         // refresh and the finally block cannot discard it.
         completionResult: null,
+        resultWasVisible: false,
+        profileManageAutoOpenedForIssue: false,
+        profileManageAutoOpenedForReenroll: false,
         routeRecoveryTask: null,
         initializationError: false,
         statusRefreshFallback: null,
         statusRefreshFallbackEpoch: 0,
         statusRefreshFallbackSequence: 0,
         statusRefreshFailureSequence: 0,
-        statusRefreshRecoverySequence: 0
+        statusRefreshRecoverySequence: 0,
+        progressAnimationReady: false
     };
 
     const elements = {};
@@ -154,12 +158,14 @@
         elements.stepTitle = document.getElementById('voice-identity-step-title');
         elements.stepBody = document.getElementById('voice-identity-step-body');
         elements.eyebrow = document.getElementById('voice-identity-eyebrow');
-        elements.processingLocation = document.getElementById('voice-identity-processing-location');
         elements.actions = document.getElementById('voice-identity-actions');
         elements.result = document.getElementById('voice-identity-result');
         elements.resultTitle = document.getElementById('voice-identity-result-title');
         elements.matchPercent = document.getElementById('voice-identity-match-percent');
         elements.resultStatus = document.getElementById('voice-identity-result-status');
+        elements.resultNext = document.getElementById('voice-identity-result-next');
+        elements.resultClose = document.getElementById('voice-identity-result-close');
+        elements.resultDone = document.getElementById('voice-identity-result-done');
         elements.prompt = document.getElementById('voice-identity-prompt');
         elements.progress = typeof document.querySelectorAll === 'function' ? Array.from(document.querySelectorAll('#voice-identity-progress span')) : [];
         elements.next = document.getElementById('voice-identity-next');
@@ -172,10 +178,63 @@
         elements.finish = document.getElementById('voice-identity-finish');
         elements.cancel = document.getElementById('voice-identity-cancel');
         elements.profileControls = document.getElementById('voice-identity-profile-controls');
+        elements.wakeSection = document.getElementById('voice-identity-wake-section');
+        elements.profileManage = document.getElementById('voice-identity-profile-manage');
         elements.profileActions = document.getElementById('voice-identity-profile-actions');
         elements.reenroll = document.getElementById('voice-identity-reenroll');
         elements.delete = document.getElementById('voice-identity-delete');
         elements.filter = document.getElementById('voice-identity-filter');
+    }
+
+    function upgradeFilterSwitch() {
+        if (!elements.filter || !window.NekoUI || typeof window.NekoUI.createSwitch !== 'function') return;
+        if (elements.filter.classList && elements.filter.classList.contains('nk-switch')) return;
+        const oldInput = elements.filter;
+        const wrapper = typeof oldInput.closest === 'function' ? oldInput.closest('label.switch') : null;
+        const mountTarget = wrapper || oldInput;
+        if (!mountTarget || !mountTarget.parentNode || typeof mountTarget.replaceWith !== 'function') return;
+        const control = window.NekoUI.createSwitch({
+            id: oldInput.id || 'voice-identity-filter',
+            checked: oldInput.checked,
+            disabled: oldInput.disabled
+        });
+        if (typeof oldInput.getAttribute === 'function' && typeof control.input.setAttribute === 'function') {
+            for (const attr of ['aria-labelledby', 'aria-describedby', 'aria-label', 'data-i18n-aria']) {
+                const value = oldInput.getAttribute(attr);
+                if (value !== null) control.input.setAttribute(attr, value);
+            }
+        }
+        mountTarget.replaceWith(control.element);
+        elements.filter = control.input;
+    }
+
+    function triggerStepPawStamp(item) {
+        if (!item || !item.classList || typeof item.getAnimations !== 'function') return;
+        if (typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            return;
+        }
+        item.classList.toggle('is-paw-stamped', false);
+        if (typeof item.offsetWidth === 'number') void item.offsetWidth;
+        item.classList.add('is-paw-stamped');
+        let running = [];
+        try {
+            running = item.getAnimations({ subtree: true }).filter(function (animation) {
+                const effect = animation.effect;
+                if (!effect || effect.target !== item) return false;
+                const timing = typeof effect.getComputedTiming === 'function' ? effect.getComputedTiming() : null;
+                return Boolean(timing && Number.isFinite(timing.endTime));
+            });
+        } catch (_) { running = []; }
+        if (!running.length) {
+            item.classList.toggle('is-paw-stamped', false);
+            return;
+        }
+        Promise.all(running.map(function (animation) {
+            return animation.finished.catch(function () {});
+        })).then(function () {
+            item.classList.toggle('is-paw-stamped', false);
+        });
     }
 
     async function loadCsrfToken(signal) {
@@ -577,6 +636,25 @@
         return reasonMessage();
     }
 
+    function enrollmentNextStepMessage() {
+        if (state.effectiveEnabled) {
+            return translate(
+                'voiceIdentity.verificationNextStepEnabled',
+                '全部设置已完成，声纹激活已开启。关闭此窗口后，在主界面重新开启麦克风即可说话；也可以查看并调整声纹设置。'
+            );
+        }
+        if (!state.requestedEnabled) {
+            return translate(
+                'voiceIdentity.verificationNextStepDisabled',
+                '新声纹已保存。声纹激活目前处于关闭状态，可点击「查看声纹设置」开启，或直接关闭此窗口。'
+            );
+        }
+        return translate(
+            'voiceIdentity.verificationNextStepPending',
+            '新声纹已保存，处理完上方提示后即可生效；你也可以先查看设置或关闭此窗口。'
+        );
+    }
+
     function renderProfile() {
         const hasMessage = Boolean(
             elements.message
@@ -592,11 +670,29 @@
             || Boolean(state.enrollmentId) || state.segmentIndex > 0;
         elements.profileControls.hidden = enrollmentBusy
             || (!state.profileAvailable && !state.requestedEnabled);
+        if (elements.wakeSection) {
+            elements.wakeSection.hidden = !state.profileAvailable || enrollmentBusy;
+        }
+        if (elements.profileManage) {
+            elements.profileManage.hidden = !state.profileAvailable || enrollmentBusy;
+        }
         elements.profileActions.hidden = !state.profileAvailable || enrollmentBusy;
         elements.statusDot.className = 'status-dot';
-        if (state.effectiveEnabled) elements.statusDot.classList.add('ready');
-        else if (state.profileAvailable) elements.statusDot.classList.add('warning');
-        elements.profileStatus.textContent = reasonMessage();
+        if (state.effectiveEnabled) {
+            elements.statusDot.classList.add('ready');
+        } else if (state.profileAvailable) {
+            elements.statusDot.classList.add('warning');
+        }
+        const nextProfileStatusText = reasonMessage();
+        if (elements.profileStatus.textContent !== nextProfileStatusText) {
+            const shouldAnimateStatus = state.initialized && Boolean(elements.profileStatus.textContent);
+            elements.profileStatus.textContent = nextProfileStatusText;
+            if (shouldAnimateStatus && elements.profileStatus.classList && typeof elements.profileStatus.offsetWidth === 'number') {
+                elements.profileStatus.classList.toggle('is-swapping', false);
+                void elements.profileStatus.offsetWidth;
+                elements.profileStatus.classList.add('is-swapping');
+            }
+        }
 
         const pending = !state.initialized || state.busy
             || state.cancelPending || state.filterPending || Boolean(readiness && readiness.isPending());
@@ -614,28 +710,84 @@
             && !state.startSettled
             && !state.segmentIndex;
         elements.cancel.disabled = state.cancelPending;
-        elements.reenroll.disabled = pending || enrollmentUnavailable || Boolean(readiness && !readiness.canStart());
-        for (const [id, hidden, disabled] of [
+        const canOpenInputForReenroll = Boolean(
+            readiness && typeof readiness.canOpenInputSetup === 'function' && readiness.canOpenInputSetup()
+        );
+        const reenrollCanStartNow = Boolean(!readiness || readiness.canStart());
+        elements.reenroll.disabled = pending || enrollmentUnavailable || (!reenrollCanStartNow && !canOpenInputForReenroll);
+        const resourceSummaryEl = document.getElementById('voice-identity-resource-summary');
+        const visibleResourceSummaryText = (resourceSummaryEl && !resourceSummaryEl.hidden)
+            ? String(resourceSummaryEl.textContent || '').trim()
+            : '';
+        for (const [id, hidden, blocked] of [
             ['voice-identity-start-hint', elements.start.hidden, elements.start.disabled],
-            ['voice-identity-reenroll-hint', elements.profileActions.hidden, elements.reenroll.disabled]
+            ['voice-identity-reenroll-hint', elements.profileActions.hidden, elements.reenroll.disabled || !reenrollCanStartNow]
         ]) {
             const hint = document.getElementById(id);
             if (!hint) continue;
             hint.hidden = hidden;
             let text = '';
-            if (state.initializationError) text = translate('voiceIdentity.setupConnectionFailed', '连接失败，请点击“重试连接”。');
+            if (state.initializationError) text = translate('voiceIdentity.setupConnectionFailed', '连接失败，请点击「重试连接」');
             else if (enrollmentUnavailable) text = state.runtimeDisabled
                 ? reasonMessage() : enrollmentErrorMessage(new Error(state.effectiveReason));
             else if (pending) text = translate('voiceIdentity.setupBusy', '正在准备或检查，请稍候。');
-            else if (state.enrollmentId) text = disabled
+            else if (state.enrollmentId) text = blocked
                 ? translate('voiceIdentity.inputChanged', '输入设置已更改；如正在录入，请取消后重新试录。')
                 : '';
             else if (readiness && readiness.startHintKey) {
                 const key = readiness.startHintKey();
                 text = translate(key, READINESS_HINT_FALLBACKS[key] || '');
             }
-            if (hint.textContent !== text) hint.textContent = text;
-            hint.classList.toggle('is-ready', !disabled);
+            if (hint.textContent !== text) {
+                hint.textContent = text;
+                if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+                    window.NekoUI.highlightActionRefs(hint);
+                }
+            }
+            hint.classList.toggle('is-ready', !blocked);
+            // 若正下方资源卡已展示完全相同的资源提示语，视觉上隐藏此处重复行，但保留 textContent 供 aria-describedby 与读屏读取。
+            const isDuplicateOfResourceSummary = Boolean(
+                !hidden
+                && text
+                && visibleResourceSummaryText
+                && text.trim() === visibleResourceSummaryText
+            );
+            hint.classList.toggle('is-duplicate-hint', isDuplicateOfResourceSummary);
+        }
+        const resourceCard = document.getElementById('voice-identity-resource-card');
+        const readinessGuiding = Boolean(
+            resourceCard
+            && typeof resourceCard.getAttribute === 'function'
+            && resourceCard.getAttribute('data-next-action')
+            && resourceCard.getAttribute('data-next-action') !== 'none'
+        );
+        const guideStart = !readinessGuiding && !elements.start.hidden && !elements.start.disabled;
+        if (elements.start.classList) {
+            elements.start.classList.toggle('nk-nudge', guideStart);
+        }
+        const guideReenroll = !readinessGuiding && !elements.profileActions.hidden && !elements.reenroll.disabled
+            && Boolean(readiness && typeof readiness.isReenrollReady === 'function' && readiness.isReenrollReady());
+        if (elements.profileManage) {
+            const profileNeedsReenrollIssue = state.profileAvailable && !enrollmentBusy
+                && ['profile_incompatible', 'audio_contract_mismatch'].includes(state.effectiveReason);
+            if (guideReenroll && !state.profileManageAutoOpenedForReenroll) {
+                elements.profileManage.open = true;
+                state.profileManageAutoOpenedForReenroll = true;
+            } else if (!guideReenroll) {
+                state.profileManageAutoOpenedForReenroll = false;
+            }
+            if (profileNeedsReenrollIssue && !state.profileManageAutoOpenedForIssue) {
+                elements.profileManage.open = true;
+                state.profileManageAutoOpenedForIssue = true;
+            } else if (!profileNeedsReenrollIssue) {
+                state.profileManageAutoOpenedForIssue = false;
+            }
+        }
+        if (elements.reenroll.classList) {
+            elements.reenroll.classList.toggle('nk-btn--primary', guideReenroll);
+            elements.reenroll.classList.toggle('nk-btn--secondary', !guideReenroll);
+            elements.reenroll.classList.toggle('is-guided-action', guideReenroll);
+            elements.reenroll.classList.toggle('nk-nudge', guideReenroll);
         }
         elements.delete.disabled = pending;
         if (!state.filterPending) elements.filter.checked = state.requestedEnabled;
@@ -644,6 +796,25 @@
         if (elements.retry) {
             elements.retry.hidden = !state.initializationError || state.busy;
             elements.retry.disabled = state.busy;
+            if (elements.retry.classList) {
+                const guideRetry = !elements.retry.hidden && !elements.retry.disabled;
+                elements.retry.classList.toggle('is-guided-action', guideRetry);
+                elements.retry.classList.toggle('nk-btn--primary', guideRetry);
+                elements.retry.classList.toggle('nk-btn--secondary', !guideRetry);
+                elements.retry.classList.toggle('nk-nudge', guideRetry);
+                if (guideRetry) {
+                    for (const otherId of ['voice-identity-prepare', 'voice-identity-repair', 'voice-identity-input-settings', 'voice-identity-test', 'voice-identity-download']) {
+                        const otherBtn = document.getElementById(otherId);
+                        if (!otherBtn || !otherBtn.classList) continue;
+                        otherBtn.classList.toggle('nk-nudge', false);
+                        otherBtn.classList.toggle('is-guided-action', false);
+                        if (otherId !== 'voice-identity-test') {
+                            otherBtn.classList.toggle('nk-btn--primary', false);
+                            otherBtn.classList.toggle('nk-btn--secondary', true);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -658,19 +829,46 @@
         return prompts;
     }
 
+    function syncEnrollmentCardPosition(resultVisible) {
+        const card = elements.enrollment;
+        const parent = card && card.parentNode;
+        if (!card || !parent) return;
+        const profileCard = elements.profileControls;
+        const activeEl = document.activeElement;
+        const restoreFocus = !resultVisible && !card.hidden && activeEl && activeEl !== document.body
+            && typeof card.contains === 'function' && card.contains(activeEl)
+            && !activeEl.hidden && !activeEl.disabled && typeof activeEl.focus === 'function'
+            ? activeEl
+            : null;
+        if (resultVisible) {
+            if (profileCard && profileCard.parentNode === parent
+                && card.nextElementSibling !== profileCard
+                && typeof parent.insertBefore === 'function') {
+                parent.insertBefore(card, profileCard);
+            }
+            return;
+        }
+        if (parent.lastElementChild !== card && typeof parent.appendChild === 'function') {
+            parent.appendChild(card);
+            if (restoreFocus) {
+                restoreFocus.focus({ preventScroll: true });
+            }
+        }
+    }
+
     function renderEnrollment() {
         const resultVisible = Boolean(
             state.completionResult && state.completionResult.passed
         );
+        syncEnrollmentCardPosition(resultVisible);
         const active = state.segmentIndex > 0 || resultVisible;
         const captureVisible = !resultVisible && active
             && ['preparing', 'recording', 'checking', 'finalizing'].includes(state.uiPhase);
         if (elements.result) elements.result.hidden = !resultVisible;
-        if (elements.eyebrow) elements.eyebrow.hidden = resultVisible;
-        if (elements.processingLocation) elements.processingLocation.hidden = resultVisible;
+        if (elements.eyebrow) elements.eyebrow.hidden = true;
         if (elements.actions) elements.actions.hidden = resultVisible;
         if (elements.stepTitle) elements.stepTitle.hidden = resultVisible;
-        if (elements.stepBody) elements.stepBody.hidden = !active || resultVisible;
+        if (elements.stepBody) elements.stepBody.hidden = true;
         if (elements.resultTitle && resultVisible) {
             elements.resultTitle.textContent = translate(
                 'voiceIdentity.verificationResultTitle',
@@ -686,6 +884,47 @@
         if (elements.resultStatus && resultVisible) {
             elements.resultStatus.textContent = enrollmentCompleteMessage();
         }
+        if (elements.resultNext && resultVisible) {
+            const nextStepText = enrollmentNextStepMessage();
+            if (elements.resultNext.textContent !== nextStepText) {
+                elements.resultNext.textContent = nextStepText;
+                if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+                    window.NekoUI.highlightActionRefs(elements.resultNext);
+                }
+            }
+        }
+        const closeIsPrimary = Boolean(state.effectiveEnabled);
+        if (elements.resultClose && elements.resultClose.classList) {
+            elements.resultClose.classList.toggle('nk-btn--primary', closeIsPrimary);
+            elements.resultClose.classList.toggle('nk-btn--secondary', !closeIsPrimary);
+        }
+        if (elements.resultDone && elements.resultDone.classList) {
+            elements.resultDone.classList.toggle('nk-btn--primary', !closeIsPrimary);
+            elements.resultDone.classList.toggle('nk-btn--secondary', closeIsPrimary);
+        }
+        if (resultVisible && !state.resultWasVisible) {
+            if (elements.profileManage) {
+                elements.profileManage.open = false;
+            }
+            const scroller = typeof document.querySelector === 'function'
+                ? document.querySelector('.voice-identity-shell > .container-content')
+                : null;
+            const reduced = typeof window.matchMedia === 'function'
+                && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (scroller && typeof scroller.scrollTo === 'function') {
+                scroller.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+            }
+            const focusTarget = closeIsPrimary ? elements.resultClose : elements.resultDone;
+            if (focusTarget && typeof focusTarget.focus === 'function') {
+                const activeEl = document.activeElement;
+                const focusSafe = !activeEl || activeEl === document.body
+                    || (elements.enrollment && typeof elements.enrollment.contains === 'function' && elements.enrollment.contains(activeEl));
+                if (focusSafe) {
+                    focusTarget.focus({ preventScroll: true });
+                }
+            }
+        }
+        state.resultWasVisible = resultVisible;
         elements.captureStatus.hidden = !captureVisible;
         elements.captureStatus.classList.toggle('preparing', state.uiPhase === 'preparing');
         elements.captureStatus.classList.toggle('saving', state.saving);
@@ -703,7 +942,7 @@
             // Keep the action clickable during capture so an early click can
             // explain the minimum speech requirement instead of looking inert.
             elements.finish.disabled = !state.recording;
-            elements.finish.textContent = translate('voiceIdentity.finish', '说完了，保存');
+            elements.finish.textContent = translate('voiceIdentity.finish', '说完了');
         }
         if (elements.next) {
             const nextVisible = !resultVisible
@@ -724,11 +963,17 @@
                 : '';
         }
         if (elements.progress) elements.progress.forEach((item, index) => {
+            const wasCompleted = Boolean(item.classList && item.classList.contains('completed'));
             const completed = resultVisible || (active && index < displayedSegment - 1);
             const current = !resultVisible && active && index === displayedSegment - 1;
             item.classList.toggle('active', completed || current);
             item.classList.toggle('completed', completed);
             item.classList.toggle('current', current);
+            if (!completed && item.classList) {
+                item.classList.toggle('is-paw-stamped', false);
+            } else if (!wasCompleted && completed && state.progressAnimationReady && !state.cancelPending) {
+                triggerStepPawStamp(item);
+            }
             if (typeof item.setAttribute === 'function') {
                 item.setAttribute('aria-current', current ? 'step' : 'false');
                 const progressKey = completed
@@ -739,11 +984,10 @@
                     : current ? `Segment ${index + 1} current` : `Segment ${index + 1} pending`;
                 item.setAttribute('aria-label', translate(progressKey, progressFallback, { index: index + 1 }));
             }
-            if (completed) item.textContent = '✓';
-            else item.textContent = String(index + 1);
+            item.textContent = completed ? '' : String(index + 1);
         });
-        if (elements.stepTitle) elements.stepTitle.textContent = active ? translate('voiceIdentity.readingPromptLabel', '朗读提示语') : translate('voiceIdentity.privacyTitle', '录入 3 段声纹和 1 段验证语音');
-        if (elements.stepBody) elements.stepBody.textContent = translate('voiceIdentity.activeRecordingBody', '请按平时的音量和语速朗读下面的完整句子。实际采集满 1.5 秒后可提交，是否接受由后端人声与声纹校验决定。');
+        if (elements.stepTitle) elements.stepTitle.textContent = active ? translate('voiceIdentity.readingPromptLabel', '朗读提示语') : translate('voiceIdentity.privacyTitle', '请录制三段参考和一段验证录音');
+        if (elements.stepBody) elements.stepBody.textContent = translate('voiceIdentity.activeRecordingBody', '请按平时的音量和语速朗读下面的完整句子。');
         if (elements.prompt) {
             let promptIndex = 0;
             if (!resultVisible && active) {
@@ -759,15 +1003,20 @@
             // screen readers re-announce it on every voice-activity change.
             if (elements.prompt.textContent !== (prompt || '')) {
                 elements.prompt.textContent = prompt || '';
+                if (prompt && elements.prompt.classList && typeof elements.prompt.offsetWidth === 'number') {
+                    elements.prompt.classList.toggle('is-swapping', false);
+                    void elements.prompt.offsetWidth;
+                    elements.prompt.classList.add('is-swapping');
+                }
             }
             elements.prompt.hidden = !prompt;
         }
     }
 
     function render() {
+        if (readiness) readiness.controls();
         renderProfile();
         renderEnrollment();
-        if (readiness) readiness.controls();
     }
 
     async function ensureMicrophone() {
@@ -1292,6 +1541,9 @@
         const profileRevisionBefore = state.profileRevision;
         // A new enrollment invalidates any result from the previous page
         // lifetime. The score is intentionally not read from /status.
+        if (readiness && typeof readiness.clearReenrollIntent === 'function') {
+            readiness.clearReenrollIntent();
+        }
         state.completionResult = null;
         state.busy = true;
         state.segmentIndex = state.nextSegmentIndex;
@@ -1742,6 +1994,11 @@
         if (state.filterPending || state.busy) return;
         state.statusEpoch += 1;
         const desired = elements.filter.checked;
+        const isFactorySwitch = Boolean(elements.filter.classList && elements.filter.classList.contains('nk-switch'));
+        const flashTarget = isFactorySwitch ? elements.filter : (elements.filter.nextElementSibling || null);
+        if (desired && !isFactorySwitch && flashTarget && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+            window.NekoUI.flash(flashTarget);
+        }
         state.filterPending = true;
         setMessage('');
         render();
@@ -1756,6 +2013,10 @@
             const reconciled = await reconcileStatus();
             if (!reconciled || state.requestedEnabled !== desired) {
                 elements.filter.checked = state.requestedEnabled;
+                if (!state.requestedEnabled && flashTarget
+                    && window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
+                    window.NekoUI.cancelFlash(flashTarget);
+                }
                 setMessage(
                     translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
                     true
@@ -1769,7 +2030,14 @@
 
     function bindEvents() {
         elements.start.addEventListener('click', startEnrollment);
-        elements.reenroll.addEventListener('click', startEnrollment);
+        elements.reenroll.addEventListener('click', function () {
+            if (readiness && !state.enrollmentId && !readiness.canStart()) {
+                if (typeof readiness.openInputSetup === 'function' && readiness.openInputSetup({ forReenroll: true })) {
+                    return;
+                }
+            }
+            return startEnrollment();
+        });
         if (elements.next) elements.next.addEventListener('click', function () {
             if ((state.segmentPhase === 'ready' || state.segmentPhase === 'retry') && state.segmentAdvance) state.segmentAdvance(true);
         });
@@ -1790,6 +2058,41 @@
         });
         elements.delete.addEventListener('click', deleteProfile);
         elements.filter.addEventListener('change', updateFilter);
+        if (elements.resultDone) {
+            elements.resultDone.addEventListener('click', function () {
+                state.completionResult = null;
+                setMessage('');
+                render();
+                const scroller = typeof document.querySelector === 'function'
+                    ? document.querySelector('.voice-identity-shell > .container-content')
+                    : null;
+                const reduced = typeof window.matchMedia === 'function'
+                    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                if (scroller && typeof scroller.scrollTo === 'function') {
+                    scroller.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+                }
+                if (elements.filter && !elements.filter.disabled && typeof elements.filter.focus === 'function') {
+                    elements.filter.focus({ preventScroll: true });
+                } else if (elements.profileManage && !elements.profileManage.hidden && typeof elements.profileManage.querySelector === 'function') {
+                    const manageSummary = elements.profileManage.querySelector('summary');
+                    if (manageSummary && typeof manageSummary.focus === 'function') {
+                        manageSummary.focus({ preventScroll: true });
+                    }
+                }
+            });
+        }
+        if (elements.resultClose) {
+            elements.resultClose.addEventListener('click', function () {
+                const headerClose = typeof document.querySelector === 'function'
+                    ? document.querySelector('[data-neko-window-control="close"]')
+                    : null;
+                if (headerClose && typeof headerClose.click === 'function') {
+                    headerClose.click();
+                } else if (typeof window.close === 'function') {
+                    window.close();
+                }
+            });
+        }
         if (elements.retry) elements.retry.addEventListener('click', retryConnection);
         window.addEventListener('localechange', render);
         const refreshVisibleStatus = function () {
@@ -1920,6 +2223,7 @@
             if (!status) throw new Error('status_unavailable');
             state.initialized = true;
             applyStatus(status);
+            state.progressAnimationReady = true;
         } catch (error) {
             if (retryEpoch !== state.statusEpoch) return;
             state.completionResult = null;
@@ -1933,14 +2237,49 @@
         }
     }
 
+    function formatGuideNoteParagraph(paragraph) {
+        if (!paragraph || typeof paragraph.replaceChildren !== 'function'
+            || typeof document.createElement !== 'function'
+            || typeof document.createTextNode !== 'function') return;
+        if (typeof paragraph._guideNoteFallback !== 'string') {
+            paragraph._guideNoteFallback = String(paragraph.textContent || '').trim();
+        }
+        const key = typeof paragraph.getAttribute === 'function' ? paragraph.getAttribute('data-i18n') : '';
+        const rawText = key
+            ? translate(key, paragraph._guideNoteFallback)
+            : paragraph._guideNoteFallback;
+        const match = rawText.match(/^([^：:]{1,24}[：:])([\s\S]*)$/);
+        if (!match) {
+            paragraph.replaceChildren(document.createTextNode(rawText));
+        } else {
+            const lead = document.createElement('strong');
+            lead.className = 'voice-identity-guide-note-lead';
+            lead.textContent = match[1];
+            paragraph.replaceChildren(lead, document.createTextNode(match[2]));
+        }
+        if (!paragraph._updateLabelText) {
+            paragraph._updateLabelText = function () {
+                formatGuideNoteParagraph(paragraph);
+            };
+        }
+    }
+
+    function boldGuideNoteLeadTerms() {
+        if (typeof document.querySelectorAll !== 'function') return;
+        document.querySelectorAll('.voice-identity-guide-notes-body p').forEach(formatGuideNoteParagraph);
+    }
+
     function initializeUsageGuide() {
         const dialog = document.getElementById('voice-identity-guide');
         const trigger = document.getElementById('voice-identity-guide-open');
         if (!dialog || typeof dialog.showModal !== 'function' || !trigger) return;
         const closeButton = document.getElementById('voice-identity-guide-close');
         const confirmButton = document.getElementById('voice-identity-guide-confirm');
+        boldGuideNoteLeadTerms();
+        window.addEventListener('localechange', boldGuideNoteLeadTerms);
 
         trigger.addEventListener('click', function () {
+            boldGuideNoteLeadTerms();
             if (!dialog.open) dialog.showModal();
         });
         closeButton.addEventListener('click', function () {
@@ -1973,12 +2312,16 @@
 
     async function initialize() {
         cacheElements();
+        upgradeFilterSwitch();
         initializeUsageGuide();
         if (typeof window.createVoiceIdentityReadiness === 'function') readiness = window.createVoiceIdentityReadiness({
             translate, request: apiRequest, status: reconcileStatus, render,
             error: enrollmentErrorMessage,
             stream: () => state.mediaStream,
             enrolling: () => state.busy || state.enrollmentId || state.cancelPending,
+            hasProfile: () => Boolean(state.profileAvailable || state.profileId),
+            enrollmentAllowed: () => !state.runtimeDisabled && state.effectiveReason !== 'secure_storage_unavailable',
+            initializationError: () => state.initializationError,
             microphone: ensureMicrophone, capture: capturePcm16,
             pause: pauseMicrophone, stop: stopMicrophone,
             cancel: () => cancelEnrollment({ silent: true }).catch(function () {})
@@ -1992,6 +2335,7 @@
             state.initialized = true;
             state.initializationError = false;
             applyStatus(status);
+            state.progressAnimationReady = true;
             if (readiness) {
                 // Resource diagnostics own their error display and retry flow.
                 try { await readiness.refreshResources(); } catch (_) {}
