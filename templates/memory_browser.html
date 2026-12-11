@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/static/tutorial/click-guide/click-guide.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/memory_browser.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/memory_browser_imprint.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/memory_browser_history.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/storage-location.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
@@ -500,6 +501,9 @@
                                 <button type="button" class="memory-view-tab" role="tab" id="memory-tab-recent" data-memory-tab="recent" aria-controls="memory-panel-recent" aria-selected="false">
                                     <span data-i18n="memory.tabRecent">近期对话</span>
                                 </button>
+                                <button type="button" class="memory-view-tab" role="tab" id="memory-tab-history" data-memory-tab="history" aria-controls="memory-panel-history" aria-selected="false">
+                                    <span data-i18n="memory.tabHistory">历史对话</span>
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -527,6 +531,7 @@
                             </div>
                         </div>
                     </div>
+                    <div id="memory-panel-history" class="memory-tab-panel memory-panel-history-shell" role="tabpanel" aria-labelledby="memory-tab-history" hidden></div>
                     <aside id="memory-side" class="memory-side" aria-label="记忆管理" data-i18n-aria="memory.toolsTitle">
                         <div class="memory-side-rail">
                             <button type="button" id="memory-side-toggle" class="memory-side-button memory-side-toggle" aria-controls="memory-side-panel" aria-expanded="false" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"></path></svg></button>
@@ -590,6 +595,7 @@
     <script src="/static/js/memory_habitual_phrases.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser_star_map.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser_dag.js?v={{ static_asset_version }}"></script>
+    <script src="/static/js/memory_browser_history.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/memory_browser_imprint.js?v={{ static_asset_version }}"></script>
 
 

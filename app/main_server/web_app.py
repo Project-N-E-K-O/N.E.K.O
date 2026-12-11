@@ -404,6 +404,7 @@ from main_routers.icebreaker_router import router as icebreaker_router  # noqa
 from main_routers.jukebox_router import router as jukebox_router  # noqa
 from main_routers.live2d_router import router as live2d_router  # noqa
 from main_routers.memory_router import router as memory_router  # noqa
+from main_routers.chat_history_router import router as chat_history_router  # noqa
 from main_routers.chat_sync_router import router as chat_sync_router, close_runtime as close_chat_sync_runtime  # noqa
 from main_routers.mmd_router import router as mmd_router  # noqa
 from main_routers.model_market_router import router as model_market_router  # noqa
@@ -1078,6 +1079,7 @@ app.include_router(pngtuber_router)
 app.include_router(jukebox_router)
 app.include_router(workshop_router)
 app.include_router(memory_router)
+app.include_router(chat_history_router)
 app.include_router(public_knowledge_router)
 # Canonical chat operations retain their own local authorization, including memory saves.
 app.include_router(chat_sync_router)
