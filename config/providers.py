@@ -49,12 +49,12 @@ EXTRA_BODY_OPENAI_THINKING = {"enable_thinking": True}
 #   - Effort levels vary by model; there is no universal minimum:
 #       gpt-5.6-luna / gpt-5.6-terra / gpt-6-luna → none / low / medium / high / xhigh (no minimal).
 #       gpt-5-nano                   → minimal / low / medium / high (no none).
-#     Thus thinking-off requires two constant groups.
+#     Thus thinking-off requires two constant groups; focused cognition uses low for both, supported by both families.
 #   - With tools, Chat Completions accepts none only: gpt-5.6-luna / gpt-5.6-terra / gpt-6-luna /
 #     gpt-6.1-terra return 400 "Function tools with reasoning_effort are not supported" at low
-#     (observed 2026-12-11). Focus turns carry tools, so this group has no
-#     _THINKING_ENABLE_FORM pair and Focus keeps thinking off.
+#     (observed 2026-12-11). See chat_tools_extra_body; the Responses API has no such limit.
 EXTRA_BODY_OPENAI_NATIVE = {"reasoning_effort": "none"}
+EXTRA_BODY_OPENAI_NATIVE_THINKING = {"reasoning_effort": "low"}
 
 EXTRA_BODY_OPENAI_NATIVE_MINIMAL = {"reasoning_effort": "minimal"}
 EXTRA_BODY_OPENAI_NATIVE_MINIMAL_THINKING = {"reasoning_effort": "low"}
@@ -348,6 +348,7 @@ def get_agent_extra_body(model: str, dialect: str | None = None) -> dict | None:
 # preserved unchanged.
 _THINKING_ENABLE_FORM: dict[int, dict] = {
     id(EXTRA_BODY_OPENAI): EXTRA_BODY_OPENAI_THINKING,
+    id(EXTRA_BODY_OPENAI_NATIVE): EXTRA_BODY_OPENAI_NATIVE_THINKING,
     id(EXTRA_BODY_OPENAI_NATIVE_MINIMAL): EXTRA_BODY_OPENAI_NATIVE_MINIMAL_THINKING,
     id(EXTRA_BODY_CLAUDE): EXTRA_BODY_CLAUDE_THINKING,
     id(EXTRA_BODY_GEMINI): EXTRA_BODY_GEMINI_THINKING,
@@ -383,9 +384,9 @@ def focus_extra_body(model: str, dialect: str | None = None) -> dict | None:
       - thinking_level low (kept minimal), include_thoughts->True (Gemini 3)
       - reasoning.effort: none|minimal -> low           (OpenRouter; minimal
         for Gemini 3.5+ there, which rejects none)
-      - reasoning_effort: minimal -> low                (gpt-5-nano)
-      - reasoning_effort: none kept                     (other OpenAI native:
-        Chat Completions rejects any higher effort together with tools)
+      - reasoning_effort: none|minimal -> low           (OpenAI native; the
+        floor differs per model, low is the one both generations accept. Chat
+        Completions requests with tools go back to none: ``chat_tools_extra_body``)
       - reasoning_effort: low kept (cannot disable)     (Step flash / step-5-preview)
 
     Provider extras that are NOT thinking knobs (e.g. ``step-2-mini``'s built-in
@@ -399,6 +400,22 @@ def focus_extra_body(model: str, dialect: str | None = None) -> dict | None:
     # (Gemini's thinking_config); a caller mutating the result must not poison
     # the registry. Cheap — focus_extra_body runs once per focus turn.
     return copy.deepcopy(enabled) if enabled else None
+
+
+def chat_tools_extra_body(model: str, dialect: str | None, extra_body: dict | None) -> dict | None:
+    """``extra_body`` of a Chat Completions request that carries tools.
+
+    OpenAI's models take tools there only with ``reasoning_effort`` none, and
+    answer 400 at any higher one (a Focus turn's low). Through the Responses
+    API (ChatGPT plans) they take both, so this is not for those requests.
+    The input is never mutated."""
+    if (
+        extra_body
+        and extra_body.get("reasoning_effort") not in (None, "none")
+        and MODELS_EXTRA_BODY_MAP.get(resolve_router_model(model, dialect)) is EXTRA_BODY_OPENAI_NATIVE
+    ):
+        return {**extra_body, "reasoning_effort": "none"}
+    return extra_body
 
 
 # Lowest reasoning effort each upstream vendor allows (owner-confirmed 2026-11-05). It is the
@@ -587,8 +604,11 @@ _MARTLLM_REASONING = RouterReasoningConfig(
     strip_prefixes=("deepseek/",),
     efforts=MARTLLM_REASONING_EFFORT,
 )
-# WorldRouter (inference-api.worldrouter.ai/v1). Observed (2026-12-06):
-#   - claude-sonnet-4-6:value-lite does not think by default (0 reasoning tokens), accepts
+# WorldRouter (inference-api.worldrouter.ai/v1). Observed (2026-12-06; Sonnet 5.5 on 2026-12-11):
+#   - claude-sonnet-5-5:value-lite (the conversation / vision / agent default) takes between_tools,
+#     with tools over two round trips and 0 reasoning tokens; aliasing it onto claude-sonnet-5-5
+#     sends that. Focus sends the same.
+#   - claude-sonnet-4-6:value-lite (the default before) does not think by default (0 reasoning tokens), accepts
 #     thinking:{type:disabled} (200, 0 reasoning tokens), and turns thinking on with
 #     thinking:{type:adaptive} (116-185 reasoning tokens on logic prompts) or top-level
 #     reasoning_effort=low (22-125; reasoning_effort=none returns 400). Aliasing it onto
@@ -606,7 +626,6 @@ _MARTLLM_REASONING = RouterReasoningConfig(
 _WORLDROUTER_REASONING = RouterReasoningConfig(
     strip_prefixes=("",),
     model_aliases={
-        # The Claude default since 2026-12-11; accepts between_tools, tools included (observed).
         "claude-sonnet-5-5:value-lite": "claude-sonnet-5-5",
         "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
     },

@@ -22,6 +22,7 @@ import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
 
 import config
+import pytest
 from config.prompts.prompts_focus import (
     detect_topic_switch,
     scan_vulnerability_keywords,
@@ -550,10 +551,9 @@ def test_focus_extra_body_provider_dialects():
     # Opus 5.5 / Fable 5.1 accept only adaptive; explicit thinking produces 400, so neither register nor send it
     assert get_extra_body("claude-opus-5-5") == {}
     assert get_extra_body("claude-fable-5-1") == {}
-    # OpenAI takes tools on Chat Completions only with effort none, and Focus turns carry tools
     for model in ("gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-luna", "gpt-5.6-terra"):
         assert get_extra_body(model) == {"reasoning_effort": "none"}
-        assert focus_extra_body(model) == {"reasoning_effort": "none"}
+        assert focus_extra_body(model) == {"reasoning_effort": "low"}
     # Gemini 4 rejects minimal and none
     assert get_extra_body("gemini-4-hydrogen")["extra_body"]["google"]["thinking_config"]["thinking_level"] == "low"
     # MiniMax reasoning_split is not an on/off knob → preserved, not flipped
@@ -571,6 +571,30 @@ def test_focus_extra_body_provider_dialects():
     nested = focus_extra_body("glm-5.2")
     nested["thinking"]["type"] = "disabled"
     assert focus_extra_body("glm-5.2") == {"thinking": {"type": "enabled"}}
+
+
+@pytest.mark.parametrize("model, url, provider", [
+    ("gpt-6-luna", "https://api.openai.com/v1", "openai"),
+    ("gpt-6.1-terra", "https://api.openai.com/v1", "openai"),
+    ("gpt-6.1-terra", "https://api.opper.ai/v3/compat", "opper"),
+    ("gpt-6.1-terra", "https://api.cheaperinference.com/v1", "cheaperinference"),
+])
+def test_openai_focus_turn_with_tools_does_not_think_on_chat_completions(model, url, provider):
+    """Chat Completions answers 400 to tools with any effort above none; without tools, Focus thinks."""
+    from config.providers import focus_extra_body
+    from utils.llm_client import create_chat_llm
+
+    tools = [{"type": "function", "function": {"name": "look", "parameters": {"type": "object", "properties": {}}}}]
+    focus = focus_extra_body(model, provider)
+    client = create_chat_llm(model, url, "test-key", api_protocol=provider)
+    try:
+        assert client._params([], extra_body=focus)["extra_body"] == {"reasoning_effort": "low"}
+        assert client._params([], extra_body=focus, tools=tools)["extra_body"] == {"reasoning_effort": "none"}
+        assert focus == {"reasoning_effort": "low"}
+        # Another vendor's thinking knob is not touched.
+        assert client._params([], extra_body={"enable_thinking": True}, tools=tools)["extra_body"] == {"enable_thinking": True}
+    finally:
+        client.close()
 
 
 def test_step_reasoning_effort_stays_low():
