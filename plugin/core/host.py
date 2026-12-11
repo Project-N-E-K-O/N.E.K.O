@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from plugin._types.models import HealthCheckResponse
 
 from plugin._types.exceptions import (
+    HostFreezingError,
     PluginLifecycleError,
 )
 from plugin.core.zmq_transport import (
@@ -523,10 +524,6 @@ def read_host_live_config_locked(
     if isinstance(host, PluginHostBase):
         return host.read_live_config_locked()
     return _read_live_config_on_target_locked(host)
-
-
-class HostFreezingError(RuntimeError):
-    """Raised when a trigger arrives after idle-freeze admission has closed."""
 
 
 class PluginHostBase:

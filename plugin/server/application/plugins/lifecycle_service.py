@@ -1260,6 +1260,38 @@ class PluginLifecycleService:
             start_deadline=start_deadline,
         )
 
+    @serialized_plugin_operation
+    async def start_standby_plugin(
+        self,
+        plugin_id: str,
+        *,
+        expected_stop_generation: int,
+        restore_state: bool = True,
+        refresh_registry: bool = False,
+    ) -> dict[str, object]:
+        """Wake a standby plugin under the operation lock while verifying stop generation."""
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        lazy_service = get_lazy_activation_service()
+        if (
+            lazy_service.is_manually_stopped(plugin_id)
+            or lazy_service.get_stop_generation(plugin_id) != expected_stop_generation
+        ):
+            raise _to_domain_error(
+                code="PLUGIN_STOPPED",
+                message=f"Plugin '{plugin_id}' was manually stopped while wake was pending",
+                status_code=409,
+                plugin_id=plugin_id,
+                error_type="PluginManuallyStopped",
+            )
+        return await self.start_plugin(
+            plugin_id,
+            restore_state,
+            refresh_registry=refresh_registry,
+        )
+
     async def _start_plugin_under_lock(
         self,
         plugin_id: str,
@@ -2153,6 +2185,7 @@ class PluginLifecycleService:
         *,
         persist_user_intent: bool = False,
         stop_deadline: float | None = None,
+        mark_manual_stop: bool = True,
     ) -> dict[str, object]:
         _hot_reload_failed.discard(plugin_id)
         host_obj = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
@@ -2163,7 +2196,8 @@ class PluginLifecycleService:
 
             lazy_service = get_lazy_activation_service()
             if await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id):
-                lazy_service.mark_manually_stopped(plugin_id)
+                if mark_manual_stop:
+                    lazy_service.mark_manually_stopped(plugin_id)
                 _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
                 standby_response: dict[str, object] = {
                     "success": True,
@@ -2288,11 +2322,12 @@ class PluginLifecycleService:
                     type(exc).__name__,
                     str(exc),
                 )
-            from plugin.server.application.runtime.lazy_activation_service import (
-                get_lazy_activation_service,
-            )
+            if mark_manual_stop:
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
 
-            get_lazy_activation_service().mark_manually_stopped(plugin_id)
+                get_lazy_activation_service().mark_manually_stopped(plugin_id)
             _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
             response: dict[str, object] = {
                 "success": True,
@@ -2559,7 +2594,7 @@ class PluginLifecycleService:
                 }
         if is_running:
             try:
-                await self.stop_plugin(plugin_id)
+                await self.stop_plugin(plugin_id, mark_manual_stop=False)
             except ServerDomainError as error:
                 if error.status_code != 404:
                     raise
@@ -2847,7 +2882,7 @@ class PluginLifecycleService:
         self, plugin_id: str, *, stop_deadline: float | None = None,
     ) -> _ReloadOutcome:
         try:
-            await self.stop_plugin(plugin_id, stop_deadline=stop_deadline)
+            await self.stop_plugin(plugin_id, stop_deadline=stop_deadline, mark_manual_stop=False)
             return _ReloadOutcome(plugin_id=plugin_id, success=True)
         except PluginOperationBusy as error:
             return _ReloadOutcome(plugin_id=plugin_id, success=False, error=str(error))

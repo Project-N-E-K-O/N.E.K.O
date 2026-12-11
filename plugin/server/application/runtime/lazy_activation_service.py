@@ -11,16 +11,19 @@ sleep/wake timers) and honors explicit user stops and runtime disable switches.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 import os
+from pathlib import Path
 import threading
 import time
 from typing import Any
 
+from plugin._types.events import STANDARD_EVENT_TYPES
 from plugin.core.state import state
 from plugin.core.tenant_policy_types import (
     ActivationMode,
@@ -241,6 +244,144 @@ def _is_standard_plugin_type(plugin_meta: Mapping[str, Any]) -> bool:
     return str(raw_type).strip().lower() == "plugin"
 
 
+_PUSH_CAPABILITY_SKIP_DIRS = frozenset(
+    {"vendor", ".venv", "venv", "__pycache__", ".git", "node_modules", "tests", "test"}
+)
+_PUSH_CAPABILITY_MAX_FILES = 200
+_PUSH_CAPABILITY_CACHE_LOCK = threading.Lock()
+_PUSH_CAPABILITY_FILE_CACHE: dict[str, tuple[int, int, tuple[str, ...]]] = {}
+
+
+def _scan_python_file_push_capabilities(py_path: Path) -> tuple[str, ...]:
+    """Static AST scan detecting push-only capabilities (``@llm_tool``, ``@custom_event``, reply hooks).
+
+    Never imports or executes plugin code. Results are cached per file
+    ``(mtime_ns, size)``. Fails closed with ``("source_unreadable",)`` if a
+    source file cannot be parsed.
+    """
+    try:
+        st = py_path.stat()
+    except OSError:
+        return ("source_unreadable",)
+    cache_key = str(py_path)
+    sig = (st.st_mtime_ns, st.st_size)
+    with _PUSH_CAPABILITY_CACHE_LOCK:
+        cached = _PUSH_CAPABILITY_FILE_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+            return cached[2]
+
+    reasons: set[str] = set()
+    try:
+        source = py_path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=cache_key)
+    except (OSError, UnicodeDecodeError, SyntaxError):
+        return ("source_unreadable",)
+
+    def _tail_name(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        if isinstance(node, ast.Call):
+            return _tail_name(node.func)
+        return None
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for dec in node.decorator_list:
+                dec_name = _tail_name(dec)
+                if dec_name == "llm_tool":
+                    reasons.add("llm_tool")
+                elif dec_name == "custom_event":
+                    reasons.add("custom_event")
+        elif isinstance(node, ast.Call):
+            callee = _tail_name(node.func)
+            if callee in {"register_llm_tool", "register_llm_tool_async"}:
+                reasons.add("llm_tool")
+            elif callee in {"register_reply_hook", "subscribe_reply_completed"}:
+                reasons.add("reply_hook")
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "register":
+                parent_name = _tail_name(node.func.value)
+                if parent_name == "reply_tail":
+                    reasons.add("reply_hook")
+
+    frozen_reasons = tuple(sorted(reasons))
+    with _PUSH_CAPABILITY_CACHE_LOCK:
+        if len(_PUSH_CAPABILITY_FILE_CACHE) > 2048:
+            _PUSH_CAPABILITY_FILE_CACHE.clear()
+        _PUSH_CAPABILITY_FILE_CACHE[cache_key] = (sig[0], sig[1], frozen_reasons)
+    return frozen_reasons
+
+
+def detect_standby_blocking_capabilities(
+    plugin_id: str,
+    plugin_meta: Mapping[str, Any],
+) -> tuple[str, ...]:
+    """Return push-only capabilities that disqualify ``plugin_id`` from standby/freeze.
+
+    Covers:
+    - Live registered LLM tools (``llm_tool_registry.get_plugin_tool_names``)
+    - Live registered non-standard custom-event handlers
+    - Explicit metadata markers (``llm_tools``, ``has_llm_tools``, ``has_custom_events``,
+      ``entries_preview`` entries with ``__llm_tool__`` prefix or non-standard ``event_type``)
+    - Static AST scan of plugin ``.py`` source files when ``config_path`` exists on disk
+    """
+    reasons: set[str] = set()
+    if _has_registered_llm_tools_sync(plugin_id):
+        reasons.add("llm_tool")
+    if _has_custom_event_handlers_sync(plugin_id):
+        reasons.add("custom_event")
+    if plugin_meta.get("has_llm_tools") is True or bool(plugin_meta.get("llm_tools")):
+        reasons.add("llm_tool")
+    if plugin_meta.get("has_custom_events") is True or bool(plugin_meta.get("custom_events")):
+        reasons.add("custom_event")
+    preview = plugin_meta.get("entries_preview")
+    if isinstance(preview, list):
+        for item in preview:
+            if not isinstance(item, Mapping):
+                continue
+            eid = str(item.get("id") or "")
+            if eid.startswith("__llm_tool__"):
+                reasons.add("llm_tool")
+            etype = item.get("event_type")
+            if isinstance(etype, str) and etype and etype not in STANDARD_EVENT_TYPES:
+                reasons.add("custom_event")
+
+    raw_cfg = plugin_meta.get("config_path")
+    if isinstance(raw_cfg, (str, Path)) and str(raw_cfg).strip():
+        cfg_path = Path(str(raw_cfg))
+        plugin_dir = cfg_path.parent
+        if plugin_dir.is_dir():
+            scanned = 0
+            try:
+                for dirpath, dirnames, filenames in os.walk(plugin_dir):
+                    dirnames[:] = sorted(
+                        d for d in dirnames
+                        if d not in _PUSH_CAPABILITY_SKIP_DIRS and not d.startswith(".")
+                    )
+                    for fname in sorted(filenames):
+                        if not fname.endswith(".py"):
+                            continue
+                        scanned += 1
+                        if scanned > _PUSH_CAPABILITY_MAX_FILES:
+                            break
+                        reasons.update(_scan_python_file_push_capabilities(Path(dirpath) / fname))
+                    if scanned > _PUSH_CAPABILITY_MAX_FILES:
+                        break
+            except OSError:
+                reasons.add("source_unreadable")
+    return tuple(sorted(reasons))
+
+
+def _has_registered_llm_tools_sync(plugin_id: str) -> bool:
+    try:
+        from plugin.server.messaging.llm_tool_registry import get_plugin_tool_names
+
+        return bool(get_plugin_tool_names(plugin_id))
+    except Exception:
+        return False
+
+
 def is_lazy_standby_eligible(
     plugin_id: str,
     plugin_meta: Mapping[str, Any],
@@ -292,7 +433,17 @@ def is_lazy_standby_eligible(
     )
     if activation != "on_demand":
         return False
-    return has_static_entries_preview(plugin_meta)
+    if not has_static_entries_preview(plugin_meta):
+        return False
+    blocked = detect_standby_blocking_capabilities(plugin_id, plugin_meta)
+    if blocked:
+        logger.debug(
+            "Plugin '{}' excluded from standby/idle-freeze due to push-only capabilities: {}",
+            plugin_id,
+            ", ".join(blocked),
+        )
+        return False
+    return True
 
 
 def _host_is_alive(host_obj: object) -> bool:
@@ -321,6 +472,46 @@ def _get_plugin_meta_and_host_sync(plugin_id: str) -> tuple[dict[str, Any] | Non
     with state.acquire_plugin_hosts_read_lock():
         host = state.plugin_hosts.get(plugin_id)
     return meta, host
+
+
+def _dep_field(dep_obj: object, name: str) -> object:
+    return dep_obj.get(name) if isinstance(dep_obj, Mapping) else getattr(dep_obj, name, None)
+
+
+def _plugins_with_custom_event_handlers_sync(
+    handlers_snapshot: Mapping[object, object] | None = None,
+) -> set[str]:
+    """Return plugin IDs currently exposing at least one non-standard custom event."""
+    if handlers_snapshot is None:
+        try:
+            with state.acquire_event_handlers_read_lock():
+                handlers_snapshot = dict(state.event_handlers)
+        except Exception:
+            return set()
+    if not isinstance(handlers_snapshot, Mapping):
+        return set()
+    result: set[str] = set()
+    for key_obj, handler_obj in handlers_snapshot.items():
+        if not isinstance(key_obj, str) or ":" not in key_obj:
+            continue
+        parts = key_obj.split(":", 2)
+        if len(parts) != 3 or not parts[0] or not parts[1]:
+            continue
+        plugin_id, key_event_type, _ = parts
+        meta = getattr(handler_obj, "meta", None)
+        meta_event_type = getattr(meta, "event_type", None)
+        event_type = (
+            meta_event_type
+            if isinstance(meta_event_type, str) and meta_event_type
+            else key_event_type
+        )
+        if event_type not in STANDARD_EVENT_TYPES:
+            result.add(plugin_id)
+    return result
+
+
+def _has_custom_event_handlers_sync(plugin_id: str) -> bool:
+    return plugin_id in _plugins_with_custom_event_handlers_sync()
 
 
 def _has_active_runs_for_plugin(plugin_id: str) -> bool:
@@ -354,12 +545,15 @@ class LazyActivationService:
         self._can_freeze_timeout = max(0.5, float(can_freeze_timeout))
         self._state_lock = threading.RLock()
         self._manually_stopped: set[str] = set()
+        self._stop_generations: dict[str, int] = {}
         self._scheduled_wakes: dict[str, _ScheduledWake] = {}
         self._last_freeze_veto: dict[str, dict[str, Any]] = {}
         self._idle_freeze_counts: dict[str, int] = {}
         self._wake_counts: dict[str, int] = {}
 
         self._wake_inflight: dict[str, asyncio.Task[dict[str, object]]] = {}
+        self._wake_waiting_on: dict[str, set[str]] = {}
+        self._warm_trigger_tasks: set[asyncio.Task[Any]] = set()
         self._wake_loop: asyncio.AbstractEventLoop | None = None
         self._sweep_task: asyncio.Task[None] | None = None
         self._sweep_stop: asyncio.Event | None = None
@@ -372,6 +566,7 @@ class LazyActivationService:
         """Clear transient per-session stop/wake state at server startup."""
         with self._state_lock:
             self._manually_stopped.clear()
+            self._stop_generations.clear()
             self._scheduled_wakes.clear()
             self._last_freeze_veto.clear()
 
@@ -379,11 +574,13 @@ class LazyActivationService:
         """Clear in-memory standby, veto, and wake-schedule state for test isolation."""
         with self._state_lock:
             self._manually_stopped.clear()
+            self._stop_generations.clear()
             self._scheduled_wakes.clear()
             self._last_freeze_veto.clear()
             self._idle_freeze_counts.clear()
             self._wake_counts.clear()
         self._wake_inflight.clear()
+        self._wake_waiting_on.clear()
         self._wake_loop = None
 
     def mark_manually_stopped(self, plugin_id: str) -> None:
@@ -393,8 +590,17 @@ class LazyActivationService:
             return
         with self._state_lock:
             self._manually_stopped.add(pid)
+            self._stop_generations[pid] = self._stop_generations.get(pid, 0) + 1
             self._scheduled_wakes.pop(pid, None)
             self._last_freeze_veto.pop(pid, None)
+
+    def get_stop_generation(self, plugin_id: str) -> int:
+        """Return the monotonic manual-stop generation counter for ``plugin_id``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return 0
+        with self._state_lock:
+            return self._stop_generations.get(pid, 0)
 
     def clear_manually_stopped(self, plugin_id: str) -> None:
         """Clear explicit-stop state when the plugin starts or is re-enabled."""
@@ -552,6 +758,13 @@ class LazyActivationService:
         except Exception:
             return
 
+        # Keep strong references to background warm tasks and avoid piling up
+        # redundant warm tasks when one is already running.
+        for existing in list(self._warm_trigger_tasks):
+            if not existing.done():
+                return
+            self._warm_trigger_tasks.discard(existing)
+
         async def _maybe_warm() -> None:
             try:
                 needed = await asyncio.to_thread(self.has_enabled_dedicated_on_demand_plugins_sync)
@@ -564,7 +777,9 @@ class LazyActivationService:
 
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(_maybe_warm(), name="plugin_standby_pool_warm")
+            task = loop.create_task(_maybe_warm(), name="plugin_standby_pool_warm")
+            self._warm_trigger_tasks.add(task)
+            task.add_done_callback(self._warm_trigger_tasks.discard)
         except RuntimeError:
             pass
 
@@ -572,7 +787,135 @@ class LazyActivationService:
         loop = asyncio.get_running_loop()
         if self._wake_loop is not loop:
             self._wake_inflight.clear()
+            self._wake_waiting_on.clear()
             self._wake_loop = loop
+
+    def _would_create_wake_cycle(self, waiter_id: str, target_id: str) -> bool:
+        if waiter_id == target_id:
+            return True
+        stack = [target_id]
+        seen: set[str] = set()
+        while stack:
+            cur = stack.pop()
+            if cur == waiter_id:
+                return True
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(self._wake_waiting_on.get(cur, ()))
+        return False
+
+    def _resolve_standby_dependency_providers_sync(self, plugin_id: str) -> list[str]:
+        """Return transitive standby dependency providers in provider-first topological order."""
+        plugins_map, hosts_map = _snapshot_plugins_and_hosts_sync()
+        if plugin_id not in plugins_map:
+            return []
+        try:
+            snap = self.policy_store.policy_snapshot()
+        except Exception:
+            snap = None
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+        if not autostart_readable:
+            return []
+        denied_ids = _get_denied_plugin_ids(list(plugins_map))
+
+        standby_ids: set[str] = set()
+        for pid, pmeta in plugins_map.items():
+            host = hosts_map.get(pid)
+            if host is not None and _host_is_alive(host) and not bool(getattr(host, "is_freezing", False)):
+                continue
+            if self.is_standby_for_meta(
+                pid,
+                pmeta,
+                autostart_pending_ids=autostart_pending,
+                autostart_store_readable=autostart_readable,
+                denied_ids=denied_ids,
+                policy_snapshot=snap,
+            ):
+                standby_ids.add(pid)
+
+        if not standby_ids - {plugin_id}:
+            return []
+
+        standby_by_entry: dict[str, set[str]] = {}
+        standby_by_event_key: dict[str, set[str]] = {}
+        for spid in standby_ids:
+            preview = plugins_map.get(spid, {}).get("entries_preview")
+            if not isinstance(preview, list):
+                continue
+            for item in preview:
+                if not isinstance(item, Mapping):
+                    continue
+                eid = item.get("id")
+                if isinstance(eid, str) and eid.strip():
+                    eid_s = eid.strip()
+                    standby_by_entry.setdefault(eid_s, set()).add(spid)
+                    standby_by_entry.setdefault(f"{spid}:{eid_s}", set()).add(spid)
+                    standby_by_entry.setdefault(f"{spid}.{eid_s}", set()).add(spid)
+                ekey = item.get("event_key")
+                if isinstance(ekey, str) and ekey.strip():
+                    standby_by_event_key.setdefault(ekey.strip(), set()).add(spid)
+
+        ordered: list[str] = []
+        visited: set[str] = set()
+        visiting: set[str] = set()
+
+        def _direct_standby_deps(cur_id: str) -> list[str]:
+            deps = plugins_map.get(cur_id, {}).get("dependencies")
+            if not isinstance(deps, list):
+                return []
+            matched: list[str] = []
+            seen_local: set[str] = set()
+
+            def _add(candidate: str) -> None:
+                if candidate != cur_id and candidate in standby_ids and candidate not in seen_local:
+                    seen_local.add(candidate)
+                    matched.append(candidate)
+
+            for dep in deps:
+                if _dep_field(dep, "conflicts") is True:
+                    continue
+                dep_id = _dep_field(dep, "id")
+                if isinstance(dep_id, str):
+                    _add(dep_id)
+                dep_providers = _dep_field(dep, "providers")
+                if isinstance(dep_providers, list):
+                    for prov in dep_providers:
+                        if isinstance(prov, str):
+                            _add(prov)
+                dep_entry = _dep_field(dep, "entry")
+                if isinstance(dep_entry, str) and dep_entry.strip():
+                    entry_ref = dep_entry.strip()
+                    for cand in sorted(standby_by_entry.get(entry_ref, ())):
+                        _add(cand)
+                    for cand in sorted(standby_by_event_key.get(entry_ref, ())):
+                        _add(cand)
+                    if ":" in entry_ref:
+                        owner_id = entry_ref.split(":", 1)[0].strip()
+                        _add(owner_id)
+                dep_custom = _dep_field(dep, "custom_event")
+                if isinstance(dep_custom, str) and dep_custom.strip():
+                    parts = dep_custom.strip().split(":")
+                    if len(parts) >= 3:
+                        _add(parts[0])
+                    elif len(parts) == 2:
+                        for cand in sorted(standby_ids):
+                            _add(cand)
+            return matched
+
+        def _dfs(cur_id: str) -> None:
+            if cur_id in visited or cur_id in visiting:
+                return
+            visiting.add(cur_id)
+            for dep_pid in _direct_standby_deps(cur_id):
+                _dfs(dep_pid)
+            visiting.remove(cur_id)
+            visited.add(cur_id)
+            if cur_id != plugin_id:
+                ordered.append(cur_id)
+
+        _dfs(plugin_id)
+        return ordered
 
     async def ensure_awake(
         self,
@@ -580,6 +923,7 @@ class LazyActivationService:
         *,
         reason: str = "trigger",
         wake_timeout: float | None = None,
+        _waking_chain: frozenset[str] = frozenset(),
     ) -> dict[str, object]:
         """Wake a standby plugin on demand, coalescing concurrent callers onto one start.
 
@@ -598,7 +942,7 @@ class LazyActivationService:
         existing = self._wake_inflight.get(pid)
         if existing is None or existing.done():
             task = asyncio.create_task(
-                self._perform_wake(pid, reason=reason),
+                self._perform_wake(pid, reason=reason, _waking_chain=_waking_chain),
                 name=f"lazy_wake:{pid}",
             )
             self._wake_inflight[pid] = task
@@ -606,6 +950,7 @@ class LazyActivationService:
             def _cleanup(done_task: asyncio.Task[dict[str, object]], target_id: str = pid) -> None:
                 if self._wake_inflight.get(target_id) is done_task:
                     self._wake_inflight.pop(target_id, None)
+                self._wake_waiting_on.pop(target_id, None)
                 if not done_task.cancelled():
                     try:
                         done_task.exception()
@@ -621,7 +966,14 @@ class LazyActivationService:
             return await asyncio.wait_for(shielded, timeout=wake_timeout)
         return await shielded
 
-    async def _perform_wake(self, plugin_id: str, *, reason: str) -> dict[str, object]:
+    async def _perform_wake(
+        self,
+        plugin_id: str,
+        *,
+        reason: str,
+        _waking_chain: frozenset[str] = frozenset(),
+    ) -> dict[str, object]:
+        expected_stop_gen = self.get_stop_generation(plugin_id)
         meta, host = await asyncio.to_thread(_get_plugin_meta_and_host_sync, plugin_id)
         if host is not None and _host_is_alive(host) and not bool(getattr(host, "is_freezing", False)):
             return {"success": True, "plugin_id": plugin_id, "already_running": True}
@@ -653,11 +1005,49 @@ class LazyActivationService:
                 details={"plugin_id": plugin_id},
             )
 
+        # Wake required standby dependency providers in provider-first order
+        # so live event handlers are registered before lifecycle dependency checks.
+        dep_providers = await asyncio.to_thread(
+            self._resolve_standby_dependency_providers_sync,
+            plugin_id,
+        )
+        next_chain = _waking_chain | {plugin_id}
+        for prov_id in dep_providers:
+            if prov_id in next_chain or self._would_create_wake_cycle(plugin_id, prov_id):
+                continue
+            if self.is_manually_stopped(plugin_id) or self.get_stop_generation(plugin_id) != expected_stop_gen:
+                raise ServerDomainError(
+                    code="PLUGIN_STOPPED",
+                    message=f"Plugin '{plugin_id}' was manually stopped while wake was pending",
+                    status_code=409,
+                    details={"plugin_id": plugin_id},
+                )
+            waiters = self._wake_waiting_on.setdefault(plugin_id, set())
+            waiters.add(prov_id)
+            try:
+                await self.ensure_awake(
+                    prov_id,
+                    reason=f"dependency:{plugin_id}",
+                    _waking_chain=next_chain,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Failed to wake standby dependency '{}' for '{}': {}",
+                    prov_id,
+                    plugin_id,
+                    exc,
+                )
+            finally:
+                waiters.discard(prov_id)
+
         from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
 
         logger.info("Waking standby plugin '{}' (reason={})", plugin_id, reason)
-        result = await PluginLifecycleService().start_plugin(
+        result = await PluginLifecycleService().start_standby_plugin(
             plugin_id,
+            expected_stop_generation=expected_stop_gen,
             restore_state=True,
             refresh_registry=False,
         )
@@ -696,6 +1086,12 @@ class LazyActivationService:
                 pass
             except Exception:
                 pass
+        warm_tasks = [t for t in list(self._warm_trigger_tasks) if not t.done()]
+        self._warm_trigger_tasks.clear()
+        for wt in warm_tasks:
+            wt.cancel()
+        if warm_tasks:
+            await asyncio.gather(*warm_tasks, return_exceptions=True)
 
     async def _sweep_loop(self) -> None:
         stop_ev = self._sweep_stop
@@ -757,9 +1153,14 @@ class LazyActivationService:
             get_autostart_pending_snapshot_status
         )
         denied_ids = await asyncio.to_thread(_get_denied_plugin_ids, list(hosts_map))
+        custom_event_plugins = await asyncio.to_thread(_plugins_with_custom_event_handlers_sync)
 
         for pid, host in hosts_map.items():
             if not isinstance(pid, str) or not _host_is_alive(host):
+                continue
+            if pid in custom_event_plugins or _has_registered_llm_tools_sync(pid):
+                # Preserve custom-event and LLM-tool reachability (host push
+                # callbacks and subscriber dispatch rely on live hosts/tools).
                 continue
             meta = plugins_map.get(pid)
             if not isinstance(meta, Mapping):
@@ -830,6 +1231,16 @@ class LazyActivationService:
             if did_freeze:
                 frozen.append(pid)
 
+        # Periodically prune TTL-expired standby shells and replenish if needed.
+        try:
+            from plugin.core.standby_pool import get_standby_shell_pool
+
+            pool = get_standby_shell_pool()
+            if not pool.has_ready_shell():
+                self._schedule_standby_shell_warm()
+        except Exception:
+            pass
+
         return {"woken": woken, "frozen": frozen, "vetoed": vetoed}
 
     @serialized_plugin_operation
@@ -865,6 +1276,21 @@ class LazyActivationService:
         )
         if not still_eligible:
             return False
+        # Re-resolve idle freeze threshold under lock so concurrent config edits
+        # (disabling idle freeze or raising the threshold) are honored.
+        current_activation, current_idle_threshold = await asyncio.to_thread(
+            resolve_activation_config,
+            plugin_id,
+            cur_meta,
+            policy_store=self._policy_store,
+        )
+        if current_activation != "on_demand" or current_idle_threshold is None:
+            return False
+        effective_idle_threshold = float(current_idle_threshold)
+        if await asyncio.to_thread(_has_custom_event_handlers_sync, plugin_id):
+            return False
+        if _has_registered_llm_tools_sync(plugin_id):
+            return False
         if int(getattr(cur_host, "in_flight_count", 0) or 0) > 0:
             return False
         if _has_active_runs_for_plugin(plugin_id):
@@ -872,7 +1298,7 @@ class LazyActivationService:
         idle_fn = getattr(cur_host, "idle_seconds", None)
         if callable(idle_fn):
             check_now = time.monotonic() if now_monotonic is None else max(now_monotonic, time.monotonic())
-            if float(idle_fn(check_now)) < idle_threshold:
+            if float(idle_fn(check_now)) < effective_idle_threshold:
                 return False
 
         freeze_fn = getattr(cur_host, "freeze", None)
@@ -977,10 +1403,16 @@ class LazyActivationService:
             freeze_count = self._idle_freeze_counts.get(plugin_id, 0)
             wake_count = self._wake_counts.get(plugin_id, 0)
             manual_stop = plugin_id in self._manually_stopped
+        blocked_reasons = (
+            list(detect_standby_blocking_capabilities(plugin_id, plugin_meta))
+            if activation == "on_demand"
+            else []
+        )
         return {
             "activation_mode": activation,
             "idle_freeze_seconds": idle_threshold,
             "standby": standby,
+            "standby_blocked_reasons": blocked_reasons,
             "manually_stopped": manual_stop,
             "idle_seconds": idle_secs,
             "next_wake_at": wake_rec.wake_at_iso if wake_rec is not None else None,

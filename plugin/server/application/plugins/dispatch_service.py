@@ -6,7 +6,7 @@ import math
 from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
 
-from plugin._types.exceptions import PluginError
+from plugin._types.exceptions import HostFreezingError, PluginError
 from plugin.core.rpc import RpcClosedError, RpcRemoteError, remote_error_details
 from plugin.core.state import state
 from plugin.logging_config import get_logger
@@ -38,9 +38,13 @@ class PluginDispatchHostContract(Protocol):
     ) -> object: ...
 
 
-def _resolve_host(plugin_id: str) -> PluginDispatchHostContract:
-    hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=1.0)
-    host_obj = hosts_snapshot.get(plugin_id)
+def _resolve_host(plugin_id: str, *, force_refresh: bool = False) -> PluginDispatchHostContract:
+    if force_refresh:
+        with state.acquire_plugin_hosts_read_lock():
+            host_obj = state.plugin_hosts.get(plugin_id)
+    else:
+        hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=1.0)
+        host_obj = hosts_snapshot.get(plugin_id)
     if not isinstance(host_obj, PluginDispatchHostContract):
         raise ServerDomainError(
             code="PLUGIN_NOT_FOUND",
@@ -167,15 +171,6 @@ class PluginDispatchService:
             )
 
         try:
-            host = await asyncio.to_thread(_resolve_host, to_plugin)
-            health = await asyncio.to_thread(host.health_check)
-            if not bool(health.alive):
-                raise ServerDomainError(
-                    code="PLUGIN_NOT_READY",
-                    message=f"Plugin '{to_plugin}' process is not alive",
-                    status_code=409,
-                    details={"plugin_id": to_plugin},
-                )
             normalized_args = _normalize_args(args)
             if "_ctx" in normalized_args:
                 raw_ctx = normalized_args.get("_ctx")
@@ -184,12 +179,79 @@ class PluginDispatchService:
                 if sanitized_ctx.get("channel") != "plugin_to_plugin":
                     sanitized_ctx["channel"] = "custom_event"
                 normalized_args["_ctx"] = sanitized_ctx
-            return await host.trigger_custom_event(
-                event_type=event_type,
-                event_id=event_id,
-                args=normalized_args,
-                timeout=timeout,
-            )
+
+            async def _resolve_live_host_with_wake() -> PluginDispatchHostContract:
+                try:
+                    resolved = await asyncio.to_thread(_resolve_host, to_plugin)
+                    health = await asyncio.to_thread(resolved.health_check)
+                    if bool(health.alive) and not bool(getattr(resolved, "is_freezing", False)):
+                        return resolved
+                    if not bool(getattr(resolved, "is_freezing", False)):
+                        raise ServerDomainError(
+                            code="PLUGIN_NOT_READY",
+                            message=f"Plugin '{to_plugin}' process is not alive",
+                            status_code=409,
+                            details={"plugin_id": to_plugin},
+                        )
+                except ServerDomainError as resolve_err:
+                    if resolve_err.code != "PLUGIN_NOT_FOUND":
+                        raise
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                lazy_service = get_lazy_activation_service()
+                if not await asyncio.to_thread(
+                    lazy_service.is_standby_sync,
+                    to_plugin,
+                    allow_freezing_host=True,
+                ):
+                    raise ServerDomainError(
+                        code="PLUGIN_NOT_FOUND",
+                        message=f"Plugin '{to_plugin}' not found",
+                        status_code=404,
+                        details={"plugin_id": to_plugin},
+                    )
+                await lazy_service.ensure_awake(
+                    to_plugin,
+                    reason=f"custom_event:{event_type}:{event_id}",
+                )
+                resolved = await asyncio.to_thread(_resolve_host, to_plugin, force_refresh=True)
+                health = await asyncio.to_thread(resolved.health_check)
+                if not bool(health.alive):
+                    raise ServerDomainError(
+                        code="PLUGIN_NOT_READY",
+                        message=f"Plugin '{to_plugin}' process is not alive",
+                        status_code=409,
+                        details={"plugin_id": to_plugin},
+                    )
+                return resolved
+
+            host = await _resolve_live_host_with_wake()
+            try:
+                return await host.trigger_custom_event(
+                    event_type=event_type,
+                    event_id=event_id,
+                    args=normalized_args,
+                    timeout=timeout,
+                )
+            except HostFreezingError:
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                lazy_service = get_lazy_activation_service()
+                await lazy_service.ensure_awake(
+                    to_plugin,
+                    reason=f"custom_event:{event_type}:{event_id}",
+                )
+                host = await asyncio.to_thread(_resolve_host, to_plugin, force_refresh=True)
+                return await host.trigger_custom_event(
+                    event_type=event_type,
+                    event_id=event_id,
+                    args=normalized_args,
+                    timeout=timeout,
+                )
         except ServerDomainError:
             raise
         except RpcClosedError as exc:

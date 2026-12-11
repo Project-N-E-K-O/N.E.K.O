@@ -1834,7 +1834,11 @@ def _plugin_process_runner(
 
 
 
-def _standby_shell_runner(child_conn: Any, stop_event: Any) -> None:
+def _standby_shell_runner(
+    child_conn: Any,
+    stop_event: Any,
+    parent_pid: int | None = None,
+) -> None:
     """Pre-warmed clean child subprocess waiting for one ``BIND_PLUGIN`` command.
 
     Runs inside ``plugin.core.child_runner`` so spawned processes pre-import the
@@ -1845,6 +1849,8 @@ def _standby_shell_runner(child_conn: Any, stop_event: Any) -> None:
     try:
         child_conn.send({"type": "STANDBY_READY", "pid": os.getpid()})
         while stop_event is None or not stop_event.is_set():
+            if parent_pid is not None and parent_pid > 0 and os.getppid() != parent_pid:
+                return
             if not child_conn.poll(0.2):
                 continue
             try:

@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import os
 from pathlib import Path
+import time
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -304,4 +308,243 @@ def test_standby_pool_fork_cleanup_reinitializes_held_lock() -> None:
     assert pool._lock.acquire(blocking=False) is True
     pool._lock.release()
     assert pool.has_ready_shell() is False
+
+
+def _non_reading_child_proc(child_conn: Any, stop_event: Any) -> None:
+    """Test helper subprocess that signals ready and then never reads its pipe."""
+    child_conn.send({"type": "STANDBY_READY", "pid": os.getpid()})
+    while not stop_event.is_set():
+        time.sleep(0.1)
+
+
+@pytest.mark.asyncio
+async def test_standby_pool_try_claim_terminates_stalled_full_pipe_without_blocking(
+    tmp_path: Path,
+) -> None:
+    import multiprocessing
+
+    from plugin.core.standby_pool import _StandbyShell
+
+    ctx = multiprocessing.get_context("spawn")
+    parent_conn, child_conn = ctx.Pipe(duplex=True)
+    stop_event = ctx.Event()
+    proc = ctx.Process(target=_non_reading_child_proc, args=(child_conn, stop_event), daemon=True)
+    proc.start()
+    child_conn.close()
+    try:
+        assert parent_conn.poll(10.0) is True
+        ready = parent_conn.recv()
+        assert ready["type"] == "STANDBY_READY"
+
+        pool = StandbyShellPool(max_size=1, bind_timeout=0.3)
+        pool._shells.append(
+            _StandbyShell(
+                process=proc,
+                parent_conn=parent_conn,
+                stop_event=stop_event,
+                created_at=time.monotonic(),
+                pid=proc.pid,
+            )
+        )
+        # Send a large payload that overflows OS pipe buffers while child never reads.
+        started = time.monotonic()
+        claimed = await asyncio.wait_for(
+            pool.try_claim(
+                plugin_id="stalled_plugin",
+                entry_point="x:Y",
+                config_path=tmp_path / "plugin.toml",
+                downlink_endpoint="tcp://127.0.0.1:1",
+                uplink_endpoint="tcp://127.0.0.1:2",
+                uplink_token="tok",
+                startup_options={"pad": "x" * (4 * 1024 * 1024)},
+                message_uplink_endpoint="tcp://127.0.0.1:3",
+                timeout=0.3,
+            ),
+            timeout=6.0,
+        )
+        elapsed = time.monotonic() - started
+        assert claimed is None
+        assert elapsed < 5.0
+        proc.join(timeout=2.0)
+        assert not proc.is_alive()
+    finally:
+        if proc.is_alive():
+            proc.kill()
+            proc.join(timeout=1.0)
+        try:
+            parent_conn.close()
+        except Exception:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_standby_pool_shutdown_reaps_late_warm_shell_without_cancelling_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from plugin.core.standby_pool import _StandbyShell
+
+    release_spawn = threading.Event()
+    spawn_entered = threading.Event()
+    terminated_shells: list[int] = []
+
+    class _FakeProc:
+        pid = 99999
+
+        def is_alive(self) -> bool:
+            return False
+
+    class _FakeConn:
+        def send(self, _msg: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class _FakeStop:
+        def set(self) -> None:
+            pass
+
+    pool = StandbyShellPool(max_size=1)
+
+    def _slow_spawn() -> _StandbyShell:
+        spawn_entered.set()
+        release_spawn.wait(timeout=5.0)
+        return _StandbyShell(
+            process=_FakeProc(),
+            parent_conn=_FakeConn(),
+            stop_event=_FakeStop(),
+            created_at=time.monotonic(),
+            pid=99999,
+        )
+
+    reaped = threading.Event()
+
+    def _fake_terminate(shell: _StandbyShell, **_kwargs: Any) -> None:
+        terminated_shells.append(int(shell.pid or 0))
+        reaped.set()
+
+    monkeypatch.setenv(ENV_STANDBY_POOL_ENABLED, "1")
+    monkeypatch.setattr(pool, "_spawn_one_shell_sync", _slow_spawn)
+    monkeypatch.setattr("plugin.core.standby_pool._terminate_shell_sync", _fake_terminate)
+
+    warm_coro = asyncio.create_task(pool.ensure_warm(target_size=1))
+    assert await asyncio.to_thread(spawn_entered.wait, 2.0) is True
+    # Shutdown times out before slow spawn completes — must NOT cancel spawn_task.
+    await pool.shutdown(timeout=0.5)
+    release_spawn.set()
+    await asyncio.gather(warm_coro, return_exceptions=True)
+    assert await asyncio.to_thread(reaped.wait, 2.0) is True
+    assert 99999 in terminated_shells
+
+
+@pytest.mark.asyncio
+async def test_sync_blocking_can_freeze_hook_respects_probe_timeout_and_preserves_context() -> None:
+    from plugin.core.child_runner import _await_within_budget
+    from plugin.core.tenant_kernel import TenantCommandKernel
+    from plugin.core.zmq_transport import CH_CMD
+
+    replies: list[dict[str, Any]] = []
+    seen_handler_ctx: list[str | None] = []
+    release_sync = __import__("threading").Event()
+
+    class _FakeSender:
+        def put(self, payload: dict[str, Any], timeout: float = 10.0) -> None:
+            del timeout
+            replies.append(payload)
+
+    class _FakeCtx:
+        def __init__(self) -> None:
+            self.current_handler: str | None = None
+
+        @contextlib.contextmanager
+        def _handler_scope(self, label: str):
+            prev = self.current_handler
+            self.current_handler = label
+            try:
+                yield
+            finally:
+                self.current_handler = prev
+
+    ctx = _FakeCtx()
+
+    def _make_kernel(hook: Any) -> TenantCommandKernel:
+        return TenantCommandKernel(
+            plugin_id="sync_probe",
+            ctx=ctx,
+            instance=object(),
+            logger=MagicMock(),
+            res_sender=_FakeSender(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={"lifecycle": {"can_freeze": hook}},
+            ui_context_map={},
+            freezable_keys=[],
+            persist_mode="off",
+            executor=MagicMock(),
+            run_tasks={},
+            iter_methods=lambda _obj: (),
+            ui_context_budget_fn=lambda _raw: 1.0,
+            await_within_budget_fn=_await_within_budget,
+            resolve_cancel_run_id_fn=lambda _msg: None,
+            resolve_trigger_task_key_fn=lambda _msg: "k",
+            persist_state_fn=MagicMock(),
+            run_with_downlink_fn=MagicMock(),
+            handle_config_update_fn=MagicMock(),
+            send_response_via_thread=False,
+        )
+
+    def _fast_sync() -> dict[str, Any]:
+        seen_handler_ctx.append(ctx.current_handler)
+        return {"allow": True}
+
+    k_fast = _make_kernel(_fast_sync)
+    assert await k_fast.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "s1", "timeout": 1.0}) is True
+    assert replies[-1]["data"]["allow"] is True
+    assert seen_handler_ctx == ["lifecycle.can_freeze"]
+
+    def _blocking_sync() -> bool:
+        release_sync.wait(timeout=10.0)
+        return True
+
+    k_slow = _make_kernel(_blocking_sync)
+    t0 = time.monotonic()
+    assert await k_slow.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "s2", "timeout": 0.2}) is True
+    elapsed = time.monotonic() - t0
+    release_sync.set()
+    assert elapsed < 1.5
+    assert replies[-1]["success"] is True
+    assert replies[-1]["data"]["allow"] is False
+    assert "timed out" in str(replies[-1]["data"]["reason"])
+
+
+def test_standby_shell_runner_exits_when_parent_pid_changes() -> None:
+    import multiprocessing
+
+    from plugin.core.child_runner import _standby_shell_runner
+
+    ctx = multiprocessing.get_context("spawn")
+    parent_conn, child_conn = ctx.Pipe(duplex=True)
+    stop_event = ctx.Event()
+    # Pass an impossible parent_pid so the watchdog observes parent mismatch immediately.
+    proc = ctx.Process(
+        target=_standby_shell_runner,
+        args=(child_conn, stop_event, 1 if os.getppid() != 1 else 99999999),
+        daemon=True,
+    )
+    proc.start()
+    child_conn.close()
+    try:
+        assert parent_conn.poll(10.0) is True
+        ready = parent_conn.recv()
+        assert ready["type"] == "STANDBY_READY"
+        proc.join(timeout=3.0)
+        assert not proc.is_alive()
+    finally:
+        if proc.is_alive():
+            proc.kill()
+            proc.join(timeout=1.0)
+        parent_conn.close()
+
 

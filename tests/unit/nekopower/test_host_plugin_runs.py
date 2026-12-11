@@ -570,3 +570,59 @@ async def test_catalog_and_capability_summary_include_standby_plugins_and_exclud
     assert summary.running == 1
     assert summary.routable == 2
 
+
+async def test_run_entry_applies_wake_headroom_from_server_response_and_on_demand_metadata(server, monkeypatch):
+    captured_timeouts: list[float | None] = []
+
+    p_on_demand = plugin(
+        "lazy_weather",
+        "Lazy weather",
+        [entry("today", "Today", timeout=10.0)],
+        status="running",
+    )
+    p_on_demand["runtime_activation"] = "on_demand"
+    p_on_demand["runtime_timeout"] = 45.0
+
+    p_always = plugin(
+        "eager_weather",
+        "Eager weather",
+        [entry("today", "Today", timeout=10.0)],
+        status="running",
+    )
+    p_always["runtime_activation"] = "always"
+    async def _ok_today(_args: dict[str, Any]) -> dict[str, Any]:
+        return finish({"reply": "sunny"})
+
+    server.add_plugin(p_on_demand, today=_ok_today)
+    server.add_plugin(p_always, today=_ok_today)
+
+    runner = _runner(server, Faults())
+    orig_await = runner._await_completion
+
+    async def _spy_await(run_id: str, *, timeout: float | None, on_progress: Any = None) -> dict[str, Any]:
+        captured_timeouts.append(timeout)
+        return await orig_await(run_id, timeout=timeout, on_progress=on_progress)
+
+    monkeypatch.setattr(runner, "_await_completion", _spy_await)
+
+    # 1. on_demand plugin that was running at catalog snapshot time still gets wake headroom.
+    out1 = await runner.run_entry(commission_id="c1", plugin_id="lazy_weather", entry_id="today", args={})
+    assert out1.success is True
+    assert captured_timeouts[-1] is not None and captured_timeouts[-1] >= 60.0
+
+    # 2. Server-provided wake_headroom_seconds takes precedence even if catalog said always+running.
+    orig_create = runner._create_run
+
+    async def _create_with_headroom(body: dict[str, Any], still_wanted: Any) -> tuple[Any, Any]:
+        created, problem = await orig_create(body, still_wanted)
+        if isinstance(created, dict):
+            created = {**created, "wake_headroom_seconds": 75.0}
+        return created, problem
+
+    monkeypatch.setattr(runner, "_create_run", _create_with_headroom)
+    out2 = await runner.run_entry(commission_id="c1", plugin_id="eager_weather", entry_id="today", args={})
+    assert out2.success is True
+    assert captured_timeouts[-1] is not None and captured_timeouts[-1] >= 85.0
+    await runner.aclose()
+
+

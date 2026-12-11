@@ -1493,6 +1493,11 @@ def _move_autostart_gate_to_runtime_id(
         )
 
 
+def _dependency_field(dep_obj: object, name: str) -> object:
+    """Read a field from either a dependency mapping or a ``PluginDependency`` object."""
+    return dep_obj.get(name) if isinstance(dep_obj, Mapping) else getattr(dep_obj, name, None)
+
+
 def _get_autostart_plugin_ids_sync() -> list[str]:
     from plugin.server.application.runtime.lazy_activation_service import (
         get_lazy_activation_service,
@@ -1558,9 +1563,6 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                 if isinstance(ekey, str) and ekey.strip():
                     deferred_by_event_key.setdefault(ekey.strip(), set()).add(dpid)
 
-        def _dep_field(dep_obj: object, name: str) -> object:
-            return dep_obj.get(name) if isinstance(dep_obj, Mapping) else getattr(dep_obj, name, None)
-
         frontier = list(candidates)
         while frontier and deferred_ids:
             cur_id = frontier.pop()
@@ -1569,15 +1571,17 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                 continue
             matched: set[str] = set()
             for dep in deps:
-                dep_id = _dep_field(dep, "id")
+                if _dependency_field(dep, "conflicts") is True:
+                    continue
+                dep_id = _dependency_field(dep, "id")
                 if isinstance(dep_id, str) and dep_id in deferred_ids:
                     matched.add(dep_id)
-                dep_providers = _dep_field(dep, "providers")
+                dep_providers = _dependency_field(dep, "providers")
                 if isinstance(dep_providers, list):
                     for prov in dep_providers:
                         if isinstance(prov, str) and prov in deferred_ids:
                             matched.add(prov)
-                dep_entry = _dep_field(dep, "entry")
+                dep_entry = _dependency_field(dep, "entry")
                 if isinstance(dep_entry, str) and dep_entry.strip():
                     entry_ref = dep_entry.strip()
                     matched.update(deferred_by_entry.get(entry_ref, ()))
@@ -1586,7 +1590,7 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                         owner_id = entry_ref.split(":", 1)[0].strip()
                         if owner_id in deferred_ids:
                             matched.add(owner_id)
-                dep_custom = _dep_field(dep, "custom_event")
+                dep_custom = _dependency_field(dep, "custom_event")
                 if isinstance(dep_custom, str) and dep_custom.strip():
                     parts = dep_custom.strip().split(":")
                     if len(parts) >= 3 and parts[0] in deferred_ids:

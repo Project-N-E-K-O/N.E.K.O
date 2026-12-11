@@ -8,8 +8,11 @@ from typing import Protocol, runtime_checkable
 from pydantic import BaseModel, Field
 
 from plugin._types.errors import ErrorCode
-from plugin._types.exceptions import RUNS_PASSTHROUGH_ERROR_CODES, PluginError
-from plugin.core.host import HostFreezingError
+from plugin._types.exceptions import (
+    HostFreezingError,
+    RUNS_PASSTHROUGH_ERROR_CODES,
+    PluginError,
+)
 from plugin.core.rpc import RpcRemoteError, remote_error_details
 from plugin.core.state import state
 from plugin.logging_config import get_logger
@@ -641,8 +644,13 @@ async def trigger_plugin(
         )
     except HostFreezingError:
         # Host closed trigger admission for an in-flight idle freeze: wait for
-        # freeze completion and wake cleanly behind the serialized lock.
+        # freeze completion and wake cleanly behind the serialized lock, or
+        # reuse the live host if the freeze was aborted.
         woken_host, woken_err = await _wake_standby_and_resolve()
+        if woken_host is None and woken_err is None:
+            live_host, _live_err = _resolve_host(plugin_id, trace_id, force_refresh=True)
+            if live_host is not None and not bool(getattr(live_host, "is_freezing", False)):
+                woken_host = live_host
         if woken_host is None:
             return TriggerResult(
                 success=False,
@@ -658,13 +666,28 @@ async def trigger_plugin(
                 ),
                 received_at=received_at,
             )
-        response = await _execute_trigger(
-            host=woken_host,
-            plugin_id=plugin_id,
-            entry_id=entry_id,
-            args=args,
-            trace_id=trace_id,
-        )
+        try:
+            response = await _execute_trigger(
+                host=woken_host,
+                plugin_id=plugin_id,
+                entry_id=entry_id,
+                args=args,
+                trace_id=trace_id,
+            )
+        except HostFreezingError:
+            return TriggerResult(
+                success=False,
+                plugin_id=plugin_id,
+                entry_id=entry_id,
+                args=redacted_args,
+                plugin_response=fail(
+                    ErrorCode.NOT_READY,
+                    f"Plugin '{plugin_id}' is freezing into standby; please retry",
+                    retriable=True,
+                    trace_id=trace_id,
+                ),
+                received_at=received_at,
+            )
     normalized_response = _normalize_plugin_response(response, trace_id)
     return TriggerResult(
         success=bool(normalized_response.get("success")),

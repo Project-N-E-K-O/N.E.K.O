@@ -738,3 +738,420 @@ def test_preview_timeout_zero_preserves_infinite_and_managed_meta_keys_include_a
         AssignmentRequest(target_mode="auto", idle_freeze_seconds=False)  # type: ignore[arg-type]
 
 
+@pytest.mark.asyncio
+async def test_lazy_to_lazy_dependency_wakes_provider_before_consumer_and_breaks_cycles(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["lazy_provider"] = _sample_meta("lazy_provider", activation="on_demand")
+        state.plugins["lazy_consumer"] = {
+            **_sample_meta("lazy_consumer", activation="on_demand"),
+            "dependencies": [{"entry": "lazy_provider:ping", "untested": ">=0.0.0"}],
+        }
+        state.plugins["lazy_conflict"] = _sample_meta("lazy_conflict", activation="on_demand")
+        state.plugins["lazy_consumer"]["dependencies"].append(
+            {"id": "lazy_conflict", "conflicts": True}
+        )
+        # Cyclic pair must also resolve without deadlock.
+        state.plugins["cyc_a"] = {
+            **_sample_meta("cyc_a", activation="on_demand"),
+            "dependencies": [{"entry": "cyc_b:ping", "untested": ">=0.0.0"}],
+        }
+        state.plugins["cyc_b"] = {
+            **_sample_meta("cyc_b", activation="on_demand"),
+            "dependencies": [{"entry": "cyc_a:ping", "untested": ">=0.0.0"}],
+        }
+
+    start_order: list[str] = []
+
+    async def _fake_start(
+        _self: Any,
+        plugin_id: str,
+        restore_state: bool = False,
+        *,
+        refresh_registry: bool = True,
+        **_kwargs: Any,
+    ) -> dict[str, object]:
+        del restore_state, refresh_registry
+        start_order.append(plugin_id)
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _fake_start,
+    )
+
+    await service.ensure_awake("lazy_consumer", reason="trigger")
+    assert start_order == ["lazy_provider", "lazy_consumer"]
+    assert "lazy_conflict" not in start_order
+
+    start_order.clear()
+    await asyncio.wait_for(service.ensure_awake("cyc_a", reason="trigger"), timeout=3.0)
+    assert set(start_order) == {"cyc_a", "cyc_b"}
+
+
+@pytest.mark.asyncio
+async def test_push_only_capabilities_excluded_from_standby_and_idle_freeze(
+    isolated_lazy_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin._types.events import EventHandler, EventMeta
+    from plugin.server.application.plugins.dispatch_service import PluginDispatchService
+
+    _store, service = isolated_lazy_env
+
+    # 1. Static @llm_tool plugin source is disqualified before first startup.
+    llm_dir = tmp_path / "llm_plugin"
+    llm_dir.mkdir()
+    (llm_dir / "plugin.toml").write_text("[plugin]\nid = 'llm_plugin'\n", encoding="utf-8")
+    (llm_dir / "__init__.py").write_text(
+        "class P:\n    @llm_tool(name='search')\n    async def s(self): pass\n",
+        encoding="utf-8",
+    )
+    llm_meta = {
+        **_sample_meta("llm_plugin", activation="on_demand", idle_freeze_seconds=10),
+        "config_path": str(llm_dir / "plugin.toml"),
+    }
+    assert service.is_standby_for_meta("llm_plugin", llm_meta) is False
+    tel = service.get_plugin_telemetry("llm_plugin", llm_meta)
+    assert "llm_tool" in tel["standby_blocked_reasons"]
+
+    # 2. Static @custom_event plugin source is disqualified from standby.
+    ce_dir = tmp_path / "ce_plugin"
+    ce_dir.mkdir()
+    (ce_dir / "plugin.toml").write_text("[plugin]\nid = 'ce_plugin'\n", encoding="utf-8")
+    (ce_dir / "__init__.py").write_text(
+        "class P:\n    @custom_event(event_type='chat_evt', id='on_msg')\n    async def h(self): pass\n",
+        encoding="utf-8",
+    )
+    ce_meta = {
+        **_sample_meta("ce_plugin", activation="on_demand", idle_freeze_seconds=10),
+        "config_path": str(ce_dir / "plugin.toml"),
+    }
+    assert service.is_standby_for_meta("ce_plugin", ce_meta) is False
+    assert "custom_event" in service.get_plugin_telemetry("ce_plugin", ce_meta)["standby_blocked_reasons"]
+
+    # 3. Runtime custom-event handler or live LLM tool blocks idle freeze.
+    with state.acquire_plugins_write_lock():
+        state.plugins["rt_custom"] = _sample_meta("rt_custom", activation="on_demand", idle_freeze_seconds=10)
+        state.plugins["rt_llm"] = _sample_meta("rt_llm", activation="on_demand", idle_freeze_seconds=10)
+        state.plugins["wake_target"] = _sample_meta("wake_target", activation="on_demand")
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["rt_custom"] = _FakeHost("rt_custom", idle_secs=120.0)
+        state.plugin_hosts["rt_llm"] = _FakeHost("rt_llm", idle_secs=120.0)
+    with state.acquire_event_handlers_write_lock():
+        state.event_handlers["rt_custom:my_custom:ping"] = EventHandler(
+            meta=EventMeta(event_type="my_custom", id="ping", name="ping"),
+            handler=lambda: None,
+        )
+    monkeypatch.setattr(
+        "plugin.server.messaging.llm_tool_registry.get_plugin_tool_names",
+        lambda pid: ["tool_a"] if pid == "rt_llm" else [],
+    )
+    try:
+        sweep = await service.run_sweep_once(now_epoch=2000.0)
+        assert "rt_custom" not in sweep["frozen"]
+        assert "rt_llm" not in sweep["frozen"]
+    finally:
+        with state.acquire_event_handlers_write_lock():
+            state.event_handlers.pop("rt_custom:my_custom:ping", None)
+
+    # 4. Targeted trigger_custom_event wakes standby plugins when reachable.
+    class _CustomHost(_FakeHost):
+        async def trigger_custom_event(
+            self,
+            *,
+            event_type: str,
+            event_id: str,
+            args: dict[str, object],
+            timeout: float,
+        ) -> object:
+            return {"event_type": event_type, "event_id": event_id, "args": args, "timeout": timeout}
+
+    async def _wake_custom_host(
+        _self: Any,
+        plugin_id: str,
+        restore_state: bool = False,
+        *,
+        refresh_registry: bool = True,
+        **_kwargs: Any,
+    ) -> dict[str, object]:
+        del restore_state, refresh_registry
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[plugin_id] = _CustomHost(plugin_id)
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _wake_custom_host,
+    )
+    res = await PluginDispatchService().trigger_custom_event(
+        to_plugin="wake_target",
+        event_type="custom_sig",
+        event_id="go",
+        args={"k": "v"},
+        timeout=5.0,
+    )
+    assert res == {"event_type": "custom_sig", "event_id": "go", "args": {"k": "v"}, "timeout": 5.0}
+
+
+@pytest.mark.asyncio
+async def test_queued_wake_aborts_under_lock_after_concurrent_manual_stop(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+    from plugin.server.domain.errors import ServerDomainError
+
+    _store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["stop_race"] = _sample_meta("stop_race", activation="on_demand")
+
+    start_calls = 0
+
+    async def _should_not_start(*_args: Any, **_kwargs: Any) -> dict[str, object]:
+        nonlocal start_calls
+        start_calls += 1
+        return {"success": True}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _should_not_start,
+    )
+
+    # Hold the operation lock (simulating an in-progress stop_plugin), launch a
+    # wake that passes eligibility checks and queues on the lock, then record
+    # the manual stop before releasing the lock.
+    async with plugin_operation_lock.hold():
+        wake_task = asyncio.create_task(service.ensure_awake("stop_race", reason="trigger"))
+        await asyncio.sleep(0.05)
+        service.mark_manually_stopped("stop_race")
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await wake_task
+    assert exc_info.value.code == "PLUGIN_STOPPED"
+    assert start_calls == 0
+    assert service.is_manually_stopped("stop_race") is True
+
+
+@pytest.mark.asyncio
+async def test_idle_freeze_rechecks_updated_threshold_under_lock(
+    isolated_lazy_env,
+) -> None:
+    store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["cfg_race"] = _sample_meta("cfg_race", activation="on_demand", idle_freeze_seconds=10)
+
+    class _MutatingCanFreezeHost(_FakeHost):
+        async def can_freeze(self, *, timeout: float = 5.0) -> dict[str, Any]:
+            del timeout
+            # User disables idle freeze while can_freeze probe is in flight.
+            store.set_assignment(
+                "cfg_race",
+                target_mode="auto",
+                activation_mode="on_demand",
+                idle_freeze_seconds=0,
+            )
+            return {"allow": True}
+
+    host = _MutatingCanFreezeHost("cfg_race", idle_secs=60.0)
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["cfg_race"] = host
+
+    res = await service.run_sweep_once(now_epoch=1000.0)
+    assert res["frozen"] == []
+    assert host.freeze_calls == 0
+    assert "cfg_race" in state.plugin_hosts
+
+
+@pytest.mark.asyncio
+async def test_set_assignment_rolls_back_on_start_failure_and_serializes_with_stop(
+    isolated_lazy_env,
+) -> None:
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+    from plugin.server.domain.errors import ServerDomainError
+
+    store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["flip_fail"] = _sample_meta("flip_fail", activation="on_demand")
+
+    attempts = 0
+
+    class _FlakyLifecycle:
+        async def start_plugin(self, plugin_id: str, **_kwargs: Any) -> dict[str, object]:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ServerDomainError(
+                    code="PLUGIN_START_FAILED",
+                    message="transient spawn error",
+                    status_code=500,
+                )
+            with state.acquire_plugin_hosts_write_lock():
+                state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
+            return {"success": True, "plugin_id": plugin_id}
+
+        async def reload_plugin(self, plugin_id: str, **_kwargs: Any) -> dict[str, object]:
+            return {"success": True, "plugin_id": plugin_id, "skipped": True}
+
+    scheduler = RuntimeSchedulerService(
+        policy_store=store,
+        lifecycle_service=_FlakyLifecycle(),  # type: ignore[arg-type]
+    )
+
+    # First attempt fails -> override rolls back so plugin stays standby.
+    with pytest.raises(ServerDomainError) as exc_info:
+        await scheduler.set_assignment(
+            "flip_fail",
+            target_mode="auto",
+            activation_mode="always",
+            apply_now=True,
+        )
+    assert exc_info.value.code == "PLUGIN_START_FAILED"
+    assert service.is_standby_sync("flip_fail") is True
+
+    # Retry succeeds and migrates the plugin into running state.
+    ok_res = await scheduler.set_assignment(
+        "flip_fail",
+        target_mode="auto",
+        activation_mode="always",
+        apply_now=True,
+    )
+    assert ok_res["migrated"] is True
+    assert "flip_fail" in state.plugin_hosts
+
+    # Concurrent stop holding the operation lock prevents set_assignment from
+    # resurrecting a manually stopped plugin.
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts.pop("flip_fail", None)
+    store.set_assignment("flip_fail", target_mode="auto", activation_mode="on_demand")
+    attempts_before = attempts
+    async with plugin_operation_lock.hold():
+        assign_task = asyncio.create_task(
+            scheduler.set_assignment(
+                "flip_fail",
+                target_mode="auto",
+                activation_mode="always",
+                apply_now=True,
+            )
+        )
+        await asyncio.sleep(0.05)
+        service.mark_manually_stopped("flip_fail")
+    race_res = await assign_task
+    assert attempts == attempts_before
+    assert race_res["migrated"] is False
+
+
+@pytest.mark.asyncio
+async def test_trigger_handles_aborted_freeze_and_double_freezing_error(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin._types.exceptions import HostFreezingError
+
+    _store, _service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["abort_lazy"] = _sample_meta("abort_lazy", activation="on_demand")
+
+    class _AbortedFreezeHost(_FakeHost):
+        def __init__(self, plugin_id: str) -> None:
+            super().__init__(plugin_id)
+            self.is_freezing = False
+            self.calls = 0
+
+        async def trigger(self, entry_id: str, args: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+            del entry_id, args, timeout
+            self.calls += 1
+            if self.calls == 1:
+                raise HostFreezingError("freezing")
+            return {"status": "ok", "retried": True}
+
+    aborted_host = _AbortedFreezeHost("abort_lazy")
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["abort_lazy"] = aborted_host
+    monkeypatch.setattr(trigger_service, "_enqueue_trigger_event", lambda _ev: None)
+
+    # First call hits HostFreezingError, freeze was already aborted (is_freezing=False)
+    # so trigger_plugin falls back to live host and succeeds without waking.
+    res = await trigger_service.trigger_plugin(plugin_id="abort_lazy", entry_id="ping", args={})
+    assert res.success is True
+    assert aborted_host.calls == 2
+
+    # Persistent HostFreezingError on retry returns structured TriggerResult instead of raising.
+    class _AlwaysFreezingHost(_FakeHost):
+        is_freezing = False
+
+        async def trigger(self, entry_id: str, args: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+            del entry_id, args, timeout
+            raise HostFreezingError("still_freezing")
+
+    with state.acquire_plugins_write_lock():
+        state.plugins["always_freezing_lazy"] = _sample_meta("always_freezing_lazy", activation="on_demand")
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["always_freezing_lazy"] = _AlwaysFreezingHost("always_freezing_lazy")
+    res2 = await trigger_service.trigger_plugin(plugin_id="always_freezing_lazy", entry_id="ping", args={})
+    assert res2.success is False
+
+
+@pytest.mark.asyncio
+async def test_run_guard_budget_and_create_run_include_headroom_for_freezing_and_standby_hosts(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin._types.models import RunCreateRequest
+    from plugin.runs import manager as runs_manager
+
+    _store, _service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["freeze_budget"] = {
+            **_sample_meta("freeze_budget", activation="on_demand"),
+            "runtime_timeout": 50.0,
+        }
+
+    class _FreezingAliveHost(_FakeHost):
+        is_freezing = True
+
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["freeze_budget"] = _FreezingAliveHost("freeze_budget")
+
+    timeout, headroom = runs_manager._resolve_run_guard_budget(
+        {},
+        plugin_id="freeze_budget",
+        entry_id="ping",
+    )
+    assert timeout is not None
+    assert headroom == 55.0
+
+    async def _noop_exec(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(runs_manager, "_execute_run_guarded", _noop_exec)
+    resp = await runs_manager.create_run(
+        RunCreateRequest(plugin_id="freeze_budget", entry_id="ping", args={}),
+        client_host="127.0.0.1",
+    )
+    assert resp.wake_headroom_seconds == 55.0
+
+
+@pytest.mark.asyncio
+async def test_internal_reload_stop_does_not_mark_manually_stopped(
+    isolated_lazy_env,
+) -> None:
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+    _store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["reload_stop"] = _sample_meta("reload_stop", activation="on_demand")
+
+    res = await PluginLifecycleService().stop_plugin("reload_stop", mark_manual_stop=False)
+    assert res["success"] is True
+    assert service.is_manually_stopped("reload_stop") is False
+
+
+

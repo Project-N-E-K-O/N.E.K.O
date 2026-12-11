@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import multiprocessing
 import os
 from pathlib import Path
@@ -56,36 +56,77 @@ class _StandbyShell:
     stop_event: Any
     created_at: float
     pid: int | None
+    terminated: bool = False
+    _term_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
-def _terminate_shell_sync(shell: _StandbyShell, *, timeout: float = 2.0) -> None:
-    """Best-effort graceful stop and termination of one unclaimed standby shell."""
-    try:
-        shell.parent_conn.send({"type": "STOP"})
-    except Exception:
-        pass
-    try:
-        shell.parent_conn.close()
-    except Exception:
-        pass
+def _terminate_shell_sync(
+    shell: _StandbyShell,
+    *,
+    timeout: float = 2.0,
+    graceful: bool = True,
+) -> None:
+    """Idempotent bounded stop and termination of one unclaimed standby shell.
+
+    Always sets ``stop_event`` first and never blocks indefinitely on a full
+    pipe: when ``graceful=False`` (e.g. cancelled/timed-out bind), skips pipe
+    writes and terminates the process immediately so any stalled pipe sender
+    unblocks with BrokenPipe/EOF.
+    """
+    with shell._term_lock:
+        if shell.terminated:
+            return
+        shell.terminated = True
+
     try:
         shell.stop_event.set()
     except Exception:
         pass
+
+    graceful_sent = False
+    if graceful:
+        send_done = threading.Event()
+
+        def _send_stop() -> None:
+            try:
+                shell.parent_conn.send({"type": "STOP"})
+            except Exception:
+                pass
+            finally:
+                send_done.set()
+
+        sender = threading.Thread(
+            target=_send_stop,
+            name="standby-shell-stop",
+            daemon=True,
+        )
+        sender.start()
+        graceful_sent = send_done.wait(timeout=min(0.25, max(0.05, float(timeout) / 4.0)))
+        if graceful_sent:
+            try:
+                shell.parent_conn.close()
+            except Exception:
+                pass
+
     proc = shell.process
-    if proc is None:
-        return
-    try:
-        if proc.is_alive():
-            proc.join(timeout=max(0.1, float(timeout)))
-        if proc.is_alive():
-            proc.terminate()
-            proc.join(timeout=1.0)
-        if proc.is_alive() and hasattr(proc, "kill"):
-            proc.kill()
-            proc.join(timeout=0.5)
-    except Exception:
-        pass
+    if proc is not None:
+        try:
+            if graceful and graceful_sent and proc.is_alive():
+                proc.join(timeout=max(0.1, float(timeout)))
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=min(1.0, max(0.1, float(timeout))))
+            if proc.is_alive() and hasattr(proc, "kill"):
+                proc.kill()
+                proc.join(timeout=0.5)
+        except Exception:
+            pass
+
+    if not graceful_sent:
+        try:
+            shell.parent_conn.close()
+        except Exception:
+            pass
 
 
 class StandbyShellPool:
@@ -106,6 +147,7 @@ class StandbyShellPool:
 
         self._lock = threading.Lock()
         self._shells: deque[_StandbyShell] = deque()
+        self._in_flight_parent_conns: set[Any] = set()
         self._warming: int = 0
         self._warm_tasks: set[asyncio.Task[Any]] = set()
         self._closed: bool = False
@@ -154,7 +196,9 @@ class StandbyShellPool:
         # locked in the child.
         self._lock = threading.Lock()
         shells = list(self._shells)
+        in_flight_conns = list(self._in_flight_parent_conns)
         self._shells = deque()
+        self._in_flight_parent_conns = set()
         self._warming = 0
         self._warm_tasks = set()
         for shell in shells:
@@ -162,16 +206,27 @@ class StandbyShellPool:
                 shell.parent_conn.close()
             except Exception:
                 pass
+        for conn in in_flight_conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def _spawn_one_shell_sync(self) -> _StandbyShell | None:
         context = _select_mp_context()
         parent_conn, child_conn = context.Pipe(duplex=True)
         stop_event = context.Event()
+        parent_pid = os.getpid()
         proc = context.Process(
             target=_standby_shell_runner,
-            args=(child_conn, stop_event),
+            args=(child_conn, stop_event, parent_pid),
             daemon=False,
         )
+        # Track parent_conn across process start so Linux fork children close
+        # the inherited parent pipe end in clear_inherited_references_after_fork(),
+        # guaranteeing child_conn observes EOF if the parent dies unexpectedly.
+        with self._lock:
+            self._in_flight_parent_conns.add(parent_conn)
         try:
             process_creation.start(proc, deadline=time.monotonic() + self._ready_timeout)
         except Exception as exc:
@@ -183,6 +238,8 @@ class StandbyShellPool:
                     pass
             return None
         finally:
+            with self._lock:
+                self._in_flight_parent_conns.discard(parent_conn)
             # Close child end in parent so EOF is observed cleanly across fork/spawn.
             try:
                 child_conn.close()
@@ -207,11 +264,16 @@ class StandbyShellPool:
                     reply = parent_conn.recv()
                     if isinstance(reply, dict) and reply.get("type") == "STANDBY_READY":
                         shell.pid = proc.pid
+                        with self._lock:
+                            closed = self._closed
+                        if closed:
+                            _terminate_shell_sync(shell, timeout=0.5, graceful=False)
+                            return None
                         return shell
                     break
         except Exception as exc:
             logger.debug("Standby shell ready handshake failed: {}", exc)
-        _terminate_shell_sync(shell, timeout=0.5)
+        _terminate_shell_sync(shell, timeout=0.5, graceful=False)
         return None
 
     async def ensure_warm(self, *, target_size: int = 1) -> int:
@@ -346,7 +408,7 @@ class StandbyShellPool:
                     return bool(shell.process.is_alive())
         except Exception as exc:
             logger.debug("Standby shell bind failed: {}", exc)
-        _terminate_shell_sync(shell, timeout=0.5)
+        _terminate_shell_sync(shell, timeout=0.5, graceful=False)
         return False
 
     async def try_claim(
@@ -442,9 +504,9 @@ class StandbyShellPool:
         bind_task: asyncio.Task[bool],
         shell: _StandbyShell,
     ) -> None:
-        # Terminate shell first so any pipe send() blocked in the worker thread
-        # receives BrokenPipe/EOF immediately instead of stalling cleanup.
-        await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5)
+        # Force-terminate shell without writing to the potentially full pipe so
+        # any blocked send() in bind_task unblocks immediately with BrokenPipe/EOF.
+        await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5, graceful=False)
         try:
             await asyncio.wait_for(asyncio.shield(bind_task), timeout=1.0)
         except Exception:
@@ -460,27 +522,48 @@ class StandbyShellPool:
         for shell in shells:
             await asyncio.to_thread(_terminate_shell_sync, shell, timeout=timeout)
         if warm_tasks:
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(*warm_tasks, return_exceptions=True),
-                    timeout=max(0.5, float(timeout)),
-                )
-            except (asyncio.TimeoutError, TimeoutError):
-                pass
-            for task in warm_tasks:
-                if task.done() and not task.cancelled():
+            # Wait without cancelling in-flight spawn tasks so late-returning
+            # worker threads still have an owner to reap their shell process.
+            done, pending = await asyncio.wait(
+                warm_tasks,
+                timeout=max(0.5, float(timeout)),
+            )
+            for task in done:
+                if not task.cancelled():
                     try:
                         late_shell = task.result()
                     except Exception:
                         late_shell = None
                     if isinstance(late_shell, _StandbyShell):
-                        await asyncio.to_thread(_terminate_shell_sync, late_shell, timeout=0.5)
+                        await asyncio.to_thread(
+                            _terminate_shell_sync,
+                            late_shell,
+                            timeout=0.5,
+                            graceful=False,
+                        )
+            for task in pending:
+                def _reap_late_warm_shell(done_task: asyncio.Task[Any]) -> None:
+                    if done_task.cancelled():
+                        return
+                    try:
+                        late_shell = done_task.result()
+                    except Exception:
+                        late_shell = None
+                    if isinstance(late_shell, _StandbyShell):
+                        threading.Thread(
+                            target=_terminate_shell_sync,
+                            args=(late_shell,),
+                            kwargs={"timeout": 0.5, "graceful": False},
+                            daemon=True,
+                        ).start()
+
+                task.add_done_callback(_reap_late_warm_shell)
         # Drain any shells appended concurrently before warm tasks observed _closed.
         with self._lock:
             extra_shells = list(self._shells)
             self._shells.clear()
         for shell in extra_shells:
-            await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5)
+            await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5, graceful=False)
 
     def reopen_for_tests(self) -> None:
         """Reset closed latch and counters after test teardown."""
