@@ -315,7 +315,7 @@ describe('PluginPermissions tab', () => {
     try {
       const held = panel({ manifest: 'unavailable', rows: [row({ declared: null, reconcile: null, anytime_allowed: null })] })
       serve(held)
-      const root = await mount()
+      await mount()
       await vi.advanceTimersByTimeAsync(5000)
       await flush()
       expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
@@ -721,7 +721,7 @@ describe('PluginPermissions tab', () => {
 
   it('loads again after the plugin-wide consent changed', async () => {
     serve(panel())
-    const root = await mount()
+    await mount()
     expect(api.getPermissionPanel).toHaveBeenCalledTimes(1)
     reload()
     await flush()

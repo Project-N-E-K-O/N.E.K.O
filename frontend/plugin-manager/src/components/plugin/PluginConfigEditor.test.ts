@@ -176,7 +176,7 @@ describe('profile deletion lifecycle', () => {
   })
 
   it('does not show success after switching plugins while deletion is pending', async () => {
-    const { deletion, success, pluginId, host, loaded } = await startProfileDeletion()
+    const { deletion, success, pluginId, loaded } = await startProfileDeletion()
     pluginId.value = 'next'
     await nextTick()
     await loaded()
