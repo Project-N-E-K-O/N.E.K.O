@@ -489,11 +489,11 @@ const host: EngineHost = {
     if (land && !land.loose) emit('part', land.name)
   },
   moved: key => keepPlaces(key),
-  // A drag ended: a group held back while in hand takes the host's place now, unless it was moved. And what waited
-  // while the colony was not laid out anew for the one in hand (a moment later: a drag may end amid a new layout).
+  // A drag ended: a group held back while in hand takes the host's place now, unless it was moved. And what waited for
+  // the one in hand: all laid out anew, or parted from another in hand (a moment later: a drag may end amid a new layout).
   released: () => {
     if (adoptLater.size) relayout()
-    else if (!memory.manual) void nextTick(() => { if (!unmounted) relayout() })
+    else void nextTick(() => { if (!unmounted) relayout() })
   },
   gone(id) { leavingCats.delete(id) },
 }

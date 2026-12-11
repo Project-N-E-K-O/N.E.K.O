@@ -859,6 +859,43 @@ describe('the colony canvas', () => {
     expect(now().s).toBeLessThan(before.s)
   })
 
+  it('parts two groups that came to crowd each other while both were in hand, once the drag of one is called off', async () => {
+    sized()
+    const trip = (n: number) => territory([
+      member({ id: 'guide', name: 'Guide' }), ...Array.from({ length: n }, (_, i) => member({ id: `g${i}`, name: `G${i}`, leader: false, parent: 'guide' })),
+    ], { key: 'project:Trip', name: 'Trip' })
+    const { props } = canvas([pair(), trip(1)])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    const at = (key: string) => (colonyEngine()!.debug().middles as Record<string, { x: number; y: number }>)[key]!
+    const gap = () => colonyEngine()!.gapOf('project:Blog', 'project:Trip')!
+    const dragPad = (key: string, dx: number, dy: number) => {
+      pointer(document.querySelector(`path[data-pad="${key}"]`), 'pointerdown', 300, 300)
+      pointer(window, 'pointermove', 310, 300)
+      pointer(window, 'pointermove', 300 + dx, 300 + dy)
+    }
+    // One moved up against the other: from now on the groups stand where the user puts them.
+    const from = at('project:Trip'), to = at('project:Blog')
+    dragPad('project:Trip', (to.x - from.x) * 0.5, (to.y - from.y) * 0.5)
+    pointer(window, 'pointerup', 300 + (to.x - from.x) * 0.5, 300 + (to.y - from.y) * 0.5)
+    await flush()
+    expect(colonyEngine()!.debug().manual).toBe(true)
+    // One of Blog's just put down (its group gathers a moment later), and Trip picked up: both are in hand.
+    pointer(cat('other'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 310, 300)
+    pointer(window, 'pointermove', 330, 300)
+    pointer(window, 'pointerup', 330, 300)
+    dragPad('project:Trip', 40, 0)
+    expect([...colonyEngine()!.inHand()].sort()).toEqual(['project:Blog', 'project:Trip'])
+    state.props = { ...state.props, lands: [pair(), trip(8)] }
+    await flush()
+    expect(gap()).toBeLessThan(-0.1)
+    pointer(window, 'pointercancel', 340, 300)
+    await flush()
+    expect(colonyEngine()!.debug().pending).toEqual(['project:Blog'])
+    expect(gap()).toBeGreaterThan(-2e-3)
+  })
+
   it('does not send where a group held back in hand stands, when another group is moved meanwhile', async () => {
     sized()
     let answer: (value: unknown) => void = () => {}
