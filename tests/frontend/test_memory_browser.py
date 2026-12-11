@@ -5210,6 +5210,10 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     assert "transition: all" not in imprint_css
     assert "blur(" not in imprint_css
     assert "cubic-bezier(0.34, 1.56" not in imprint_css
+    history_css = (project_root / "static/css/memory_browser_history.css").read_text(encoding="utf-8")
+    assert "transition: all" not in history_css
+    assert "blur(" not in history_css
+    assert "cubic-bezier(0.34, 1.56" not in history_css
     assert '.cat-btn[aria-current="true"]::after' not in css
     assert "mask: url('/static/icons/paw_ui.png')" not in css
     assert "memory-role-source-tooltip" in css
@@ -8042,3 +8046,227 @@ def test_memory_browser_phase3_developer_mode_unlocks_dag_and_deep_conflicts(
     expect(mock_page.locator("#memory-dag-host .memory-dag-node")).to_have_count(4)
     mock_page.locator("#memory-dag-host .memory-dag-node[data-dag-node-id='persona:p1']").click()
     expect(mock_page.locator("#memory-dag-host .memory-dag-inspector")).to_contain_text("最近改喝燕麦拿铁")
+
+
+@pytest.mark.frontend
+def test_memory_browser_history_tab_search_context_and_focus_restore(
+    mock_page: Page,
+    running_server: str,
+    seed_memory_file,
+):
+    """History tab lazy-loads on activation, guards markup, continues empty scans, retries errors, and restores context focus."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    requests_seen: list[dict[str, str]] = []
+    console_errors: list[str] = []
+    mock_page.on("pageerror", lambda exc: console_errors.append(str(exc)))
+    mock_page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text)
+        if msg.type == "error" and "status of 503" not in msg.text
+        else None,
+    )
+
+    fail_once = {"armed": False}
+
+    def handle_history(route):
+        qs = {k: v[0] for k, v in parse_qs(urlparse(route.request.url).query).items()}
+        requests_seen.append(qs)
+        if fail_once["armed"]:
+            fail_once["armed"] = False
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                json={"detail": "history_unavailable"},
+            )
+            return
+        if "anchor" in qs:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                json={
+                    "messages": [
+                        {"id": 100, "session": "s1", "role": "user", "text": "前一句问候", "time": "2026-11-02 09:00:00"},
+                        {"id": 101, "session": "s1", "role": "assistant", "text": "聊到音乐 <img src=x onerror=window.__xss=1>", "time": "2026-11-02 09:01:00"},
+                        {"id": 102, "session": "s1", "role": "user", "text": "后一句回复", "time": "2026-11-02 09:02:00"},
+                    ],
+                    "nextCursor": None,
+                    "scanned": 3,
+                    "available": True,
+                },
+            )
+            return
+        if qs.get("q") == "emptybatch":
+            if qs.get("cursor") == "50":
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    json={
+                        "messages": [
+                            {"id": 12, "session": "s0", "role": "user", "text": "命中 emptybatch 的旧消息", "time": "2026-10-01 08:00:00"},
+                        ],
+                        "nextCursor": None,
+                        "scanned": 100,
+                        "available": True,
+                    },
+                )
+            else:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    json={"messages": [], "nextCursor": 50, "scanned": 5000, "available": True},
+                )
+            return
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            json={
+                "messages": [
+                    {"id": 101, "session": "s1", "role": "assistant", "text": "聊到音乐 <img src=x onerror=window.__xss=1>", "time": "2026-11-02 09:01:00"},
+                    {"id": 100, "session": "s1", "role": "user", "text": "今天想听音乐", "time": "2026-11-02 09:00:00"},
+                ],
+                "nextCursor": None,
+                "scanned": 2,
+                "available": True,
+            },
+        )
+
+    mock_page.route("**/api/chat-history/messages*", handle_history)
+
+    mock_page.goto(f"{running_server}/memory_browser")
+    expect(mock_page.locator("#memory-tab-imprint")).to_have_attribute("aria-selected", "true", timeout=10_000)
+    mock_page.wait_for_timeout(150)
+    # Lazy loading: no chat-history fetch while staying on Imprint tab.
+    assert len(requests_seen) == 0
+
+    mock_page.locator("#memory-tab-history").click()
+    expect(mock_page.locator("#memory-tab-history")).to_have_attribute("aria-selected", "true")
+    rows = mock_page.locator("#memory-history-items .chat-archive-row")
+    expect(rows).to_have_count(2, timeout=5_000)
+    # Raw markup stays inert text, never parsed as HTML.
+    expect(mock_page.locator("#memory-history-items img")).to_have_count(0)
+    assert mock_page.evaluate("() => Boolean(window.__xss)") is False
+    expect(rows.first.locator(".chat-archive-text")).to_contain_text("<img src=x")
+
+    # Search highlights literal hits and never persists query into localStorage.
+    mock_page.locator("#memory-history-search-input").fill("音乐")
+    mock_page.locator("#memory-history-search-btn").click()
+    expect(mock_page.locator("#memory-history-items mark")).to_have_count(2, timeout=5_000)
+    mock_page.locator("#memory-history-order-select").select_option("asc")
+    mock_page.locator("#memory-history-show-time-checkbox").uncheck()
+    expect(mock_page.locator("#memory-history-items .chat-archive-time")).to_have_count(0)
+    stored_prefs = mock_page.evaluate("() => window.localStorage.getItem('neko.memoryBrowser.historyPrefs')")
+    assert stored_prefs is not None
+    assert json.loads(stored_prefs) == {"order": "asc", "times": False}
+    assert "音乐" not in stored_prefs
+
+    # Open context view, confirm anchor highlight and focus on Back, then return without re-fetching list.
+    before_context_count = len(requests_seen)
+    mock_page.locator("#memory-history-items [data-history-id='101'] .chat-archive-context-btn").click()
+    expect(mock_page.locator("#memory-history-context-view")).to_be_visible(timeout=5_000)
+    expect(mock_page.locator("#memory-history-list-view")).to_be_hidden()
+    expect(mock_page.locator("#memory-history-context-items .chat-archive-row.is-anchor")).to_have_attribute(
+        "data-history-id", "101"
+    )
+    assert mock_page.evaluate("() => document.activeElement && document.activeElement.id") == "memory-history-context-back-btn"
+    assert len(requests_seen) == before_context_count + 1
+
+    mock_page.locator("#memory-history-context-back-btn").click()
+    expect(mock_page.locator("#memory-history-list-view")).to_be_visible()
+    expect(mock_page.locator("#memory-history-context-view")).to_be_hidden()
+    assert len(requests_seen) == before_context_count + 1
+    assert mock_page.evaluate(
+        "() => document.activeElement && document.activeElement.closest('[data-history-id]')?.getAttribute('data-history-id')"
+    ) == "101"
+
+    # Empty 5,000-row scan batch continues automatically until a hit arrives.
+    mock_page.locator("#memory-history-search-input").fill("emptybatch")
+    mock_page.locator("#memory-history-search-btn").click()
+    expect(mock_page.locator("#memory-history-items [data-history-id='12']")).to_be_visible(timeout=5_000)
+
+    # Clear search restores full feed before exercising error + retry recovery.
+    mock_page.locator("#memory-history-clear-search-btn").click()
+    expect(mock_page.locator("#memory-history-items .chat-archive-row")).to_have_count(2, timeout=5_000)
+
+    # Error state offers inline retry and recovers.
+    fail_once["armed"] = True
+    mock_page.locator("#memory-history-role-select").select_option("user")
+    alert = mock_page.locator("#memory-history-status [role='alert']")
+    expect(alert).to_be_visible(timeout=5_000)
+    alert.get_by_role("button").click()
+    expect(mock_page.locator("#memory-history-items .chat-archive-row")).to_have_count(2, timeout=5_000)
+
+    # Dark theme + narrow viewport check with zero console errors.
+    mock_page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
+    mock_page.set_viewport_size({"width": 760, "height": 900})
+    mock_page.wait_for_timeout(120)
+    expect(mock_page.locator("#memory-history-items .chat-archive-row").first).to_be_visible()
+    assert console_errors == []
+
+
+@pytest.mark.frontend
+def test_memory_browser_history_tab_end_to_end_real_sqlite_archive(
+    mock_page: Page,
+    running_server: str,
+    seed_memory_file,
+):
+    """End-to-end check against real /api/chat-history/messages reading time_indexed.db."""
+    import sqlite3
+    from contextlib import closing
+
+    db_path = seed_memory_file.parent / "time_indexed.db"
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute(
+            "CREATE TABLE time_indexed_original"
+            "(id INTEGER PRIMARY KEY, session_id TEXT, message TEXT, timestamp TEXT)"
+        )
+        rows = [
+            (
+                1,
+                "sess-a",
+                json.dumps({"type": "human", "data": {"content": "昨晚去看星空了", "metadata": {}}}),
+                "2026-11-10 21:00:00",
+            ),
+            (
+                2,
+                "sess-a",
+                json.dumps(
+                    {
+                        "type": "ai",
+                        "data": {
+                            "content": "星空真漂亮 SECRET_ACTION_NOTE",
+                            "additional_kwargs": {"anti_repeat_visible_text_length": "5"},
+                            "metadata": {},
+                        },
+                    }
+                ),
+                "2026-11-10 21:01:00",
+            ),
+            (
+                3,
+                "sess-b",
+                json.dumps({"type": "human", "data": {"content": "今天喝了桂花拿铁", "metadata": {}}}),
+                "2026-11-11 09:30:00",
+            ),
+        ]
+        db.executemany("INSERT INTO time_indexed_original VALUES(?,?,?,?)", rows)
+
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.goto(f"{running_server}/memory_browser?tab=history")
+
+    expect(mock_page.locator("#memory-tab-history")).to_have_attribute("aria-selected", "true", timeout=10_000)
+    items = mock_page.locator("#memory-history-items .chat-archive-row")
+    expect(items).to_have_count(3, timeout=10_000)
+    expect(mock_page.locator("#memory-history-items")).not_to_contain_text("SECRET_ACTION_NOTE")
+    expect(mock_page.locator("#memory-history-items [data-history-id='2']")).to_contain_text("星空真漂亮")
+
+    mock_page.locator("#memory-history-date-input").fill("2026-11-10")
+    expect(items).to_have_count(2, timeout=5_000)
+    mock_page.locator("#memory-history-all-dates-btn").click()
+    expect(items).to_have_count(3, timeout=5_000)
+
+    mock_page.locator("#memory-history-items [data-history-id='2'] .chat-archive-context-btn").click()
+    ctx_rows = mock_page.locator("#memory-history-context-items .chat-archive-row")
+    expect(ctx_rows).to_have_count(2, timeout=5_000)
+    expect(mock_page.locator("#memory-history-context-items .is-anchor")).to_have_attribute("data-history-id", "2")
+    mock_page.keyboard.press("Escape")
+    expect(mock_page.locator("#memory-history-list-view")).to_be_visible()

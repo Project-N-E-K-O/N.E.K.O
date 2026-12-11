@@ -1,0 +1,21 @@
+# Read-Only Saved Chat History Browser
+
+The redesigned Memory Browser (`/memory_browser`) exposes a read-only **Chat History** tab (`#memory-tab-history` / `#memory-panel-history`, deep-linkable via `/memory_browser?tab=history`) alongside **Our Imprint**, **How They See You**, and **Recent Chats**.
+
+Users select a character from the existing Memory Browser sidebar, then browse archived messages by calendar date, run literal case-insensitive text search, filter by speaker (`all` / `user` / `assistant`), toggle sort order (`desc` / `asc`) and timestamp visibility, and inspect nearby same-session context around any hit without losing their browsing position.
+
+## Data Source and API
+
+- `GET /api/chat-history/characters`: lists character names known to `characters.json` or the runtime `memory/` directory.
+- `GET /api/chat-history/messages`: accepts `character`, `day` (`YYYY-MM-DD`), `q` (max 200 chars), `role` (`all` / `user` / `assistant`), `cursor` (last scanned archive row ID), `limit` (`1..100`, default `30`), `order` (`asc` / `desc`), or `anchor` (message ID for same-session context).
+- Responses carry `Cache-Control: no-store` and require local or authorized instance browser access via `main_routers.local_access.validate_local_browser_request`.
+
+Data is read strictly read-only (`?mode=ro`) from each character's existing `memory/<character>/time_indexed.db` (`time_indexed_original` table). The service never creates, migrates, or modifies any database, nor does it alter retention, trigger cloud sync, or record/replay audio.
+
+## Safety and Performance Bounds
+
+- **Path safety**: rejects empty names, `.` / `..`, path separators, NUL bytes, and symlinked character directories or database files.
+- **Bounded scans**: each request scans at most 5,000 rows (`substr(message, 1, 262144)` per row) under a 2-second SQLite progress-handler deadline. Interruptions after progress return a partial page with `nextCursor` so pagination resumes without gaps; interruptions before progress raise `503 history_unavailable`.
+- **Bounded context**: `anchor` queries stay inside `anchor ± 2000` primary-key IDs for the same `session_id` (up to 11 rows before/including the anchor and 10 rows after), avoiding full-table scans on sparse sessions.
+- **Visibility filtering**: excludes scoped/group entries, `avatar-drop`, `theater_numeric_v2`, and `system` origin records; assistant turns pass through `memory.timeindex._assistant_text_from_stored_message` so hidden proactive notes never render or match search queries.
+- **Frontend rendering**: builds all DOM nodes via `textContent` and `<mark>` elements (zero `innerHTML`), stores only `order` and `times` display preferences in `localStorage` (never queries or transcript content), cancels stale requests via `AbortController`, automatically continues empty 5,000-row scan batches while active, and restores scroll position and keyboard focus when returning from context view.
