@@ -1596,10 +1596,24 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                     if len(parts) >= 3 and parts[0] in deferred_ids:
                         matched.add(parts[0])
                     elif len(parts) == 2:
-                        # A 2-part custom_event dependency can be provided by any
-                        # plugin; entries_preview omits custom events, so pull
-                        # remaining deferred plugins to avoid breaking startup.
-                        matched.update(deferred_ids)
+                        # Plugins with @custom_event handlers are already kept out
+                        # of standby by push-capability detection; only pull a
+                        # deferred plugin if its metadata explicitly declares a
+                        # matching custom event.
+                        target_etype, target_eid = parts[0].strip(), parts[1].strip()
+                        for dpid in deferred_ids:
+                            dmeta = all_eligible.get(dpid, {})
+                            declared = dmeta.get("custom_events")
+                            if isinstance(declared, list):
+                                for ce in declared:
+                                    if isinstance(ce, str) and ce.strip() == f"{target_etype}:{target_eid}":
+                                        matched.add(dpid)
+                                    elif (
+                                        isinstance(ce, Mapping)
+                                        and str(ce.get("event_type") or "").strip() == target_etype
+                                        and str(ce.get("id") or "").strip() == target_eid
+                                    ):
+                                        matched.add(dpid)
             for mpid in matched:
                 if mpid in deferred_ids:
                     deferred_ids.remove(mpid)

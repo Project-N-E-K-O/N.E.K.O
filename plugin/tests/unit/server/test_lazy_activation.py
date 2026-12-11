@@ -789,9 +789,49 @@ async def test_lazy_to_lazy_dependency_wakes_provider_before_consumer_and_breaks
     assert start_order == ["lazy_provider", "lazy_consumer"]
     assert "lazy_conflict" not in start_order
 
+    # Verify cycle-breaking terminates without deadlock and propagates real
+    # dependency check failure rather than hanging forever.
+    from plugin.server.domain.errors import ServerDomainError
+
+    async def _strict_dep_start(
+        _self: Any,
+        plugin_id: str,
+        restore_state: bool = False,
+        *,
+        refresh_registry: bool = True,
+        **_kwargs: Any,
+    ) -> dict[str, object]:
+        del restore_state, refresh_registry
+        start_order.append(plugin_id)
+        if plugin_id in {"cyc_a", "cyc_b"}:
+            raise ServerDomainError(
+                code="PLUGIN_DEPENDENCY_CHECK_FAILED",
+                message=f"unsatisfied cyclic entry dependency for '{plugin_id}'",
+                status_code=400,
+            )
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _strict_dep_start,
+    )
     start_order.clear()
-    await asyncio.wait_for(service.ensure_awake("cyc_a", reason="trigger"), timeout=3.0)
+    with pytest.raises(ServerDomainError) as cyc_exc:
+        await asyncio.wait_for(service.ensure_awake("cyc_a", reason="trigger"), timeout=3.0)
+    assert cyc_exc.value.code == "PLUGIN_DEPENDENCY_CHECK_FAILED"
     assert set(start_order) == {"cyc_a", "cyc_b"}
+
+    # Cumulative wake headroom includes standby providers in the chain.
+    with state.acquire_plugins_write_lock():
+        state.plugins["lazy_p2"] = {**_sample_meta("lazy_p2", activation="on_demand"), "runtime_timeout": 40.0}
+        state.plugins["lazy_c2"] = {
+            **_sample_meta("lazy_c2", activation="on_demand"),
+            "runtime_timeout": 50.0,
+            "dependencies": [{"entry": "lazy_p2:ping", "untested": ">=0.0.0"}],
+        }
+    assert service.resolve_cumulative_wake_headroom_sync("lazy_c2") == 100.0
 
 
 @pytest.mark.asyncio
@@ -924,12 +964,22 @@ async def test_queued_wake_aborts_under_lock_after_concurrent_manual_stop(
         _should_not_start,
     )
 
-    # Hold the operation lock (simulating an in-progress stop_plugin), launch a
-    # wake that passes eligibility checks and queues on the lock, then record
-    # the manual stop before releasing the lock.
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+    # Deterministically confirm ensure_awake passed its unlocked eligibility
+    # check and reached start_standby_plugin before recording the manual stop.
+    reached_lock = asyncio.Event()
+    orig_start_standby = PluginLifecycleService.start_standby_plugin
+
+    async def _wrapped_start_standby(self: Any, plugin_id: str, **kwargs: Any) -> dict[str, object]:
+        reached_lock.set()
+        return await orig_start_standby(self, plugin_id, **kwargs)
+
+    monkeypatch.setattr(PluginLifecycleService, "start_standby_plugin", _wrapped_start_standby)
+
     async with plugin_operation_lock.hold():
         wake_task = asyncio.create_task(service.ensure_awake("stop_race", reason="trigger"))
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(reached_lock.wait(), timeout=2.0)
         service.mark_manually_stopped("stop_race")
 
     with pytest.raises(ServerDomainError) as exc_info:
@@ -937,6 +987,54 @@ async def test_queued_wake_aborts_under_lock_after_concurrent_manual_stop(
     assert exc_info.value.code == "PLUGIN_STOPPED"
     assert start_calls == 0
     assert service.is_manually_stopped("stop_race") is True
+
+    # Also verify start_standby_plugin revalidates runtime_auto_start under lock.
+    with state.acquire_plugins_write_lock():
+        state.plugins["auto_off_race"] = _sample_meta("auto_off_race", activation="on_demand")
+    reached_auto_lock = asyncio.Event()
+
+    async def _wrapped_auto_standby(self: Any, plugin_id: str, **kwargs: Any) -> dict[str, object]:
+        reached_auto_lock.set()
+        return await orig_start_standby(self, plugin_id, **kwargs)
+
+    monkeypatch.setattr(PluginLifecycleService, "start_standby_plugin", _wrapped_auto_standby)
+    async with plugin_operation_lock.hold():
+        wake_task2 = asyncio.create_task(service.ensure_awake("auto_off_race", reason="trigger"))
+        await asyncio.wait_for(reached_auto_lock.wait(), timeout=2.0)
+        with state.acquire_plugins_write_lock():
+            state.plugins["auto_off_race"]["runtime_auto_start"] = False
+
+    with pytest.raises(ServerDomainError) as exc_info2:
+        await wake_task2
+    assert exc_info2.value.code == "PLUGIN_NOT_STANDBY"
+    assert start_calls == 0
+
+    # Also verify start_standby_plugin rechecks consent denial inside the lock
+    # (Codex Security P1: owner denies consent while wake is waiting on lock).
+    with state.acquire_plugins_write_lock():
+        state.plugins["deny_race"] = _sample_meta("deny_race", activation="on_demand")
+    reached_deny_lock = asyncio.Event()
+    denied_now = False
+
+    async def _wrapped_deny_standby(self: Any, plugin_id: str, **kwargs: Any) -> dict[str, object]:
+        reached_deny_lock.set()
+        return await orig_start_standby(self, plugin_id, **kwargs)
+
+    monkeypatch.setattr(PluginLifecycleService, "start_standby_plugin", _wrapped_deny_standby)
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.consent_service.denied_plugin_ids",
+        lambda pids: {"deny_race"} if denied_now else set(),
+    )
+    async with plugin_operation_lock.hold():
+        wake_task3 = asyncio.create_task(service.ensure_awake("deny_race", reason="trigger"))
+        await asyncio.wait_for(reached_deny_lock.wait(), timeout=2.0)
+        denied_now = True
+
+    with pytest.raises(ServerDomainError) as exc_info3:
+        await wake_task3
+    assert exc_info3.value.code == "PLUGIN_CONSENT_DENIED"
+    assert exc_info3.value.status_code == 403
+    assert start_calls == 0
 
 
 @pytest.mark.asyncio
@@ -1027,25 +1125,99 @@ async def test_set_assignment_rolls_back_on_start_failure_and_serializes_with_st
     assert "flip_fail" in state.plugin_hosts
 
     # Concurrent stop holding the operation lock prevents set_assignment from
-    # resurrecting a manually stopped plugin.
+    # resurrecting a manually stopped plugin (synchronized deterministically via Event).
     with state.acquire_plugin_hosts_write_lock():
         state.plugin_hosts.pop("flip_fail", None)
     store.set_assignment("flip_fail", target_mode="auto", activation_mode="on_demand")
     attempts_before = attempts
+    lock_wait_entered = asyncio.Event()
+    orig_hold = plugin_operation_lock.hold
+
+    class _TrackedHold:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        async def __aenter__(self) -> Any:
+            lock_wait_entered.set()
+            return await self._inner.__aenter__()
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+            return await self._inner.__aexit__(exc_type, exc, tb)
+
+    def _tracking_hold() -> Any:
+        return _TrackedHold(orig_hold())
+
     async with plugin_operation_lock.hold():
-        assign_task = asyncio.create_task(
-            scheduler.set_assignment(
-                "flip_fail",
-                target_mode="auto",
-                activation_mode="always",
-                apply_now=True,
+        plugin_operation_lock.hold = _tracking_hold  # type: ignore[method-assign]
+        try:
+            assign_task = asyncio.create_task(
+                scheduler.set_assignment(
+                    "flip_fail",
+                    target_mode="auto",
+                    activation_mode="always",
+                    apply_now=True,
+                )
             )
-        )
-        await asyncio.sleep(0.05)
-        service.mark_manually_stopped("flip_fail")
+            await asyncio.wait_for(lock_wait_entered.wait(), timeout=2.0)
+            service.mark_manually_stopped("flip_fail")
+        finally:
+            plugin_operation_lock.hold = orig_hold  # type: ignore[method-assign]
     race_res = await assign_task
     assert attempts == attempts_before
     assert race_res["migrated"] is False
+
+    # Manually frozen plugin must not be started by explicit activation_mode="always".
+    with state.acquire_plugins_write_lock():
+        state.plugins["frozen_manual"] = _sample_meta("frozen_manual", activation="always")
+    state.mark_plugin_frozen("frozen_manual")
+    try:
+        frozen_res = await scheduler.set_assignment(
+            "frozen_manual",
+            target_mode="auto",
+            activation_mode="always",
+            apply_now=True,
+        )
+        assert attempts == attempts_before
+        assert frozen_res["migrated"] is False
+    finally:
+        state.unmark_plugin_frozen("frozen_manual")
+
+    # Conditional CAS rollback preserves a concurrent apply_now=False edit.
+    with state.acquire_plugins_write_lock():
+        state.plugins["cas_plugin"] = _sample_meta("cas_plugin", activation="on_demand")
+
+    class _ConcurrentEditLifecycle:
+        async def start_plugin(self, plugin_id: str, **_kwargs: Any) -> dict[str, object]:
+            # Concurrent apply_now=False updates idle_freeze_seconds while start is pending.
+            store.set_assignment(
+                plugin_id,
+                target_mode="auto",
+                activation_mode="on_demand",
+                idle_freeze_seconds=120,
+            )
+            raise ServerDomainError(
+                code="PLUGIN_START_FAILED",
+                message="boom",
+                status_code=500,
+            )
+
+        async def reload_plugin(self, plugin_id: str, **_kwargs: Any) -> dict[str, object]:
+            return {"success": True, "plugin_id": plugin_id, "skipped": True}
+
+    cas_scheduler = RuntimeSchedulerService(
+        policy_store=store,
+        lifecycle_service=_ConcurrentEditLifecycle(),  # type: ignore[arg-type]
+    )
+    with pytest.raises(ServerDomainError):
+        await cas_scheduler.set_assignment(
+            "cas_plugin",
+            target_mode="auto",
+            activation_mode="always",
+            apply_now=True,
+        )
+    after_snap = store.policy_snapshot()
+    assert after_snap.user_overrides["cas_plugin"].idle_freeze_seconds == 120
+    assert after_snap.user_overrides["cas_plugin"].activation_mode == "on_demand"
 
 
 @pytest.mark.asyncio
@@ -1152,6 +1324,52 @@ async def test_internal_reload_stop_does_not_mark_manually_stopped(
     res = await PluginLifecycleService().stop_plugin("reload_stop", mark_manual_stop=False)
     assert res["success"] is True
     assert service.is_manually_stopped("reload_stop") is False
+
+
+@pytest.mark.asyncio
+async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncation_fails_closed(
+    isolated_lazy_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    _store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["flaky_wake"] = _sample_meta("flaky_wake", activation="on_demand")
+
+    service.schedule_wake(
+        "flaky_wake",
+        wake_at_epoch=1000.0,
+        wake_at_iso=datetime.fromtimestamp(1000.0, tz=timezone.utc).isoformat(),
+    )
+
+    async def _transient_fail(*_args: Any, **_kwargs: Any) -> dict[str, object]:
+        raise RuntimeError("temporary ipc glitch")
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _transient_fail,
+    )
+    res = await service.run_sweep_once(now_epoch=1000.0)
+    assert res["woken"] == []
+    # Alarm is preserved with retry backoff rather than silently dropped.
+    assert service.get_next_wake_at("flaky_wake") is not None
+
+    # Truncated source tree (> _PUSH_CAPABILITY_MAX_FILES) must fail closed.
+    big_dir = tmp_path / "big_plugin"
+    big_dir.mkdir()
+    (big_dir / "plugin.toml").write_text("[plugin]\nid = 'big_plugin'\n", encoding="utf-8")
+    for idx in range(5):
+        (big_dir / f"m{idx}.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(lazy_mod, "_PUSH_CAPABILITY_MAX_FILES", 3)
+    big_meta = {
+        **_sample_meta("big_plugin", activation="on_demand"),
+        "config_path": str(big_dir / "plugin.toml"),
+    }
+    assert "source_scan_truncated" in lazy_mod.detect_standby_blocking_capabilities("big_plugin", big_meta)
+    assert service.is_standby_for_meta("big_plugin", big_meta) is False
+
 
 
 

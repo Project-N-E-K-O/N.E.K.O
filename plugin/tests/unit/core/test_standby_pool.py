@@ -310,11 +310,11 @@ def test_standby_pool_fork_cleanup_reinitializes_held_lock() -> None:
     assert pool.has_ready_shell() is False
 
 
-def _non_reading_child_proc(child_conn: Any, stop_event: Any) -> None:
-    """Test helper subprocess that signals ready and then never reads its pipe."""
+def _non_reading_child_proc(child_conn: Any, _stop_event: Any) -> None:
+    """Test helper subprocess that ignores both pipe reads and stop_event until killed."""
     child_conn.send({"type": "STANDBY_READY", "pid": os.getpid()})
-    while not stop_event.is_set():
-        time.sleep(0.1)
+    while True:
+        time.sleep(0.5)
 
 
 @pytest.mark.asyncio
@@ -322,6 +322,7 @@ async def test_standby_pool_try_claim_terminates_stalled_full_pipe_without_block
     tmp_path: Path,
 ) -> None:
     import multiprocessing
+    import threading
 
     from plugin.core.standby_pool import _StandbyShell
 
@@ -331,6 +332,10 @@ async def test_standby_pool_try_claim_terminates_stalled_full_pipe_without_block
     proc = ctx.Process(target=_non_reading_child_proc, args=(child_conn, stop_event), daemon=True)
     proc.start()
     child_conn.close()
+    # Independent watchdog so a regression in try_claim cannot hang the test.
+    watchdog = threading.Timer(10.0, lambda: proc.kill() if proc.is_alive() else None)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         assert parent_conn.poll(10.0) is True
         ready = parent_conn.recv()
@@ -346,7 +351,6 @@ async def test_standby_pool_try_claim_terminates_stalled_full_pipe_without_block
                 pid=proc.pid,
             )
         )
-        # Send a large payload that overflows OS pipe buffers while child never reads.
         started = time.monotonic()
         claimed = await asyncio.wait_for(
             pool.try_claim(
@@ -368,6 +372,7 @@ async def test_standby_pool_try_claim_terminates_stalled_full_pipe_without_block
         proc.join(timeout=2.0)
         assert not proc.is_alive()
     finally:
+        watchdog.cancel()
         if proc.is_alive():
             proc.kill()
             proc.join(timeout=1.0)
@@ -469,6 +474,12 @@ async def test_sync_blocking_can_freeze_hook_respects_probe_timeout_and_preserve
 
     ctx = _FakeCtx()
 
+    downlink_calls: list[str] = []
+
+    async def _run_with_downlink(aw: Any, label: str) -> Any:
+        downlink_calls.append(label)
+        return await aw
+
     def _make_kernel(hook: Any) -> TenantCommandKernel:
         return TenantCommandKernel(
             plugin_id="sync_probe",
@@ -490,10 +501,18 @@ async def test_sync_blocking_can_freeze_hook_respects_probe_timeout_and_preserve
             resolve_cancel_run_id_fn=lambda _msg: None,
             resolve_trigger_task_key_fn=lambda _msg: "k",
             persist_state_fn=MagicMock(),
-            run_with_downlink_fn=MagicMock(),
+            run_with_downlink_fn=_run_with_downlink,
             handle_config_update_fn=MagicMock(),
             send_response_via_thread=False,
         )
+
+    async def _async_ok() -> dict[str, Any]:
+        return {"allow": True}
+
+    k_async = _make_kernel(_async_ok)
+    assert await k_async.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "a1", "timeout": 1.0}) is True
+    assert replies[-1]["data"]["allow"] is True
+    assert "lifecycle.can_freeze" in downlink_calls
 
     def _fast_sync() -> dict[str, Any]:
         seen_handler_ctx.append(ctx.current_handler)
@@ -504,7 +523,11 @@ async def test_sync_blocking_can_freeze_hook_respects_probe_timeout_and_preserve
     assert replies[-1]["data"]["allow"] is True
     assert seen_handler_ctx == ["lifecycle.can_freeze"]
 
+    sync_invocations = 0
+
     def _blocking_sync() -> bool:
+        nonlocal sync_invocations
+        sync_invocations += 1
         release_sync.wait(timeout=10.0)
         return True
 
@@ -512,11 +535,36 @@ async def test_sync_blocking_can_freeze_hook_respects_probe_timeout_and_preserve
     t0 = time.monotonic()
     assert await k_slow.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "s2", "timeout": 0.2}) is True
     elapsed = time.monotonic() - t0
-    release_sync.set()
     assert elapsed < 1.5
     assert replies[-1]["success"] is True
     assert replies[-1]["data"]["allow"] is False
     assert "timed out" in str(replies[-1]["data"]["reason"])
+
+    # Second probe while the first sync thread is still running must veto
+    # immediately without spawning a duplicate thread.
+    assert await k_slow.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "s3", "timeout": 0.2}) is True
+    assert replies[-1]["data"]["allow"] is False
+    assert "still running" in str(replies[-1]["data"]["reason"])
+    assert sync_invocations == 1
+
+    # Once the stuck sync probe finishes, subsequent probes run normally again.
+    release_sync.set()
+    for _ in range(50):
+        if not k_slow._sync_can_freeze_inflight.is_set():
+            break
+        await asyncio.sleep(0.02)
+    assert await k_slow.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "s4", "timeout": 1.0}) is True
+    assert replies[-1]["data"]["allow"] is True
+    assert sync_invocations == 2
+
+
+@pytest.mark.asyncio
+async def test_standby_pool_reopen_restores_warming_after_shutdown() -> None:
+    pool = StandbyShellPool(max_size=1)
+    await pool.shutdown(timeout=0.5)
+    assert pool.snapshot()["closed"] is True
+    pool.reopen()
+    assert pool.snapshot()["closed"] is False
 
 
 def test_standby_shell_runner_exits_when_parent_pid_changes() -> None:

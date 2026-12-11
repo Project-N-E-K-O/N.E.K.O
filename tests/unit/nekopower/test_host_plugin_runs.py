@@ -605,12 +605,17 @@ async def test_run_entry_applies_wake_headroom_from_server_response_and_on_deman
 
     monkeypatch.setattr(runner, "_await_completion", _spy_await)
 
-    # 1. on_demand plugin that was running at catalog snapshot time still gets wake headroom.
+    from nekopower.host.plugin_runs import run_wait_timeout
+
+    base_wait = run_wait_timeout(10.0)
+    assert base_wait is not None
+
+    # 1. on_demand plugin that was running at catalog snapshot time still gets wake headroom (+50s).
     out1 = await runner.run_entry(commission_id="c1", plugin_id="lazy_weather", entry_id="today", args={})
     assert out1.success is True
-    assert captured_timeouts[-1] is not None and captured_timeouts[-1] >= 60.0
+    assert captured_timeouts[-1] == pytest.approx(base_wait + 50.0)
 
-    # 2. Server-provided wake_headroom_seconds takes precedence even if catalog said always+running.
+    # 2. Server-provided wake_headroom_seconds (+75s) takes precedence even if catalog said always+running.
     orig_create = runner._create_run
 
     async def _create_with_headroom(body: dict[str, Any], still_wanted: Any) -> tuple[Any, Any]:
@@ -622,7 +627,7 @@ async def test_run_entry_applies_wake_headroom_from_server_response_and_on_deman
     monkeypatch.setattr(runner, "_create_run", _create_with_headroom)
     out2 = await runner.run_entry(commission_id="c1", plugin_id="eager_weather", entry_id="today", args={})
     assert out2.success is True
-    assert captured_timeouts[-1] is not None and captured_timeouts[-1] >= 85.0
+    assert captured_timeouts[-1] == pytest.approx(base_wait + 75.0)
     await runner.aclose()
 
 

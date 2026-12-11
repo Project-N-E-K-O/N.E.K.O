@@ -788,7 +788,7 @@ class PluginRunner:
                         and math.isfinite(float(server_headroom))
                         and server_headroom > 0
                     ):
-                        wait_timeout += min(305.0, float(server_headroom))
+                        wait_timeout += min(600.0, float(server_headroom))
                     elif (
                         plugin.get("status") == "standby"
                         or plugin.get("runtime_activation") == "on_demand"

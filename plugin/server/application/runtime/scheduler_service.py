@@ -687,6 +687,14 @@ class RuntimeSchedulerService:
         lazy_service = get_lazy_activation_service()
 
         async def _save_and_apply() -> tuple[Any, bool]:
+            cur_meta = await asyncio.to_thread(_get_plugin_meta_sync, plugin_id)
+            if cur_meta is None:
+                raise ServerDomainError(
+                    code="PLUGIN_NOT_FOUND",
+                    message=f"Plugin '{plugin_id}' not found",
+                    status_code=404,
+                    details={"plugin_id": plugin_id},
+                )
             prev_override = None
             was_standby_before = False
             is_running_before = False
@@ -733,24 +741,11 @@ class RuntimeSchedulerService:
 
             async def _rollback_assignment() -> None:
                 try:
-                    if prev_override is None:
-                        await self.policy_store.aset_assignment(
-                            plugin_id,
-                            target_mode="auto",
-                            pool_id=None,
-                            lock_assignment=False,
-                            activation_mode="auto",
-                            idle_freeze_seconds=None,
-                        )
-                    else:
-                        await self.policy_store.aset_assignment(
-                            plugin_id,
-                            target_mode=prev_override.target_mode,
-                            pool_id=prev_override.pool_id,
-                            lock_assignment=prev_override.lock_assignment,
-                            activation_mode=prev_override.activation_mode,
-                            idle_freeze_seconds=prev_override.idle_freeze_seconds,
-                        )
+                    await self.policy_store.arollback_assignment_if_unchanged(
+                        plugin_id,
+                        expected_current=saved_override,
+                        restore_previous=prev_override,
+                    )
                 except Exception as rollback_exc:
                     logger.warning(
                         "Failed to roll back assignment for '{}' after start failure: {}",
@@ -763,7 +758,7 @@ class RuntimeSchedulerService:
                 effective_activation, _ = await asyncio.to_thread(
                     resolve_activation_config,
                     plugin_id,
-                    meta,
+                    cur_meta,
                     policy_store=self.policy_store,
                 )
                 explicit_always_start = False
@@ -771,12 +766,16 @@ class RuntimeSchedulerService:
                     activation_mode == "always"
                     and not is_running_before
                     and not lazy_service.is_manually_stopped(plugin_id)
-                    and meta.get("source") != "project"
-                    and not (isinstance(meta.get("service"), Mapping) and meta["service"].get("enabled") is True)
-                    and meta.get("runtime_enabled") is not False
-                    and meta.get("runtime_auto_start") is True
-                    and meta.get("runtime_source_missing") is not True
-                    and meta.get("runtime_load_state") != "failed"
+                    and not state.is_plugin_frozen(plugin_id)
+                    and cur_meta.get("source") != "project"
+                    and not (
+                        isinstance(cur_meta.get("service"), Mapping)
+                        and cur_meta["service"].get("enabled") is True
+                    )
+                    and cur_meta.get("runtime_enabled") is not False
+                    and cur_meta.get("runtime_auto_start") is True
+                    and cur_meta.get("runtime_source_missing") is not True
+                    and cur_meta.get("runtime_load_state") != "failed"
                 ):
                     from plugin.server.application.plugins.consent_service import denied_plugin_ids
                     from plugin.server.infrastructure.autostart_approvals import is_autostart_approved

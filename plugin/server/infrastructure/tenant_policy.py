@@ -685,6 +685,48 @@ class TenantPolicyStore:
             lock_deadline=lock_deadline,
         )
 
+    def rollback_assignment_if_unchanged(
+        self,
+        plugin_id: str,
+        *,
+        expected_current: PluginAssignmentOverride | None,
+        restore_previous: PluginAssignmentOverride | None,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> bool:
+        """Atomically restore ``restore_previous`` only if the stored override still equals ``expected_current``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return False
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
+            def _mut(snap: TenantPolicySnapshot) -> bool:
+                current = snap.user_overrides.get(pid)
+                if current != expected_current:
+                    return False
+                if restore_previous is None:
+                    snap.user_overrides.pop(pid, None)
+                else:
+                    snap.user_overrides[pid] = copy.deepcopy(restore_previous)
+                return True
+
+            return self._mutate_policy_locked(_mut, skip_if_unchanged=True, lock_deadline=deadline)
+
+    async def arollback_assignment_if_unchanged(
+        self,
+        plugin_id: str,
+        *,
+        expected_current: PluginAssignmentOverride | None,
+        restore_previous: PluginAssignmentOverride | None,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> bool:
+        return await self._run_with_deadline(
+            self.rollback_assignment_if_unchanged,
+            plugin_id,
+            expected_current=expected_current,
+            restore_previous=restore_previous,
+            lock_deadline=lock_deadline,
+        )
+
     def get_active_demotion(
         self,
         plugin_id: str,

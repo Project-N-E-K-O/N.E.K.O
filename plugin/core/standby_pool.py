@@ -216,7 +216,16 @@ class StandbyShellPool:
         context = _select_mp_context()
         parent_conn, child_conn = context.Pipe(duplex=True)
         stop_event = context.Event()
-        parent_pid = os.getpid()
+        # Only pass os.getpid() as parent_pid under fork; under forkserver the
+        # child's actual ppid is the forkserver daemon, not this caller, and
+        # spawn/forkserver children do not inherit parent_conn so pipe EOF
+        # already detects parent death cleanly.
+        start_method = ""
+        try:
+            start_method = str(context.get_start_method() or "")
+        except Exception:
+            start_method = ""
+        parent_pid = os.getpid() if start_method == "fork" else None
         proc = context.Process(
             target=_standby_shell_runner,
             args=(child_conn, stop_event, parent_pid),
@@ -564,6 +573,11 @@ class StandbyShellPool:
             self._shells.clear()
         for shell in extra_shells:
             await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5, graceful=False)
+
+    def reopen(self) -> None:
+        """Reopen the process-wide pool after lifecycle shutdown/restart."""
+        with self._lock:
+            self._closed = False
 
     def reopen_for_tests(self) -> None:
         """Reset closed latch and counters after test teardown."""

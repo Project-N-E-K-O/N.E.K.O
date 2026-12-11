@@ -828,16 +828,14 @@ def has_active_runs_for_plugin(plugin_id: str) -> bool:
 
 
 def _resolve_standby_wake_headroom_sync(plugin_id: str) -> float | None:
-    """Return wake headroom seconds when ``plugin_id`` is standby or freezing."""
+    """Return cumulative wake headroom seconds when ``plugin_id`` is standby or freezing."""
     from plugin.server.application.runtime.lazy_activation_service import (
         get_lazy_activation_service,
-        resolve_wake_headroom_seconds,
     )
 
-    if get_lazy_activation_service().is_standby_sync(plugin_id, allow_freezing_host=True):
-        plugins_snapshot = state.get_plugins_snapshot_cached(timeout=0.5)
-        plugin_meta = plugins_snapshot.get(plugin_id) if isinstance(plugins_snapshot, dict) else None
-        return resolve_wake_headroom_seconds(plugin_meta)
+    lazy_service = get_lazy_activation_service()
+    if lazy_service.is_standby_sync(plugin_id, allow_freezing_host=True):
+        return lazy_service.resolve_cumulative_wake_headroom_sync(plugin_id)
     return None
 
 
@@ -982,6 +980,18 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
     ``RUN_STORE_MAX_COMPLETED``). ``args`` are not compared: reusing a key for
     a different call returns the earlier run.
     """
+    # Resolve standby wake headroom *before* persisting the run record so
+    # caller cancellation during the off-loop check can never leave an
+    # unexecuted queued run behind in _run_store.
+    wake_headroom: float | None = None
+    hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=0.1)
+    host_obj = hosts_snapshot.get(req.plugin_id) if isinstance(hosts_snapshot, dict) else None
+    if not _host_is_running_and_not_freezing(host_obj):
+        try:
+            wake_headroom = await asyncio.to_thread(_resolve_standby_wake_headroom_sync, req.plugin_id)
+        except Exception:
+            wake_headroom = None
+
     run_id = str(uuid.uuid4())
     now = float(time.time())
     rec = RunRecord(
@@ -1004,35 +1014,16 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
                 "create_run: idempotency key matched existing run {} (plugin={}, entry={})",
                 stored.run_id, stored.plugin_id, stored.entry_id,
             )
-            existing_headroom: float | None = None
-            if stored.status not in _TERMINAL_STATUSES:
-                hosts_snap = state.get_plugin_hosts_snapshot_cached(timeout=0.1)
-                h_obj = hosts_snap.get(stored.plugin_id) if isinstance(hosts_snap, dict) else None
-                if not _host_is_running_and_not_freezing(h_obj):
-                    try:
-                        existing_headroom = await asyncio.to_thread(
-                            _resolve_standby_wake_headroom_sync,
-                            stored.plugin_id,
-                        )
-                    except Exception:
-                        existing_headroom = None
             return RunCreateResponse(
                 run_id=stored.run_id,
                 status=stored.status,
-                wake_headroom_seconds=existing_headroom,
+                wake_headroom_seconds=(
+                    wake_headroom if stored.status not in _TERMINAL_STATUSES else None
+                ),
             )
     else:
         _run_store.create(rec)
     _emit_runs("add", rec)
-
-    wake_headroom: float | None = None
-    hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=0.1)
-    host_obj = hosts_snapshot.get(req.plugin_id) if isinstance(hosts_snapshot, dict) else None
-    if not _host_is_running_and_not_freezing(host_obj):
-        try:
-            wake_headroom = await asyncio.to_thread(_resolve_standby_wake_headroom_sync, req.plugin_id)
-        except Exception:
-            wake_headroom = None
 
     task = asyncio.create_task(
         _execute_run_guarded(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import inspect
 import math
 import re
@@ -1239,6 +1240,10 @@ async def _start_host_with_timeout(
 # Env: NEKO_PLUGIN_RELOAD_ALL_BUDGET
 
 _RELOAD_ALL_BUDGET_SECONDS = env_seconds("NEKO_PLUGIN_RELOAD_ALL_BUDGET", 20.0)
+_SUPPRESS_MANUAL_STOP: ContextVar[bool] = ContextVar(
+    "plugin_suppress_manual_stop",
+    default=False,
+)
 
 
 class PluginLifecycleService:
@@ -1285,6 +1290,37 @@ class PluginLifecycleService:
                 status_code=409,
                 plugin_id=plugin_id,
                 error_type="PluginManuallyStopped",
+            )
+        from plugin.server.application.plugins.consent_service import denied_plugin_ids
+
+        if plugin_id in await asyncio.to_thread(denied_plugin_ids, (plugin_id,)):
+            raise _to_domain_error(
+                code="PLUGIN_CONSENT_DENIED",
+                message=f"Plugin '{plugin_id}' consent is denied and cannot be lazily woken",
+                status_code=403,
+                plugin_id=plugin_id,
+                error_type="PluginConsentDenied",
+            )
+        existing_host = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
+        if isinstance(existing_host, PluginHostContract) and existing_host.is_alive():
+            if not bool(getattr(existing_host, "is_freezing", False)):
+                return await self.start_plugin(
+                    plugin_id,
+                    restore_state,
+                    refresh_registry=refresh_registry,
+                )
+        still_standby = await asyncio.to_thread(
+            lazy_service.is_standby_sync,
+            plugin_id,
+            allow_freezing_host=True,
+        )
+        if not still_standby:
+            raise _to_domain_error(
+                code="PLUGIN_NOT_STANDBY",
+                message=f"Plugin '{plugin_id}' is no longer eligible for standby wake",
+                status_code=409,
+                plugin_id=plugin_id,
+                error_type="PluginNotStandby",
             )
         return await self.start_plugin(
             plugin_id,
@@ -2196,7 +2232,7 @@ class PluginLifecycleService:
 
             lazy_service = get_lazy_activation_service()
             if await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id):
-                if mark_manual_stop:
+                if mark_manual_stop and not _SUPPRESS_MANUAL_STOP.get():
                     lazy_service.mark_manually_stopped(plugin_id)
                 _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
                 standby_response: dict[str, object] = {
@@ -2322,7 +2358,7 @@ class PluginLifecycleService:
                     type(exc).__name__,
                     str(exc),
                 )
-            if mark_manual_stop:
+            if mark_manual_stop and not _SUPPRESS_MANUAL_STOP.get():
                 from plugin.server.application.runtime.lazy_activation_service import (
                     get_lazy_activation_service,
                 )
@@ -2593,11 +2629,14 @@ class PluginLifecycleService:
                     "message": f"Plugin is no longer hosted in pool '{only_if_in_pool}'",
                 }
         if is_running:
+            suppress_token = _SUPPRESS_MANUAL_STOP.set(True)
             try:
-                await self.stop_plugin(plugin_id, mark_manual_stop=False)
+                await self.stop_plugin(plugin_id)
             except ServerDomainError as error:
                 if error.status_code != 404:
                     raise
+            finally:
+                _SUPPRESS_MANUAL_STOP.reset(suppress_token)
         elif only_if_running and not plugin_needs_hot_reload_recovery(plugin_id):
             # Rechecking finds the plugin already stopped (the user clicked Stop after the watcher's unlocked check):
             # do not start it or persist autostart intent. Return skipped so the caller knows this pass did nothing.
@@ -2881,8 +2920,9 @@ class PluginLifecycleService:
     async def _safe_stop_for_reload(
         self, plugin_id: str, *, stop_deadline: float | None = None,
     ) -> _ReloadOutcome:
+        suppress_token = _SUPPRESS_MANUAL_STOP.set(True)
         try:
-            await self.stop_plugin(plugin_id, stop_deadline=stop_deadline, mark_manual_stop=False)
+            await self.stop_plugin(plugin_id, stop_deadline=stop_deadline)
             return _ReloadOutcome(plugin_id=plugin_id, success=True)
         except PluginOperationBusy as error:
             return _ReloadOutcome(plugin_id=plugin_id, success=False, error=str(error))
@@ -2890,6 +2930,8 @@ class PluginLifecycleService:
             if error.status_code == 404:
                 return _ReloadOutcome(plugin_id=plugin_id, success=True)
             return _ReloadOutcome(plugin_id=plugin_id, success=False, error=error.message)
+        finally:
+            _SUPPRESS_MANUAL_STOP.reset(suppress_token)
 
     async def _safe_start_for_reload(
         self, plugin_id: str, *, start_deadline: float | None = None

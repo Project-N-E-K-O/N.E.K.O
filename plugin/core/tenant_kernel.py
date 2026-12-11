@@ -482,6 +482,7 @@ class TenantCommandKernel:
         self._log_prefix = log_prefix
         self.unreported_exit_reason: str | None = None
         self.pending_rollback_future: Any | None = None
+        self._sync_can_freeze_inflight = threading.Event()
 
     def _exec_scope(self) -> AbstractContextManager[Any]:
         return self._execution_scope_fn() if self._execution_scope_fn is not None else nullcontext()
@@ -727,7 +728,9 @@ class TenantCommandKernel:
                                     with self._sync_scope("lifecycle.can_freeze"):
                                         coro = can_freeze_fn()
                                     if inspect.isawaitable(coro):
-                                        return await coro
+                                        return await self._run_with_downlink_fn(
+                                            coro, "lifecycle.can_freeze"
+                                        )
                                     return coro
 
                         probe_task: asyncio.Task[Any] = asyncio.create_task(_run_async_can_freeze())
@@ -740,11 +743,17 @@ class TenantCommandKernel:
                         else:
                             raw_res = outcome
                             probe_timed_out = False
+                    elif self._sync_can_freeze_inflight.is_set():
+                        decision["allow"] = False
+                        decision["reason"] = "previous synchronous can_freeze probe is still running"
+                        raw_res = None
+                        probe_timed_out = True
                     else:
                         async def _run_sync_can_freeze() -> Any:
                             loop = asyncio.get_running_loop()
                             fut: asyncio.Future[Any] = loop.create_future()
                             copied_ctx = contextvars.copy_context()
+                            self._sync_can_freeze_inflight.set()
 
                             def _worker() -> None:
                                 try:
@@ -766,26 +775,31 @@ class TenantCommandKernel:
                                     if fut.done() or loop.is_closed():
                                         if inspect.iscoroutine(val):
                                             val.close()
-                                        return
+                                    else:
+                                        def _resolve(v: Any = val) -> None:
+                                            if fut.done():
+                                                if inspect.iscoroutine(v):
+                                                    v.close()
+                                            else:
+                                                fut.set_result(v)
 
-                                    def _resolve(v: Any = val) -> None:
-                                        if fut.done():
-                                            if inspect.iscoroutine(v):
-                                                v.close()
-                                        else:
-                                            fut.set_result(v)
+                                        try:
+                                            loop.call_soon_threadsafe(_resolve)
+                                        except RuntimeError:
+                                            if inspect.iscoroutine(val):
+                                                val.close()
+                                finally:
+                                    self._sync_can_freeze_inflight.clear()
 
-                                    try:
-                                        loop.call_soon_threadsafe(_resolve)
-                                    except RuntimeError:
-                                        if inspect.iscoroutine(val):
-                                            val.close()
-
-                            threading.Thread(
-                                target=_worker,
-                                name=f"can-freeze-{self.plugin_id}",
-                                daemon=True,
-                            ).start()
+                            try:
+                                threading.Thread(
+                                    target=_worker,
+                                    name=f"can-freeze-{self.plugin_id}",
+                                    daemon=True,
+                                ).start()
+                            except BaseException:
+                                self._sync_can_freeze_inflight.clear()
+                                raise
                             return await fut
 
                         sync_task: asyncio.Task[Any] = asyncio.create_task(_run_sync_can_freeze())
@@ -808,7 +822,9 @@ class TenantCommandKernel:
                                 async def _run_returned_awaitable(awaitable_obj: Any = outcome) -> Any:
                                     with self._exec_scope():
                                         with self.ctx._handler_scope("lifecycle.can_freeze"):
-                                            return await awaitable_obj
+                                            return await self._run_with_downlink_fn(
+                                                awaitable_obj, "lifecycle.can_freeze"
+                                            )
 
                                 await_task: asyncio.Task[Any] = asyncio.create_task(_run_returned_awaitable())
                                 completed2, outcome2 = await self._await_within_budget_fn(await_task, remaining)

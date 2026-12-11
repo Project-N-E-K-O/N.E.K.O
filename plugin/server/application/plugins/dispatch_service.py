@@ -246,12 +246,20 @@ class PluginDispatchService:
                     reason=f"custom_event:{event_type}:{event_id}",
                 )
                 host = await asyncio.to_thread(_resolve_host, to_plugin, force_refresh=True)
-                return await host.trigger_custom_event(
-                    event_type=event_type,
-                    event_id=event_id,
-                    args=normalized_args,
-                    timeout=timeout,
-                )
+                try:
+                    return await host.trigger_custom_event(
+                        event_type=event_type,
+                        event_id=event_id,
+                        args=normalized_args,
+                        timeout=timeout,
+                    )
+                except HostFreezingError as retry_exc:
+                    raise ServerDomainError(
+                        code="PLUGIN_NOT_READY",
+                        message=f"Plugin '{to_plugin}' is freezing into standby; please retry",
+                        status_code=409,
+                        details={"plugin_id": to_plugin, "retriable": True},
+                    ) from retry_exc
         except ServerDomainError:
             raise
         except RpcClosedError as exc:

@@ -728,10 +728,12 @@ class ServerLifecycleService:
 
         self._install_shared_host_migration_handler()
 
+        from plugin.core.standby_pool import get_standby_shell_pool
         from plugin.server.application.runtime.lazy_activation_service import (
             get_lazy_activation_service,
         )
 
+        get_standby_shell_pool().reopen()
         get_lazy_activation_service().reset_session_state()
 
         await self._refresh_registry_and_start_autostart_plugins()
