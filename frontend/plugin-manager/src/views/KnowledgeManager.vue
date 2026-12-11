@@ -491,17 +491,20 @@ async function retryJob(job: KnowledgePackJob) {
   try {
     // Only terminal tasks reach this action; busy work stays in its original queue.
     const response = await knowledgeApi.retryPackJob({ job_id: job.job_id })
+    const retryId = response.job_id
     // Only a replacement task supersedes this row.
-    if (response.job_id && response.job_id !== job.job_id) retriedJobs.add(job.job_id)
+    if (retryId && retryId !== job.job_id) retriedJobs.add(job.job_id)
     else if (response.unchanged) ElMessage.info(t('knowledge.importUnchanged', { name: response.pack_id || job.pack_id }))
     jobsGate.invalidate()
-    // Show the admitted retry immediately, before the follow-up list is available.
-    if (response.job_id && !packJobs.value.some(item => item.job_id === response.job_id)) {
-      // Admission may already finish with an actionable error before polling catches up.
-      const retry = { ...job, ...response, job_id: response.job_id, reason: response.reason ?? '' }
+    const index = retryId ? packJobs.value.findIndex(item => item.job_id === retryId) : -1
+    // Show the retry response while the list refresh is pending or unavailable.
+    if (retryId && (index === -1 || retryId === job.job_id)) {
+      const retry = { ...job, ...response, job_id: retryId, reason: response.reason ?? '' }
       unconfirmedJobs.set(retry.job_id, retry)
       lastJobStates.set(retry.job_id, retry.state)
-      packJobs.value = [retry, ...packJobs.value]
+      packJobs.value = index === -1
+        ? [retry, ...packJobs.value]
+        : packJobs.value.map((item, position) => position === index ? retry : item)
     }
     refreshAfterMutation()
   } catch (error) {

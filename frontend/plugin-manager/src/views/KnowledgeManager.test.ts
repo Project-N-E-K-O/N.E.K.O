@@ -535,7 +535,11 @@ describe('KnowledgeManager overview', () => {
     expect(api.retryPackJob).toHaveBeenLastCalledWith({ job_id: 'cancelled-1' })
   })
 
-  it.each(['retry', 'discard'])('shows the original ZIP recovered during %s', async action => {
+  it.each([
+    { action: 'retry', listFails: false },
+    { action: 'retry', listFails: true },
+    { action: 'discard', listFails: false },
+  ])('shows the original ZIP recovered during $action when listFails=$listFails', async ({ action, listFails }) => {
     const failed = { ...job('failed'), kind: 'pack_export', reason: 'process_interrupted' }
     const digest = 'f'.repeat(64)
     const recovered: KnowledgePackJob = {
@@ -546,7 +550,8 @@ describe('KnowledgeManager overview', () => {
     api.packJobs.mockResolvedValue({ ok: true, jobs: [failed] })
     const request = action === 'retry' ? api.retryPackJob : api.discardPackJob
     request.mockImplementationOnce(async () => {
-      api.packJobs.mockResolvedValue({ ok: true, jobs: [recovered] })
+      if (listFails) api.packJobs.mockRejectedValueOnce(new KnowledgeApiError('knowledge_timeout'))
+      else api.packJobs.mockResolvedValue({ ok: true, jobs: [recovered] })
       if (action === 'discard') throw new KnowledgeApiError()
       return { ok: true, ...recovered }
     })
