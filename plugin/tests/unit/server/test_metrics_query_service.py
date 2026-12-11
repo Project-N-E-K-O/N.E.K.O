@@ -169,7 +169,14 @@ def _run_collector_ticks(
 
     monkeypatch.setattr(metrics_module, "PSUTIL_AVAILABLE", True)
 
-    def _fake_collect(plugin_id: str, host: object, _ps_processes: object = None) -> PluginMetrics | None:
+    def _fake_collect(
+        plugin_id: str,
+        host: object,
+        _ps_processes: object = None,
+        *,
+        round_pid_samples: object = None,
+    ) -> PluginMetrics | None:
+        del round_pid_samples
         process = getattr(host, "process", None)
         if process is None or not process.is_alive():
             return None
@@ -297,7 +304,14 @@ def test_failed_sample_keeps_last_metrics_for_a_live_process(monkeypatch: pytest
         [{"a": _FakeHost(1), "b": _FakeHost(2)}],
     )
 
-    def _fail_b(plugin_id: str, host: object, _ps_processes: object = None) -> PluginMetrics | None:
+    def _fail_b(
+        plugin_id: str,
+        host: object,
+        _ps_processes: object = None,
+        *,
+        round_pid_samples: object = None,
+    ) -> PluginMetrics | None:
+        del round_pid_samples
         if plugin_id == "b":
             return None
         process = getattr(host, "process", None)
@@ -325,7 +339,14 @@ def test_failed_sample_after_restart_drops_the_previous_process_metrics(
     collector = MetricsCollector()
     _run_collector_ticks(monkeypatch, collector, [{"a": _FakeHost(1), "b": _FakeHost(2)}])
 
-    def _fail_b(plugin_id: str, host: object, _ps_processes: object = None) -> PluginMetrics | None:
+    def _fail_b(
+        plugin_id: str,
+        host: object,
+        _ps_processes: object = None,
+        *,
+        round_pid_samples: object = None,
+    ) -> PluginMetrics | None:
+        del round_pid_samples
         if plugin_id == "b":
             return None
         process = getattr(host, "process", None)

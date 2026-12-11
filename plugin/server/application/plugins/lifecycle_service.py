@@ -10,11 +10,9 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
     import tomli as tomllib  # type: ignore[no-redef]
 from collections.abc import Mapping, Sequence
-from contextvars import ContextVar, Token
 from functools import partial
 from dataclasses import dataclass
 from pathlib import Path
-from types import TracebackType
 from typing import Any, Protocol, runtime_checkable
 
 from fastapi import HTTPException
@@ -1225,41 +1223,6 @@ async def _start_host_with_timeout(
 _RELOAD_ALL_BUDGET_SECONDS = env_seconds("NEKO_PLUGIN_RELOAD_ALL_BUDGET", 20.0)
 
 
-_RELOAD_SETTLED_OUTCOME: ContextVar[dict[str, Any] | None] = ContextVar(
-    "plugin_reload_settled_outcome", default=None
-)
-
-
-class capture_reload_settled_outcome:
-    """Capture a reload result settled under ``plugin_operation_lock`` even when caller-cancelled.
-
-    Implemented as a plain class rather than ``@contextmanager`` so
-    ``ServerDomainError`` (which forbids ``__traceback__`` assignment) propagates untouched.
-    """
-
-    __slots__ = ("_sink", "_token")
-
-    def __init__(self, sink: dict[str, Any]) -> None:
-        self._sink = sink
-        self._token: Token[dict[str, Any] | None] | None = None
-
-    def __enter__(self) -> dict[str, Any]:
-        self._token = _RELOAD_SETTLED_OUTCOME.set(self._sink)
-        return self._sink
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> bool:
-        del exc_type, exc, tb
-        if self._token is not None:
-            _RELOAD_SETTLED_OUTCOME.reset(self._token)
-            self._token = None
-        return False
-
-
 class PluginLifecycleService:
     @serialized_plugin_operation
     async def start_plugin(
@@ -2453,17 +2416,13 @@ class PluginLifecycleService:
         recovery callbacks: skips reloading if the faulting host instance has
         already been replaced before the recovery callback acquired the lock.
         """
-        result = await self._reload_plugin_locked(
+        return await self._reload_plugin_locked(
             plugin_id,
             only_if_running=only_if_running,
             skip_in_development=skip_in_development,
             only_if_in_pool=only_if_in_pool,
             expected_host_instance_id=expected_host_instance_id,
         )
-        sink = _RELOAD_SETTLED_OUTCOME.get()
-        if sink is not None:
-            sink["result"] = result
-        return result
 
     async def _reload_plugin_locked(
         self,

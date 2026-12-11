@@ -168,14 +168,8 @@ def _tenant_execution_scope(
 class _TenantTrackingThreadPoolExecutor(_ContextCopyingThreadPoolExecutor):
     """Context-copying default executor that tracks in-flight synchronous jobs per tenant."""
 
-    def __init__(
-        self,
-        *args: Any,
-        owner_resolver: Callable[[Any, tuple[Any, ...]], str | None] | None = None,
-        **kwargs: Any,
-    ) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._owner_resolver = owner_resolver
         self._jobs_lock = threading.Lock()
         self._active_jobs: dict[str, dict[int, tuple[concurrent.futures.Future[Any], str]]] = {}
         self._job_seq = 0
@@ -183,8 +177,6 @@ class _TenantTrackingThreadPoolExecutor(_ContextCopyingThreadPoolExecutor):
     @system_audit.pass_through
     def submit(self, fn, /, *args, **kwargs):
         owner = _ACTIVE_TENANT_ID.get()
-        if not owner and self._owner_resolver is not None:
-            owner = self._owner_resolver(fn, args)
         if not owner:
             return super().submit(fn, *args, **kwargs)
         ctx = contextvars.copy_context()
@@ -448,12 +440,11 @@ async def _drive_timed_coro(
         cold_start_gen=cold_start_gen,
         host_instance_id=resolved_host_id,
     )
-    eff_watcher_gen = watcher_gen
-    if eff_watcher_gen is None:
-        if tenant is not None and tenant.watcher_gen > 0:
-            eff_watcher_gen = tenant.watcher_gen
-        else:
-            eff_watcher_gen = worker._active_watcher_gens.get(plugin_id)
+    eff_watcher_gen = (
+        watcher_gen
+        if watcher_gen is not None
+        else (tenant.watcher_gen if tenant is not None and tenant.watcher_gen > 0 else None)
+    )
     try:
         with _tenant_execution_scope(plugin_id, service_name, watcher_gen=eff_watcher_gen):
             return await timed
@@ -513,7 +504,6 @@ class _SharedPluginTenant:
     startup_task: asyncio.Task[Any] | None = None
     startup_send_lock: threading.Lock = field(default_factory=threading.Lock)
     startup_send_cancelled: bool = False
-    startup_send_waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
     stop_requested: bool = False
     unloading: bool = False
     cleanup_done: bool = False
@@ -612,17 +602,9 @@ class _SharedWorkerRuntime:
         self._unreported_exits: dict[str, dict[str, Any]] = {}
         self._load_gen: dict[str, int] = {}
         self._loading_tasks: dict[str, tuple[int, asyncio.Task[Any]]] = {}
-        self._cancelled_load_gens: dict[str, int] = {}
         self._unloading_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
-        self._completed_unload_results: dict[str, tuple[int, dict[str, Any]]] = {}
-        self._provisional_bg_tasks: dict[str, tuple[int, weakref.WeakSet[asyncio.Task[Any]]]] = {}
-        self._provisional_service_names: dict[str, tuple[int, str]] = {}
-        self._active_watcher_gens: dict[str, int] = {}
         self._cold_start_gens: dict[str, int] = {}
         self._internal_task_coros: set[int] = set()
-        self._task_cleanup_owners: weakref.WeakKeyDictionary[asyncio.Task[Any], str] = (
-            weakref.WeakKeyDictionary()
-        )
         self._reserved_package_keys: dict[str, str] = {}
 
     def install_shared_executor(
@@ -633,7 +615,6 @@ class _SharedWorkerRuntime:
         executor = _TenantTrackingThreadPoolExecutor(
             thread_name_prefix="neko-shared-exec",
             initializer=self.multi_auditor.register_host_thread,
-            owner_resolver=self._resolve_executor_cleanup_owner,
         )
         self._shared_executor = executor
         self.multi_auditor.register_shared_executor(executor)
@@ -654,44 +635,21 @@ class _SharedWorkerRuntime:
                 register_host_exec(executor)
         return self._control_reply_executor
 
-    def _clear_provisional_tracking(self, plugin_id: str, load_gen: int) -> None:
-        cur_tasks = self._provisional_bg_tasks.get(plugin_id)
-        if cur_tasks is not None and cur_tasks[0] == load_gen:
-            self._provisional_bg_tasks.pop(plugin_id, None)
-        cur_svc = self._provisional_service_names.get(plugin_id)
-        if cur_svc is not None and cur_svc[0] == load_gen:
-            self._provisional_service_names.pop(plugin_id, None)
-
     async def _cancel_and_drain_tasks(
         self,
         initial_tasks: Sequence[asyncio.Task[Any]],
         *,
         tracked_set: weakref.WeakSet[asyncio.Task[Any]] | None,
         deadline: float,
-        max_rounds: int = 16,
+        max_rounds: int = 8,
     ) -> int:
-        """Cancel ``initial_tasks`` and any child tasks registered in ``tracked_set`` until drained or budget expires.
-
-        Keeps scanning ``tracked_set`` across cancellation rounds so tasks spawned
-        in ``finally`` / ``CancelledError`` handlers cannot escape cleanup.
-        """
+        """Cancel ``initial_tasks`` and any child tasks registered in ``tracked_set`` until drained or budget expires."""
         current = asyncio.current_task()
-        seen: set[asyncio.Task[Any]] = set()
-        for t in initial_tasks:
-            if t is not current and not t.done():
-                seen.add(t)
-        if tracked_set is not None:
-            for t in list(tracked_set):
-                if t is not current and not t.done():
-                    seen.add(t)
+        seen: set[asyncio.Task[Any]] = {t for t in initial_tasks if t is not current and not t.done()}
 
-        rounds = 0
-        while rounds < max_rounds:
-            rounds += 1
+        for _ in range(max_rounds):
             if tracked_set is not None:
-                for t in list(tracked_set):
-                    if t is not current and not t.done():
-                        seen.add(t)
+                seen.update(t for t in list(tracked_set) if t is not current and not t.done())
             pending = [t for t in seen if not t.done()]
             if not pending:
                 break
@@ -701,12 +659,6 @@ class _SharedWorkerRuntime:
             if remaining <= 0:
                 break
             await asyncio.wait(pending, timeout=remaining)
-            if tracked_set is not None:
-                for t in list(tracked_set):
-                    if t is not current and not t.done():
-                        seen.add(t)
-            if not any(not t.done() for t in seen):
-                break
             if time.monotonic() >= deadline:
                 break
 
@@ -720,32 +672,18 @@ class _SharedWorkerRuntime:
     def _run_tenant_watcher_callback(self, owner: str, fn: Callable[[], None]) -> None:
         """Execute a cross-tenant watcher notification inside ``owner``'s tenant scope."""
         tenant = self.tenants.get(owner)
-        if tenant is not None:
-            with _tenant_execution_scope(
-                tenant.plugin_id,
-                tenant.service_name,
-                watcher_gen=tenant.watcher_gen or None,
-            ):
-                with self._sync_owner_scope(tenant.plugin_id, "watcher.callback"):
-                    fn()
+        if tenant is None:
             return
-        prov_svc = self._provisional_service_names.get(owner)
-        if prov_svc is not None:
-            with _tenant_execution_scope(
-                owner,
-                prov_svc[1],
-                cold_start=True,
-                watcher_gen=self._active_watcher_gens.get(owner),
-            ):
-                with self._sync_owner_scope(owner, "watcher.callback", cold_start=True):
-                    fn()
+        with _tenant_execution_scope(
+            tenant.plugin_id,
+            tenant.service_name,
+            watcher_gen=tenant.watcher_gen or None,
+        ):
+            with self._sync_owner_scope(tenant.plugin_id, "watcher.callback"):
+                fn()
 
     def _create_internal_task(self, coro: Any, *, name: str) -> asyncio.Task[Any]:
-        """Spawn a worker-internal task excluded from tenant wrapping and bg_tasks tracking.
-
-        Python 3.11's ``BaseEventLoop.create_task`` sets the task name *after* calling
-        the task factory, so internal tasks cannot be identified via ``kwargs['name']``.
-        """
+        """Spawn a worker-internal task excluded from tenant wrapping and bg_tasks tracking."""
         coro_id = id(coro)
         self._internal_task_coros.add(coro_id)
         try:
@@ -753,88 +691,8 @@ class _SharedWorkerRuntime:
         finally:
             self._internal_task_coros.discard(coro_id)
 
-    def _direct_plugin_caller_id(self) -> str | None:
-        """Return ``plugin_id`` if the immediate caller outside ``asyncio`` is plugin code.
-
-        Preserves cleanup ownership when plugin code passes an explicit empty
-        ``context=contextvars.Context()`` (or runs inside ``Context().run(...)``)
-        without claiming tasks spawned intentionally by host code or shared async
-        libraries with a clean context.
-        """
-        try:
-            frame = sys._getframe(1)
-        except (AttributeError, ValueError):
-            return None
-        own_globals = globals()
-        for _ in range(32):
-            if frame is None:
-                return None
-            if frame.f_globals is own_globals:
-                frame = frame.f_back
-                continue
-            mod_name = frame.f_globals.get("__name__") or ""
-            if isinstance(mod_name, str) and (
-                mod_name in {"asyncio", "concurrent.futures"}
-                or mod_name.startswith(("asyncio.", "concurrent.futures."))
-            ):
-                frame = frame.f_back
-                continue
-            matched = self.multi_auditor.match_plugin_frame(frame)
-            return matched if isinstance(matched, str) and matched else None
-        return None
-
-    def _current_task_cleanup_owner(self) -> str | None:
-        try:
-            task = asyncio.current_task()
-        except RuntimeError:
-            return None
-        if task is None:
-            return None
-        return self._task_cleanup_owners.get(task)
-
-    def _match_plugin_callable_id(self, fn: Any, args: tuple[Any, ...]) -> str | None:
-        """Return ``plugin_id`` if an executor target callable is defined in a plugin directory."""
-        matcher = getattr(self.multi_auditor, "match_plugin_callable", None)
-        if not callable(matcher):
-            return None
-        target = fn
-        if (
-            getattr(fn, "__name__", "") == "run"
-            and isinstance(getattr(fn, "__self__", None), contextvars.Context)
-            and args
-        ):
-            target = args[0]
-        matched = matcher(target)
-        return matched if isinstance(matched, str) and matched else None
-
-    def _resolve_executor_cleanup_owner(
-        self,
-        fn: Any,
-        args: tuple[Any, ...],
-    ) -> str | None:
-        """Infer cleanup ownership for clean-context executor jobs without altering ContextVars."""
-        return (
-            self._current_task_cleanup_owner()
-            or self._direct_plugin_caller_id()
-            or self._match_plugin_callable_id(fn, args)
-        )
-
-    def _match_plugin_coroutine_id(self, coro: Any) -> str | None:
-        """Return ``plugin_id`` when ``coro`` itself is defined in a registered plugin directory.
-
-        Preserves unload cleanup ownership for deferred plugin tasks such as
-        ``loop.call_soon(asyncio.create_task, background(), context=contextvars.Context())``
-        where neither the active context nor the asyncio callback stack carries a
-        plugin frame, while keeping the task's explicit execution context intact.
-        """
-        matcher = getattr(self.multi_auditor, "match_plugin_coroutine", None)
-        if not callable(matcher):
-            return None
-        matched = matcher(coro)
-        return matched if isinstance(matched, str) and matched else None
-
     def install_task_factory(self, loop: asyncio.AbstractEventLoop) -> None:
-        """Tag and instrument any task spawned for a tenant context (honoring explicit ``context=``)."""
+        """Tag and instrument any task spawned inside a tenant execution context."""
 
         def _factory(
             target_loop: asyncio.AbstractEventLoop,
@@ -850,73 +708,30 @@ class _SharedWorkerRuntime:
                 cold_start_active = bool(_ACTIVE_COLD_START.get())
             is_internal = id(coro) in self._internal_task_coros
             tenant = self.tenants.get(exec_tenant_id) if exec_tenant_id else None
-            provisional_entry = (
-                self._provisional_bg_tasks.get(exec_tenant_id)
-                if tenant is None and exec_tenant_id
-                else None
-            )
-            provisional_tasks = provisional_entry[1] if provisional_entry is not None else None
-            if tenant is not None:
-                service_name: str | None = tenant.service_name
-                watcher_gen: int | None = tenant.watcher_gen or None
-            elif exec_tenant_id:
-                prov_svc = self._provisional_service_names.get(exec_tenant_id)
-                service_name = prov_svc[1] if prov_svc is not None else None
-                watcher_gen = self._active_watcher_gens.get(exec_tenant_id)
-            else:
-                service_name = None
-                watcher_gen = None
             if (
                 exec_tenant_id
-                and (tenant is not None or provisional_tasks is not None)
-                and service_name
+                and tenant is not None
                 and not is_internal
                 and not isinstance(coro, _TimedTenantCoroutine)
             ):
                 handler_name = getattr(coro, "__qualname__", None) or getattr(coro, "__name__", "task")
                 if handler_name != "_drive_timed_coro" and not str(handler_name).endswith("._pump"):
-                    # Bind spawned startup tasks to the current cold-start load generation
-                    # so protection ends automatically once startup completes.
                     active_cs_gen = (
-                        self._cold_start_gens.get(exec_tenant_id)
-                        if cold_start_active
-                        else None
+                        self._cold_start_gens.get(exec_tenant_id) if cold_start_active else None
                     )
                     coro = _drive_timed_coro(
                         coro,
                         exec_tenant_id,
-                        service_name,
+                        tenant.service_name,
                         str(handler_name),
                         self,
                         cold_start=False,
                         cold_start_gen=active_cs_gen,
-                        watcher_gen=watcher_gen,
+                        watcher_gen=tenant.watcher_gen or None,
                     )
             task = asyncio.Task(coro, loop=target_loop, **kwargs)
-            if not is_internal:
-                cleanup_tenant_id = (
-                    exec_tenant_id
-                    or (self._current_task_cleanup_owner() if explicit_ctx is None else None)
-                    or self._direct_plugin_caller_id()
-                    or self._match_plugin_coroutine_id(coro)
-                )
-                if cleanup_tenant_id:
-                    self._task_cleanup_owners[task] = cleanup_tenant_id
-                    cleanup_tenant = (
-                        tenant
-                        if cleanup_tenant_id == exec_tenant_id
-                        else self.tenants.get(cleanup_tenant_id)
-                    )
-                    if cleanup_tenant is not None:
-                        cleanup_tenant.bg_tasks.add(task)
-                    else:
-                        cleanup_prov = (
-                            provisional_entry
-                            if cleanup_tenant_id == exec_tenant_id
-                            else self._provisional_bg_tasks.get(cleanup_tenant_id)
-                        )
-                        if cleanup_prov is not None:
-                            cleanup_prov[1].add(task)
+            if not is_internal and tenant is not None:
+                tenant.bg_tasks.add(task)
             return task
 
         loop.set_task_factory(_factory)
@@ -1140,18 +955,13 @@ class _SharedWorkerRuntime:
     # ── Tenant loading / lifecycle ──────────────────────────────────
 
     def _is_tenant_startup_cancelled(self, tenant: _SharedPluginTenant, load_gen: int) -> bool:
+        del load_gen
         return (
             tenant.startup_send_cancelled
             or self._shutdown_requested
-            or self._cancelled_load_gens.get(tenant.plugin_id, 0) >= load_gen
             or tenant.unloading
             or self.tenants.get(tenant.plugin_id) is not tenant
         )
-
-    def _fence_tenant_startup_send(self, tenant: _SharedPluginTenant) -> None:
-        """Synchronously fence any in-flight startup sender thread for ``tenant``."""
-        with tenant.startup_send_lock:
-            tenant.startup_send_cancelled = True
 
     def _send_tenant_startup_result(
         self,
@@ -1170,25 +980,15 @@ class _SharedWorkerRuntime:
             fallback_fingerprint=startup_config_fingerprint,
         )
         payload["data"]["pool_id"] = self.pool_id
-        try:
-            with tenant.startup_send_lock:
-                if self._is_tenant_startup_cancelled(tenant, load_gen):
-                    return False
-                try:
-                    tenant.res_sender.put(payload, timeout=10.0)
-                    return True
-                except Exception:
-                    tenant.logger.exception("[SharedWorker] Failed to send startup result")
-                    return False
-        finally:
-            waiter = tenant.startup_send_waiter
-            if waiter is not None:
-                w_loop, w_ev = waiter
-                if not w_loop.is_closed() and w_loop.is_running():
-                    try:
-                        w_loop.call_soon_threadsafe(w_ev.set)
-                    except RuntimeError:
-                        pass
+        with tenant.startup_send_lock:
+            if self._is_tenant_startup_cancelled(tenant, load_gen):
+                return False
+            try:
+                tenant.res_sender.put(payload, timeout=10.0)
+                return True
+            except Exception:
+                tenant.logger.exception("[SharedWorker] Failed to send startup result")
+                return False
 
     async def _run_tenant_with_downlink(
         self,
@@ -1223,6 +1023,7 @@ class _SharedWorkerRuntime:
             handler_name,
             self,
             cold_start=cold_start,
+            watcher_gen=tenant.watcher_gen or None,
             host_instance_id=tenant.host_instance_id,
         )
         try:
@@ -1293,16 +1094,6 @@ class _SharedWorkerRuntime:
                         f"roommate '{existing_pid}' in pool '{self.pool_id}'"
                     ),
                 }
-        for existing_pid, (_gen, prov_svc) in self._provisional_service_names.items():
-            if existing_pid != plugin_id and prov_svc == service_name:
-                return {
-                    "success": False,
-                    "error_code": "log_namespace_collision",
-                    "error": (
-                        f"Plugin '{plugin_id}' log namespace '{service_name}' collides with loading "
-                        f"roommate '{existing_pid}' in pool '{self.pool_id}'"
-                    ),
-                }
         try:
             entry_point = normalize_plugin_entry_point(
                 entry_point,
@@ -1362,36 +1153,12 @@ class _SharedWorkerRuntime:
         load_gen = self._load_gen.get(plugin_id, 0) + 1
         self._load_gen[plugin_id] = load_gen
         watcher_gen = allocate_watcher_generation()
-        self._active_watcher_gens[plugin_id] = watcher_gen
-        self._completed_unload_results.pop(plugin_id, None)
         current_task = asyncio.current_task()
         if current_task is not None:
             self._loading_tasks[plugin_id] = (load_gen, current_task)
-
-        def _load_is_cancelled(cur_tenant: _SharedPluginTenant | None = None) -> bool:
-            if self._shutdown_requested or self._cancelled_load_gens.get(plugin_id, 0) >= load_gen:
-                return True
-            if cur_tenant is not None and (cur_tenant.unloading or self.tenants.get(plugin_id) is not cur_tenant):
-                return True
-            return False
-
-        provisional_tasks: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
-        self._provisional_bg_tasks[plugin_id] = (load_gen, provisional_tasks)
-        self._provisional_service_names[plugin_id] = (load_gen, service_name)
         self._cold_start_gens[plugin_id] = load_gen
 
-        async def _cancel_provisional_tasks() -> int:
-            try:
-                return await self._cancel_and_drain_tasks(
-                    [],
-                    tracked_set=provisional_tasks,
-                    deadline=time.monotonic() + 1.0,
-                )
-            finally:
-                self._clear_provisional_tracking(plugin_id, load_gen)
-
         async def _cleanup_failed_load() -> None:
-            unclean_provisional = await _cancel_provisional_tasks()
             unregister_plugin_watchers(plugin_id, generation=watcher_gen)
             lingering_exec_jobs: list[str] = []
             if self._shared_executor is not None:
@@ -1407,26 +1174,20 @@ class _SharedWorkerRuntime:
                     try:
                         await aclose()
                     except Exception:
-                        # Best-effort teardown of tenant model client on failed load.
                         pass
                 try:
                     ctx.close()
                 except Exception:
-                    # Best-effort teardown of tenant context on failed load.
                     pass
             try:
                 child_transport.close()
             except Exception:
-                # Best-effort transport close on failed load.
                 pass
             close_tenant_plugin_logging(plugin_id)
-            if self._active_watcher_gens.get(plugin_id) == watcher_gen:
-                self._active_watcher_gens.pop(plugin_id, None)
             lingering = sorted(
-                set(self.multi_auditor.live_threads_for_plugin(plugin_id))
-                | set(lingering_exec_jobs)
+                set(self.multi_auditor.live_threads_for_plugin(plugin_id)) | set(lingering_exec_jobs)
             )
-            if unclean_provisional == 0 and not lingering:
+            if not lingering:
                 for pkg_key in [k for k, owner in self._reserved_package_keys.items() if owner == plugin_id]:
                     self._reserved_package_keys.pop(pkg_key, None)
                 _evict_tenant_modules(
@@ -1434,19 +1195,6 @@ class _SharedWorkerRuntime:
                     entry_point=entry_point,
                     config_path=config_path,
                     skip_package_keys=frozenset(self._reserved_package_keys),
-                )
-            else:
-                self._completed_unload_results[plugin_id] = (
-                    load_gen,
-                    {
-                        "unloaded": True,
-                        "plugin_id": plugin_id,
-                        "pool_id": self.pool_id,
-                        "lingering_threads": lingering,
-                        "unclean_tasks_count": unclean_provisional,
-                        "clean": False,
-                        "unload_ms": 0.0,
-                    },
                 )
 
         for pkg_key in package_keys:
@@ -1574,11 +1322,8 @@ class _SharedWorkerRuntime:
                     tenant.ui_context_map,
                     iter_methods=_iter_plugin_methods,
                 )
-                if _load_is_cancelled():
+                if self._shutdown_requested:
                     raise asyncio.CancelledError("LOAD_PLUGIN cancelled before activation")
-                self._clear_provisional_tracking(plugin_id, load_gen)
-                for bg_task in list(provisional_tasks):
-                    tenant.bg_tasks.add(bg_task)
                 self.tenants[plugin_id] = tenant
 
             # Launch lifecycle.startup / unfreeze + command loop asynchronously so
@@ -1636,7 +1381,6 @@ class _SharedWorkerRuntime:
                 await _cleanup_failed_load()
             return {"success": False, "error": str(exc)}
         finally:
-            self._clear_provisional_tracking(plugin_id, load_gen)
             cur_entry = self._loading_tasks.get(plugin_id)
             if cur_entry is not None and cur_entry[0] == load_gen:
                 self._loading_tasks.pop(plugin_id, None)
@@ -1657,7 +1401,6 @@ class _SharedWorkerRuntime:
         def _cancelled() -> bool:
             return (
                 self._shutdown_requested
-                or self._cancelled_load_gens.get(plugin_id, 0) >= load_gen
                 or tenant.unloading
                 or self.tenants.get(plugin_id) is not tenant
             )
@@ -2104,146 +1847,86 @@ class _SharedWorkerRuntime:
             self._cold_start_gens.pop(tenant.plugin_id, None)
 
         unclean_tasks_count = 0
-        # Keep provisional task registration active across Phase 1 cancellation,
-        # lifecycle.shutdown execution, and shutdown-hook cancellation so child
-        # tasks spawned in finally/CancelledError blocks cannot escape cleanup.
-        phase1_bg_tasks: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
-        self._provisional_bg_tasks[tenant.plugin_id] = (tenant.load_gen, phase1_bg_tasks)
-        self._provisional_service_names[tenant.plugin_id] = (tenant.load_gen, tenant.service_name)
         watcher_gen_fence = tenant.watcher_gen if tenant.watcher_gen > 0 else None
 
-        try:
-            # Non-blocking fast path: if no startup put() currently holds startup_send_lock,
-            # mark cancelled immediately without touching the shared executor (so roommate
-            # executor saturation can never falsely flag this tenant unclean).
-            fence_budget = max(0.1, min(deadline - time.monotonic(), 2.0))
-            if tenant.startup_send_lock.acquire(blocking=False):
-                try:
-                    tenant.startup_send_cancelled = True
-                finally:
-                    tenant.startup_send_lock.release()
-            else:
-                fence_ev = asyncio.Event()
-                tenant.startup_send_waiter = (asyncio.get_running_loop(), fence_ev)
-                try:
-                    if tenant.startup_send_lock.acquire(blocking=False):
-                        try:
-                            tenant.startup_send_cancelled = True
-                        finally:
-                            tenant.startup_send_lock.release()
-                    else:
-                        try:
-                            await asyncio.wait_for(fence_ev.wait(), timeout=fence_budget)
-                        except TimeoutError:
-                            # Re-check non-blockingly in case the sender released the lock
-                            # right before the wake-up callback arrived on this loop.
-                            if tenant.startup_send_lock.acquire(blocking=False):
-                                tenant.startup_send_lock.release()
+        current = asyncio.current_task()
+        to_cancel: list[asyncio.Task[Any]] = []
+        for task in (
+            tenant.startup_task,
+            tenant.command_loop_task,
+            *list(tenant.timer_tasks),
+            *list(tenant.run_tasks.values()),
+            *list(tenant.bg_tasks),
+        ):
+            if task is not None and task is not current and not task.done():
+                to_cancel.append(task)
+
+        phase1_deadline = time.monotonic() + max(0.1, min(deadline - time.monotonic(), 5.0))
+        unclean_tasks_count += await self._cancel_and_drain_tasks(
+            to_cancel,
+            tracked_set=tenant.bg_tasks,
+            deadline=phase1_deadline,
+        )
+        tenant.timer_tasks.clear()
+        tenant.run_tasks.clear()
+
+        shutdown_fn = (
+            tenant.events_by_type.get("lifecycle", {}).get("shutdown")
+            if run_shutdown_hook
+            else None
+        )
+        if shutdown_fn is not None:
+            unregister_plugin_watchers(tenant.plugin_id)
+            try:
+                with _tenant_execution_scope(
+                    tenant.plugin_id,
+                    tenant.service_name,
+                    watcher_gen=watcher_gen_fence,
+                ):
+                    with tenant.ctx._handler_scope("lifecycle.shutdown"):
+                        with self._sync_owner_scope(
+                            tenant.plugin_id,
+                            "lifecycle.shutdown",
+                            host_instance_id=tenant.host_instance_id,
+                        ):
+                            res = shutdown_fn()
+                        if inspect.isawaitable(res):
+                            sd_task = self._create_internal_task(
+                                self._run_tenant_with_downlink(
+                                    tenant,
+                                    res,
+                                    handler_name="lifecycle.shutdown",
+                                ),
+                                name=f"shared-shutdown-hook:{tenant.plugin_id}",
+                            )
+                            sd_budget = max(0.1, deadline - time.monotonic())
+                            _sd_done, sd_pending = await asyncio.wait({sd_task}, timeout=sd_budget)
+                            if sd_pending:
+                                sd_task.cancel()
+                                _sd_done2, sd_pending2 = await asyncio.wait({sd_task}, timeout=0.1)
+                                if sd_pending2:
+                                    unclean_tasks_count += 1
+                                    tenant.logger.warning(
+                                        "lifecycle.shutdown for '{}' exceeded unload deadline",
+                                        tenant.plugin_id,
+                                    )
                             else:
-                                # An in-flight startup put() exceeded the fence budget; flag unload
-                                # unclean so the host recycles the tainted worker process.
-                                unclean_tasks_count += 1
-                finally:
-                    tenant.startup_send_waiter = None
-
-            current = asyncio.current_task()
-            to_cancel: list[asyncio.Task[Any]] = []
-            if (
-                tenant.startup_task is not None
-                and tenant.startup_task is not current
-                and not tenant.startup_task.done()
-            ):
-                to_cancel.append(tenant.startup_task)
-            if (
-                tenant.command_loop_task is not None
-                and tenant.command_loop_task is not current
-                and not tenant.command_loop_task.done()
-            ):
-                to_cancel.append(tenant.command_loop_task)
-            for task in list(tenant.timer_tasks):
-                if task is not current and not task.done():
-                    to_cancel.append(task)
-            for task in list(tenant.run_tasks.values()):
-                if task is not current and not task.done():
-                    to_cancel.append(task)
-            for task in list(tenant.bg_tasks):
-                if task is not current and not task.done():
-                    to_cancel.append(task)
-
-            phase1_deadline = time.monotonic() + max(0.1, min(deadline - time.monotonic(), 5.0))
-            unclean_tasks_count += await self._cancel_and_drain_tasks(
-                to_cancel,
-                tracked_set=phase1_bg_tasks,
-                deadline=phase1_deadline,
-            )
-            tenant.timer_tasks.clear()
-            tenant.run_tasks.clear()
-
-            shutdown_fn = (
-                tenant.events_by_type.get("lifecycle", {}).get("shutdown")
-                if run_shutdown_hook
-                else None
-            )
-            if shutdown_fn is not None:
-                unregister_plugin_watchers(tenant.plugin_id)
-                shutdown_bg_tasks: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
-                self._provisional_bg_tasks[tenant.plugin_id] = (tenant.load_gen, shutdown_bg_tasks)
-                try:
-                    with _tenant_execution_scope(
-                        tenant.plugin_id,
-                        tenant.service_name,
-                        watcher_gen=watcher_gen_fence,
-                    ):
-                        with tenant.ctx._handler_scope("lifecycle.shutdown"):
-                            with self._sync_owner_scope(
-                                tenant.plugin_id,
-                                "lifecycle.shutdown",
-                                host_instance_id=tenant.host_instance_id,
-                            ):
-                                res = shutdown_fn()
-                            if inspect.isawaitable(res):
-                                sd_task = self._create_internal_task(
-                                    self._run_tenant_with_downlink(
-                                        tenant,
-                                        res,
-                                        handler_name="lifecycle.shutdown",
-                                    ),
-                                    name=f"shared-shutdown-hook:{tenant.plugin_id}",
-                                )
-                                sd_budget = max(0.1, deadline - time.monotonic())
-                                _sd_done, sd_pending = await asyncio.wait({sd_task}, timeout=sd_budget)
-                                if sd_pending:
-                                    sd_task.cancel()
-                                    _sd_done2, sd_pending2 = await asyncio.wait({sd_task}, timeout=0.1)
-                                    if sd_pending2:
-                                        unclean_tasks_count += 1
-                                        tenant.logger.warning(
-                                            "lifecycle.shutdown for '{}' exceeded unload deadline",
-                                            tenant.plugin_id,
-                                        )
-                                else:
-                                    try:
-                                        sd_task.result()
-                                    except asyncio.CancelledError:
-                                        pass
-                except Exception as exc:
-                    tenant.logger.exception("Error in lifecycle.shutdown: {}", exc)
-                finally:
-                    # Keep provisional tracking registered while draining shutdown-hook
-                    # child tasks so tasks spawned in cancellation finally-blocks are caught.
-                    hook_deadline = time.monotonic() + max(0.1, min(deadline - time.monotonic(), 2.0))
-                    unclean_tasks_count += await self._cancel_and_drain_tasks(
-                        [],
-                        tracked_set=shutdown_bg_tasks,
-                        deadline=hook_deadline,
-                    )
-                    # Sweep and fence bus watchers for this load generation so delayed
-                    # asyncio.to_thread(watcher.start) calls cannot register post-teardown.
-                    unregister_plugin_watchers(tenant.plugin_id, generation=watcher_gen_fence)
-            else:
+                                try:
+                                    sd_task.result()
+                                except asyncio.CancelledError:
+                                    pass
+            except Exception as exc:
+                tenant.logger.exception("Error in lifecycle.shutdown: {}", exc)
+            finally:
+                hook_deadline = time.monotonic() + max(0.1, min(deadline - time.monotonic(), 2.0))
+                unclean_tasks_count += await self._cancel_and_drain_tasks(
+                    [],
+                    tracked_set=tenant.bg_tasks,
+                    deadline=hook_deadline,
+                )
                 unregister_plugin_watchers(tenant.plugin_id, generation=watcher_gen_fence)
-        finally:
-            self._clear_provisional_tracking(tenant.plugin_id, tenant.load_gen)
+        else:
+            unregister_plugin_watchers(tenant.plugin_id, generation=watcher_gen_fence)
 
         # Wait within remaining unload budget for any synchronous jobs running on the
         # shared thread-pool executor (asyncio.to_thread / run_in_executor) BEFORE
@@ -2302,8 +1985,6 @@ class _SharedWorkerRuntime:
         except Exception:
             pass
         close_tenant_plugin_logging(tenant.plugin_id)
-        if watcher_gen_fence is not None and self._active_watcher_gens.get(tenant.plugin_id) == watcher_gen_fence:
-            self._active_watcher_gens.pop(tenant.plugin_id, None)
 
         # Allow briefly-exiting daemon threads / executor jobs a short grace period before flagging zombies.
         lingering = self.multi_auditor.live_threads_for_plugin(tenant.plugin_id)
@@ -2348,7 +2029,6 @@ class _SharedWorkerRuntime:
         }
         tenant.cleanup_done = True
         tenant.last_cleanup_result = dict(result)
-        self._completed_unload_results[tenant.plugin_id] = (tenant.load_gen, dict(result))
         return result
 
     async def _handle_unload_plugin(self, msg: dict[str, Any]) -> dict[str, Any]:
@@ -2357,18 +2037,15 @@ class _SharedWorkerRuntime:
         deadline = time.monotonic() + max(0.5, timeout)
         self._unreported_exits.pop(plugin_id, None)
 
-        # Immediately fence any active tenant startup sender before cancelling tasks.
         active_tenant = self.tenants.get(plugin_id)
         if active_tenant is not None:
             active_tenant.unloading = True
             active_tenant.startup_send_cancelled = True
             active_tenant.stop_requested = True
 
-        # Cancel and fence any in-flight LOAD_PLUGIN or async startup task first.
         loading = self._loading_tasks.get(plugin_id)
         if loading is not None:
-            gen, load_task = loading
-            self._cancelled_load_gens[plugin_id] = max(self._cancelled_load_gens.get(plugin_id, 0), gen)
+            _gen, load_task = loading
             if not load_task.done():
                 load_task.cancel()
                 _ld_done, ld_pending = await asyncio.wait(
@@ -2388,20 +2065,13 @@ class _SharedWorkerRuntime:
                             "unload_ms": round(max(0.0, timeout) * 1000.0, 2),
                         },
                     }
-        else:
-            cur_gen = self._load_gen.get(plugin_id, 0)
-            if cur_gen > 0:
-                self._cancelled_load_gens[plugin_id] = max(self._cancelled_load_gens.get(plugin_id, 0), cur_gen)
 
-        # If cleanup is already running (e.g. triggered by freeze/self-stop), await its real result.
         existing_cleanup = self._unloading_tasks.get(plugin_id)
         if existing_cleanup is not None:
             wait_budget = max(0.2, deadline - time.monotonic())
             done, _pending = await asyncio.wait({existing_cleanup}, timeout=wait_budget)
             if done:
-                data = existing_cleanup.result()
-                self._completed_unload_results.pop(plugin_id, None)
-                return {"success": True, "data": data}
+                return {"success": True, "data": existing_cleanup.result()}
             return {
                 "success": True,
                 "data": {
@@ -2417,10 +2087,6 @@ class _SharedWorkerRuntime:
 
         tenant = self.tenants.get(plugin_id)
         if tenant is None:
-            completed = self._completed_unload_results.pop(plugin_id, None)
-            if completed is not None:
-                _completed_gen, completed_data = completed
-                return {"success": True, "data": dict(completed_data)}
             return {
                 "success": True,
                 "data": {
@@ -2438,7 +2104,6 @@ class _SharedWorkerRuntime:
             run_shutdown_hook=True,
             timeout=max(0.2, deadline - time.monotonic()),
         )
-        self._completed_unload_results.pop(plugin_id, None)
         return {"success": True, "data": data}
 
     async def _dispatch_control_command(self, msg: dict[str, Any]) -> None:
