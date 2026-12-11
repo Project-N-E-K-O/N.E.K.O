@@ -38,9 +38,8 @@ vi.mock('@/api/knowledge', async (importOriginal) => ({
   knowledgeApi: api,
 }))
 
-import { CONSOLE_PLACE } from '@/components/layout/consoleNav'
+import { CONSOLE_HEAD, CONSOLE_PLACE } from '@/components/layout/consoleNav'
 import { knowledgeHead, knowledgeView } from '@/components/knowledge/knowledgeView'
-import { knowledgeStatusLine } from '@/components/layout/knowledgeStatus'
 import KnowledgeManager from './KnowledgeManager.vue'
 
 const NativeMutationObserver = globalThis.MutationObserver
@@ -55,13 +54,17 @@ async function flush() {
 
 /** The tab the console's head is on; the page under it follows. */
 const tab = ref('overview')
+/** The line it says in the head. */
+const headLine = ref<string | null>(null)
 
 async function mount(start = 'overview') {
   const container = document.createElement('div')
   document.body.append(container)
   tab.value = start
+  headLine.value = null
   const app = createApp(defineComponent({
     setup() {
+      provide(CONSOLE_HEAD, { status: headLine, actions: ref(null) })
       provide(CONSOLE_PLACE, computed(() => ({ section: 'knowledge' as const, tab: tab.value })))
       return () => h(KnowledgeManager)
     },
@@ -902,14 +905,14 @@ describe('KnowledgeManager under the console’s head', () => {
       { ...pack(true, 'a'), entries: 40, disabled_entries: 4 }, { ...pack(true, 'b'), entries: 8 }, { ...pack(false, 'c'), entries: 100 },
     ] })
     await mount()
-    expect(knowledgeStatusLine.value).toBe('She has 44 entries to look up')
+    expect(headLine.value).toBe('She has 44 entries to look up')
     api.status.mockResolvedValue(readyStatus(false))
     await refresh()
-    expect(knowledgeStatusLine.value).toBe('')
+    expect(headLine.value).toBeNull()
     api.status.mockResolvedValue(readyStatus())
     api.packs.mockResolvedValue({ ok: true, packs: [] })
     await refresh()
-    expect(knowledgeStatusLine.value).toBe('')
+    expect(headLine.value).toBeNull()
   })
 
   it('keeps the tab it is on while the head moves on to another entry', async () => {

@@ -8,9 +8,10 @@ import words from '@/i18n/power/en-US'
 import teamWords from '@/i18n/team-tasks/en-US'
 import type { Board, BoardCard, TeamTask, TimelineEntry } from '@/api/console'
 import ActivityFeed from './ActivityFeed.vue'
-import ColonyTerritory from './ColonyTerritory.vue'
-import type { ColonyMember, Territory } from './ColonyTerritory.vue'
+import ColonyCanvas, { resetColonyMemory } from './ColonyCanvas.vue'
 import FamiliarColony from './FamiliarColony.vue'
+import { resetColonyPlaces } from './canvas/places'
+import type { ColonyMember, Territory } from './members'
 import { membersOf, ofTeam, teamCommissions, teamScope } from './teamScope'
 import { openBlockers, ownerCard, standingOf, tally, tasksOf, tasksOfMember, tasksOfTeam } from './teamTasks'
 import { TEAM_TASK_MESSAGES } from './teamTaskWords'
@@ -105,12 +106,15 @@ beforeEach(() => {
   })
   vi.resetAllMocks()
   localStorage.clear()
+  resetColonyMemory()
+  resetColonyPlaces()
   api.getBoard.mockResolvedValue(board())
   api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e9.m0' })
   api.getTimeline.mockResolvedValue({ entries: [], next: 'e9.m0', more: false, latest: 'e9.m0' })
   api.getTimeline.mockResolvedValueOnce({ entries: story, next: 'e9.m0', more: false, latest: 'e9.m0' })
   api.getWaits.mockResolvedValue({ waits: [], more: false })
   api.getColonyLayout.mockResolvedValue({ positions: {} })
+  api.saveColonyLayout.mockResolvedValue({ positions: {} })
   api.getTeamTasks.mockResolvedValue({ tasks: three, more: 0, updated_at: 1_700_000_000 })
 })
 afterEach(() => {
@@ -238,10 +242,10 @@ describe('the name of a team in the colony', () => {
   })
   const territory = (members: ColonyMember[]): Territory => ({ key: 'project:Blog', name: 'Blog', loose: false, members })
 
-  it('opens the list its leader shares, and is only a name without the leader there', async () => {
+  it('opens the list its leader shares, and is nothing to open without the leader there', async () => {
     const team = vi.fn()
-    const { state } = await mount(ColonyTerritory, {
-      territory: territory([member({}), member({ id: 'kid1', name: 'Parser', leader: false, parent: 'lead' })]), onTeam: team,
+    const { state } = await mount(ColonyCanvas, {
+      lands: [territory([member({}), member({ id: 'kid1', name: 'Parser', leader: false, parent: 'lead' })])], askId: null, replaying: false, onTeam: team,
     })
     const button = document.querySelector('[data-team-list="c1"]') as HTMLButtonElement
     expect(button.textContent).toContain(words.colony.teamTasks)
@@ -254,11 +258,13 @@ describe('the name of a team in the colony', () => {
     await flush()
     expect(document.querySelector('[data-team-list="c1"]')?.getAttribute('aria-expanded')).toBe('true')
 
+    // Beside the name of the project the team is of.
+    expect(button.closest('[data-tag]')?.getAttribute('data-tag')).toBe('project:Blog')
+
     // Two members and no leader: a team all the same, with nothing to open.
-    state.props = { territory: territory([member({ id: 'a', leader: false }), member({ id: 'b', leader: false })]), onTeam: team }
+    state.props = { ...state.props, lands: [territory([member({ id: 'a', leader: false }), member({ id: 'b', leader: false })])], openedTeam: null }
     await flush()
     expect(document.querySelector('[data-team-list]')).toBeNull()
-    expect(document.querySelector('[data-team="c1"]')?.textContent).toContain(words.colony.team)
   })
 })
 

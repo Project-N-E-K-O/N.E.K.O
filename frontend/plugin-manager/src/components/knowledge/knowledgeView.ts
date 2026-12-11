@@ -3,7 +3,6 @@
  * (KnowledgeHeadActions) share: the head asks, the page does it, and the page says what is under way.
  */
 import { reactive } from 'vue'
-import { knowledgeStatusLine } from '@/components/layout/knowledgeStatus'
 
 /** What can be imported: a pack (JSON, ZIP) or a document to make one of. */
 export const IMPORT_TYPES = '.json,.zip,.txt,.md,.docx,.pdf'
@@ -36,7 +35,6 @@ export function claimKnowledgeHead(mine: KnowledgeHeadHandlers): () => void {
     if (handlers !== mine) return
     handlers = null
     Object.assign(knowledgeView, { ready: false, importing: false, marketOpening: false, refreshing: false, drawerOpen: false })
-    knowledgeStatusLine.value = ''
   }
 }
 

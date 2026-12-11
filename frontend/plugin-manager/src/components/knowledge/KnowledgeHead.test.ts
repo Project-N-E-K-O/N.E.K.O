@@ -5,7 +5,6 @@ import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import enUS from '@/i18n/locales/en-US'
 import words from '@/i18n/knowledge-console/en-US'
-import { knowledgeStatusLine } from '@/components/layout/knowledgeStatus'
 import { KNOWLEDGE_CONSOLE_MESSAGES } from './words'
 import { claimKnowledgeHead, knowledgeHead, knowledgeView } from './knowledgeView'
 
@@ -92,16 +91,13 @@ describe('the knowledge base’s buttons in the head', () => {
     const second = { importFile: vi.fn(), openMarket: vi.fn(), refresh: vi.fn() }
     const releaseFirst = claimKnowledgeHead(first)
     release = claimKnowledgeHead(second)
-    knowledgeStatusLine.value = 'said by the second'
     releaseFirst()
     expect(knowledgeView.ready).toBe(true)
-    expect(knowledgeStatusLine.value).toBe('said by the second')
     knowledgeHead.refresh()
     expect(second.refresh).toHaveBeenCalledTimes(1)
     expect(first.refresh).not.toHaveBeenCalled()
     release()
     expect(knowledgeView.ready).toBe(false)
-    expect(knowledgeStatusLine.value).toBe('')
   })
 })
 

@@ -9,7 +9,7 @@
  * leads to) is opened from that entry and shows no head and tabs of the entry.
  */
 import { computed, inject } from 'vue'
-import type { ComputedRef, InjectionKey } from 'vue'
+import type { ComputedRef, InjectionKey, Ref } from 'vue'
 import type { LocationQuery, RouteMeta, RouteRecordNameGeneric } from 'vue-router'
 
 export type SectionId = 'familiars' | 'plugins' | 'knowledge' | 'settings' | 'developer'
@@ -138,4 +138,19 @@ export function useConsolePlace(): ComputedRef<ConsolePlace> | null {
 export function useConsoleEmbedded(): ComputedRef<boolean> {
   const place = useConsolePlace()
   return computed(() => !!place?.value.tab)
+}
+
+/**
+ * What a page puts in its entry's head: the line on where things stand (null: the entry's own),
+ * and the place for its buttons (a page teleports them there).
+ */
+export interface ConsoleHead {
+  status: Ref<string | null>
+  actions: Ref<HTMLElement | null>
+}
+export const CONSOLE_HEAD: InjectionKey<ConsoleHead> = Symbol('console head')
+
+/** The head the page is under, or null outside the console's shell (a test mounting the page alone). */
+export function useConsoleHead(): ConsoleHead | null {
+  return inject(CONSOLE_HEAD, null)
 }

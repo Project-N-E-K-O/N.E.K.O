@@ -50,8 +50,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { KNOWLEDGE_TABS, useConsolePlace } from '@/components/layout/consoleNav'
-import { knowledgeStatusLine } from '@/components/layout/knowledgeStatus'
+import { KNOWLEDGE_TABS, useConsoleHead, useConsolePlace } from '@/components/layout/consoleNav'
 import { backToTopKeepingFrame, rememberFrame } from '@/components/layout/tabScroll'
 import MotionTransition from '@/motion/MotionTransition.vue'
 import {
@@ -616,7 +615,8 @@ let releaseHead = () => {}
 watch([importing, marketOpening, () => loading.value || packsLoading.value, () => packDrawerOpen.value || drawerOpen.value], ([busy, opening, refreshing, open]) => {
   if (!disposed) Object.assign(knowledgeView, { importing: busy, marketOpening: opening, refreshing, drawerOpen: open })
 })
-watch(statusLine, (line) => { if (!disposed) knowledgeStatusLine.value = line })
+const consoleHead = useConsoleHead()
+watch(statusLine, (line) => { if (consoleHead && !disposed) consoleHead.status.value = line || null })
 
 watch([packJobs, hasBackgroundProgress, activeTab], schedulePoll)
 

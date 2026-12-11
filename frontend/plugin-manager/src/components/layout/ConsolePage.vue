@@ -9,9 +9,12 @@
       <header class="console-head">
         <h1 class="console-head__title">{{ t(section.label) }}</h1>
         <p v-if="status" class="console-head__status" data-testid="console-status">{{ status }}</p>
-        <!-- The tab's own buttons (a search, a filter, "more"): they change with the tab, the head stays. -->
-        <div v-if="headActions" class="console-head__actions" :data-head-actions="place.tab">
-          <component :is="headActions" />
+        <!--
+          The buttons of the head: the tab's own (a search, a filter, "more"), which change with the tab while
+          the head stays; or those a page teleports here (`useConsoleHead`). Hidden while there are none.
+        -->
+        <div ref="actions" class="console-head__actions" :data-head-actions="headActions ? place.tab : undefined">
+          <component :is="headActions" v-if="headActions" />
         </div>
       </header>
       <ConsoleTabs v-if="section.tabs.length > 1" :tabs="section.tabs" :current="place.tab" :label="t(section.label)" />
@@ -33,14 +36,13 @@
  * the page as it always was (the sidebar's entry, still lit, leads back to the entry; a back link
  * in a head of their own comes with each page's redesign).
  */
-import { computed, provide } from 'vue'
+import { computed, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
 import { powerEnabled } from '@/composables/usePowerState'
 import ConsoleTabs from './ConsoleTabs.vue'
-import { CONSOLE_PLACE, placeOf, sectionById, type RouteLike } from './consoleNav'
+import { CONSOLE_HEAD, CONSOLE_PLACE, placeOf, sectionById, type RouteLike } from './consoleNav'
 import { headActionsOf } from './consoleHeadActions'
-import { knowledgeStatusLine } from './knowledgeStatus'
 
 const props = defineProps<{ route: RouteLike }>()
 /** Statuses of a plugin that stopped against its will (the same set the Installed tab calls errors). */
@@ -50,6 +52,10 @@ const pluginStore = usePluginStore()
 
 const place = computed(() => placeOf(props.route))
 provide(CONSOLE_PLACE, place)
+// What the page says of where things stand, and where its buttons go.
+const pageStatus = ref<string | null>(null)
+const actions = ref<HTMLElement | null>(null)
+provide(CONSOLE_HEAD, { status: pageStatus, actions })
 const section = computed(() => (place.value.section ? sectionById(place.value.section) : null))
 const staged = computed(() => !!place.value.tab)
 // Pages bound to the height of the window (lists and logs scrolling on their own).
@@ -59,7 +65,9 @@ const headActions = computed(() => headActionsOf(place.value))
 const status = computed(() => {
   switch (place.value.section) {
     case 'familiars':
-      return t(powerEnabled.value === false ? 'console.familiarsStatusOff' : 'console.familiarsStatus')
+      if (powerEnabled.value === false) return t('console.familiarsStatusOff')
+      // The home page says where things stand among the familiars; the other tabs, what the entry is.
+      return (place.value.tab === 'now' && pageStatus.value) || t('console.familiarsStatus')
     case 'plugins': {
       // The market's head carries its own buttons and no count of what is installed.
       if (place.value.tab === 'market') return ''
@@ -73,7 +81,7 @@ const status = computed(() => {
         : t('console.pluginsStatus', counts)
     }
     case 'knowledge':
-      return knowledgeStatusLine.value || t('console.knowledgeStatus')
+      return pageStatus.value || t('console.knowledgeStatus')
     case 'settings':
       return t('console.settingsStatus')
     case 'developer':
@@ -94,6 +102,7 @@ const status = computed(() => {
 .console-head__title { margin: 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl) / 1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .22em); white-space: nowrap; }
 .console-head__status { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); font-size: var(--nk-fs-md); letter-spacing: var(--nk-type-hint-track); }
 .console-head__actions { display: flex; align-items: center; gap: var(--nk-s-3); min-width: 0; margin-inline-start: auto; align-self: center; }
+.console-head__actions:empty { display: none; }
 
 .console-body { position: relative; display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }
 .console-page--fill > .console-body { flex: 1 1 0; min-height: 0; }
