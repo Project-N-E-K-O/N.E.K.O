@@ -783,7 +783,8 @@ function copyRelativeTypeDeclaration(sourcePath, tempDir, pluginRoot, copiedDecl
 
   const { runtime: runtimeSpecifiers, typeOnly: typeOnlySpecifiers } = findHostedRelativeImportSpecifiers(
     source,
-    { allowJsx: false, path: resolvedPath },
+    // A type-only import can point at a `.tsx` component file; parse it with JSX.
+    { allowJsx: isJsxFilePath(resolvedPath), path: resolvedPath },
   )
   const reExportSpecifiers = findRelativeReExportSpecifiers(resolvedPath, source)
   for (const specifier of new Set([...runtimeSpecifiers, ...typeOnlySpecifiers, ...reExportSpecifiers])) {

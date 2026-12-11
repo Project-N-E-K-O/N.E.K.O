@@ -250,6 +250,30 @@ test('rejects relative dynamic imports in hosted TSX', () => {
   })
 })
 
+test('parses type-only imported .tsx files with JSX enabled', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'type-only-tsx')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import type { State } from './helper'
+export default function Panel() {
+  const state: State = { label: 'ok' }
+  return <Page title={state.label} />
+}
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'helper.tsx'),
+      'export type State = { label: string }\nexport function View() { return <div>view</div> }\n',
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.doesNotMatch(result.stderr, /Hosted TSX syntax error/)
+  })
+})
+
 test('rejects top-level bindings that shadow the hosted module linker', () => {
   withFixture((root) => {
     const pluginDir = join(root, 'reserved-binding')

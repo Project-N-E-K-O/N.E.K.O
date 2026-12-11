@@ -1230,6 +1230,64 @@ export default function Fake() {}
     }
   })
 
+  it('rejects reserved names declared anywhere in the module scope, including hoisted var in blocks', () => {
+    for (const [declaration, name] of [
+      ['if (true) { var require = 0 }', 'require'],
+      ['for (var module of []) { void module }', 'module'],
+      ['{ let exports = 1; void exports }', 'exports'],
+    ] as const) {
+      expect(() => assertHostedReservedBindings(`${declaration}\nexport default function Panel() { return null }\n`, {
+        path: 'ui/x.tsx',
+      })).toThrow(new RegExp(`declares a top-level \`${name}\``))
+    }
+    // Inside a nested function the names only shadow locally and stay allowed.
+    expect(() => assertHostedReservedBindings(
+      'function f() { if (true) { var require = 0 } return require }\nconst g = () => { for (var module of []) { void module } }\n',
+      { path: 'ui/x.ts', allowJsx: false },
+    )).not.toThrow()
+  })
+
+  it('keeps an out-of-range identifier escape from throwing a location-less RangeError', () => {
+    const bs = String.fromCharCode(92)
+    expect(() => assertHostedReservedBindings(`const ${bs}u{110000} = 1\n`, { path: 'ui/x.ts', allowJsx: false }))
+      .not.toThrow(RangeError)
+  })
+
+  it('classifies edge-case import and export clauses like Sucrase compiles them', () => {
+    // A default binding named `from` keeps the clause a runtime import.
+    expect(findHostedRelativeImportSpecifiers('import from, { type T } from "./x"\nvoid from\n', { allowJsx: false }))
+      .toEqual({ runtime: ['./x'], typeOnly: [] })
+    // `import type {}` is erased, not a side-effect import.
+    expect(findHostedRelativeImportSpecifiers('import type {} from "./types"\n', { allowJsx: false }))
+      .toEqual({ runtime: [], typeOnly: ['./types'] })
+    const { root } = executeHostedDocument(`
+      import type {} from "./not-shipped"
+      export default function Panel() { return <strong id="erased">ok</strong> }
+    `)
+    expect(root.querySelector('#erased')?.textContent).toBe('ok')
+  })
+
+  it('does not mistake a later statement for a destructuring declarator', () => {
+    expect(() => assertHostedExportContract('export const value = 1\nString(0), [2];\n', { path: 'ui/x.ts', allowJsx: false }))
+      .not.toThrow()
+    expect(() => assertHostedExportContract('export const a = 1, [b] = [2]\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/multiple declarators in one `export const`/)
+  })
+
+  it('rejects export import and empty module specifiers with locations', () => {
+    expect(() => assertHostedExportContract('export import Foo = require("./x")\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Unsupported hosted TSX export at ui\/x\.ts:1:1: `export import ... =` is not supported/)
+    expect(() => assertHostedImportContract('import ""\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Unsupported hosted TSX import at ui\/x\.ts:1:8: an empty module specifier cannot resolve/)
+  })
+
+  it('links a module that repeats the same import many times', () => {
+    const imports = 'import "./side"\n'.repeat(4000)
+    const { root } = executeHostedDocument(`${imports}export default function Panel() { return <strong id="many">ok</strong> }`,
+      baseContext(), baseContext(), [{ path: 'ui/side.ts', source: 'export {}' }])
+    expect(root.querySelector('#many')?.textContent).toBe('ok')
+  })
+
   it('allows the reserved names in nested scopes, as properties, and as erased types', () => {
     const { root } = executeHostedDocument(`
       type exports = { a: number }
