@@ -24,16 +24,21 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from config.session_settings import HABITUAL_PHRASE_SESSION_GAP_SECONDS
 from memory.timeindex import _assistant_text_from_stored_message
 
 _CONTEXT_ID_RADIUS = 2000
+_CONTEXT_BEFORE_LIMIT = 10
+_CONTEXT_AFTER_LIMIT = 10
+_CONTEXT_SESSION_GAP_SECONDS = HABITUAL_PHRASE_SESSION_GAP_SECONDS
 _MAX_SCAN_ROWS = 5000
 _MAX_MESSAGE_CHARS = 262144
 _QUERY_DEADLINE_SECONDS = 2.0
+_SQLITE_BUSY_TIMEOUT_SECONDS = 1.5
 _TIMESTAMP_PREFIX_RE = re.compile(r"^\[\d{8} [^\]\s]+ \d{2}:\d{2}\] ?")
 _SCOPED_METADATA_KEYS = (
     "subject",
@@ -49,6 +54,62 @@ _EXCLUDED_SOURCES = ("avatar-drop", "theater_numeric_v2")
 
 class HistoryUnavailable(Exception):
     """Raised when a character archive cannot be read within budget."""
+
+
+def _parse_timestamp(raw: Any) -> datetime | None:
+    """Parse an ISO-8601 archive timestamp string, returning None if absent or malformed."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _within_sitting(
+    curr_entry: dict[str, Any],
+    curr_ts: datetime | None,
+    prev_entry: dict[str, Any],
+    prev_ts: datetime | None,
+) -> bool:
+    """Return whether two adjacent visible archive entries belong to the same sitting."""
+    if curr_ts is not None and prev_ts is not None:
+        if (curr_ts.tzinfo is None) != (prev_ts.tzinfo is None):
+            curr_ts = curr_ts.replace(tzinfo=None)
+            prev_ts = prev_ts.replace(tzinfo=None)
+        return abs((curr_ts - prev_ts).total_seconds()) <= _CONTEXT_SESSION_GAP_SECONDS
+    return curr_entry["session"] == prev_entry["session"]
+
+
+def _casefold_match_spans(text: str, folded_query: str) -> list[list[int]]:
+    """Return merged [start, end) Unicode code-point spans matching folded_query."""
+    if not folded_query or not text:
+        return []
+    folded_parts: list[str] = []
+    folded_to_orig: list[int] = []
+    for orig_idx, ch in enumerate(text):
+        piece = ch.casefold()
+        folded_parts.append(piece)
+        folded_to_orig.extend([orig_idx] * len(piece))
+    folded_text = "".join(folded_parts)
+    spans: list[list[int]] = []
+    qlen = len(folded_query)
+    start = 0
+    while True:
+        pos = folded_text.find(folded_query, start)
+        if pos < 0:
+            break
+        orig_start = folded_to_orig[pos]
+        orig_end = folded_to_orig[pos + qlen - 1] + 1
+        if spans and orig_start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], orig_end)
+        else:
+            spans.append([orig_start, orig_end])
+        start = pos + qlen
+    return spans
 
 
 def message(row: tuple[Any, Any, Any, Any]) -> dict[str, Any] | None:
@@ -145,7 +206,11 @@ def browse(
     deadline = time.monotonic() + _QUERY_DEADLINE_SECONDS
     try:
         with closing(
-            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
+            sqlite3.connect(
+                path.as_uri() + "?mode=ro",
+                uri=True,
+                timeout=_SQLITE_BUSY_TIMEOUT_SECONDS,
+            )
         ) as db:
             expired = False
 
@@ -158,34 +223,85 @@ def browse(
             # Hold a read snapshot across anchor/context or paginated reads.
             db.execute("BEGIN")
 
+            table_exists = db.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='table' AND name='time_indexed_original'"
+            ).fetchone()
+            if not table_exists:
+                if anchor is not None:
+                    raise LookupError("message_not_found")
+                return {
+                    "messages": [],
+                    "nextCursor": None,
+                    "scanned": 0,
+                    "available": False,
+                }
+
+            folded_query = query.casefold()
+
             if anchor is not None:
                 target = db.execute(
                     f"SELECT id,session_id,substr(message,1,{_MAX_MESSAGE_CHARS}),timestamp "
                     "FROM time_indexed_original WHERE id=?",
                     (anchor,),
                 ).fetchone()
-                if not target or not message(target):
+                anchor_entry = message(target) if target else None
+                if not anchor_entry:
                     raise LookupError("message_not_found")
-                # Bound context around the anchor row so sparse sessions never scan the full table.
+                anchor_ts = _parse_timestamp(anchor_entry["time"])
+                # Bound context around the anchor row and group adjacent turns by
+                # sitting gap rather than session_id, because runtime memory writes
+                # assign a fresh UUID session_id per turn batch.
                 lower = max(0, anchor - _CONTEXT_ID_RADIUS)
                 upper = min((1 << 63) - 1, anchor + _CONTEXT_ID_RADIUS)
-                before_rows = db.execute(
+                scanned_rows = 1
+
+                def _collect_side(
+                    sql_stmt: str, params: tuple[int, int], cap: int
+                ) -> list[dict[str, Any]]:
+                    nonlocal scanned_rows
+                    collected: list[dict[str, Any]] = []
+                    prev_entry = anchor_entry
+                    prev_ts = anchor_ts
+                    for row in db.execute(sql_stmt, params):
+                        scanned_rows += 1
+                        entry = message(row)
+                        if not entry:
+                            continue
+                        curr_ts = _parse_timestamp(entry["time"])
+                        if not _within_sitting(entry, curr_ts, prev_entry, prev_ts):
+                            break
+                        collected.append(entry)
+                        prev_entry = entry
+                        prev_ts = curr_ts
+                        if len(collected) >= cap:
+                            break
+                    return collected
+
+                before_entries = _collect_side(
                     f"SELECT id,session_id,substr(message,1,{_MAX_MESSAGE_CHARS}),timestamp "
                     "FROM time_indexed_original "
-                    "WHERE session_id=? AND id>=? AND id<=? ORDER BY id DESC LIMIT 11",
-                    (target[1], lower, anchor),
-                ).fetchall()[::-1]
-                after_rows = db.execute(
+                    f"WHERE id>=? AND id<? ORDER BY id DESC LIMIT {_CONTEXT_ID_RADIUS}",
+                    (lower, anchor),
+                    _CONTEXT_BEFORE_LIMIT,
+                )
+                after_entries = _collect_side(
                     f"SELECT id,session_id,substr(message,1,{_MAX_MESSAGE_CHARS}),timestamp "
                     "FROM time_indexed_original "
-                    "WHERE session_id=? AND id>? AND id<=? ORDER BY id LIMIT 10",
-                    (target[1], anchor, upper),
-                ).fetchall()
-                rows = before_rows + after_rows
+                    f"WHERE id>? AND id<=? ORDER BY id ASC LIMIT {_CONTEXT_ID_RADIUS}",
+                    (anchor, upper),
+                    _CONTEXT_AFTER_LIMIT,
+                )
+                context_messages = before_entries[::-1] + [anchor_entry] + after_entries
+                if folded_query:
+                    for entry in context_messages:
+                        entry["matches"] = _casefold_match_spans(
+                            entry["text"], folded_query
+                        )
                 return {
-                    "messages": [entry for row in rows if (entry := message(row))],
+                    "messages": context_messages,
                     "nextCursor": None,
-                    "scanned": len(rows),
+                    "scanned": scanned_rows,
                     "available": True,
                 }
 
@@ -217,7 +333,6 @@ def browse(
             hits: list[dict[str, Any]] = []
             scanned = 0
             last_id: int | None = None
-            folded_query = query.casefold()
 
             def _page(has_more: bool) -> dict[str, Any]:
                 return {
@@ -239,6 +354,10 @@ def browse(
                         and (role == "all" or role == entry["role"])
                         and (not folded_query or folded_query in entry["text"].casefold())
                     ):
+                        if folded_query:
+                            entry["matches"] = _casefold_match_spans(
+                                entry["text"], folded_query
+                            )
                         hits.append(entry)
                     if len(hits) == limit:
                         has_more = next(rows_iter, None) is not None

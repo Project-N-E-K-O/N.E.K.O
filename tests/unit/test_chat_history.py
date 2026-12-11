@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -85,6 +86,62 @@ def test_filters_literal_search_and_date(archive):
     assert not browse(archive, "Alice", query="' OR 1=1 --")["messages"]
 
 
+def test_casefold_match_spans_cover_unicode_expansion_and_emoji(archive):
+    with closing(sqlite3.connect(archive / "Alice" / "time_indexed.db")) as db, db:
+        db.executemany(
+            "INSERT INTO time_indexed_original VALUES(?,?,?,?)",
+            [
+                (
+                    200,
+                    "de-sess",
+                    json.dumps(
+                        {
+                            "type": "human",
+                            "data": {"content": "😀 Straße und straße", "metadata": {}},
+                        }
+                    ),
+                    "2026-11-05 10:00:00",
+                ),
+                (
+                    201,
+                    "de-sess",
+                    json.dumps(
+                        {
+                            "type": "ai",
+                            "data": {"content": "Ohne Treffer", "metadata": {}},
+                        }
+                    ),
+                    "2026-11-05 10:01:00",
+                ),
+            ],
+        )
+
+    hit_page = browse(archive, "Alice", query="STRASSE")
+    assert len(hit_page["messages"]) == 1
+    hit = hit_page["messages"][0]
+    assert hit["id"] == 200
+    assert [hit["text"][s:e] for s, e in hit["matches"]] == ["Straße", "straße"]
+
+    # Repeated 's' inside expanded 'ß' merges into a single non-overlapping span.
+    s_page = browse(archive, "Alice", day="2026-11-05", query="s")
+    assert len(s_page["messages"]) == 1
+    assert [s_page["messages"][0]["text"][s:e] for s, e in s_page["messages"][0]["matches"]] == [
+        "S",
+        "ß",
+        "s",
+        "ß",
+    ]
+
+    # Context view also carries casefold spans when query is supplied.
+    ctx_page = browse(archive, "Alice", anchor=200, query="STRASSE")
+    by_id = {m["id"]: m for m in ctx_page["messages"]}
+    assert [by_id[200]["text"][s:e] for s, e in by_id[200]["matches"]] == [
+        "Straße",
+        "straße",
+    ]
+    assert by_id[201]["matches"] == []
+
+
 def test_context_is_session_scoped(archive):
     page = browse(archive, "Alice", anchor=39)
     assert page["messages"][-1]["id"] == 39
@@ -99,11 +156,19 @@ def test_sparse_session_context_has_bounded_reads_without_migrating_archive(
 ):
     path = archive / "Alice" / "time_indexed.db"
     payload = json.dumps({"type": "human", "data": {"content": "Saved conversation"}})
+    base_time = datetime(2026, 11, 3, 0, 0, 0)
     with closing(sqlite3.connect(path)) as db, db:
         db.executemany(
             "INSERT INTO time_indexed_original VALUES(?,?,?,?)",
             [
-                (i, f"session-{(i - 1) // 2}", payload, "2026-11-03")
+                (
+                    i,
+                    f"session-{(i - 1) // 2}",
+                    payload,
+                    (base_time + timedelta(hours=(i - 67) // 2)).strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
+                )
                 for i in range(67, 30067)
             ],
         )
@@ -139,10 +204,87 @@ def test_sparse_session_context_has_bounded_reads_without_migrating_archive(
 
     first = (anchor - 1) // 2 * 2 + 1
     assert [row["id"] for row in page["messages"]] == [first, first + 1]
-    assert page["scanned"] == 2 and page["nextCursor"] is None
+    assert page["scanned"] <= 4 and page["nextCursor"] is None
     assert sum(db.steps for db in connections) < 30
     assert all(db.closed for db in connections)
     assert path.read_bytes() == before
+
+
+def test_context_spans_per_turn_uuids_within_same_sitting_and_stops_at_gap(archive):
+    """Context groups adjacent turns across per-turn UUID session_ids within a 30-min sitting."""
+    base = datetime(2026, 11, 10, 20, 0, 0)
+    rows = [
+        # Earlier sitting (> 30 min before the main sitting)
+        (
+            300,
+            "uuid-earlier",
+            json.dumps({"type": "human", "data": {"content": "earlier sitting", "metadata": {}}}),
+            (base - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S"),
+        ),
+    ]
+    # 10 consecutive turns (20 messages), each turn carrying its own distinct UUID session_id.
+    row_id = 301
+    for turn in range(10):
+        turn_ts = (base + timedelta(minutes=turn * 2)).strftime("%Y-%m-%d %H:%M:%S")
+        turn_uuid = f"uuid-turn-{turn}"
+        rows.append(
+            (
+                row_id,
+                turn_uuid,
+                json.dumps(
+                    {
+                        "type": "human",
+                        "data": {"content": f"user turn {turn}", "metadata": {}},
+                    }
+                ),
+                turn_ts,
+            )
+        )
+        rows.append(
+            (
+                row_id + 1,
+                turn_uuid,
+                json.dumps(
+                    {
+                        "type": "ai",
+                        "data": {"content": f"ai turn {turn}", "metadata": {}},
+                    }
+                ),
+                turn_ts,
+            )
+        )
+        row_id += 2
+    # Later sitting (> 30 min after the main sitting)
+    rows.append(
+        (
+            row_id,
+            "uuid-later",
+            json.dumps({"type": "human", "data": {"content": "later sitting", "metadata": {}}}),
+            (base + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S"),
+        )
+    )
+
+    with closing(sqlite3.connect(archive / "Alice" / "time_indexed.db")) as db, db:
+        db.executemany("INSERT INTO time_indexed_original VALUES(?,?,?,?)", rows)
+
+    # Anchor at turn 5 user message (id=311): sees turns before and after across distinct UUIDs.
+    ctx = browse(archive, "Alice", anchor=311)
+    ctx_ids = [m["id"] for m in ctx["messages"]]
+    assert ctx_ids == list(range(301, 321))
+    assert 300 not in ctx_ids
+    assert row_id not in ctx_ids
+
+
+def test_empty_database_without_table_reports_unavailable_gracefully(archive):
+    empty_dir = archive / "EmptyDb"
+    empty_dir.mkdir()
+    with closing(sqlite3.connect(empty_dir / "time_indexed.db")) as db:
+        db.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+
+    page = browse(archive, "EmptyDb")
+    assert page == {"messages": [], "nextCursor": None, "scanned": 0, "available": False}
+    with pytest.raises(LookupError):
+        browse(archive, "EmptyDb", anchor=1)
 
 
 def test_context_does_not_bridge_distant_rows_with_the_same_session_id(archive):
@@ -397,6 +539,26 @@ def test_router_validation_access_and_recent_character_discovery(archive, monkey
     bob_dir.mkdir()
     (bob_dir / "recent.json").write_text("[]", encoding="utf-8")
 
+    # Seed an archive-only character with time_indexed.db and NO recent.json or characters.json entry.
+    carol_dir = archive / "Carol"
+    carol_dir.mkdir()
+    with closing(sqlite3.connect(carol_dir / "time_indexed.db")) as db, db:
+        db.execute(
+            "CREATE TABLE time_indexed_original"
+            "(id INTEGER PRIMARY KEY, session_id TEXT, message TEXT, timestamp TEXT)"
+        )
+        db.execute(
+            "INSERT INTO time_indexed_original VALUES(?,?,?,?)",
+            (
+                1,
+                "carol-s1",
+                json.dumps({"type": "human", "data": {"content": "Carol archive only", "metadata": {}}}),
+                "2026-11-06 08:00:00",
+            ),
+        )
+    # Symlinked directory in memory root must not be listed or readable.
+    (archive / "AliasDir").symlink_to(archive / "Alice")
+
     class Config:
         memory_dir = archive
 
@@ -411,7 +573,7 @@ def test_router_validation_access_and_recent_character_discovery(archive, monkey
         resp_chars = client.get("/api/chat-history/characters")
         assert resp_chars.status_code == 200
         assert resp_chars.headers.get("cache-control") == "no-store"
-        assert resp_chars.json() == {"characters": ["Alice", "Bob"]}
+        assert resp_chars.json() == {"characters": ["Alice", "Bob", "Carol"]}
 
         assert (
             client.get("/api/chat-history/messages?character=Alice&limit=0").status_code
@@ -421,8 +583,37 @@ def test_router_validation_access_and_recent_character_discovery(archive, monkey
             client.get("/api/chat-history/messages?character=Alice&day=oops").status_code
             == 422
         )
+        # SQLite signed int64 bounds: 2^63 overflows sqlite3 binding and must return 422.
+        assert (
+            client.get(
+                "/api/chat-history/messages?character=Alice&cursor=9223372036854775808"
+            ).status_code
+            == 422
+        )
+        assert (
+            client.get(
+                "/api/chat-history/messages?character=Alice&anchor=9223372036854775808"
+            ).status_code
+            == 422
+        )
+        assert (
+            client.get(
+                "/api/chat-history/messages?character=Alice&cursor=9223372036854775807"
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                "/api/chat-history/messages?character=Alice&anchor=9223372036854775807"
+            ).status_code
+            == 404
+        )
         assert (
             client.get("/api/chat-history/messages?character=Other").status_code == 404
+        )
+        assert (
+            client.get("/api/chat-history/messages?character=AliasDir").status_code
+            == 404
         )
         assert (
             client.get("/api/chat-history/messages?character=Alice&anchor=15").status_code
@@ -432,6 +623,10 @@ def test_router_validation_access_and_recent_character_discovery(archive, monkey
         assert ok_alice.status_code == 200
         assert ok_alice.json()["messages"]
         assert "recordId" not in ok_alice.json()["messages"][0]
+
+        ok_carol = client.get("/api/chat-history/messages?character=Carol")
+        assert ok_carol.status_code == 200
+        assert [m["text"] for m in ok_carol.json()["messages"]] == ["Carol archive only"]
 
         ok_bob = client.get("/api/chat-history/messages?character=Bob")
         assert ok_bob.status_code == 200

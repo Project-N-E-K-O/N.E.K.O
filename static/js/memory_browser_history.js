@@ -5,12 +5,23 @@
     const PAGE_LIMIT = 30;
     const SCROLL_PREFETCH_PX = 240;
     const SCHEDULE_INTERVAL_MS = 180;
+    const CHARACTERS_TTL_MS = 30000;
+    const CHARACTERS_THROTTLE_MS = 5000;
 
     let panelEl = null;
     let mounted = false;
     let activeCharacter = '';
     let activeTab = 'imprint';
     let needsLoad = false;
+    let storageReady = Boolean(window.__nekoMemoryStorageReady) && !window.__nekoMemoryLimitedMode;
+    let userPickedCharacter = false;
+
+    // Character list state (lazy-loaded on History tab activation)
+    let archiveCharacters = [];
+    let charactersInFlight = false;
+    let charactersLoadedAt = 0;
+    let charactersThrottleUntil = 0;
+    let charactersController = null;
 
     // Filter state (never persisted to storage)
     let draftQuery = '';
@@ -129,10 +140,36 @@
         return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
 
-    function appendHighlightedText(parent, text, query) {
+    function appendHighlightedText(parent, text, query, matches) {
         const content = String(text || '');
         if (!query) {
             parent.appendChild(document.createTextNode(content));
+            return;
+        }
+        if (Array.isArray(matches)) {
+            if (matches.length === 0) {
+                parent.appendChild(document.createTextNode(content));
+                return;
+            }
+            const chars = Array.from(content);
+            let cursor = 0;
+            matches.forEach(function (span) {
+                if (!Array.isArray(span) || span.length < 2) return;
+                const rawStart = Number(span[0]);
+                const rawEnd = Number(span[1]);
+                if (!Number.isInteger(rawStart) || !Number.isInteger(rawEnd)) return;
+                const start = Math.max(cursor, Math.min(chars.length, rawStart));
+                const end = Math.max(start, Math.min(chars.length, rawEnd));
+                if (end <= start) return;
+                if (start > cursor) {
+                    parent.appendChild(document.createTextNode(chars.slice(cursor, start).join('')));
+                }
+                parent.appendChild(el('mark', { textContent: chars.slice(start, end).join('') }));
+                cursor = end;
+            });
+            if (cursor < chars.length) {
+                parent.appendChild(document.createTextNode(chars.slice(cursor).join('')));
+            }
             return;
         }
         const pattern = new RegExp('(' + escapeRegExp(query) + ')', 'gi');
@@ -145,6 +182,14 @@
                 parent.appendChild(document.createTextNode(part));
             }
         });
+    }
+
+    function abortCharactersRequest() {
+        if (charactersController) {
+            charactersController.abort();
+            charactersController = null;
+        }
+        charactersInFlight = false;
     }
 
     function abortFeedRequest() {
@@ -170,6 +215,12 @@
         contextBusy = false;
     }
 
+    function formatDisplayTime(raw) {
+        const s = String(raw || '').trim();
+        const match = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/);
+        return match ? (match[1] + ' ' + match[2]) : s;
+    }
+
     function buildRowNode(entry, isContext) {
         const isUser = entry.role === 'user';
         const isAnchor = isContext && anchorId !== null && entry.id === anchorId;
@@ -184,12 +235,12 @@
             el('strong', { className: 'chat-archive-speaker', textContent: speakerName }),
         ];
         if (prefs.times && entry.time) {
-            headChildren.push(el('time', { className: 'chat-archive-time', textContent: entry.time }));
+            headChildren.push(el('time', { className: 'chat-archive-time', textContent: formatDisplayTime(entry.time) }));
         }
         headChildren.push(el('span', { className: 'chat-archive-row-id', textContent: '#' + entry.id }));
 
         const textEl = el('p', { className: 'chat-archive-text' });
-        appendHighlightedText(textEl, entry.text, activeQuery);
+        appendHighlightedText(textEl, entry.text, activeQuery, entry.matches);
 
         const children = [
             el('div', { className: 'chat-archive-row-head' }, headChildren),
@@ -265,6 +316,28 @@
                 resetAndLoadFeed();
             },
         }, [searchInput, clearSearchBtn, searchSubmitBtn]);
+
+        const characterSelect = el('select', {
+            id: 'memory-history-character-select',
+            className: 'chat-archive-select chat-archive-character-select',
+            onChange: function () {
+                const picked = String(characterSelect.value || '').trim();
+                if (!picked || picked === activeCharacter) return;
+                userPickedCharacter = true;
+                activeCharacter = picked;
+                closeContext(false);
+                applyStaticCopy();
+                resetAndLoadFeed();
+            },
+        });
+        const characterLabelText = el('span');
+        const characterLabel = el('label', {
+            className: 'chat-archive-control-label',
+            for: 'memory-history-character-select',
+        }, [
+            characterLabelText,
+            characterSelect,
+        ]);
 
         const prevDayBtn = el('button', {
             type: 'button',
@@ -372,6 +445,7 @@
         ]);
 
         const filtersRow = el('div', { className: 'chat-archive-filters' }, [
+            characterLabel,
             dateGroup,
             roleLabel,
             orderLabel,
@@ -440,6 +514,8 @@
         panelEl.appendChild(footerEl);
 
         refs = {
+            characterSelect: characterSelect,
+            characterLabelText: characterLabelText,
             searchInput: searchInput,
             clearSearchBtn: clearSearchBtn,
             searchSubmitBtn: searchSubmitBtn,
@@ -474,13 +550,109 @@
         };
 
         applyStaticCopy();
+        syncCharacterSelect();
         syncClearSearchButton();
         syncAllDatesButton();
         renderFeedStatus();
     }
 
+    function collectAvailableCharacters() {
+        const names = [];
+        const seen = new Set();
+        function add(raw) {
+            const name = String(raw || '').trim();
+            if (!name || seen.has(name)) return;
+            seen.add(name);
+            names.push(name);
+        }
+        document.querySelectorAll('#memory-file-list .cat-btn[data-catname]').forEach(function (btn) {
+            add(btn.getAttribute('data-catname'));
+        });
+        archiveCharacters.forEach(add);
+        add(activeCharacter);
+        return names;
+    }
+
+    function syncCharacterSelect() {
+        if (!refs || !refs.characterSelect) return;
+        const select = refs.characterSelect;
+        const names = collectAvailableCharacters();
+        select.textContent = '';
+        if (names.length === 0) {
+            select.appendChild(el('option', {
+                value: '',
+                textContent: tr('memory.repetitionInsightsNoCharacter', '尚未选择角色'),
+            }));
+            select.value = '';
+            select.disabled = true;
+            return;
+        }
+        const frag = document.createDocumentFragment();
+        names.forEach(function (name) {
+            frag.appendChild(el('option', { value: name, textContent: name }));
+        });
+        select.appendChild(frag);
+        select.disabled = Boolean(window.__nekoMemoryLimitedMode);
+        select.value = (activeCharacter && names.includes(activeCharacter)) ? activeCharacter : names[0];
+    }
+
+    async function loadHistoryCharacters() {
+        if (activeTab !== 'history') return;
+        if (!storageReady || window.__nekoMemoryLimitedMode) return;
+        if (charactersInFlight) return;
+        const now = Date.now();
+        if (now < charactersThrottleUntil) return;
+        if (charactersLoadedAt && (now - charactersLoadedAt) < CHARACTERS_TTL_MS) return;
+
+        const controller = new AbortController();
+        charactersController = controller;
+        charactersInFlight = true;
+        let loaded = false;
+        try {
+            const resp = await fetch('/api/chat-history/characters', {
+                signal: controller.signal,
+                cache: 'no-store',
+                credentials: 'same-origin',
+            });
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (controller.signal.aborted) return;
+            if (!data || !Array.isArray(data.characters)) return;
+            archiveCharacters = data.characters
+                .map(function (name) { return String(name || '').trim(); })
+                .filter(Boolean);
+            loaded = true;
+            syncCharacterSelect();
+            if (!activeCharacter && activeTab === 'history' && !window.__nekoMemoryLimitedMode) {
+                const names = collectAvailableCharacters();
+                if (names.length > 0) {
+                    const preferred = String(window.__nekoMemoryCurrentCatName || '').trim();
+                    activeCharacter = (preferred && names.includes(preferred)) ? preferred : names[0];
+                    applyStaticCopy();
+                    syncCharacterSelect();
+                    resetAndLoadFeed();
+                }
+            }
+        } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            // Best effort: sidebar-derived characters remain selectable.
+        } finally {
+            if (charactersController === controller) {
+                charactersController = null;
+            }
+            charactersInFlight = false;
+            if (loaded) {
+                charactersLoadedAt = Date.now();
+            } else if (!controller.signal.aborted) {
+                charactersThrottleUntil = Date.now() + CHARACTERS_THROTTLE_MS;
+            }
+        }
+    }
+
     function applyStaticCopy() {
         if (!refs) return;
+        refs.characterLabelText.textContent = htr('speakerAssistant', '角色');
+        refs.characterSelect.setAttribute('aria-label', htr('speakerAssistant', '角色'));
         refs.searchInput.placeholder = htr('searchPlaceholder', '搜索历史对话中的文字...');
         refs.searchInput.setAttribute('aria-label', htr('searchLabel', '搜索历史对话'));
         refs.clearSearchBtn.textContent = htr('clearSearch', '清除');
@@ -526,7 +698,11 @@
 
     function shiftDay(delta) {
         const base = selectedDay ? new Date(selectedDay + 'T12:00:00') : new Date();
-        base.setDate(base.getDate() + delta);
+        // When no date is selected yet, snap to today first instead of skipping
+        // today (prev) or jumping straight to an empty tomorrow (next).
+        if (selectedDay) {
+            base.setDate(base.getDate() + delta);
+        }
         const y = base.getFullYear();
         const m = String(base.getMonth() + 1).padStart(2, '0');
         const d = String(base.getDate()).padStart(2, '0');
@@ -569,7 +745,7 @@
         if (!activeCharacter) {
             refs.listStatusEl.appendChild(el('div', {
                 className: 'memory-empty-state',
-                textContent: htr('selectCharacter', '请在左侧选择一个角色以浏览历史对话。'),
+                textContent: htr('selectCharacter', '请选择一个角色以浏览历史对话。'),
             }));
             return;
         }
@@ -577,7 +753,7 @@
         if (feedBusy) {
             refs.listStatusEl.appendChild(el('div', {
                 textContent: scanningEmptyBatch
-                    ? htr('scanningMore', '正在继续检索更早的记录...')
+                    ? htr('scanningMore', '正在继续检索更多记录...')
                     : tr('memory.loading', '加载中...'),
             }));
             return;
@@ -670,7 +846,7 @@
             renderFeedStatus();
             return;
         }
-        if (activeTab !== 'history') {
+        if (activeTab !== 'history' || !storageReady || window.__nekoMemoryLimitedMode) {
             needsLoad = true;
             renderFeedStatus();
             return;
@@ -680,7 +856,7 @@
     }
 
     async function loadNextBatch() {
-        if (!activeCharacter || feedBusy) return;
+        if (!activeCharacter || feedBusy || !storageReady || window.__nekoMemoryLimitedMode) return;
         if (started && !hasMore) return;
 
         const reqId = ++feedRequestId;
@@ -811,6 +987,9 @@
             character: activeCharacter,
             anchor: String(targetId),
         });
+        if (activeQuery) {
+            params.set('q', activeQuery);
+        }
         try {
             const resp = await fetch('/api/chat-history/messages?' + params.toString(), {
                 signal: controller.signal,
@@ -876,11 +1055,30 @@
         }
     }
 
-    function handleCharacterSelected(catName) {
+    function handleCharacterSelected(catName, autoSelect) {
+        if (!window.__nekoMemoryLimitedMode) {
+            storageReady = true;
+        }
         const nextName = catName ? String(catName) : '';
+        if (autoSelect && userPickedCharacter) {
+            syncCharacterSelect();
+            return;
+        }
+        if (!autoSelect) {
+            userPickedCharacter = false;
+        }
+        if (nextName === activeCharacter) {
+            syncCharacterSelect();
+            if (activeTab === 'history' && needsLoad && activeCharacter && storageReady && !window.__nekoMemoryLimitedMode) {
+                needsLoad = false;
+                loadNextBatch();
+            }
+            return;
+        }
         activeCharacter = nextName;
         closeContext(false);
         applyStaticCopy();
+        syncCharacterSelect();
         resetAndLoadFeed();
     }
 
@@ -888,7 +1086,9 @@
         activeTab = tabName || 'imprint';
         if (activeTab === 'history') {
             if (!mounted) mountShell();
-            if (needsLoad && activeCharacter) {
+            syncCharacterSelect();
+            loadHistoryCharacters();
+            if (needsLoad && activeCharacter && storageReady && !window.__nekoMemoryLimitedMode) {
                 needsLoad = false;
                 loadNextBatch();
             } else {
@@ -897,6 +1097,29 @@
         } else if (loadTimer) {
             window.clearTimeout(loadTimer);
             loadTimer = 0;
+        }
+    }
+
+    function handleStorageReady(preferredName) {
+        if (window.__nekoMemoryLimitedMode) return;
+        storageReady = true;
+        syncCharacterSelect();
+        if (activeTab !== 'history') return;
+        loadHistoryCharacters();
+        if (!activeCharacter) {
+            const preferred = String(preferredName || window.__nekoMemoryCurrentCatName || '').trim();
+            const sidebarNames = collectAvailableCharacters();
+            if (preferred && sidebarNames.includes(preferred)) {
+                activeCharacter = preferred;
+                applyStaticCopy();
+                syncCharacterSelect();
+                resetAndLoadFeed();
+                return;
+            }
+        }
+        if (needsLoad && activeCharacter) {
+            needsLoad = false;
+            loadNextBatch();
         }
     }
 
@@ -932,12 +1155,22 @@
         if (currentRoleBtn) {
             activeCharacter = currentRoleBtn.getAttribute('data-catname') || '';
             applyStaticCopy();
+            syncCharacterSelect();
             resetAndLoadFeed();
+        }
+        if (storageReady && activeTab === 'history') {
+            loadHistoryCharacters();
         }
 
         window.addEventListener('neko:memory-character-selected', function (evt) {
             const catName = (evt && evt.detail && evt.detail.catName) ? String(evt.detail.catName) : '';
-            handleCharacterSelected(catName);
+            const autoSelect = Boolean(evt && evt.detail && evt.detail.autoSelect);
+            handleCharacterSelected(catName, autoSelect);
+        });
+
+        window.addEventListener('neko:memory-storage-ready', function (evt) {
+            const preferred = (evt && evt.detail && evt.detail.currentCatName) ? String(evt.detail.currentCatName) : '';
+            handleStorageReady(preferred);
         });
 
         window.addEventListener('neko:memory-tab-changed', function (evt) {
@@ -946,12 +1179,34 @@
         });
 
         window.addEventListener('neko:memory-limited-state', function () {
+            storageReady = false;
+            abortCharactersRequest();
             abortFeedRequest();
             closeContext(false);
+            archiveCharacters = [];
+            charactersLoadedAt = 0;
+            charactersThrottleUntil = 0;
+            activeCharacter = '';
+            userPickedCharacter = false;
+            entries = [];
+            seenIds = new Set();
+            nextCursor = null;
+            hasMore = false;
+            available = true;
+            started = false;
+            feedError = false;
+            needsLoad = false;
+            if (refs) {
+                refs.listItemsEl.textContent = '';
+            }
+            syncCharacterSelect();
+            applyStaticCopy();
+            renderFeedStatus();
         });
 
         window.addEventListener('localechange', function () {
             applyStaticCopy();
+            syncCharacterSelect();
             rerenderEntries();
             renderFeedStatus();
             if (anchorId !== null) renderContextResults();

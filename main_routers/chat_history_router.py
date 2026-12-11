@@ -24,7 +24,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from services.chat_history.store import HistoryUnavailable, browse
+from utils.character_memory import is_legacy_vector_store_dir
 from utils.config_manager import get_config_manager
+
+_SQLITE_INT64_MAX = (1 << 63) - 1
 
 
 async def local_access(request: Request, response: Response) -> None:
@@ -45,6 +48,46 @@ router = APIRouter(
 )
 
 
+def _discover_memory_dir_characters(memory_root: Path) -> set[str]:
+    """Collect character names from recent files and non-symlink time_indexed.db folders."""
+    from main_routers.memory_router.paths import (
+        extract_catgirl_name_from_recent_filename,
+        iter_recent_memory_files,
+    )
+
+    found: set[str] = set()
+    for filename in iter_recent_memory_files(memory_root):
+        name = extract_catgirl_name_from_recent_filename(filename)
+        if name:
+            found.add(name)
+
+    if not memory_root.exists() or not memory_root.is_dir():
+        return found
+
+    try:
+        children = list(memory_root.iterdir())
+    except OSError:
+        return found
+
+    for child in children:
+        name = child.name
+        if (
+            not name
+            or name in (".", "..")
+            or len(name) > 200
+            or any(ch in name for ch in "/\\\0")
+            or child.is_symlink()
+            or not child.is_dir()
+            or is_legacy_vector_store_dir(memory_root, name)
+        ):
+            continue
+        db_path = child / "time_indexed.db"
+        if db_path.is_file() and not db_path.is_symlink():
+            found.add(name)
+
+    return found
+
+
 async def _allowed_characters() -> list[str]:
     """Return sorted character names known to config or the runtime memory root."""
     cm = get_config_manager()
@@ -54,18 +97,9 @@ async def _allowed_characters() -> list[str]:
 
     memory_dir = getattr(cm, "memory_dir", None)
     if memory_dir:
-        from main_routers.memory_router.paths import (
-            extract_catgirl_name_from_recent_filename,
-            iter_recent_memory_files,
+        allowed.update(
+            await asyncio.to_thread(_discover_memory_dir_characters, Path(memory_dir))
         )
-
-        recent_files = await asyncio.to_thread(
-            iter_recent_memory_files, Path(memory_dir)
-        )
-        for filename in recent_files:
-            name = extract_catgirl_name_from_recent_filename(filename)
-            if name:
-                allowed.add(name)
 
     return sorted(allowed)
 
@@ -88,10 +122,10 @@ async def get_messages(
     day: date | None = None,
     q: str = Query(default="", max_length=200),
     role: Literal["all", "user", "assistant"] = "all",
-    cursor: int = Query(default=0, ge=0),
+    cursor: int = Query(default=0, ge=0, le=_SQLITE_INT64_MAX),
     limit: int = Query(default=30, ge=1, le=100),
     order: Literal["asc", "desc"] = "desc",
-    anchor: int | None = Query(default=None, ge=1),
+    anchor: int | None = Query(default=None, ge=1, le=_SQLITE_INT64_MAX),
 ) -> dict:
     """Browse, search, or fetch same-session context from saved chat history."""
     if character not in await _allowed_characters():

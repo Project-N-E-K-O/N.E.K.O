@@ -8057,6 +8057,7 @@ def test_memory_browser_history_tab_search_context_and_focus_restore(
     """History tab lazy-loads on activation, guards markup, continues empty scans, retries errors, and restores context focus."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     requests_seen: list[dict[str, str]] = []
+    char_requests_seen: list[str] = []
     console_errors: list[str] = []
     mock_page.on("pageerror", lambda exc: console_errors.append(str(exc)))
     mock_page.on(
@@ -8130,6 +8131,15 @@ def test_memory_browser_history_tab_search_context_and_focus_restore(
             },
         )
 
+    def handle_characters(route):
+        char_requests_seen.append(route.request.url)
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            json={"characters": ["测试猫娘", "仅归档角色"]},
+        )
+
+    mock_page.route("**/api/chat-history/characters*", handle_characters)
     mock_page.route("**/api/chat-history/messages*", handle_history)
 
     mock_page.goto(f"{running_server}/memory_browser")
@@ -8137,9 +8147,11 @@ def test_memory_browser_history_tab_search_context_and_focus_restore(
     mock_page.wait_for_timeout(150)
     # Lazy loading: no chat-history fetch while staying on Imprint tab.
     assert len(requests_seen) == 0
+    assert len(char_requests_seen) == 0
 
     mock_page.locator("#memory-tab-history").click()
     expect(mock_page.locator("#memory-tab-history")).to_have_attribute("aria-selected", "true")
+    expect(mock_page.locator("#memory-history-character-select option")).to_have_count(2, timeout=5_000)
     rows = mock_page.locator("#memory-history-items .chat-archive-row")
     expect(rows).to_have_count(2, timeout=5_000)
     # Raw markup stays inert text, never parsed as HTML.
@@ -8222,13 +8234,13 @@ def test_memory_browser_history_tab_end_to_end_real_sqlite_archive(
         rows = [
             (
                 1,
-                "sess-a",
+                "sess-a-turn1",
                 json.dumps({"type": "human", "data": {"content": "昨晚去看星空了", "metadata": {}}}),
-                "2026-11-10 21:00:00",
+                "2026-11-10 21:00:00.123456",
             ),
             (
                 2,
-                "sess-a",
+                "sess-a-turn2",
                 json.dumps(
                     {
                         "type": "ai",
@@ -8243,26 +8255,66 @@ def test_memory_browser_history_tab_end_to_end_real_sqlite_archive(
             ),
             (
                 3,
-                "sess-b",
+                "sess-b-turn1",
                 json.dumps({"type": "human", "data": {"content": "今天喝了桂花拿铁", "metadata": {}}}),
                 "2026-11-11 09:30:00",
             ),
+            (
+                4,
+                "sess-b-turn2",
+                json.dumps({"type": "ai", "data": {"content": "😀 Auf der Straße spazieren", "metadata": {}}}),
+                "2026-11-11 09:31:00",
+            ),
         ]
         db.executemany("INSERT INTO time_indexed_original VALUES(?,?,?,?)", rows)
+
+    # Seed an archive-only character with time_indexed.db and NO recent.json file.
+    archive_only_name = "仅归档猫娘"
+    archive_only_dir = seed_memory_file.parent.parent / archive_only_name
+    archive_only_dir.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(archive_only_dir / "time_indexed.db")) as db, db:
+        db.execute(
+            "CREATE TABLE time_indexed_original"
+            "(id INTEGER PRIMARY KEY, session_id TEXT, message TEXT, timestamp TEXT)"
+        )
+        db.execute(
+            "INSERT INTO time_indexed_original VALUES(?,?,?,?)",
+            (
+                1,
+                "only-s1",
+                json.dumps({"type": "human", "data": {"content": "没有 recent 文件也能查看归档", "metadata": {}}}),
+                "2026-11-12 08:00:00",
+            ),
+        )
 
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser?tab=history")
 
     expect(mock_page.locator("#memory-tab-history")).to_have_attribute("aria-selected", "true", timeout=10_000)
     items = mock_page.locator("#memory-history-items .chat-archive-row")
-    expect(items).to_have_count(3, timeout=10_000)
+    expect(items).to_have_count(4, timeout=10_000)
     expect(mock_page.locator("#memory-history-items")).not_to_contain_text("SECRET_ACTION_NOTE")
     expect(mock_page.locator("#memory-history-items [data-history-id='2']")).to_contain_text("星空真漂亮")
+    # Microseconds are stripped from displayed timestamps.
+    expect(mock_page.locator("#memory-history-items [data-history-id='1'] .chat-archive-time")).to_have_text(
+        "2026-11-10 21:00:00"
+    )
+
+    # Casefold search highlights Unicode expansions such as STRASSE -> Straße in list and context views.
+    mock_page.locator("#memory-history-search-input").fill("STRASSE")
+    mock_page.locator("#memory-history-search-btn").click()
+    expect(items).to_have_count(1, timeout=5_000)
+    expect(mock_page.locator("#memory-history-items mark")).to_have_text("Straße")
+    mock_page.locator("#memory-history-items [data-history-id='4'] .chat-archive-context-btn").click()
+    expect(mock_page.locator("#memory-history-context-items mark")).to_have_text("Straße", timeout=5_000)
+    mock_page.locator("#memory-history-context-back-btn").click()
+    mock_page.locator("#memory-history-clear-search-btn").click()
+    expect(items).to_have_count(4, timeout=5_000)
 
     mock_page.locator("#memory-history-date-input").fill("2026-11-10")
     expect(items).to_have_count(2, timeout=5_000)
     mock_page.locator("#memory-history-all-dates-btn").click()
-    expect(items).to_have_count(3, timeout=5_000)
+    expect(items).to_have_count(4, timeout=5_000)
 
     mock_page.locator("#memory-history-items [data-history-id='2'] .chat-archive-context-btn").click()
     ctx_rows = mock_page.locator("#memory-history-context-items .chat-archive-row")
@@ -8270,3 +8322,12 @@ def test_memory_browser_history_tab_end_to_end_real_sqlite_archive(
     expect(mock_page.locator("#memory-history-context-items .is-anchor")).to_have_attribute("data-history-id", "2")
     mock_page.keyboard.press("Escape")
     expect(mock_page.locator("#memory-history-list-view")).to_be_visible()
+
+    # Archive-only character without recent.json is selectable and readable without creating recent.json.
+    char_select = mock_page.locator("#memory-history-character-select")
+    expect(char_select.locator(f"option[value='{archive_only_name}']")).to_have_count(1, timeout=5_000)
+    char_select.select_option(archive_only_name)
+    expect(items).to_have_count(1, timeout=5_000)
+    expect(items.first).to_contain_text("没有 recent 文件也能查看归档")
+    assert not (archive_only_dir / "recent.json").exists()
+    assert not (seed_memory_file.parent.parent / f"recent_{archive_only_name}.json").exists()
