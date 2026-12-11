@@ -417,6 +417,33 @@ describe('the colony canvas', () => {
     expect(going?.hasAttribute('inert')).toBe(true)
     expect(tagOf('project:Blog')?.hasAttribute('inert')).toBe(false)
   })
+  it('lets one that came back and left again go its whole way, not cut short by the first time it left', async () => {
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    sized()
+    const { props } = canvas([pair(), loose])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const show = async (lands: Territory[]) => { state.props = { ...state.props, lands }; await flush() }
+    const later = async (ms: number) => { vi.advanceTimersByTime(ms); await flush() }
+    const tag = () => document.querySelector('[data-tag="loose"]')
+    const odd = () => document.querySelector('[data-cat="odd"]')
+    await show([pair()])
+    await later(1000)
+    await show([pair(), loose])
+    await show([pair()])
+    // 1.7 seconds after it first left, 0.7 after it left again: its tag still fades, it still walks.
+    await later(700)
+    expect(tag()).not.toBeNull()
+    expect(odd()).not.toBeNull()
+    // 4.2 seconds after it first left: the tag is gone, it walks on.
+    await later(2500)
+    expect(tag()).toBeNull()
+    expect(odd()).not.toBeNull()
+    await later(1000)
+    expect(odd()).toBeNull()
+  })
+
   it('shows what one asks beside it, a mark at the shoulders of the others, and answers from there', async () => {
     const ask = (id: string) => ({ id, kind: 'permission', category: 'run_command', detail: { command: `npm run ${id}` }, options: ['once', 'deny'] })
     const lands = [territory([

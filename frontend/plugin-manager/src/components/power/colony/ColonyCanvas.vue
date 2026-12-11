@@ -604,8 +604,10 @@ watch(present, (now, before) => {
   const still = new Set(now.map(cat => cat.id))
   for (const cat of before) {
     if (still.has(cat.id) || leavingCats.has(cat.id)) continue
-    leavingCats.set(cat.id, { ...cat, leaving: true })
-    setTimeout(() => leavingCats.delete(cat.id), 4000)
+    const going = { ...cat, leaving: true }
+    leavingCats.set(cat.id, going)
+    // Itself only: it may have come back and left again meanwhile.
+    setTimeout(() => { if (leavingCats.get(cat.id) === going) leavingCats.delete(cat.id) }, 4000)
   }
   for (const id of [...leavingCats.keys()]) if (still.has(id)) leavingCats.delete(id)
 })
@@ -614,8 +616,9 @@ watch(groupsNow, (now, before) => {
   const still = new Set(now.map(g => g.key))
   for (const g of before) {
     if (still.has(g.key) || leavingGroups.has(g.key)) continue
-    leavingGroups.set(g.key, { ...g, leaving: true })
-    setTimeout(() => leavingGroups.delete(g.key), 1600)
+    const going = { ...g, leaving: true }
+    leavingGroups.set(g.key, going)
+    setTimeout(() => { if (leavingGroups.get(g.key) === going) leavingGroups.delete(g.key) }, 1600)
   }
   for (const key of [...leavingGroups.keys()]) if (still.has(key)) leavingGroups.delete(key)
 })
