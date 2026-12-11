@@ -906,9 +906,18 @@ def _build_discovery_payload(
             )
         else:
             dependency_errors: list[str] = []
+            lazy_service = None
             for dep in ctx.dependencies:
                 satisfied, dep_error = _check_plugin_dependency(dep, logger, plugin_id)
                 if not satisfied:
+                    if lazy_service is None:
+                        from plugin.server.application.runtime.lazy_activation_service import (
+                            get_lazy_activation_service,
+                        )
+
+                        lazy_service = get_lazy_activation_service()
+                    if lazy_service.is_dependency_satisfiable_by_standby_sync(plugin_id, dep):
+                        continue
                     dependency_errors.append(str(dep_error or "dependency check failed"))
                     break
             if dependency_errors:

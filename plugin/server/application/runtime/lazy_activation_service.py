@@ -255,6 +255,34 @@ def _is_service_enabled(plugin_meta: Mapping[str, Any]) -> bool:
     return isinstance(service, Mapping) and service.get("enabled") is True
 
 
+def _has_hosted_ui_surfaces(plugin_meta: Mapping[str, Any]) -> bool:
+    """Return True when ``plugin_meta`` declares any enabled hosted UI surface.
+
+    Hosted UI context and action routes require a live plugin host; until
+    ``ui_query_service`` supports lazy wake (deferred to follow-up PR), keep
+    plugins with hosted UI surfaces excluded from standby and idle-freeze.
+    """
+    plugin_ui = plugin_meta.get("plugin_ui")
+    if not isinstance(plugin_ui, Mapping):
+        return False
+    if plugin_ui.get("enabled") is False:
+        return False
+    for key in ("panel", "guide", "docs", "surfaces"):
+        items = plugin_ui.get(key)
+        if isinstance(items, Mapping):
+            items = [items]
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            if item.get("available") is False:
+                continue
+            if str(item.get("mode") or "").strip().lower() == "hosted":
+                return True
+    return False
+
+
 def _is_standard_plugin_type(plugin_meta: Mapping[str, Any]) -> bool:
     raw_type = plugin_meta.get("plugin_type") or plugin_meta.get("type") or "plugin"
     return str(raw_type).strip().lower() == "plugin"
@@ -360,6 +388,8 @@ def detect_standby_blocking_capabilities(
     - Static AST scan of plugin ``.py`` source files when ``config_path`` exists on disk
     """
     reasons: set[str] = set()
+    if _has_hosted_ui_surfaces(plugin_meta):
+        reasons.add("hosted_ui")
     if _has_registered_llm_tools_sync(plugin_id):
         reasons.add("llm_tool")
     if _has_custom_event_handlers_sync(plugin_id):
@@ -545,6 +575,46 @@ def _plugins_with_custom_event_handlers_sync(
         if event_type not in STANDARD_EVENT_TYPES:
             result.add(plugin_id)
     return result
+
+
+def _coerce_plugin_dependency(dep_obj: Any) -> Any | None:
+    from plugin._types.models import PluginDependency
+
+    if isinstance(dep_obj, PluginDependency):
+        return dep_obj
+    if isinstance(dep_obj, Mapping):
+        data = dict(dep_obj)
+        if data.get("conflicts") is not True and data.get("untested") is None:
+            data["untested"] = ">=0.0.0"
+        try:
+            return PluginDependency.model_validate(data)
+        except Exception:
+            return None
+    return None
+
+
+def _filter_unsatisfied_dependencies_sync(
+    plugin_id: str,
+    raw_dependencies: Sequence[Any] | None,
+) -> list[Any]:
+    """Return only dependencies not currently satisfied by live plugin state."""
+    if not raw_dependencies:
+        return []
+    from plugin.core.dependency import _check_plugin_dependency
+
+    unsatisfied: list[Any] = []
+    for raw_dep in raw_dependencies:
+        dep_obj = _coerce_plugin_dependency(raw_dep)
+        if dep_obj is None:
+            unsatisfied.append(raw_dep)
+            continue
+        try:
+            satisfied, _err = _check_plugin_dependency(dep_obj, logger, plugin_id)
+        except Exception:
+            satisfied = False
+        if not satisfied:
+            unsatisfied.append(raw_dep)
+    return unsatisfied
 
 
 def _has_custom_event_handlers_sync(plugin_id: str) -> bool:
@@ -993,6 +1063,86 @@ class LazyActivationService:
         _dfs(plugin_id)
         return ordered
 
+    def is_dependency_satisfiable_by_standby_sync(
+        self,
+        plugin_id: str,
+        dependency: Any,
+    ) -> bool:
+        """Return True when ``dependency`` can be satisfied by waking an eligible standby provider.
+
+        Used during registry discovery/refresh so an ``on_demand`` consumer whose
+        provider is currently idle-frozen in ``standby`` is not falsely marked
+        ``runtime_load_state = "failed"``.
+        """
+        dep_obj = _coerce_plugin_dependency(dependency)
+        if dep_obj is None or dep_obj.conflicts is True:
+            return False
+        if not dep_obj.entry:
+            return False
+        entry_ref = str(dep_obj.entry).strip()
+        if not entry_ref:
+            return False
+
+        from plugin.core.dependency import _check_single_plugin_version
+
+        plugins_map, hosts_map = _snapshot_plugins_and_hosts_sync()
+        try:
+            snap = self.policy_store.policy_snapshot()
+        except Exception:
+            snap = None
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+        if not autostart_readable:
+            return False
+        denied_ids = _get_denied_plugin_ids(list(plugins_map))
+
+        target_owner: str | None = None
+        target_entry_id = entry_ref
+        if ":" in entry_ref:
+            owner_part, entry_part = entry_ref.split(":", 1)
+            target_owner = owner_part.strip()
+            target_entry_id = entry_part.strip()
+            if not target_owner or not target_entry_id:
+                return False
+
+        for pid, pmeta in plugins_map.items():
+            if pid == plugin_id:
+                continue
+            if target_owner is not None and pid != target_owner:
+                continue
+            host = hosts_map.get(pid)
+            if host is not None and _host_is_alive(host) and not bool(getattr(host, "is_freezing", False)):
+                continue
+            if not self.is_standby_for_meta(
+                pid,
+                pmeta,
+                autostart_pending_ids=autostart_pending,
+                autostart_store_readable=autostart_readable,
+                denied_ids=denied_ids,
+                policy_snapshot=snap,
+            ):
+                continue
+            preview = pmeta.get("entries_preview")
+            if not isinstance(preview, list):
+                continue
+            has_entry = any(
+                isinstance(item, Mapping)
+                and isinstance(item.get("id"), str)
+                and item["id"].strip() == target_entry_id
+                for item in preview
+            )
+            if not has_entry:
+                continue
+            version_ok, _err = _check_single_plugin_version(
+                pid,
+                pmeta,
+                dep_obj,
+                logger,
+                plugin_id,
+            )
+            if version_ok:
+                return True
+        return False
+
     def resolve_cumulative_wake_headroom_sync(self, plugin_id: str) -> float:
         """Compute cumulative standby wake headroom across ``plugin_id`` and standby dependencies."""
         plugins_map, _ = _snapshot_plugins_and_hosts_sync()
@@ -1039,14 +1189,22 @@ class LazyActivationService:
             )
 
         cur_loop = asyncio.get_running_loop()
-        target_stop_gen = (
-            int(expected_stop_generation)
-            if expected_stop_generation is not None
-            else self.get_stop_generation(pid)
-        )
 
         def _get_or_create_wake_task() -> tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]]]:
             with self._state_lock:
+                current_stop_gen = self._stop_generations.get(pid, 0)
+                if expected_stop_generation is not None:
+                    if pid in self._manually_stopped or current_stop_gen != int(expected_stop_generation):
+                        raise ServerDomainError(
+                            code="PLUGIN_STOPPED",
+                            message=f"Plugin '{pid}' was manually stopped while wake was pending",
+                            status_code=409,
+                            details={"plugin_id": pid},
+                        )
+                    target_stop_gen = int(expected_stop_generation)
+                else:
+                    target_stop_gen = current_stop_gen
+
                 for key, (entry_loop, entry_task, _entry_gen) in list(self._wake_inflight.items()):
                     if entry_loop.is_closed() or not entry_loop.is_running() or entry_task.done():
                         self._wake_inflight.pop(key, None)
@@ -1182,15 +1340,28 @@ class LazyActivationService:
             )
 
         # Wake required standby dependency providers in provider-first order
-        # so live event handlers are registered before lifecycle dependency checks.
-        dep_providers = await asyncio.to_thread(
-            self._resolve_standby_dependency_providers_sync,
-            plugin_id,
+        # only for dependencies not already satisfied by live plugins/handlers.
+        raw_deps = meta.get("dependencies")
+        unsatisfied_deps = (
+            await asyncio.to_thread(_filter_unsatisfied_dependencies_sync, plugin_id, raw_deps)
+            if isinstance(raw_deps, list) and raw_deps
+            else []
+        )
+        dep_providers = (
+            await asyncio.to_thread(
+                self._resolve_standby_dependency_providers_sync,
+                plugin_id,
+                root_dependencies=unsatisfied_deps,
+            )
+            if unsatisfied_deps
+            else []
         )
         next_chain = _waking_chain | {plugin_id}
         cur_task = asyncio.current_task()
         cur_task_id = id(cur_task) if cur_task is not None else 0
         for prov_id in dep_providers:
+            if not unsatisfied_deps:
+                break
             if self.is_manually_stopped(plugin_id) or self.get_stop_generation(plugin_id) != expected_stop_gen:
                 raise ServerDomainError(
                     code="PLUGIN_STOPPED",
@@ -1217,6 +1388,12 @@ class LazyActivationService:
                     prov_id,
                     plugin_id,
                     exc,
+                )
+            else:
+                unsatisfied_deps = await asyncio.to_thread(
+                    _filter_unsatisfied_dependencies_sync,
+                    plugin_id,
+                    unsatisfied_deps,
                 )
             finally:
                 with self._state_lock:

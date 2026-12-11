@@ -1455,6 +1455,44 @@ async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncatio
     assert "llm_tool" in lazy_mod.detect_standby_blocking_capabilities("alias_llm_plugin", alias_meta)
     assert service.is_standby_for_meta("alias_llm_plugin", alias_meta) is False
 
+    # Hosted UI surfaces must disqualify a plugin from standby/idle-freeze until
+    # hosted UI routes perform lazy wake.
+    hosted_ui_meta = {
+        **_sample_meta("hosted_ui_plugin", activation="on_demand"),
+        "plugin_ui": {
+            "enabled": True,
+            "panel": [{"id": "main", "mode": "hosted", "available": True}],
+        },
+    }
+    assert "hosted_ui" in lazy_mod.detect_standby_blocking_capabilities("hosted_ui_plugin", hosted_ui_meta)
+    assert service.is_standby_for_meta("hosted_ui_plugin", hosted_ui_meta) is False
+    # External-only UI link does not require a live host and remains eligible.
+    external_ui_meta = {
+        **_sample_meta("external_ui_plugin", activation="on_demand"),
+        "plugin_ui": {
+            "enabled": True,
+            "docs": [{"id": "docs", "mode": "external", "url": "https://example.com"}],
+        },
+    }
+    assert "hosted_ui" not in lazy_mod.detect_standby_blocking_capabilities("external_ui_plugin", external_ui_meta)
+    assert service.is_standby_for_meta("external_ui_plugin", external_ui_meta) is True
+
+    # Registry discovery/refresh must treat an entry dependency on an eligible
+    # standby provider as satisfiable rather than marking the consumer failed.
+    from plugin._types.models import PluginDependency
+
+    with state.acquire_plugins_write_lock():
+        state.plugins["refresh_provider"] = {
+            **_sample_meta("refresh_provider", activation="on_demand"),
+            "version": "1.2.0",
+        }
+    ok_dep = PluginDependency(entry="refresh_provider:ping", untested=">=1.0.0")
+    bad_ver_dep = PluginDependency(entry="refresh_provider:ping", untested=">=2.0.0")
+    missing_entry_dep = PluginDependency(entry="refresh_provider:other", untested=">=1.0.0")
+    assert service.is_dependency_satisfiable_by_standby_sync("refresh_consumer", ok_dep) is True
+    assert service.is_dependency_satisfiable_by_standby_sync("refresh_consumer", bad_ver_dep) is False
+    assert service.is_dependency_satisfiable_by_standby_sync("refresh_consumer", missing_entry_dep) is False
+
     # Canceling a scheduled wake while a due wake attempt is in flight must
     # suppress transient-error retry rescheduling.
     with state.acquire_plugins_write_lock():
