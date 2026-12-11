@@ -26,6 +26,7 @@ function TextContent({ data }: { data: MaterialData }) {
   const [failed, setFailed] = useState(false), [retry, setRetry] = useState(0);
   const code = useRef<CodeElement>();
   const inputFailure = useRef<() => void>();
+  const clearFailure = useRef<() => void>();
   const applied = useRef(-1); latest.current = data;
   useEffect(() => {
     let disposed = false, element: CodeElement | undefined;
@@ -42,15 +43,18 @@ function TextContent({ data }: { data: MaterialData }) {
       element.dataset.lang = material.name.split('.').pop() || ''; element.append(textarea);
       element.addEventListener('input', edited); element.addEventListener('sessionchange', sessionChanged); host.current.append(element);
     });
-    const apply: MaterialEditor['apply'] = async material => {
+    let applying: Promise<void>;
+    const apply: MaterialEditor['apply'] = material => applying = (async () => {
       await loaded; if (disposed || !element) return;
       const value = currentText(material).replace(/\r\n/g, '\n');
       const stored = material.editorState as { version?: number; state?: { doc?: string } } | undefined;
       const session = stored?.version === 1 && stored.state?.doc === value ? stored : { version: 1, state: { doc: value } };
       if (element.setSession) element.setSession(session); else element.querySelector('textarea')!.value = value;
       applied.current = material.contentRevision;
-    };
-    const editor: MaterialEditor = { apply, available: () => loaded.then(() => true, () => false), focus: async canFocus => {
+      setFailed(false); clearFailure.current?.(); clearFailure.current = undefined;
+    })();
+    const initial = apply(latest.current.material);
+    const editor: MaterialEditor = { apply, available: () => applying.then(() => true, () => false), focus: async canFocus => {
       await loaded;
       if (!disposed && canFocus()) element?.focusEditor?.();
     }, snapshot: async () => {
@@ -58,7 +62,7 @@ function TextContent({ data }: { data: MaterialData }) {
       return { name: material.name, mime: 'text/plain;charset=utf-8', bytes: encodeText(element.value, latest.current.material), editorState: element.getSession?.() };
     } };
     binding.current = editor; client.register(material.id, editor);
-    void apply(latest.current.material).catch(() => { if (!disposed) { setFailed(true); latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); } });
+    void initial.catch(() => { if (!disposed) { setFailed(true); clearFailure.current = latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); } });
     return () => {
       disposed = true; element?.removeEventListener('input', edited); element?.removeEventListener('sessionchange', sessionChanged);
       element?.remove(); code.current = undefined; client.register(material.id, null); binding.current = null;
@@ -68,7 +72,7 @@ function TextContent({ data }: { data: MaterialData }) {
   useEffect(() => {
     if (applied.current === data.material.contentRevision || data.client.pending(data.material.id)) return;
     if (data.material.lastContentWriter === data.client.state.clientId && applied.current >= 0) { applied.current = data.material.contentRevision; return; }
-    void binding.current?.apply(data.material).catch(() => data.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')));
+    void binding.current?.apply(data.material).catch(() => { clearFailure.current = data.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); });
   }, [data.material.contentRevision, data.material.editorState, data.client.pending(data.material.id)]);
   return <><div ref={host} className="nk-canvas-text nodrag nowheel" />
     {failed && <button type="button" className="nk-canvas-editor-retry nodrag" data-neko-canvas-surface={data.active ? '' : undefined}

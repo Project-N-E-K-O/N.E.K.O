@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import CanvasSurface from './CanvasSurface';
-import { fakeNativeDesk } from './workdesk.test-support';
+import { fakeNativeDesk, sampleMaterial } from './workdesk.test-support';
 
 // Keep real React Flow and CodeMirror: a node hidden during remeasurement loses
 // native browser focus even when no editor DOM is removed or explicitly blurred.
@@ -13,7 +13,20 @@ beforeAll(() => {
   Range.prototype.getBoundingClientRect = () => new DOMRect();
   window.eval(readFileSync(resolve(process.cwd(), '../../static/canvas/vendor/codemirror/codemirror.js'), 'utf8'));
 });
-afterEach(() => { delete window.nekoCanvasDesk; });
+afterEach(() => { delete window.nekoCanvasDesk; delete window.nekoCanvasFiles; });
+
+it('can rescue retained bytes when real CodeMirror loads but cannot restore its saved session', async () => {
+  const material = sampleMaterial({ editorState: { version: 1, state: { doc: 'original', history: {} } } });
+  const native = fakeNativeDesk([material]), api = native.api('session-failure'); window.nekoCanvasDesk = api;
+  const exportCopy = vi.fn(async () => ({ status: 'cancelled' })); window.nekoCanvasFiles = { exportCopy };
+  const view = render(<CanvasSurface state={{ context: 'viewport', active: true,
+    bounds: { x: 0, y: 0, width: 1000, height: 900 } }} />);
+  await waitFor(() => expect(view.getByRole('status').textContent).toContain('could not be opened'));
+  fireEvent.click(view.getByRole('button', { name: 'Export copy…' }));
+  await waitFor(() => expect(exportCopy).toHaveBeenCalledOnce());
+  expect(exportCopy).toHaveBeenCalledWith(expect.objectContaining({ bytes: new Uint8Array(material.bytes) }));
+  expect(api.claim).not.toHaveBeenCalled(); expect(native.state().materials[0].bytes).toEqual(material.bytes); view.unmount();
+});
 
 it('requires keyboard activation before real CodeMirror editing and relocks after another view takes ownership', async () => {
   const native = fakeNativeDesk(); window.nekoCanvasDesk = native.api('keyboard');

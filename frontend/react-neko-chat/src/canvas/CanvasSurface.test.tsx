@@ -85,6 +85,17 @@ it.each(['text', 'word'] as const)('exports retained %s bytes without claiming w
   expect(api.claim).not.toHaveBeenCalled(); expect(native.state().materials[0].bytes).toEqual(bytes); view.unmount();
 });
 
+it('clears the text editor failure only after the same material successfully retries loading', async () => {
+  window.nekoCanvasDesk = fakeNativeDesk().api('text-retry');
+  vi.mocked(loadCodeEditor).mockRejectedValueOnce(Error('script failed'));
+  const view = render(<CanvasSurface state={state()} />);
+  await waitFor(() => expect(within(view.container).getByRole('status').textContent).toContain('could not be opened'));
+  fireEvent.click(within(view.container).getByRole('button', { name: 'Retry' }));
+  await readyCode(view.container);
+  await waitFor(() => expect(within(view.container).queryByRole('button', { name: 'Retry' })).toBeNull());
+  expect(within(view.container).getByRole('status').textContent).not.toContain('could not be opened'); view.unmount();
+});
+
 it.each([[false, false], [false, true], [true, false], [true, true]])('clears a failed claim after retry, preserving newer status (%s), across hidden gates (%s)', async (newerStatus, hide) => {
   const reading: WordViewState = { version: 1, zoom: 1, page: 1, scroll: { top: 0, left: 0 }, selection: { from: 20, to: 20 }, undoTransfer: false };
   const native = fakeNativeDesk([sampleMaterial({ name: 'restore.docx', kind: 'word', editorState: reading })]);
