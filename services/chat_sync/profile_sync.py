@@ -474,7 +474,7 @@ class DesktopProfileAdapter:
                     if await asyncio.to_thread(store.pending_default_version, binding_id) is None:
                         set_reserved(raw, "default_prompt_version", version)
                         await commit(self.config.save_characters, characters)
-        return True  # Only a validated selector response can clear its transport error.
+        return True  # A selector-only pass needs a valid receipt to report recovery.
 
     def busy(self, name):
         """An active/starting conversation keeps its current prompt until it is idle."""

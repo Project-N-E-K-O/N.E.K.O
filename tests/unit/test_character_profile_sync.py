@@ -1965,19 +1965,39 @@ async def test_unavailable_selector_keeps_queued_switch_and_publishes_approved_p
         key = binding["binding_id"]
         runtime.profiles.store.queue_default_version(key, "v1")
         original = service.request
+        offline = True
 
         async def older(request):
             if request.url.path.endswith("/default-prompt-version"):
-                return httpx.Response(response, json={}) if isinstance(response, int) else httpx.Response(200, json=response)
+                if offline:
+                    raise httpx.ReadError("synthetic connection loss")
+                if response is not None:
+                    return httpx.Response(response, json={}) if isinstance(response, int) else httpx.Response(200, json=response)
             return await original(request)
 
         await runtime.http.aclose()
         runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(older))
         local = await runtime.profiles.local(UID)
         await runtime.profiles.approve(UID, local["local_hash"], 0)
+        with pytest.raises(ValueError, match="^chat_sync_network_unavailable$"):
+            await runtime.profiles.step(UID, manual=True)
+        assert runtime.scheduler.last_error(DOMAIN.key()) == "chat_sync_network_unavailable"
+
+        offline = False
+        runtime.test_clock[0] += 180_000
         await runtime.profiles.step(UID, manual=True)
         assert service.head["profile"] == local["local"]
         assert runtime.profiles.store.pending_default_version(key) == "v1"
+        assert runtime.scheduler.channel_status(DOMAIN.key())["profile"] == {
+            "status": "success", "lastSuccessAt": runtime.test_clock[0], "lastError": None,
+        }
+        assert runtime.scheduler.last_error(DOMAIN.key()) is None
+
+        # A later valid receipt still delivers the queued choice after normal profile sync resumed.
+        response = None
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions[f"/prototype/chat-sync/characters/{UID}/default-prompt-version"] == "v1"
+        assert runtime.profiles.store.pending_default_version(key) is None
     finally:
         await runtime.close()
 

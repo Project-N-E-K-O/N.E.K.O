@@ -151,8 +151,9 @@ class ChatSyncScheduler:
     def success(self, domain, channel, *, pending=False) -> None:
         """Clear accepted transport errors while deferred work remains waiting."""
         with closing(self._connect()) as conn, conn:
+            # A profile can succeed against an older service while its selector stays queued.
             conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,"
-                         "blocked_session=NULL,last_error=NULL,last_success=? WHERE domain=? AND channel=?",
+                         "blocked_session=NULL,last_error=NULL,selector_error=NULL,last_success=? WHERE domain=? AND channel=?",
                          (None if pending else self.clock(), domain, channel))
 
     def selector_received(self, domain, *, selector_only):
