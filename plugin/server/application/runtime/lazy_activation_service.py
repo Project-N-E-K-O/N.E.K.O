@@ -374,17 +374,30 @@ def _scan_python_file_push_capabilities(py_path: Path) -> tuple[str, ...]:
     return frozen_reasons
 
 
+def _entry_has_known_input_schema(entry: Mapping[str, Any]) -> bool:
+    """Return True when a static entry preview declares a concrete ``properties`` schema.
+
+    Entries without usable packaged metadata receive ``PLACEHOLDER_INPUT_SCHEMA``
+    (which intentionally omits ``properties``). Without a concrete property schema,
+    sensitive ``writeOnly`` / ``x-sensitive`` arguments cannot be known statically.
+    """
+    schema = entry.get("input_schema")
+    return isinstance(schema, Mapping) and isinstance(schema.get("properties"), Mapping)
+
+
 def detect_standby_blocking_capabilities(
     plugin_id: str,
     plugin_meta: Mapping[str, Any],
 ) -> tuple[str, ...]:
-    """Return push-only capabilities that disqualify ``plugin_id`` from standby/freeze.
+    """Return capabilities or metadata gaps that disqualify ``plugin_id`` from standby/freeze.
 
     Covers:
     - Live registered LLM tools (``llm_tool_registry.get_plugin_tool_names``)
     - Live registered non-standard custom-event handlers
     - Explicit metadata markers (``llm_tools``, ``has_llm_tools``, ``has_custom_events``,
       ``entries_preview`` entries with ``__llm_tool__`` prefix or non-standard ``event_type``)
+    - Entry previews whose ``input_schema`` is missing or placeholder (lacks a
+      ``properties`` mapping, so ``writeOnly`` / ``x-sensitive`` fields are unknown)
     - Static AST scan of plugin ``.py`` source files when ``config_path`` exists on disk
     """
     reasons: set[str] = set()
@@ -409,6 +422,13 @@ def detect_standby_blocking_capabilities(
             etype = item.get("event_type")
             if isinstance(etype, str) and etype and etype not in STANDARD_EVENT_TYPES:
                 reasons.add("custom_event")
+            elif (
+                eid.strip()
+                and not eid.startswith("__llm_tool__")
+                and (not isinstance(etype, str) or not etype or etype == "plugin_entry")
+                and not _entry_has_known_input_schema(item)
+            ):
+                reasons.add("unknown_input_schema")
 
     raw_cfg = plugin_meta.get("config_path")
     if isinstance(raw_cfg, (str, Path)) and str(raw_cfg).strip():

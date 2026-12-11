@@ -59,6 +59,7 @@ def _sample_meta(
                     "name": "Ping",
                     "description": "Ping entry",
                     "event_key": f"{plugin_id}.ping",
+                    "input_schema": {"type": "object", "properties": {}},
                     "timeout": 12.0,
                 }
             ]
@@ -131,6 +132,7 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     saved_lifecycle_queue = state._lifecycle_queue
     with state._bus_store_lock:
         saved_lifecycle_store = list(state._lifecycle_store)
+        saved_event_store = list(state._event_store)
     try:
         state.plugins.clear()
         state.plugin_hosts.clear()
@@ -138,6 +140,7 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         state._lifecycle_queue = None
         with state._bus_store_lock:
             state._lifecycle_store.clear()
+            state._event_store.clear()
         state.invalidate_snapshot_cache()
         for pid in list(saved_frozen):
             state.unmark_plugin_frozen(pid)
@@ -154,6 +157,8 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         with state._bus_store_lock:
             state._lifecycle_store.clear()
             state._lifecycle_store.extend(saved_lifecycle_store)
+            state._event_store.clear()
+            state._event_store.extend(saved_event_store)
         state.invalidate_snapshot_cache()
         for pid in list(state.get_frozen_plugins()):
             state.unmark_plugin_frozen(pid)
@@ -1974,6 +1979,184 @@ async def test_scheduler_rollback_restores_atomically_replaced_override_and_cros
     assert res1["success"] is True
     assert other_loop_result == [res1]
     assert start_count == 1
+
+
+@pytest.mark.asyncio
+async def test_unknown_schema_rejects_standby_and_trigger_wakes_before_redacting(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin._types.events import EventHandler, EventMeta
+    from plugin.core.packaged_metadata import PLACEHOLDER_INPUT_SCHEMA
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    _store, service = isolated_lazy_env
+
+    # 1. Entry preview with PLACEHOLDER_INPUT_SCHEMA (no ``properties``) must be
+    # disqualified from standby and start eagerly during autostart discovery.
+    placeholder_meta = _sample_meta("placeholder_lazy", activation="on_demand")
+    placeholder_meta["entries_preview"][0]["input_schema"] = dict(PLACEHOLDER_INPUT_SCHEMA)
+    mixed_meta = _sample_meta("mixed_lazy", activation="on_demand")
+    mixed_meta["entries_preview"].append(
+        {
+            "id": "second",
+            "name": "Second",
+            "event_key": "mixed_lazy.second",
+            "input_schema": dict(PLACEHOLDER_INPUT_SCHEMA),
+        }
+    )
+    missing_schema_meta = _sample_meta("missing_schema_lazy", activation="on_demand")
+    missing_schema_meta["entries_preview"][0].pop("input_schema", None)
+    concrete_empty_meta = _sample_meta("concrete_empty_lazy", activation="on_demand")
+
+    for pid, meta in (
+        ("placeholder_lazy", placeholder_meta),
+        ("mixed_lazy", mixed_meta),
+        ("missing_schema_lazy", missing_schema_meta),
+    ):
+        assert "unknown_input_schema" in lazy_mod.detect_standby_blocking_capabilities(pid, meta)
+        assert service.is_standby_for_meta(pid, meta) is False
+        tel = service.get_plugin_telemetry(pid, meta)
+        assert tel["standby"] is False
+        assert "unknown_input_schema" in tel["standby_blocked_reasons"]
+
+    assert "unknown_input_schema" not in lazy_mod.detect_standby_blocking_capabilities(
+        "concrete_empty_lazy", concrete_empty_meta
+    )
+    assert service.is_standby_for_meta("concrete_empty_lazy", concrete_empty_meta) is True
+
+    with state.acquire_plugins_write_lock():
+        state.plugins["placeholder_lazy"] = placeholder_meta
+        state.plugins["concrete_empty_lazy"] = concrete_empty_meta
+    autostart_ids = set(registry_service._get_autostart_plugin_ids_sync())
+    assert "placeholder_lazy" in autostart_ids
+    assert "concrete_empty_lazy" not in autostart_ids
+
+    # 2. Standby wake in trigger_plugin() must happen BEFORE redacting and recording
+    # the trigger event so live ``writeOnly`` / ``x-sensitive`` schemas are applied
+    # even when pre-wake metadata lacked those markers.
+    stale_meta = _sample_meta("wake_redact_lazy", activation="on_demand")
+    stale_meta["entries_preview"][0]["input_schema"] = {
+        "type": "object",
+        "properties": {
+            "opaque_payload": {"type": "string"},
+            "custom_note": {"type": "string"},
+            "visible_label": {"type": "string"},
+        },
+    }
+    with state.acquire_plugins_write_lock():
+        state.plugins["wake_redact_lazy"] = stale_meta
+    state.invalidate_snapshot_cache()
+
+    order: list[str] = []
+    recorded_events: list[dict[str, object]] = []
+    received_by_host: list[dict[str, object]] = []
+
+    class _CapturingHost(_FakeHost):
+        async def trigger(
+            self,
+            entry_id: str,
+            args: dict[str, Any],
+            timeout: float | None = None,
+        ) -> dict[str, Any]:
+            del timeout
+            order.append("execute")
+            received_by_host.append(dict(args))
+            return {"success": True, "data": {"entry_id": entry_id}}
+
+    async def _wake_and_install_live_schema(
+        _self: Any,
+        plugin_id: str,
+        restore_state: bool = False,
+        *,
+        refresh_registry: bool = True,
+        **_kwargs: Any,
+    ) -> dict[str, object]:
+        del restore_state, refresh_registry
+        order.append("wake")
+        live_schema = {
+            "type": "object",
+            "properties": {
+                "opaque_payload": {"type": "string", "writeOnly": True},
+                "custom_note": {"type": "string", "x-sensitive": True},
+                "visible_label": {"type": "string"},
+            },
+        }
+        with state.acquire_event_handlers_write_lock():
+            state.event_handlers[f"{plugin_id}.ping"] = EventHandler(
+                meta=EventMeta(
+                    event_type="plugin_entry",
+                    id="ping",
+                    name="Ping",
+                    input_schema=live_schema,
+                ),
+                handler=lambda **_kw: None,
+            )
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[plugin_id] = _CapturingHost(plugin_id)
+        return {"success": True, "plugin_id": plugin_id}
+
+    orig_enqueue = trigger_service._enqueue_trigger_event
+
+    def _spy_enqueue(event: dict[str, object]) -> None:
+        order.append("record")
+        recorded_events.append(dict(event))
+        orig_enqueue(event)
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _wake_and_install_live_schema,
+    )
+    monkeypatch.setattr(trigger_service, "_enqueue_trigger_event", _spy_enqueue)
+
+    raw_args: dict[str, object] = {
+        "opaque_payload": "non-heuristic-writeonly-secret",
+        "custom_note": "non-heuristic-xsensitive-secret",
+        "visible_label": "ok-to-show",
+    }
+    res = await trigger_service.trigger_plugin(
+        plugin_id="wake_redact_lazy",
+        entry_id="ping",
+        args=raw_args,
+    )
+    assert res.success is True
+    assert order == ["wake", "record", "execute"]
+    assert received_by_host == [raw_args]
+    assert len(recorded_events) == 1
+    assert recorded_events[0]["args"] == {
+        "opaque_payload": "<redacted>",
+        "custom_note": "<redacted>",
+        "visible_label": "ok-to-show",
+    }
+    assert res.args == recorded_events[0]["args"]
+    with state._bus_store_lock:
+        bus_events = list(state._event_store)
+    assert len(bus_events) == 1
+    assert bus_events[0]["args"] == recorded_events[0]["args"]
+
+    # 3. Even when a plugin with PLACEHOLDER_INPUT_SCHEMA cannot be woken (stopped or
+    # wake failure), trigger_plugin() must fail closed and redact all arguments before
+    # writing any event record or returning TriggerResult.args.
+    recorded_events.clear()
+    fail_res = await trigger_service.trigger_plugin(
+        plugin_id="placeholder_lazy",
+        entry_id="ping",
+        args={
+            "opaque_payload": "must-not-leak-on-stopped-placeholder",
+            "visible_label": "also-redacted-when-unknown",
+        },
+    )
+    assert fail_res.success is False
+    assert len(recorded_events) == 1
+    assert recorded_events[0]["args"] == {
+        "opaque_payload": "<redacted>",
+        "visible_label": "<redacted>",
+    }
+    assert fail_res.args == recorded_events[0]["args"]
+    with state._bus_store_lock:
+        bus_events_after = list(state._event_store)
+    assert len(bus_events_after) == 2
+    assert bus_events_after[-1]["args"] == recorded_events[0]["args"]
 
 
 
