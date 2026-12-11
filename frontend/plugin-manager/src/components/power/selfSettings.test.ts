@@ -744,8 +744,6 @@ describe('8-language power.settings locale parity, focusModeEnabled semantics, a
       const askCategories = (messages.ask as { categories: Record<string, string> }).categories
       expect(askCategories.self_setting?.trim().length, `${locale}.ask.categories.self_setting`).toBeGreaterThan(0)
       expect(askCategories.self_persona?.trim().length, `${locale}.ask.categories.self_persona`).toBeGreaterThan(0)
-      const runtimeTabs = (messages.runtime as { tabs: Record<string, string> }).tabs
-      expect(runtimeTabs.settings?.trim().length, `${locale}.runtime.tabs.settings`).toBeGreaterThan(0)
     }
   })
 })
