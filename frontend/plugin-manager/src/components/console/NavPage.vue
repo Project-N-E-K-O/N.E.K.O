@@ -100,7 +100,8 @@ const isRow = () => {
 function restLine() {
   return props.offset + (isRow() ? (nav.value?.offsetHeight ?? 0) + 16 : 20)
 }
-const topOf = (element: HTMLElement) => element.getBoundingClientRect().top - (scroller?.getBoundingClientRect().top ?? 0)
+/** Where an element is, from the top of the main area; the page itself scrolls where there is none, and its box moves with that. */
+const topOf = (element: HTMLElement) => element.getBoundingClientRect().top - (scroller && scroller !== document.scrollingElement ? scroller.getBoundingClientRect().top : 0)
 
 function update() {
   if (props.frozen || !root.value?.isConnected || !scroller) return
