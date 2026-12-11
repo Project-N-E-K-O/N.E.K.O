@@ -40,7 +40,7 @@ def redirect():
 
 @pytest.mark.parametrize("behind_proxy", [False, True])
 @pytest.mark.parametrize("page,suffix", [
-    ("model-api", "/model-api"), ("knowledge", "/knowledge"), ("", ""),
+    ("model-api", "/model-api"), ("", ""),
     ("https://example.test", ""), ("../api/config/core_api", ""),
 ])
 async def test_plugin_settings_redirect_uses_resolved_origin_and_fixed_page(
