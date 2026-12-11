@@ -1,13 +1,28 @@
 """Unit tests for initial-N-character TTS language detection and its TTS-worker wiring."""
 
+import base64
+import io
+import json
+import queue
+import wave
+
+import pytest
+
 from utils.language_utils import (
     TTS_LANG_DETECT_MIN_CHARS,
     detect_tts_language_hint,
 )
 from main_logic.tts_client import (
+    TTS_SHUTDOWN_SENTINEL,
+    _STEP_REALTIME_TTS_MODEL,
+    _STEP_REALTIME_TTS_URL,
     _build_step_tts_create_data,
     _get_tts_language_code,
+    free_realtime_tts_worker,
+    step_realtime_tts_worker,
 )
+from main_logic.tts_client.workers import _step_protocol
+from main_routers.characters_router import voice_preview
 
 
 class TestDetectTtsLanguageHint:
@@ -75,8 +90,22 @@ class TestQwenConfigMessageBuilder:
 class TestStepTtsCreateBuilder:
     """Likewise cover step_realtime_tts_worker._build_tts_create_data branch behavior."""
 
-    def _build(self, *, voice_id: str, session_id: str, lang_hint, is_lanlan_app: bool):
-        return _build_step_tts_create_data(session_id, voice_id, lang_hint, is_lanlan_app)
+    def _build(
+        self,
+        *,
+        voice_id: str,
+        session_id: str,
+        lang_hint,
+        is_lanlan_app: bool,
+        is_free: bool = False,
+    ):
+        return _build_step_tts_create_data(
+            session_id,
+            voice_id,
+            lang_hint,
+            is_lanlan_app,
+            is_free=is_free,
+        )
 
     def test_tts_language_code_uses_global_language(self, monkeypatch):
         monkeypatch.setattr("utils.language_utils.get_global_language_full", lambda: "en-US")
@@ -93,23 +122,55 @@ class TestStepTtsCreateBuilder:
         assert _get_tts_language_code() == "pt-BR"
 
     def test_lanlan_tech_ja_adds_voice_label(self):
-        data = self._build(voice_id="v1", session_id="s1", lang_hint="ja", is_lanlan_app=False)
+        data = self._build(
+            voice_id="v1",
+            session_id="s1",
+            lang_hint="ja",
+            is_lanlan_app=False,
+            is_free=True,
+        )
         assert data["voice_label"] == {"language": "日语"}
         assert data["voice_id"] == "v1"
         assert "language_code" not in data
 
     def test_lanlan_tech_no_hint_has_no_voice_label(self):
-        data = self._build(voice_id="v1", session_id="s1", lang_hint=None, is_lanlan_app=False)
+        data = self._build(
+            voice_id="v1",
+            session_id="s1",
+            lang_hint=None,
+            is_lanlan_app=False,
+            is_free=True,
+        )
         assert "voice_label" not in data
 
-    def test_paid_stepfun_ja_also_uses_voice_label(self):
-        # Paid StepFun uses the same protocol as lanlan.tech and should include voice_label too.
-        data = self._build(voice_id="v1", session_id="s1", lang_hint="ja", is_lanlan_app=False)
-        assert data["voice_label"] == {"language": "日语"}
+    def test_paid_stepfun_ja_omits_unsupported_voice_label(self):
+        # Standard StepFun uses stepaudio-3-tts, which does not support voice_label.
+        data = self._build(
+            voice_id="v1",
+            session_id="s1",
+            lang_hint="ja",
+            is_lanlan_app=False,
+            is_free=False,
+        )
+        assert "voice_label" not in data
+        assert "language_code" not in data
+        assert data["voice_id"] == "v1"
+
+    def test_default_is_free_omits_voice_label_for_non_lanlan_app(self):
+        # Calling with the 4-arg signature defaults to standard StepFun semantics (no voice_label).
+        data = _build_step_tts_create_data("s1", "v1", "ja", False)
+        assert "voice_label" not in data
+        assert "language_code" not in data
 
     def test_lanlan_app_ja_uses_ja_jp_language_code(self, monkeypatch):
         monkeypatch.setattr("utils.language_utils.get_global_language_full", lambda: "en-US")
-        data = self._build(voice_id="v1", session_id="s1", lang_hint="ja", is_lanlan_app=True)
+        data = self._build(
+            voice_id="v1",
+            session_id="s1",
+            lang_hint="ja",
+            is_lanlan_app=True,
+            is_free=True,
+        )
         assert data["language_code"] == "ja-JP"
         # lanlan.app now forwards actual voice_id for server mapping instead of forcing Leda on the client.
         assert data["voice_id"] == "v1"
@@ -122,5 +183,205 @@ class TestStepTtsCreateBuilder:
             session_id="s1",
             lang_hint=None,
             is_lanlan_app=True,
+            is_free=True,
         )
         assert data["language_code"] == "ko-KR"
+
+
+def _make_tiny_wav_b64() -> str:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(24000)
+        wav_file.writeframes(b"\x00\x00" * 4)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class _FakeStepWs:
+    """Minimal async WebSocket fake supporting both async-for (worker) and recv/context-manager (preview)."""
+
+    def __init__(self, events: list[dict]):
+        self._events = queue.SimpleQueue()
+        for event in events:
+            self._events.put(json.dumps(event))
+        self._closed = False
+        self.sent: list[dict] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        await self.close()
+        return False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._events.empty():
+            raise StopAsyncIteration
+        item = self._events.get()
+        if item is None:
+            raise StopAsyncIteration
+        return item
+
+    async def recv(self):
+        if self._events.empty():
+            raise RuntimeError("fake websocket exhausted")
+        return self._events.get()
+
+    async def send(self, payload: str):
+        self.sent.append(json.loads(payload))
+
+    async def close(self):
+        self._closed = True
+
+
+class _ScriptedQueue:
+    def __init__(self, items):
+        self._items = list(items)
+
+    def get(self):
+        if self._items:
+            return self._items.pop(0)
+        return (TTS_SHUTDOWN_SENTINEL, None)
+
+    def get_nowait(self):
+        if self._items:
+            return self._items.pop(0)
+        raise queue.Empty
+
+
+class TestStepTtsModelAndWirePayload:
+    """Verify StepFun worker and voice preview use stepaudio-3-tts without voice_label."""
+
+    def test_step_tts_constants_target_stepaudio_3_tts(self):
+        assert _STEP_REALTIME_TTS_MODEL == "stepaudio-3-tts"
+        assert _STEP_REALTIME_TTS_URL == "wss://api.stepfun.com/v1/realtime/audio?model=stepaudio-3-tts"
+
+    def test_step_worker_connects_stepaudio_3_tts_and_omits_voice_label_on_ja(self, monkeypatch):
+        connect_urls: list[str] = []
+        sockets = [
+            _FakeStepWs([
+                {"type": "tts.connection.done", "data": {"session_id": "warmup-sid"}},
+                {"type": "tts.response.created", "data": {"session_id": "warmup-sid"}},
+            ]),
+            _FakeStepWs([
+                {"type": "tts.connection.done", "data": {"session_id": "speech-sid"}},
+                {"type": "tts.response.audio.done", "data": {"session_id": "speech-sid"}},
+            ]),
+        ]
+
+        async def fake_connect(url, **_kwargs):
+            connect_urls.append(url)
+            return sockets[len(connect_urls) - 1]
+
+        monkeypatch.setattr(_step_protocol.websockets, "connect", fake_connect)
+
+        requests = _ScriptedQueue([
+            ("speech-1", "こんにちは、今日はいい天気ですね"),
+            (None, None),
+        ])
+        responses = queue.Queue()
+
+        step_realtime_tts_worker(requests, responses, "sk-step-test", "qingchunshaonv")
+
+        assert connect_urls == [_STEP_REALTIME_TTS_URL, _STEP_REALTIME_TTS_URL]
+        speech_creates = [e for e in sockets[1].sent if e.get("type") == "tts.create"]
+        assert len(speech_creates) == 1
+        assert speech_creates[0]["data"]["voice_id"] == "qingchunshaonv"
+        assert "voice_label" not in speech_creates[0]["data"]
+        assert "language_code" not in speech_creates[0]["data"]
+
+    def test_free_lanlan_tech_worker_preserves_voice_label_on_ja(self, monkeypatch):
+        connect_urls: list[str] = []
+        sockets = [
+            _FakeStepWs([
+                {"type": "tts.connection.done", "data": {"session_id": "warmup-sid"}},
+                {"type": "tts.response.created", "data": {"session_id": "warmup-sid"}},
+            ]),
+            _FakeStepWs([
+                {"type": "tts.connection.done", "data": {"session_id": "speech-sid"}},
+                {"type": "tts.response.audio.done", "data": {"session_id": "speech-sid"}},
+            ]),
+        ]
+
+        async def fake_connect(url, **_kwargs):
+            connect_urls.append(url)
+            return sockets[len(connect_urls) - 1]
+
+        monkeypatch.setattr(_step_protocol.websockets, "connect", fake_connect)
+        monkeypatch.setattr(_step_protocol, "_adjust_free_tts_url", lambda _url: "wss://www.lanlan.tech/tts")
+
+        requests = _ScriptedQueue([
+            ("speech-1", "こんにちは、今日はいい天気ですね"),
+            (None, None),
+        ])
+        responses = queue.Queue()
+
+        free_realtime_tts_worker(requests, responses, "free-key", "qingchunshaonv")
+
+        assert connect_urls == ["wss://www.lanlan.tech/tts", "wss://www.lanlan.tech/tts"]
+        speech_creates = [e for e in sockets[1].sent if e.get("type") == "tts.create"]
+        assert len(speech_creates) == 1
+        assert speech_creates[0]["data"]["voice_label"] == {"language": "日语"}
+
+    @pytest.mark.asyncio
+    async def test_step_voice_preview_uses_stepaudio_3_tts_and_omits_voice_label(self, monkeypatch):
+        connect_urls: list[str] = []
+        fake_ws = _FakeStepWs([
+            {"type": "tts.connection.done", "data": {"session_id": "preview-sid"}},
+            {"type": "tts.response.audio.delta", "data": {"audio": _make_tiny_wav_b64()}},
+            {"type": "tts.response.audio.done", "data": {"session_id": "preview-sid"}},
+        ])
+
+        def fake_connect(url, **_kwargs):
+            connect_urls.append(url)
+            return fake_ws
+
+        monkeypatch.setattr(voice_preview.websockets, "connect", fake_connect)
+
+        wav_bytes = await voice_preview._synthesize_step_voice_preview(
+            voice_id="qingchunshaonv",
+            preview_line="にゃんにゃんにゃん〜",
+            preview_language="ja",
+            audio_api_key="sk-step-test",
+            free_mode=False,
+        )
+
+        assert wav_bytes[:4] == b"RIFF"
+        assert connect_urls == [_STEP_REALTIME_TTS_URL]
+        create_event = next(e for e in fake_ws.sent if e.get("type") == "tts.create")
+        assert create_event["data"]["voice_id"] == "qingchunshaonv"
+        assert "voice_label" not in create_event["data"]
+        assert "language_code" not in create_event["data"]
+
+    @pytest.mark.asyncio
+    async def test_free_lanlan_tech_voice_preview_preserves_voice_label(self, monkeypatch):
+        connect_urls: list[str] = []
+        fake_ws = _FakeStepWs([
+            {"type": "tts.connection.done", "data": {"session_id": "preview-sid"}},
+            {"type": "tts.response.audio.delta", "data": {"audio": _make_tiny_wav_b64()}},
+            {"type": "tts.response.audio.done", "data": {"session_id": "preview-sid"}},
+        ])
+
+        def fake_connect(url, **_kwargs):
+            connect_urls.append(url)
+            return fake_ws
+
+        monkeypatch.setattr(voice_preview.websockets, "connect", fake_connect)
+        monkeypatch.setattr("main_logic.tts_client._adjust_free_tts_url", lambda _url: "wss://www.lanlan.tech/tts")
+
+        wav_bytes = await voice_preview._synthesize_step_voice_preview(
+            voice_id="qingchunshaonv",
+            preview_line="にゃんにゃんにゃん〜",
+            preview_language="ja",
+            audio_api_key="free-key",
+            free_mode=True,
+        )
+
+        assert wav_bytes[:4] == b"RIFF"
+        assert connect_urls == ["wss://www.lanlan.tech/tts"]
+        create_event = next(e for e in fake_ws.sent if e.get("type") == "tts.create")
+        assert create_event["data"]["voice_label"] == {"language": "日语"}
