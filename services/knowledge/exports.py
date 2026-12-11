@@ -190,7 +190,12 @@ class ExportManager:
 
     def recover_export_deletions_blocking(self) -> None:
         """Resolve interrupted export deletions before exposing retained jobs."""
-        for staged in (self._runtime.root / "artifacts").glob(".deleting-export-*"):
+        try:
+            staged_archives = list((self._runtime.root / "artifacts").glob(".deleting-export-*"))
+        except OSError:
+            logger.warning("[Knowledge] could not scan for staged export deletions", exc_info=True)
+            return
+        for staged in staged_archives:
             match = _STAGED_DELETE_NAME.fullmatch(staged.name)
             if match is None:
                 continue

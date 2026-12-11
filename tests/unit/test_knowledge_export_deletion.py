@@ -130,14 +130,26 @@ async def test_failed_export_delete_stays_visible_and_can_be_retried(tmp_path, m
 @pytest.mark.parametrize(
     "interruption", ["before-commit", "after-commit", "matching-copy", "different-original", "different-staged"],
 )
-async def test_export_deletion_recovers_after_interrupted_staging(tmp_path, interruption):
+async def test_export_deletion_recovers_after_interrupted_staging(tmp_path, interruption, monkeypatch):
     """Restart restores an uncommitted ZIP or finishes committed cleanup."""
     service = KnowledgeService(tmp_path)
+    export_persisted = asyncio.Event()
+    persist_job = service._persist_job
+
+    async def observe_persist(job):
+        await persist_job(job)
+        if job.kind == "pack_export" and job.state == "active":
+            export_persisted.set()
+
+    monkeypatch.setattr(service, "_persist_job", observe_persist)
     await service.start()
     try:
         await _import(service, _pack())
         _prepare_export_vectors(service, "demo-memes")
         exported = await _finished(service, await service.export_pack("demo-memes"))
+        # A visible result can precede its durable record. Interrupt deletion
+        # only after the export itself has finished writing that record.
+        await asyncio.wait_for(export_persisted.wait(), 5)
         artifact = service.artifact_path(exported["result"]["artifact_id"])
         archive_bytes = artifact.read_bytes()
     finally:
@@ -160,9 +172,9 @@ async def test_export_deletion_recovers_after_interrupted_staging(tmp_path, inte
     await reopened.start()
     try:
         assert reopened.availability()["ready"]
-        jobs = {job["job_id"] for job in reopened.list_jobs()}
+        jobs = {job["job_id"]: job["state"] for job in reopened.list_jobs()}
         if interruption in {"different-original", "different-staged"}:
-            assert job_id in jobs
+            assert jobs[job_id] == "active"
             with pytest.raises(KnowledgePackError, match="artifact_hash_mismatch"):
                 await reopened.delete_export(job_id)
             assert artifact.read_bytes() == (different_file if interruption == "different-original" else archive_bytes)
@@ -173,9 +185,26 @@ async def test_export_deletion_recovers_after_interrupted_staging(tmp_path, inte
         if interruption == "after-commit":
             assert job_id not in jobs and not artifact.exists()
         else:
-            assert job_id in jobs and artifact.read_bytes() == archive_bytes
+            assert jobs[job_id] == "active" and artifact.read_bytes() == archive_bytes
     finally:
         await reopened.stop()
+
+
+async def test_archive_scan_failure_does_not_block_knowledge_startup(tmp_path, monkeypatch):
+    glob = Path.glob
+
+    def fail_archive_scan(path, pattern):
+        if path == tmp_path / "artifacts" and pattern == ".deleting-export-*":
+            raise OSError("synthetic archive scan failure")
+        yield from glob(path, pattern)
+
+    monkeypatch.setattr(Path, "glob", fail_archive_scan)
+    service = KnowledgeService(tmp_path)
+    try:
+        await service.start()
+        assert service.availability()["ready"]
+    finally:
+        await service.stop()
 
 
 async def test_export_delete_can_retry_after_a_refused_import_recreates_the_zip(tmp_path, monkeypatch):
