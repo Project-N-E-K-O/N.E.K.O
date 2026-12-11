@@ -191,7 +191,8 @@ async def test_export_deletion_recovers_after_interrupted_staging(tmp_path, inte
         await reopened.stop()
 
 
-async def test_restart_retains_export_checkpoint_until_staged_delete_can_be_restored(tmp_path, monkeypatch):
+@pytest.mark.parametrize("recovery", ["restart", "retry", "discard"])
+async def test_retains_export_checkpoint_until_staged_delete_can_be_restored(tmp_path, monkeypatch, recovery):
     service = KnowledgeService(tmp_path)
     await service.start()
     write_failed = asyncio.Event()
@@ -240,10 +241,10 @@ async def test_restart_retains_export_checkpoint_until_staged_delete_can_be_rest
         await service.stop()
 
     unavailable = KnowledgeService(tmp_path)
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "replace", refuse_archive_restore)
-        await unavailable.start()
-        try:
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "replace", refuse_archive_restore)
+            await unavailable.start()
             job = next(job for job in unavailable.list_jobs() if job["job_id"] == job_id)
             assert (job["state"], job["reason"], job["result"]) == ("failed", "process_interrupted", None)
             assert json.loads(record.read_bytes())["pending_export_id"] == digest
@@ -252,8 +253,27 @@ async def test_restart_retains_export_checkpoint_until_staged_delete_can_be_rest
             assert not await unavailable.discard_job(job_id)
             assert json.loads(record.read_bytes())["pending_export_id"] == digest
             assert staged.read_bytes() == archive_bytes and not artifact.exists()
-        finally:
-            await unavailable.stop()
+        if recovery == "retry":
+            conflicting_bytes = b"conflicting canonical archive"
+            artifact.write_bytes(conflicting_bytes)
+            with pytest.raises(KnowledgePackError, match="operation_failed"):
+                await unavailable.retry_job(job_id)
+            assert artifact.read_bytes() == conflicting_bytes and staged.read_bytes() == archive_bytes
+            assert json.loads(record.read_bytes())["pending_export_id"] == digest
+            artifact.unlink()
+            recovered = await unavailable.retry_job(job_id)
+            assert (recovered["job_id"], recovered["state"], recovered["result"]) == (
+                job_id, "active", exported["result"],
+            )
+        elif recovery == "discard":
+            assert not await unavailable.discard_job(job_id)
+        if recovery != "restart":
+            job = next(job for job in unavailable.list_jobs() if job["job_id"] == job_id)
+            assert (job["state"], job["result"]) == ("active", exported["result"])
+            assert not staged.exists() and artifact.read_bytes() == archive_bytes
+            assert "pending_export_id" not in json.loads(record.read_bytes())
+    finally:
+        await unavailable.stop()
 
     reopened = KnowledgeService(tmp_path)
     await reopened.start()

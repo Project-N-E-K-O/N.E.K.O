@@ -148,8 +148,8 @@ class ExportManager:
         self._runtime._own_background_task(owner)
         await asyncio.shield(owner)
 
-    def recover_published_export(self, job: ImportJob) -> dict[str, Any] | None:
-        """Restore a download only if the recorded publication actually landed."""
+    def recover_published_export(self, job: ImportJob, *, restore_staged: bool = False) -> dict[str, Any] | None:
+        """Recover a verified export, optionally retrying its deletion rollback."""
         artifact_id = job.pending_export_id
         if (not isinstance(artifact_id, str) or not artifact_id or job.committed is not True or job.cancel_requested
                 or type(job.export_format) is not int or job.export_format != 2
@@ -157,21 +157,39 @@ class ExportManager:
             return None
         from .archive import recover_export_result
 
-        try:
-            return recover_export_result(self.artifact_path(artifact_id), artifact_id=artifact_id,
+        def verify(path: Path) -> dict[str, Any]:
+            return recover_export_result(path, artifact_id=artifact_id,
                                          pack_id=job.pack_id, version=job.export_version, created_at=job.created_at)
+
+        try:
+            return verify(self.artifact_path(artifact_id))
         except ValueError:
             # A failed rollback can leave the published ZIP under its staged name.
-            staged_name = _staged_delete_name(job.job_id, f"{artifact_id}.neko-knowledge.zip")
-            if _STAGED_DELETE_NAME.fullmatch(staged_name) is None:
-                return None
-            try:
-                staged = (self._runtime.root / "artifacts" / staged_name).lstat()
-            except FileNotFoundError:
-                return None
-            if stat.S_ISREG(staged.st_mode):
-                raise BlockingIOError("staged export deletion is awaiting recovery")
+            pass
+
+        artifact_name = f"{artifact_id}.neko-knowledge.zip"
+        staged_name = _staged_delete_name(job.job_id, artifact_name)
+        if _STAGED_DELETE_NAME.fullmatch(staged_name) is None:
             return None
+        staged = self._runtime.root / "artifacts" / staged_name
+        try:
+            mode = staged.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(mode):
+            return None
+        if restore_staged:
+            try:
+                result = verify(staged)
+                self._restore_staged_archive(staged, staged.with_name(artifact_name), artifact_id)
+                # The job can become active once its download path is available.
+                self.artifact_path(artifact_id)
+            except ValueError:
+                # Leave both the files and the checkpoint intact on a conflict.
+                pass
+            else:
+                return result
+        raise BlockingIOError("staged export deletion is awaiting recovery")
 
     def artifact_path(self, artifact_id: str) -> Path:
         """Resolve only retained SHA identities; never accept an arbitrary path."""

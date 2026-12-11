@@ -604,7 +604,7 @@ class _KnowledgeJobsMixin:
             if job is None or job.kind != "pack_export" or not job.pending_export_id:
                 return
             try:
-                result = await self._thread(self._exports.recover_published_export, job)
+                result = await self._thread(self._exports.recover_published_export, job, restore_staged=True)
                 resolved = replace(job, pending_export_id="", result=result)
                 if result is not None:
                     resolved.published = True
@@ -612,7 +612,7 @@ class _KnowledgeJobsMixin:
                 # Keep the live checkpoint protected until writeback succeeds.
                 await self._persist_job(resolved)
             except OSError as exc:
-                _svc.logger.warning("[Knowledge] export recovery failed job=%s (%s)", job_id, type(exc).__name__)
+                _svc.logger.warning("[Knowledge] export recovery deferred job=%s (%s)", job_id, type(exc).__name__)
                 return
             self._jobs[job_id] = resolved
 
