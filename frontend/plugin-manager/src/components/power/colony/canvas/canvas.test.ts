@@ -350,6 +350,30 @@ describe('carried on from one layout to the next', () => {
     expect(few.s).toBeGreaterThan(L.s)
   })
 
+  it('leaves a group in the user’s hand where it is and the scale as it is, whoever comes or grows meanwhile', () => {
+    const pinned = new Set(['p1'])
+    const held = (groups: Group[], memory: Memory, W = 1040) => workOut({ groups, W, room: 626, ask: null, pinned }, memory)
+    const its = (L: ReturnType<typeof arrange>) => L.cats.filter(c => c.group === 'p1')
+    // Far more come at once than there were (without one in hand: laid out anew).
+    let memory = newMemory()
+    let L = step(some(3), memory)
+    const many = [...some(3), ...Array.from({ length: 6 }, (_, i) => team(`more${i}`, 3))]
+    const M = held(many, memory)
+    expect(its(M)).toEqual(its(L))
+    expect(M.s).toBe(L.s)
+    expect(step(many, memory).s).toBeLessThan(L.s)
+    // Those beside it grow: they give way, it does not.
+    memory = newMemory()
+    const groups = some(6)
+    L = step(groups, memory)
+    const grown = groups.map(g => (g.key === 'p1' ? g : { ...g, bodies: [...g.bodies, ...[0, 1, 2].map(i => body(`${g.key}-new${i}`, { parent: `${g.key}-0` }))] }))
+    const N = held(grown, memory)
+    for (const [i, c] of its(N).entries()) expect(Math.hypot(c.x - its(L)[i]!.x, c.y - its(L)[i]!.y)).toBeLessThan(0.5)
+    for (let i = 0; i < N.clusters.length; i += 1) for (let j = i + 1; j < N.clusters.length; j += 1) {
+      expect(squeeze(N.clusters[i]!, N.clusters[j]!)?.worst ?? 0).toBeLessThan(1e-3)
+    }
+  })
+
   it('is laid out anew rather than drawn too small where a group outgrew a narrow canvas', () => {
     for (const seed of [0, 1]) {
       const memory = newMemory()

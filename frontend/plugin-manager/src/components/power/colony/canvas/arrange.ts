@@ -390,20 +390,20 @@ export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
 }
 
 /** Push the most crowded pair of points of two groups apart, the lighter group further. How much they crowded each other. */
-function push(a: Cluster, b: Cluster) {
+function push(a: Cluster, b: Cluster, heavy = (c: Cluster) => c.mass) {
   const hit = squeeze(a, b)
   if (!hit) return 0
-  const wa = b.mass / (a.mass + b.mass)
+  const wa = heavy(b) / (heavy(a) + heavy(b))
   const wb = 1 - wa
   a.o.x -= hit.nx * hit.worst * wa; a.o.y -= hit.ny * hit.worst * wa
   b.o.x += hit.nx * hit.worst * wb; b.o.y += hit.ny * hit.worst * wb
   return hit.worst
 }
 /** Push the groups apart until none crowds another (by more than `slack`). */
-function pushApart(clusters: Cluster[], slack = 0) {
+function pushApart(clusters: Cluster[], slack = 0, heavy?: (c: Cluster) => number) {
   for (let it = 0; it < 800; it += 1) {
     let most = 0
-    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) most = Math.max(most, push(clusters[i]!, clusters[j]!))
+    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) most = Math.max(most, push(clusters[i]!, clusters[j]!, heavy))
     if (most <= slack) break
   }
 }
@@ -411,9 +411,10 @@ function pushApart(clusters: Cluster[], slack = 0) {
 /**
  * Each group goes on from where it stands; a new one takes the first place from the middle out where
  * it crowds nobody, no further to the side than `half` (what the canvas is wide enough for; there is
- * always more below); those that crowd each other all the same (one grew) give way.
+ * always more below); those that crowd each other all the same (one grew) give way, but not one in
+ * the user's hand (`pinned`).
  */
-function makeRoom(clusters: Cluster[], aspect: number, mid: Pt, half: number, memory: Memory) {
+function makeRoom(clusters: Cluster[], aspect: number, mid: Pt, half: number, memory: Memory, pinned: ReadonlySet<string>) {
   const placed: Cluster[] = []
   for (const c of clusters) {
     const was = memory.pos[c.key]
@@ -435,7 +436,7 @@ function makeRoom(clusters: Cluster[], aspect: number, mid: Pt, half: number, me
     placed.push(c)
   }
   // Less than that is rounding, not crowding.
-  pushApart(clusters, 5e-4)
+  pushApart(clusters, 5e-4, c => (pinned.has(c.key) ? 1e6 : c.mass))
 }
 
 /**
@@ -677,17 +678,19 @@ const RESHAPED = 0.15
  * The worked-out layout in a canvas `W` wide, where the window gives it `room` of height. Where the familiars
  * would be drawn smaller than MIN_PX (a narrow window), the canvas grows, up to four times as high, the colony is
  * laid out higher, and the canvas is then drawn only as high as the colony needs (it starts at the top, not in the
- * middle of an empty field); the page scrolls. Laid out once, it is carried on from there (`carryOn`).
+ * middle of an empty field); the page scrolls. Laid out once, it is carried on from there (`carryOn`), also while
+ * a group is in the user's hand (`pinned`): where it is let go counts from where it was picked up.
  */
-export function workOut({ groups, W, room, ask }: Pick<ArrangeInput, 'groups' | 'W' | 'ask'> & { room: number }, memory: Memory): Layout {
+export function workOut({ groups, W, room, ask, pinned = new Set() }: Pick<ArrangeInput, 'groups' | 'W' | 'ask' | 'pinned'> & { room: number }, memory: Memory): Layout {
   const { base, view } = memory
   let L: Layout | null = null
   const known = groups.filter(g => memory.pos[g.key]).length
-  if (base && view && known * 2 >= groups.length && Math.abs(Math.log((W / room) / (base.W / base.room))) < RESHAPED) {
-    L = carryOn(groups, W, room, ask, view, memory)
+  const alike = !!base && known * 2 >= groups.length && Math.abs(Math.log((W / room) / (base.W / base.room))) < RESHAPED
+  if (base && view && (alike || pinned.size)) {
+    L = carryOn(groups, W, room, ask, view, memory, pinned)
     // Too wide by now to be drawn at a readable size that way, where it was before (or much smaller than it was): laid out anew.
     const least = MIN_PX - 0.5
-    if (L.s < least && (base.s >= least || L.s < base.s * 0.9)) L = null
+    if (!pinned.size && L.s < least && (base.s >= least || L.s < base.s * 0.9)) L = null
   }
   if (!L) {
     // From the beginning, as if first shown: pressed together again from where they were, many would come out anyhow.
@@ -701,28 +704,30 @@ export function workOut({ groups, W, room, ask }: Pick<ArrangeInput, 'groups' | 
     }
     if (H > room) L = arrange({ groups, W, H, ask, shrinkTo: room }, memory)
     // As it would stand next time: what that still moves a little is moved now, before it is shown.
-    L = carryOn(groups, W, room, ask, { s: L.s, mx: L.mx, my: L.my, H: L.H, room }, memory)
+    L = carryOn(groups, W, room, ask, { s: L.s, mx: L.mx, my: L.my, H: L.H, room }, memory, pinned)
     memory.base = { W, room, s: L.s }
   }
   memory.view = { s: L.s, mx: L.mx, my: L.my, H: L.H, room }
   return L
 }
 
-/** The layout carried on from the last one: the groups stay, only making room; drawn as before while all of it fits. */
-function carryOn(all: Group[], W: number, room: number, ask: ArrangeInput['ask'], view: NonNullable<Memory['view']>, memory: Memory): Layout {
+/** The layout carried on from the last one: the groups stay, only making room; drawn as before while all of it fits, or one is in hand. */
+function carryOn(
+  all: Group[], W: number, room: number, ask: ArrangeInput['ask'], view: NonNullable<Memory['view']>, memory: Memory, pinned: ReadonlySet<string>,
+): Layout {
   const groups = all.filter(g => g.bodies.length)
   const placed = new Map(groups.map(g => [g.key, placeMembers(g, ask?.id ?? null, memory.slots)] as const))
   let { s, mx, my } = view
   let H = view.H > view.room ? Math.max(view.H, room) : room
   let clusters = buildClusters(groups, placed, s, ask)
-  const settle = () => { makeRoom(clusters, aspectOf(W, H), { x: view.mx, y: view.my }, (0.48 * W) / MIN_PX, memory); standHere(clusters, memory) }
+  const settle = () => { makeRoom(clusters, aspectOf(W, H), { x: view.mx, y: view.my }, (0.48 * W) / MIN_PX, memory, pinned); standHere(clusters, memory) }
   settle()
   let box = colonyBox(clusters)
   const hw = (0.48 * W) / s, hh = (0.48 * H) / s
   const fits = box.x0 >= mx - hw && box.x1 <= mx + hw && box.y0 >= my - hh && box.y1 <= my + hh
   // Not lost in it either: far fewer than there were (they could be drawn a good deal larger, or the canvas much lower).
   const full = scaleFor(box, W, H) < s * 1.3 && (H <= room || (box.y1 - box.y0) * s > H * FILL * 0.7)
-  if (!fits || !full) {
+  if ((!fits || !full) && !pinned.size) {
     for (let pass = 0; pass < 3; pass += 1) {
       H = room
       let next = scaleFor(box, W, H)
