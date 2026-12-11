@@ -880,14 +880,21 @@ def test_interrupt_while_waiting_never_flushes_buffered_old_audio():
     from main_logic.tts_client._infra import _run_sentence_tts_worker
 
     gate, started = threading.Event(), threading.Event()
+    second_buffered, first_cancelled = threading.Event(), threading.Event()
 
     async def setup(queue_proxy):
         async def synthesize(text, _speech_id):
             if text.startswith("第一句"):
                 started.set()
-                while not gate.is_set():
-                    await asyncio.sleep(0.01)
+                try:
+                    while not gate.is_set():
+                        await asyncio.sleep(0.01)
+                except asyncio.CancelledError:
+                    first_cancelled.set()
+                    raise
             queue_proxy.put(b"audio-" + text.encode())
+            if text.startswith("第二句"):
+                second_buffered.set()          # held in its slot behind sentence 1
 
         return synthesize, None
 
@@ -901,11 +908,12 @@ def test_interrupt_while_waiting_never_flushes_buffered_old_audio():
     req_q.put(("s1", "第二句话也说完了。"))
     req_q.put((None, None))
     assert started.wait(5)
-    time.sleep(0.1)                          # sentence 2 is synthesized and buffered behind sentence 1
+    assert second_buffered.wait(5)
+    # Both go in together: the interrupt sits behind s2, so the main loop reads it
+    # inside _await_finish() while the old turn is still draining.
     req_q.put(("s2", "新的一轮开始了。"))
-    time.sleep(0.1)
     req_q.put(("__interrupt__", None))
-    time.sleep(0.3)
+    assert first_cancelled.wait(5)           # the interrupt took effect before sentence 1 could finish
     gate.set()
     items = _collect(resp_q, 0.8)
     req_q.put((TTS_SHUTDOWN_SENTINEL, None))
