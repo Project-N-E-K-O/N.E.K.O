@@ -390,6 +390,48 @@ def test_deeply_nested_json_does_not_block_following_rows(archive):
     assert browse(archive, "Alice", limit=1)["messages"][0]["id"] == 65
 
 
+def test_over_256k_multimodal_and_long_text_messages_decode_cleanly(archive):
+    from services.chat_history import store
+
+    large_b64 = "A" * (store._MAX_MESSAGE_CHARS + 10_000)
+    long_text = "x" * (store._MAX_MESSAGE_CHARS + 500)
+    multimodal_envelope = json.dumps(
+        {
+            "type": "human",
+            "data": {
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{large_b64}"}},
+                    {"type": "text", "text": "看看这张大图"},
+                ],
+                "metadata": {},
+            },
+        }
+    )
+    long_text_envelope = json.dumps(
+        {
+            "type": "human",
+            "data": {"content": long_text, "metadata": {}},
+        }
+    )
+    with closing(sqlite3.connect(archive / "Alice" / "time_indexed.db")) as db, db:
+        db.executemany(
+            "INSERT INTO time_indexed_original VALUES(?,?,?,?)",
+            [
+                (400, "mm-s1", multimodal_envelope, "2026-11-12 10:00:00"),
+                (401, "mm-s2", long_text_envelope, "2026-11-12 10:01:00"),
+            ],
+        )
+
+    # Multimodal row with >256KB image payload still decodes, searches, and resolves context.
+    found = browse(archive, "Alice", query="看看这张大图")
+    assert [m["id"] for m in found["messages"]] == [400]
+    assert found["messages"][0]["text"] == "看看这张大图"
+
+    ctx = browse(archive, "Alice", anchor=400)
+    assert [m["id"] for m in ctx["messages"]] == [400, 401]
+    assert len(ctx["messages"][1]["text"]) == store._MAX_MESSAGE_CHARS
+
+
 def test_non_private_system_and_theater_rows_are_excluded(archive):
     with closing(sqlite3.connect(archive / "Alice" / "time_indexed.db")) as db, db:
         rows = [

@@ -158,6 +158,8 @@ def message(row: tuple[Any, Any, Any, Any]) -> dict[str, Any] | None:
         content = _TIMESTAMP_PREFIX_RE.sub("", content)
         if not content.strip():
             return None
+        if len(content) > _MAX_MESSAGE_CHARS:
+            content = content[:_MAX_MESSAGE_CHARS]
         return {
             "id": row[0],
             "session": row[1],
@@ -241,7 +243,7 @@ def browse(
 
             if anchor is not None:
                 target = db.execute(
-                    f"SELECT id,session_id,substr(message,1,{_MAX_MESSAGE_CHARS}),timestamp "
+                    "SELECT id,session_id,message,timestamp "
                     "FROM time_indexed_original WHERE id=?",
                     (anchor,),
                 ).fetchone()
@@ -279,14 +281,14 @@ def browse(
                     return collected
 
                 before_entries = _collect_side(
-                    f"SELECT id,session_id,substr(message,1,{_MAX_MESSAGE_CHARS}),timestamp "
+                    "SELECT id,session_id,message,timestamp "
                     "FROM time_indexed_original "
                     f"WHERE id>=? AND id<? ORDER BY id DESC LIMIT {_CONTEXT_ID_RADIUS}",
                     (lower, anchor),
                     _CONTEXT_BEFORE_LIMIT,
                 )
                 after_entries = _collect_side(
-                    f"SELECT id,session_id,substr(message,1,{_MAX_MESSAGE_CHARS}),timestamp "
+                    "SELECT id,session_id,message,timestamp "
                     "FROM time_indexed_original "
                     f"WHERE id>? AND id<=? ORDER BY id ASC LIMIT {_CONTEXT_ID_RADIUS}",
                     (anchor, upper),
@@ -322,7 +324,7 @@ def browse(
 
             direction = "DESC" if order == "desc" else "ASC"
             sql = (
-                f"SELECT id,session_id,substr(message,1,{_MAX_MESSAGE_CHARS}),timestamp "
+                "SELECT id,session_id,message,timestamp "
                 "FROM time_indexed_original"
             )
             if where:
