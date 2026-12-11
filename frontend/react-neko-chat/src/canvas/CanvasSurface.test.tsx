@@ -578,6 +578,31 @@ it.each([1, 2, 250])('projects Word from one logical viewport during %ipx width 
   view.unmount();
 });
 
+it('reloads the acknowledged Word document after a saved rescue copy instead of reusing the edited session', async () => {
+  const native = fakeNativeDesk([sampleMaterial({ name: 'test.docx', kind: 'word', width: 650, height: 680 })]);
+  const api = native.api('word'); window.nekoCanvasDesk = api;
+  vi.mocked(mountWord).mockImplementation(async (_frame, _bytes, _name, callbacks) => {
+    callbacks.onRegions([{ x: 0, y: 0, width: 644, height: 644 }], { x: 0, y: 0, width: 644, height: 2500 }); return wordSession();
+  });
+  const save = vi.fn(async () => ({ status: 'success' as const, id: 'one-material', name: 'rescued.docx', byteLength: 2 }));
+  window.nekoCanvasFiles = { open: async () => ({ status: 'cancelled' }), exportCopy: save };
+  const view = render(<CanvasSurface state={state()} />);
+  await waitFor(() => expect(mountWord).toHaveBeenCalledOnce());
+  await claim(view.container);
+  const write = api.updateContent;
+  api.updateContent = vi.fn(async () => ({ status: 'failed' as const, error: 'stale_claim' }));
+  await act(async () => { vi.mocked(mountWord).mock.calls[0][3].onChange(); });
+  await waitFor(() => expect(view.container.querySelector('.nk-canvas-edit-gate')).not.toBeNull());
+  api.updateContent = write;
+  fireEvent.click(within(view.container).getByRole('button', { name: 'Export copy…' }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  // The desk still holds the original bytes, but the live session holds the rescued edit.
+  await claim(view.container);
+  await waitFor(() => expect(mountWord).toHaveBeenCalledTimes(2));
+  expect([...vi.mocked(mountWord).mock.calls[1][1]]).toEqual([...new Uint8Array(native.state().materials[0].bytes)]);
+  view.unmount();
+});
+
 it('retains the Word logical viewport with its current session and restores the same scaled view after remount', async () => {
   const saved: WordViewState = { version: 1, zoom: .79, page: 2, scroll: { top: 30, left: 0 }, selection: { from: 5, to: 7 }, undoTransfer: false, viewportWidth: 650 };
   const native = fakeNativeDesk([sampleMaterial({ name: 'test.docx', kind: 'word', width: 900, editorState: saved })]);

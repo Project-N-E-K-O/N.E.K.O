@@ -141,7 +141,12 @@ function WordContent({ data }: { data: MaterialData }) {
       onGeometry({ regions: [], viewportWidth: viewportWidth.current });
       controller = new AbortController();
       load = mountWord(frame.current!, new Uint8Array(record.bytes), record.name, {
-        onChange: () => { if (current() && client.owns(material.id)) client.changed(material.id); },
+        onChange: () => {
+          if (!current()) return;
+          // Once loaded, the live document no longer matches the loaded bytes; an apply must reload rather than reuse it.
+          if (sessionRef.current) { loadedBytes.current = null; loadingRevision = -1; }
+          if (client.owns(material.id)) client.changed(material.id);
+        },
         onSessionChange: session => {
           if (!current()) return;
           const previous = readingZoom.current; readingZoom.current = session.zoom;
