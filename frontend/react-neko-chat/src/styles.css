@@ -12489,6 +12489,9 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 /* ---------- 2. full 聊天窗主体、顶栏与消息流容器 ---------- */
 :root .chat-window.chat-surface-mode-full {
+  /* 这一列的宽度只跟窗口走。不写的话网格列最窄也有内容的最小宽度那么宽：代码行不折行，一条带长代码行的消息
+     会把顶栏、消息列表、输入区一起撑出窗口，右边被裁掉。写了以后长代码行只在代码块自己里面横向滚动 */
+  grid-template-columns: minmax(0, 1fr);
   color: var(--nk-ink);
   font-family: var(--nk-font);
   font-weight: var(--nk-fw-text);
