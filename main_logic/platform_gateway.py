@@ -166,8 +166,8 @@ class OwnerDialogueGateway:
                     # Verified durable speech is canonical even when supplemental
                     # media resolution fails (including its serialized-size guard).
                     memory_text = canonical_platform_words(contents)
-                    if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
-                        return outcome("invalid_core_input")
+                    # Finish/persist remaining speech before rejecting aggregate
+                    # length: a retry may already contain large committed chunks.
                     try:
                         media_options = ({"verified_transcriptions": request.stored_transcriptions}
                                          if any(request.stored_transcriptions) else {})
@@ -228,6 +228,8 @@ class OwnerDialogueGateway:
                         turn_text = "\n".join(render_platform_content(
                             str(content.get("text") or ""), content, transcript_status="transcribed",
                         ) for content in contents)
+                if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
+                    return outcome("invalid_core_input")
                 authorized = await self.authorize(request)
                 if authorized is not True:
                     return outcome("session_busy" if authorized is None else "owner_not_authorized")

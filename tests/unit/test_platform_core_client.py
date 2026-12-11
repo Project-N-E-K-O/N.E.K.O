@@ -623,7 +623,7 @@ async def test_empty_url_images_do_not_reserve_slots_or_hide_omitted_metadata(mo
 async def test_omitted_video_limitations_are_scoped_away_from_attached_image(monkeypatch):
     from tests.unit.test_platform_media_understanding import png
     from utils.platform_media import PlatformMediaResolver
-    from config.prompts.prompts_platform_input import PLATFORM_CONTENT_LIMITATION
+    from utils.platform_content import render_platform_content
     monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
     resolver = PlatformMediaResolver(AsyncMock(), downloader=AsyncMock(return_value=png()))
     async def post(url, **kwargs):
@@ -638,4 +638,7 @@ async def test_omitted_video_limitations_are_scoped_away_from_attached_image(mon
     assert '"body_status": "image_attached"' in text
     assert '"body_status": "not_read"' in text and "unread.mp4" in text
     assert "[Attachment bodies have NOT been downloaded or read." not in text
-    assert "attachments listed in the preceding platform input metadata block" in PLATFORM_CONTENT_LIMITATION
+    rendered = render_platform_content("", rows[0]["content"])
+    assert rendered.index('"body_status": "not_read"') < rendered.index("attachments listed in the preceding platform input metadata block")
+    assert "For unread attachments in that metadata block" in rendered
+    assert "For these attachments" not in rendered

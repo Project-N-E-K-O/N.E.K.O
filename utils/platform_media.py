@@ -251,13 +251,17 @@ class PlatformMediaResolver:
         # has a separate result identity so a cache hit cannot replace it.
         wire = json.dumps(contents, ensure_ascii=False, sort_keys=True)
         if verified_transcriptions:
+            from utils.platform_content import validate_host_transcriptions
+            validate_host_transcriptions(verified_transcriptions)
             contents = copy.deepcopy(contents)
             if len(verified_transcriptions) != len(contents):
                 raise MediaError("invalid_media_transcriptions")
             for content, stored in zip(contents, verified_transcriptions):
                 for index, speech in stored.items():
                     content["attachments"][int(index)]["transcript"] = speech
-        if max(len(wire), len(json.dumps(contents, ensure_ascii=False))) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+        # Durable, Host-verified words have their own count/length bounds. They
+        # must not consume metadata budget and prevent unfinished ASR recovery.
+        if len(wire) > settings.PLATFORM_MEDIA_WIRE_CHARS:
             raise MediaError("media_input_too_large")
         key = hashlib.sha256((character + "\0" + str(allow_images) + "\0" + str(image_offset) + "\0"
                               + str(byte_budget) + "\0" + str(text_budget) + "\0" + wire).encode()).hexdigest()
@@ -386,7 +390,8 @@ class PlatformMediaResolver:
         # Retained successes and permanent failures keep their logical byte costs.
         # Reserve them before retrying earlier failures so they cannot be starved.
         byte_count = sum(value["bytes"] for value in reusable.values())
-        cached_images_left = sum(value["item"]["body_status"] == "image_attached" for value in reusable.values())
+        cached_images_left = min(settings.PLATFORM_MEDIA_MAX_IMAGES - image_offset,
+                                 sum(value["image"] is not None for value in reusable.values()))
         retry_reasons = set()
         text_left = text_budget
         attachment_count = 0
@@ -424,9 +429,15 @@ class PlatformMediaResolver:
                         item["text"] = item["text"][:text_allowance]
                         text_left -= len(item["text"])
                     if cached["image"] is not None:
-                        cached_images_left -= 1
-                        item["image_index"] = image_offset + len(images) + 1
-                        images.append(cached["image"])
+                        cached_images_left = max(0, cached_images_left - 1)
+                        if image_offset + len(images) < settings.PLATFORM_MEDIA_MAX_IMAGES:
+                            item["image_index"] = image_offset + len(images) + 1
+                            images.append(cached["image"])
+                        else:
+                            # Merged base/overlay artifacts can exceed this result's
+                            # budget. Keep the artifact, not a false attached claim.
+                            item.pop("image_index", None)
+                            item.update(body_status="unavailable", reason="image_count_limit")
                 try:
                     async with asyncio.timeout(max(0, deadline - time.monotonic())):
                         if cached is None:

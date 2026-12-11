@@ -1101,3 +1101,47 @@ async def test_post_gate_database_error_retries_claim_without_consuming_voice(in
     assert not bridge._channels.calls
     assert (await state_by_external(host.ledger, "m1"))["status"] == "pending"
     assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM budget_usage_ledger").fetchone()[0]) == 0
+
+
+@pytest.mark.parametrize("change", ["unbind", "disable", "rebind"])
+@pytest.mark.parametrize("outcome", ["failed", "delivered"])
+async def test_binding_removal_retires_fenced_tokens_without_losing_delivery_ack(ingress, change, outcome):
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat")
+    await bridge.enqueue_outbound(channel_slug="test:g", plugin_id=source.binding_id,
+        platform=source.platform, external_chat_id="g", text="old reply", semantic_key="binding-fence")
+    item, = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+    assert (await bridge.begin_outbound_delivery(source.binding_id, item))["ok"]
+    if change == "unbind":
+        assert await bridge.unbind_plugin_platform(source.binding_id)
+    else:
+        await bridge.bind_plugin_platform(source.binding_id,
+            "other" if change == "rebind" else source.platform, enabled=change != "disable")
+    await bridge.bind_plugin_platform(source.binding_id, source.platform)
+    assert not (await bridge.release_outbound_delivery(source.binding_id, item))["changed"]
+    ack = await bridge.ack_outbound(source.binding_id, {**item, "status": outcome})
+    assert ack["status"] == ("delivered" if outcome == "delivered" else "unknown_delivery")
+    await host.ledger.run(lambda c: c.execute("UPDATE channel_outbox SET next_attempt_at=0"))
+    assert not (await bridge.pull_outbound(source.binding_id, {}))["items"]
+
+
+@pytest.mark.parametrize("body", ["", "original body"])
+async def test_quoted_audio_includes_only_bounded_canonical_platform_words(ingress, body):
+    host, bridge, source, scheduled, send = ingress
+    await send(external_message_id="nested", text="nested quote must stay out")
+    speech = "known platform words " * 200
+    await send(external_message_id="voice", text=body, mentioned=False, quoted_message_id="nested",
+        attachments=[{"type": "audio", "transcript": speech},
+                     {"type": "file", "name": "report.txt", "transcript": "file evidence must stay out"},
+                     {"type": "audio", "url": "https://example.com/unread.wav"}])
+    row = await _latest_item(host, bridge)
+    content = dict(row["content"], host_audio_transcripts={"2": "host ASR must stay out"})
+    await host.ledger.run(lambda c: c.execute("UPDATE channel_messages SET content_json=? WHERE external_message_id='voice'",
+                                             (json.dumps(content),)))
+    await send(external_message_id="reply", text="is that right?", quoted_message_id="voice")
+    quote = (await _latest_item(host, bridge))["content"]["reference"]
+    expected = "\n".join(filter(None, [body, speech.strip()]))[:settings.PLATFORM_INPUT_MAX_QUOTE_CHARS]
+    assert quote["status"] == "resolved" and quote["text"] == expected
+    assert quote["attachment_types"] == ["audio", "file", "audio"]
+    assert not any(word in str(quote) for word in ("nested quote", "file evidence", "host ASR"))

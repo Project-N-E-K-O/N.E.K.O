@@ -12,7 +12,7 @@ from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
 from config import nekopower_settings as settings
-from utils.platform_content import render_platform_content
+from utils.platform_content import canonical_platform_words, render_platform_content
 
 
 class PlatformAttachment(TypedDict):
@@ -125,7 +125,7 @@ def resolve_reference(conn, *, message_id: str, plugin_id: str, platform: str,
     if row is None:
         return {"message_id": message_id, "status": "unavailable"}
     original = restore_content(row["content_json"])
-    text = original.get("text", row["text"])
+    text = canonical_platform_words([original]) if original else row["text"]
     result = {"message_id": message_id, "status": "resolved",
               "sender_name": row["sender_name"], "direction": row["direction"],
               "text": str(text)[:settings.PLATFORM_INPUT_MAX_QUOTE_CHARS]}

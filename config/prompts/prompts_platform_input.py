@@ -23,8 +23,8 @@ PLATFORM_AUDIO_GUIDANCE = (
 PLATFORM_CONTENT_LIMITATION = (
     "[Only the attachments listed in the preceding platform input metadata block "
     "have NOT been downloaded or read. This limitation does not apply to separately "
-    "resolved media evidence or items marked image_attached. For these attachments, "
-    "only an explicitly "
+    "resolved media evidence or items marked image_attached. "
+    "For unread attachments in that metadata block, only an explicitly "
     "provided transcript is available. "
     + PLATFORM_AUDIO_GUIDANCE
     + "Do not infer image/audio/file "

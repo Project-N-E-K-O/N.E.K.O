@@ -1263,7 +1263,7 @@ async def test_verified_speech_survives_resolver_rejection(monkeypatch, oversize
     from utils.platform_media import PlatformMediaResolver
     from utils.platform_content import platform_content_fingerprint
     speech = "s" * (settings.PLATFORM_CORE_MAX_TEXT_CHARS + 1 if oversize else 3000)
-    content = {"text": "body", "attachments": [{"type": "audio", "url": "expired", "name": "x" * 61000}]}
+    content = {"text": "body", "attachments": [{"type": "audio", "url": "expired", "name": "x" * 65000}]}
     fingerprint = platform_content_fingerprint(content)
     manager = Manager()
     capture = AsyncMock(wraps=manager._process_stream_input)

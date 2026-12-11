@@ -57,3 +57,21 @@ def render_platform_content(text: str, content: dict, *, transcript_status="plat
     rendered = "\n".join(part for part in (text, PLATFORM_CONTENT_NOTE.format(
         metadata=json.dumps(metadata, ensure_ascii=False)), PLATFORM_CONTENT_LIMITATION) if part)
     return rendered
+
+
+def validate_host_transcriptions(value):
+    """Bound durable ASR hints to one native media batch, independently of metadata."""
+    from config import nekopower_settings as settings
+
+    if (not isinstance(value, list) or len(value) > settings.PLATFORM_MEDIA_MAX_MESSAGES
+            or any(not isinstance(row, dict) for row in value)
+            or sum(len(row) for row in value) > settings.PLATFORM_INPUT_MAX_ATTACHMENTS):
+        raise ValueError("invalid_media_transcriptions")
+    for row in value:
+        for index, text in row.items():
+            if (not isinstance(index, str) or not index.isascii() or not index.isdigit()
+                    or len(index) > 3 or str(int(index)) != index
+                    or not 0 <= int(index) < settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+                    or not isinstance(text, str) or not text.strip()
+                    or len(text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS):
+                raise ValueError("invalid_media_transcriptions")

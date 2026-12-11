@@ -1298,14 +1298,16 @@ class ExternalChannelAdapter:
                 )
             if not enabled:
                 conn.execute(
-                    "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_disabled' "
-                    "WHERE plugin_id = ? AND status = 'pending'",
+                    "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                    "last_error = 'plugin_disabled', lease_token = '' "
+                    "WHERE plugin_id = ? AND status IN ('pending', 'unknown_delivery')",
                     (clean_plugin,),
                 )
             elif prev_platform and prev_platform != clean_platform:
                 conn.execute(
-                    "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_rebound' "
-                    "WHERE plugin_id = ? AND platform = ? AND status = 'pending'",
+                    "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                    "last_error = 'plugin_rebound', lease_token = '' "
+                    "WHERE plugin_id = ? AND platform = ? AND status IN ('pending', 'unknown_delivery')",
                     (clean_plugin, prev_platform),
                 )
             return {
@@ -1334,8 +1336,9 @@ class ExternalChannelAdapter:
         def work(conn: sqlite3.Connection) -> bool:
             cur = conn.execute("DELETE FROM plugin_platform_bindings WHERE plugin_id = ?", (clean_plugin,))
             conn.execute(
-                "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_unbound' "
-                "WHERE plugin_id = ? AND status = 'pending'",
+                "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                "last_error = 'plugin_unbound', lease_token = '' "
+                "WHERE plugin_id = ? AND status IN ('pending', 'unknown_delivery')",
                 (clean_plugin,),
             )
             return cur.rowcount > 0

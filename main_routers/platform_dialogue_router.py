@@ -57,8 +57,8 @@ class OwnerTextBody(PlatformContentBody):
     @field_validator("stored_transcriptions")
     @classmethod
     def bound_stored_transcriptions(cls, value):
-        if len(json.dumps(value, ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:
-            raise ValueError("media_input_too_large")
+        from utils.platform_content import validate_host_transcriptions
+        validate_host_transcriptions(value)
         return value
 
 
@@ -99,7 +99,33 @@ async def _persist_speech(body, transcriptions):
                "transcripts": recognized}
               for mid, content, recognized in zip(body.message_ids, body.contents, transcriptions)
               if recognized]
-    return await _authorize(body, speech=speech)
+    # Match Host's exact serialized speech-list bound, including JSON escaping
+    # and provenance overhead. Split within a row as well as between rows.
+    chunks, chunk = [], []
+    for row in speech:
+        for index, words in row["transcripts"].items():
+            item = {**row, "transcripts": {index: words}}
+            if len(json.dumps([item], ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+                raise PlatformSpeechValidationError("invalid_platform_speech")
+            if chunk and chunk[-1]["message_id"] == item["message_id"]:
+                candidate = [*chunk[:-1], {**item, "transcripts": {**chunk[-1]["transcripts"], index: words}}]
+            else:
+                candidate = [*chunk, item]
+            if (len(candidate) > settings.PLATFORM_MEDIA_MAX_MESSAGES
+                    or len(json.dumps(candidate, ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS):
+                chunks.append(chunk)
+                chunk = [item]
+            else:
+                chunk = candidate
+    if chunk:
+        chunks.append(chunk)
+    # Each chunk rechecks authorization and immutable fingerprints. A later
+    # failure keeps the call retryable; committed chunks are verified idempotently.
+    for chunk in chunks or [[]]:
+        result = await _authorize(body, speech=chunk)
+        if result is not True:
+            return result
+    return True
 
 
 @router.post("/dialogue")

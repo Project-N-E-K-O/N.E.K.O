@@ -730,6 +730,8 @@ async def test_failed_overlay_task_clears_all_aliases_before_next_base_request(m
     finally:
         for _ in range(media.settings.PLATFORM_MEDIA_CONCURRENCY):
             resolver.slots.release()
+    # The short timeout above targets slot acquisition, not audio decoding.
+    monkeypatch.setattr(media.settings, "PLATFORM_MEDIA_DOWNLOAD_SECONDS", 20)
     result = await resolver.resolve("cat", contents)
     assert result["transcripts"] == [["fresh words"]]
     downloader.assert_awaited_once()
@@ -794,3 +796,35 @@ async def test_failed_aliases_are_cleared_even_after_waiter_cancels(monkeypatch)
             if current is not None and not current.done():
                 current.cancel()
         await asyncio.gather(*[current for current in (caller, task) if current is not None], return_exceptions=True)
+
+
+@pytest.mark.parametrize("count", [4, 5])
+@pytest.mark.parametrize("image_offset", [0, 2, 4])
+async def test_merged_cached_images_obey_current_budget(count, image_offset):
+    import copy
+    import json
+    image = media.prepare_image(png())
+    image.pop("first_frame_only")
+    artifacts = {(0, index): {"item": {"type": "image", "name": f"{index}.png",
+        "body_status": "image_attached", "image_index": index + 1},
+        "image": dict(image), "transcript": "", "bytes": len(png())} for index in range(count)}
+    original = copy.deepcopy(artifacts)
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=AsyncMock())
+    contents = [{"attachments": [{"type": "image", "url": str(index)} for index in range(count)]}]
+    extraction = await resolver._extract("cat", contents, allow_images=True, image_offset=image_offset,
+        byte_budget=media.settings.PLATFORM_MEDIA_BATCH_BYTES, text_budget=media.settings.PLATFORM_MEDIA_TEXT_CHARS,
+        reusable=artifacts)
+    result = extraction.output
+    selected = min(count, media.settings.PLATFORM_MEDIA_MAX_IMAGES - image_offset)
+    assert len(result["images"]) == selected and result["image_counts"] == [selected]
+    text = result["media_texts"][0]
+    # Inspect actual rendered metadata, not only the cached artifact objects.
+    metadata, _ = json.JSONDecoder().raw_decode(text[text.index('{'):])
+    for index, item in enumerate(metadata["attachments"]):
+        if index < selected:
+            assert item["body_status"] == "image_attached" and item["image_index"] == image_offset + index + 1
+        else:
+            assert item["body_status"] == "unavailable" and item["reason"] == "image_count_limit"
+            assert "image_index" not in item
+    assert artifacts == original
+    resolver.downloader.assert_not_awaited()
