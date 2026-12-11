@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: 'にゃんパワー',
     on: 'オン：彼女がプラグインを使ったり、使い魔に用事を任せたりできます。',
-    off: 'オフ：彼女はおしゃべりだけします。',
+    off: 'プラグインと使い魔は停止中。おしゃべりはいつもどおり',
     notReady: 'まだ準備ができていません：{reason}',
     working: '{count} 匹が作業中',
     waiting: '{count} 匹が返事待ち',

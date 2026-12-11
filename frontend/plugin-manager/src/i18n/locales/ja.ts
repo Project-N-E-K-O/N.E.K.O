@@ -84,6 +84,8 @@ export default {
     privacyTab: '権限の一覧',
     powerOn: 'オン',
     powerOff: 'オフ',
+    powerUnread: '応答なし',
+    powerTurnOn: 'オンにする',
     familiarsStatus: '代わりに用事を片づけ、迷ったら聞きに来ます',
     familiarsStatusOff: 'にゃんパワーはオフ。みんな眠っています',
     pluginsStatus: '{count} 個インストール済み、{running} 個が実行中',

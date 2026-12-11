@@ -8,13 +8,13 @@
   >
     <component :is="displayDialogComponent" v-if="displayDialogComponent" />
     <header class="window-titlebar nk-titlebar nk-streak-enter">
-      <div class="titlebar-left">
+      <div class="titlebar-left" :class="{ 'titlebar-left--off': powerEnabled === false }">
         <span class="nk-star nk-star--mark nk-star--idle titlebar-star" aria-hidden="true"></span>
         <span class="titlebar-text nk-capbox" :title="t('app.brand')">{{ t('app.brand') }}</span>
       </div>
+      <!-- The switch for all of NekoPower: in the titlebar, so it can be put off from every page. The brand is its name. -->
+      <TitlebarPower />
       <div class="titlebar-actions">
-        <!-- The switch for all of NekoPower: in the titlebar, so it can be put off from every page. -->
-        <TitlebarPower />
         <Header />
         <div class="titlebar-controls">
           <button
@@ -117,6 +117,7 @@ import { pageKeyOf, placeOf, sectionById } from './consoleNav'
 import { pendingPluginUpdates } from './pluginUpdateSignal'
 import { backToTopKeepingFrame, rememberFrame } from './tabScroll'
 import { useReconnectRefresh } from '@/composables/useReconnectRefresh'
+import { powerEnabled } from '@/composables/usePowerState'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -352,12 +353,15 @@ onBeforeUnmount(() => {
 .app-root--focused::after { background: var(--nk-refract, none) center / cover no-repeat; }
 
 .window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 0; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; }
-.titlebar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; color: var(--nk-ink-sky); transition: width var(--nk-t-base) var(--nk-ease), padding var(--nk-t-base) var(--nk-ease); }
-.app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { width: var(--sidebar-width); padding: 0 14px 0 22px; }
-.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
-.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { display: none; }
-.app-root--focused .titlebar-left { width: auto; flex-shrink: 1; min-width: 0; padding: 0 12px 0 20px; color: var(--nk-ink); }
+.titlebar-left { display: flex; align-items: center; gap: 10px; interpolate-size: allow-keywords; min-width: 0; flex-shrink: 0; color: var(--nk-ink-sky); transition: width var(--nk-t-base) var(--nk-ease), padding var(--nk-t-base) var(--nk-ease); }
+.app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { width: auto; padding: 0 0 0 22px; }
+/* The star stays where it is; the name goes out as NekoPower's switch slides over to it. */
+.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0 0 0 22px; }
+.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { visibility: hidden; opacity: 0; }
+.app-root--focused .titlebar-left { width: auto; flex-shrink: 1; min-width: 0; padding: 0 0 0 20px; color: var(--nk-ink); }
 .app-root--focused .titlebar-star { color: var(--nk-icon); }
+.titlebar-left > * { transition: opacity var(--nk-t-base); }
+.titlebar-left--off > * { opacity: .55; }
 .titlebar-star { width: 20px; height: 20px; flex-shrink: 0; }
 .titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) calc(var(--nk-fs-lg) * 1.2) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 .titlebar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; -webkit-app-region: no-drag; }

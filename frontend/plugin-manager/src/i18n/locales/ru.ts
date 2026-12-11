@@ -84,6 +84,8 @@ export default {
     privacyTab: 'Обзор разрешений',
     powerOn: 'Вкл.',
     powerOff: 'Выкл.',
+    powerUnread: 'Нет связи',
+    powerTurnOn: 'Включить',
     familiarsStatus: 'Делают дела за вас и спрашивают, если не уверены',
     familiarsStatusOff: 'NekoPower выключена — все спят',
     pluginsStatus: 'Установлено: {count}, запущено: {running}',

@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: '냥파워',
     on: '켜짐: 그녀가 플러그인을 쓰고 사역마를 보내 대신 일을 처리할 수 있어요.',
-    off: '꺼짐: 그녀는 대화만 해요.',
+    off: '플러그인과 사역마는 멈춰 있고, 대화는 평소대로예요',
     notReady: '아직 준비되지 않음: {reason}',
     working: '{count}마리 작업 중',
     waiting: '{count}마리 대답 기다리는 중',

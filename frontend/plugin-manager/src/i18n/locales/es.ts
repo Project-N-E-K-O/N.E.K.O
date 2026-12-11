@@ -84,6 +84,8 @@ export default {
     privacyTab: 'Resumen de permisos',
     powerOn: 'Activado',
     powerOff: 'Desactivado',
+    powerUnread: 'Sin respuesta',
+    powerTurnOn: 'Activar',
     familiarsStatus: 'Hacen cosas por ti y te preguntan cuando dudan',
     familiarsStatusOff: 'NekoPower está desactivado: todos duermen',
     pluginsStatus: '{count} instalados, {running} en ejecución',

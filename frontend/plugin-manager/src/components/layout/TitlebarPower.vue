@@ -1,34 +1,42 @@
 <template>
-  <div class="titlebar-power" :class="{ 'titlebar-power--warn': !!warning }">
-    <span id="titlebar-power-words" class="titlebar-power__words" :title="hint">
-      <span class="titlebar-power__name">{{ t('power.home.power') }}</span>
-      <span v-if="flipError || error" class="titlebar-power__state titlebar-power__state--warn" data-testid="power-error">{{ flipError || error }}</span>
-      <span v-else-if="switches" class="titlebar-power__state" data-testid="power-state">{{ t(switches.enabled ? 'console.powerOn' : 'console.powerOff') }}</span>
-      <span v-if="reason" class="titlebar-power__state titlebar-power__state--warn" data-testid="power-reason">{{ t('power.home.notReady', { reason }) }}</span>
-    </span>
-    <!-- A switch of its own: the library's switch and its paw masks are not loaded with the first page. -->
+  <div class="titlebar-power" :class="{ 'titlebar-power--on': switches?.enabled, 'titlebar-power--warn': !!warning }">
+    <!-- All of the pill is the switch. The brand beside it is its name: it only says where it stands.
+         A switch of its own: the library's switch and its paw masks are not loaded with the first page. -->
     <button
+      ref="pill"
       type="button"
       role="switch"
-      class="toggle"
-      :class="{ 'toggle--on': !!switches?.enabled, 'toggle--busy': switching }"
+      class="pill"
       :aria-checked="!!switches?.enabled"
       :aria-label="t('power.home.power')"
-      :aria-describedby="warning ? 'titlebar-power-words' : undefined"
+      :aria-describedby="note ? 'titlebar-power-note' : undefined"
       :aria-busy="switching"
       :disabled="!switches || switching"
       :title="hint"
       data-testid="power-switch"
-      @click="flip(!switches?.enabled, $event)"
-    ><span class="toggle__knob" /></button>
+      @click="flip(!switches?.enabled)"
+    >
+      <span class="pill__word" :data-other="other"><span data-testid="power-state">{{ word }}</span></span>
+      <span ref="toggle" class="toggle" :class="{ 'is-checked': !!switches?.enabled }"><span class="toggle__knob" /></span>
+    </button>
+    <!-- What there is to say of it, in the empty stretch of the titlebar; nothing while it is on and well. -->
+    <div ref="stretch" class="titlebar-power__stretch">
+      <MotionTransition mode="out-in">
+        <div v-if="note" ref="line" class="titlebar-power__line" :class="{ 'titlebar-power__line--out': !fits }">
+          <span id="titlebar-power-note" class="titlebar-power__note" :data-testid="noteIs">{{ note }}</span>
+          <el-button v-if="off" type="primary" plain class="titlebar-power__on" :disabled="switching" data-testid="power-turn-on" @click="turnOn">{{ t('console.powerTurnOn') }}</el-button>
+        </div>
+      </MotionTransition>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getSwitches, setPower } from '@/api/console'
 import type { Switches } from '@/api/console'
+import MotionTransition from '@/motion/MotionTransition.vue'
 import { nkFlash } from '@/motion/nkFlash'
 import { announcePowerFlipped, powerEnabled } from '@/composables/usePowerState'
 import { describeConsoleError } from '@/components/power/powerFormat'
@@ -51,8 +59,27 @@ const reason = computed(() => {
   return (now.gate.reasons ?? [])[0] ?? ''
 })
 const warning = computed(() => flipError.value || error.value || (reason.value ? t('power.home.notReady', { reason: reason.value }) : ''))
-/** The whole sentence on hover: the titlebar has room for a word or two. */
-const hint = computed(() => warning.value || (switches.value ? t(switches.value.enabled ? 'power.home.on' : 'power.home.off') : ''))
+const off = computed(() => switches.value?.enabled === false)
+/** Beside the switch: what is wrong with it, or else what its being off comes to. */
+const note = computed(() => warning.value || (off.value ? t('power.home.off') : ''))
+const noteIs = computed(() => (flipError.value || error.value ? 'power-error' : warning.value ? 'power-reason' : 'power-off'))
+/** The whole of it on hover: in a narrow window the titlebar has no room for it. */
+const hint = computed(() => note.value || (switches.value ? t('power.home.on') : ''))
+const word = computed(() => (error.value ? t('console.powerUnread') : switches.value ? t(off.value ? 'console.powerOff' : 'console.powerOn') : ''))
+// The pill is as wide as the longer of its two words: the switch does not move from under the pointer that flips it.
+const other = computed(() => t(off.value ? 'console.powerOn' : 'console.powerOff'))
+
+const pill = ref<HTMLElement | null>(null)
+const toggle = ref<HTMLElement | null>(null)
+const stretch = ref<HTMLElement | null>(null)
+const line = ref<HTMLElement | null>(null)
+// The line is shown only where there is room for it: not cut off, and no button in it that cannot be seen.
+const fits = ref(true)
+const sizes = new ResizeObserver(() => { fits.value = !line.value || line.value.offsetWidth <= stretch.value!.clientWidth })
+watch(line, (now, before) => {
+  if (before) sizes.unobserve(before)
+  if (now) sizes.observe(now)
+}, { flush: 'post' })
 
 // Counts the reads of the switch: an answer is not shown over one that was asked for after it.
 // One that is only slow is shown all the same: left out because a later read was sent meanwhile,
@@ -76,8 +103,7 @@ async function load() {
   powerEnabled.value = switches.value ? switches.value.enabled : null
 }
 
-async function flip(enabled: boolean, event?: MouseEvent) {
-  const target = event?.currentTarget instanceof Element ? event.currentTarget : null
+async function flip(enabled: boolean) {
   switching.value = true
   flipError.value = ''
   try {
@@ -88,11 +114,20 @@ async function flip(enabled: boolean, event?: MouseEvent) {
   // What is shown is where the service stands now, whether the switch took or not.
   await load()
   switching.value = false
-  if (enabled && switches.value?.enabled && target) nkFlash(target)
+  if (enabled && switches.value?.enabled) nkFlash(toggle.value)
   if (switches.value) announcePowerFlipped(switches.value.enabled)
 }
 
+/** From the button that goes away once it is on: the keyboard's place goes to the switch instead of being lost. */
+async function turnOn(event: MouseEvent) {
+  const from = event.currentTarget as Element
+  await flip(true)
+  await nextTick()
+  if (!off.value && [from, document.body].includes(document.activeElement!)) pill.value?.focus()
+}
+
 onMounted(() => {
+  sizes.observe(stretch.value!)
   void load()
   timer = setInterval(() => {
     // Not while the window is hidden: it is read again the next time round once it shows.
@@ -100,30 +135,43 @@ onMounted(() => {
   }, READ_MS)
 })
 onBeforeUnmount(() => {
+  sizes.disconnect()
   if (timer) clearInterval(timer)
 })
 </script>
 
 <style scoped>
-.titlebar-power { display: flex; align-items: center; gap: 12px; min-width: 0; -webkit-app-region: no-drag; }
-.titlebar-power__words { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; }
-.titlebar-power__name { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); }
-.titlebar-power__state { min-width: 0; max-width: 18em; overflow: hidden; text-overflow: ellipsis; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
-.titlebar-power__state--warn { color: var(--nk-warn); }
-.toggle { flex: none; position: relative; width: 56px; height: 26px; padding: 0; border-radius: var(--nk-r-pill); border: var(--nk-stroke) solid var(--nk-edge); --nk-wash: 0; background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box, var(--nk-groove); cursor: pointer; transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base), box-shadow var(--nk-t-base), filter var(--nk-t-base); }
-.toggle--on { --nk-wash: 1; border-color: transparent; box-shadow: var(--nk-lit-glow); }
-.toggle:not(:disabled):hover { border-color: var(--nk-primary); box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft); }
-.toggle--on:not(:disabled):hover { border-color: transparent; filter: var(--nk-hover); }
-.toggle:disabled { cursor: not-allowed; opacity: .55; }
-.toggle:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
-.toggle__knob { position: absolute; top: 2px; left: 2px; width: 26px; height: 19px; border-radius: 10px; background: var(--nk-knob); box-shadow: var(--nk-shadow-1); transition: transform var(--nk-t-knob) var(--nk-ease-lit), background-color var(--nk-t-base); }
-.toggle--on .toggle__knob { transform: translateX(23px); background: var(--nk-knob-on); }
-.toggle__knob::after { content: ""; position: absolute; inset: 0; background: var(--nk-pink); opacity: 0; mask: var(--nk-paw-mask) center / 13px 13px no-repeat; transition: opacity var(--nk-t-lit); }
-.toggle--on .toggle__knob::after { opacity: 1; }
-/* Not ready or not taken: a dot on the switch says so where the words do not fit. */
-.titlebar-power--warn .toggle::after { content: ""; position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-warn); box-shadow: 0 0 0 2px var(--nk-surface-solid); }
+/* The titlebar moves the window: only what is pressed here does not. */
+.titlebar-power { flex: 1 1 auto; display: flex; align-items: center; gap: 14px; min-width: min-content; padding-left: 16px; }
+.pill, .titlebar-power__on { -webkit-app-region: no-drag; }
+/* On the paper's colour, as it lies half on the sidebar's glass and half on the pages'. */
+.pill { flex: none; position: relative; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 3px 0 16px; border: 0; border-radius: var(--nk-r-pill); background: linear-gradient(var(--nk-groove), var(--nk-groove)), var(--nk-surface-solid); color: var(--nk-ink); cursor: pointer; transition: box-shadow var(--nk-t-base), filter var(--nk-t-base), transform var(--nk-t-fast) var(--nk-ease); }
+.titlebar-power--on .pill { background: linear-gradient(var(--nk-primary-soft), var(--nk-primary-soft)), var(--nk-surface-solid); color: var(--nk-primary-ink-base); }
+.pill:not(:disabled):hover { filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
+.pill:not(:disabled):active { transform: scale(var(--nk-press-sm)); }
+.pill:disabled { cursor: not-allowed; }
+.pill:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
+.pill__word { display: grid; justify-items: center; font: 500 var(--nk-fs-sm) / 1.4 var(--nk-font); letter-spacing: var(--nk-type-row-track); white-space: nowrap; }
+.pill__word::after { content: attr(data-other); height: 0; overflow: hidden; visibility: hidden; }
+.toggle { flex: none; position: relative; width: 64px; height: 30px; border-radius: var(--nk-r-pill); border: var(--nk-stroke) solid var(--nk-edge); --nk-wash: 0; background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box, var(--nk-groove); transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base), box-shadow var(--nk-t-base); }
+.toggle.is-checked { --nk-wash: 1; border-color: transparent; box-shadow: var(--nk-lit-glow); }
+.pill:disabled .toggle { opacity: .55; }
+.toggle__knob { position: absolute; top: 2px; left: 2px; width: 30px; height: 23px; border-radius: 12px; background: var(--nk-knob); box-shadow: var(--nk-shadow-1); transition: transform var(--nk-t-knob) var(--nk-ease-lit), background-color var(--nk-t-base); }
+.is-checked .toggle__knob { transform: translateX(27px); background: var(--nk-knob-on); }
+.toggle__knob::after { content: ""; position: absolute; inset: 0; background: var(--nk-pink); opacity: 0; mask: var(--nk-paw-mask) center / 15px 15px no-repeat; transition: opacity var(--nk-t-lit); }
+.is-checked .toggle__knob::after { opacity: 1; }
+/* Not read, not ready or not taken: a dot says so where the words do not fit. */
+.titlebar-power--warn .pill::after { content: ""; position: absolute; top: 0; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-warn); box-shadow: 0 0 0 2px var(--nk-surface-solid); }
 
-@media (max-width: 1080px) { .titlebar-power__name { display: none; } }
-@media (max-width: 760px) { .titlebar-power__words { display: none; } }
-@media (prefers-reduced-motion: reduce) { .toggle, .toggle__knob, .toggle__knob::after { transition: none; animation: none; } }
+.titlebar-power__stretch { flex: 1 1 0; width: 0; min-width: 0; overflow: clip; overflow-clip-margin: 6px; }
+.titlebar-power__line { display: flex; align-items: center; gap: 12px; width: max-content; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); white-space: nowrap; }
+.titlebar-power__line--out { visibility: hidden; }
+/* A warning may be cut short (all of it is on the pill, on hover). */
+.titlebar-power--warn .titlebar-power__line { max-width: 100%; min-width: 11em; color: var(--nk-warn); }
+.titlebar-power__note { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.titlebar-power__on { height: 30px; padding: 0 14px; font-size: var(--nk-fs-sm); }
+
+/* The narrowest windows: the switch alone, whole. */
+@media (max-width: 520px) { .titlebar-power { gap: 0; padding-left: 8px; } .pill { padding-left: 3px; } .pill__word { display: none; } }
+@media (prefers-reduced-motion: reduce) { .pill, .toggle, .toggle__knob, .toggle__knob::after { transition: none; animation: none; } }
 </style>

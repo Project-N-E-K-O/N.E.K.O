@@ -84,6 +84,8 @@ export default {
     privacyTab: '권한 한눈에 보기',
     powerOn: '켜짐',
     powerOff: '꺼짐',
+    powerUnread: '응답 없음',
+    powerTurnOn: '켜기',
     familiarsStatus: '대신 일을 처리하고, 헷갈리면 물어보러 와요',
     familiarsStatusOff: '냥파워가 꺼져 있어 모두 자고 있어요',
     pluginsStatus: '{count}개 설치됨, {running}개 실행 중',

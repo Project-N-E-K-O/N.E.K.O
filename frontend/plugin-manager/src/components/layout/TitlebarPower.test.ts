@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, markRaw, nextTick } from 'vue'
+import ElementPlus from 'element-plus'
 import { createI18n } from 'vue-i18n'
 import power from '@/i18n/power/en-US'
 import en from '@/i18n/locales/en-US'
@@ -31,6 +32,7 @@ async function mount() {
   const page = defineComponent({ setup() { onPowerFlipped(flipped); return () => h(TitlebarPower) } })
   const app = createApp(page)
   app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { ...en, power } } }))
+  app.use(ElementPlus)
   app.mount(container)
   cleanup = () => { app.unmount(); container.remove() }
   await flush()
@@ -48,7 +50,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   powerEnabled.value = null
 })
-afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('the switch for all of it, in the titlebar', () => {
   it('shows where the service stands after a switch, and tells the pages', async () => {
@@ -59,7 +61,7 @@ describe('the switch for all of it, in the titlebar', () => {
     expect(byTest('power-state')?.textContent).toBe(en.console.powerOff)
     expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
     expect(byTest('power-switch')?.getAttribute('aria-label')).toBe(power.home.power)
-    // The whole sentence on hover: the titlebar has room for a word.
+    // What off comes to, on hover as well: a narrow titlebar has no room for it.
     expect(byTest('power-switch')?.getAttribute('title')).toBe(power.home.off)
     expect(powerEnabled.value).toBe(false)
     byTest('power-switch')!.click()
@@ -67,8 +69,63 @@ describe('the switch for all of it, in the titlebar', () => {
     expect(api.setPower).toHaveBeenCalledWith(true)
     expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('true')
     expect(byTest('power-state')?.textContent).toBe(en.console.powerOn)
+    expect(byTest('power-switch')?.getAttribute('title')).toBe(power.home.on)
     expect(powerEnabled.value).toBe(true)
     expect(flipped).toHaveBeenCalledWith(true)
+  })
+
+  it('says what off comes to and offers to switch it on; on, it says nothing more', async () => {
+    api.getSwitches.mockResolvedValueOnce(switches(false))
+    let taken: (value: unknown) => void = () => {}
+    api.setPower.mockImplementation(() => new Promise(resolve => { taken = resolve }))
+    api.getSwitches.mockResolvedValueOnce(switches(true))
+    const container = await mount()
+    expect(byTest('power-off')?.textContent).toBe(power.home.off)
+    expect(byTest('power-switch')?.getAttribute('aria-describedby')).toBe(byTest('power-off')?.id)
+    // The brand beside the switch is its name: it is not said twice.
+    expect(container.textContent).not.toContain(power.home.power)
+    const turnOn = byTest('power-turn-on') as HTMLButtonElement
+    expect(turnOn.textContent).toBe(en.console.powerTurnOn)
+    turnOn.focus()
+    turnOn.click()
+    await flush()
+    expect(api.setPower).toHaveBeenCalledWith(true)
+    expect(turnOn.disabled).toBe(true)
+    taken({ success: true })
+    await flush()
+    // The button is gone, with the keyboard's place on the switch.
+    expect(document.activeElement).toBe(byTest('power-switch'))
+    await vi.waitFor(() => expect(byTest('power-turn-on')).toBeNull())
+    expect(byTest('power-off')).toBeNull()
+    expect(byTest('power-switch')?.hasAttribute('aria-describedby')).toBe(false)
+  })
+
+  it('shows the line beside the switch only where all of it fits', async () => {
+    let measure: () => void = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { measure = callback }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    let room = 300
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => room)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => 240)
+    api.getSwitches.mockResolvedValue(switches(false))
+    await mount()
+    const shown = () => !byTest('power-off')!.parentElement!.classList.contains('titlebar-power__line--out')
+    measure()
+    await flush()
+    expect(shown()).toBe(true)
+    room = 200
+    measure()
+    await flush()
+    expect(shown()).toBe(false)
+    expect(byTest('power-switch')?.getAttribute('title')).toBe(power.home.off)
+    room = 240
+    measure()
+    await flush()
+    expect(shown()).toBe(true)
   })
 
   it('shows a switch that was changed elsewhere, without being asked', async () => {
@@ -123,7 +180,10 @@ describe('the switch for all of it, in the titlebar', () => {
     expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
     // Said where the words do not fit as well: on hover and to a screen reader.
     expect(byTest('power-switch')?.getAttribute('title')).toBe(power.errors.switch_failed)
-    expect(byTest('power-switch')?.getAttribute('aria-describedby')).toBe('titlebar-power-words')
+    expect(byTest('power-switch')?.getAttribute('aria-describedby')).toBe(byTest('power-error')?.id)
+    // It is off, as the pill says, and can be tried again.
+    expect(byTest('power-state')?.textContent).toBe(en.console.powerOff)
+    expect(byTest('power-turn-on')).not.toBeNull()
     // Still said after the switch was read again in the background.
     await vi.advanceTimersByTimeAsync(5000)
     await flush()
@@ -136,6 +196,8 @@ describe('the switch for all of it, in the titlebar', () => {
     await mount()
     expect(byTest('power-reason')?.textContent).toContain('AGENT_ENDPOINT_NOT_CONFIGURED')
     expect(document.querySelector('.titlebar-power--warn')).not.toBeNull()
+    expect(byTest('power-state')?.textContent).toBe(en.console.powerOn)
+    expect(byTest('power-turn-on')).toBeNull()
   })
 
   it('says the service did not answer, and cannot be switched until it does', async () => {
@@ -143,6 +205,8 @@ describe('the switch for all of it, in the titlebar', () => {
     await mount()
     expect(byTest('power-error')?.textContent).toBe(power.errors.agent_unreachable)
     expect((byTest('power-switch') as HTMLButtonElement).disabled).toBe(true)
+    expect(byTest('power-state')?.textContent).toBe(en.console.powerUnread)
+    expect(byTest('power-turn-on')).toBeNull()
     expect(powerEnabled.value).toBeNull()
   })
 })

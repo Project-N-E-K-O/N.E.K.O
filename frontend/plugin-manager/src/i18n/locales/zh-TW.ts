@@ -84,6 +84,8 @@ export default {
     privacyTab: '權限總覽',
     powerOn: '開著',
     powerOff: '關著',
+    powerUnread: '沒連上',
+    powerTurnOn: '打開',
     familiarsStatus: '它們替你辦事，拿不準的會來問你',
     familiarsStatusOff: '喵能力關著，大家都在睡覺',
     pluginsStatus: '已安裝 {count} 個，{running} 個執行中',
