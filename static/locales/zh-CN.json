@@ -1711,7 +1711,7 @@
         "pleaseEnterApiKey": "请输入您的API Key",
         "coreApiKeyPlaceholder": "请输入您的API Key",
         "baseUrlExamplePlaceholder": "如：https://api.openai.com/v1",
-        "modelExamplePlaceholder": "如：gpt-3.5-turbo、qwen-turbo、glm-4-flash",
+        "modelExamplePlaceholder": "如：gpt-6-luna、qwen3.8-flash、glm-5.3-flash",
         "conversationApiKeyPlaceholder": "可选，本地服务商可留空",
         "realtimeWsUrlExamplePlaceholder": "如：wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "如：qwen-realtime-plus",

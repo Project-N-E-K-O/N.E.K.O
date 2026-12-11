@@ -1711,7 +1711,7 @@
         "pleaseEnterApiKey": "Por favor insira sua chave API",
         "coreApiKeyPlaceholder": "Insira sua chave API",
         "baseUrlExamplePlaceholder": "por exemplo, https://api.openai.com/v1",
-        "modelExamplePlaceholder": "por exemplo, gpt-3.5-turbo, qwen-turbo, glm-4-flash",
+        "modelExamplePlaceholder": "por exemplo, gpt-6-luna, qwen3.8-flash, glm-5.3-flash",
         "conversationApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
         "realtimeWsUrlExamplePlaceholder": "por exemplo, wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "por exemplo, qwen-realtime-plus",

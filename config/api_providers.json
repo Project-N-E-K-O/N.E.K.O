@@ -123,13 +123,13 @@
       "name": "OpenAI",
       "description": "记忆管理能力强，价格很贵",
       "openrouter_url": "https://api.openai.com/v1",
-      "conversation_model": "gpt-5.6-luna",
-      "memory_model": "gpt-5.6-luna",
+      "conversation_model": "gpt-6-luna",
+      "memory_model": "gpt-6-luna",
       "recognition_model": "gpt-6-luna",
       "decision_model": "gpt-6-luna",
       "decision_protocol": "openai_decisions",
-      "vision_model": "gpt-5.6-luna",
-      "agent_model": "gpt-5.6-terra"
+      "vision_model": "gpt-6-luna",
+      "agent_model": "gpt-6.1-terra"
     },
     "glm": {
       "key": "glm",
@@ -142,7 +142,7 @@
       "decision_model": "glm-4.7-flash",
       "decision_protocol": "chat_fallback",
       "vision_model": "glm-5.3-flash",
-      "agent_model": "glm-5v-turbo"
+      "agent_model": "glm-5.3-flash"
     },
     "step": {
       "key": "step",
@@ -155,7 +155,7 @@
       "decision_model": "step-1o-turbo-vision",
       "decision_protocol": "chat_fallback",
       "vision_model": "step-1o-turbo-vision",
-      "agent_model": "step-5-preview"
+      "agent_model": "step-5"
     },
     "silicon": {
       "key": "silicon",
@@ -163,7 +163,7 @@
       "description": "性价比高，支持使魔",
       "openrouter_url": "https://api.siliconflow.cn/v1",
       "conversation_model": "deepseek-ai/DeepSeek-V4.1-Flash",
-      "memory_model": "deepseek-ai/DeepSeek-V4-Flash",
+      "memory_model": "deepseek-ai/DeepSeek-V4.1-Flash",
       "recognition_model": "Qwen/Qwen3-VL-30B-A3B-Instruct",
       "decision_model": "Kev-4B",
       "decision_protocol": "systemone",
@@ -176,14 +176,14 @@
       "name": "Gemini（Google）",
       "description": "智能和性价比极高的辅助模型，国内版不支持",
       "openrouter_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-      "conversation_model": "gemini-3.1-flash-lite",
-      "memory_model": "gemini-3.1-flash-lite",
+      "conversation_model": "gemini-3.5-flash-lite",
+      "memory_model": "gemini-3.5-flash-lite",
       "recognition_model": "gemini-3.5-flash-lite",
       "decision_model": "gemini-decision-1",
       "decision_protocol": "gemini_decisions",
       "decision_url": "https://generativelanguage.googleapis.com/v1beta/decisions",
-      "vision_model": "gemini-3.1-flash-lite",
-      "agent_model": "gemini-3.8-flash"
+      "vision_model": "gemini-3.5-flash-lite",
+      "agent_model": "gemini-4-hydrogen"
     },
     "kimi": {
       "key": "kimi",
@@ -232,13 +232,13 @@
       "description": "需提供火山方舟 API，用于豆包大模型",
       "openrouter_url": "https://ark.cn-beijing.volces.com/api/v3",
       "conversation_model": "doubao-seed-character-260628",
-      "memory_model": "doubao-seed-2-0-lite-260428",
+      "memory_model": "doubao-seed-2-1-lite-260915",
       "recognition_model": "doubao-seed-2-0-mini-260428",
       "decision_model": "doubao-seed-2-1-lite-260915",
       "decision_protocol": "systemone",
       "decision_url": "https://ark.cn-beijing.volces.com/api/v1/systemone",
       "vision_model": "doubao-seed-character-260628",
-      "agent_model": "doubao-seed-2-0-lite-260428"
+      "agent_model": "doubao-seed-2-1-lite-260915"
     },
     "minimax": {
       "key": "minimax",
@@ -318,13 +318,13 @@
       "description": "模型聚合平台，支持数百种模型，国内版不支持",
       "openrouter_url": "https://openrouter.ai/api/v1",
       "conversation_model": "google/gemini-3.5-flash-lite",
-      "memory_model": "deepseek/deepseek-v4-flash",
+      "memory_model": "deepseek/deepseek-v4.1-flash-1017",
       "recognition_model": "qwen/qwen3.5-9b",
       "decision_model": "liquid/d1.2-ultra",
       "decision_protocol": "openrouter_decisions",
       "decision_url": "https://openrouter.ai/api/alpha/decisions",
       "vision_model": "google/gemini-3.5-flash-lite",
-      "agent_model": "google/gemini-3.8-flash"
+      "agent_model": "google/gemini-4-hydrogen"
     },
     "orcarouter": {
       "key": "orcarouter",
@@ -352,34 +352,34 @@
       "decision_protocol": "systemone",
       "decision_url": "https://router.requesty.ai/v1/systemone",
       "vision_model": "google/gemini-3.5-flash-lite",
-      "agent_model": "google/gemini-3.8-flash"
+      "agent_model": "google/gemini-4-hydrogen"
     },
     "opper": {
       "key": "opper",
       "name": "Opper",
       "description": "欧洲 AI 网关，OpenAI 兼容接口，支持数百种模型，国内版不支持",
       "openrouter_url": "https://api.opper.ai/v3/compat",
-      "conversation_model": "gpt-5.4-mini",
-      "memory_model": "gpt-5.4-mini",
-      "recognition_model": "gpt-5.4-mini",
+      "conversation_model": "gpt-6-luna",
+      "memory_model": "gpt-6-luna",
+      "recognition_model": "gpt-6-luna",
       "decision_model": "typesafe/jev-1.14.0",
       "decision_protocol": "systemone",
       "decision_url": "https://api.opper.ai/v3/compat/v1/systemone",
-      "vision_model": "gpt-5.4-mini",
-      "agent_model": "gpt-5.4-mini"
+      "vision_model": "gpt-6-luna",
+      "agent_model": "gpt-6.1-terra"
     },
     "atlascloud": {
       "key": "atlascloud",
       "name": "Atlas Cloud",
       "description": "模型聚合平台，OpenAI 兼容接口，支持 DeepSeek、Gemini、Qwen、GLM、Kimi 等模型，国内版不支持",
       "openrouter_url": "https://api.atlascloud.ai/v1",
-      "conversation_model": "google/gemini-3.1-flash-lite",
+      "conversation_model": "google/gemini-3.5-flash-lite",
       "memory_model": "deepseek-ai/deepseek-v4-flash",
       "recognition_model": "google/gemini-3.5-flash-lite",
       "decision_model": "deepseek-ai/deepseek-v4-flash",
       "decision_protocol": "chat_fallback",
-      "vision_model": "google/gemini-3.1-flash-lite",
-      "agent_model": "google/gemini-3-flash-preview"
+      "vision_model": "google/gemini-3.5-flash-lite",
+      "agent_model": "google/gemini-4-hydrogen"
     },
     "standardcompute": {
       "key": "standardcompute",
@@ -399,13 +399,13 @@
       "name": "Cheaper Inference",
       "description": "模型聚合网关，OpenAI 兼容接口，支持 OpenAI、Gemini、Claude、DeepSeek、Qwen 等模型，国内版不支持",
       "openrouter_url": "https://api.cheaperinference.com/v1",
-      "conversation_model": "gpt-5.6-luna",
-      "memory_model": "gpt-5.6-luna",
-      "recognition_model": "gpt-5.6-luna",
-      "decision_model": "gpt-5.6-luna",
+      "conversation_model": "gpt-6-luna",
+      "memory_model": "gpt-6-luna",
+      "recognition_model": "gpt-6-luna",
+      "decision_model": "gpt-6-luna",
       "decision_protocol": "chat_fallback",
-      "vision_model": "gpt-5.6-luna",
-      "agent_model": "gpt-5.6-terra"
+      "vision_model": "gpt-6-luna",
+      "agent_model": "gpt-6.1-terra"
     },
     "martllm": {
       "key": "martllm",
@@ -413,25 +413,25 @@
       "description": "多厂商模型网关，OpenAI 兼容接口，一个 Key 调用多家模型，国内版不支持",
       "openrouter_url": "https://api.martllm.com/v1",
       "conversation_model": "google/gemini-3.1-flash-lite",
-      "memory_model": "deepseek/deepseek-v4-flash",
+      "memory_model": "deepseek/deepseek-v4.1-flash",
       "recognition_model": "google/gemini-3.5-flash-lite",
-      "decision_model": "deepseek/deepseek-v4-flash",
+      "decision_model": "deepseek/deepseek-v4.1-flash",
       "decision_protocol": "chat_fallback",
       "vision_model": "google/gemini-3.1-flash-lite",
-      "agent_model": "google/gemini-3-flash-preview"
+      "agent_model": "google/gemini-4-hydrogen"
     },
     "worldrouter": {
       "key": "worldrouter",
       "name": "WorldRouter",
       "description": "多模型 AI 网关，OpenAI 兼容接口，一个 Key 调用 Claude、GPT、DeepSeek、GLM 等模型，国内版不支持",
       "openrouter_url": "https://inference-api.worldrouter.ai/v1",
-      "conversation_model": "claude-sonnet-4-6:value-lite",
+      "conversation_model": "claude-sonnet-5-5:value-lite",
       "memory_model": "deepseek-v4-flash",
       "recognition_model": "deepseek-v4-flash",
       "decision_model": "deepseek-v4-flash",
       "decision_protocol": "chat_fallback",
-      "vision_model": "claude-sonnet-4-6:value-lite",
-      "agent_model": "claude-sonnet-4-6:value-lite"
+      "vision_model": "claude-sonnet-5-5:value-lite",
+      "agent_model": "claude-sonnet-5-5:value-lite"
     },
     "vllm_omni": {
       "key": "vllm_omni",
@@ -1195,7 +1195,7 @@
       ],
       "models": [
         "step-3.7-flash",
-        "step-5-preview",
+        "step-5",
         "step-3.5-flash"
       ],
       "default_models": {
@@ -1204,7 +1204,7 @@
         "recognition": "step-3.5-flash",
         "agent": "step-3.7-flash",
         "agent_small": "step-3.5-flash",
-        "agent_advanced": "step-5-preview",
+        "agent_advanced": "step-5",
         "game_main": "step-3.7-flash",
         "game_summary": "step-3.7-flash",
         "game_recognition": "step-3.5-flash"

@@ -148,8 +148,8 @@ def test_profiles_have_no_correction_model_and_keep_the_cheaper_summary_model():
     profiles = get_assist_api_profiles(force_reload=True)
     assert not any('CORRECTION_MODEL' in profile for profile in profiles.values())
     # The two providers whose old correction model differed keep the summary one.
-    assert profiles['gemini']['MEMORY_MODEL'] == 'gemini-3.1-flash-lite'
-    assert profiles['doubao']['MEMORY_MODEL'] == 'doubao-seed-2-0-lite-260428'
+    assert profiles['gemini']['MEMORY_MODEL'] == 'gemini-3.5-flash-lite'
+    assert profiles['doubao']['MEMORY_MODEL'] == 'doubao-seed-2-1-lite-260915'
 
     raw = json.loads((PROJECT_ROOT / 'config' / 'api_providers.json').read_text(encoding='utf-8'))
     assert 'correction_model' not in json.dumps(raw)

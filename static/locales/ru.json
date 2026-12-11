@@ -1711,7 +1711,7 @@
         "pleaseEnterApiKey": "Введите ваш API Key",
         "coreApiKeyPlaceholder": "Введите ваш API Key",
         "baseUrlExamplePlaceholder": "например, https://api.openai.com/v1",
-        "modelExamplePlaceholder": "например, gpt-3.5-turbo, qwen-turbo, glm-4-flash",
+        "modelExamplePlaceholder": "например, gpt-6-luna, qwen3.8-flash, glm-5.3-flash",
         "conversationApiKeyPlaceholder": "Необязательно, можно оставить пустым для локальных провайдеров",
         "realtimeWsUrlExamplePlaceholder": "например, wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "например, qwen-realtime-plus",

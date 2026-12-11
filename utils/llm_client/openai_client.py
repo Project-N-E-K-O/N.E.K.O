@@ -575,6 +575,11 @@ class ChatOpenAI:
             tool_choice = overrides.pop("tool_choice", self.tool_choice)
             if tool_choice is not None:
                 p["tool_choice"] = tool_choice
+            if "extra_body" in p:
+                from config.providers import chat_tools_extra_body
+                p["extra_body"] = chat_tools_extra_body(
+                    self.model, getattr(self, "api_protocol", ""), p["extra_body"],
+                )
         else:
             # Don't leak tool_choice without tools — some endpoints 400 on it.
             overrides.pop("tool_choice", None)
