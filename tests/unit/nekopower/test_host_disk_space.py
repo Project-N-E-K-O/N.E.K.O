@@ -580,6 +580,23 @@ async def test_a_job_run_by_hand_says_the_disk_is_full(hosts, tmp_path, disks):
     await wait_status(host, result["commission_id"], "done")
 
 
+async def test_a_job_is_not_held_back_by_the_disk_of_a_session_it_does_not_run_in(hosts, tmp_path, disks):
+    host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([_report()]))
+    home = tmp_path / "on_d"
+    home.mkdir()
+    disks.others[str(home)] = ("D:", GIB)
+    session = await host.ledger.create_session(
+        name="Shop/worker", lanlan_name="Lan", kind="line", project="Shop", workdir=str(home)
+    )
+    job = await host.create_cron_job(
+        name="digest", schedule="0 9 * * *", prompt="look", lanlan_name="Lan", session_id=session.id
+    )
+    assert await host._cron_has_room(job) is False
+    # It takes no more work, so the job would run elsewhere.
+    await host.ledger.dismiss_agent(session.id)
+    assert await host._cron_has_room(job) is True
+
+
 # -- the console -----------------------------------------------------------------------
 
 

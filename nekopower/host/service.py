@@ -3230,6 +3230,13 @@ class NekoPowerHost:
     async def _cron_has_room(self, job: CronJob) -> bool:
         """Whether the disks a scheduled job would work on have room; the user is told when they do not."""
         session = await self.ledger.get_session(job.session_id) if job.session_id else None
+        # Only one it would run in (``_dispatch_cron_job``): where a session
+        # that takes no more work once worked is no reason to hold it back.
+        if session is not None and (
+            (job.project is not None and job.project != session.project)
+            or not await self.ledger.session_alive(session)
+        ):
+            session = None
         short = await self.disk_gate.refuse(
             job.lanlan_name or "default",
             project=job.project or (session.project if session is not None else None),
