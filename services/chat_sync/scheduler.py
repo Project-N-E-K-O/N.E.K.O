@@ -17,6 +17,13 @@ PULL_INTERVAL_MS = 120_000
 RETRY_BASE_MS = 5_000
 RETRY_CAP_MS = 30 * 60_000
 CHANNELS = ('pull', 'long_term', 'profile', 'model')
+# Local draft failures the UI must keep showing above a later selector outage.
+PROFILE_EXPORT_ERRORS = ('invalid_character_profile', 'character_profile_unsupported_value')
+# Prefer a still-valid export failure; otherwise surface the newer selector receipt.
+_PROFILE_ERROR_SQL = (
+    "CASE WHEN last_error IN ('invalid_character_profile','character_profile_unsupported_value') "
+    "THEN last_error ELSE COALESCE(selector_error,last_error) END"
+)
 # Reasons a learned-memory snapshot could not be made on this device.
 CAPTURE_DIAGNOSTICS = ('long_term_memory_capacity_exceeded', 'long_term_memory_evidence_capacity_exceeded',
                        'long_term_archive_subject_unavailable')
@@ -167,13 +174,31 @@ class ChatSyncScheduler:
 
     def profile_export_error(self, domain, code):
         """Preserve the last confirmed sync and keep the next profile check eligible."""
-        if code not in {"invalid_character_profile", "character_profile_unsupported_value"}:
+        if code not in PROFILE_EXPORT_ERRORS:
             raise ValueError("invalid_character_profile")
         with closing(self._connect()) as conn, conn:
             # Outbox hints reset due_at. Keep a retry fence even when the same draft fails repeatedly.
             conn.execute("UPDATE scheduler_tasks SET retry_at=?,failures=0,blocked_generation=NULL,"
                          "blocked_session=NULL,last_error=? WHERE domain=? AND channel='profile'",
                          (self.clock() + RETRY_BASE_MS, code, domain))
+
+    def profile_export_error_pending(self, domain) -> bool:
+        """True while a draft failure still needs another local export attempt."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT last_error FROM scheduler_tasks WHERE domain=? AND channel='profile'",
+                (domain,),
+            ).fetchone()
+        return bool(row and row[0] in PROFILE_EXPORT_ERRORS)
+
+    def clear_profile_export_error(self, domain) -> None:
+        """Drop a repaired draft failure without certifying selector or profile transport."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE scheduler_tasks SET last_error=NULL WHERE domain=? AND channel='profile' "
+                "AND last_error IN ('invalid_character_profile','character_profile_unsupported_value')",
+                (domain,),
+            )
 
     def record_long_term_capture_error(self, domain, generation, code):
         """Expose fixed local publication diagnostics without gating transport."""
@@ -258,9 +283,10 @@ class ChatSyncScheduler:
         """Read independent outcomes without exposing sessions or exception text."""
         with closing(self._connect()) as conn:
             rows = {row['channel']: row for row in conn.execute(
-                # Keep both receipts. Prefer a still-valid profile export failure over a
-                # later selector outage so the UI can ask the user to fix the draft.
-                'SELECT channel,last_success,COALESCE(last_error,selector_error) AS last_error,retry_at FROM scheduler_tasks WHERE domain=?',
+                # Keep both receipts. Only a still-valid draft export failure outranks a
+                # newer selector error; ordinary transport failures do not.
+                f'SELECT channel,last_success,{_PROFILE_ERROR_SQL} AS last_error,retry_at '
+                'FROM scheduler_tasks WHERE domain=?',
                 (domain,),
             )}
         channels = {}
@@ -283,9 +309,13 @@ class ChatSyncScheduler:
         """Expose only the latest fixed error for local progress UI."""
         with closing(self._connect()) as conn:
             # Retired body/marker rows can keep an old error that no pass clears.
-            row = conn.execute("SELECT COALESCE(last_error,selector_error) FROM scheduler_tasks WHERE domain=? AND (selector_error IS NOT NULL OR last_error IS NOT NULL) "
-                               "AND channel NOT IN ('body','deletion','media','long_term_capture') "
-                               "ORDER BY last_attempt DESC LIMIT 1", (domain,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_PROFILE_ERROR_SQL} FROM scheduler_tasks WHERE domain=? "
+                "AND (selector_error IS NOT NULL OR last_error IS NOT NULL) "
+                "AND channel NOT IN ('body','deletion','media','long_term_capture') "
+                "ORDER BY last_attempt DESC LIMIT 1",
+                (domain,),
+            ).fetchone()
         return row[0] if row else None
 
     def local_memory_diagnostics(self, domain) -> list[str]:

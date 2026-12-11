@@ -512,6 +512,7 @@ def test_profile_export_error_stays_visible_beside_a_later_selector_outage(tmp_p
     scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
     scheduler.claim('role', 'profile', 1, 'session')
     scheduler.profile_export_error('role', 'character_profile_unsupported_value')
+    assert scheduler.profile_export_error_pending('role')
     scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_network_unavailable'), selector=True)
     assert scheduler.channel_status('role')['profile'] == {
         'status': 'error', 'lastSuccessAt': None, 'lastError': 'character_profile_unsupported_value',
@@ -520,6 +521,26 @@ def test_profile_export_error_stays_visible_beside_a_later_selector_outage(tmp_p
     scheduler.selector_received('role', selector_only=True)
     assert scheduler.channel_status('role')['profile']['lastError'] == 'character_profile_unsupported_value'
     assert scheduler.last_error('role') == 'character_profile_unsupported_value'
+
+
+def test_selector_rejection_outranks_an_older_transport_failure(tmp_path):
+    scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
+    scheduler.claim('role', 'profile', 1, 'session')
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_network_unavailable'))
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_login_required'), selector=True)
+    assert scheduler.channel_status('role')['profile']['lastError'] == 'chat_sync_login_required'
+    assert scheduler.last_error('role') == 'chat_sync_login_required'
+
+
+def test_clearing_a_repaired_export_error_reveals_the_current_selector_outage(tmp_path):
+    scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
+    scheduler.claim('role', 'profile', 1, 'session')
+    scheduler.profile_export_error('role', 'character_profile_unsupported_value')
+    scheduler.clear_profile_export_error('role')
+    assert not scheduler.profile_export_error_pending('role')
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_network_unavailable'), selector=True)
+    assert scheduler.channel_status('role')['profile']['lastError'] == 'chat_sync_network_unavailable'
+    assert scheduler.last_error('role') == 'chat_sync_network_unavailable'
 
 
 @pytest.mark.parametrize('failure_recorded', [False, True])

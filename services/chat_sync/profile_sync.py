@@ -880,6 +880,17 @@ class DesktopProfileSync:
                 authenticated = authenticated or await self.runtime._session()
                 if authenticated[1] != presence:
                     raise ValueError("chat_sync_session_changed")
+                # A repaired draft must not keep masking the next selector outage.
+                if not selector_only and await asyncio.to_thread(scheduler.profile_export_error_pending, domain):
+                    try:
+                        await self.adapter.read(uid)
+                    except ValueError as exc:
+                        if str(exc) in {"invalid_character_profile", "character_profile_unsupported_value"}:
+                            await asyncio.to_thread(scheduler.profile_export_error, domain, str(exc))
+                        else:
+                            raise
+                    else:
+                        await asyncio.to_thread(scheduler.clear_profile_export_error, domain)
                 _, request, commit = await self.runtime._bound_transport(uid, authenticated=authenticated, expected_binding=binding,
                     automatic_only=not manual and not initial_upload_only)
                 # An initial approved upload can carry its queued choice after the user switches roles.

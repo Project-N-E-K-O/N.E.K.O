@@ -2196,6 +2196,37 @@ async def test_background_selector_receipt_keeps_the_last_full_profile_result(tm
 
 
 @pytest.mark.asyncio
+async def test_repaired_draft_stops_export_error_from_masking_selector_outage(tmp_path, config):
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    offline = False
+
+    async def request(req):
+        if offline and req.url.path == path:
+            raise httpx.ReadError("offline")
+        return await service.request(req)
+
+    try:
+        await runtime.profiles.step(UID, manual=True)
+        config.data["猫娘"]["Synthetic"]["背景"] = {"unsupported": "unpublished draft"}
+        with pytest.raises(ValueError, match="character_profile_unsupported_value"):
+            await runtime.profiles.step(UID, manual=True)
+        assert runtime.scheduler.last_error(DOMAIN.key()) == "character_profile_unsupported_value"
+        del config.data["猫娘"]["Synthetic"]["背景"]
+        offline = True
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
+        runtime.test_clock[0] += 180_000
+        with pytest.raises(ValueError, match="chat_sync_network_unavailable"):
+            await runtime.profiles.step(UID, manual=True)
+        assert runtime.scheduler.last_error(DOMAIN.key()) == "chat_sync_network_unavailable"
+        assert runtime.scheduler.channel_status(DOMAIN.key())["profile"]["lastError"] == (
+            "chat_sync_network_unavailable")
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_background_selector_uploads_card_only_intent_without_reading_a_draft(tmp_path, config):
     from tests.unit.test_chat_sync_runtime import select_runtime_current
 
