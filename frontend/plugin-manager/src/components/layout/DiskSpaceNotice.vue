@@ -19,7 +19,7 @@
  * tasks will be turned down; with too little, that they are. How much is too little is the service's
  * to say. Nothing is asked for while NekoPower is off, which has no tasks to turn down.
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getDiskSpace } from '@/api/console'
 import type { DiskSpace, LowDisk } from '@/api/console'
@@ -76,8 +76,15 @@ function readIfShown() {
   if (powerEnabled.value === true && !document.hidden) void read()
 }
 
-function clean() {
-  void router.push(cardLocation('storage'))
+async function clean() {
+  const to = cardLocation('storage')
+  const at = router.currentRoute.value
+  if (at.path !== to.path || at.hash !== to.hash) return void router.push(to)
+  // There already, scrolled away from it perhaps: the page goes to the card its address names when
+  // that changes, and the same address once more is no change.
+  await router.replace({ path: to.path })
+  await nextTick()
+  await router.replace(to)
 }
 
 let timer: ReturnType<typeof setInterval> | null = null

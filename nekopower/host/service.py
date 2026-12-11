@@ -3239,15 +3239,21 @@ class NekoPowerHost:
 
     async def _tell_low_disk(self, lanlan_name: str, short: DiskShortage) -> None:
         """Show the user on the HUD that a disk is too full for new work."""
-        from config.prompts.prompts_nekopower_brain import LOW_DISK_NOTICE_FALLBACK_EN
+        from config.prompts.prompts_nekopower_brain import (
+            LOW_DISK_NOTICE_FALLBACK_EN,
+            LOW_DISK_PROJECT_NOTICE_FALLBACK_EN,
+        )
 
         words = short.words()
-        text = LOW_DISK_NOTICE_FALLBACK_EN.format(**words)
+        key, fallback = (
+            ("lowDisk", LOW_DISK_NOTICE_FALLBACK_EN) if short.data else ("lowDiskProject", LOW_DISK_PROJECT_NOTICE_FALLBACK_EN)
+        )
+        text = fallback.format(**words)
         await self.reporter.note(
             lanlan_name,
             about="low_disk",
             text=text,
-            ui_notice={"parts": [{"key": "agent.hudNotice.lowDisk", "params": words, "fallback": text}]},
+            ui_notice={"parts": [{"key": f"agent.hudNotice.{key}", "params": words, "fallback": text}]},
         )
 
     async def disk_overview(self) -> dict[str, Any]:

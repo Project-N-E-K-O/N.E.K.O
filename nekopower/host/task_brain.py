@@ -105,7 +105,8 @@ class Receipt:
     # "answered", "ambiguous", "nothing_active", "unclear_answer" or "stop_failed".
     kind: str
     commissions: list[Commission] = field(default_factory=list)
-    # For "no_capability": disabled, not_installed, not_enabled, denied, no_match or low_disk.
+    # For "no_capability": disabled, not_installed, not_enabled, denied, no_match, low_disk or
+    # low_disk_project.
     reason: str = ""
     # What the words of the reason are filled with (for low_disk: which disk, what is left on it).
     reason_words: dict[str, str] = field(default_factory=dict)
@@ -555,7 +556,7 @@ class TaskBrain:
         if short is None:
             return True
         await self._overturn_no_capability(
-            commission, f"too little room on {short.disk}", reason="low_disk", words=short.words()
+            commission, f"too little room on {short.disk}", reason=short.reason, words=short.words()
         )
         return False
 
@@ -1186,7 +1187,7 @@ class TaskBrain:
             short = await self._disk_gate.refuse(lanlan_name, project=(follows or {}).get("project"))
             if short is not None:
                 return Receipt(
-                    kind="no_capability", reason="low_disk", reason_words=short.words(),
+                    kind="no_capability", reason=short.reason, reason_words=short.words(),
                     model_calls=calls, unread=triage.unread,
                 )
             # Read again after that wait: NekoPower may have been switched off, or everything stopped.
@@ -2045,7 +2046,7 @@ class TaskBrain:
                 can_do, calls, names = False, 0, []
             elif (short := await self._disk_shortage()) is not None:
                 # As a dispatch would be answered now.
-                reason, reason_words = "low_disk", short.words()
+                reason, reason_words = short.reason, short.words()
                 can_do, calls, names = False, 0, []
             else:
                 request = await self._request(text, "", lanlan_name, lang)

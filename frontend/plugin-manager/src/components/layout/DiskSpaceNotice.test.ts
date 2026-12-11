@@ -12,7 +12,9 @@ import DiskSpaceNotice from './DiskSpaceNotice.vue'
 const api = vi.hoisted(() => ({ getDiskSpace: vi.fn() }))
 vi.mock('@/api/console', () => api)
 const push = vi.hoisted(() => vi.fn())
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
+const replace = vi.hoisted(() => vi.fn())
+const at = vi.hoisted(() => ({ value: { path: '/familiars', hash: '' } }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push, replace, currentRoute: at }) }))
 
 const GIB = 1024 ** 3
 const NativeMutationObserver = globalThis.MutationObserver
@@ -42,6 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.useFakeTimers()
   powerEnabled.value = true
+  at.value = { path: '/familiars', hash: '' }
 })
 afterEach(() => {
   app?.unmount()
@@ -53,6 +56,16 @@ afterEach(() => {
 })
 
 describe('the notice that a disk is nearly full', () => {
+  it('leads to the storage settings from that very address too, scrolled away from them', async () => {
+    api.getDiskSpace.mockResolvedValue(space(disk({})))
+    at.value = { path: '/settings', hash: '#storage' }
+    await mount()
+    cleanButton()?.click()
+    await flush()
+    expect(push).not.toHaveBeenCalled()
+    expect(replace.mock.calls).toEqual([[{ path: '/settings' }], [{ path: '/settings', hash: '#storage' }]])
+  })
+
   it('shows nothing while there is room', async () => {
     api.getDiskSpace.mockResolvedValue(space())
     await mount()

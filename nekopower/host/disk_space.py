@@ -54,6 +54,14 @@ class DiskShortage:
     disk: str
     free: int
     needed: int
+    # Whether NekoPower's own data is on it, which holds up every task; else
+    # only the work on that disk is held up, and cleaning up that data does not help.
+    data: bool
+
+    @property
+    def reason(self) -> str:
+        """Return what a receipt gives as the reason (``NO_CAPABILITY_REASONS``)."""
+        return "low_disk" if self.data else "low_disk_project"
 
     def words(self) -> dict[str, str]:
         """Return what a sentence about it is filled with."""
@@ -109,12 +117,27 @@ class DiskGate:
         self._clock = clock
         # Disk -> when the user was last told that it holds new work up.
         self._told: dict[str, float] = {}
+        # Path -> the reading of it under way. One that does not answer keeps
+        # its thread after it was given up on; asked about again, it gets no other.
+        self._reading: dict[str, asyncio.Future[tuple[str, int] | None]] = {}
 
     async def _free_on(self, path: Path | str) -> tuple[str, int] | None:
         from config.nekopower_settings import DISK_READ_SECONDS
 
+        key = str(path)
+        reading = self._reading.get(key)
+        if reading is None:
+            reading = asyncio.ensure_future(asyncio.to_thread(read_disk_free, Path(path)))
+            self._reading[key] = reading
+
+            def over(done: asyncio.Future[tuple[str, int] | None]) -> None:
+                self._reading.pop(key, None)
+                if not done.cancelled():
+                    done.exception()  # seen to, though nobody may wait for it any more
+
+            reading.add_done_callback(over)
         try:
-            return await asyncio.wait_for(asyncio.to_thread(read_disk_free, Path(path)), DISK_READ_SECONDS)
+            return await asyncio.wait_for(asyncio.shield(reading), DISK_READ_SECONDS)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a disk that cannot be read (a drive that is gone, say) holds nothing up
@@ -132,7 +155,9 @@ class DiskGate:
     async def shortage(
         self, *, project: str | None = None, directories: Iterable[str | None] = ()
     ) -> DiskShortage | None:
-        """Return the fullest disk that keeps new work from beginning, or None when there is room.
+        """Return the disk that keeps new work from beginning, or None when there is room.
+
+        Of several, the one NekoPower's data is on, which holds everything up; else the fullest.
 
         ``project`` is the project the work is for, where that is known, and
         ``directories`` where else it works.
@@ -151,6 +176,7 @@ class DiskGate:
             if workdir:
                 wanted.add(workdir)
         found = await asyncio.gather(self._free_in_data_root(), *(self._free_on(item) for item in sorted(wanted)))
+        data_disk = found[0][0] if found[0] is not None else None
         shortest: DiskShortage | None = None
         for room in found:
             if room is None:
@@ -159,8 +185,10 @@ class DiskGate:
             if free >= DISK_BLOCK_FREE_BYTES:
                 # It has room again: the next time it runs out, the user is told anew.
                 self._told.pop(disk, None)
-            elif shortest is None or free < shortest.free:
-                shortest = DiskShortage(disk, free, DISK_BLOCK_FREE_BYTES)
+                continue
+            short = DiskShortage(disk, free, DISK_BLOCK_FREE_BYTES, disk == data_disk)
+            if shortest is None or (not short.data, short.free) < (not shortest.data, shortest.free):
+                shortest = short
         return shortest
 
     async def refuse(

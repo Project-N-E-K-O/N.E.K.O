@@ -117,7 +117,7 @@ def test_levels_follow_the_two_thresholds():
 
 def test_what_is_left_is_rounded_down():
     # Never "3.0 GB left, 3 GB needed".
-    said = DiskShortage("C:", DISK_BLOCK_FREE_BYTES - 1, DISK_BLOCK_FREE_BYTES).words()
+    said = DiskShortage("C:", DISK_BLOCK_FREE_BYTES - 1, DISK_BLOCK_FREE_BYTES, True).words()
     assert said == {"disk": "C:", "free": "2.9 GB", "needed": "3 GB"}
 
 
@@ -240,6 +240,35 @@ async def test_she_is_not_told_it_can_be_done(hosts, tmp_path, disks):
 # -- the project's own disk --------------------------------------------------------
 
 
+async def test_a_drive_that_does_not_answer_holds_one_thread_however_often_it_is_asked(tmp_path, monkeypatch):
+    import threading
+
+    release = threading.Event()
+    started: list[str] = []
+
+    def stuck(path: Path) -> tuple[str, int]:
+        started.append(str(path))
+        release.wait(10)
+        return "Z:", GIB
+
+    monkeypatch.setattr(disk_space, "read_disk_free", stuck)
+    monkeypatch.setattr("config.nekopower_settings.DISK_READ_SECONDS", 0.05)
+    gate = DiskGate(lambda: tmp_path)
+    try:
+        for _ in range(3):
+            assert await gate.shortage() is None
+        assert len(started) == 1
+    finally:
+        release.set()
+    # Once it answered, it is read anew.
+    monkeypatch.setattr("config.nekopower_settings.DISK_READ_SECONDS", 5.0)
+    assert (await gate.shortage()).disk == "Z:"
+    for _ in range(3):
+        await asyncio.sleep(0)
+    await gate.shortage()
+    assert len(started) == 2
+
+
 async def test_a_project_on_a_full_disk_is_refused_though_the_data_disk_has_room(hosts, tmp_path, disks):
     host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([_report()]))
     home = tmp_path / "on_d"
@@ -249,7 +278,7 @@ async def test_a_project_on_a_full_disk_is_refused_though_the_data_disk_has_room
 
     assert await host.disk_gate.shortage() is None
     short = await host.disk_gate.shortage(project="shop")
-    assert short is not None and short.disk == "D:"
+    assert short is not None and short.disk == "D:" and not short.data
     # Filed before it was known which project it is for, it is put down as it is handed over.
     commission, _created = await host.ledger.create(
         lanlan_name="Lan", title="fix the shop", dispatch_text="fix the shop", source="dispatch",
@@ -260,7 +289,18 @@ async def test_a_project_on_a_full_disk_is_refused_though_the_data_disk_has_room
     ended = await host.ledger.get(commission.id)
     assert ended.status == "failed"
     (told,) = await outbox(host, "correction")
-    assert told.payload["detail"] == "low_disk" and "D:" in told.payload["text"]
+    # Not sent to clean up what NekoPower keeps, which is on another disk.
+    assert told.payload["detail"] == "low_disk_project" and "D:" in told.payload["text"]
+    assert "存储" not in told.payload["text"]
+    (note,) = await outbox(host, "receipt")
+    (part,) = note.payload["ui_notice"]["parts"]
+    assert part["key"] == "agent.hudNotice.lowDiskProject"
+
+    # Both full: the one everything waits for, though there is more left on it.
+    disks.data = 2 * GIB
+    short = await host.disk_gate.shortage(project="shop")
+    assert short is not None and short.disk == "C:" and short.data
+    disks.data = 500 * GIB
 
     disks.others[str(home)] = ("D:", 100 * GIB)
     commission, _created = await host.ledger.create(
@@ -328,12 +368,14 @@ async def test_a_notice_that_fails_is_made_with_the_next_refusal(tmp_path, disks
 
 def test_the_words_are_there_in_every_language_and_can_be_filled():
     for lang, reasons in words.NO_CAPABILITY_REASONS.items():
-        names = {name for _text, name, _spec, _conv in string.Formatter().parse(reasons["low_disk"]) if name}
-        assert names == {"disk", "free", "needed"}, lang
+        for reason in ("low_disk", "low_disk_project"):
+            names = {name for _text, name, _spec, _conv in string.Formatter().parse(reasons[reason]) if name}
+            assert names == {"disk", "free", "needed"}, (lang, reason)
     for path in sorted((REPO / "static" / "locales").glob("*.json")):
-        text = json.loads(path.read_text(encoding="utf-8"))["agent"]["hudNotice"]["lowDisk"]
-        for name in ("disk", "free", "needed"):
-            assert "{{" + name + "}}" in text, path.name
+        notices = json.loads(path.read_text(encoding="utf-8"))["agent"]["hudNotice"]
+        for key in ("lowDisk", "lowDiskProject"):
+            for name in ("disk", "free", "needed"):
+                assert "{{" + name + "}}" in notices[key], (path.name, key)
 
 
 # -- scheduled jobs --------------------------------------------------------------------
@@ -378,6 +420,38 @@ async def test_a_due_job_waits_for_room_is_not_lost_and_is_not_asked_about_over_
         assert len(ran) == 1 and ran[0][1] > 0
         await sched.tick()
         assert len(ran) == 1
+    finally:
+        await sched.close()
+        await ledger.close()
+
+
+async def test_a_job_that_comes_due_while_another_is_held_back_is_not_put_off(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 30, 0).astimezone().timestamp()]
+    ran: list[str] = []
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+
+    async def run(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        ran.append(job.name)
+        return "comm"
+
+    async def admit(job: CronJob) -> bool:
+        if job.name == "on the full disk":
+            wall[0] += 3  # the disk is slow to answer; the other job comes due meanwhile
+            return False
+        return True
+
+    sched = CronScheduler(
+        ledger, run, clock=lambda: wall[0], monotonic=lambda: wall[0], poll_fallback_seconds=60.0, admit=admit
+    )
+    try:
+        for name, schedule in (("on the full disk", "59 * * * *"), ("elsewhere", "0 * * * *")):
+            await sched.create_job(
+                name=name, schedule=schedule, prompt="look", lanlan_name="Lan", jitter_seconds=0.0
+            )
+        wall[0] = datetime(2026, 6, 1, 10, 59, 59).astimezone().timestamp()
+        assert await sched.tick() == 0.0 and ran == []
+        await sched.tick()
+        assert ran == ["elsewhere"]
     finally:
         await sched.close()
         await ledger.close()

@@ -1030,7 +1030,7 @@ class CronScheduler:
             self._on_active()
 
         due_jobs = await self._ledger.cron_due(wall_now)
-        held_back = False
+        held_back: set[str] = set()
         for job in due_jobs:
             if self._closed or self._holds > 0 or not self._enabled():
                 return self._poll_interval()
@@ -1039,7 +1039,7 @@ class CronScheduler:
                 return rem
             expired = job.expires_at is not None and job_now >= job.expires_at
             if not expired and not await self._admitted(job):
-                held_back = True
+                held_back.add(job.id)
                 continue
             await self._process_due_job(
                 job, job_now, max_catchup=CRON_CATCHUP_MAX_RUNS, tick_wall_now=wall_now
@@ -1049,15 +1049,16 @@ class CronScheduler:
                 return rem_after
 
         if held_back:
-            # The earliest due stays one that was held back, which is asked
-            # about again after the poll interval, not at once over and over.
+            # Those held back stay due, and are asked about again after the
+            # poll interval, not at once over and over. The others are run on
+            # time, one that came due during this pass included.
             now = float(self._clock())
-            ahead = [
-                job.next_run_at - now
+            others = [
+                max(0.0, job.next_run_at - now)
                 for job in await self._ledger.cron_list(enabled_only=True)
-                if job.next_run_at is not None and job.next_run_at > now
+                if job.next_run_at is not None and job.id not in held_back
             ]
-            return min([self._poll_interval(), *ahead])
+            return min([self._poll_interval(), *others])
         next_due = await self._ledger.cron_next_due()
         if next_due is None:
             return self._poll_interval() if self._has_queued() else None
