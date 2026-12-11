@@ -32,11 +32,16 @@
           :divided="item.divided"
           :class="{ 'action-menu__item--danger': item.danger }"
           :data-action="item.id"
+          :data-checked="item.checked === undefined ? undefined : String(item.checked)"
         >
           <span class="action-menu__row">
             <ConsoleIcon v-if="item.icon" class="action-menu__icon" :name="item.icon" />
             <span class="action-menu__label">{{ item.label }}</span>
             <span v-if="item.note" class="action-menu__note">{{ item.note }}</span>
+            <!-- A choice that is on or off: a tick when it is on (its place is kept while it is off). -->
+            <span v-if="item.checked !== undefined" class="action-menu__check" :class="{ 'is-on': item.checked }" role="img" :aria-label="item.checked ? item.checkedLabel : item.uncheckedLabel">
+              <ConsoleIcon name="check" />
+            </span>
           </span>
         </el-dropdown-item>
       </el-dropdown-menu>
@@ -62,6 +67,10 @@ export interface ActionMenuItem {
   disabled?: boolean
   /** A line above the item. */
   divided?: boolean
+  /** The item is a choice that is on or off, and what a screen reader says for each. */
+  checked?: boolean
+  checkedLabel?: string
+  uncheckedLabel?: string
 }
 
 withDefaults(defineProps<{
@@ -94,6 +103,9 @@ defineExpose({
 .action-menu__row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
 .action-menu__icon { font-size: 18px; color: var(--nk-ink-2); }
 .action-menu__label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-menu__check { flex: none; margin-inline-start: auto; padding-inline-start: var(--nk-s-4); color: transparent; font-size: 17px; }
+.action-menu__check.is-on { color: var(--nk-primary-ink); }
+.action-menu__note + .action-menu__check { margin-inline-start: 0; padding-inline-start: 0; }
 .action-menu__note { margin-inline-start: auto; padding-inline-start: var(--nk-s-4); color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 </style>
 

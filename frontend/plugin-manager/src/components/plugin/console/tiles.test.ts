@@ -24,7 +24,7 @@ async function mount(component: Component, props: Record<string, unknown>) {
   const root = document.createElement('div')
   document.body.append(root)
   const events: Array<[string, unknown[]]> = []
-  const listeners = Object.fromEntries(['onToggle', 'onAction', 'onOpen', 'onInstall', 'onUpgrade', 'onProgress', 'onCancel', 'onSource']
+  const listeners = Object.fromEntries(['onToggle', 'onAction', 'onOpen', 'onInstall', 'onUpgrade', 'onProgress', 'onCancel']
     .map((name) => [name, (...args: unknown[]) => events.push([name, args])]))
   const app = createApp({ render: () => h(component, { ...props, ...listeners }) })
   app.component('RouterLink', defineComponent({ props: ['to'], setup: (p, { slots, attrs }) => () => h('a', { ...attrs, href: typeof p.to === 'string' ? p.to : `${p.to.path}?tab=${p.to.query.tab}` }, slots.default?.()) }))
@@ -73,7 +73,7 @@ describe('an installed plugin’s card', () => {
       const { root } = await mount(PluginTile, { plugin: installed({ status }), actions: [] })
       expect(root.querySelector('[data-state]')?.getAttribute('data-state')).toBe('error')
       expect(root.querySelector('.state-dot')?.textContent).toBe('installed.state.stopped')
-      expect(root.querySelector('[data-testid="plugin-tile-diagnose"]')?.getAttribute('href')).toBe('/plugins/word%20book?tab=logs')
+      expect(root.querySelector('[data-testid="plugin-tile-diagnose"]')?.getAttribute('href')).toBe('/dev/plugin/word%20book?tab=undefined')
       cleanup()
     }
   })
@@ -124,10 +124,10 @@ describe('an installed plugin’s card', () => {
     const { root, events } = await mount(PluginTile, { plugin: installed(), actions: ACTIONS })
     const items = [...root.querySelectorAll('[data-action]')]
     expect(items.map((item) => item.getAttribute('data-action'))).toEqual([
-      'open_detail', 'open_config', 'open_logs', 'open_panel', 'stop', 'reload', 'quiz_now', '__source', 'build', 'delete',
+      'open_detail', 'open_config', 'open_logs', 'open_panel', 'stop', 'reload', 'quiz_now', 'build', 'delete',
     ])
     expect(items.filter((item) => item.getAttribute('data-divided') === 'true').map((item) => item.getAttribute('data-action')))
-      .toEqual(['stop', 'quiz_now', '__source'])
+      .toEqual(['stop', 'quiz_now', 'build'])
     expect(items.at(-1)?.classList.contains('action-menu__item--danger')).toBe(true)
 
     root.querySelector('[data-testid="plugin-tile-switch"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
@@ -135,31 +135,22 @@ describe('an installed plugin’s card', () => {
   })
 
   it('keeps the old card’s marks: the id when two share a name, and what could not all be confirmed', async () => {
-    const { root, events } = await mount(PluginTile, {
+    const { root } = await mount(PluginTile, {
       plugin: installed({ consent: { blind_spots: 2 } }), actions: ACTIONS, showId: true,
     })
     expect(root.querySelector('[data-testid="plugin-identity"]')?.textContent).toBe('ID: word book')
     expect(root.querySelector('[data-testid="plugin-blind-spots"]')?.textContent?.trim()).toBe('pluginConsent.findings.partialTag')
-    root.querySelector<HTMLElement>('[data-action="__source"]')!.click()
-    expect(events).toContainEqual(['onSource', []])
     cleanup()
-    const plain = await mount(PluginTile, { plugin: installed({ install_source: { source: 'unknown' } }), actions: ACTIONS })
+    const plain = await mount(PluginTile, { plugin: installed(), actions: ACTIONS })
     expect(plain.root.querySelector('[data-testid="plugin-identity"]')).toBeNull()
     expect(plain.root.querySelector('[data-testid="plugin-blind-spots"]')).toBeNull()
-    expect(plain.root.querySelector('[data-action="__source"]')).toBeNull()
   })
 
-  it('keeps a plugin’s own action apart from the card’s source entry, whatever its id', async () => {
-    const own = action('__source', 'plugin', 'plugin')
+  it('passes a plugin’s own action on, whatever its id', async () => {
+    const own = action('action:delete', 'plugin', 'plugin')
     const { root, events } = await mount(PluginTile, { plugin: installed(), actions: [...ACTIONS, own] })
-    expect(root.querySelectorAll('[data-action="__source"]')).toHaveLength(2)
-    const ours = root.querySelector<HTMLElement>('[data-command="tile:source"]')
-    const theirs = root.querySelector<HTMLElement>('[data-command="action:__source"]')
-    theirs!.click()
+    root.querySelector<HTMLElement>('[data-command="action:action:delete"]')!.click()
     expect(events).toContainEqual(['onAction', [own]])
-    expect(events.some(([name]) => name === 'onSource')).toBe(false)
-    ours!.click()
-    expect(events).toContainEqual(['onSource', []])
   })
 
   it('opens the same menu on a right click', async () => {

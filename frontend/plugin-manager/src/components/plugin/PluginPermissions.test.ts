@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick } from 'vue'
 import { AxiosError, AxiosHeaders } from 'axios'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import PluginPermissions from './PluginPermissions.vue'
 import type { PermissionPanel } from '@/api/pluginPermissions'
 import { panel, row } from '@/utils/permissionTab.fixtures'
@@ -19,7 +19,6 @@ const api = vi.hoisted(() => ({
 const pluginStore = vi.hoisted(() => ({
   status: 'running',
   getPluginById: vi.fn(() => ({ id: 'demo', status: pluginStore.status })),
-  stop: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/api/pluginPermissions', () => api)
 const scanApi = vi.hoisted(() => ({
@@ -114,18 +113,19 @@ async function mount() {
     }),
   )
   app.component(
-    'el-switch',
+    'el-select',
     defineComponent({
-      props: { modelValue: Boolean, disabled: Boolean, loading: Boolean },
-      emits: ['update:modelValue'],
-      setup: (props, { emit, attrs }) => () =>
-        h('input', {
-          ...attrs,
-          type: 'checkbox',
-          checked: props.modelValue,
-          disabled: props.disabled,
-          onChange: () => emit('update:modelValue', !props.modelValue),
-        }),
+      props: { modelValue: String, disabled: Boolean },
+      emits: ['change'],
+      setup: (props, { slots, emit, attrs }) => () =>
+        h('select', { ...attrs, value: props.modelValue, disabled: props.disabled, onChange: (event: Event) => emit('change', (event.target as HTMLSelectElement).value) }, slots.default?.()),
+    }),
+  )
+  app.component(
+    'el-option',
+    defineComponent({
+      props: { value: String, label: String, disabled: Boolean },
+      setup: (props, { slots }) => () => h('option', { value: props.value, disabled: props.disabled }, slots.default?.() ?? props.label),
     }),
   )
   current = app.mount(root) as unknown as { load: () => Promise<void> }
@@ -137,6 +137,14 @@ let current: { load: () => Promise<void> } | null = null
 /** Reads the tab again, as the detail page can. */
 const reload = () => void current!.load()
 const q = (root: HTMLElement, test: string) => root.querySelector(`[data-test="${test}"]`) as HTMLElement | null
+/** The answer a permission's row shows, and choosing another. */
+const answer = (root: HTMLElement, permission: string) => q(root, `state-${permission}`) as HTMLSelectElement
+function choose(root: HTMLElement, permission: string, state: 'granted' | 'denied' | 'undecided') {
+  const select = answer(root, permission)
+  select.value = state
+  select.dispatchEvent(new Event('change'))
+}
+const answers = (root: HTMLElement, permission: string) => [...answer(root, permission).querySelectorAll('option')].map((option) => option.value)
 
 function serve(data: PermissionPanel, extras: { history?: object; lostAt?: string | null; pending?: object } = {}) {
   api.getPermissionPanel.mockResolvedValue(data)
@@ -196,12 +204,12 @@ describe('PluginPermissions tab', () => {
     expect(summary).toContain('1 / 3')
     expect(summary).toContain('pluginConsent.tab.summary.undecided {"n":2}')
     expect(summary).toContain('pluginConsent.tab.summary.undeclared {"n":1}')
-    expect(q(root, `row-${NET}`)!.querySelector('.perm-mark')!.textContent).toBe('=')
-    const env = q(root, 'row-system.env:read')!
+    expect(q(root, `reconcile-${NET}`)!.querySelector('.perm-mark')!.textContent).toBe('=')
+    const env = q(root, 'reconcile-system.env:read')!
     expect(env.querySelector('.perm-mark')!.textContent).toBe('≠')
     expect(env.querySelector('[data-test="left-empty"]')!.textContent).toContain('pluginConsent.tab.notDeclared')
-    expect(env.textContent).toContain('pluginConsent.tab.undeclaredWarning')
-    const fs = q(root, 'row-system.fs:read')!
+    expect(q(root, 'row-system.env:read')!.textContent).toContain('pluginConsent.tab.undeclaredWarning')
+    const fs = q(root, 'reconcile-system.fs:read')!
     expect(fs.querySelector('.perm-mark')!.textContent).toBe('?')
     expect(fs.querySelector('[data-test="right-empty"]')!.textContent).toContain('pluginConsent.tab.scanNone')
   })
@@ -227,8 +235,7 @@ describe('PluginPermissions tab', () => {
     expect(q(root, 'notice-unusable')).not.toBeNull()
     expect(q(root, 'incomplete')).toBeNull()
     expect(q(root, 'left-empty')).not.toBeNull()
-    expect(q(root, `switch-${NET}`)).toBeNull()
-    expect(q(root, `allow-${NET}`)).not.toBeNull()
+    expect(answers(root, NET)).toEqual(['granted', 'denied', 'undecided'])
     expect(q(root, `condition-lock-${NET}`)!.textContent).toBe('pluginConsent.tab.condition.lock.unusable')
   })
 
@@ -243,12 +250,10 @@ describe('PluginPermissions tab', () => {
     api.decidePermission.mockResolvedValue(panel({ rows: [row({ condition: 'anytime' })] }))
     const root = await mount()
     const condition = q(root, `condition-${NET}`)!
-    // Next to the choice, as plain grey words (no tag background), and in the developer details.
+    // With the choice it is about, and in the developer details.
     const basis = q(root, `self-reported-${NET}`)!
     expect(condition.contains(basis)).toBe(true)
     expect(basis.textContent).toBe('pluginConsent.tab.condition.selfReported')
-    expect(basis.classList).toContain('perm-muted')
-    expect(basis.classList).not.toContain('perm-tag')
     expect(q(root, `dev-state-${NET}`)!.textContent).toContain('pluginConsent.tab.condition.selfReported')
     const select = q(root, `condition-select-${NET}`) as HTMLSelectElement
     expect(select.disabled).toBe(false)
@@ -416,7 +421,7 @@ describe('PluginPermissions tab', () => {
       expect(q(root, 'decide-items')).not.toBeNull()
       api.getPendingPermissions.mockRejectedValue(new Error('offline'))
       api.decidePermission.mockResolvedValue(panel())
-      q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+      choose(root, NET, 'granted')
       await flush()
       expect(q(root, 'decide-items')).toBeNull()
     })
@@ -491,11 +496,11 @@ describe('PluginPermissions tab', () => {
     api.decidePermission.mockRejectedValueOnce(new Error('lost'))
     // The server did store it: the read after the failure shows it.
     api.getPermissionPanel.mockResolvedValue(panel({ rows: [row({ state: 'granted' })] }))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     expect(ElMessage.error).toHaveBeenCalled()
     expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
-    expect((q(root, `switch-${NET}`) as HTMLInputElement).checked).toBe(true)
+    expect(answer(root, NET).value).toBe('granted')
   })
 
   it('does not show the history read before a save with the rows that save returned', async () => {
@@ -507,10 +512,10 @@ describe('PluginPermissions tab', () => {
     let finishAudit: (value: unknown) => void = () => {}
     api.getPermissionAuditHistory.mockImplementationOnce(() => new Promise((resolve) => { finishAudit = resolve }))
     api.decidePermission.mockResolvedValue(panel({ rows: [row({ state: 'granted', unused_30d: null })] }))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     // The new rows are shown; the old history is not claimed for them meanwhile.
-    expect((q(root, `switch-${NET}`) as HTMLInputElement).checked).toBe(true)
+    expect(answer(root, NET).value).toBe('granted')
     expect(q(root, `usage-${NET}`)).toBeNull()
     finishAudit({
       history: { since: '2026-10-01T00:00:00Z', covers_30d: true, last_use_since: '2026-10-01T00:00:00Z', last_use_covers_30d: false },
@@ -562,23 +567,25 @@ describe('PluginPermissions tab', () => {
     api.decidePermission.mockResolvedValue(first)
     api.clearPermission.mockResolvedValue(first)
     const root = await mount()
-    expect(q(root, `row-${NET}`)!.querySelector('[data-test="undecided"]')).not.toBeNull()
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    expect(answer(root, NET).value).toBe('undecided')
+    choose(root, NET, 'granted')
     await flush()
     expect(api.decidePermission).toHaveBeenLastCalledWith('demo', NET, 'granted', 'in_use')
 
     serve(panel({ rows: [row({ permission: PUSH, tier: 'medium', enforced: false, state: 'granted' })] }))
     const second = await mount()
     expect(q(second, `row-${PUSH}`)!.textContent).toContain('pluginConsent.tab.recordOnly')
-    q(second, `switch-${PUSH}`)!.dispatchEvent(new Event('change'))
+    // It is only told about: there is no "not allowed" to choose.
+    expect(answers(second, PUSH)).toEqual(['granted', 'undecided'])
+    choose(second, PUSH, 'undecided')
     await flush()
     expect(api.clearPermission).toHaveBeenCalledWith('demo', PUSH)
     expect(api.decidePermission).not.toHaveBeenCalledWith('demo', PUSH, 'denied', expect.anything())
 
-    q(root, 'refuse-system.env:read')!.click()
+    choose(root, 'system.env:read', 'denied')
     await flush()
     expect(api.decidePermission).toHaveBeenLastCalledWith('demo', 'system.env:read', 'denied', 'in_use')
-    q(root, 'allow-system.env:read')!.click()
+    choose(root, 'system.env:read', 'granted')
     await flush()
     expect(api.decidePermission).toHaveBeenLastCalledWith('demo', 'system.env:read', 'granted', 'in_use')
   })
@@ -707,7 +714,7 @@ describe('PluginPermissions tab', () => {
     serve(panel({ rows: [required] }))
     api.decidePermission.mockResolvedValue(panel({ rows: [required] }))
     const root = await mount()
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     expect(api.decidePermission).toHaveBeenCalledWith('demo', NET, 'granted', 'anytime')
   })
@@ -751,17 +758,17 @@ describe('PluginPermissions tab', () => {
       const root = await mount()
       let finishSave: (value: PermissionPanel) => void = () => {}
       api.decidePermission.mockImplementation(() => new Promise((resolve) => { finishSave = resolve }))
-      q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+      choose(root, NET, 'granted')
       await flush()
       // The poll timer was stopped by the save: nothing loads meanwhile.
       await vi.advanceTimersByTimeAsync(6000)
       expect(api.getPermissionPanel).toHaveBeenCalledTimes(1)
       finishSave(queued('granted'))
       await flush()
-      expect((q(root, `switch-${NET}`) as HTMLInputElement).checked).toBe(true)
+      expect(answer(root, NET).value).toBe('granted')
 
       api.decidePermission.mockRejectedValue(new Error('x'))
-      q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+      choose(root, NET, 'denied')
       await flush()
       // Read again right after the failure, then the running scan is followed again.
       expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
@@ -796,11 +803,11 @@ describe('PluginPermissions tab', () => {
     serve(panel({ rows: [pushRow('granted')] }))
     api.clearPermission.mockResolvedValue(panel({ rows: [pushRow('undecided')] }))
     const root = await mount()
-    expect(q(root, `refuse-${PUSH}`)).toBeNull()
-    q(root, `undecide-${PUSH}`)!.click()
+    expect(answers(root, PUSH)).toEqual(['granted', 'undecided'])
+    choose(root, PUSH, 'undecided')
     await flush()
     expect(api.clearPermission).toHaveBeenCalledWith('demo', PUSH)
-    expect(q(root, `undecide-${PUSH}`)).toBeNull()
+    expect(answer(root, PUSH).value).toBe('undecided')
   })
 
   it('keeps the table when a refresh fails and polls again later, waiting longer', async () => {
@@ -826,22 +833,6 @@ describe('PluginPermissions tab', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('asks before stopping the plugin, then reports it stopped', async () => {
-    serve(panel())
-    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel')
-    const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: () => {} }) as never)
-    const root = await mount()
-    q(root, 'stop-plugin')!.click()
-    await flush()
-    expect(confirm).toHaveBeenCalledWith('messages.confirmStop', 'common.confirm', { type: 'warning' })
-    expect(pluginStore.stop).not.toHaveBeenCalled()
-    confirm.mockResolvedValueOnce('confirm' as never)
-    q(root, 'stop-plugin')!.click()
-    await flush()
-    expect(pluginStore.stop).toHaveBeenCalledWith('demo')
-    expect(success).toHaveBeenCalledWith('messages.pluginStopped')
   })
 
   it('offers to scan again after a failed scan and loads the result', async () => {
@@ -899,7 +890,7 @@ describe('PluginPermissions tab', () => {
       history: { since: null, covers_30d: false, last_use_since: localDay(2026, 11, 20), last_use_covers_30d: false },
       lost_at: null,
     })
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     expect(api.getPermissionAuditHistory).toHaveBeenCalledTimes(2)
     expect(q(root, `usage-${NET}`)!.textContent).toContain('pluginConsent.tab.unusedSince')
@@ -910,7 +901,7 @@ describe('PluginPermissions tab', () => {
     const root = await mount()
     let finishSave: (value: PermissionPanel) => void = () => {}
     api.decidePermission.mockImplementation(() => new Promise((resolve) => { finishSave = resolve }))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     reload()
     await flush()
@@ -934,15 +925,15 @@ describe('PluginPermissions tab', () => {
     api.decidePermission.mockResolvedValue(panel({ rows: [row({ state: 'granted' })] }))
     // The load run again after the save reads what the server holds now.
     api.getPermissionPanel.mockResolvedValue(panel({ rows: [row({ state: 'granted' })] }))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     expect(api.getPermissionPanel).toHaveBeenCalledTimes(3)
-    expect((q(root, `switch-${NET}`) as HTMLInputElement).checked).toBe(true)
+    expect(answer(root, NET).value).toBe('granted')
     // The dropped load answers late with the state before the save: not shown.
     finishLoad(panel({ rows: [row({ state: 'undecided', condition: null })] }))
     await flush()
     expect(api.getPermissionPanel).toHaveBeenCalledTimes(3)
-    expect((q(root, `switch-${NET}`) as HTMLInputElement).checked).toBe(true)
+    expect(answer(root, NET).value).toBe('granted')
   })
 
   it('stops claiming unused time when the last-use history cannot be read again', async () => {
@@ -988,7 +979,7 @@ describe('PluginPermissions tab', () => {
     api.getPendingPermissions.mockRejectedValue(new Error('offline'))
     // Allowed, then back to undecided, with the list unreadable in between.
     api.decidePermission.mockResolvedValue(panel({ rows: [row({ state: 'undecided', condition: null })] }))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     expect(q(root, `first-use-${NET}`)).toBeNull()
   })
@@ -1001,7 +992,7 @@ describe('PluginPermissions tab', () => {
     expect(q(root, 'incomplete')).not.toBeNull()
     api.getPendingPermissions.mockRejectedValue(new Error('offline'))
     api.decidePermission.mockResolvedValue(panel())
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     expect(q(root, 'incomplete')).toBeNull()
   })
@@ -1017,7 +1008,7 @@ describe('PluginPermissions tab', () => {
       expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
       // A save before the retry pauses it, and fails: the panel is read at once.
       api.decidePermission.mockRejectedValueOnce(new Error('x'))
-      q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+      choose(root, NET, 'granted')
       await flush()
       expect(api.getPermissionPanel).toHaveBeenCalledTimes(3)
       // That read worked: no retry is left waiting.
@@ -1053,12 +1044,12 @@ describe('PluginPermissions tab', () => {
     expect(q(root, `first-use-${NET}`)).not.toBeNull()
     api.getPendingPermissions.mockResolvedValue({ first_use: [], incomplete: [] })
     api.decidePermission.mockResolvedValue(panel({ rows: [row({ state: 'undecided', condition: null })] }))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     expect(q(root, `first-use-${NET}`)).toBeNull()
   })
 
-  it('opens a folded tier when everything is expanded and keeps it open when collapsed', async () => {
+  it('shows the comparison of every permission, a folded tier’s too, without opening the tier', async () => {
     serve(panel({
       rows: [row({ permission: 'plugin_sdk.models:invoke', tier: 'low' })],
       tiers: [
@@ -1068,14 +1059,14 @@ describe('PluginPermissions tab', () => {
       ],
     }))
     const root = await mount()
+    expect(q(root, 'reconcile-plugin_sdk.models:invoke')).not.toBeNull()
     q(root, 'expand-all')!.click()
     await flush()
-    expect(q(root, 'row-plugin_sdk.models:invoke')).not.toBeNull()
     expect(q(root, 'scan-files')).not.toBeNull()
+    expect(q(root, 'row-plugin_sdk.models:invoke')).toBeNull()
     q(root, 'expand-all')!.click()
     await flush()
     expect(q(root, 'scan-files')).toBeNull()
-    expect(q(root, 'row-plugin_sdk.models:invoke')).not.toBeNull()
   })
 
   it('treats a response of another shape as not loaded', async () => {
@@ -1151,14 +1142,14 @@ describe('PluginPermissions tab', () => {
 
 describe('PluginPermissions tab: plain look and stable rows', () => {
   /** Classes that only say whether a place is filled or greyed out. */
-  const STATE_CLASSES = new Set(['perm-hidden', 'is-off', 'perm-muted'])
+  const STATE_CLASSES = new Set(['perm-hidden', 'perm-muted', 'perm-select--granted', 'perm-select--denied', 'perm-select--undecided'])
   /**
    * The row's lines and the items on its title line, in order: the same list
    * means no line came or went. Words inside a line may change; every line is
    * one fixed line high.
    */
   const shape = (el: HTMLElement) =>
-    [...el.querySelectorAll('.perm-cell, .perm-cell > *, .perm-facts > *, .perm-cell__title > *, .perm-cell__buttons > *')].map(
+    [...el.querySelectorAll('.perm-line__main > *, .perm-facts > *, .perm-line__name > *, .perm-line__ctl > *')].map(
       (node) => `${node.tagName}.${[...node.classList].filter((c) => !STATE_CLASSES.has(c)).join('.')}`,
     )
   /** Every element under the row's facts, links counted as text: the same list means the same words take the same room. */
@@ -1182,8 +1173,7 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(declared.querySelectorAll('[data-tier]')).toHaveLength(0)
     expect(declared.querySelector('.perm-tag--tier')).toBeNull()
     const found = q(root, `row-${ENV}`)!
-    expect(found.querySelector('.perm-cell--alert')).toBeNull()
-    expect(found.querySelector('.perm-cell__warn')!.textContent).toContain('pluginConsent.tab.undeclaredWarning')
+    expect(found.querySelector('.perm-cell__line')!.textContent).toContain('pluginConsent.tab.undeclaredWarning')
   })
 
   it('drops the hints that do not help to decide and moves the scan counts to the developer details', async () => {
@@ -1222,19 +1212,6 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, 'blind-spots')!.textContent).toContain('a.py')
   })
 
-  it('keeps "Stop plugin" for a running plugin that needs no permission', async () => {
-    serve(panel({ rows: [], counts: noneCounts, tiers: [] }))
-    const root = await mount()
-    expect(q(root, 'summary')).toBeNull()
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValueOnce('confirm' as never)
-    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: () => {} }) as never)
-    q(root, 'stop-plugin')!.click()
-    await flush()
-    expect(pluginStore.stop).toHaveBeenCalled()
-    pluginStore.status = 'stopped'
-    expect(q(await mount(), 'run-controls')).toBeNull()
-  })
-
   it('says under "needs no permission" how many files the scan does not read, only when there are some', async () => {
     serve(panel({ rows: [], counts: noneCounts, blind_spots: { files: [], counted: 0, not_analyzed_files: 4 } }))
     const root = await mount()
@@ -1258,26 +1235,22 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, 'notice-scan-pending')).not.toBeNull()
   })
 
-  it('shows "when it may" greyed out until the item is allowed', async () => {
+  it('keeps "when it may" unseen, in its place, until the item is allowed', async () => {
     serve(panel({ rows: [row({ state: 'undecided', condition: null })] }))
     const root = await mount()
     expect(q(root, `condition-${NET}`)).toBeNull()
     const off = q(root, `condition-off-${NET}`)!
-    expect(off.classList).toContain('is-off')
+    expect(off.classList).toContain('perm-hidden')
+    expect(off.getAttribute('aria-hidden')).toBe('true')
     expect((q(root, `condition-select-${NET}`) as HTMLSelectElement).disabled).toBe(true)
   })
 
-  it('says why "any time" is locked only once the item is allowed, keeping its place before', async () => {
-    serve(panel({ rows: [row({ state: 'undecided', condition: null, anytime_allowed: false })] }))
-    api.decidePermission.mockResolvedValue(panel({ rows: [row({ anytime_allowed: false })] }))
+  it('says why "any time" is locked with that choice, not on the row', async () => {
+    serve(panel({ rows: [row({ anytime_allowed: false })] }))
     const root = await mount()
-    const lock = () => q(root, `condition-lock-${NET}`)!
-    expect(lock().classList).toContain('perm-hidden')
-    expect(lock().getAttribute('aria-hidden')).toBe('true')
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
-    await flush()
-    expect(lock().classList).not.toContain('perm-hidden')
-    expect(lock().getAttribute('aria-hidden')).toBeNull()
+    const lock = q(root, `condition-lock-${NET}`)!
+    expect(lock.closest('option')!.getAttribute('value')).toBe('anytime')
+    expect(q(root, `row-${NET}`)!.querySelector('.perm-line__main')!.textContent).not.toContain('condition.lock')
   })
 
   it('keeps every element of a declared row in place when it is allowed, refused and allowed again', async () => {
@@ -1290,8 +1263,8 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
       },
     })
     const root = await mount()
-    // Undecided: tag, greyed "when it may", "unused for 30 days" and the uses while undecided are all shown.
-    expect(q(root, 'undecided')).not.toBeNull()
+    // Undecided: "unused for 30 days" and the uses while undecided are shown.
+    expect(answer(root, NET).value).toBe('undecided')
     expect(q(root, `usage-${NET}`)).not.toBeNull()
     expect(q(root, `first-use-${NET}`)).not.toBeNull()
     const before = shape(q(root, `row-${NET}`)!)
@@ -1299,11 +1272,9 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     api.getPendingPermissions.mockResolvedValue({ first_use: [], incomplete: [] })
 
     api.decidePermission.mockResolvedValue(at('granted'))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     // The words went away; their places did not.
-    expect(q(root, 'undecided')).toBeNull()
-    expect(q(root, 'undecided-slot')!.classList).toContain('perm-hidden')
     expect(q(root, `usage-slot-${NET}`)).not.toBeNull()
     expect(q(root, `first-use-slot-${NET}`)).not.toBeNull()
     expect(q(root, `condition-${NET}`)).not.toBeNull()
@@ -1318,13 +1289,13 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(deepShape(q(root, `row-${NET}`)!)).toEqual(deepBefore)
 
     api.decidePermission.mockResolvedValue(at('denied'))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'denied')
     await flush()
     expect(q(root, `condition-off-${NET}`)).not.toBeNull()
     expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
 
     api.decidePermission.mockResolvedValue(at('granted'))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'granted')
     await flush()
     expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
   })
@@ -1339,7 +1310,7 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, `usage-slot-${NET}`)).not.toBeNull()
     const before = shape(q(root, `row-${NET}`)!)
     api.decidePermission.mockResolvedValue(at('denied'))
-    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    choose(root, NET, 'denied')
     await flush()
     expect(q(root, `usage-${NET}`)!.querySelector('[data-test="unused30d"]')).not.toBeNull()
     expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
@@ -1363,7 +1334,7 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
       incomplete: [],
       first_use: [{ plugin_id: 'demo', permission: PUSH, at: '2026-11-27T10:00:00Z', count: 2, count_is_lower_bound: false }],
     })
-    q(root, `undecide-${PUSH}`)!.click()
+    choose(root, PUSH, 'undecided')
     await flush()
     expect(q(root, `first-use-${PUSH}`)).not.toBeNull()
     expect(shape(q(root, `row-${PUSH}`)!)).toEqual(before)
@@ -1378,29 +1349,28 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     const root = await mount()
     const before = shape(q(root, `row-${ENV}`)!)
     api.decidePermission.mockResolvedValue(at('granted'))
-    q(root, `allow-${ENV}`)!.click()
+    choose(root, ENV, 'granted')
     await flush()
     expect(shape(q(root, `row-${ENV}`)!)).toEqual(before)
     api.decidePermission.mockResolvedValue(at('denied'))
-    q(root, `refuse-${ENV}`)!.click()
+    choose(root, ENV, 'denied')
     await flush()
     expect(shape(q(root, `row-${ENV}`)!)).toEqual(before)
   })
 
-  it('keeps "back to undecided" in place, disabled, on the disclosure-only item until it is allowed', async () => {
+  it('keeps the disclosure-only item in place when it is allowed and taken back', async () => {
     const at = (state: 'granted' | 'undecided') =>
       panel({ rows: [row({ permission: PUSH, tier: 'medium', enforced: false, declared: null, reconcile: 'undeclared', state })] })
     serve(at('undecided'))
     const root = await mount()
     const before = shape(q(root, `row-${PUSH}`)!)
-    expect((q(root, `undecide-off-${PUSH}`) as HTMLButtonElement).disabled).toBe(true)
     api.decidePermission.mockResolvedValue(at('granted'))
-    q(root, `allow-${PUSH}`)!.click()
+    choose(root, PUSH, 'granted')
     await flush()
-    expect((q(root, `undecide-${PUSH}`) as HTMLButtonElement).disabled).toBe(false)
+    expect(answer(root, PUSH).value).toBe('granted')
     expect(shape(q(root, `row-${PUSH}`)!)).toEqual(before)
     api.clearPermission.mockResolvedValue(at('undecided'))
-    q(root, `undecide-${PUSH}`)!.click()
+    choose(root, PUSH, 'undecided')
     await flush()
     expect(api.clearPermission).toHaveBeenCalledWith('demo', PUSH)
     expect(shape(q(root, `row-${PUSH}`)!)).toEqual(before)

@@ -22,6 +22,8 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: vi.fn(), push, resolve: (to: unknown) => ({ href: typeof to === 'string' ? to : JSON.stringify(to) }) }),
 }))
 vi.mock('@/api/plugins', () => ({ getPlugin: vi.fn(), getPlugins: vi.fn(), getPluginSummaries: vi.fn(), getPluginStatus: vi.fn(), refreshPluginsRegistry: vi.fn(), startPlugin: vi.fn(), stopPlugin: vi.fn(), reloadPlugin: vi.fn(), reloadAllPlugins: vi.fn(), setPluginAutoStart: vi.fn(), deletePlugin: vi.fn() }))
+const pendingPermissions = vi.hoisted(() => vi.fn())
+vi.mock('@/api/pluginPermissions', async (original) => ({ ...await original<typeof import('@/api/pluginPermissions')>(), getPendingPermissions: pendingPermissions }))
 const updates = reactive({ checking: false, busy: false, candidates: [] as Array<{ pluginId: string }>, openFromButton: vi.fn() })
 vi.mock('@/stores/pluginUpdates', () => ({ usePluginUpdatesStore: () => updates }))
 vi.mock('@/composables/usePluginStartGate', () => ({ usePluginStartGate: () => ({ startWithReview: vi.fn(async () => true) }) }))
@@ -314,24 +316,32 @@ describe('the Installed tab through its real store and search', () => {
     expect(items).toEqual(['open_detail', 'open_config', 'open_logs', 'stop', 'reload', 'build', 'delete'])
   })
 
-  it('says in the source drawer whether the plugin starts by itself, as its switch shows it', async () => {
-    const market = { source: 'market' }
-    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [
-      { ...demo, install_source: market, runtime_auto_start: true },
-      { ...helper, type: 'plugin', install_source: market, runtime_auto_start: true, autostart_pending: true },
-      { ...broken, id: 'off', name: 'Off', status: 'stopped', install_source: market, runtime_auto_start: true, runtime_enabled: false },
-    ], message: '' } as never)
-    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' }, helper: { status: 'stopped' }, off: { status: 'stopped' } } } as never)
-    const { root } = await mount()
-    const startsBy = async (id: string) => {
-      ;(root.querySelector(`[data-plugin-id="${id}"] [data-action="__source"]`) as HTMLButtonElement).click()
-      await flush()
-      return root.querySelector('[data-testid="installed-source"]')?.textContent ?? ''
-    }
-    expect(await startsBy('demo')).toContain('plugins.autoStart')
-    // Set to start, but held back (approval awaited, turned off): it does not start by itself.
-    expect(await startsBy('helper')).toContain('plugins.manualStart')
-    expect(await startsBy('off')).toContain('plugins.manualStart')
+  it('says how many plugins have a permission to decide, and leads to where it is decided', async () => {
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo, { ...broken, status: 'stopped' }], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' }, broken: { status: 'stopped' } } } as never)
+    pendingPermissions.mockResolvedValue({
+      to_confirm: [{ plugin_id: 'demo', items: ['a'] }],
+      upgraded: [],
+      // Asked about before a start only, and a plugin that is not installed: neither is counted.
+      inferred_high: [{ plugin_id: 'broken', items: ['a'] }],
+      first_use: [{ plugin_id: 'gone', permission: 'a', at: '', count: 1, count_is_lower_bound: false }],
+      incomplete: [],
+    })
+    const one = await mount()
+    const line = () => document.querySelector('[data-testid="installed-attention"]')!
+    expect(line().textContent).toContain('installed.attention.undecided {"count":1}')
+    const link = () => document.querySelector('[data-testid="installed-attention-undecided"]')!.getAttribute('href')
+    expect(link()).toBe(JSON.stringify({ path: '/plugins/demo', query: { tab: 'permissions' } }))
+    cleanup()
+    one.root.remove()
+
+    pendingPermissions.mockResolvedValue({
+      to_confirm: [{ plugin_id: 'demo', items: ['a'] }], upgraded: [{ plugin_id: 'broken', items: ['b'] }],
+      first_use: [{ plugin_id: 'broken', permission: 'b', at: '', count: 1, count_is_lower_bound: false }], incomplete: [],
+    })
+    await mount()
+    expect(line().textContent).toContain('installed.attention.undecided {"count":2}')
+    expect(link()).toBe('/plugins/_privacy')
   })
 
   it('does not keep importing refused after the page went away mid-upload', async () => {

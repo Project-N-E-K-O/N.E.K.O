@@ -1,258 +1,268 @@
 <template>
-  <div
-    class="plugin-detail"
-    :class="{
-      'plugin-detail--fill': isFillTab,
-      'plugin-detail--focus': focusActive,
-      'plugin-detail--focusable': focusAvailable,
-      'config-layout-active': activeTab === 'config',
-      'config-page-scroll': activeTab === 'config' && configPageScroll,
-    }"
-    data-yui-guide-id="plugin-detail-page"
-  >
-    <!-- Loading 状态 -->
-    <div v-if="loading" class="loading-container">
+  <div class="plugin-detail" :class="{ 'plugin-detail--focus': focusActive }" :style="{ '--focus-top': focusTop }" data-yui-guide-id="plugin-detail-page">
+    <div v-if="loading" class="plugin-detail__loading">
       <el-icon class="is-loading" :size="32"><Loading /></el-icon>
-      <span>{{ $t('common.loading') }}</span>
+      <span>{{ t('common.loading') }}</span>
     </div>
 
-    <el-card v-else-if="plugin" data-yui-guide-id="plugin-detail-card">
-      <template #header>
-        <div class="card-header" data-yui-guide-id="plugin-detail-header">
-          <div class="header-left" data-yui-guide-id="plugin-detail-title">
-            <el-button :icon="ArrowLeft" data-yui-guide-id="plugin-detail-back" @click="goBack">{{ $t('common.back') }}</el-button>
-            <div class="header-title">
-              <h2 class="nk-capbox" :title="pluginDisplayText.name">{{ pluginDisplayText.name }}</h2>
+    <template v-else-if="plugin">
+      <!-- Once the head is scrolled out: the plugin's name and its switch stay on top. -->
+      <div class="detail-strip" :class="{ 'is-shown': stripShown }" :inert="!stripShown" data-testid="detail-strip">
+        <div class="detail-strip__bar">
+          <div class="detail-strip__inner">
+            <div class="detail-strip__row">
+              <span class="detail-strip__name">{{ pluginDisplayText.name }}</span>
+              <el-switch
+                :model-value="used"
+                :loading="switching"
+                :disabled="switching || starting"
+                :aria-label="w('installed.switchLabel', { name: pluginDisplayText.name })"
+                data-testid="detail-strip-switch"
+                @update:model-value="flip(!!$event)"
+              />
             </div>
-          </div>
-          <div class="header-status">
-            <div v-if="surfacesLoading" class="surfaces-loading" role="status" data-testid="surfaces-loading">
-              <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
-              <span class="surfaces-loading__text">{{ $t('plugins.ui.loading') }}</span>
-            </div>
-          </div>
-          <div class="header-actions" data-yui-guide-id="plugin-detail-actions">
-            <PluginActions :plugin-id="pluginId" />
           </div>
         </div>
-      </template>
+      </div>
 
+      <!-- Focus mode: the panel has the whole window; this is the way out. -->
       <div v-if="focusActive" class="focus-bar" data-testid="focus-bar">
         <span class="focus-bar__title" :title="pluginDisplayText.name">{{ pluginDisplayText.name }}</span>
         <el-button
           size="small"
           :icon="ScaleToOriginal"
-          :title="$t('plugins.ui.exitFocusHint')"
+          :title="t('plugins.ui.exitFocusHint')"
           data-testid="focus-exit"
           @click="focusRequested = false"
-        >{{ $t('plugins.ui.exitFocus') }}</el-button>
+        >{{ t('plugins.ui.exitFocus') }}</el-button>
       </div>
 
-      <div v-if="!surfacesLoading && surfaceLoadError" class="surfaces-error nk-accent-card nk-accent-card--warn" role="alert" data-testid="surfaces-error">
-        <span>{{ surfaceLoadError }}</span>
-        <el-button size="small" data-testid="surfaces-retry" @click="retrySurfaces">{{ $t('market.retry') }}</el-button>
+      <div class="plugin-detail__stage">
+        <NavPage ref="navPage" :items="navItems" :label="d('nav')" :offset="STRIP_HEIGHT" :frozen="!isHere()">
+          <template #before><BackLink to="/plugins" :label="t('nav.pluginsSection')" data-yui-guide-id="plugin-detail-back" /></template>
+          <template #head>
+            <header ref="head" class="detail-head" data-yui-guide-id="plugin-detail-header">
+              <div class="detail-head__main">
+                <h1 class="detail-head__name" data-yui-guide-id="plugin-detail-title">{{ pluginDisplayText.name }}</h1>
+                <p class="detail-head__meta">
+                  <template v-if="authorName">
+                    <span :title="authorDisplay">{{ authorName }}</span>
+                    <span class="detail-head__sep" aria-hidden="true">·</span>
+                  </template>
+                  <span>{{ t('plugins.version') }} <span class="detail-head__num">{{ plugin.version }}</span></span>
+                  <span class="detail-head__sep" aria-hidden="true">·</span>
+                  <StateDot :kind="state.kind" :text="state.text" data-testid="detail-state" />
+                  <router-link v-if="state.kind === 'error'" class="detail-link" :to="diagnoseLocation(pluginId)" data-testid="detail-diagnose">
+                    {{ w('installed.diagnose') }}
+                  </router-link>
+                  <span v-if="surfacesLoading" class="detail-head__loading" role="status" data-testid="surfaces-loading">
+                    <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
+                    <span>{{ t('plugins.ui.loading') }}</span>
+                  </span>
+                </p>
+              </div>
+              <div class="detail-head__end" data-yui-guide-id="plugin-detail-actions">
+                <el-switch
+                  :model-value="used"
+                  :loading="switching"
+                  :disabled="switching || starting"
+                  :aria-label="w('installed.switchLabel', { name: pluginDisplayText.name })"
+                  data-testid="plugin-detail-switch"
+                  @update:model-value="flip(!!$event)"
+                />
+                <PluginDetailMenu
+                  :plugin="plugin"
+                  :name="pluginDisplayText.name"
+                  :profile="profileNow"
+                  :refreshing="refreshing"
+                  @refresh="refreshAll"
+                  @profiles="configEditor?.openProfiles()"
+                  @open-panel="jumpTo('panel')"
+                  @runtime-changed="refreshHostedSurfaceContexts()"
+                />
+              </div>
+            </header>
+            <p v-if="update" class="detail-notice" data-testid="detail-update">
+              <i class="detail-notice__dot" aria-hidden="true" />
+              <span>{{ d('update.text', { version: update.latestVersion }) }}</span>
+              <button type="button" class="detail-link" @click="updates.openFromButton()">{{ d('update.go') }}</button>
+            </p>
+            <p v-if="!surfacesLoading && surfaceLoadError" class="detail-notice detail-notice--warn" role="alert" data-testid="surfaces-error">
+              <i class="detail-notice__dot" aria-hidden="true" />
+              <span>{{ surfaceLoadError }}</span>
+              <button type="button" class="detail-link" data-testid="surfaces-retry" @click="retrySurfaces">{{ t('market.retry') }}</button>
+            </p>
+          </template>
+
+          <div class="nk-card detail-paper" data-yui-guide-id="plugin-detail-card">
+            <section id="intro" class="detail-sec" :aria-labelledby="`${sectionId}-intro`">
+              <h2 :id="`${sectionId}-intro`" class="detail-sec__title">{{ d('sections.intro') }}</h2>
+              <p class="detail-intro">{{ pluginDisplayText.description || t('common.noData') }}</p>
+              <PluginSource :plugin="plugin" />
+            </section>
+
+            <section v-if="displayedPanelSurfaces.length" id="panel" class="detail-sec" :aria-labelledby="`${sectionId}-panel`" data-yui-guide-id="plugin-detail-panel">
+              <div class="detail-sec__head">
+                <h2 :id="`${sectionId}-panel`" class="detail-sec__title">{{ t('plugins.ui.panel') }}</h2>
+                <button type="button" class="detail-link detail-sec__aside" :title="t('plugins.ui.focusHint')" data-testid="focus-enter" @click="focusRequested = true">
+                  <ConsoleIcon name="expand" class="detail-link__icon" />
+                  <span>{{ d('panel.enlarge') }}</span>
+                </button>
+              </div>
+              <SurfaceWarnings :warnings="surfaceWarnings" />
+              <!-- Its place in the page stays while the panel itself fills the window. -->
+              <div class="surface-slot">
+                <div class="surface-slot__host" data-surface-slot="panel">
+                  <SectionTabs
+                    v-if="displayedPanelSurfaces.length > 1"
+                    :model-value="activePanelSurfaceId"
+                    :items="surfaceTabs(displayedPanelSurfaces)"
+                    :label="t('plugins.ui.panel')"
+                    :id-prefix="`${sectionId}-panels`"
+                    @update:model-value="selectPanel"
+                  />
+                  <div
+                    v-for="surface in displayedPanelSurfaces"
+                    v-show="surface.id === activePanelSurfaceId"
+                    :key="surface.id"
+                    class="surface-slot__frame"
+                  >
+                    <HostedSurfaceFrame
+                      :ref="(instance) => setPanelSurfaceFrameRef(surface.id, instance)"
+                      :plugin-id="pluginId"
+                      :surface="surface"
+                      :active="isSurfaceActive(surface)"
+                      :activation-revision="activationRevisionFor(surface)"
+                      @open-logs="openLogs"
+                      @message="relayHostedSurfaceMessageToStaticUi"
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section v-if="guideSurfaces.length" id="guide" class="detail-sec" :aria-labelledby="`${sectionId}-guide`" data-yui-guide-id="plugin-detail-guide">
+              <h2 :id="`${sectionId}-guide`" class="detail-sec__title">{{ t('plugins.ui.guide') }}</h2>
+              <SurfaceWarnings v-if="!displayedPanelSurfaces.length" :warnings="surfaceWarnings" />
+              <div class="surface-slot surface-slot--guide">
+                <div class="surface-slot__host" data-surface-slot="guide">
+                  <SectionTabs
+                    v-if="guideSurfaces.length > 1"
+                    :model-value="activeGuideSurfaceId"
+                    :items="surfaceTabs(guideSurfaces)"
+                    :label="t('plugins.ui.guide')"
+                    :id-prefix="`${sectionId}-guides`"
+                    @update:model-value="selectGuide"
+                  />
+                  <div
+                    v-for="surface in guideSurfaces"
+                    v-show="surface.id === activeGuideSurfaceId"
+                    :key="surface.id"
+                    class="surface-slot__frame"
+                  >
+                    <HostedSurfaceFrame
+                      :ref="(instance) => setGuideSurfaceFrameRef(surface.id, instance)"
+                      :plugin-id="pluginId"
+                      :surface="surface"
+                      :active="isSurfaceActive(surface)"
+                      :activation-revision="activationRevisionFor(surface)"
+                      @open-logs="openLogs"
+                      @message="relayHostedSurfaceMessageToStaticUi"
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+            <SurfaceWarnings v-if="!displayedPanelSurfaces.length && !guideSurfaces.length && !surfaceLoadError" :warnings="surfaceWarnings" class="detail-sec" />
+
+            <section id="settings" class="detail-sec" :aria-labelledby="`${sectionId}-settings`" data-yui-guide-id="plugin-detail-config">
+              <PluginConfigEditor
+                ref="configEditor"
+                :plugin-id="pluginId"
+                :bar-target="barTarget"
+                @sections="configSections = $event"
+                @profile="profileNow = $event"
+              >
+                <template #title><h2 :id="`${sectionId}-settings`" class="detail-sec__title">{{ d('sections.settings') }}</h2></template>
+              </PluginConfigEditor>
+            </section>
+
+            <section id="permissions" class="detail-sec" :aria-labelledby="`${sectionId}-permissions`">
+              <h2 :id="`${sectionId}-permissions`" class="detail-sec__title">{{ t('pluginConsent.title') }}</h2>
+              <PluginPermissions ref="permissions" :key="pluginId" :plugin-id="pluginId" />
+            </section>
+
+            <section v-show="hasModels" id="models" class="detail-sec" :aria-labelledby="`${sectionId}-models`">
+              <h2 :id="`${sectionId}-models`" class="detail-sec__title">{{ d('sections.models') }}</h2>
+              <PluginModelBindings ref="bindings" :plugin-id="pluginId" @shown="hasModels = $event" />
+            </section>
+
+            <section id="diagnose" class="detail-sec" :aria-labelledby="`${sectionId}-diagnose`">
+              <h2 :id="`${sectionId}-diagnose`" class="detail-sec__title">{{ d('sections.diagnose') }}</h2>
+              <p class="detail-sec__lead">{{ d('diagnose.lead') }}</p>
+              <ul class="detail-links">
+                <li v-for="link in diagnoseLinks" :key="link.id">
+                  <router-link class="detail-link" :to="link.to" :data-testid="`detail-diagnose-${link.id}`">{{ link.label }}</router-link>
+                </li>
+              </ul>
+              <p class="detail-sec__note">{{ d('diagnose.where') }}</p>
+            </section>
+          </div>
+          <!-- The bar for changed settings (PluginConfigEditor) sits at the bottom of the window while there are any. -->
+          <div ref="barTarget" class="detail-savebar" />
+        </NavPage>
       </div>
-      <!-- 专注入口挂在主 tab 行右端：它只作用于面板，和 tab 放一起比挤进页头操作区更贴切 -->
-      <button
-        v-if="focusAvailable"
-        type="button"
-        class="focus-toggle"
-        :title="$t('plugins.ui.focusHint')"
-        :aria-label="$t('plugins.ui.focusHint')"
-        data-testid="focus-enter"
-        @click="focusRequested = true"
-      >
-        <el-icon aria-hidden="true"><FullScreen /></el-icon>
-        <span class="nk-capbox">{{ $t('plugins.ui.focus') }}</span>
-      </button>
-      <el-tabs :model-value="activeTab" @update:model-value="selectTab" data-yui-guide-id="plugin-detail-tabs">
-        <el-tab-pane v-if="displayedPanelSurfaces.length > 0" :label="$t('plugins.ui.panel')" name="panel">
-          <div class="surface-section" data-yui-guide-id="plugin-detail-panel">
-            <el-alert
-              v-if="surfaceWarnings.length > 0"
-              class="surface-warning"
-              type="warning"
-              show-icon
-              :closable="false"
-            >
-              <template #title>{{ $t('plugins.ui.surfaceWarnings') }}</template>
-              <ul class="surface-warning__list">
-                <li v-for="warning in surfaceWarnings" :key="`${warning.path}:${warning.code}:${warning.message}`">
-                  <code>{{ warning.path }}</code>
-                  <span>{{ warning.message }}</span>
-                </li>
-              </ul>
-            </el-alert>
-            <el-tabs v-if="displayedPanelSurfaces.length > 1" :model-value="activePanelSurfaceId" @update:model-value="selectPanel" type="border-card">
-              <el-tab-pane
-                v-for="surface in displayedPanelSurfaces"
-                :key="surface.id"
-                :label="surface.title || surface.id"
-                :name="surface.id"
-              >
-                <HostedSurfaceFrame
-                  :ref="(instance) => setPanelSurfaceFrameRef(surface.id, instance)"
-                  :plugin-id="pluginId"
-                  :surface="surface"
-                 
-                  :active="isSurfaceActive(surface)"
-                  :activation-revision="activationRevisionFor(surface)"
-                  @open-logs="openLogsTab"
-                  @message="relayHostedSurfaceMessageToStaticUi"
-                />
-              </el-tab-pane>
-            </el-tabs>
-            <HostedSurfaceFrame
-              v-else
-              :ref="(instance) => setPanelSurfaceFrameRef(displayedPanelSurfaces[0]?.id || '', instance)"
-              :plugin-id="pluginId"
-              :surface="displayedPanelSurfaces[0]!"
-             
-              :active="isSurfaceActive(displayedPanelSurfaces[0]!)"
-              :activation-revision="activationRevisionFor(displayedPanelSurfaces[0]!)"
-              @open-logs="openLogsTab"
-              @message="relayHostedSurfaceMessageToStaticUi"
-            />
-          </div>
-        </el-tab-pane>
+    </template>
 
-        <el-tab-pane v-if="guideSurfaces.length > 0" :label="$t('plugins.ui.guide')" name="guide">
-          <div class="surface-section" data-yui-guide-id="plugin-detail-guide">
-            <el-alert
-              v-if="surfaceWarnings.length > 0"
-              class="surface-warning"
-              type="warning"
-              show-icon
-              :closable="false"
-            >
-              <template #title>{{ $t('plugins.ui.surfaceWarnings') }}</template>
-              <ul class="surface-warning__list">
-                <li v-for="warning in surfaceWarnings" :key="`${warning.path}:${warning.code}:${warning.message}`">
-                  <code>{{ warning.path }}</code>
-                  <span>{{ warning.message }}</span>
-                </li>
-              </ul>
-            </el-alert>
-            <el-tabs v-if="guideSurfaces.length > 1" :model-value="activeGuideSurfaceId" @update:model-value="selectGuide" type="border-card">
-              <el-tab-pane
-                v-for="surface in guideSurfaces"
-                :key="surface.id"
-                :label="surface.title || surface.id"
-                :name="surface.id"
-              >
-                <HostedSurfaceFrame
-                  :plugin-id="pluginId"
-                  :surface="surface"
-                 
-                  :active="isSurfaceActive(surface)"
-                  :activation-revision="activationRevisionFor(surface)"
-                  :ref="(instance) => setGuideSurfaceFrameRef(surface.id, instance)"
-                  @open-logs="openLogsTab"
-                  @message="relayHostedSurfaceMessageToStaticUi"
-                />
-              </el-tab-pane>
-            </el-tabs>
-            <HostedSurfaceFrame
-              v-else
-              :plugin-id="pluginId"
-              :surface="guideSurfaces[0]!"
-             
-              :active="isSurfaceActive(guideSurfaces[0]!)"
-              :activation-revision="activationRevisionFor(guideSurfaces[0]!)"
-              :ref="(instance) => setGuideSurfaceFrameRef(guideSurfaces[0]?.id || '', instance)"
-              @open-logs="openLogsTab"
-              @message="relayHostedSurfaceMessageToStaticUi"
-            />
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane :label="$t('plugins.basicInfo')" name="info">
-          <div class="info-section" data-yui-guide-id="plugin-detail-info">
-            <el-descriptions :column="2" border>
-              <el-descriptions-item :label="$t('plugins.id')"><span class="nk-mono">{{ plugin.id }}</span></el-descriptions-item>
-              <el-descriptions-item :label="$t('plugins.version')"><span class="nk-mono">{{ plugin.version }}</span></el-descriptions-item>
-              <el-descriptions-item :label="$t('market.filterLabels.author')" :span="2">
-                {{ authorDisplay || $t('common.noData') }}
-              </el-descriptions-item>
-              <el-descriptions-item :label="$t('plugins.description')" :span="2">{{ pluginDisplayText.description || $t('common.noData') }}</el-descriptions-item>
-              <el-descriptions-item :label="$t('plugins.pluginType')">
-                <el-tag size="small" :type="pluginTypeTagType">
-                  {{ $t(pluginTypeText) }}
-                </el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item :label="$t('plugins.sdkVersion')"><span class="nk-mono">{{ plugin.sdk_version || $t('common.nA') }}</span></el-descriptions-item>
-              <el-descriptions-item :label="$t('plugins.autoStart')">
-                <PluginAutoStartSwitch :plugin-id="pluginId" />
-              </el-descriptions-item>
-              <el-descriptions-item :label="$t('plugins.status')">
-                <StatusIndicator :status="pluginStatus" />
-              </el-descriptions-item>
-            </el-descriptions>
-
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane :label="$t('pluginConsent.title')" name="permissions">
-          <PluginPermissions v-if="activeTab === 'permissions'" :key="pluginId" :plugin-id="pluginId" />
-        </el-tab-pane>
-        <el-tab-pane :label="$t('plugins.entries')" name="entries">
-          <div data-yui-guide-id="plugin-detail-entries">
-            <EntryList :entries="plugin.entries || []" :plugin-id="pluginId" :plugin-status="pluginStatus" />
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane :label="$t('plugins.performance')" name="metrics">
-          <div data-yui-guide-id="plugin-detail-metrics">
-            <MetricsCard :plugin-id="pluginId" />
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane :label="$t('plugins.config')" name="config">
-          <div data-yui-guide-id="plugin-detail-config">
-            <PluginModelBindings :plugin-id="pluginId" />
-            <PluginConfigEditor :plugin-id="pluginId" @layout-mode-change="configPageScroll = $event" />
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane :label="$t('plugins.logs')" name="logs">
-          <div data-yui-guide-id="plugin-detail-logs">
-            <LogViewer :plugin-id="pluginId" />
-          </div>
-        </el-tab-pane>
-
-      </el-tabs>
-    </el-card>
-
-    <EmptyState v-else-if="!loading" :description="$t('plugins.pluginNotFound')" />
+    <ConsoleEmpty v-else :text="t('plugins.pluginNotFound')">
+      <el-button @click="router.push('/plugins')">{{ d('notFoundBack') }}</el-button>
+    </ConsoleEmpty>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, provide, watch } from 'vue'
+/**
+ * A plugin's own page, as one sheet: what it is, its panel and guide (the plugin's own pages,
+ * embedded), its settings by group, its permissions, its models, and where to look when something
+ * is wrong (the developer center's diagnosis page). Navigation inside the page on the left; the
+ * name and the switch stay on top once the head is scrolled out.
+ *
+ * The page used to be tabs: `?tab=` still names a part of it, and the page opens there. What moved
+ * to the diagnosis page is sent on by the router (components/plugin/detail/pluginRoutes.ts).
+ */
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, provide, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, FullScreen, Loading, ScaleToOriginal } from '@element-plus/icons-vue'
+import { useI18n } from 'vue-i18n'
+import { useResizeObserver } from '@vueuse/core'
+import { Loading, ScaleToOriginal } from '@element-plus/icons-vue'
 import { usePluginStore } from '@/stores/plugin'
-import StatusIndicator from '@/components/common/StatusIndicator.vue'
-import PluginActions from '@/components/plugin/PluginActions.vue'
-import PluginAutoStartSwitch from '@/components/plugin/PluginAutoStartSwitch.vue'
-import EntryList from '@/components/plugin/EntryList.vue'
-import MetricsCard from '@/components/metrics/MetricsCard.vue'
-import PluginConfigEditor from '@/components/plugin/PluginConfigEditor.vue'
-import PluginPermissions from '@/components/plugin/PluginPermissions.vue'
-import PluginModelBindings from '@/components/plugin/PluginModelBindings.vue'
-import LogViewer from '@/components/logs/LogViewer.vue'
-import EmptyState from '@/components/common/EmptyState.vue'
+import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
+import BackLink from '@/components/console/BackLink.vue'
+import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
+import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import NavPage, { type NavPageItem } from '@/components/console/NavPage.vue'
+import SectionTabs from '@/components/console/SectionTabs.vue'
+import StateDot from '@/components/console/StateDot.vue'
 import HostedSurfaceFrame from '@/components/plugin/HostedSurfaceFrame.vue'
+import PluginConfigEditor from '@/components/plugin/PluginConfigEditor.vue'
+import PluginModelBindings from '@/components/plugin/PluginModelBindings.vue'
+import PluginPermissions from '@/components/plugin/PluginPermissions.vue'
+import { isStarting, pluginState } from '@/components/plugin/console/pluginState'
+import { inUse, usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
+import { usePluginConsoleWords } from '@/components/plugin/console/words'
+import PluginDetailMenu from '@/components/plugin/detail/PluginDetailMenu.vue'
+import PluginSource from '@/components/plugin/detail/PluginSource.vue'
+import SurfaceWarnings from '@/components/plugin/detail/SurfaceWarnings.vue'
+import { DIAGNOSE_TABS, diagnoseLocation, sectionOfTab } from '@/components/plugin/detail/pluginRoutes'
+import { usePluginDetailWords } from '@/components/plugin/detail/words'
 import { getPluginUiSurfaceInfo } from '@/api/plugins'
 import { resolvePluginDisplayText, type PluginDisplayText } from '@/utils/pluginDisplay'
-import { useI18n } from 'vue-i18n'
 import type { PluginUiSurface, PluginUiWarning } from '@/types/api'
 import {
   PLUGIN_DETAIL_REFRESH_HOSTED_PANELS_KEY,
   SINGLE_HOSTED_PANEL_REFRESH_PASS,
   refreshHostedPanelFrames,
 } from '@/views/pluginDetailHostedPanelRefresh'
-import { PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import { useWorkspaceFocusOwner } from '@/composables/useWorkspaceFocus'
 import { providePluginDisplayPage } from '@/composables/usePluginDisplay'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
@@ -261,57 +271,51 @@ import {
   renderablePanelSurfaces as selectRenderablePanelSurfaces,
 } from '@/utils/pluginSurfaces'
 
+/** Height of the strip at the top (the name and the switch): parts scrolled to rest below it. */
+const STRIP_HEIGHT = 52
+
 const route = useRoute()
 const router = useRouter()
 const pluginStore = usePluginStore()
-const { locale } = useI18n()
+const updates = usePluginUpdatesStore()
+const useSwitch = usePluginUseSwitch()
+const { t, locale } = useI18n()
+const { w } = usePluginConsoleWords()
+const { d } = usePluginDetailWords()
+const sectionId = useId()
 
-// Sibling routes (logs/:id, adapter/:id/ui) share the `id` param, and this
-// view stays mounted through the leave transition, so only this route's id
-// counts; anywhere else the id is empty and loadDetail() skips loading.
-const pluginId = computed(() =>
-  route.name === 'PluginDetail' && typeof route.params.id === 'string' ? route.params.id : '',
-)
-const activeTab = ref('info')
-const configPageScroll = ref(false)
+// One page per plugin (the address keys it). It stays mounted while it fades out, still showing its
+// own plugin: by then the route is the next page's, and may well have an `id` of its own
+// (logs/:id, adapter/:id/ui).
+const pluginId = ref(typeof route.params.id === 'string' ? route.params.id : '')
+const isHere = () => route.name === 'PluginDetail' && route.params.id === pluginId.value
 const loading = ref(true)
+const refreshing = ref(false)
 const surfaces = ref<PluginUiSurface[]>([])
 const surfaceWarnings = ref<PluginUiWarning[]>([])
 const activePanelSurfaceId = ref('')
 const activeGuideSurfaceId = ref('')
-let userTabIntent = false
-function selectTab(value: string | number) { userTabIntent = true; activeTab.value = String(value) }
-function selectPanel(value: string | number) { userTabIntent = true; activePanelSurfaceId.value = String(value) }
-function selectGuide(value: string | number) { userTabIntent = true; activeGuideSurfaceId.value = String(value) }
+// A panel or a guide chosen by hand: reading the plugin's pages again does not take it back.
+let userSurfaceIntent = false
+function selectPanel(value: string) { userSurfaceIntent = true; activePanelSurfaceId.value = value }
+function selectGuide(value: string) { userSurfaceIntent = true; activeGuideSurfaceId.value = value }
 type SurfaceMessageReceiver = {
   sendSurfaceMessage: (data: unknown) => void
   refreshContext: () => Promise<void>
 }
 const panelSurfaceFrameRefs = new Map<string, SurfaceMessageReceiver>()
 const guideSurfaceFrameRefs = new Map<string, SurfaceMessageReceiver>()
-const surfaceActivationRevisions = ref<Record<string, number>>({})
-// 撑满型 tab：面板高度由宿主容器决定，不再拿视口猜（链见 <style> 的
-// .plugin-detail--fill）。长内容 tab（info/entries/metrics/config）**不能**进这条链：
-// 被压到一屏后，.el-card 默认的 overflow:hidden 会把内容直接裁掉而不是让它滚动。
-const fillTabs = new Set(['panel', 'guide', 'logs'])
-const isFillTab = computed(() => fillTabs.has(activeTab.value))
-const allowedTabs = new Set(['panel', 'guide', 'ui', 'info', 'entries', 'metrics', 'config', 'logs', 'permissions'])
-// Focus mode belongs to the panel tab: leaving it (e.g. a surface opening the
-// logs tab) also ends focus, so coming back starts with the normal chrome.
-const focusRequested = ref(false)
-providePluginDisplayPage(focusRequested, () => pluginDisplayText.value.name || pluginId.value)
-const { visible: displayDialogVisible } = usePluginDisplayDialog()
-const focusActive = computed(() => focusRequested.value && activeTab.value === 'panel')
-const focusAvailable = computed(() => activeTab.value === 'panel' && !focusActive.value)
-useWorkspaceFocusOwner(focusActive)
-watch(activeTab, (tab) => {
-  if (tab !== 'panel') focusRequested.value = false
-})
-// Iframe clients forward unhandled Esc through display.exit; this listener
-// handles Esc while focus is on the host page.
-function exitFocusOnEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape' && focusActive.value && !event.defaultPrevented && !displayDialogVisible.value) focusRequested.value = false
-}
+
+const navPage = ref<InstanceType<typeof NavPage> | null>(null)
+const head = ref<HTMLElement | null>(null)
+const barTarget = ref<HTMLElement | null>(null)
+const configEditor = ref<InstanceType<typeof PluginConfigEditor> | null>(null)
+const permissions = ref<InstanceType<typeof PluginPermissions> | null>(null)
+const bindings = ref<InstanceType<typeof PluginModelBindings> | null>(null)
+const configSections = ref<Array<{ name: string; label: string; target: string }>>([])
+const profileNow = ref<string | null>(null)
+const hasModels = ref(false)
+
 let currentSurfaceLoadId = 0
 let surfaceController: AbortController | null = null
 let detailGeneration = 0
@@ -319,98 +323,127 @@ let detailMounted = false
 const surfacesLoading = ref(false)
 const surfaceLoadError = ref('')
 
-const plugin = computed(() => {
-  return pluginStore.getPluginById(pluginId.value)
-})
+const plugin = computed(() => pluginStore.getPluginById(pluginId.value))
 
-const emptyPluginDisplayText: PluginDisplayText = {
-  name: '',
-  description: '',
-  shortDescription: '',
-}
-
+const emptyPluginDisplayText: PluginDisplayText = { name: '', description: '', shortDescription: '' }
 const pluginDisplayText = computed(() => {
   return plugin.value ? resolvePluginDisplayText(plugin.value, locale.value) : emptyPluginDisplayText
 })
-
 const authorDisplay = computed(() => {
   const author = plugin.value?.author
   if (!author) return ''
   if (author.name && author.email) return `${author.name} <${author.email}>`
   return author.name || author.email || ''
 })
+const authorName = computed(() => plugin.value?.author?.name || plugin.value?.author?.email || '')
 
-const guideSurfaces = computed(() => surfaces.value.filter((surface) => surface.kind === 'guide' || surface.kind === 'docs'))
 // 面板的选取判据统一在 utils/pluginSurfaces.ts（适配器界面页用同一份，避免两侧分叉）。
 // `auto` 在 manifest 里合法但还没有渲染器，留着它只会用占位块挡住可用的 legacy 静态 UI。
-const renderablePanelSurfaces = computed(() => selectRenderablePanelSurfaces(surfaces.value))
-// Keep every renderable panel, including the host-generated static `main`
-// compatibility surface. The separate legacy "界面" tab is what gets hidden
-// when panels exist; filtering main here would make that page unreachable.
-const displayedPanelSurfaces = computed(() => renderablePanelSurfaces.value)
+// Every renderable panel is kept, the host-generated static `main` compatibility one included:
+// leaving it out would make that page unreachable.
+const displayedPanelSurfaces = computed(() => selectRenderablePanelSurfaces(surfaces.value))
+const guideSurfaces = computed(() => surfaces.value.filter((surface) => surface.kind === 'guide' || surface.kind === 'docs'))
 // A generated static `main` is inserted before declared panels by the backend.
-// Keep it accessible in the list, but let generic `?tab=panel` entry points
-// select the first declared hosted panel when one exists.
+// Keep it accessible in the list, but select the first declared hosted panel when one exists.
 const defaultPanelSurface = computed(() => pickPrimaryPanelSurface(surfaces.value))
-const hasDisplayablePanelSurface = computed(() => displayedPanelSurfaces.value.length > 0)
+const surfaceTabs = (list: readonly PluginUiSurface[]) => list.map((surface) => ({ id: surface.id, label: surface.title || surface.id }))
 
-const isAdapter = computed(() => plugin.value?.type === 'adapter')
+// ── The head: how it stands, the switch, an update waiting
+const switchable = computed(() => (plugin.value ? { ...plugin.value, displayName: pluginDisplayText.value.name } : null))
+const state = computed(() => pluginState(switchable.value ?? { id: '', name: '' }, w))
+const used = computed(() => !!switchable.value && inUse(switchable.value))
+const starting = computed(() => !!switchable.value && isStarting(switchable.value))
+const switching = computed(() => useSwitch.isBusy(pluginId.value))
+const update = computed(() => updates.candidates.find((candidate) => candidate.pluginId === pluginId.value) ?? null)
 
-// 获取插件类型显示文本
-const pluginTypeText = computed(() => {
-  if (isAdapter.value) return 'plugins.typeAdapter'
-  return 'plugins.pluginTypeNormal'
+async function flip(on: boolean) {
+  const target = switchable.value
+  if (!target) return
+  // The panels are read again in the background: their refresh retries for a while on its own.
+  if (await useSwitch.flip(target, on)) void refreshHostedSurfaceContexts()
+}
+
+// The strip shows once the head left the top of the window.
+const stripShown = ref(false)
+let headWatch: IntersectionObserver | null = null
+watch(head, (element) => {
+  headWatch?.disconnect()
+  headWatch = null
+  stripShown.value = false
+  if (!element || typeof IntersectionObserver !== 'function') return
+  headWatch = new IntersectionObserver((entries) => {
+    const last = entries[entries.length - 1]
+    if (last) stripShown.value = !last.isIntersecting && last.boundingClientRect.top < (last.rootBounds?.top ?? 0)
+  }, { root: element.closest('.app-main'), rootMargin: '-8px 0px 0px 0px' })
+  headWatch.observe(element)
 })
 
-// 获取插件类型标签颜色
-const pluginTypeTagType = computed(() => {
-  if (isAdapter.value) return 'warning'
-  return 'info'
+// ── Focus mode: the panel fills the window (the frame stays where it is, so nothing in it reloads)
+const focusRequested = ref(false)
+providePluginDisplayPage(focusRequested, () => pluginDisplayText.value.name || pluginId.value)
+const { visible: displayDialogVisible } = usePluginDisplayDialog()
+const focusActive = computed(() => focusRequested.value && displayedPanelSurfaces.value.length > 0)
+useWorkspaceFocusOwner(focusActive)
+/** Where the window's main area begins: lower while the "disconnected" banner is up. */
+const focusTop = ref('var(--header-height)')
+const mainArea = ref<HTMLElement | null>(null)
+useResizeObserver(mainArea, () => { if (focusActive.value) measureFocus() })
+function measureFocus() {
+  const top = mainArea.value?.getBoundingClientRect().top
+  if (top) focusTop.value = `${top}px`
+}
+watch(focusActive, (active) => { if (active) void nextTick(measureFocus) })
+// Going to another page gives the window back at once, not only when this one has faded out.
+watch(isHere, (here) => { if (!here) focusRequested.value = false })
+// Iframe clients forward unhandled Esc through display.exit; this listener
+// handles Esc while focus is on the host page.
+function exitFocusOnEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && focusActive.value && !event.defaultPrevented && !displayDialogVisible.value) focusRequested.value = false
+}
+
+// ── Navigation inside the page
+const navItems = computed<NavPageItem[]>(() => {
+  const items: NavPageItem[] = [{ id: 'intro', label: d('sections.intro') }]
+  if (displayedPanelSurfaces.value.length) items.push({ id: 'panel', label: t('plugins.ui.panel') })
+  if (guideSurfaces.value.length) items.push({ id: 'guide', label: t('plugins.ui.guide') })
+  items.push({
+    id: 'settings',
+    label: d('sections.settings'),
+    subs: configSections.value.length > 1
+      ? configSections.value.map((section) => ({ id: `settings:${section.name}`, label: section.label, target: section.target }))
+      : [],
+  })
+  items.push({ id: 'permissions', label: t('pluginConsent.title') })
+  if (hasModels.value) items.push({ id: 'models', label: d('sections.models') })
+  items.push({ id: 'diagnose', label: d('sections.diagnose') })
+  return items
 })
 
-// 确保 status 始终是字符串类型
-const pluginStatus = computed(() => {
-  if (!plugin.value) return 'stopped'
-  const status = plugin.value.status
-  if (typeof status === 'object' && status !== null) {
-    return (status as any).status || 'stopped'
-  }
-  return typeof status === 'string' ? status : 'stopped'
-})
+const diagnoseLinks = computed(() => [
+  ...DIAGNOSE_TABS.map((tab) => ({ id: tab as string, to: diagnoseLocation(pluginId.value, tab), label: d(`diagnose.tabs.${tab}`) })),
+  { id: 'runs', to: '/runs', label: t('nav.runs') },
+])
 
-function goBack() {
-  router.push('/plugins')
+/** A part named by the address that is not on the page yet (a panel: the plugin's pages are still being read). */
+let awaitedSection: string | null = null
+function jumpTo(section: string, instant = false): boolean {
+  return navPage.value?.jumpTo(section, { instant }) ?? false
+}
+async function followAddress(instant: boolean) {
+  const section = sectionOfTab(route.query.tab)
+  awaitedSection = null
+  if (!section || (section === 'intro' && instant)) return
+  await nextTick()
+  if (!jumpTo(section, instant)) awaitedSection = section
 }
 
-function resolveActiveTab(value: unknown): string {
-  return typeof value === 'string' && allowedTabs.has(value) ? value : 'info'
+function openLogs() {
+  void router.push(diagnoseLocation(pluginId.value, 'logs'))
 }
 
-function resolveDefaultTab(value: unknown): string {
-  const requested = resolveActiveTab(value)
-  if (requested === 'panel' && !hasDisplayablePanelSurface.value) return 'info'
-  if (requested === 'guide' && guideSurfaces.value.length === 0) return 'info'
-  if (requested === 'ui' && hasDisplayablePanelSurface.value) return 'panel'
-  if (requested === 'ui') return 'info'
-  return requested
-}
-
-function syncActiveTab(requestedTab: unknown) {
-  const nextTab = resolveDefaultTab(requestedTab)
-  activeTab.value = nextTab
-  if (requestedTab === 'ui' && nextTab !== 'ui') {
-    void router.replace({
-      query: {
-        ...route.query,
-        tab: nextTab,
-      },
-    })
-  }
-}
-
-function syncSurfaceTabs(useRouteIntent = true) {
+function syncSurfaceChoice(useRouteIntent = true) {
   const requestedSurfaceId = useRouteIntent && typeof route.query.surface === 'string' ? route.query.surface : ''
-  const requestedTab = resolveActiveTab(route.query.tab)
+  const requestedTab = route.query.tab
   if (requestedSurfaceId) {
     const panel = requestedTab !== 'guide'
       ? displayedPanelSurfaces.value.find((surface) => surface.id === requestedSurfaceId)
@@ -435,16 +468,7 @@ function syncSurfaceTabs(useRouteIntent = true) {
   }
 }
 
-function openLogsTab() {
-  activeTab.value = 'logs'
-  router.replace({
-    query: {
-      ...route.query,
-      tab: 'logs',
-    },
-  })
-}
-
+const surfaceActivationRevisions = ref<Record<string, number>>({})
 function surfaceActivationKey(surface: Pick<PluginUiSurface, 'kind' | 'id'>): string {
   return `${pluginId.value}:${surface.kind}:${surface.id}`
 }
@@ -454,10 +478,7 @@ function activationRevisionFor(surface: Pick<PluginUiSurface, 'kind' | 'id'>): n
 }
 
 function isSurfaceActive(surface: Pick<PluginUiSurface, 'kind' | 'id'>): boolean {
-  if (surface.kind === 'panel') {
-    return activeTab.value === 'panel' && activePanelSurfaceId.value === surface.id
-  }
-  return activeTab.value === 'guide' && activeGuideSurfaceId.value === surface.id
+  return surface.kind === 'panel' ? activePanelSurfaceId.value === surface.id : activeGuideSurfaceId.value === surface.id
 }
 
 function isActivationRevision(value: unknown): value is number {
@@ -468,6 +489,7 @@ function openHostedSurfaceFromStaticUi(payload: { pluginId?: string; surfaceId: 
   if (payload.pluginId && payload.pluginId !== pluginId.value) return
   let activeSurface: PluginUiSurface | undefined
   let activeSurfaceId = ''
+  let section = 'panel'
   const preferPanel = payload.kind === 'panel'
   const preferGuide = payload.kind === 'guide' || payload.kind === 'docs'
   const panel = (preferPanel || !preferGuide)
@@ -477,7 +499,6 @@ function openHostedSurfaceFromStaticUi(payload: { pluginId?: string; surfaceId: 
     activePanelSurfaceId.value = panel.id
     activeSurface = panel
     activeSurfaceId = panel.id
-    activeTab.value = 'panel'
   } else {
     const guide = (preferGuide || !preferPanel)
       ? guideSurfaces.value.find((surface) => surface.id === payload.surfaceId)
@@ -486,7 +507,7 @@ function openHostedSurfaceFromStaticUi(payload: { pluginId?: string; surfaceId: 
     activeGuideSurfaceId.value = guide.id
     activeSurface = guide
     activeSurfaceId = guide.id
-    activeTab.value = 'guide'
+    section = 'guide'
   }
   if (isActivationRevision(payload.activationRevision)) {
     surfaceActivationRevisions.value[surfaceActivationKey(activeSurface)] = payload.activationRevision
@@ -494,10 +515,11 @@ function openHostedSurfaceFromStaticUi(payload: { pluginId?: string; surfaceId: 
   router.replace({
     query: {
       ...route.query,
-      tab: activeTab.value,
+      tab: section,
       surface: activeSurfaceId,
     },
   })
+  jumpTo(section)
 }
 
 function isLegacyOpenSurfaceMessage(data: unknown): data is {
@@ -577,8 +599,7 @@ async function fetchSurfaces(): Promise<boolean> {
   const loadId = ++currentSurfaceLoadId
   const currentPluginId = pluginId.value
   const requestLocale = locale.value
-  const isCurrent = () => detailMounted && loadId === currentSurfaceLoadId
-    && currentPluginId === pluginId.value && requestLocale === locale.value
+  const isCurrent = () => detailMounted && loadId === currentSurfaceLoadId && requestLocale === locale.value
   surfacesLoading.value = true
   surfaceLoadError.value = ''
   try {
@@ -600,9 +621,13 @@ async function fetchSurfaces(): Promise<boolean> {
     if (surfaceController === controller) surfaceController = null
     if (isCurrent()) surfacesLoading.value = false
   }
-  syncSurfaceTabs(!userTabIntent)
-  if (!userTabIntent) syncActiveTab(route.query.tab)
-  else activeTab.value = resolveDefaultTab(activeTab.value)
+  syncSurfaceChoice(!userSurfaceIntent)
+  if (awaitedSection) {
+    const section = awaitedSection
+    awaitedSection = null
+    await nextTick()
+    jumpTo(section, true)
+  }
   return true
 }
 
@@ -610,21 +635,33 @@ async function retrySurfaces() {
   await fetchSurfaces()
 }
 
+/** Everything on the page, read again ("more" → refresh). Settings changed and not saved are asked about first. */
+async function refreshAll() {
+  const id = pluginId.value
+  if (!id || refreshing.value) return
+  refreshing.value = true
+  try {
+    if (configEditor.value && !(await configEditor.value.refresh())) return
+    await Promise.all([
+      pluginStore.fetchPluginDetail(id, true),
+      pluginStore.fetchPluginStatus(id),
+      fetchSurfaces(),
+      permissions.value?.load(),
+      bindings.value?.load(),
+    ])
+    void refreshHostedSurfaceContexts(SINGLE_HOSTED_PANEL_REFRESH_PASS)
+  } catch (error) {
+    console.warn(`Failed to refresh plugin ${id}:`, error)
+  } finally {
+    refreshing.value = false
+  }
+}
+
 async function loadDetail() {
   const currentPluginId = pluginId.value
-  // Leaving the route empties pluginId while this view is still mounted, and
-  // the sync watch below fires first; an empty id must not reach the API
-  // (it would request /plugins/undefined or another route's id). Keep the loading state so the
-  // leaving page shows no not-found flash, and so a locale change meanwhile
-  // takes the full reload path, which lands back here.
-  if (!currentPluginId) {
-    loading.value = true
-    return
-  }
   const generation = ++detailGeneration
   const requestLocale = locale.value
-  const isCurrent = () => detailMounted && generation === detailGeneration
-    && currentPluginId === pluginId.value && requestLocale === locale.value
+  const isCurrent = () => detailMounted && generation === detailGeneration && requestLocale === locale.value
   loading.value = true
   try {
     await pluginStore.ensurePlugin(currentPluginId)
@@ -633,7 +670,7 @@ async function loadDetail() {
     // renderer. Requests below retain their existing API semantics.
     loading.value = false
     void pluginStore.fetchPluginStatus(currentPluginId)
-    await fetchSurfaces()
+    await Promise.all([followAddress(true), fetchSurfaces()])
   } catch (error) {
     // The template falls back to the not-found state once loading clears.
     if (isCurrent()) console.warn(`Failed to load plugin ${currentPluginId}:`, error)
@@ -644,12 +681,14 @@ async function loadDetail() {
 
 onMounted(() => {
   detailMounted = true
+  mainArea.value = document.querySelector<HTMLElement>('.app-main')
   window.addEventListener('keydown', exitFocusOnEscape)
   void loadDetail()
 })
 onBeforeUnmount(() => {
   detailMounted = false
   window.removeEventListener('keydown', exitFocusOnEscape)
+  headWatch?.disconnect()
   surfaceController?.abort('detail-disposed')
   surfaceController = null
   detailGeneration += 1
@@ -660,524 +699,132 @@ onBeforeUnmount(() => {
 
 watch(
   () => [route.query.tab, route.query.surface],
-  ([tab]) => {
-    userTabIntent = false
-    if (surfacesLoading.value) return
-    syncSurfaceTabs()
-    syncActiveTab(tab)
+  () => {
+    if (!isHere()) return
+    userSurfaceIntent = false
+    if (!surfacesLoading.value) syncSurfaceChoice()
+    void followAddress(false)
   },
 )
 
 watch(
-  () => [pluginId.value, locale.value],
-  ([id], previous) => {
+  locale,
+  () => {
+    if (!detailMounted || !isHere()) return
     surfaceController?.abort('detail-changed')
     surfaceController = null
     detailGeneration += 1
     currentSurfaceLoadId += 1
-    if (id === previous?.[0] && !loading.value) {
-      // Locale only: main.ts refreshes the cached detail. Toggling `loading`
-      // here would unmount the card and drop config/panel drafts.
-      if (detailMounted) void fetchSurfaces()
-      return
-    }
-    userTabIntent = false
-    surfaces.value = []
-    surfaceWarnings.value = []
-    activePanelSurfaceId.value = ''
-    activeGuideSurfaceId.value = ''
-    activeTab.value = 'info'
-    panelSurfaceFrameRefs.clear()
-    guideSurfaceFrameRefs.clear()
-    surfaceActivationRevisions.value = {}
-    if (detailMounted) void loadDetail()
+    // main.ts refreshes the cached detail. Toggling `loading` here, once the page shows, would
+    // unmount the sheet and drop the settings' and the panel's drafts.
+    if (loading.value) void loadDetail()
+    else void fetchSurfaces()
   },
   { flush: 'sync' },
 )
 </script>
 
 <style scoped>
-.plugin-detail {
-  padding: var(--content-padding);
-  box-sizing: border-box;
-}
+/* One sheet under the plugin's name: the parts are told apart by space and a thin line, not boxes. */
+.plugin-detail { position: relative; width: 100%; min-width: 0; }
+.plugin-detail__stage { width: 100%; max-width: var(--console-stage-w); margin-inline: auto; padding: var(--nk-s-6) var(--console-gutter) var(--nk-s-10); box-sizing: border-box; }
+.plugin-detail__loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--nk-s-3); min-height: 240px; color: var(--nk-ink-2); }
+.plugin-detail__loading .el-icon { color: var(--nk-primary-ink); }
 
-/* Element Plus transitions every card property, including flex-grow. The
-   configuration tab changes the card's flex layout, so limit the transition to
-   visual properties and let its height settle in one frame. */
-.plugin-detail > :deep(.el-card) {
-  transition-property: box-shadow, border-color, background-color;
-}
+.detail-head { display: flex; align-items: flex-start; gap: var(--nk-s-5); padding: 0 4px; margin-bottom: var(--nk-s-5); }
+.detail-head__main { flex: 1; min-width: 0; }
+.detail-head__name { margin: 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl) / 1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .16em); overflow-wrap: anywhere; }
+.detail-head__name:lang(en) { letter-spacing: calc(var(--nk-ls, 1) * .05em); }
+.detail-head__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-height: 24px; margin: 10px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.detail-head__sep { color: var(--nk-ink-3); }
+.detail-head__num { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+/* Shown only when reading the plugin's pages takes a moment; it takes no place in the row. */
+.detail-head__loading { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: var(--nk-s-3); color: var(--nk-ink-3); animation: detail-late-in var(--nk-t-base) var(--nk-ease) 300ms both; }
+@keyframes detail-late-in { from { opacity: 0; } to { opacity: 1; } }
+.detail-head__end { display: flex; align-items: center; gap: var(--nk-s-4); flex: none; padding-top: 4px; }
 
-/* Constrain only the configuration tab. Other detail tabs retain page scrolling.
-   On very short windows the outer page can still scroll instead of clipping controls. */
-.config-layout-active {
-  height: 100%;
-  min-height: 420px;
-  display: flex;
-  flex-direction: column;
-}
-.config-layout-active > :deep(.el-card) {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.config-layout-active > :deep(.el-card > .el-card__header) {
-  flex-shrink: 0;
-}
-.config-layout-active > :deep(.el-card > .el-card__body) {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 0;
-}
-.config-layout-active :deep([data-yui-guide-id="plugin-detail-tabs"]) {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.config-layout-active
-  :deep([data-yui-guide-id="plugin-detail-tabs"] > .el-tabs__header) {
-  flex-shrink: 0;
-}
-.config-layout-active
-  :deep([data-yui-guide-id="plugin-detail-tabs"] > .el-tabs__content) {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-.config-layout-active :deep(#pane-config),
-.config-layout-active :deep([data-yui-guide-id="plugin-detail-config"]) {
-  height: 100%;
-  min-height: 0;
-}
-.config-layout-active :deep([data-yui-guide-id="plugin-detail-config"]) {
-  display: flex;
-  flex-direction: column;
-}
-.config-layout-active :deep(.model-bindings) {
-  flex-shrink: 0;
-}
-/* Model bindings share this tab with the editor. Give the editor only the
-   remaining height so its footer stays inside the clipped tab viewport. */
-.config-layout-active :deep(.plugin-config-editor) {
-  flex: 1;
-  height: auto;
-}
+.detail-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0 4px var(--nk-s-5); color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
+.detail-notice__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-primary); }
+.detail-notice--warn .detail-notice__dot { background: var(--nk-dot-warn); }
 
-.config-page-scroll {
-  height: auto;
-  min-height: 0;
-}
-.config-page-scroll > :deep(.el-card),
-.config-page-scroll > :deep(.el-card > .el-card__body),
-.config-page-scroll :deep([data-yui-guide-id="plugin-detail-tabs"]),
-.config-page-scroll
-  :deep([data-yui-guide-id="plugin-detail-tabs"] > .el-tabs__content) {
-  flex: none;
-}
-.config-page-scroll
-  :deep([data-yui-guide-id="plugin-detail-tabs"] > .el-tabs__content) {
-  overflow: visible;
-}
-.config-page-scroll :deep(#pane-config),
-.config-page-scroll :deep([data-yui-guide-id="plugin-detail-config"]) {
-  height: auto;
-}
-.config-page-scroll :deep(.plugin-config-editor) {
-  flex: none;
-}
+.detail-paper { padding: 0 var(--nk-s-10); }
+.detail-sec { padding: var(--nk-s-8) 0 var(--nk-s-6); scroll-margin-top: 80px; }
+.detail-sec + .detail-sec { border-top: 1px solid var(--nk-line); }
+.detail-sec:last-child { padding-bottom: var(--nk-s-8); }
+.detail-sec__head { display: flex; align-items: center; gap: var(--nk-s-4); min-height: 34px; }
+.detail-sec__title { margin: 0; color: var(--nk-ink); font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); }
+.detail-sec__aside { margin-inline-start: auto; }
+.detail-sec__lead { margin: 6px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.detail-sec__note { margin: var(--nk-s-3) 0 0; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.detail-intro { margin: var(--nk-s-3) 0 0; max-width: 38em; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md) / 1.85 var(--nk-font); letter-spacing: var(--nk-track); white-space: pre-line; overflow-wrap: anywhere; text-wrap: pretty; }
 
-/* The host sidebar must leave usable space at high zoom. Scope the compact
-   rail to this configuration view; keep its link labels accessible. */
-@media (max-width: 760px) {
-  :global(.app-shell:has(.config-layout-active) > .app-sidebar) {
-    width: var(--sidebar-collapsed-width);
-  }
-  :global(.app-shell:has(.config-layout-active) .sidebar-edge-toggle) {
-    display: none;
-  }
-  :global(.app-shell:has(.config-layout-active) .sidebar-nav) {
-    padding: 22px 10px 12px;
-  }
-  :global(.app-shell:has(.config-layout-active) .sidebar-foot) {
-    margin-inline: 10px;
-  }
-  :global(.app-shell:has(.config-layout-active) :is(.nav-item, .nav-dev)) {
-    justify-content: center;
-    padding-inline: 0;
-    gap: 0;
-    --nk-starcorner-size: 7px;
-  }
-  :global(.app-shell:has(.config-layout-active) .nav-item__label),
-  :global(.app-shell:has(.config-layout-active) .nav-dev__label) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
+.detail-link {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--nk-primary-ink); font: var(--nk-type-hint); font-weight: 500; letter-spacing: var(--nk-type-hint-track);
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px;
 }
+.detail-link:hover { text-decoration-color: currentColor; }
+.detail-link:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; border-radius: 4px; }
+.detail-link__icon { font-size: 16px; }
+.detail-links { display: flex; flex-wrap: wrap; gap: 12px var(--nk-s-6); margin: var(--nk-s-4) 0 0; padding: 0; list-style: none; }
 
-/* ── 专注模式 ─────────────────────────────────────────────────────────────
-   面板 tab 里把整个工作区交给插件 UI（网页小游戏要的就是面积）。AppLayout 负责
-   藏侧边栏、去外壳内边距；这里藏卡片页头、主 tab 和卡片内边距，只留一个浮动胶囊
-   用于退出，平时半透明，悬停或键盘聚焦时才完全显示，尽量不挡游戏。Esc 也能退出。
-   全部是样式切换，iframe 不重新挂载，游戏状态不丢。 */
-.plugin-detail.plugin-detail--focus {
-  padding: 0;
-}
+/* The plugin's own page: as tall as most of the window, so it can be used, and a strip of the sheet
+   stays in sight above and below it to scroll the page by. */
+.surface-slot { height: clamp(320px, calc(100vh - 320px), 640px); margin-top: var(--nk-s-4); }
+.surface-slot--guide { height: clamp(280px, calc(100vh - 380px), 560px); }
+.surface-slot__host { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.surface-slot__frame { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.surface-slot__host > .section-tabs { flex: none; margin-bottom: var(--nk-s-3); }
 
-.plugin-detail--focus > :deep(.el-card > .el-card__header) {
-  display: none;
+/* ── The strip that stays on top ── */
+.detail-strip { position: sticky; top: 0; z-index: 5; height: 0; pointer-events: none; }
+.detail-strip__bar {
+  height: 52px; background: var(--nk-surface-solid); box-shadow: 0 .75px 0 var(--nk-card-edge), var(--nk-card-shadow);
+  opacity: 0; translate: 0 -6px; visibility: hidden;
+  transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
 }
+.detail-strip.is-shown .detail-strip__bar { opacity: 1; translate: 0 0; visibility: visible; pointer-events: auto; transition-delay: 0s; }
+/* The name and the switch line up with the sheet below (NavPage's two columns). */
+.detail-strip__inner { display: grid; grid-template-columns: 180px minmax(0, 760px); column-gap: var(--nk-s-10); height: 100%; max-width: var(--console-stage-w); margin-inline: auto; padding-inline: var(--console-gutter); box-sizing: border-box; }
+.detail-strip__row { grid-column: 2; display: flex; align-items: center; gap: var(--nk-s-4); min-width: 0; padding-inline: var(--nk-s-10); }
+.detail-strip__name { flex: 1; min-width: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); white-space: nowrap; overflow-x: clip; text-overflow: ellipsis; }
+.detail-savebar { position: sticky; bottom: var(--nk-s-5); z-index: 3; }
 
-.plugin-detail--focus > :deep(.el-card) {
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-}
-
-.plugin-detail--focus > :deep(.el-card > .el-card__body) {
-  padding: 0;
-}
-
-/* 只藏主 tab 行；多 surface 的子 tab 是专注时唯一的切换入口，保留 */
-.plugin-detail--focus > :deep(.el-card > .el-card__body > .el-tabs > .el-tabs__header) {
-  display: none;
-}
-
-.plugin-detail--focus .surface-section {
-  padding: 0;
-}
-
-/* 专注入口：贴在主 tab 行右端，垂直居中于 40px 的 tab 行，样式和 tab 文字同级，
-   不和页头的启停按钮抢视觉。tab 行右侧留出它的宽度，窄窗口下 tab 滚动也不会钻到它下面。 */
-.plugin-detail--focusable > :deep(.el-card > .el-card__body) {
-  position: relative;
-}
-
-.plugin-detail--focusable > :deep(.el-card > .el-card__body > .el-tabs > .el-tabs__header) {
-  padding-right: 88px;
-}
-
-.surfaces-error {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--nk-s-3);
-  margin-bottom: var(--nk-s-3);
-  padding: var(--nk-s-2) var(--nk-s-4);
-  border-radius: var(--nk-r-ctl);
-  color: var(--nk-ink-2);
-  font-size: var(--nk-fs-sm);
-}
-
-.surfaces-error > span {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-}
-
-.surfaces-error > span::before {
-  content: "";
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--nk-warn);
-}
-
-.focus-toggle {
-  position: absolute;
-  top: calc(var(--el-card-padding) + 6px);
-  right: var(--el-card-padding);
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border: var(--nk-stroke) solid var(--nk-edge);
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
-  font: 500 var(--nk-fs-sm) / 1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .08em);
-  cursor: pointer;
-  transition:
-    color var(--nk-t-base) var(--nk-ease),
-    background-color var(--nk-t-base) var(--nk-ease),
-    border-color var(--nk-t-base) var(--nk-ease),
-    filter var(--nk-t-base) var(--nk-ease),
-    box-shadow var(--nk-t-base) var(--nk-ease),
-    transform var(--nk-t-fast) var(--nk-ease);
-}
-
-.focus-toggle:hover {
-  color: var(--nk-primary-ink-base);
-  background: var(--nk-secondary-hover-bg);
-  border-color: var(--nk-edge);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
-}
-
-.focus-toggle:active {
-  transform: scale(var(--nk-press));
-}
-
-.focus-toggle:focus-visible {
-  outline: 2px solid var(--nk-primary-ink);
-  outline-offset: 2px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .focus-toggle { transition: none; }
-}
+/* ── Focus mode: the panel over everything, its place in the page kept. Only CSS changes: the frame
+   is never moved in the document, which would reload what runs in it (a game would start over). ── */
+.plugin-detail--focus [data-surface-slot='panel'] { position: fixed; inset: var(--focus-top) 0 0 0; height: auto; z-index: 15; background: var(--nk-surface-solid); }
+.plugin-detail--focus [data-surface-slot='panel'] :deep(.hosted-surface-frame) { border: 0; border-radius: 0; }
+.plugin-detail--focus [data-surface-slot='panel'] > .section-tabs { margin: 0; padding-inline: var(--nk-s-4); }
+.plugin-detail--focus :is(.detail-strip, .detail-savebar) { display: none; }
 
 .focus-bar {
-  position: absolute;
-  top: var(--nk-s-2);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: var(--nk-z-sheet);
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-3);
-  padding: 6px var(--nk-s-3) 6px var(--nk-s-4);
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-surface-solid);
-  border: var(--nk-stroke) solid var(--nk-line-strong);
-  box-shadow: var(--nk-shadow-2);
-  opacity: 0.35;
-  transition: opacity var(--nk-t-base) var(--nk-ease);
+  position: fixed; top: calc(var(--focus-top) + var(--nk-s-2)); left: 50%; transform: translateX(-50%); z-index: var(--nk-z-sheet);
+  display: flex; align-items: center; gap: var(--nk-s-3); padding: 6px var(--nk-s-3) 6px var(--nk-s-4); border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid); border: var(--nk-stroke) solid var(--nk-line-strong); box-shadow: var(--nk-shadow-2);
+  opacity: .35; transition: opacity var(--nk-t-base) var(--nk-ease);
 }
+.focus-bar:hover, .focus-bar:focus-within { opacity: 1; }
+.focus-bar__title { font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.focus-bar:hover,
-.focus-bar:focus-within {
-  opacity: 1;
+@media (max-width: 1180px) {
+  .detail-paper { padding: 0 var(--nk-s-8); }
+  .detail-strip__inner { grid-template-columns: 160px minmax(0, 760px); column-gap: var(--nk-s-8); }
+  .detail-strip__row { padding-inline: var(--nk-s-8); }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .focus-bar { transition: none; }
+@media (max-width: 999px) {
+  .detail-paper { padding: 0 var(--nk-s-6); }
+  .detail-strip__inner { display: block; }
+  .detail-strip__row { height: 100%; padding-inline: var(--nk-s-6); }
 }
-
-.focus-bar__title {
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
-  color: var(--nk-ink);
-  max-width: 360px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ── 撑满型 tab 的高度链 ─────────────────────────────────────────────
-   目标：面板高度 = 容器剩余高度，而不是 `100vh - 常量`。
-
-   Element Plus 自己就是这条链的骨架（.el-card 是 flex 列、.el-card__body 是
-   flex:1、.el-tabs--top 是 flex 列、.el-tabs__content 是 flex-grow:1），缺的只是
-   “一个确定高度”。所以这里只做两件事：给根一个确定高度，并把中间几层的 flex
-   传递下去。判据全部来自容器，因此页头/工具栏换行/告警条/连接横幅出现都自动正确。
-
-   两个 overflow 不再需要覆写：下限移到页面根之后，没有任何元素会溢出自己的盒子，
-   也就不存在 .el-tabs__content 的 hidden / .el-card 的 hidden 裁掉内容的可能。 */
-.plugin-detail--fill {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  /* 窗口不够高时保持可用尺寸，由 .app-main 滚动（下限放在这里而不是面板上，
-     否则面板会溢出卡片被 .el-card 的 overflow:hidden 裁掉） */
-  min-height: v-bind('PANEL_HOST_MIN_HEIGHT');
-}
-
-.plugin-detail--fill :deep(.el-card) {
-  flex: 1 1 0;
-  min-height: 0;
-}
-
-.plugin-detail--fill :deep(.el-card__body) {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.plugin-detail--fill :deep(.el-tabs) {
-  flex: 1 1 0;
-  min-height: 0;
-}
-
-.plugin-detail--fill :deep(.el-tab-pane) {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-/* 面板的直接宿主：面板自己 height:100% 要有确定高度可依 */
-.plugin-detail--fill .surface-section,
-.plugin-detail--fill [data-yui-guide-id='plugin-detail-logs'] {
-  flex: 1 1 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.loading-container {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 200px;
-  gap: var(--nk-s-3);
-  color: var(--nk-ink-2);
-}
-
-.loading-container .el-icon {
-  color: var(--nk-primary-ink);
-}
-
-/* /surfaces 加载提示放在标题和操作按钮之间的空隙里。占位盒的基准宽度为 0、可收缩到 0，
-   只吃剩余空间，不会挤压标题让它换行；提示比按钮矮，也撑不高标题行。所以提示出现和
-   消失都不会让下方标签页上下跳。空间不够时文字截断直至隐藏。多数请求在延迟内就返回，
-   提示根本不会露出来。 */
-.header-status {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.surfaces-loading {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 var(--nk-s-3);
-  color: var(--nk-ink-2);
-  font-size: var(--nk-fs-sm);
-  line-height: 20px;
-  animation: surfaces-loading-in var(--nk-t-base) var(--nk-ease) 300ms both;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .surfaces-loading { animation: none; }
-}
-
-.surfaces-loading .el-icon {
-  flex-shrink: 0;
-}
-
-.surfaces-loading__text {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-@keyframes surfaces-loading-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-/* 标题区按 0 基准参与换行判断，只要放得下最小宽度就和按钮同一行，按钮组从不被压缩；
-   长名称单行截断（悬停看全名）。窗口窄到连最小宽度都放不下时，按钮组整体换到下一行。
-   标题区的增长系数远大于 .header-status，剩余空间先给标题长到 max-content，余下的才留给加载提示。 */
-.card-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  row-gap: var(--nk-s-3);
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-3);
-  flex: 1000 1 0;
-  min-width: 220px;
-  max-width: max-content;
-}
-
-.header-title {
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-  min-width: 0;
-}
-
-/* 不随标题伸缩；窄屏下最多占满一行，按钮组在这个宽度内自行换行，不伸出卡片。 */
-.header-actions {
-  flex: none;
-  max-width: 100%;
-  margin-left: auto;
-}
-
-.header-actions :deep(.el-button) {
-  max-width: 100%;
-}
-
-.header-actions :deep(.el-button > span) {
-  min-width: 0;
-  overflow-x: clip;
-  overflow-y: visible;
-  text-overflow: ellipsis;
-}
-
-.is-disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.header-left h2 {
-  margin: 0;
-  min-width: 0;
-  font: var(--nk-type-page-title);
-  letter-spacing: var(--nk-type-page-title-track);
-  color: var(--nk-ink);
-  white-space: nowrap;
-  overflow-x: clip;
-  overflow-y: visible;
-  text-overflow: ellipsis;
-}
-
-.info-section {
-  padding: var(--nk-s-5) 0;
-}
-
-.surface-section {
-  padding: var(--nk-s-4) 0;
-}
-
-.surface-warning {
-  margin-bottom: var(--nk-s-3);
-}
-
-.surface-warning__list {
-  margin: 6px 0 0;
-  padding-left: 18px;
-}
-
-.surface-warning__list li {
-  line-height: 1.7;
-}
-
-.surface-warning__list code {
-  margin-right: var(--nk-s-2);
-  color: var(--nk-warn);
-  font-family: var(--nk-font-mono);
-  letter-spacing: 0;
-}
-
 @media (max-width: 640px) {
-  .plugin-detail:not(.plugin-detail--focus) {
-    padding: var(--content-padding-compact);
-  }
-
-  .plugin-detail:not(.plugin-detail--focus) > :deep(.el-card) {
-    --el-card-padding: var(--nk-s-4);
-  }
+  .detail-head { position: relative; flex-wrap: wrap; }
+  /* A row of its own here would push the sheet down while it shows: it goes in the gap above the sheet. */
+  .detail-head__loading { position: absolute; left: 4px; top: 100%; height: var(--nk-s-5); margin: 0; }
+  .detail-paper { padding: 0 var(--nk-s-4); }
+  .detail-strip__row { padding-inline: var(--nk-s-4); }
 }
-
+@media (prefers-reduced-motion: reduce) {
+  .detail-strip__bar, .focus-bar { transition: none; }
+  .detail-head__loading { animation: none; }
+}
 </style>

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import router, { packagesRedirect } from '@/router'
+import { diagnoseLocation, diagnoseRedirect, sectionOfTab } from '@/components/plugin/detail/pluginRoutes'
 import { placeOf } from '@/components/layout/consoleNav'
 
 /**
@@ -15,6 +16,9 @@ const named = (path: string) => router.resolve(path).name
 // run (the real pages took seconds to load under a full run).
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/views/PluginList.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/views/PluginDetail.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/views/PluginDiagnose.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/views/Logs.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/views/PackageManager.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/i18n')>()),
@@ -71,5 +75,37 @@ describe('addresses into the plugins and the pages around them', () => {
     await router.push('/plugins')
     await router.push('/plugins?tab=packages')
     expect(router.currentRoute.value.path).toBe('/packages')
+  })
+
+  it.each([
+    ['/plugins/demo?tab=logs', '/dev/plugin/demo?tab=logs'],
+    ['/plugins/demo?tab=entries', '/dev/plugin/demo?tab=entries'],
+    ['/plugins/demo?tab=metrics', '/dev/plugin/demo?tab=metrics'],
+    ['/logs/demo', '/dev/plugin/demo?tab=logs'],
+    // An id with a space or a slash in it keeps its place in the address.
+    ['/plugins/a%20b?tab=logs', '/dev/plugin/a%20b?tab=logs'],
+    ['/plugins/a%2Fb?tab=logs', '/dev/plugin/a%2Fb?tab=logs'],
+  ])('%s (a plugin’s log, entry points, performance) goes to its diagnosis page', async (from, to) => {
+    await router.push(from)
+    expect(router.currentRoute.value.fullPath).toBe(to)
+    expect(router.currentRoute.value.name).toBe('PluginDiagnose')
+  })
+
+  it('goes there too when only the query changes while the plugin’s page is open, and back leads to the page', async () => {
+    await router.push('/plugins/demo')
+    await router.push({ query: { tab: 'logs' } })
+    expect(router.currentRoute.value.fullPath).toBe('/dev/plugin/demo?tab=logs')
+  })
+
+  it.each(['/logs/_server', '/plugins/demo', '/plugins/demo?tab=config', '/plugins/demo?tab=panel&surface=main', '/plugins?tab=logs'])('%s stays where it is', (path) => {
+    expect(diagnoseRedirect(router.resolve(path))).toBe(true)
+  })
+
+  it('reads the old tabs of a plugin’s page as the parts it has now', () => {
+    expect(['info', 'panel', 'ui', 'guide', 'config', 'permissions'].map(sectionOfTab))
+      .toEqual(['intro', 'panel', 'panel', 'guide', 'settings', 'permissions'])
+    expect(sectionOfTab('something-else')).toBeNull()
+    expect(sectionOfTab(undefined)).toBeNull()
+    expect(router.resolve(diagnoseLocation('a b', 'metrics')).fullPath).toBe('/dev/plugin/a%20b?tab=metrics')
   })
 })

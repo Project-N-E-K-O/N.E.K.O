@@ -7,6 +7,7 @@ import PrivacyOverview from './PrivacyOverview.vue'
 import type { PrivacyGroupDetail, PrivacyOverview as Overview } from '@/api/pluginPermissions'
 import { detail, ENV, item, MEMORY, NET, overview, plugin, PUSH, SPAWN } from '@/utils/privacyPage.fixtures'
 import { panel, row } from '@/utils/permissionTab.fixtures'
+import { overviewSections } from '@/utils/privacyPage'
 import { allPluginConsentMessages } from '@/i18n/plugin-consent/testing'
 
 const api = vi.hoisted(() => ({
@@ -14,10 +15,12 @@ const api = vi.hoisted(() => ({
   getPrivacyGroup: vi.fn(),
   getPermissionCatalog: vi.fn(),
   getPermissionPanel: vi.fn(),
+  getPendingPermissions: vi.fn(),
   decidePermission: vi.fn(),
   clearPermission: vi.fn(),
 }))
 vi.mock('@/api/pluginPermissions', () => api)
+vi.mock('vue-router', () => ({ useRoute: () => ({ name: 'PrivacyOverview' }) }))
 const pluginStore = vi.hoisted(() => ({
   pluginSummariesWithStatus: [{ id: 'diary', name: 'Diary' }] as Array<{ id: string; name: string }>,
   fetchPluginSummaries: vi.fn().mockResolvedValue(undefined),
@@ -73,8 +76,8 @@ async function mount() {
   app.component(
     'router-link',
     defineComponent({
-      props: { to: String },
-      setup: (props, { slots, attrs }) => () => h('a', { ...attrs, href: props.to }, slots.default?.()),
+      props: { to: [String, Object] },
+      setup: (props, { slots, attrs }) => () => h('a', { ...attrs, href: typeof props.to === 'string' ? props.to : `${props.to?.path}?tab=${props.to?.query?.tab}` }, slots.default?.()),
     }),
   )
   app.mount(root)
@@ -83,6 +86,27 @@ async function mount() {
   return root
 }
 const q = (root: HTMLElement, test: string) => root.querySelector(`[data-test="${test}"]`) as HTMLElement | null
+/** Opens (or closes) a row: a kind of data, or the records at the end. */
+async function fold(details: Element | null, open = true) {
+  ;(details as HTMLDetailsElement).open = open
+  details!.dispatchEvent(new Event('toggle'))
+  await flush()
+}
+const openGroup = (root: HTMLElement, group: string) => fold(q(root, `fold-${group}`))
+/** With the first kind of data open. */
+async function mountOpen() {
+  const root = await mount()
+  await fold(root.querySelector('[data-test^="fold-"]'))
+  return root
+}
+/** With the records open. */
+async function mountRecent() {
+  const root = await mount()
+  await fold(q(root, 'recent')!.querySelector('details'))
+  await flush()
+  await flush()
+  return root
+}
 const qa = (root: HTMLElement, test: string) => Array.from(root.querySelectorAll(`[data-test="${test}"]`)) as HTMLElement[]
 
 const catalog = {
@@ -107,6 +131,7 @@ const catalog = {
 function serve(data: Overview = overview(), groups: Record<string, PrivacyGroupDetail> = {}) {
   api.getPrivacyOverview.mockResolvedValue(data)
   api.getPermissionCatalog.mockResolvedValue(catalog)
+  api.getPendingPermissions.mockResolvedValue({ first_use: [], incomplete: [] })
   api.getPrivacyGroup.mockImplementation(async (group: string) => groups[group] ?? detail({ group, plugins: [], recent: [] }))
 }
 
@@ -123,9 +148,10 @@ describe('PrivacyOverview: overview', () => {
   it('shows a retry when the overview cannot be read, or has another shape', async () => {
     api.getPrivacyOverview.mockRejectedValueOnce(new Error('down'))
     api.getPermissionCatalog.mockResolvedValue(catalog)
+    api.getPendingPermissions.mockRejectedValue(new Error('down'))
     const root = await mount()
     expect(q(root, 'overview-failed')).not.toBeNull()
-    expect(q(root, 'detail')).toBeNull()
+    expect(q(root, 'recent')).toBeNull()
     serve()
     q(root, 'overview-failed')!.querySelector('button')!.click()
     await flush()
@@ -140,6 +166,9 @@ describe('PrivacyOverview: overview', () => {
   it('rows by data: name, count, latest use and the partial block note', async () => {
     serve()
     const root = await mount()
+    // Closed until opened, and read only then.
+    expect((q(root, 'fold-memory') as HTMLDetailsElement).open).toBe(false)
+    expect(api.getPrivacyGroup).not.toHaveBeenCalled()
     const memory = q(root, 'group-memory')!
     expect(memory.textContent).toContain('pluginConsent.privacy.groups.memory')
     expect(memory.textContent).toContain('pluginConsent.privacy.count.read {"n":3}')
@@ -161,15 +190,13 @@ describe('PrivacyOverview: overview', () => {
     expect(q(root, 'group-network')!.textContent).toContain('"plugin":"Diary"')
   })
 
-  it('folds low risk until opened', async () => {
+  it('groups the kinds of data by how risky they are, all of them in sight', async () => {
     serve()
     const root = await mount()
-    expect(q(root, 'group-listen')).toBeNull()
-    expect(q(root, 'tier-low')!.textContent).toContain('pluginConsent.tab.tierCount {"n":2}')
-    q(root, 'tier-low')!.click()
-    await flush()
+    expect([...root.querySelectorAll('section[data-tier]')].map((section) => [
+      section.getAttribute('data-tier'), section.querySelectorAll('[data-test^="fold-"]').length,
+    ])).toEqual(overviewSections(overview()).map((section) => [section.tier, section.groups.length]))
     expect(q(root, 'group-listen')).not.toBeNull()
-    expect(q(root, 'tier-low')!.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('shows "needs you" with the non-empty parts only, and nothing when empty', async () => {
@@ -182,6 +209,13 @@ describe('PrivacyOverview: overview', () => {
     expect(q(root, 'pending-upgraded')).not.toBeNull()
     expect(q(root, 'pending-inferred')).toBeNull()
     expect(q(root, 'pending-go')!.getAttribute('href')).toBe('/plugins')
+
+    // Which plugins they are is known: each leads to its own permissions.
+    api.getPendingPermissions.mockResolvedValue({ to_confirm: [{ plugin_id: 'diary', items: [NET] }], first_use: [], incomplete: [] })
+    const named = await mount()
+    expect(q(named, 'pending-go')).toBeNull()
+    expect(q(named, 'pending-plugin-diary')!.textContent).toBe('Diary')
+    expect(q(named, 'pending-plugin-diary')!.getAttribute('href')).toBe('/plugins/diary?tab=permissions')
   })
 
   it('says when checks are off and when declarations could not be read', async () => {
@@ -206,39 +240,40 @@ describe('PrivacyOverview: overview', () => {
 })
 
 describe('PrivacyOverview: detail', () => {
-  it('opens the first group, and another one on click', async () => {
+  it('opens one kind after another, each staying open, and reads each once', async () => {
     serve()
     const root = await mount()
-    expect(api.getPrivacyGroup).toHaveBeenCalledWith('memory')
-    expect(q(root, 'group-memory')!.getAttribute('aria-pressed')).toBe('true')
-    expect(q(root, 'personal-note')).not.toBeNull()
-    expect(q(root, 'detail-partial-block')).not.toBeNull()
-    q(root, 'group-fs_read')!.click()
-    await flush()
+    await openGroup(root, 'memory')
+    expect(api.getPrivacyGroup).toHaveBeenLastCalledWith('memory')
+    expect(q(root, 'detail-memory')!.querySelector('[data-test="personal-note"]')).not.toBeNull()
+    await openGroup(root, 'fs_read')
     expect(api.getPrivacyGroup).toHaveBeenLastCalledWith('fs_read')
-    expect(q(root, 'group-fs_read')!.getAttribute('aria-pressed')).toBe('true')
-    expect(q(root, 'personal-note')).toBeNull()
-    expect(q(root, 'detail-partial-block')).toBeNull()
-    expect(q(root, 'detail-empty')).not.toBeNull()
+    expect(q(root, 'detail-fs_read')!.querySelector('[data-test="personal-note"]')).toBeNull()
+    expect(q(root, 'detail-fs_read')!.querySelector('[data-test="detail-empty"]')).not.toBeNull()
+    expect((q(root, 'fold-memory') as HTMLDetailsElement).open).toBe(true)
+    await fold(q(root, 'fold-memory'), false)
+    await openGroup(root, 'memory')
+    expect(api.getPrivacyGroup).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps the later choice when an earlier answer comes back late', async () => {
+  it('keeps each kind’s answer its own when they come back out of order', async () => {
     serve()
     let release: (value: PrivacyGroupDetail) => void = () => {}
     api.getPrivacyGroup.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
     const root = await mount()
-    q(root, 'group-fs_read')!.click()
-    await flush()
+    await openGroup(root, 'memory')
+    await openGroup(root, 'fs_read')
+    expect(q(root, 'detail-fs_read')!.querySelector('[data-test="detail-empty"]')).not.toBeNull()
     release(detail({ group: 'memory', plugins: [plugin()] }))
     await flush()
-    expect(q(root, 'plugin-weather-' + MEMORY)).toBeNull()
-    expect(q(root, 'detail-empty')).not.toBeNull()
+    expect(q(root, 'detail-memory')!.querySelector(`[data-test="plugin-weather-${MEMORY}"]`)).not.toBeNull()
+    expect(q(root, 'detail-fs_read')!.querySelector('[data-test="detail-empty"]')).not.toBeNull()
   })
 
   it('shows a retry when the detail cannot be read', async () => {
     serve()
     api.getPrivacyGroup.mockRejectedValueOnce(new Error('down'))
-    const root = await mount()
+    const root = await mountOpen()
     expect(q(root, 'detail-failed')).not.toBeNull()
     q(root, 'detail-failed')!.querySelector('button')!.click()
     await flush()
@@ -256,7 +291,7 @@ describe('PrivacyOverview: detail', () => {
       ],
     })
     serve(overview(), { memory })
-    const root = await mount()
+    const root = await mountOpen()
     const line = (id: string) => q(root, `plugin-${id}-${MEMORY}`)!
     // "Self-reported" is a developer detail of the permission tab, not a line here.
     expect(q(root, 'condition-note')).toBeNull()
@@ -281,7 +316,7 @@ describe('PrivacyOverview: detail', () => {
     serve(overview(), {
       memory: detail({ plugins: [plugin({ items: [item({ usage_tracked: false, enforced: false, uses_7d: 9, unused_30d: null })] })] }),
     })
-    const root = await mount()
+    const root = await mountOpen()
     const line = q(root, `plugin-weather-${MEMORY}`)!
     expect(line.querySelector('[data-test="usage"]')).toBeNull()
     expect(line.querySelector('[data-test="enforcement"]')!.textContent).toContain('pluginConsent.tab.notEnforcedNotTracked')
@@ -290,7 +325,7 @@ describe('PrivacyOverview: detail', () => {
   it('says "at least" while the history is shorter than 7 days', async () => {
     const recentHistory = { since: new Date(Date.now() - 2 * 86400000).toISOString(), covers_30d: false, last_use_since: null, last_use_covers_30d: false }
     serve(overview(), { memory: detail({ history: recentHistory, plugins: [plugin({ items: [item({ uses_7d: 3 })] })] }) })
-    const root = await mount()
+    const root = await mountOpen()
     expect(q(root, `plugin-weather-${MEMORY}`)!.textContent).toContain('pluginConsent.privacy.detail.weekAtLeast {"n":3}')
   })
 
@@ -299,33 +334,28 @@ describe('PrivacyOverview: detail', () => {
       process_env: detail({ group: 'process_env', partial_block: false, plugins: [plugin({ items: [item({ permission: SPAWN }), item({ permission: ENV })] })] }),
     })
     api.getPermissionCatalog.mockRejectedValue(new Error('down'))
-    const root = await mount()
+    const root = await mountOpen()
     expect(q(root, `plugin-weather-${SPAWN}`)!.textContent).toContain('pluginConsent.capabilities.system_process_spawn.title')
     expect(q(root, `plugin-weather-${ENV}`)!.textContent).toContain('pluginConsent.capabilities.system_env_read.title')
   })
 
   it('drops the rows of a group that is gone after a reload', async () => {
     serve(overview(), { memory: detail() })
-    const root = await mount()
+    const root = await mountOpen()
     expect(q(root, `plugin-weather-${MEMORY}`)).not.toBeNull()
-    let release: (value: unknown) => void = () => {}
-    api.getPrivacyGroup.mockImplementation(() => new Promise((resolve) => { release = resolve }))
     api.getPrivacyOverview.mockResolvedValue(overview({ groups: overview().groups.filter((g) => g.group !== 'memory') }))
     api.decidePermission.mockResolvedValue({})
     ;(q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).dispatchEvent(new Event('change'))
     await flush()
-    // The overview now opens "conversations"; memory's rows are not shown under it.
     expect(q(root, `plugin-weather-${MEMORY}`)).toBeNull()
-    release(detail({ group: 'conversations', plugins: [] }))
-    await flush()
-    expect(q(root, 'detail-empty')).not.toBeNull()
+    expect(q(root, 'fold-memory')).toBeNull()
   })
 
   it('names the permission when a group has more than one', async () => {
     serve(overview({ groups: [{ group: 'process_env', tier: 'high', plugins: 1, latest: null, partial_block: false }] }), {
       process_env: detail({ group: 'process_env', partial_block: false, plugins: [plugin({ items: [item({ permission: SPAWN })] })] }),
     })
-    const root = await mount()
+    const root = await mountOpen()
     expect(q(root, `plugin-weather-${SPAWN}`)!.textContent).toContain('pluginConsent.capabilities.system_process_spawn.title')
   })
 })
@@ -334,7 +364,7 @@ describe('PrivacyOverview: switch', () => {
   it('refuses and reloads', async () => {
     serve(overview(), { memory: detail({ plugins: [plugin({ items: [item({ condition: 'anytime' })] })] }) })
     api.decidePermission.mockResolvedValue({})
-    const root = await mount()
+    const root = await mountOpen()
     ;(q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).dispatchEvent(new Event('change'))
     await flush()
     expect(api.decidePermission).toHaveBeenCalledWith('weather', MEMORY, 'denied', 'in_use')
@@ -347,7 +377,7 @@ describe('PrivacyOverview: switch', () => {
     api.decidePermission.mockResolvedValue({})
     const required = row({ permission: MEMORY, state: 'undecided', condition: null, anytime_allowed: true, declared: { level: 'require', reason: null, background: true, background_reason: null, hosts: [] } })
     api.getPermissionPanel.mockResolvedValue(panel({ rows: [required] }))
-    const root = await mount()
+    const root = await mountOpen()
     ;(q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).dispatchEvent(new Event('change'))
     await flush()
     expect(api.getPermissionPanel).toHaveBeenCalledWith('weather')
@@ -357,7 +387,7 @@ describe('PrivacyOverview: switch', () => {
   it('does not grant when the plugin panel cannot be read', async () => {
     serve(overview(), { memory: detail({ plugins: [plugin({ items: [item({ state: 'denied', condition: null })] })] }) })
     api.getPermissionPanel.mockRejectedValue(new Error('down'))
-    const root = await mount()
+    const root = await mountOpen()
     ;(q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).dispatchEvent(new Event('change'))
     await flush()
     expect(api.decidePermission).not.toHaveBeenCalled()
@@ -367,7 +397,7 @@ describe('PrivacyOverview: switch', () => {
   it('keeps the switches locked until the saved state is read back', async () => {
     serve(overview(), { memory: detail() })
     api.decidePermission.mockResolvedValue({})
-    const root = await mount()
+    const root = await mountOpen()
     let release: (value: unknown) => void = () => {}
     api.getPrivacyOverview.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
     ;(q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).dispatchEvent(new Event('change'))
@@ -383,7 +413,7 @@ describe('PrivacyOverview: switch', () => {
       messages: detail({ group: 'messages', plugins: [plugin({ items: [item({ permission: PUSH })] })] }),
     })
     api.clearPermission.mockResolvedValue({})
-    const root = await mount()
+    const root = await mountOpen()
     ;(q(root, `switch-weather-${PUSH}`) as HTMLInputElement).dispatchEvent(new Event('change'))
     await flush()
     expect(api.clearPermission).toHaveBeenCalledWith('weather', PUSH)
@@ -393,7 +423,7 @@ describe('PrivacyOverview: switch', () => {
   it('keeps what is shown when the reload after a change fails', async () => {
     serve(overview(), { memory: detail() })
     api.decidePermission.mockResolvedValue({})
-    const root = await mount()
+    const root = await mountOpen()
     api.getPrivacyOverview.mockRejectedValueOnce(new Error('down'))
     ;(q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).dispatchEvent(new Event('change'))
     await flush()
@@ -406,7 +436,7 @@ describe('PrivacyOverview: switch', () => {
       plugins: [plugin({ items: [item({ last_used: { at: '2026-11-28T06:00:00Z', origin_kind: null, outcome: 'would_block' } })] })],
     })
     serve(overview(), { memory })
-    const root = await mount()
+    const root = await mountOpen()
     const line = q(root, `plugin-weather-${MEMORY}`)!
     expect(line.querySelector('[data-test="usage"]')!.textContent).not.toContain('pluginConsent.tab.wouldBlock')
     expect(line.querySelector('[data-test="usage-would-block"]')!.classList).toContain('perm-tag')
@@ -419,7 +449,7 @@ describe('PrivacyOverview: switch', () => {
     api.decidePermission.mockRejectedValue(
       new AxiosError('x', 'ERR', undefined, undefined, { status: 409, statusText: '', headers, config: { headers }, data: { detail: { code: 'PLUGIN_OPERATION_BUSY' } } }),
     )
-    const root = await mount()
+    const root = await mountOpen()
     ;(q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).dispatchEvent(new Event('change'))
     await flush()
     expect(ElMessage.error).toHaveBeenCalledWith('pluginConsent.tab.errors.busy')
@@ -435,7 +465,7 @@ describe('PrivacyOverview: recent records', () => {
 
   it('lists uses with who, what and why; would-be blocks say they were only recorded', async () => {
     serve(overview(), { memory: detail({ recent }) })
-    const root = await mount()
+    const root = await mountRecent()
     const uses = qa(root, 'recent-use')
     expect(uses).toHaveLength(3)
     expect(uses[0]!.textContent).toContain('"plugin":"Weather"')
@@ -464,7 +494,7 @@ describe('PrivacyOverview: recent records', () => {
 
   it('merges uses of one plugin and permission in a row into one line with the span and count', async () => {
     serve(overview(), { memory: detail({ recent: minutes('weather', '2026-11-28T06:30:00Z', 26) }) })
-    const root = await mount()
+    const root = await mountRecent()
     const uses = qa(root, 'recent-use')
     expect(uses).toHaveLength(1)
     expect(uses[0]!.dataset.count).toBe('26')
@@ -476,7 +506,7 @@ describe('PrivacyOverview: recent records', () => {
   it('counts the uses a call summary stands for, not the records', async () => {
     const [newer, older] = minutes('weather', '2026-11-28T06:30:00Z', 2)
     serve(overview(), { memory: detail({ recent: [{ ...newer!, count: 10 }, { ...older!, count: 5 }] }) })
-    const root = await mount()
+    const root = await mountRecent()
     const uses = qa(root, 'recent-use')
     expect(uses).toHaveLength(1)
     expect(uses[0]!.dataset.count).toBe('15')
@@ -503,7 +533,7 @@ describe('PrivacyOverview: recent records', () => {
       ...minutes('weather', '2026-11-28T06:10:00Z', 2),
     ]
     serve(overview(), { memory: detail({ recent: list }) })
-    const root = await mount()
+    const root = await mountRecent()
     expect(qa(root, 'recent-use').map((use) => use.dataset.count)).toEqual(['3', '1', '2'])
     // One use reads as before: no count, one time.
     const single = qa(root, 'recent-use')[1]!
@@ -518,7 +548,7 @@ describe('PrivacyOverview: recent records', () => {
       ...minutes('weather', '2026-11-28T06:10:00Z', 3, 'would_block'),
     ]
     serve(overview(), { memory: detail({ recent: list }) })
-    const root = await mount()
+    const root = await mountRecent()
     // Allowed and would-be-blocked uses are not merged with each other.
     expect(qa(root, 'recent-use').map((use) => use.dataset.count)).toEqual(['2', '1', '3'])
     const filter = q(root, 'only-would-block') as HTMLInputElement
@@ -532,7 +562,7 @@ describe('PrivacyOverview: recent records', () => {
 
   it('filters to the ones that would be blocked', async () => {
     serve(overview(), { memory: detail({ recent }) })
-    const root = await mount()
+    const root = await mountRecent()
     const filter = q(root, 'only-would-block') as HTMLInputElement
     filter.checked = true
     filter.dispatchEvent(new Event('change'))
@@ -540,7 +570,7 @@ describe('PrivacyOverview: recent records', () => {
     expect(qa(root, 'recent-use')).toHaveLength(1)
 
     serve(overview(), { memory: detail({ recent: recent.slice(0, 1) }) })
-    const other = await mount()
+    const other = await mountRecent()
     const otherFilter = q(other, 'only-would-block') as HTMLInputElement
     otherFilter.checked = true
     otherFilter.dispatchEvent(new Event('change'))
@@ -550,11 +580,37 @@ describe('PrivacyOverview: recent records', () => {
 
   it('an empty list says since when records are complete', async () => {
     serve(overview(), { memory: detail({ recent: [] }) })
-    const root = await mount()
+    const root = await mountRecent()
     expect(q(root, 'recent-empty')!.textContent).toContain('pluginConsent.privacy.recent.emptySince')
-    serve(overview(), { memory: detail({ recent: [], history: { since: null, covers_30d: false, last_use_since: null, last_use_covers_30d: false } }) })
-    const none = await mount()
+    serve(overview({ history: { since: null, covers_30d: false, last_use_since: null, last_use_covers_30d: false } }), { memory: detail({ recent: [] }) })
+    const none = await mountRecent()
     expect(q(none, 'recent-empty')!.textContent).toContain('pluginConsent.privacy.recent.empty')
     expect(q(none, 'recent-empty')!.textContent).not.toContain('emptySince')
+  })
+
+  it('puts every kind’s records in one list, newest first, and reads them only when opened', async () => {
+    serve(overview(), {
+      memory: detail({ recent: minutes('weather', '2026-11-28T06:30:00Z', 1) }),
+      network: detail({ group: 'network', recent: minutes('translate', '2026-11-28T07:00:00Z', 1).map((use) => ({ ...use, permission: NET })) }),
+    })
+    const root = await mount()
+    expect(api.getPrivacyGroup).not.toHaveBeenCalled()
+    await fold(q(root, 'recent')!.querySelector('details'))
+    await flush()
+    await flush()
+    expect(api.getPrivacyGroup).toHaveBeenCalledTimes(overview().groups.length)
+    expect(qa(root, 'recent-use').map((use) => use.textContent!.match(/"plugin":"(\w+)"/)![1])).toEqual(['translate', 'Weather'])
+  })
+
+  it('shows the first records and more on request', async () => {
+    // One plugin after another, so none are merged.
+    const list = Array.from({ length: 50 }, (_, i) => minutes(i % 2 ? 'weather' : 'diary', new Date(Date.parse('2026-11-28T06:30:00Z') - i * 60000).toISOString(), 1)[0]!)
+    serve(overview(), { memory: detail({ recent: list }) })
+    const root = await mountRecent()
+    expect(qa(root, 'recent-use')).toHaveLength(40)
+    q(root, 'recent-more')!.click()
+    await flush()
+    expect(qa(root, 'recent-use')).toHaveLength(50)
+    expect(q(root, 'recent-more')).toBeNull()
   })
 })

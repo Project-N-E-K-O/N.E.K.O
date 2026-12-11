@@ -24,7 +24,7 @@ vi.mock('vue-i18n', () => ({
 vi.mock('@/utils/request', () => ({ isRequestTimeout: () => false }))
 vi.mock('vue-router', () => ({ onBeforeRouteLeave: vi.fn(), onBeforeRouteUpdate: vi.fn() }))
 const storeReload = vi.hoisted(() => vi.fn())
-vi.mock('@/stores/plugin', () => ({ usePluginStore: () => ({ reload: storeReload }) }))
+vi.mock('@/stores/plugin', () => ({ usePluginStore: () => ({ reload: storeReload, getPluginById: () => ({ id: 'test', status: 'running' }) }) }))
 vi.mock('@/api/config', () => ({
   getPluginEffectiveBaseConfig: async () => ({
     config: {
@@ -53,22 +53,19 @@ afterEach(() => {
   setPendingReload('test', false)
   localStorage.clear()
 })
-async function mountEditor({
-  expectNav = true,
-  navCount = 3,
-  onLayoutModeChange,
-}: {
-  expectNav?: boolean
-  navCount?: number
-  onLayoutModeChange?: (pageScroll: boolean) => void
-} = {}) {
+/** Mounts the editor and waits for its form, with `sections` groups in it. */
+async function mountEditor({ sections: count = 3 }: { sections?: number } = {}) {
   const host = document.createElement('main')
-  host.dataset.yuiGuideId = 'plugin-main'
-  Object.defineProperty(host, 'clientHeight', { value: 1000 })
   document.body.append(host)
   const pluginId = ref('test')
+  const editor = ref<InstanceType<typeof PluginConfigEditor> | null>(null)
+  let sections: string[] = []
   const app = createApp({
-    render: () => h(PluginConfigEditor, { pluginId: pluginId.value, onLayoutModeChange }),
+    render: () => h(PluginConfigEditor, {
+      ref: editor,
+      pluginId: pluginId.value,
+      onSections: (next: Array<{ name: string }>) => { sections = next.map((section) => section.name) },
+    }),
   })
   app.use(ElementPlus)
   app.mount(host)
@@ -79,13 +76,24 @@ async function mountEditor({
     host.remove()
   }
   cleanups.push(unmount)
-  // Plugins without configurable sections render no navigation at all.
-  await vi.waitFor(() =>
-    expect(host.querySelectorAll(expectNav ? '.config-nav button' : '.config-footer')).toHaveLength(
-      expectNav ? navCount : 1
-    )
-  )
-  return { host, pluginId, unmount }
+  const loaded = async () => {
+    await vi.waitFor(() => {
+      expect(host.querySelector('.plugin-config-editor')!.getAttribute('aria-busy')).toBe('false')
+      expect(sections).toHaveLength(count)
+    })
+  }
+  await loaded()
+  return { host, pluginId, unmount, editor, loaded, sections: () => sections }
+}
+async function openProfiles(editor: { editor: { value: { openProfiles: () => void } | null } }) {
+  editor.editor.value!.openProfiles()
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="profile-add"]')).not.toBeNull())
+}
+const byTestId = (root: ParentNode, id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+/** A plugin with many settings: the search and the filter are there. */
+function manySettings(config: Record<string, unknown>) {
+  const bulk = Object.fromEntries(Array.from({ length: 13 }, (_, index) => [`field_${index}`, index]))
+  return vi.spyOn(configApi, 'getPluginEffectiveBaseConfig').mockResolvedValue({ plugin_id: 'test', config: { ...config, bulk } } as never)
 }
 async function search(host: HTMLElement, value: string) {
   const input = host.querySelector<HTMLInputElement>('.config-toolbar input')!
@@ -130,11 +138,8 @@ async function startProfileDeletion() {
     .mockReturnValue(confirmation.promise as Promise<MessageBoxData>)
   const success = vi.spyOn(ElMessage, 'success').mockReturnValue({ close: vi.fn() })
   const editor = await mountEditor()
-  editor.host.querySelector<HTMLButtonElement>('.profile-entry')!.click()
-  await vi.waitFor(() =>
-    expect(document.querySelector('.profile-current-row button')).not.toBeNull()
-  )
-  document.querySelector<HTMLButtonElement>('.profile-current-row button')!.click()
+  await openProfiles(editor)
+  byTestId(document, 'profile-delete')!.click()
   expect(confirmSpy).toHaveBeenCalledOnce()
   expect(deleteSpy).not.toHaveBeenCalled()
   confirmation.resolve('confirm')
@@ -171,20 +176,20 @@ describe('profile deletion lifecycle', () => {
   })
 
   it('does not show success after switching plugins while deletion is pending', async () => {
-    const { deletion, success, pluginId, host } = await startProfileDeletion()
+    const { deletion, success, pluginId, host, loaded } = await startProfileDeletion()
     pluginId.value = 'next'
     await nextTick()
-    await vi.waitFor(() => expect(host.querySelectorAll('.config-nav button')).toHaveLength(3))
+    await loaded()
     deletion.resolve({ plugin_id: 'test', profile: 'saved', removed: true })
     await flushDeletion()
     expect(success).not.toHaveBeenCalled()
   })
 
   it('does not display a stale deletion error on the next plugin', async () => {
-    const { deletion, success, pluginId, host } = await startProfileDeletion()
+    const { deletion, success, pluginId, host, loaded } = await startProfileDeletion()
     pluginId.value = 'next'
     await nextTick()
-    await vi.waitFor(() => expect(host.querySelectorAll('.config-nav button')).toHaveLength(3))
+    await loaded()
     deletion.reject(new Error('Previous plugin deletion failed'))
     await flushDeletion()
     expect(host.querySelector('.config-error')).toBeNull()
@@ -224,21 +229,17 @@ describe('profile deletion lifecycle', () => {
       return { plugin_id: 'test', profile: 'saved', removed: true }
     })
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as unknown as MessageBoxData)
-    const { host, unmount } = await mountEditor()
-    host.querySelector<HTMLButtonElement>('.profile-entry')!.click()
-    await vi.waitFor(() =>
-      expect(document.querySelector('.profile-current-row button')).not.toBeNull()
-    )
-    document.querySelector<HTMLButtonElement>('.profile-current-row button')!.click()
+    const mounted = await mountEditor()
+    const { host, unmount } = mounted
+    await openProfiles(mounted)
+    byTestId(document, 'profile-delete')!.click()
     await vi.waitFor(() =>
       expect(host.querySelector('.apply-status')?.textContent).toContain(
-        'plugins.configUi.pendingApply'
+        'settings.pendingApply'
       )
     )
-    const reload = [...host.querySelectorAll<HTMLButtonElement>('.config-footer button')].find(
-      (button) => button.textContent?.trim() === 'plugins.reloadPlugin'
-    )
-    expect(reload).toBeDefined()
+    const reload = byTestId(host, 'config-reload')
+    expect(reload).not.toBeNull()
     expect(reload?.disabled).toBe(false)
     unmount()
   })
@@ -248,14 +249,14 @@ describe('profile deletion lifecycle', () => {
     deletion.resolve({ plugin_id: 'test', profile: 'saved', removed: true })
     await vi.waitFor(() =>
       expect(host.querySelector('.apply-status')?.textContent).toContain(
-        'plugins.configUi.pendingApply'
+        'settings.pendingApply'
       )
     )
     // The hint is derived from persisted state, so it survives a remount.
     unmount()
     const { host: remounted } = await mountEditor()
     expect(remounted.querySelector('.apply-status')?.textContent).toContain(
-      'plugins.configUi.pendingApply'
+      'settings.pendingApply'
     )
   })
 
@@ -293,18 +294,14 @@ describe('saved profile hot updates', () => {
     input.value = '9'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
-    const save = [...editor.host.querySelectorAll<HTMLButtonElement>('.config-footer button')].find(
-      (button) => button.textContent?.trim() === 'plugins.configUi.saveProfile'
-    )!
+    const save = byTestId(editor.host, 'config-save')!
     save.click()
     await vi.waitFor(() => expect(hotButton(editor.host)?.disabled).toBe(false))
     return editor
   }
 
   function hotButton(host: HTMLElement) {
-    return [...host.querySelectorAll<HTMLButtonElement>('.config-footer button')].find(
-      (button) => button.textContent?.trim() === 'plugins.hotUpdate'
-    )
+    return byTestId(host, 'config-hot-update')
   }
 
   it('syncs the persisted effective config and clears pending when application-state matches', async () => {
@@ -331,7 +328,7 @@ describe('saved profile hot updates', () => {
       expect(status?.textContent).toContain('plugins.configUi.hotRequested')
       expect(status?.classList.contains('pending')).toBe(false)
     })
-    expect(hotButton(host)).toBeUndefined()
+    expect(hotButton(host)).toBeNull()
     expect(configApi.upsertPluginProfileConfig).toHaveBeenCalledTimes(1)
   })
 
@@ -358,7 +355,7 @@ describe('saved profile hot updates', () => {
       expect(status?.textContent).toContain('plugins.configUi.hotRequested')
       expect(status?.classList.contains('pending')).toBe(true)
     })
-    expect(hotButton(host)).toBeDefined()
+    expect(hotButton(host)).not.toBeNull()
     expect(hotButton(host)?.disabled).toBe(false)
   })
 
@@ -366,12 +363,12 @@ describe('saved profile hot updates', () => {
     const { unmount } = await savedEditor()
     unmount()
     const { host } = await mountEditor()
-    expect(hotButton(host)).toBeDefined()
+    expect(hotButton(host)).not.toBeNull()
     expect(hotButton(host)?.disabled).toBe(false)
   })
 
   it.each(['unmount', 'switch'] as const)('ignores a sync response after %s', async (action) => {
-    const { host, pluginId, unmount } = await savedEditor()
+    const { host, pluginId, unmount, loaded } = await savedEditor()
     const response = deferred<Awaited<ReturnType<typeof configApi.hotUpdatePluginConfig>>>()
     const hot = vi.spyOn(configApi, 'hotUpdatePluginConfig').mockReturnValueOnce(response.promise)
     hotButton(host)!.click()
@@ -380,7 +377,7 @@ describe('saved profile hot updates', () => {
     else {
       pluginId.value = 'next'
       await nextTick()
-      await vi.waitFor(() => expect(host.querySelectorAll('.config-nav button')).toHaveLength(3))
+      await loaded()
     }
     response.resolve({
       success: false,
@@ -404,18 +401,9 @@ describe('saved profile hot updates', () => {
     await vi.waitFor(() =>
       expect(host.querySelector('.config-error')?.textContent).toContain('Sync failed')
     )
+    // Also on the bar: the settings' own place for it may be scrolled out.
+    expect(byTestId(host, 'config-bar-error')?.textContent).toContain('Sync failed')
     expect(hotButton(host)?.disabled).toBe(false)
-  })
-})
-
-describe('layout mode', () => {
-  it('reports its initial mode so a remount resets the parent', async () => {
-    // The parent keeps the last reported mode across an editor remount; a fresh editor
-    // that measures the same fixed layout would otherwise never correct it.
-    const modes: boolean[] = []
-    const { unmount } = await mountEditor({ onLayoutModeChange: (mode) => modes.push(mode) })
-    expect(modes[0]).toBe(false)
-    unmount()
   })
 })
 
@@ -446,7 +434,7 @@ describe('change review', () => {
     button(row()!, 'common.delete').click()
     await vi.waitFor(() => expect(row()).toBeNull())
 
-    button(host, 'plugins.configUi.reviewChanges').click()
+    byTestId(host, 'config-review')!.click()
     await vi.waitFor(() => expect(document.querySelector('.change-path button')).not.toBeNull())
     // Nothing is inherited in its place, so the review must not call it a default value.
     expect(document.querySelector('.change-intent')!.textContent).toBe(
@@ -485,7 +473,7 @@ describe('change review', () => {
 
     button(row()!, 'plugins.configUi.restoreInheritance').click()
     await nextTick()
-    button(host, 'plugins.configUi.reviewChanges').click()
+    byTestId(host, 'config-review')!.click()
     await vi.waitFor(() => expect(document.querySelector('.change-intent')).not.toBeNull())
     expect(document.querySelector('.change-intent')!.textContent).toBe(
       'plugins.configUi.restoreInheritance'
@@ -510,20 +498,14 @@ describe('virtual default materialization', () => {
       value: 'default',
       action: 'confirm',
     } as MessageBoxData)
-    const { host, unmount } = await mountEditor()
+    const mounted = await mountEditor()
+    const { host, unmount } = mounted
     const input = host.querySelector<HTMLInputElement>('input[aria-label="search.max_results"]')!
     input.value = '9'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
-    host.querySelector<HTMLButtonElement>('button.profile-entry')!.click()
-    await nextTick()
-    await vi.waitFor(() =>
-      expect(document.querySelector('.profile-picker-row button')).not.toBeNull()
-    )
-    const addBtn = [
-      ...document.querySelectorAll<HTMLButtonElement>('.profile-picker-row button'),
-    ].find((button) => button.querySelector('svg'))!
-    addBtn.click()
+    await openProfiles(mounted)
+    byTestId(document, 'profile-add')!.click()
     await vi.waitFor(() => expect(upsert).toHaveBeenCalled())
     // The draft must be persisted, not replaced by an empty profile object.
     expect(upsert).toHaveBeenCalledWith('test', 'default', { search: { max_results: 9 } }, true)
@@ -546,7 +528,7 @@ describe('profile replacement', () => {
 
 describe('manual refresh', () => {
   it('hides the form while a discarding refresh is in flight', async () => {
-    const { host } = await mountEditor()
+    const { host, editor } = await mountEditor()
     const input = () =>
       host.querySelector<HTMLInputElement>('input[aria-label="search.max_results"]')
     input()!.value = '9'
@@ -555,15 +537,7 @@ describe('manual refresh', () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as unknown as MessageBoxData)
     const reload = deferred<Awaited<ReturnType<typeof configApi.getPluginEffectiveBaseConfig>>>()
     vi.spyOn(configApi, 'getPluginEffectiveBaseConfig').mockReturnValue(reload.promise)
-    host
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="plugins.configUi.configData / common.refresh"]'
-      )!
-      .click()
-    await vi.waitFor(() => expect(document.querySelector('.el-dropdown-menu__item')).not.toBeNull())
-    ;[...document.querySelectorAll<HTMLElement>('.el-dropdown-menu__item')]
-      .find((item) => item.textContent?.includes('common.refresh'))!
-      .click()
+    void editor.value!.refresh()
     // The draft is about to be cleared, so nothing may stay editable until it is.
     await vi.waitFor(() => expect(host.querySelector('.el-skeleton')).not.toBeNull())
     expect(input()).toBeNull()
@@ -578,23 +552,20 @@ describe('pending state synchronisation', () => {
     setPendingReload('test', true)
     const { host, unmount } = await mountEditor()
     expect(host.querySelector('.apply-status')?.textContent).toContain(
-      'plugins.configUi.pendingApply'
+      'settings.pendingApply'
     )
 
     // What pluginStore.reload() does for any entry point outside the editor.
     setPendingReload('test', false)
-    await nextTick()
-
-    expect(host.querySelector('.apply-status')).toBeNull()
+    // The bar fades out.
+    await vi.waitFor(() => expect(host.querySelector('.apply-status')).toBeNull())
     unmount()
   })
 
   it('leaves the reload flag to the store instead of clearing it locally', async () => {
     setPendingReload('test', true)
     const { host, unmount } = await mountEditor()
-    const reload = [...host.querySelectorAll<HTMLButtonElement>('.config-footer button')].find(
-      (button) => button.textContent?.trim() === 'plugins.reloadPlugin'
-    )!
+    const reload = byTestId(host, 'config-reload')!
     reload.click()
     // Drain the store call, the notice update, and the reloaded drafts.
     for (let round = 0; round < 3; round += 1) {
@@ -606,7 +577,7 @@ describe('pending state synchronisation', () => {
     // only while no newer write claimed it. This harness stubs the store out, so a
     // surviving notice proves the editor did not clear the flag behind its back.
     expect(host.querySelector('.apply-status')?.textContent).toContain(
-      'plugins.configUi.pendingApply'
+      'settings.pendingApply'
     )
     unmount()
   })
@@ -616,9 +587,7 @@ describe('pending state synchronisation', () => {
     const { host, unmount } = await mountEditor()
     // The store clears the flag when the reload applied the saved configuration.
     storeReload.mockImplementationOnce(async () => setPendingReload('test', false))
-    const reload = [...host.querySelectorAll<HTMLButtonElement>('.config-footer button')].find(
-      (button) => button.textContent?.trim() === 'plugins.reloadPlugin'
-    )!
+    const reload = byTestId(host, 'config-reload')!
     reload.click()
     await vi.waitFor(() =>
       expect(host.querySelector('.apply-status')?.textContent).toContain(
@@ -630,7 +599,7 @@ describe('pending state synchronisation', () => {
     setPendingReload('test', true)
     await nextTick()
     expect(host.querySelector('.apply-status')?.textContent).toContain(
-      'plugins.configUi.pendingApply'
+      'settings.pendingApply'
     )
     unmount()
   })
@@ -640,31 +609,27 @@ describe('pending state synchronisation', () => {
       plugin_id: 'test',
       config: { plugin: { id: 'test', entry: 'main' } },
     } as never)
-    const { host, unmount } = await mountEditor({ expectNav: false })
-    expect(host.querySelector('.el-empty')).toBeNull()
-    expect(host.querySelectorAll('.config-nav button')).toHaveLength(0)
+    const { host, unmount } = await mountEditor({ sections: 0 })
+    // Nothing is filtered: the form (with its "add a field") is there, and says nothing about a search.
+    expect(host.querySelector<HTMLElement>('.pcf')!.style.display).toBe('')
+    expect(host.textContent).not.toContain('plugins.configUi.emptySearch')
     unmount()
   })
 })
 
 describe('configuration navigation boundaries', () => {
   it('matches field order, hides protected metadata, and keeps runtime last', async () => {
-    const { host } = await mountEditor()
-    expect([...host.querySelectorAll('.config-nav button span')].map((e) => e.textContent)).toEqual(
-      ['search', 'cache', 'plugin_runtime']
-    )
+    const { sections } = await mountEditor()
+    expect(sections()).toEqual(['search', 'cache', 'plugin_runtime'])
   })
 
   it('does not enable a base-only literal section under the configured filter', async () => {
     // A top-level `constructor` table read off the empty draft must not resolve the
     // prototype member and count as configured.
-    vi.spyOn(configApi, 'getPluginEffectiveBaseConfig').mockResolvedValue({
-      plugin_id: 'test',
-      config: JSON.parse(
-        '{"plugin_runtime":{"enabled":true},"search":{"max_results":8},"constructor":{"ttl":1}}'
-      ),
-    } as never)
-    const { host } = await mountEditor()
+    manySettings(
+      JSON.parse('{"plugin_runtime":{"enabled":true},"search":{"max_results":8},"constructor":{"ttl":1}}')
+    )
+    const { host, sections } = await mountEditor({ sections: 4 })
     host
       .querySelector<HTMLButtonElement>('button[aria-label="plugins.configUi.filterFields"]')!
       .click()
@@ -674,41 +639,94 @@ describe('configuration navigation boundaries', () => {
     )!
     configured.click()
     await vi.waitFor(() => expect(host.textContent).toContain('plugins.configUi.configured'))
-    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.config-nav button')]
-    await vi.waitFor(() => expect(buttons.every((button) => button.disabled)).toBe(true))
+    await vi.waitFor(() => expect(sections()).toEqual([]))
   })
 
-  it('disables nonmatching sections and handles an empty search result', async () => {
-    const { host } = await mountEditor()
+  it('leaves the groups a search emptied out of the navigation, and says when nothing matches', async () => {
+    manySettings({ search: { max_results: 8 }, cache: { ttl: 120 } })
+    const { host, sections } = await mountEditor()
     await search(host, 'max_results')
-    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.config-nav button')]
-    expect(buttons.map((button) => button.disabled)).toEqual([false, true, true])
+    expect(sections()).toEqual(['search'])
     await search(host, 'no-such-field')
-    expect(buttons.every((button) => button.disabled)).toBe(true)
+    expect(sections()).toEqual([])
     expect(host.textContent).toContain('plugins.configUi.emptySearch')
   })
 
-  it('jumps within the editor without clearing search or changing an unsaved draft', async () => {
-    const { host } = await mountEditor()
+  it('finds its groups in the form by the target it reports, also under a search, keeping a draft', async () => {
+    manySettings({ search: { max_results: 8 }, 'odd"name': { ttl: 120 } })
+    const { host, editor } = await mountEditor()
+    expect(editor.value).not.toBeNull()
     await search(host, 'max_results')
     const input = host.querySelector<HTMLInputElement>('input[aria-label="search.max_results"]')!
     input.value = '9'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
-    const pane = host.querySelector<HTMLElement>('.config-content')!
-    const scroll = vi.spyOn(pane, 'scrollTo').mockImplementation(() => {})
-    const row = host.querySelector<HTMLElement>('[data-config-path="search"]')!
-    vi.spyOn(row, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
-    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 120, 100, 50))
-    host.querySelector<HTMLButtonElement>('.config-nav button')!.click()
-    await nextTick()
-    await nextTick()
-    expect(scroll).toHaveBeenCalled()
+    expect(host.querySelector('.cve.is-root > .obj > .row[data-config-path="search"]')).not.toBeNull()
     expect(host.querySelector<HTMLInputElement>('.config-toolbar input')!.value).toBe('max_results')
     expect(input.value).toBe('9')
-    expect(host.querySelector('.config-footer')?.textContent).toContain(
-      'plugins.configUi.unsavedCount'
-    )
+    expect(host.querySelector('.config-footer')?.getAttribute('data-state')).toBe('dirty')
+  })
+
+  it('offers the search and the filter only to a plugin with many settings', async () => {
+    const few = await mountEditor()
+    expect(few.host.querySelector('.config-toolbar input')).toBeNull()
+    few.unmount()
+    manySettings({ search: { max_results: 8 }, cache: { ttl: 120 } })
+    const many = await mountEditor()
+    expect(many.host.querySelector('.config-toolbar input')).not.toBeNull()
+  })
+})
+
+describe('the bar at the bottom', () => {
+  const type = async (host: HTMLElement, value: string) => {
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="search.max_results"]')!
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+  }
+  const barState = (root: ParentNode) => root.querySelector('.config-footer')?.getAttribute('data-state') ?? null
+
+  it('is there only while something changed, and goes where the page puts it', async () => {
+    const spot = document.createElement('div')
+    document.body.append(spot)
+    const host = document.createElement('main')
+    document.body.append(host)
+    const app = createApp({ render: () => h(PluginConfigEditor, { pluginId: 'test', barTarget: spot }) })
+    app.use(ElementPlus)
+    app.mount(host)
+    cleanups.push(() => { app.unmount(); host.remove(); spot.remove() })
+    await vi.waitFor(() => expect(host.querySelector('input[aria-label="search.max_results"]')).not.toBeNull())
+    expect(barState(document)).toBeNull()
+    await type(host, '9')
+    expect(barState(spot)).toBe('dirty')
+    expect(host.querySelector('.config-footer')).toBeNull()
+    byTestId(spot, 'config-undo')!.click()
+    await nextTick()
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="search.max_results"]')!.value).toBe('8')
+  })
+
+  it('turns into "takes effect after a reload" once saved and the running plugin does not have it yet', async () => {
+    vi.spyOn(configApi, 'upsertPluginProfileConfig').mockResolvedValue({
+      plugin_id: 'test',
+      profile: { name: 'default', path: 'default.toml', resolved_path: null, exists: true },
+      config: { search: { max_results: 9 } },
+    })
+    vi.spyOn(configApi, 'getPluginProfilesState').mockResolvedValue({
+      plugin_id: 'test', profiles_path: 'profiles', profiles_exists: true,
+      config_profiles: { active: 'default', files: { default: { path: 'default.toml', resolved_path: null, exists: true } } },
+    })
+    vi.spyOn(configApi, 'getPluginProfileConfig').mockResolvedValue({
+      plugin_id: 'test', profile: { name: 'default', path: 'default.toml', resolved_path: null, exists: true }, config: {},
+    })
+    vi.spyOn(configApi, 'getPluginConfigApplicationState').mockResolvedValue({ plugin_id: 'test', config_state: 'pending' })
+    const { host } = await mountEditor()
+    await type(host, '9')
+    byTestId(host, 'config-save')!.click()
+    await vi.waitFor(() => expect(barState(host)).toBe('pending'))
+    expect(host.querySelector('.apply-status')!.textContent).toContain('settings.pendingApply')
+    expect(byTestId(host, 'config-save')).toBeNull()
+    byTestId(host, 'config-reload')!.click()
+    await vi.waitFor(() => expect(storeReload).toHaveBeenCalledWith('test'))
   })
 })
 
@@ -728,21 +746,10 @@ describe('async operation lifecycle isolation', () => {
       value: 'prod',
       action: 'confirm',
     } as MessageBoxData)
-    const { host, pluginId, unmount } = await mountEditor()
-    // 打开配置文件管理器
-    const profileBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
-      btn.classList.contains('profile-entry')
-    )!
-    profileBtn.click()
-    await nextTick()
-    await vi.waitFor(() => expect(document.querySelector('.profile-manager-dialog')).not.toBeNull())
-    // 点击新建配置文件按钮
-    const addBtn = [
-      ...document.querySelectorAll<HTMLButtonElement>('.profile-picker-row button'),
-    ].find(
-      (btn) => btn.querySelector('svg') // Plus icon
-    )!
-    addBtn.click()
+    const mounted = await mountEditor()
+    const { host, pluginId, unmount } = mounted
+    await openProfiles(mounted)
+    byTestId(document, 'profile-add')!.click()
     await vi.waitFor(() => expect(configApi.upsertPluginProfileConfig).toHaveBeenCalled())
     pluginId.value = 'other'
     await nextTick()
@@ -861,7 +868,7 @@ describe('schema integration', () => {
   it('navigates to and searches a section that only the schema declares', async () => {
     vi.spyOn(configApi, 'getPluginEffectiveBaseConfig').mockResolvedValue({
       plugin_id: 'test',
-      config: baseConfig,
+      config: { ...baseConfig, bulk: Object.fromEntries(Array.from({ length: 13 }, (_, index) => [`field_${index}`, index])) },
       config_schema: {
         type: 'object',
         properties: {
@@ -869,11 +876,10 @@ describe('schema integration', () => {
         },
       },
     } as never)
-    const { host, unmount } = await mountEditor({ navCount: 4 })
+    const { host, unmount, sections } = await mountEditor({ sections: 5 })
     await search(host, 'token')
-    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.config-nav button')]
     // Only the schema-only section matches; the form shows its field instead of no results.
-    expect(buttons.filter((button) => !button.disabled)).toHaveLength(1)
+    expect(sections()).toEqual(['extra'])
     expect(host.textContent).not.toContain('plugins.configUi.emptySearch')
     expect(host.querySelector('[data-config-path="extra.token"]')).not.toBeNull()
     unmount()
@@ -967,7 +973,7 @@ describe('PluginConfigEditor confidential values', () => {
         profile,
         config: { auth: { token: 'fixture-edited-token' } },
       })
-      const { host, unmount } = await mountEditor({ navCount: 2 })
+      const { host, unmount } = await mountEditor({ sections: 1 })
       const inputs = host.querySelectorAll<HTMLInputElement>('input[type="password"]')
       expect(inputs).toHaveLength(2)
       expect(inputs[0]!.value).toBe(overridden ? 'fixture-profile-token' : 'fixture-baseline-token')
@@ -980,11 +986,7 @@ describe('PluginConfigEditor confidential values', () => {
       inputs[0]!.dispatchEvent(new Event('input', { bubbles: true }))
       await nextTick()
 
-      const button = (root: ParentNode, label: string) =>
-        [...root.querySelectorAll<HTMLButtonElement>('button')].find(
-          (node) => node.textContent?.trim() === label
-        )!
-      button(host, 'plugins.configUi.reviewChanges').click()
+      byTestId(host, 'config-review')!.click()
       await vi.waitFor(() => expect(document.querySelector('.change-review')).not.toBeNull())
       expect(document.querySelector('.change-review')!.textContent).toContain('********')
       expect(document.querySelector('.change-review')!.textContent).not.toContain('fixture-')
@@ -992,34 +994,12 @@ describe('PluginConfigEditor confidential values', () => {
       reviewDialog.querySelector<HTMLButtonElement>('.el-dialog__headerbtn')!.click()
       await nextTick()
 
-      // The raw-data dialog has three independent sources; all must be masked.
-      host
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="plugins.configUi.configData / common.refresh"]'
-        )!
-        .click()
-      await vi.waitFor(() =>
-        expect(
-          [...document.querySelectorAll<HTMLElement>('.el-dropdown-menu__item')].find(
-            (node) => node.textContent?.trim() === 'plugins.configUi.configData'
-          )
-        ).toBeDefined()
-      )
-      ;[...document.querySelectorAll<HTMLElement>('.el-dropdown-menu__item')]
-        .find((node) => node.textContent?.trim() === 'plugins.configUi.configData')!
-        .click()
-      await vi.waitFor(() => expect(document.querySelector('.config-json')).not.toBeNull())
-      const dataDialog = document.querySelector('.config-json')!.closest('.el-dialog')!
-      for (const tab of dataDialog.querySelectorAll<HTMLElement>('[role="tab"]')) {
-        tab.click()
-        await nextTick()
-        expect(dataDialog.querySelector('.config-json')!.textContent).toContain('********')
-        expect(dataDialog.querySelector('.config-json')!.textContent).not.toContain('fixture-')
-      }
-      dataDialog.querySelector<HTMLButtonElement>('.el-dialog__headerbtn')!.click()
-      await nextTick()
+      // The whole configuration with the changes in it, folded under them: masked too.
+      const preview = document.querySelector('.change-review .config-json')!.textContent!
+      expect(preview).toContain('********')
+      expect(preview).not.toContain('fixture-')
       expect(host.textContent).not.toContain('fixture-')
-      button(host, 'plugins.configUi.saveProfile').click()
+      byTestId(host, 'config-save')!.click()
       await vi.waitFor(() =>
         expect(upsert).toHaveBeenCalledWith(
           'test',
