@@ -1462,7 +1462,7 @@ def test_interest_polarity_change_without_why_clears_stale_reason(tmp_path):
     }
     ev_map = {"ev_b": ["小雪|persona:master|bbb"]}
 
-    # 1. Same-polarity duplicate without why keeps existing why and merges provenance.
+    # 1. A bare confirmation keeps the original reason and its complete supporting source.
     same_profile = json.loads(json.dumps(profile))
     UserProfileStore._apply_ops_to_profile(
         same_profile,
@@ -1472,7 +1472,7 @@ def test_interest_polarity_change_without_why_clears_stale_reason(tmp_path):
         now=_T0 + 10,
     )
     assert same_profile["interests"][0]["why"] == "来自角色A的旧理由：享受咖啡因"
-    assert set(same_profile["interests"][0]["source_keys"]) == {"小天|persona:master|aaa", "小雪|persona:master|bbb"}
+    assert same_profile["interests"][0]["source_keys"] == ["小天|persona:master|aaa"]
 
     # 2. Polarity flip without new why MUST clear stale why and replace source_keys with B's!
     flip_profile = json.loads(json.dumps(profile))
@@ -2266,15 +2266,14 @@ def test_partial_source_key_trim_persists_and_unblocks_incremental_progress(
 
     # Seed an entry backed by BOTH 小天 and 小雪, with only coffee processed so far.
     prof = store.load_profile(now=_T0)
-    prof["interests"].append({
-        "id": "int_coffee",
-        "topic": "手工咖啡",
-        "polarity": "positive",
-        "heat": 0.8,
-        "why": "",
-        "source_keys": list(coffee_item["source_keys"]),
-        "updated_at": _T0,
-    })
+    # Generate the entry as in production: one cited fact has two independent witnesses.
+    counts = store._apply_ops_to_profile(
+        prof, [{"section": "interests", "op": "add", "topic": "手工咖啡", "polarity": "positive",
+                "heat": 0.8, "evidence_ids": [coffee_item["id"]]}],
+        allowed_ops=frozenset({"add"}), now=_T0,
+        evidence_id_to_source_keys={coffee_item["id"]: coffee_item["source_keys"]},
+    )
+    assert counts["added"] == 1
     with open(store.profile_path, "w", encoding="utf-8") as f:
         json.dump(prof, f, ensure_ascii=False)
 
