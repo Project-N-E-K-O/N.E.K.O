@@ -170,6 +170,8 @@ const browserNote = ref('')
 const error = ref('')
 let alive = true
 let browserReqSeq = 0
+/** Which reading of the switches was asked for last: one asked for before that (or before a switch was flipped) and answered late is not shown over it. */
+let switchesReqSeq = 0
 let browserRefreshing = false
 let browserPollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -222,12 +224,13 @@ const browserStatusText = computed(() => {
 
 async function load() {
   const seq = ++browserReqSeq
+  const switchesSeq = ++switchesReqSeq
   loading.value = true
   try {
     const [nextSwitches, nextBrowser] = await Promise.all([getSwitches(), getBrowser()])
     // An answer without them is no answer: said, rather than an empty page shown.
     if (!nextSwitches?.switches || !nextBrowser?.settings) throw new Error('incomplete answer')
-    switches.value = nextSwitches.switches
+    if (switchesSeq === switchesReqSeq) switches.value = nextSwitches.switches
     if (seq === browserReqSeq) browser.value = nextBrowser
     error.value = ''
   } catch (failure) {
@@ -262,8 +265,10 @@ async function flip(key: ConsoleSwitch, value: boolean) {
   }
   // Whether it took or not, what is shown is what the agent process says now:
   // a switch can be put off again right away (a model that cannot be reached).
+  const switchesSeq = ++switchesReqSeq
   try {
-    switches.value = (await getSwitches()).switches
+    const next = (await getSwitches()).switches
+    if (switchesSeq === switchesReqSeq) switches.value = next
   } catch (failure) {
     // The change may have been taken and cannot be shown: said, unless why it was not taken is said already.
     if (!error.value) error.value = describeConsoleError(failure, t, te)

@@ -126,6 +126,39 @@ describe('the settings’ pages', () => {
     vi.unstubAllGlobals()
   })
 
+  it('lets go of a part chosen in the list once the person scrolls, over the list included, but not by pressing its names', async () => {
+    let grow = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { grow = callback }
+      observe() {}
+      disconnect() {}
+    })
+    const root = await mount(SettingsCommon)
+    const button = list(root)[3]!
+    button.click()
+    const stays = () => { const before = scrolled.length; grow(); return scrolled.length > before }
+    expect(stays()).toBe(true)
+    button.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(stays()).toBe(true)
+    // A wheel over the list goes on to the page at the list's end; so do the arrow keys.
+    button.dispatchEvent(new Event('wheel', { bubbles: true }))
+    expect(stays()).toBe(false)
+    button.click()
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }))
+    expect(stays()).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps the line beside the current part when the list itself was scrolled', async () => {
+    const root = await mount(SettingsCommon)
+    const nav = root.querySelector('.page-nav') as HTMLElement
+    Object.defineProperty(nav, 'scrollTop', { value: 40 })
+    list(root)[2]!.click()
+    await flush()
+    expect((root.querySelector('.page-nav__ink') as HTMLElement).style.transform).toBe('translate(0, 40px)')
+  })
+
   it('goes to a part when it is chosen in the list, smoothly', async () => {
     const root = await mount(SettingsCommon)
     list(root)[3]!.click()

@@ -71,6 +71,7 @@ const messages: SettingsMessages = {
     hint: '在聊天裡改過的設定都記在這裡，隨時能換回去',
     pending: '等你確認（{count}）',
     older: '顯示更早的 {count} 條',
+    whole: '看全文',
     fewer: '收起',
   },
   models: {

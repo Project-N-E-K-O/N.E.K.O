@@ -71,6 +71,7 @@ const messages: SettingsMessages = {
     hint: '대화하며 바꾼 설정은 여기에 남고, 언제든 되돌릴 수 있어요',
     pending: '확인 대기({count})',
     older: '이전 {count}개 보기',
+    whole: '전체 보기',
     fewer: '접기',
   },
   models: {

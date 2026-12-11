@@ -71,6 +71,7 @@ const messages: SettingsMessages = {
     hint: '会話の中で変えた設定はここに残り、いつでも元に戻せます',
     pending: '確認待ち（{count}）',
     older: '以前の {count} 件を表示',
+    whole: 'すべて表示',
     fewer: 'たたむ',
   },
   models: {

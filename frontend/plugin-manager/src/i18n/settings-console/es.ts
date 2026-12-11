@@ -71,6 +71,7 @@ const messages: SettingsMessages = {
     hint: 'Lo que se cambió al charlar; todo se puede deshacer',
     pending: 'Esperan tu respuesta ({count})',
     older: 'Ver {count} anteriores',
+    whole: 'Ver todo',
     fewer: 'Ver menos',
   },
   models: {

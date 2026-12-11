@@ -787,6 +787,27 @@ describe('the built-in abilities tab', () => {
     expect(byTest('builtin-needs-power')).toBeNull()
   })
 
+  it('does not show a reading begun before a switch was flipped over what came of it', async () => {
+    const flags = (computer_use_enabled: boolean) => ({ computer_use_enabled, browser_use_enabled: true })
+    api.getSwitches.mockResolvedValueOnce(switches({ flags: flags(false) }))
+    api.getBrowser.mockResolvedValueOnce(browser())
+    await mount(BuiltinTab)
+    const box = () => byTest('switch-keyboard')?.querySelector('input') as HTMLInputElement
+    // Read anew because of the titlebar's switch: what it read of the switches waits for the browser's answer.
+    let answer!: (value: unknown) => void
+    api.getSwitches.mockResolvedValueOnce(switches({ flags: flags(false) }))
+    api.getBrowser.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    announcePowerFlipped(true)
+    await flush()
+    api.setDeviceSwitch.mockResolvedValue({ success: true })
+    api.getSwitches.mockResolvedValueOnce(switches({ flags: flags(true) }))
+    await click(box())
+    expect(box().checked).toBe(true)
+    answer(browser())
+    await flush()
+    expect(box().checked).toBe(true)
+  })
+
   it('has no task HUD switch when an older agent process does not tell it', async () => {
     api.getSwitches.mockResolvedValue(switches())
     api.getBrowser.mockResolvedValue(browser())

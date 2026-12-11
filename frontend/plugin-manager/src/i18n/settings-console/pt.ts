@@ -71,6 +71,7 @@ const messages: SettingsMessages = {
     hint: 'O que foi mudado na conversa; tudo pode ser desfeito',
     pending: 'À espera de você ({count})',
     older: 'Ver {count} anteriores',
+    whole: 'Ver tudo',
     fewer: 'Ver menos',
   },
   models: {

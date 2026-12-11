@@ -75,11 +75,14 @@
       <div v-for="item in shown" :key="item.change_id" class="change" :data-change-id="item.change_id">
         <div class="change__main">
           <p class="change__name">{{ settingKeyLabel(item.setting_key, t, te) }}</p>
-          <p class="change__diff" data-testid="setting-diff-preview">
+          <p class="change__diff" :class="{ 'change__diff--cut': isLong(item) && !whole.has(item.change_id) }" data-testid="setting-diff-preview">
             <span class="val-old">{{ formatValuePreview(item.old_value, item.setting_key) }}</span>
             <span class="arrow" aria-hidden="true">→</span>
             <span class="val-new">{{ formatValuePreview(item.new_value, item.setting_key) }}</span>
           </p>
+          <button v-if="isLong(item)" type="button" class="older" :aria-expanded="whole.has(item.change_id)" :data-setting-whole="item.change_id" @click="showWhole(item)">
+            {{ whole.has(item.change_id) ? w('changes.fewer') : w('changes.whole') }}
+          </button>
           <p class="change__meta">
             <span>{{ characterLabel(item) }}</span>
             <span v-if="scopeHint(item)">{{ scopeHint(item) }}</span>
@@ -237,7 +240,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   extractSettingDrift, isSelfSettingsTaskId, listConsoleQuestions, listSettingChanges, rollbackSettingChange,
@@ -341,6 +344,18 @@ function formatTime(raw: string | number | null | undefined): string {
 
 function formatValuePreview(value: unknown, settingKey?: string): string {
   return formatSettingValue(value, t, te, settingKey ? { field: settingKey } : undefined)
+}
+
+/** Values too long for the few lines a change takes in the list: cut there, and shown whole when asked for. */
+const whole = reactive(new Set<string>())
+function isLong(item: SettingChange): boolean {
+  return [item.old_value, item.new_value].some((value) => {
+    const text = formatValuePreview(value, item.setting_key)
+    return text.length > 90 || text.split('\n').length > 3
+  })
+}
+function showWhole(item: SettingChange) {
+  if (!whole.delete(item.change_id)) whole.add(item.change_id)
 }
 
 function describeError(failure: unknown): string {
@@ -490,7 +505,8 @@ onBeforeUnmount(() => {
 .change__main { flex: 1 1 260px; min-width: 0; }
 .change__name { margin: 0; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
 .change__diff { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 3px 0 0; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
-.val-old, .val-new { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-wrap; }
+.val-old, .val-new { white-space: pre-wrap; }
+.change__diff--cut > :is(.val-old, .val-new) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .val-old, .arrow { color: var(--nk-ink-2); }
 .val-new { color: var(--nk-ink); font-weight: 500; }
 .change__meta { display: flex; flex-wrap: wrap; margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }

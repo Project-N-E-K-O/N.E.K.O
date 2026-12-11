@@ -74,7 +74,8 @@ const messages = {
     hint: 'What was changed while chatting; any of it can be put back',
     pending: 'Waiting for you ({count})',
     older: 'Show {count} older',
-    fewer: 'Show fewer',
+    whole: 'Show it all',
+    fewer: 'Show less',
   },
   models: {
     hint: 'The default is fine most of the time; give the thinkers a stronger one',

@@ -71,6 +71,7 @@ const messages: SettingsMessages = {
     hint: 'Что изменили в разговоре; всё можно вернуть',
     pending: 'Ждёт вас ({count})',
     older: 'Показать ещё {count}',
+    whole: 'Показать целиком',
     fewer: 'Свернуть',
   },
   models: {
