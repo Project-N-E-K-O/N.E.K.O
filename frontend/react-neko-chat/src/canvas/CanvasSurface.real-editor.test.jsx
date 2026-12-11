@@ -33,3 +33,31 @@ it('keeps actual React Flow nodes visible while real editor notifications retain
   expect(document.activeElement).toBe(editor.view.contentDOM);
   view.unmount();
 });
+
+it('retains the entire title drag when the first move reaches the release point', async () => {
+  const native = fakeNativeDesk();
+  window.nekoCanvasDesk = native.api('drag');
+  const view = render(<CanvasSurface state={{ context: 'viewport', active: true,
+    bounds: { x: 1, y: 1, width: 1000, height: 900 } }} />);
+  const header = await waitFor(() => {
+    const handle = view.container.querySelector('.nk-canvas-drag-handle');
+    expect(handle).toBeTruthy();
+    return handle;
+  });
+  const before = native.state().materials[0];
+  const mouse = (type, x, buttons) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons, clientX: x, clientY: 102 });
+    // D3 subscribes to the originating window during a drag.
+    Object.defineProperty(event, 'view', { value: window });
+    return event;
+  };
+  fireEvent(header, mouse('mousedown', 309, 1));
+  fireEvent(window, mouse('mousemove', 465, 1));
+  fireEvent(window, mouse('mousemove', 465, 1));
+  fireEvent(window, mouse('mouseup', 465, 0));
+  await waitFor(() => expect(native.state().materials[0].position)
+    .toEqual({ x: before.position.x + 156, y: before.position.y }));
+  const after = native.state().materials[0];
+  expect([after.width, after.height, after.bytes]).toEqual([before.width, before.height, before.bytes]);
+  view.unmount();
+});

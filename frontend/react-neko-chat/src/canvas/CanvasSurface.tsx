@@ -142,7 +142,8 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
       onNodeDragStart={() => dispatchCanvasGesture(true)} onNodeDragStop={release}
       nodesConnectable={false} nodesFocusable={false} edgesFocusable={false} elementsSelectable={false}
       panOnDrag={false} panOnScroll={false} zoomOnScroll={false} zoomOnPinch={false} zoomOnDoubleClick={false}
-      autoPanOnNodeDrag={false} deleteKeyCode={null} minZoom={1} maxZoom={1}
+      // Anchor dragging at press time, including when the first move already reaches the drop point.
+      nodeDragThreshold={0} autoPanOnNodeDrag={false} deleteKeyCode={null} minZoom={1} maxZoom={1}
       defaultViewport={{ x: 0, y: 0, zoom: 1 }} proOptions={{ hideAttribution: true }} />
     <div className={'nk-canvas-tools' + (dragOver ? ' is-drag-over' : '')} data-neko-canvas-surface={state.active ? '' : undefined}>
       <button type="button" className="nk-canvas-add" aria-label={t('add', 'Add material')} title={t('addHint', 'Add material or drop files here')}
