@@ -25,6 +25,7 @@ function TextContent({ data }: { data: MaterialData }) {
   const host = useRef<HTMLDivElement>(null), latest = useRef(data), binding = useRef<MaterialEditor | null>(null);
   const [failed, setFailed] = useState(false), [retry, setRetry] = useState(0);
   const code = useRef<CodeElement>();
+  const inputFailure = useRef<() => void>();
   const applied = useRef(-1); latest.current = data;
   useEffect(() => {
     let disposed = false, element: CodeElement | undefined;
@@ -72,7 +73,7 @@ function TextContent({ data }: { data: MaterialData }) {
   return <><div ref={host} className="nk-canvas-text nodrag nowheel" />
     {failed && <button type="button" className="nk-canvas-editor-retry nodrag" data-neko-canvas-surface={data.active ? '' : undefined}
       onClick={() => setRetry(value => value + 1)}>{t('retry', 'Retry')}</button>}
-    {!data.client.owns(data.material.id) && data.active && <EditGate data={data} />}</>;
+    {!data.client.owns(data.material.id) && data.active && <EditGate data={data} failure={inputFailure} />}</>;
 }
 
 function wordViewportWidth(session: unknown, fallback: number): number {
@@ -114,6 +115,7 @@ function WordContent({ data }: { data: MaterialData }) {
   const applied = useRef(-1), sessionRef = useRef<WordSession | null>(null), readingZoom = useRef<number>();
   const loadedBytes = useRef<Uint8Array | null>(null), viewportWidth = useRef(data.frame.width), geometryRef = useRef(geometry);
   const clearFailure = useRef<() => void>();
+  const inputFailure = useRef<() => void>();
   latest.current = data; geometryRef.current = geometry;
   useEffect(() => {
     let disposed = false, controller: AbortController | undefined, load: Promise<WordSession> | undefined, loadingRevision = -1, loadGeneration = 0;
@@ -220,7 +222,7 @@ function WordContent({ data }: { data: MaterialData }) {
     onClick={() => { void binding.current?.apply(latest.current.material).catch(() => {}); }}>{t('retry', 'Retry')}</button>}
     {(owned ? visible : gates).map((rect, index) => owned
     ? <div key={index} aria-hidden="true" className="nk-canvas-word-region" data-neko-canvas-surface="" style={{ left: presentation.left + rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale }} />
-    : <EditGate key={index} data={data} surface style={{ left: receiving.left + rect.x * receiving.scale, top: rect.y * receiving.scale, width: rect.width * receiving.scale, height: rect.height * receiving.scale }} />)}
+    : <EditGate key={index} data={data} failure={inputFailure} surface style={{ left: receiving.left + rect.x * receiving.scale, top: rect.y * receiving.scale, width: rect.width * receiving.scale, height: rect.height * receiving.scale }} />)}
     <iframe ref={frame} sandbox="allow-scripts" tabIndex={owned ? 0 : -1} title={data.material.name} className="nk-canvas-word nodrag nowheel"
       style={{ left: presentation.left, width: presentation.width, height: presentation.height, transform: `scale(${scale})`, transformOrigin: 'top left',
         clipPath: path ? 'path("' + path + '")' : 'inset(50%)', pointerEvents: owned ? 'auto' : 'none' }} /></>;

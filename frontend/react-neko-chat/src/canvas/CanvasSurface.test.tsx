@@ -85,7 +85,7 @@ it.each(['text', 'word'] as const)('exports retained %s bytes without claiming w
   expect(api.claim).not.toHaveBeenCalled(); expect(native.state().materials[0].bytes).toEqual(bytes); view.unmount();
 });
 
-it.each([false, true])('clears a failed keyboard claim only after retry succeeds, preserving newer status (%s)', async newerStatus => {
+it.each([[false, false], [false, true], [true, false], [true, true]])('clears a failed claim after retry, preserving newer status (%s), across hidden gates (%s)', async (newerStatus, hide) => {
   const reading: WordViewState = { version: 1, zoom: 1, page: 1, scroll: { top: 0, left: 0 }, selection: { from: 20, to: 20 }, undoTransfer: false };
   const native = fakeNativeDesk([sampleMaterial({ name: 'restore.docx', kind: 'word', editorState: reading })]);
   window.nekoCanvasDesk = native.api('restore'); const session = wordSession();
@@ -100,6 +100,11 @@ it.each([false, true])('clears a failed keyboard claim only after retry succeeds
   await waitFor(() => expect(within(view.container).getByRole('status').textContent).toContain('could not be retained'));
   expect(view.container.querySelector('.nk-canvas-edit-gate')).not.toBeNull();
   expect(view.container.querySelector('iframe')!.style.pointerEvents).toBe('none');
+  if (hide) {
+    view.rerender(<CanvasSurface state={{ ...state(), active: false }} />);
+    expect(view.container.querySelector('.nk-canvas-edit-gate')).toBeNull();
+    view.rerender(<CanvasSurface state={state()} />);
+  }
   if (newerStatus) await act(async () => { vi.mocked(mountWord).mock.calls[0][3].onSave('save'); });
   fireEvent.keyDown(view.container.querySelector('.nk-canvas-edit-gate')!, { key: 'Enter' });
   await waitFor(() => expect(view.container.querySelector('.nk-canvas-edit-gate')).toBeNull());

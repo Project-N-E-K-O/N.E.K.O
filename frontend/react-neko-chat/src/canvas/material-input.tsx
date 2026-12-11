@@ -37,10 +37,14 @@ function reportInputFailure(error: unknown, data: MaterialContentData) {
     : t('retainFailed', 'Your draft could not be retained. Please retry.'));
 }
 /** Finish the user's first gesture only after the previous view has retained its latest draft. */
-export function EditGate({ data, style, surface = false }: { data: MaterialContentData; style?: React.CSSProperties; surface?: boolean }) {
-  const clearFailure = useRef<() => void>();
-  const succeeded = () => { clearFailure.current?.(); clearFailure.current = undefined; };
-  const failed = (error: unknown) => { const clear = reportInputFailure(error, data); if (clear) clearFailure.current = clear; };
+export function EditGate({ data, style, surface = false, failure }: { data: MaterialContentData; style?: React.CSSProperties; surface?: boolean;
+  failure: React.MutableRefObject<(() => void) | undefined> }) {
+  const settle = (operation: Promise<void>) => {
+    const previous = failure.current;
+    void operation.then(() => {
+      previous?.(); if (failure.current === previous) failure.current = undefined;
+    }, error => { const clear = reportInputFailure(error, data); if (clear) failure.current = clear; });
+  };
   const held = useRef<{ pointerId: number; points: Array<{ x: number; y: number }>; modifiers: string[]; clickCount: number; target: Element } | null>(null);
   useEffect(() => {
     const cancel = () => {
@@ -62,14 +66,14 @@ export function EditGate({ data, style, surface = false }: { data: MaterialConte
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (cancelled) return;
     gesture.points.push({ x: event.clientX, y: event.clientY });
-    void replayMaterialGesture(data.client, data.material.id, gesture.points, gesture.modifiers, surface, gesture.clickCount).then(succeeded, failed);
+    settle(replayMaterialGesture(data.client, data.material.id, gesture.points, gesture.modifiers, surface, gesture.clickCount));
   };
   return <div className="nk-canvas-edit-gate nodrag nowheel" style={style} data-neko-canvas-surface={surface ? '' : undefined}
     tabIndex={0} role="button" aria-label={data.material.name}
     onKeyDown={event => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault(); event.stopPropagation();
-      void data.client.activate(data.material.id, async () => {}).then(succeeded, failed);
+      settle(data.client.activate(data.material.id, async () => {}));
     }}
     onPointerDown={event => {
       if (event.button !== 0) return;
@@ -89,7 +93,6 @@ export function EditGate({ data, style, surface = false }: { data: MaterialConte
       event.preventDefault(); event.stopPropagation();
       const modifiers = [['shiftKey', 'shift'], ['ctrlKey', 'control'], ['altKey', 'alt'], ['metaKey', 'meta']]
         .filter(([key]) => event[key as 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey']).map(([, name]) => name);
-      void replayMaterialWheel(data.client, data.material.id, { x: event.clientX, y: event.clientY, deltaX: -event.deltaX, deltaY: -event.deltaY, modifiers, ...(surface ? { frame: true } : {}) })
-        .then(succeeded, failed);
+      settle(replayMaterialWheel(data.client, data.material.id, { x: event.clientX, y: event.clientY, deltaX: -event.deltaX, deltaY: -event.deltaY, modifiers, ...(surface ? { frame: true } : {}) }));
     }} />;
 }
