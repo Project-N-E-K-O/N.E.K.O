@@ -44,8 +44,8 @@
     "frontend/plugin-manager/src/components/power/colony/figure/familiarRig.ts": "01724cf377440eea66971cc92d626fac5c725cbd0dcecc0c1a640e16a15263bf"
   },
   "mirrors": {
-    "frontend/plugin-manager/src/components/power/colony/figure/FamiliarFigure.vue": "cb65bc66ac2f6eb7c7305c248ffe9624ac66b024c42d61d1f01cb240ec0a363c",
-    "frontend/plugin-manager/src/components/power/colony/figure/familiarMotion.css": "81853511cbea8f6736774001bb9fbde26459c9c17d32c3e85022a784363ca791"
+    "frontend/plugin-manager/src/components/power/colony/figure/FamiliarFigure.vue": "b8f95f746a144a9c32f6f27bca085441b333f6c049653281041051574fe647e5",
+    "frontend/plugin-manager/src/components/power/colony/figure/familiarMotion.css": "e99c2ffdb2d92b9ae741f26c3f9228cd219301af17d5b2063c714e8f019f2cd5"
   },
   "frame": {
     "pad": 12,

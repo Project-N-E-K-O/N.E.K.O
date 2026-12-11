@@ -9,6 +9,7 @@
       lifted: dragging,
     }"
     :data-avatar="avatar"
+    :style="size ? { width: `${size}px`, height: `${size}px` } : undefined"
     data-fallback="formal"
     aria-hidden="true"
   >
@@ -20,7 +21,7 @@
 import { ref } from 'vue'
 import fallback from '@/assets/familiars/formal/fallback.png'
 import type { CatLook } from '../activity'
-defineProps<{ avatar: string; look: CatLook; leader: boolean; dragging?: boolean }>()
+defineProps<{ avatar: string; look: CatLook; leader: boolean; dragging?: boolean; size?: number }>()
 const failed = ref(false)
 </script>
 <style scoped>
