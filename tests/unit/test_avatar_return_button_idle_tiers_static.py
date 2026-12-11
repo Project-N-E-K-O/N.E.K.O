@@ -1596,7 +1596,7 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
 
     finish_drag_block = _source_slice_between(
         source,
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
+        "const finishDragState = async (moved, safetyToken, suppressClick = moved) => {",
         "const resetDragStateAfterMissingEnd = (safetyToken) => {",
         "return button drag finish",
     )
@@ -1606,7 +1606,7 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
     _assert_source_order(
         regular_finish_block,
         "cat1 edge peek before drag-end event",
-        "if (moved) {",
+        "const applyEdgePeek = (virtualViewport) => {",
         "const finalLeft = parseFloat(container.style.left);",
         "const finalTop = parseFloat(container.style.top);",
         "_applyNekoIdleCat1EdgePeekAfterDrag(",
@@ -1764,7 +1764,7 @@ def test_cat1_edge_peek_only_applies_after_drag_release():
     drag_start_block = _source_slice_between(
         source,
         "const handleStart = (clientX, clientY, pointerType = 'mouse', sourceEvent = null, startPoint = null) => {",
-        "const handleEnd = () => {",
+        "const handleEnd = (sourceEvent = null) => {",
         "return button drag start",
     )
     _assert_source_order(
@@ -2193,7 +2193,7 @@ def test_return_button_drag_has_single_owner_per_runtime_path():
     assert "this._setupReturnButtonDrag(returnButtonContainer)" not in vrm_source
     assert "this._setupReturnButtonDrag(returnButtonContainer)" not in mmd_source
 
-    vrm_handle_end_marker = "const handleEnd = (cancelled = false) => {"
+    vrm_handle_end_marker = "const handleEnd = async (cancelled = false, sourceEvent = null) => {"
     vrm_handle_start = _source_slice_between(
         vrm_source,
         "const handleStart = (clientX, clientY) => {",
@@ -2205,7 +2205,7 @@ def test_return_button_drag_has_single_owner_per_runtime_path():
         vrm_source.index("returnButtonContainer.addEventListener('mousedown'", vrm_source.index(vrm_handle_end_marker))
     ]
     assert vrm_handle_end.index("commitDragPosition();") < vrm_handle_end.index("const moved =")
-    assert "if (isDragging) return;" in vrm_handle_start
+    assert "if (disposed || isDragging || canvasDisplaySettlementPending) return;" in vrm_handle_start
     assert "document.addEventListener('touchcancel', this._returnButtonDragHandlers.touchCancel);" in vrm_source
     assert "document.removeEventListener('touchcancel', this._returnButtonDragHandlers.touchCancel);" in vrm_source
 
@@ -2278,7 +2278,7 @@ def test_return_button_drag_publishes_token_before_synchronous_start_hooks_and_a
     handle_start = _source_slice_between(
         source,
         "const handleStart = (clientX, clientY, pointerType = 'mouse', sourceEvent = null, startPoint = null) => {",
-        "const handleEnd = () => {",
+        "const handleEnd = (sourceEvent = null) => {",
         "return button drag start handler",
     )
     _assert_source_order(
@@ -2293,7 +2293,7 @@ def test_return_button_drag_publishes_token_before_synchronous_start_hooks_and_a
 
     finish_state = _source_slice_between(
         source,
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
+        "const finishDragState = async (moved, safetyToken, suppressClick = moved) => {",
         "const resetDragStateAfterMissingEnd = (safetyToken) => {",
         "return button drag finish state",
     )
@@ -2377,7 +2377,7 @@ def test_return_button_drag_reports_one_terminal_physical_activity_summary():
 
     manual_finish = _source_slice_between(
         avatar_source,
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
+        "const finishDragState = async (moved, safetyToken, suppressClick = moved) => {",
         "const resetDragStateAfterMissingEnd = (safetyToken) => {",
         "manual drag terminal summary",
     )
@@ -2713,7 +2713,7 @@ def test_local_return_button_drag_recovers_lost_release_without_active_timeout()
         "if (dragPointerType === 'mouse' &&",
         "e.buttons === 0 &&",
         "!shouldIgnoreMissingMouseButtons()) {",
-        "handleEnd();",
+        "handleEnd(e);",
         "const rawPoint = getDragPoint(e, e.clientX, e.clientY);",
         "const point = getContinuousDomMouseDragPoint(rawPoint, e);",
         "handleMove(point.x, point.y, e, point);",
@@ -2722,7 +2722,7 @@ def test_local_return_button_drag_recovers_lost_release_without_active_timeout()
         mouse_move_block,
         "e.buttons === 0 &&\n"
         "                        !shouldIgnoreMissingMouseButtons()) {\n"
-        "                        handleEnd();\n"
+        "                        handleEnd(e);\n"
         "                        return;\n"
         "                    }",
         "local return-ball lost mouseup recovery ends drag without moving",
@@ -3103,7 +3103,10 @@ def test_cat1_rapid_drag_reaction_is_same_drag_motion_only():
         "const virtualViewport = _getNekoDesktopVirtualViewportSize();",
         "Math.min(point.virtualX - dragGrabOffsetX, virtualViewport.width - w)",
         "Math.min(point.virtualY - dragGrabOffsetY, virtualViewport.height - h)",
-        "const screenPoint = getDragScreenPointFromVirtualPoint(nextVirtualLeft + w / 2, nextVirtualTop + h / 2, sourceEvent, clientX, clientY);",
+        "const screenPoint = getDragScreenPointFromVirtualPoint(\n"
+        "                    window.__nekoCanvasActive === true ? point.virtualX : nextVirtualLeft + w / 2,\n"
+        "                    window.__nekoCanvasActive === true ? point.virtualY : nextVirtualTop + h / 2,\n"
+        "                    sourceEvent, clientX, clientY);",
         "clientX: point.localX,",
         "clientY: point.localY,",
         "screenX: Number.isFinite(screenPoint.x)",
@@ -3526,6 +3529,7 @@ def test_idle_thought_bubble_is_sound_triggered_with_fade():
     )
     assert (
         "state.handleTouchStart = (event) => {"
+        "\n            if (window.__nekoCanvasActive === true) return;"
         "\n            if (isVisitCatSceneActiveForReturnBallDrag()) return;"
         "\n            if (isThoughtBubbleEventTarget(event)) return;"
     ) in app_ui_source
@@ -4240,12 +4244,12 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
     handle_start = _source_slice_between(
         source,
         "const handleStart = (clientX, clientY, pointerType = 'mouse', sourceEvent = null, startPoint = null) => {",
-        "const handleEnd = () => {",
+        "const handleEnd = (sourceEvent = null) => {",
         "return button drag start handler",
     )
     handle_end = _source_slice_between(
         source,
-        "const handleEnd = () => {",
+        "const handleEnd = (sourceEvent = null) => {",
         "container.addEventListener('mousedown'",
         "return button drag end handler",
     )
@@ -4273,7 +4277,7 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
         "const clearDragSafetyTimer = () => {",
         "const resetDragStateAfterMissingEnd = (safetyToken) => {",
         "if (dragSafetyToken !== safetyToken || !isDragging) return;",
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
+        "const finishDragState = async (moved, safetyToken, suppressClick = moved) => {",
         "if (safetyToken !== dragSafetyToken) return;",
         "container.setAttribute('data-dragging', 'false');",
         "_dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-end'",
@@ -4338,7 +4342,7 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
     _assert_source_order(
         drag_setup,
         "return button drag setup helpers",
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
+        "const finishDragState = async (moved, safetyToken, suppressClick = moved) => {",
         "const resetDragStateAfterMissingEnd = (safetyToken) => {",
         "finishDragState(finishAsMoved, safetyToken, moved);",
     )
@@ -4377,7 +4381,7 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
     _assert_source_order(
         handle_start,
         "return button drag start re-entry guard",
-        "if (isDragging) return;",
+        "if (isDragging || canvasDisplaySettlementPending) return;",
         "clearDragSafetyTimer();",
         "startDragActivity(safetyToken, rect.left, rect.top);",
     )
@@ -4472,7 +4476,7 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
         "if (dragPointerType === 'mouse' &&",
         "e.buttons === 0 &&",
         "!shouldIgnoreMissingMouseButtons()) {",
-        "handleEnd();",
+        "handleEnd(e);",
         "const rawPoint = getDragPoint(e, e.clientX, e.clientY);",
         "const point = getContinuousDomMouseDragPoint(rawPoint, e);",
         "handleMove(point.x, point.y, e, point);",
@@ -4482,7 +4486,7 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
         "if (dragPointerType === 'mouse' &&\n"
         "                        e.buttons === 0 &&\n"
         "                        !shouldIgnoreMissingMouseButtons()) {\n"
-        "                        handleEnd();\n"
+        "                        handleEnd(e);\n"
         "                        return;\n"
         "                    }",
         "local return-ball mousemove ends released drag without moving",
@@ -4490,7 +4494,7 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
 
     finish_drag_state_block = _source_slice_between(
         drag_setup,
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
+        "const finishDragState = async (moved, safetyToken, suppressClick = moved) => {",
         "const resetDragStateAfterMissingEnd = (safetyToken) => {",
         "return button drag finish state",
     )
@@ -4604,7 +4608,7 @@ def test_return_button_local_no_move_release_clears_pending_drag_state():
     )
     finish_drag_state = _source_slice_between(
         drag_setup,
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
+        "const finishDragState = async (moved, safetyToken, suppressClick = moved) => {",
         "const resetDragStateAfterMissingEnd = (safetyToken) => {",
         "return button drag finish helper",
     )

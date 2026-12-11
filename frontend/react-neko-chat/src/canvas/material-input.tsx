@@ -60,6 +60,12 @@ export function EditGate({ data, style, surface = false }: { data: MaterialConte
     void replayMaterialGesture(data.client, data.material.id, gesture.points, gesture.modifiers, surface, gesture.clickCount).catch(error => reportInputFailure(error, data));
   };
   return <div className="nk-canvas-edit-gate nodrag nowheel" style={style} data-neko-canvas-surface={surface ? '' : undefined}
+    tabIndex={0} role="button" aria-label={data.material.name}
+    onKeyDown={event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault(); event.stopPropagation();
+      void data.client.activate(data.material.id, async () => {}).catch(error => reportInputFailure(error, data));
+    }}
     onPointerDown={event => {
       if (event.button !== 0) return;
       event.stopPropagation();

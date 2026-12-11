@@ -2,9 +2,10 @@ import type { CanvasContent, CanvasDesk, CanvasDeskState, CanvasMaterial } from 
 
 export interface MaterialEditor {
   snapshot(): Promise<CanvasContent & { editorState?: unknown }>;
-  apply(material: CanvasMaterial, focus?: boolean): Promise<void>;
+  apply(material: CanvasMaterial): Promise<void>;
+  focus?(canFocus: () => boolean): Promise<void>;
 }
-type Writer = { claimId?: string; revision: number; changed: number; committed: number;
+type Writer = { claimId?: string; ready?: boolean; revision: number; changed: number; committed: number;
   edited: boolean; running?: Promise<void>; claiming?: Promise<CanvasMaterial>; timer?: ReturnType<typeof setTimeout> };
 type Layout = { position?: { x: number; y: number }; width?: number; height?: number };
 
@@ -73,12 +74,16 @@ export class WorkdeskClient {
   owns(id: string) {
     const material = this.material(id);
     const writer = this.writer(id);
-    return !!writer.claimId && !writer.claiming && (!material?.editingOwner || material.editingOwner === this.state.clientId);
+    return !!writer.claimId && !!writer.ready && !writer.claiming && (!material?.editingOwner || material.editingOwner === this.state.clientId);
   }
   pending(id: string) { const writer = this.writers.get(id); return !!writer && writer.changed > writer.committed; }
   async claim(id: string, focus = false, canFocus = () => true): Promise<CanvasMaterial> {
     const writer = this.writer(id);
-    if (writer.claiming) return writer.claiming;
+    if (writer.claiming) {
+      const material = await writer.claiming;
+      if (focus && canFocus()) await this.editors.get(id)?.focus?.(() => canFocus() && this.owns(id));
+      return material;
+    }
     const api = this.api;
     if (!api) throw Error('workdesk-unavailable');
     const generation = this.generation, ownerRevision = this.state.ownerRevision || 0;
@@ -101,14 +106,19 @@ export class WorkdeskClient {
       writer.revision = Math.max(writer.revision, merged.contentRevision);
       this.state = { ...this.state, materials: this.state.materials.map(material => material.id === id
         ? merged : material) };
-      if (!this.pending(id) && (!current || current.lastContentWriter !== this.state.clientId
+      if (!this.pending(id) && (!writer.ready || !current || current.lastContentWriter !== this.state.clientId
         || current.contentRevision !== merged.contentRevision)) {
         const editor = this.editors.get(id);
-        if (focus && canFocus()) await editor?.apply(merged, true); else await editor?.apply(merged);
+        writer.ready = false;
+        await editor?.apply(merged);
       }
+      writer.ready = true;
       this.notify(); return merged;
     })();
-    try { return await writer.claiming; } finally { writer.claiming = undefined; this.notify(); }
+    let material: CanvasMaterial;
+    try { material = await writer.claiming; } finally { writer.claiming = undefined; this.notify(); }
+    if (focus && canFocus()) await this.editors.get(id)?.focus?.(() => canFocus() && this.owns(id));
+    return material;
   }
   changed(id: string, edited = true) {
     const writer = this.writer(id); writer.changed++; writer.edited ||= edited;

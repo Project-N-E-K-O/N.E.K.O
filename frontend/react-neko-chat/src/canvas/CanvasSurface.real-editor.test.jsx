@@ -15,6 +15,22 @@ beforeAll(() => {
 });
 afterEach(() => { delete window.nekoCanvasDesk; });
 
+it('requires keyboard activation before real CodeMirror editing and relocks after another view takes ownership', async () => {
+  const native = fakeNativeDesk(); window.nekoCanvasDesk = native.api('keyboard');
+  const view = render(<CanvasSurface state={{ context: 'viewport', active: true,
+    bounds: { x: 0, y: 0, width: 1000, height: 900 } }} />);
+  await waitFor(() => expect(view.container.querySelector('neko-inline-code')?.view).toBeTruthy());
+  const editor = view.container.querySelector('neko-inline-code');
+  expect(editor.view.state.readOnly).toBe(true); expect(editor.view.contentDOM.getAttribute('contenteditable')).toBe('false');
+  fireEvent.keyDown(view.container.querySelector('.nk-canvas-edit-gate'), { key: 'Enter' });
+  await waitFor(() => expect(editor.view.state.readOnly).toBe(false));
+  await act(async () => { editor.view.dispatch({ changes: { from: 0, insert: 'kept ' } }); });
+  await waitFor(() => expect(new TextDecoder().decode(native.state().materials[0].bytes)).toBe('kept original'));
+  await act(async () => { await native.api('other').claim('one-material'); });
+  await waitFor(() => expect(editor.view.state.readOnly).toBe(true));
+  expect(editor.value).toBe('kept original'); expect(view.container.querySelector('.nk-canvas-edit-gate')).not.toBeNull(); view.unmount();
+});
+
 it('keeps actual React Flow nodes visible while real editor notifications retain a draft', async () => {
   const native = fakeNativeDesk(); window.nekoCanvasDesk = native.api('editor');
   const view = render(<CanvasSurface state={{ context: 'viewport', active: true,
@@ -27,8 +43,14 @@ it('keeps actual React Flow nodes visible while real editor notifications retain
   fireEvent.pointerUp(gate, { button: 0, clientX: 100, clientY: 120 });
   await waitFor(() => expect(view.container.querySelector('.nk-canvas-edit-gate')).toBeNull());
   const editor = view.container.querySelector('neko-inline-code');
+  const hidden = [];
+  const observer = new MutationObserver(records => { for (const record of records) {
+    if (/visibility:\s*hidden/.test(record.oldValue || '') || node.style.visibility === 'hidden') hidden.push(record.oldValue);
+  } });
+  observer.observe(node, { attributes: true, attributeFilter: ['style'], attributeOldValue: true });
   await act(async () => { editor.view.focus(); editor.view.dispatch({ changes: { from: 0, insert: 'current ' }, selection: { anchor: 8 } }); });
   await waitFor(() => expect(new TextDecoder().decode(native.state().materials[0].bytes)).toBe('current original'));
+  observer.disconnect(); expect(hidden).toEqual([]);
   expect(node.style.visibility).toBe('visible');
   expect(document.activeElement).toBe(editor.view.contentDOM);
   view.unmount();
@@ -52,7 +74,6 @@ it('retains the entire title drag when the first move reaches the release point'
     return event;
   };
   fireEvent(header, mouse('mousedown', 309, 1));
-  fireEvent(window, mouse('mousemove', 465, 1));
   fireEvent(window, mouse('mousemove', 465, 1));
   fireEvent(window, mouse('mouseup', 465, 0));
   await waitFor(() => expect(native.state().materials[0].position)

@@ -4,6 +4,46 @@ import { WorkdeskClient } from './workdesk-client';
 import { fakeNativeDesk, sampleMaterial, textBytes } from './workdesk.test-support';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+it('keeps a failed restore gated and retries it even when the native last writer is this view', async () => {
+  const native = fakeNativeDesk([sampleMaterial({ lastContentWriter: 'a' })]), api = native.api('a');
+  const client = new WorkdeskClient(vi.fn()); await client.start(api);
+  const apply = vi.fn().mockRejectedValueOnce(Error('restore failed')).mockResolvedValue(undefined);
+  client.register('one-material', { apply, snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('current')) }) });
+  await expect(client.claim('one-material')).rejects.toThrow('restore failed');
+  expect(client.owns('one-material')).toBe(false);
+  await client.claim('one-material');
+  expect(apply).toHaveBeenCalledTimes(2); expect(client.owns('one-material')).toBe(true);
+  client.changed('one-material'); await client.flushAll();
+  expect(new TextDecoder().decode(native.state().materials[0].bytes)).toBe('current'); client.stop();
+});
+
+it('cancels focus and replay when input is revoked during asynchronous editor restoration', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  const restored = deferred<void>(), apply = vi.fn(() => restored.promise), focus = vi.fn();
+  client.register('one-material', { apply, focus, snapshot: vi.fn() });
+  const pending = replayMaterialGesture(client, 'one-material', [{ x: 100, y: 120 }]);
+  const cancelled = expect(pending).rejects.toThrow('input_cancelled');
+  await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+  client.cancelInput(); restored.resolve(); await cancelled;
+  expect(focus).not.toHaveBeenCalled(); expect(api.replayGesture).not.toHaveBeenCalled();
+  expect(client.owns('one-material')).toBe(true); client.stop();
+});
+
+it('shares a pending passive claim but preserves a later explicit focus request before replay', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  const restored = deferred<void>(), apply = vi.fn(() => restored.promise), focus = vi.fn(async () => {});
+  client.register('one-material', { apply, focus, snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('current')) }) });
+  const exported = client.exportCurrent('one-material');
+  await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+  const gesture = replayMaterialGesture(client, 'one-material', [{ x: 100, y: 120 }], ['shift']);
+  await Promise.resolve(); expect(focus).not.toHaveBeenCalled();
+  restored.resolve(); await exported; await gesture;
+  expect(api.claim).toHaveBeenCalledOnce(); expect(focus).toHaveBeenCalledOnce();
+  expect(focus.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.replayGesture!).mock.invocationCallOrder[0]);
+  client.stop();
+});
 it('cancels late activation input and focus while retaining the current draft and allowing a new gesture', async () => {
   const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
   const delayed = deferred<Awaited<ReturnType<typeof api.claim>>>(), claim = api.claim.bind(api);
@@ -109,11 +149,17 @@ it('ignores an old start result after StrictMode-style stop and restart', async 
 it('the first wheel waits for the previous owner checkpoint and replays the original wheel once', async () => {
   const native = fakeNativeDesk(), a = new WorkdeskClient(vi.fn()), b = new WorkdeskClient(vi.fn());
   const apiA = native.api('a'), apiB = native.api('b'); await a.start(apiA); await b.start(apiB);
-  const snapshot = async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('current')) });
+  const retained = deferred<{ name: string; mime: string; bytes: Uint8Array }>();
+  const snapshot = vi.fn(() => retained.promise);
   a.register('one-material', { apply: vi.fn(), snapshot }); b.register('one-material', { apply: vi.fn(), snapshot });
   await a.claim('one-material');
+  a.changed('one-material');
   const wheel = { x: 120, y: 150, deltaX: 0, deltaY: -90, modifiers: ['shift'] };
-  await replayMaterialWheel(b, 'one-material', wheel);
+  const replay = replayMaterialWheel(b, 'one-material', wheel);
+  await vi.waitFor(() => expect(apiB.claim).toHaveBeenCalledOnce());
+  expect(apiB.replayWheel).not.toHaveBeenCalled();
+  retained.resolve({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('current')) });
+  await replay;
   expect(b.owns('one-material')).toBe(true); expect(a.owns('one-material')).toBe(false);
   expect(apiB.replayWheel).toHaveBeenCalledExactlyOnceWith('one-material', wheel);
   expect(b.editors.get('one-material')!.apply).toHaveBeenCalledWith(expect.anything());
@@ -141,14 +187,14 @@ it('preserves first-gesture keyboard modifiers and keeps omitted modifiers compa
 
 it('restores the editor selection for an explicit first gesture before replay, without focusing a passive claim', async () => {
   const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
-  const restored = deferred<void>(), apply = vi.fn(async (_material, focus?: boolean) => { if (focus) await restored.promise; });
+  const restored = deferred<void>(), apply = vi.fn(async () => {}), focus = vi.fn(async () => { await restored.promise; });
   await client.start(api);
-  client.register('one-material', { apply, snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('original')) }) });
+  client.register('one-material', { apply, focus, snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('original')) }) });
   await client.claim('one-material');
   expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'one-material' }));
   const other = native.api('other'); await other.claim('one-material');
   const replay = replayMaterialGesture(client, 'one-material', [{ x: 110, y: 140 }], ['shift']);
-  await vi.waitFor(() => expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'one-material' }), true));
+  await vi.waitFor(() => expect(focus).toHaveBeenCalledOnce());
   expect(api.replayGesture).not.toHaveBeenCalled(); restored.resolve(); await replay;
   expect(api.replayGesture).toHaveBeenCalledOnce(); client.stop();
 });

@@ -763,11 +763,11 @@ test('CAT1 drag writes virtual coordinates without subtracting the crop offset t
     const handleStartSource = readSection(
         source,
         "const handleStart = (clientX, clientY, pointerType = 'mouse', sourceEvent = null, startPoint = null) => {",
-        "const handleEnd = () => {"
+        "const handleEnd = (sourceEvent = null) => {"
     );
     const handleEndSource = readSection(
         source,
-        "const handleEnd = () => {",
+        "const handleEnd = (sourceEvent = null) => {",
         "container.addEventListener('mousedown'"
     );
     const mouseMoveSource = readSection(source, "mouseMove: (e) => {", "mouseUp: handleEnd,");
@@ -788,7 +788,7 @@ test('CAT1 drag writes virtual coordinates without subtracting the crop offset t
     );
     const finishStateSource = readSection(
         source,
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
+        "const finishDragState = async (moved, safetyToken, suppressClick = moved) => {",
         "const resetDragStateAfterMissingEnd = (safetyToken) => {"
     );
 

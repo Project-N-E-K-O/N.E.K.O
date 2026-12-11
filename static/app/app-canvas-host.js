@@ -12,9 +12,11 @@
         let latestState = null;
         let mounted = false;
         let readySent = false;
+        let failureSent = false;
         let documentEpoch;
         let statusReport = null;
-        function ready() {
+        function ready(error) {
+            if (error) { report(); return; }
             if (disposed || readySent || typeof host.ready !== 'function') return;
             readySent = true;
             void host.ready({ ready: true, documentEpoch }).catch(report);
@@ -33,8 +35,8 @@
                     statusReport = { element: status, node, message };
                 }
             }
-            if (root && !readySent && typeof host.ready === 'function') {
-                readySent = true;
+            if (root && !readySent && !failureSent && typeof host.ready === 'function') {
+                failureSent = true;
                 void host.ready({ ready: false, error: 'viewport_load_failed', documentEpoch }).catch(() => {});
             }
         };

@@ -998,7 +998,9 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         }
         const newX = Math.max(0, Math.min(containerStartX + deltaX, window.innerWidth - cachedContainerWidth));
         const newY = Math.max(0, Math.min(containerStartY + deltaY, window.innerHeight - cachedContainerHeight));
-        recordDragActivityPoint(newX, newY);
+        recordDragActivityPoint(
+            window.__nekoCanvasActive === true ? containerStartX + deltaX : newX,
+            window.__nekoCanvasActive === true ? containerStartY + deltaY : newY);
 
         // 使用 transform 移动，仅走 GPU 合成，跳过 layout + paint
         const tx = newX - containerStartX;
@@ -1025,7 +1027,9 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         }
         const newX = Math.max(0, Math.min(containerStartX + deltaX, window.innerWidth - cachedContainerWidth));
         const newY = Math.max(0, Math.min(containerStartY + deltaY, window.innerHeight - cachedContainerHeight));
-        recordDragActivityPoint(newX, newY);
+        recordDragActivityPoint(
+            window.__nekoCanvasActive === true ? containerStartX + deltaX : newX,
+            window.__nekoCanvasActive === true ? containerStartY + deltaY : newY);
         returnButtonContainer.style.transform = '';
         returnButtonContainer.style.left = `${newX}px`;
         returnButtonContainer.style.top = `${newY}px`;

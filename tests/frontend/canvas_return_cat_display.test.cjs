@@ -73,6 +73,14 @@ function harness(model, moveResult = { success: true, windowBounds: { x: 1200, y
 }
 
 for (const model of ['shared', 'vrm']) {
+  test(`${model} reports a nonzero drag from the old viewport edge across displays`, async () => {
+    const h = harness(model);
+    h.container.style.left = '1136px'; h.container.style.top = '200px';
+    h.down(1156, 220); h.move(1450, 220); await h.flush(); h.up(1450, 220); await h.flush();
+    const end = h.events.find(event => event.reason === 'return-ball-drag-end');
+    assert.equal(h.container.style.left, '230px');
+    for (const key of ['movedDistancePx', 'displacementPx', 'pathDistancePx']) assert.equal(end[key], 294, key);
+  });
   for (const input of ['mouse', 'touch']) test(`${model} canvas return-cat uses the real ${input} release point and preserves size/global saved position`, async () => {
     const h = harness(model);
     if (input === 'mouse') { h.down(); h.move(); } else { h.touchDown(); h.touchMove(); }

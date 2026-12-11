@@ -1,6 +1,7 @@
 import {registerDocxEditor} from 'ooxml-ui/docx';
 import {createDocument,saveDocx} from 'ooxml-core/docx';
 import {detectDocumentFormat,loadDocument} from 'ooxml-core/docx/load';
+import {TextSelection} from 'prosemirror-state';
 
 const mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 if (!customElements.get('docx-editor')) registerDocxEditor();
@@ -23,10 +24,10 @@ async function convert(input,title='新建文档.docx') {
   return {bytes:new Uint8Array(output),format,converted:true,title:docxName(title)};
 }
 
-function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused=false,
+function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused=false,locale='zh-CN',
   onReady,onChange,onError,onSave,onSaveAs,onOpen,onNew,onClose}={}) {
   const element=document.createElement('docx-editor');
-  element.locale='zh-CN';
+  element.locale=locale;
   element.googleFonts=false;
   element.reviewAuthor='NEKO';
   element.fileName=title;
@@ -97,7 +98,12 @@ function mount(container,{bytes,title='新建文档.docx',readOnly=false,focused
       if(Number.isFinite(session.zoom)&&session.zoom>0)await handle.setZoom(session.zoom);
       if(Number.isSafeInteger(session.page)&&session.page>0)handle.goToPage(session.page);
       await element.updateComplete;
-      if(focus&&session.selection)element.focusText(session.selection);
+      const view=element.core?.view;
+      if(session.selection&&view){
+        const doc=view.state.doc, at=position=>doc.resolve(Math.max(0,Math.min(position,doc.content.size)));
+        view.dispatch(view.state.tr.setSelection(TextSelection.between(at(session.selection.from),at(session.selection.to))));
+      }
+      if(focus)element.focusText();
       const viewport=handle.viewport();
       if(viewport){
         if(Number.isFinite(session.scroll?.top))viewport.scrollTop=Math.max(0,session.scroll.top);

@@ -6,6 +6,7 @@ export interface WordSession {
   checkpoint(): Promise<WordCheckpoint>;
   getSession(): Promise<WordViewState>;
   restoreSession(session: WordViewState, options?: { focus?: boolean }): Promise<void>;
+  focus(): Promise<void>;
   destroy(): void;
   fit(mode: string): Promise<unknown>;
 }
@@ -182,6 +183,9 @@ const wordFrameBridge = String.raw`
         try { await editor.restoreSession(message.session, { focus: message.focus === true });
           lastSession = JSON.stringify(editor.getSession()); reportRegions(); reply(null);
         } finally { restoring = false; }
+      } else if (message.command === 'focus') {
+        if (!editor) throw new Error('Word editor unavailable');
+        editor.focus(); reply(null);
       } else if (message.command === 'fit') { await fit(); reply(null); }
       else if (message.command === 'destroy') { stopRegions(); editor?.destroy(); reply(null); disposed = true; }
       else throw new Error('Unsupported document operation');
@@ -305,10 +309,10 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
       }
     }
   }
-  const request = (command: string, extra: Record<string, unknown> = {}, transfer: Transferable[] = []) => new Promise<unknown>((resolve, reject) => {
+  const request = (command: string, extra: Record<string, unknown> = {}, transfer: Transferable[] = [], remainingMs = timeoutMs) => new Promise<unknown>((resolve, reject) => {
     if (disposed || !frame.contentWindow) { reject(new Error('Word editor unavailable')); return; }
     const id = ++sequence;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error('Document operation timed out')); }, timeoutMs);
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('Document operation timed out')); }, remainingMs);
     pending.set(id, { resolve, reject, timer });
     try { frame.contentWindow.postMessage({ channel, token, command, id, ...extra }, '*', transfer); }
     catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
@@ -316,24 +320,38 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
   async function checkpoint(): Promise<WordCheckpoint> {
     if (disposed) throw new Error('Word editor unavailable');
     if (!draining) {
-      draining = (async () => {
+      const deadline = Date.now() + timeoutMs;
+      let timer: ReturnType<typeof setTimeout>;
+      const remaining = () => {
+        const ms = deadline - Date.now();
+        if (ms <= 0) throw new Error('Document operation timed out');
+        return ms;
+      };
+      const drain = (async () => {
         for (;;) {
+          remaining();
           const current = revision;
           if (latest && latest.revision === current) {
-            const session = wordViewState(await request('getSession'));
+            const session = wordViewState(await request('getSession', {}, [], remaining()));
+            remaining();
             if (revision !== current) continue;
             return { ...latest, bytes: latest.bytes.slice(), session };
           }
-          const value = await request('checkpoint') as { bytes?: unknown; session?: unknown };
+          const value = await request('checkpoint', {}, [], remaining()) as { bytes?: unknown; session?: unknown };
+          remaining();
           if (!(value?.bytes instanceof ArrayBuffer)) throw new Error('Invalid document output');
           const session = wordViewState(value.session);
           if (revision !== current) continue;
           const candidate = { bytes: new Uint8Array(value.bytes).slice(), session, revision: current };
           await callbacks.onCheckpoint?.({ ...candidate, bytes: candidate.bytes.slice() });
+          remaining();
           latest = candidate;
           if (revision === current) return { ...latest, bytes: latest.bytes.slice() };
         }
-      })().finally(() => { draining = null; });
+      })();
+      draining = Promise.race([drain, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Document operation timed out')), timeoutMs);
+      })]).finally(() => { clearTimeout(timer); draining = null; });
     }
     return draining;
   }
@@ -380,6 +398,7 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
     initialized = true;
     if (revision && callbacks.onCheckpoint) void checkpoint().catch(error => { if (!disposed) callbacks.onError(error); });
     return { ready, destroy, fit: () => request('fit'), checkpoint,
+      focus: async () => { await request('focus'); },
       getSession: async () => wordViewState(await request('getSession')),
       restoreSession: async (session, settings = {}) => { await request('restoreSession', { session: wordViewState(session), focus: settings.focus === true }); },
       exportDocx: async () => {

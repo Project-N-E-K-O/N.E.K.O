@@ -848,11 +848,6 @@ Object.assign(AvatarButtonMixin.methods, {
                     setReturnClickSuppressed(false);
                     return;
                 }
-                const beforeDisplayLeft = parseFloat(container.style.left), beforeDisplayTop = parseFloat(container.style.top);
-                const movedDistanceBeforeDisplay = Math.hypot(
-                    (Number.isFinite(beforeDisplayLeft) ? beforeDisplayLeft : containerStartX) - containerStartX,
-                    (Number.isFinite(beforeDisplayTop) ? beforeDisplayTop : containerStartY) - containerStartY
-                );
                 const applyEdgePeek = (virtualViewport) => {
                     const finalLeft = parseFloat(container.style.left);
                     const finalTop = parseFloat(container.style.top);
@@ -881,7 +876,7 @@ Object.assign(AvatarButtonMixin.methods, {
                     _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-end', {
                         dragSessionId: safetyToken,
                         releasedAt: Number.isFinite(dragActivity.releasedAt) ? dragActivity.releasedAt : Date.now(),
-                        movedDistancePx: canvasSettlement ? movedDistanceBeforeDisplay : Math.hypot(
+                        movedDistancePx: canvasSettlement ? dragActivityFacts.displacementPx : Math.hypot(
                             (Number.isFinite(dispatchLeft) ? dispatchLeft : containerStartX) - containerStartX,
                             (Number.isFinite(dispatchTop) ? dispatchTop : containerStartY) - containerStartY
                         ),
@@ -1041,7 +1036,9 @@ Object.assign(AvatarButtonMixin.methods, {
                     return;
                 }
                 clearDragCropHoldPending();
-                recordDragActivityPoint(nextVirtualLeft, nextVirtualTop);
+                recordDragActivityPoint(
+                    window.__nekoCanvasActive === true ? point.virtualX - dragGrabOffsetX : nextVirtualLeft,
+                    window.__nekoCanvasActive === true ? point.virtualY - dragGrabOffsetY : nextVirtualTop);
                 // The cropped body already translates virtual coordinates by
                 // -cropOffset. Subtracting the offset here would apply it twice
                 // and make the kitten jump away from the pointer.

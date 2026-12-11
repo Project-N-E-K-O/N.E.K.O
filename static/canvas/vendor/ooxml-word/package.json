@@ -8,7 +8,8 @@
   },
   "dependencies": {
     "ooxml-ui": "2.13.1",
-    "ooxml-core": "2.14.1"
+    "ooxml-core": "2.14.1",
+    "prosemirror-state": "1.4.4"
   },
   "devDependencies": {
     "esbuild": "0.28.2"

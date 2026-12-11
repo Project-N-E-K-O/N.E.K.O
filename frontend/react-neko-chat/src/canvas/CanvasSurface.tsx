@@ -33,10 +33,15 @@ function MaterialCard({ data }: NodeProps<MaterialNode>) {
 }
 const nodeTypes = { material: MaterialCard };
 
-export default function CanvasSurface({ state, onReady }: { state: CanvasHostState; onReady?: () => void }) {
+export default function CanvasSurface({ state, onReady }: { state: CanvasHostState; onReady?: (error?: unknown) => void }) {
   const [message, setMessage] = useState(''), [busy, setBusy] = useState(false), [dragOver, setDragOver] = useState(false);
   const [, redraw] = useState(0), alive = useRef(true), busyRef = useRef(false), resizeState = useRef<ResizeState | null>(null);
-  const report = useCallback((value: string) => { if (alive.current) setMessage(value); }, []);
+  const messageOwner = useRef<object>();
+  const report = useCallback((value: string) => {
+    const owner = {}; messageOwner.current = owner;
+    if (alive.current) setMessage(value);
+    return () => { if (alive.current && messageOwner.current === owner) setMessage(''); };
+  }, []);
   const [client] = useState(() => new WorkdeskClient(() => report(t('retainFailed', 'Your draft could not be retained. Please retry.'))));
   const view = client.state.view, zoom = view?.zoom || 1;
   const logicalBounds = canvasBounds(state.bounds, view);
@@ -46,7 +51,7 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
     void client.start();
     return () => { alive.current = false; unsubscribe(); client.stop(); };
   }, [client]);
-  useEffect(() => { if (client.initialized) onReady?.(); }, [client.initialized, onReady]);
+  useEffect(() => { if (client.initialized) onReady?.(client.error); }, [client.initialized, client.error, onReady]);
   const updateResize = useCallback((event: PointerEvent) => {
     const start = resizeState.current; if (!start || event.pointerId !== start.pointerId) return;
     const dx = (event.clientX - start.clientX) / start.zoom, dy = (event.clientY - start.clientY) / start.zoom;
@@ -65,7 +70,7 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
       y: start.y + (start.edge.includes('n') ? start.height - height : 0) }, width, height });
   }, [client]);
   const release = useCallback((event?: Event) => {
-    if (event?.type === 'neko:canvas-input-cancelled') client.cancelInput();
+    if (event?.type === 'neko:canvas-input-cancelled' || (event?.type === 'blur' && !document.hasFocus())) client.cancelInput();
     const resize = resizeState.current;
     if (resize && event && 'pointerId' in event && (event as PointerEvent).pointerId !== resize.pointerId) return;
     if (resize && event?.type === 'pointerup') {
@@ -86,11 +91,17 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
     for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'neko:canvas-input-cancelled']) window.addEventListener(event, release);
     return () => { for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'neko:canvas-input-cancelled']) window.removeEventListener(event, release); };
   }, [release]);
-  useEffect(() => { if (!state.active) release(); }, [state.active, release]);
+  useEffect(() => { if (!state.active) { client.cancelInput(); release(); } }, [state.active, release, client]);
   useEffect(() => {
-    window.addEventListener('pointermove', updateResize, true);
-    return () => window.removeEventListener('pointermove', updateResize, true);
-  }, [updateResize]);
+    const move = (event: PointerEvent) => {
+      const start = resizeState.current;
+      if (start && event.pointerId === start.pointerId && event.pointerType === 'mouse' && !(event.buttons & 1)) {
+        updateResize(event); release();
+      } else updateResize(event);
+    };
+    window.addEventListener('pointermove', move, true);
+    return () => window.removeEventListener('pointermove', move, true);
+  }, [updateResize, release]);
   const resize = useCallback((id: string, edge: string, event: React.PointerEvent) => {
     if (event.button !== 0) return; const material = client.material(id); if (!material) return;
     const current = { ...material, ...client.layouts.get(id) };

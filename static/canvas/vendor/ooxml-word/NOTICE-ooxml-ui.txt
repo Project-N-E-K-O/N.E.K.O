@@ -1,3 +1,10 @@
+N.E.K.O. distribution note (upstream notice follows unchanged):
+LICENSE maps to LICENSE-ooxml-core.txt / LICENSE-ooxml-ui.txt in this directory.
+THIRD-PARTY-LICENSES maps to NOTICE-ooxml-core-third-party.txt and NOTICE.txt.
+Package provenance and reproducible build instructions are in PROVENANCE.md.
+The upstream PROVENANCE.md mentioned below is not shipped by the npm package;
+this distribution records the pinned npm artifacts instead.
+
 ooxml-core contains modern OOXML modules extracted from ChristopherVR/docx-viewer and ChristopherVR/pptx-viewer, Copyright ChristopherVR, licensed under the Apache License, Version 2.0. The Apache License text is included in LICENSE. PROVENANCE.md records where each module came from.
 
 The pptx area also contains PowerPoint glyph-advance measurements (font-advance-widths*.generated.ts: numeric widths measured through COM automation; no font software is included). Third-party runtime dependencies are listed in THIRD-PARTY-LICENSES.

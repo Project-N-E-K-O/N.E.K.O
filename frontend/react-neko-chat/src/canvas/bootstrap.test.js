@@ -53,3 +53,18 @@ it('acknowledges an inactive viewport only after its shared React mount is ready
   window.dispatchEvent(new Event('pagehide'));
   expect(unmount).toHaveBeenCalledTimes(1);
 });
+
+it('forwards a workdesk initialization error as ready:false and can acknowledge a successful retry', async () => {
+  document.body.innerHTML = '<div id="neko-canvas-root"></div>';
+  let mounted;
+  const ready = vi.fn(async () => {});
+  window.NekoChatWindow = { mountCanvasSurface: (_root, _state, callback) => { mounted = callback; }, unmountCanvasSurface: vi.fn() };
+  window.nekoCanvasHost = { getState: async () => ({ context: 'viewport', active: true, documentEpoch: 6 }), subscribe: () => () => {}, setActive: vi.fn(), ready };
+  new Function(source)();
+  if (document.readyState === 'loading') document.dispatchEvent(new Event('DOMContentLoaded'));
+  await waitFor(() => expect(mounted).toBeTypeOf('function'));
+  mounted(Error('workdesk_read_failed'));
+  await waitFor(() => expect(ready).toHaveBeenCalledExactlyOnceWith({ ready: false, error: 'viewport_load_failed', documentEpoch: 6 }));
+  mounted();
+  await waitFor(() => expect(ready).toHaveBeenLastCalledWith({ ready: true, documentEpoch: 6 }));
+});

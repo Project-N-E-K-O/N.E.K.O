@@ -10,6 +10,18 @@ beforeAll(() => {
 });
 afterEach(() => { document.body.replaceChildren(); });
 
+it('opens inherited-property extensions as plain text and keeps unclaimed editors read-only through restoration', () => {
+  const element = document.createElement('neko-inline-code'); element.dataset.lang = '__proto__'; element.readOnly = true;
+  const source = document.createElement('textarea'); source.value = 'original'; element.append(source); document.body.append(element);
+  expect(element.view).toBeTruthy(); expect(element.view.state.readOnly).toBe(true);
+  expect(element.view.contentDOM.getAttribute('contenteditable')).toBe('false');
+  element.setSession({ version: 1, state: { doc: 'restored' } });
+  expect(element.view.state.readOnly).toBe(true); expect(element.value).toBe('restored');
+  element.readOnly = false;
+  expect(element.view.state.readOnly).toBe(false); expect(element.view.contentDOM.getAttribute('contenteditable')).toBe('true');
+  element.readOnly = true; expect(element.view.state.readOnly).toBe(true);
+});
+
 it('round-trips real CodeMirror document, selection, history and scroll without echoing remote edits', async () => {
   const errors = vi.fn(event => event.preventDefault());
   const loggedErrors = vi.spyOn(console, 'error');

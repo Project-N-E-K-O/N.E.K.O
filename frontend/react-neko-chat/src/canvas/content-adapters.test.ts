@@ -167,6 +167,21 @@ it('times out a missing Word reply and clears the busy checkpoint for retry', as
   h.session.destroy();
 });
 
+it('bounds the entire Word drain while successful exports keep becoming stale, then allows retry', async () => {
+  const h = await mockEditor(); vi.useFakeTimers();
+  const pending = h.session.checkpoint(), failure = expect(pending).rejects.toThrow('Document operation timed out');
+  for (let id = 1; id <= 2; id++) {
+    await vi.advanceTimersByTimeAsync(400);
+    h.emit({ type: 'event', event: 'change', id });
+    h.reply(h.last(), { data: { bytes: new Uint8Array([id]).buffer, session: viewState } });
+    await Promise.resolve();
+  }
+  await vi.advanceTimersByTimeAsync(201); await failure;
+  const retry = h.session.checkpoint();
+  h.reply(h.last(), { data: { bytes: new Uint8Array([9]).buffer, session: viewState } });
+  expect([...(await retry).bytes]).toEqual([9]); h.session.destroy();
+});
+
 it.each(['abort', 'navigation', 'frame-error'])('rejects pending Word operations on %s and releases gestures', async reason => {
   const h = await mockEditor();
   const pending = h.session.checkpoint(), failure = expect(pending).rejects.toMatchObject({ name: reason === 'abort' ? 'AbortError' : 'Error' });

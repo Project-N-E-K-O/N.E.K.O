@@ -8,10 +8,10 @@ import { EditGate, dispatchCanvasGesture } from './material-input';
 export type MaterialContentData = {
   material: CanvasMaterial; frame: Pick<CanvasMaterial, 'position' | 'width' | 'height'>;
   active: boolean; visible: boolean; bounds?: CanvasHostState['bounds']; client: WorkdeskClient;
-  create(content: CanvasContent): Promise<unknown>; open(): void; report(message: string): void;
+  create(content: CanvasContent): Promise<unknown>; open(): void; report(message: string): () => void;
 };
 type MaterialData = MaterialContentData;
-type CodeElement = HTMLElement & { value: string; getSession?(): unknown; setSession?(session: unknown): void };
+type CodeElement = HTMLElement & { value: string; readOnly: boolean; focusEditor?(): void; getSession?(): unknown; setSession?(session: unknown): void };
 const t = (key: string, fallback: string, vars?: Record<string, string>) => i18n('canvas.' + key, fallback, vars);
 const currentText = (material: CanvasMaterial) => new TextDecoder('utf-8', { fatal: true }).decode(material.bytes);
 function encodeText(value: string, material: CanvasMaterial) {
@@ -24,6 +24,7 @@ function encodeText(value: string, material: CanvasMaterial) {
 function TextContent({ data }: { data: MaterialData }) {
   const host = useRef<HTMLDivElement>(null), latest = useRef(data), binding = useRef<MaterialEditor | null>(null);
   const [failed, setFailed] = useState(false), [retry, setRetry] = useState(0);
+  const code = useRef<CodeElement>();
   const applied = useRef(-1); latest.current = data;
   useEffect(() => {
     let disposed = false, element: CodeElement | undefined;
@@ -36,6 +37,7 @@ function TextContent({ data }: { data: MaterialData }) {
       const textarea = document.createElement('textarea'); textarea.hidden = true;
       textarea.setAttribute('aria-label', material.name); textarea.value = currentText(latest.current.material);
       element = document.createElement('neko-inline-code') as CodeElement;
+      element.readOnly = !latest.current.active || !client.owns(material.id); code.current = element;
       element.dataset.lang = material.name.split('.').pop() || ''; element.append(textarea);
       element.addEventListener('input', edited); element.addEventListener('sessionchange', sessionChanged); host.current.append(element);
     });
@@ -47,7 +49,10 @@ function TextContent({ data }: { data: MaterialData }) {
       if (element.setSession) element.setSession(session); else element.querySelector('textarea')!.value = value;
       applied.current = material.contentRevision;
     };
-    const editor: MaterialEditor = { apply, snapshot: async () => {
+    const editor: MaterialEditor = { apply, focus: async canFocus => {
+      await loaded;
+      if (!disposed && canFocus()) element?.focusEditor?.();
+    }, snapshot: async () => {
       await loaded; if (!element || disposed) throw Error('editor-unavailable');
       return { name: material.name, mime: 'text/plain;charset=utf-8', bytes: encodeText(element.value, latest.current.material), editorState: element.getSession?.() };
     } };
@@ -55,9 +60,10 @@ function TextContent({ data }: { data: MaterialData }) {
     void apply(latest.current.material).catch(() => { if (!disposed) { setFailed(true); latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); } });
     return () => {
       disposed = true; element?.removeEventListener('input', edited); element?.removeEventListener('sessionchange', sessionChanged);
-      element?.remove(); client.register(material.id, null); binding.current = null;
+      element?.remove(); code.current = undefined; client.register(material.id, null); binding.current = null;
     };
   }, [data.material.id, retry]);
+  useEffect(() => { if (code.current) code.current.readOnly = !data.active || !data.client.owns(data.material.id); });
   useEffect(() => {
     if (applied.current === data.material.contentRevision || data.client.pending(data.material.id)) return;
     if (data.material.lastContentWriter === data.client.state.clientId && applied.current >= 0) { applied.current = data.material.contentRevision; return; }
@@ -92,7 +98,8 @@ function wordPresentation(geometry: WordGeometry, frame: MaterialData['frame']) 
   const measured = geometry.reportedWidth;
   const snapped = bounds && measured !== undefined && geometry.requestedWidth === width
     && Math.abs(measured - width) <= 1 && bounds.x >= 0 && bounds.x + bounds.width <= measured;
-  const ready = !!bounds && (measured === undefined || measured === width || snapped);
+  const fits = !!bounds && measured !== undefined && bounds.x >= 0 && bounds.x + bounds.width <= measured;
+  const ready = !!bounds && (measured === undefined || (measured === width && fits) || snapped);
   let column: WordRegion | undefined;
   if (bounds) {
     const x = Math.max(0, bounds.x), y = Math.max(0, bounds.y), right = Math.min(snapped ? measured! : width, bounds.x + bounds.width);
@@ -106,6 +113,7 @@ function WordContent({ data }: { data: MaterialData }) {
   const [geometry, onGeometry] = useState<WordGeometry>({ regions: [] }), [failed, setFailed] = useState(false);
   const applied = useRef(-1), sessionRef = useRef<WordSession | null>(null), readingZoom = useRef<number>();
   const loadedBytes = useRef<Uint8Array | null>(null), viewportWidth = useRef(data.frame.width), geometryRef = useRef(geometry);
+  const clearFailure = useRef<() => void>();
   latest.current = data; geometryRef.current = geometry;
   useEffect(() => {
     let disposed = false, controller: AbortController | undefined, load: Promise<WordSession> | undefined, loadingRevision = -1, loadGeneration = 0;
@@ -135,7 +143,7 @@ function WordContent({ data }: { data: MaterialData }) {
         },
         onError: error => { if (current()) {
           if ((error as Error & { fatal?: boolean }).fatal) { load = undefined; loadingRevision = -1; applied.current = -1; setFailed(true); }
-          latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.'));
+          clearFailure.current = latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.'));
         } },
         onSave: () => { if (latest.current.active) latest.current.report(t('saveUnavailable', 'Use Export copy to save the current content. Saving back or Save As is not available here yet.')); },
         onOpen: () => { if (latest.current.active) latest.current.open(); },
@@ -152,6 +160,7 @@ function WordContent({ data }: { data: MaterialData }) {
         if (!current()) { session.destroy(); throw new DOMException('Superseded', 'AbortError'); }
         readingZoom.current = (await session.getSession()).zoom;
         loadedBytes.current = new Uint8Array(record.bytes).slice();
+        clearFailure.current?.(); clearFailure.current = undefined;
         applied.current = record.contentRevision; return session;
       }).catch(error => {
         if (current()) {
@@ -166,18 +175,24 @@ function WordContent({ data }: { data: MaterialData }) {
       const session = await load; if (!session || disposed) throw Error('editor-unavailable');
       const current = await session.checkpoint();
       return { name: material.name, mime: material.mime, bytes: current.bytes, editorState: { ...current.session, viewportWidth: viewportWidth.current } };
-    }, apply: async (record, focus = false) => {
+    }, focus: async canFocus => {
+      const session = await load;
+      if (!disposed && canFocus()) await session?.focus();
+    }, apply: async record => {
       const width = wordViewportWidth(record.editorState, record.width);
       const bytes = new Uint8Array(record.bytes), previous = loadedBytes.current;
       const sameBytes = previous && previous.length === bytes.length && previous.every((value, index) => value === bytes[index]);
       const session = sessionRef.current && sameBytes && load ? await load : await begin(record);
       if (width !== viewportWidth.current) { viewportWidth.current = width; onGeometry({ ...geometryRef.current, viewportWidth: width }); }
       const reading = wordReadingState(record.editorState);
-      if (session && reading) await session.restoreSession(reading, { focus });
-      if (session && session === sessionRef.current) { readingZoom.current = (await session.getSession()).zoom; loadedBytes.current = bytes.slice(); applied.current = record.contentRevision; }
+      if (session && reading) await session.restoreSession(reading);
+      if (session && session === sessionRef.current) {
+        readingZoom.current = (await session.getSession()).zoom; loadedBytes.current = bytes.slice(); applied.current = record.contentRevision;
+        clearFailure.current?.(); clearFailure.current = undefined;
+      }
     } };
     binding.current = editor; client.register(material.id, editor);
-    void begin(latest.current.material).catch(error => { if (!disposed && error?.name !== 'AbortError') latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); });
+    void begin(latest.current.material).catch(error => { if (!disposed && error?.name !== 'AbortError') clearFailure.current = latest.current.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); });
     return () => {
       disposed = true; controller?.abort(); sessionRef.current?.destroy(); sessionRef.current = null;
       client.register(material.id, null); binding.current = null; dispatchCanvasGesture(false);
@@ -188,7 +203,7 @@ function WordContent({ data }: { data: MaterialData }) {
     if (data.material.lastContentWriter === data.client.state.clientId && applied.current >= 0) {
       applied.current = data.material.contentRevision; loadedBytes.current = new Uint8Array(data.material.bytes).slice(); return;
     }
-    void binding.current?.apply(data.material).catch(error => { if (error?.name !== 'AbortError') data.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); });
+    void binding.current?.apply(data.material).catch(error => { if (error?.name !== 'AbortError') clearFailure.current = data.report(t('editorFailed', 'The editor could not be opened. The original file is retained.')); });
   }, [data.material.contentRevision, data.material.editorState, data.client.pending(data.material.id)]);
   const presentation = wordPresentation(geometry, data.frame), scale = presentation.scale;
   const activating = data.client.activating(data.material.id);
@@ -206,7 +221,7 @@ function WordContent({ data }: { data: MaterialData }) {
     {(owned ? visible : gates).map((rect, index) => owned
     ? <div key={index} aria-hidden="true" className="nk-canvas-word-region" data-neko-canvas-surface="" style={{ left: presentation.left + rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale }} />
     : <EditGate key={index} data={data} surface style={{ left: receiving.left + rect.x * receiving.scale, top: rect.y * receiving.scale, width: rect.width * receiving.scale, height: rect.height * receiving.scale }} />)}
-    <iframe ref={frame} sandbox="allow-scripts" title={data.material.name} className="nk-canvas-word nodrag nowheel"
+    <iframe ref={frame} sandbox="allow-scripts" tabIndex={owned ? 0 : -1} title={data.material.name} className="nk-canvas-word nodrag nowheel"
       style={{ left: presentation.left, width: presentation.width, height: presentation.height, transform: `scale(${scale})`, transformOrigin: 'top left',
         clipPath: path ? 'path("' + path + '")' : 'inset(50%)', pointerEvents: owned ? 'auto' : 'none' }} /></>;
 }
@@ -216,6 +231,7 @@ function ImageContent({ data }: { data: MaterialData }) {
   const image = useRef<HTMLImageElement>(null);
   const [source, setSource] = useState<{ url: string; revision: number }>(), [decoded, setDecoded] = useState<string>();
   const [fitFailed, setFitFailed] = useState(false), [retry, setRetry] = useState(0);
+  const clearFailure = useRef<() => void>();
   useEffect(() => {
     setDecoded(undefined); setFitFailed(false);
     const value = URL.createObjectURL(new Blob([material.bytes], { type: material.mime }));
@@ -237,12 +253,13 @@ function ImageContent({ data }: { data: MaterialData }) {
         Math.max(1, (bounds?.height || 600) - top - MATERIAL_HEADER_HEIGHT - 24) / element.naturalHeight);
       width = element.naturalWidth * scale; height = element.naturalHeight * scale + MATERIAL_HEADER_HEIGHT;
     }
-    if (Math.abs(width - current.width) < .01 && Math.abs(height - current.height) < .01) { setFitFailed(false); return; }
+    const succeeded = () => { setFitFailed(false); clearFailure.current?.(); clearFailure.current = undefined; };
+    if (Math.abs(width - current.width) < .01 && Math.abs(height - current.height) < .01) { succeeded(); return; }
     let disposed = false;
-    const failed = () => { if (!disposed) { setFitFailed(true); data.report(t('retainFailed', 'Your draft could not be retained. Please retry.')); } };
+    const failed = () => { if (!disposed) { setFitFailed(true); clearFailure.current = data.report(t('retainFailed', 'Your draft could not be retained. Please retry.')); } };
     void data.client.fitLayout(material.id, { width, height }, material.layoutRevision)
       .then(result => { if (!disposed) {
-        if (result.status === 'success') setFitFailed(false);
+        if (result.status === 'success') succeeded();
         else if (result.error !== 'layout_conflict') failed();
       } }).catch(failed);
     return () => { disposed = true; };

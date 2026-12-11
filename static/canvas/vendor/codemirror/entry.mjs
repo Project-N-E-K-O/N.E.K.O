@@ -1,6 +1,6 @@
 import {EditorView, lineNumbers, drawSelection, keymap} from '@codemirror/view';
 import {history, historyField, historyKeymap, defaultKeymap, indentWithTab} from '@codemirror/commands';
-import {EditorState} from '@codemirror/state';
+import {EditorState, Compartment} from '@codemirror/state';
 import {defaultHighlightStyle, syntaxHighlighting, StreamLanguage} from '@codemirror/language';
 import {search, searchKeymap} from '@codemirror/search';
 import {javascript} from '@codemirror/lang-javascript';
@@ -18,10 +18,26 @@ const languages = {
   sql, sh:()=>StreamLanguage.define(shell), bash:()=>StreamLanguage.define(shell),
 };
 class CodeMaterial extends HTMLElement {
+  get readOnly() { return this.hasAttribute('readonly'); }
+  set readOnly(value) {
+    if (!!value === this.readOnly) return;
+    this.toggleAttribute('readonly', !!value); this.configureEditing();
+  }
+  configureEditing() {
+    if (this.view) this.view.dispatch({effects:this.editing.reconfigure(this.editingExtensions())});
+  }
+  editingExtensions() {
+    return [
+      EditorState.readOnly.of(this.readOnly), EditorView.editable.of(!this.readOnly),
+    ];
+  }
+  focusEditor() { this.view?.focus(); }
   connectedCallback() {
     const source = this.querySelector('textarea');
     if (!source || this.view) return;
-    const language = languages[this.dataset.lang?.toLowerCase()];
+    const extension = this.dataset.lang?.toLowerCase();
+    const language = Object.hasOwn(languages, extension) ? languages[extension] : undefined;
+    this.editing = new Compartment();
     this.extensions = [
         lineNumbers(), drawSelection(), history(), search(),
         keymap.of([indentWithTab,...searchKeymap,...historyKeymap,...defaultKeymap]),
@@ -38,7 +54,7 @@ class CodeMaterial extends HTMLElement {
         }),
       ];
     this.view = new EditorView({
-      parent:this, doc:source.value, extensions:this.extensions,
+      parent:this, doc:source.value, extensions:[...this.extensions,this.editing.of(this.editingExtensions())],
     });
     this.scrolled = () => {
       const quiet=this.restoredScroll;
@@ -58,7 +74,7 @@ class CodeMaterial extends HTMLElement {
     if (!this.view || session?.version!==1 || typeof session.state?.doc!=='string')
       throw new Error('Invalid code editor session');
     const json={...session.state,selection:session.state.selection || {ranges:[{anchor:0,head:0}],main:0}};
-    const state=EditorState.fromJSON(json,{extensions:this.extensions},{history:historyField});
+    const state=EditorState.fromJSON(json,{extensions:[...this.extensions,this.editing.of(this.editingExtensions())]},{history:historyField});
     this.applyingSession=true;
     try {
       this.view.setState(state);
