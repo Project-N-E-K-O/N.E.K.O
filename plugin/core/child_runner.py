@@ -1834,6 +1834,69 @@ def _plugin_process_runner(
 
 
 
+def _standby_shell_runner(child_conn: Any, stop_event: Any) -> None:
+    """Pre-warmed clean child subprocess waiting for one ``BIND_PLUGIN`` command.
+
+    Runs inside ``plugin.core.child_runner`` so spawned processes pre-import the
+    slimmed plugin runtime without loading any host-only modules, plugin code,
+    or credentials until claimed.
+    """
+    bind_msg: dict[str, Any] | None = None
+    try:
+        child_conn.send({"type": "STANDBY_READY", "pid": os.getpid()})
+        while stop_event is None or not stop_event.is_set():
+            if not child_conn.poll(0.2):
+                continue
+            try:
+                msg = child_conn.recv()
+            except (EOFError, OSError):
+                return
+            if not isinstance(msg, dict):
+                return
+            msg_type = msg.get("type")
+            if msg_type == "STOP":
+                return
+            if msg_type == "BIND_PLUGIN":
+                bind_msg = msg
+                child_conn.send({"type": "BIND_ACK"})
+                break
+            return
+    except (EOFError, OSError, KeyboardInterrupt):
+        return
+    finally:
+        try:
+            child_conn.close()
+        except Exception:
+            pass
+
+    if bind_msg is None:
+        return
+
+    neko_env = bind_msg.get("neko_env")
+    if isinstance(neko_env, dict):
+        for key in list(os.environ):
+            if key.startswith("NEKO_") and key not in neko_env:
+                os.environ.pop(key, None)
+        for key, value in neko_env.items():
+            if isinstance(key, str) and key.startswith("NEKO_") and isinstance(value, str):
+                os.environ[key] = value
+
+    _plugin_process_runner(
+        str(bind_msg["plugin_id"]),
+        str(bind_msg["entry_point"]),
+        Path(str(bind_msg["config_path"])),
+        str(bind_msg["downlink_endpoint"]),
+        str(bind_msg["uplink_endpoint"]),
+        str(bind_msg.get("uplink_token") or ""),
+        stop_event,
+        dict(bind_msg.get("startup_options") or {}),
+        message_uplink_endpoint=str(bind_msg["message_uplink_endpoint"]),
+        image_uplink_endpoint=bind_msg.get("image_uplink_endpoint"),
+        model_gateway_options=dict(bind_msg.get("model_gateway_options") or {}),
+        service_options=dict(bind_msg.get("service_options") or {}),
+    )
+
+
 _ORIGINAL_HOST_BINDINGS.update({
     "__file__": __file__,
     "ChildTransport": ChildTransport,

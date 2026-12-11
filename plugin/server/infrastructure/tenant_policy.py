@@ -30,9 +30,12 @@ from plugin.core.tenant_policy_types import (
     ENV_SHARED_HOST_ENABLED,
     ENV_TENANT_POLICY_PATH,
     MARKET_SHARED_POOL_ID,
+    MAX_IDLE_FREEZE_SECONDS,
+    MIN_IDLE_FREEZE_SECONDS,
     POLICY_SCHEMA_VERSION,
     SHARED_MODE,
     WATCHDOG_THRESHOLDS,
+    ActivationMode,
     DemotionReasonCode,
     FaultEventCode,
     MarketReputationProvider,
@@ -42,6 +45,7 @@ from plugin.core.tenant_policy_types import (
     PluginAssignmentOverride,
     PoolPolicy,
     ReputationTier,
+    TargetActivationMode,
     TargetIsolationMode,
     TenantPolicySnapshot,
     WatchdogDemotionRecord,
@@ -52,10 +56,12 @@ from plugin.core.tenant_policy_types import (
     _POOL_ID_RE,
     _RESERVED_POOL_IDS,
     _SAFE_ENUM_RE,
+    _VALID_ACTIVATION_MODES,
     _VALID_DEMOTION_REASONS,
     _VALID_FAULT_EVENT_CODES,
     _VALID_REPUTATION_TIERS,
     _VALID_SENSITIVITIES,
+    _VALID_TARGET_ACTIVATION_MODES,
     _VALID_TARGET_MODES,
     _default_pools,
     _utc_now_iso,
@@ -575,6 +581,8 @@ class TenantPolicyStore:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
+        activation_mode: TargetActivationMode = "auto",
+        idle_freeze_seconds: int | None = None,
         lock_deadline: Any = _UNSET_DEADLINE,
     ) -> PluginAssignmentOverride | None:
         pid = str(plugin_id or "").strip()
@@ -582,10 +590,33 @@ class TenantPolicyStore:
             raise ValueError("plugin_id must be non-empty")
         if target_mode not in _VALID_TARGET_MODES:
             raise ValueError(f"invalid target_mode: {target_mode}")
+        norm_activation = str(activation_mode or "auto").strip().lower()
+        if norm_activation not in _VALID_TARGET_ACTIVATION_MODES:
+            raise ValueError(f"invalid activation_mode: {activation_mode}")
+        resolved_idle: int | None = None
+        if idle_freeze_seconds is not None:
+            if isinstance(idle_freeze_seconds, bool) or not isinstance(idle_freeze_seconds, int):
+                raise ValueError(
+                    f"idle_freeze_seconds must be 0 or an integer between "
+                    f"{MIN_IDLE_FREEZE_SECONDS} and {MAX_IDLE_FREEZE_SECONDS}"
+                )
+            if idle_freeze_seconds != 0 and not (
+                MIN_IDLE_FREEZE_SECONDS <= idle_freeze_seconds <= MAX_IDLE_FREEZE_SECONDS
+            ):
+                raise ValueError(
+                    f"idle_freeze_seconds must be 0 or an integer between "
+                    f"{MIN_IDLE_FREEZE_SECONDS} and {MAX_IDLE_FREEZE_SECONDS}"
+                )
+            resolved_idle = idle_freeze_seconds
         deadline = _resolve_lock_deadline(lock_deadline)
         with self._acquire_policy_lock(deadline):
             def _mut(snap: TenantPolicySnapshot) -> PluginAssignmentOverride | None:
-                if target_mode == "auto" and not lock_assignment:
+                if (
+                    target_mode == "auto"
+                    and not lock_assignment
+                    and norm_activation == "auto"
+                    and resolved_idle is None
+                ):
                     snap.user_overrides.pop(pid, None)
                     return None
                 resolved_pool: str | None = None
@@ -600,6 +631,8 @@ class TenantPolicyStore:
                     target_mode=target_mode,
                     pool_id=resolved_pool,
                     lock_assignment=bool(lock_assignment),
+                    activation_mode=norm_activation,  # type: ignore[arg-type]
+                    idle_freeze_seconds=resolved_idle,
                 )
                 snap.user_overrides[pid] = override
                 return override
@@ -613,6 +646,8 @@ class TenantPolicyStore:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
+        activation_mode: TargetActivationMode = "auto",
+        idle_freeze_seconds: int | None = None,
         lock_deadline: Any = _UNSET_DEADLINE,
     ) -> PluginAssignmentOverride | None:
         return await self._run_with_deadline(
@@ -621,6 +656,8 @@ class TenantPolicyStore:
             target_mode=target_mode,
             pool_id=pool_id,
             lock_assignment=lock_assignment,
+            activation_mode=activation_mode,
+            idle_freeze_seconds=idle_freeze_seconds,
             lock_deadline=lock_deadline,
         )
 

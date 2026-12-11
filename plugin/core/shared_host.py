@@ -268,7 +268,6 @@ class SharedPluginHost(PluginHostBase):
         self._local_resources_cleaned: bool = False
         self._crashed_exitcode: int | None = None
         self._loaded_at: float | None = None
-        self._in_flight_count: int = 0
         self._shutdown_task: asyncio.Task[Any] | None = None
         self._unreported_exit_unload_task: asyncio.Task[Any] | None = None
 
@@ -521,6 +520,7 @@ class SharedPluginHost(PluginHostBase):
                         self.plugin_id, "startup", f"Shared plugin '{self.plugin_id}' exited before startup completed"
                     )
                 self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
+                self.mark_activity()
             return startup_result
         except (PoolCapacityFullError, PoolUnavailableError):
             await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT, unload_remote=False)
@@ -761,13 +761,11 @@ class SharedPluginHost(PluginHostBase):
     ) -> Any:
         if self._state in (_HostState.STOPPING, _HostState.STOPPED):
             raise RuntimeError(f"Plugin '{self.plugin_id}' is shutting down")
-        with self._state_lock:
-            self._in_flight_count += 1
+        self._begin_activity()
         try:
             return await self.comm_manager.trigger(entry_id, args, timeout)
         finally:
-            with self._state_lock:
-                self._in_flight_count = max(0, self._in_flight_count - 1)
+            self._end_activity()
 
     async def trigger_custom_event(
         self,
@@ -778,13 +776,11 @@ class SharedPluginHost(PluginHostBase):
     ) -> Any:
         if self._state in (_HostState.STOPPING, _HostState.STOPPED):
             raise RuntimeError(f"Plugin '{self.plugin_id}' is shutting down")
-        with self._state_lock:
-            self._in_flight_count += 1
+        self._begin_activity()
         try:
             return await self.comm_manager.trigger_custom_event(event_type, event_id, args, timeout)
         finally:
-            with self._state_lock:
-                self._in_flight_count = max(0, self._in_flight_count - 1)
+            self._end_activity()
 
     async def freeze(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> dict[str, Any]:
         result = await self.comm_manager.send_freeze_command(timeout=timeout)

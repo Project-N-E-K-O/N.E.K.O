@@ -1294,6 +1294,11 @@ class PluginLifecycleService:
                         True,
                         runtime_state_changed=False,
                     )
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                get_lazy_activation_service().clear_manually_stopped(current_plugin_id)
                 _emit_lifecycle_event(event_type="plugin_start_skipped", plugin_id=current_plugin_id)
                 return {
                     "success": True,
@@ -1890,6 +1895,14 @@ class PluginLifecycleService:
             if not permission_push_service.push_soon(current_plugin_id):
                 await push_permissions(current_plugin_id, host_obj)
 
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+
+            lazy_service = get_lazy_activation_service()
+            lazy_service.clear_manually_stopped(current_plugin_id)
+            lazy_service.cancel_scheduled_wake(current_plugin_id)
+
             _emit_lifecycle_event(event_type="plugin_started", plugin_id=current_plugin_id)
             response: dict[str, object] = {
                 "success": True,
@@ -2236,6 +2249,11 @@ class PluginLifecycleService:
                     type(exc).__name__,
                     str(exc),
                 )
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+
+            get_lazy_activation_service().mark_manually_stopped(plugin_id)
             _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
             response: dict[str, object] = {
                 "success": True,

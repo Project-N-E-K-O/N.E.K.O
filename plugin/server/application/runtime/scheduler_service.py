@@ -27,6 +27,7 @@ from plugin.server.application.runtime.tenant_planner import (
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.domain.operation_wait import PluginOperationBusy, _wait_deadline
 from plugin.server.infrastructure.tenant_policy import (
+    TargetActivationMode,
     TargetIsolationMode,
     TenantPolicyStore,
     WatchdogSensitivity,
@@ -346,6 +347,15 @@ class RuntimeSchedulerService:
             )
 
         def _evaluate_all_sync() -> list[dict[str, Any]]:
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+            from plugin.server.infrastructure.autostart_approvals import (
+                get_autostart_pending_snapshot,
+            )
+
+            lazy_service = get_lazy_activation_service()
+            autostart_pending = get_autostart_pending_snapshot()
             rows: list[dict[str, Any]] = []
             for pid in sorted(plugins_map):
                 row_counts = {
@@ -367,6 +377,13 @@ class RuntimeSchedulerService:
                     if isinstance(running_pool_id, str) and running_pool_id.strip()
                     else self.shared_manager.get_tenant_profile(pid)
                 )
+                lazy_info = lazy_service.get_plugin_telemetry(
+                    pid,
+                    plugins_map[pid],
+                    host=host,
+                    policy_snapshot=snap,
+                    autostart_pending_ids=autostart_pending,
+                )
                 info.update(
                     {
                         "running": running,
@@ -377,6 +394,7 @@ class RuntimeSchedulerService:
                         "startup_ms": getattr(host, "last_startup_ms", None) if running else None,
                         "user_override": override.to_dict() if override is not None else None,
                         "watchdog_profile": watchdog_profile,
+                        "lazy_activation": lazy_info,
                     }
                 )
                 rows.append(info)
@@ -384,6 +402,13 @@ class RuntimeSchedulerService:
 
         plugin_rows = await asyncio.to_thread(_evaluate_all_sync)
         effective_enabled = await self._resolve_effective_shared_host_enabled(snap)
+        standby_pool_snapshot: dict[str, Any] = {}
+        try:
+            from plugin.core.standby_pool import get_standby_shell_pool
+
+            standby_pool_snapshot = get_standby_shell_pool().snapshot()
+        except Exception:
+            standby_pool_snapshot = {}
         return {
             "shared_host_enabled": effective_enabled,
             "policy_shared_host_enabled": snap.shared_host_enabled,
@@ -392,6 +417,7 @@ class RuntimeSchedulerService:
             "global": metrics_payload.get("global", {}),
             "processes": processes,
             "pools": pools_view,
+            "standby_pool": standby_pool_snapshot,
             "plugins": plugin_rows,
             "watchdog_demotions": {
                 pid: rec.to_dict() for pid, rec in sorted(snap.watchdog_demotions.items())
@@ -613,6 +639,8 @@ class RuntimeSchedulerService:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
+        activation_mode: TargetActivationMode = "auto",
+        idle_freeze_seconds: int | None = None,
         apply_now: bool = False,
     ) -> dict[str, Any]:
         meta = await asyncio.to_thread(_get_plugin_meta_sync, plugin_id)
@@ -651,6 +679,8 @@ class RuntimeSchedulerService:
                 target_mode=target_mode,
                 pool_id=pool_id,
                 lock_assignment=lock_assignment,
+                activation_mode=activation_mode,
+                idle_freeze_seconds=idle_freeze_seconds,
             )
         except KeyError as exc:
             raise ServerDomainError(

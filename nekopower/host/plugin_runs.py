@@ -379,8 +379,12 @@ class PluginCatalog:
             return list(self._all)
 
     async def plugins(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
-        """Return the running plugins, which are the ones that can be called."""
-        return [plugin for plugin in await self.installed(force_refresh=force_refresh) if plugin.get("status") == "running"]
+        """Return the running or standby plugins, which are the ones that can be called."""
+        return [
+            plugin
+            for plugin in await self.installed(force_refresh=force_refresh)
+            if plugin.get("status") in {"running", "standby"}
+        ]
 
 
 # ---------------------------------------------------------------------------

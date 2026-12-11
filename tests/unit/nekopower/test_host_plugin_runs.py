@@ -545,3 +545,28 @@ async def test_a_run_created_after_its_caller_went_away_stays_known_until_its_ca
     assert asked == 1
     assert server.cancelled == [("weather", run.run_id)]
     assert runner.active_runs("c1") == []
+
+
+async def test_catalog_and_capability_summary_include_standby_plugins_and_exclude_stopped(server):
+    from nekopower.host.capabilities import CapabilityRegistry
+
+    server.catalog = [
+        plugin("running_tool", "Running tool", [entry("go", "Go")], status="running"),
+        plugin("standby_tool", "Standby tool", [entry("wake", "Wake")], status="standby"),
+        plugin("standby_passive", "Passive standby", [entry("bg", "Bg")], status="standby", passive=True),
+        plugin("stopped_tool", "Stopped tool", [entry("off", "Off")], status="stopped"),
+        plugin("broken_tool", "Broken tool", [entry("err", "Err")], status="load_failed"),
+    ]
+    catalog = PluginCatalog(base_url=PLUGIN_SERVER_URL, client_factory=server.client)
+    callable_ids = [item["id"] for item in await catalog.plugins()]
+    assert callable_ids == ["running_tool", "standby_tool", "standby_passive"]
+
+    registry = CapabilityRegistry(catalog, plugins_enabled=lambda: True)
+    routable_ids = [item["id"] for item in await registry.plugins()]
+    assert routable_ids == ["running_tool", "standby_tool"]
+
+    summary = await registry.summary()
+    assert summary.installed == 5
+    assert summary.running == 1
+    assert summary.routable == 2
+

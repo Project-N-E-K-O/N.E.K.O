@@ -562,6 +562,31 @@ class PluginCommunicationResourceManager:
             event_type=event_type, event_id=event_id, call_link=call_link,
         )
 
+    async def send_can_freeze_command(self, timeout: float = 5.0) -> Dict[str, Any]:
+        return await self._run_on_owner_loop(self._send_can_freeze_command_local(timeout))
+
+    async def _send_can_freeze_command_local(self, timeout: float = 5.0) -> Dict[str, Any]:
+        req_id = str(uuid.uuid4())
+        try:
+            result = await self._send_command_and_wait_local(
+                req_id,
+                {"type": "CAN_FREEZE", "req_id": req_id, "timeout": float(timeout)},
+                timeout,
+                "can_freeze",
+            )
+        except Exception as e:
+            return {"allow": False, "reason": str(e) or type(e).__name__, "wake_at": None}
+        if isinstance(result, dict):
+            if "allow" in result:
+                return result
+            nested = result.get("data")
+            if isinstance(nested, dict) and "allow" in nested:
+                return nested
+            return result
+        if isinstance(result, bool):
+            return {"allow": result, "reason": None, "wake_at": None}
+        return {"allow": False, "reason": "invalid can_freeze reply", "wake_at": None}
+
     async def send_freeze_command(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> Dict[str, Any]:
         return await self._run_on_owner_loop(self._send_freeze_command_local(timeout))
 

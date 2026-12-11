@@ -699,6 +699,70 @@ class TenantCommandKernel:
                 self.logger.info("{} Cancel sent for run_id={}", self._log_prefix, run_id)
             return True
 
+        if msg_type == "CAN_FREEZE":
+            req_id = msg.get("req_id", "unknown")
+            raw_timeout = msg.get("timeout", 5.0)
+            try:
+                probe_timeout = max(0.2, min(float(raw_timeout), 30.0))
+            except (TypeError, ValueError):
+                probe_timeout = 5.0
+            decision: dict[str, Any] = {
+                "allow": True,
+                "reason": None,
+                "wake_at": None,
+            }
+            can_freeze_fn = self.events_by_type.get("lifecycle", {}).get("can_freeze")
+            if can_freeze_fn is not None:
+                try:
+                    with self._exec_scope():
+                        with self.ctx._handler_scope("lifecycle.can_freeze"):
+                            with self._sync_scope("lifecycle.can_freeze"):
+                                res = can_freeze_fn()
+                            if inspect.isawaitable(res):
+                                res = await asyncio.wait_for(
+                                    self._run_with_downlink_fn(res, "lifecycle.can_freeze"),
+                                    timeout=probe_timeout,
+                                )
+                    if res is None:
+                        decision["allow"] = True
+                    elif isinstance(res, bool):
+                        decision["allow"] = res
+                    elif isinstance(res, Mapping):
+                        allow_val = res.get("allow", True)
+                        if not isinstance(allow_val, bool):
+                            decision["allow"] = False
+                            decision["reason"] = "invalid can_freeze allow value"
+                        else:
+                            decision["allow"] = allow_val
+                            raw_reason = res.get("reason")
+                            if isinstance(raw_reason, str) and raw_reason.strip():
+                                decision["reason"] = raw_reason.strip()[:240]
+                            raw_wake = res.get("wake_at")
+                            if isinstance(raw_wake, str) and raw_wake.strip():
+                                decision["wake_at"] = raw_wake.strip()
+                    else:
+                        decision["allow"] = False
+                        decision["reason"] = "invalid can_freeze return type"
+                except asyncio.TimeoutError:
+                    decision["allow"] = False
+                    decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
+                except Exception as exc:
+                    self.logger.warning("{} lifecycle.can_freeze failed: {}", self._log_prefix, exc)
+                    decision["allow"] = False
+                    decision["reason"] = str(exc)[:240] or type(exc).__name__
+            await self._send_reply(
+                {
+                    "req_id": req_id,
+                    "success": True,
+                    "data": decision,
+                    "error": None,
+                },
+                label="CAN_FREEZE",
+                use_thread=self._send_control_response_via_thread,
+                executor=self._control_reply_executor,
+            )
+            return True
+
         if msg_type == "FREEZE":
             req_id = msg.get("req_id", "unknown")
             self.logger.info("{} FREEZE req_id={}", self._log_prefix, req_id)

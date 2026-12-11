@@ -58,6 +58,8 @@ class AssignmentRequest(BaseModel):
     target_mode: Literal["auto", "shared", "dedicated"]
     pool_id: Optional[str] = Field(default=None, max_length=64)
     lock_assignment: StrictBool = False
+    activation_mode: Literal["auto", "always", "on_demand"] = "auto"
+    idle_freeze_seconds: Optional[int] = Field(default=None, ge=0, le=86400)
     apply_now: StrictBool = False
 
 
@@ -167,6 +169,8 @@ async def set_plugin_assignment(plugin_id: str, body: AssignmentRequest) -> dict
                 target_mode=body.target_mode,
                 pool_id=body.pool_id,
                 lock_assignment=body.lock_assignment,
+                activation_mode=body.activation_mode,
+                idle_freeze_seconds=body.idle_freeze_seconds,
                 apply_now=body.apply_now,
             )
     except PluginOperationBusy:

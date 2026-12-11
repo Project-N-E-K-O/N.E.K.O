@@ -816,6 +816,49 @@ async def _execute_run(
             _emit_runs("change", term)
 
 
+def has_active_runs_for_plugin(plugin_id: str) -> bool:
+    """Return True if any non-terminal run task is active for ``plugin_id``."""
+    for run_id, task in list(_active_run_tasks.items()):
+        if task.done():
+            continue
+        rec = _run_store.get(run_id)
+        if rec is not None and rec.plugin_id == plugin_id and rec.status not in TERMINAL_STATUSES:
+            return True
+    return False
+
+
+def _resolve_run_guard_budget(
+    args: Dict[str, Any],
+    *,
+    plugin_id: str,
+    entry_id: str,
+) -> tuple[float | None, float]:
+    """Resolve ``(entry_timeout, standby_wake_headroom)`` in one thread hop."""
+    timeout = _resolve_run_execution_timeout(
+        args,
+        plugin_id=plugin_id,
+        entry_id=entry_id,
+    )
+    if timeout is None or timeout <= 0:
+        return timeout, 0.0
+    hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=0.5)
+    host_obj = hosts_snapshot.get(plugin_id) if isinstance(hosts_snapshot, dict) else None
+    if host_obj is not None:
+        try:
+            if hasattr(host_obj, "is_alive") and host_obj.is_alive():
+                return timeout, 0.0
+        except Exception:
+            pass
+    from plugin.server.application.runtime.lazy_activation_service import (
+        DEFAULT_WAKE_TIMEOUT_SECONDS,
+        get_lazy_activation_service,
+    )
+
+    if get_lazy_activation_service().is_standby_sync(plugin_id):
+        return timeout, DEFAULT_WAKE_TIMEOUT_SECONDS
+    return timeout, 0.0
+
+
 async def _execute_run_guarded(
     run_id: str,
     *,
@@ -826,14 +869,14 @@ async def _execute_run_guarded(
     client_host: Optional[str],
 ) -> None:
     """Wrap ``_execute_run`` with a timeout guard."""
-    timeout = await asyncio.to_thread(
-        _resolve_run_execution_timeout,
+    timeout, wake_headroom = await asyncio.to_thread(
+        _resolve_run_guard_budget,
         args,
         plugin_id=plugin_id,
         entry_id=entry_id,
     )
     guard_timeout = (
-        timeout + _RUN_GUARD_TIMEOUT_GRACE_SECONDS
+        timeout + _RUN_GUARD_TIMEOUT_GRACE_SECONDS + wake_headroom
         if timeout is not None and timeout > 0
         else None
     )

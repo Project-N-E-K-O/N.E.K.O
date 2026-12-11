@@ -967,6 +967,8 @@ def _build_discovery_payload(
     payload["entry_point"] = ctx.entry
     payload["runtime_enabled"] = bool(ctx.enabled)
     payload["runtime_auto_start"] = bool(ctx.auto_start)
+    payload["runtime_activation"] = str(getattr(ctx, "activation", "always") or "always")
+    payload["runtime_idle_freeze_seconds"] = getattr(ctx, "idle_freeze_seconds", None)
     payload["entries_preview"] = entries_preview
     payload["plugin_type"] = plugin_type
     if plugin_type == "adapter":
@@ -1488,7 +1490,19 @@ def _move_autostart_gate_to_runtime_id(
 
 
 def _get_autostart_plugin_ids_sync() -> list[str]:
-    candidates: set[str] = set()
+    from plugin.server.application.runtime.lazy_activation_service import (
+        get_lazy_activation_service,
+    )
+    from plugin.server.infrastructure.tenant_policy import get_tenant_policy_store
+
+    lazy_service = get_lazy_activation_service()
+    try:
+        policy_snapshot = get_tenant_policy_store().policy_snapshot()
+    except Exception:
+        policy_snapshot = None
+
+    all_eligible: dict[str, dict[str, Any]] = {}
+    deferred_ids: set[str] = set()
     with state.acquire_plugins_read_lock():
         for plugin_id, raw_meta in state.plugins.items():
             if not isinstance(plugin_id, str) or not isinstance(raw_meta, dict):
@@ -1508,7 +1522,31 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                 # Newly installed plugins must also be approved before autostart;
                 # existing enabled plugins without a pending record remain approved.
                 continue
-            candidates.add(plugin_id)
+            all_eligible[plugin_id] = dict(raw_meta)
+            if lazy_service.should_defer_autostart_sync(
+                plugin_id,
+                raw_meta,
+                policy_snapshot=policy_snapshot,
+            ):
+                deferred_ids.add(plugin_id)
+
+    candidates = set(all_eligible) - deferred_ids
+    # Keep any on-demand dependency provider in eager autostart when an eager
+    # plugin depends on it, so dependency checks never fail during startup.
+    if deferred_ids and candidates:
+        frontier = list(candidates)
+        while frontier:
+            cur_id = frontier.pop()
+            deps = all_eligible.get(cur_id, {}).get("dependencies")
+            if not isinstance(deps, list):
+                continue
+            for dep in deps:
+                dep_id = dep.get("id") if isinstance(dep, Mapping) else getattr(dep, "id", None)
+                if isinstance(dep_id, str) and dep_id in deferred_ids:
+                    deferred_ids.remove(dep_id)
+                    candidates.add(dep_id)
+                    frontier.append(dep_id)
+
     return _build_ordered_plugin_ids_sync(candidates)
 
 

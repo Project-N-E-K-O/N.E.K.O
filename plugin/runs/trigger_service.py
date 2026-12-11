@@ -202,11 +202,14 @@ def _enqueue_trigger_event(event: Mapping[str, object]) -> None:
 
 
 def _resolve_host(
-    plugin_id: str, trace_id: str
+    plugin_id: str,
+    trace_id: str,
+    *,
+    force_refresh: bool = False,
 ) -> tuple[TriggerHostContract | None, dict[str, object] | None]:
     try:
-        plugins_snapshot = state.get_plugins_snapshot_cached(timeout=1.0)
-        hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=1.0)
+        plugins_snapshot = state.get_plugins_snapshot_cached(timeout=1.0, force=force_refresh)
+        hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=1.0, force=force_refresh)
     except (
         RuntimeError,
         OSError,
@@ -338,8 +341,9 @@ def resolve_entry_execution_timeout(
     entry_id: str,
     default_timeout: float | None,
 ) -> float | None:
-    """Resolve per-entry timeout from the cached event-handlers snapshot."""
+    """Resolve per-entry timeout from live handlers or static ``entries_preview``."""
     resolved_timeout: float | None = default_timeout
+    found_handler = False
     try:
         handlers_snapshot = state.get_event_handlers_snapshot_cached(timeout=1.0)
         prefix_dot = f"{plugin_id}."
@@ -358,7 +362,20 @@ def resolve_entry_execution_timeout(
             if getattr(meta, "id", None) != entry_id:
                 continue
             resolved_timeout = resolve_entry_timeout(meta, resolved_timeout)
+            found_handler = True
             break
+        if not found_handler:
+            plugins_snapshot = state.get_plugins_snapshot_cached(timeout=1.0)
+            plugin_meta = plugins_snapshot.get(plugin_id) if isinstance(plugins_snapshot, Mapping) else None
+            preview = plugin_meta.get("entries_preview") if isinstance(plugin_meta, Mapping) else None
+            if isinstance(preview, list):
+                for item in preview:
+                    if not isinstance(item, Mapping) or item.get("id") != entry_id:
+                        continue
+                    raw_t = item.get("timeout")
+                    if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool) and raw_t > 0:
+                        resolved_timeout = float(raw_t)
+                    break
     except (
         RuntimeError,
         OSError,
@@ -544,6 +561,44 @@ async def trigger_plugin(
     )
 
     host, resolve_error = _resolve_host(plugin_id, trace_id)
+    if resolve_error is not None:
+        top_code = resolve_error.get("code") if isinstance(resolve_error, Mapping) else None
+        err_obj = resolve_error.get("error") if isinstance(resolve_error, Mapping) else None
+        err_code = err_obj.get("code") if isinstance(err_obj, Mapping) else None
+        if top_code == ErrorCode.NOT_READY.value or err_code == ErrorCode.NOT_READY.name:
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+
+            lazy_service = get_lazy_activation_service()
+            if await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id):
+                try:
+                    await lazy_service.ensure_awake(plugin_id, reason="trigger")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to wake standby plugin '{}' for entry '{}': {}",
+                        plugin_id,
+                        entry_id,
+                        exc,
+                    )
+                    return TriggerResult(
+                        success=False,
+                        plugin_id=plugin_id,
+                        entry_id=entry_id,
+                        args=redacted_args,
+                        plugin_response=fail(
+                            ErrorCode.NOT_READY,
+                            f"Failed to wake standby plugin '{plugin_id}': {exc}",
+                            details={"wake_error": str(exc) or type(exc).__name__},
+                            retriable=True,
+                            trace_id=trace_id,
+                        ),
+                        received_at=received_at,
+                    )
+                host, resolve_error = _resolve_host(plugin_id, trace_id, force_refresh=True)
+
     if resolve_error is not None:
         return TriggerResult(
             success=False,
