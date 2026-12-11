@@ -719,31 +719,100 @@ def _resolve_hosted_tsx_relative_dependency(root: Path, from_path: Path, specifi
 
 # Over-approximate collector for the relative modules a hosted TSX file may
 # import. It deliberately does not parse JS/TSX: any quoted `./` / `../` string
-# right after `from`, `import` or `require(` (whitespace and comments allowed in
-# between) is collected, even inside comments or strings. Sending an extra file
-# is harmless because the frontend links only the modules its Sucrase-based
-# analysis (hostedTsxModule.mjs) finds really imported; it is also the side that
-# reports missing files, cycles and unsupported syntax, with file:line:column.
-# What stays here are the safety limits: candidates must resolve inside the
-# plugin root (`_resolve_hosted_tsx_relative_dependency`), and the payload is
-# capped at `_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`.
+# right after `from`, `import` or `require (` (whitespace, U+FEFF and comments
+# allowed in between) is collected, even inside comments or strings. Sending an
+# extra file is harmless because the frontend links only the modules its
+# Sucrase-based analysis (hostedTsxModule.mjs) finds really imported; it is also
+# the side that reports missing files, cycles and unsupported syntax, with
+# file:line:column. What stays here are the safety limits: candidates must
+# resolve inside the plugin root (`_resolve_hosted_tsx_relative_dependency`),
+# and the payload is capped at `_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`.
 #
-# The separator alternation only has single-character or self-delimiting
-# branches (one whitespace char, an unrolled `/* ... */`, a `// ...` line), so
-# matching stays linear on adversarial input.
-_HOSTED_RELATIVE_SPECIFIER_RE = re.compile(
-    r"""(?:\bfrom|\bimport|\brequire\s*\()"""
-    r"""(?:\s|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//[^\n]*(?:\n|$))*"""
-    r"""(["'])(\.\.?/[^"'\r\n]*)\1"""
-)
+# Cost stays linear on adversarial input: every separator character (whitespace
+# or comment) is scanned at most once, because a keyword that falls inside an
+# already-skipped separator region (i.e. inside a comment) is not retried; the
+# quoted string after a keyword is located with `str.find` and capped in length.
+# Reading a candidate string never advances the scan, so a fake `import '...` in
+# a template or string cannot swallow a real import later on the same line.
+_HOSTED_SPECIFIER_KEYWORD_RE = re.compile(r"\b(?:from|import|require)\b")
+_HOSTED_SPECIFIER_MAX_LENGTH = 1024
+_HOSTED_BOM = chr(0xFEFF)
+_HOSTED_BACKSLASH = chr(92)
+
+
+def _hosted_skip_separators(source: str, index: int) -> int:
+    """Skip whitespace (including U+FEFF) and `/* */` / `//` comments."""
+    length = len(source)
+    while index < length:
+        char = source[index]
+        if char.isspace() or char == _HOSTED_BOM:
+            index += 1
+        elif source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            index = length if end < 0 else end + 2
+        elif source.startswith("//", index):
+            end = source.find("\n", index + 2)
+            index = length if end < 0 else end + 1
+        else:
+            break
+    return index
+
+
+def _hosted_read_quoted_specifier(source: str, index: int) -> str | None:
+    """The string literal starting at `index`, closed by the same quote it opens with."""
+    if index >= len(source) or source[index] not in {"'", '"'}:
+        return None
+    quote = source[index]
+    start = index + 1
+    limit = min(len(source), start + _HOSTED_SPECIFIER_MAX_LENGTH)
+    end = source.find(quote, start, limit)
+    while end > start and source[end - 1] == _HOSTED_BACKSLASH:
+        # An escaped quote: count the backslashes to see whether it is real.
+        backslashes = 0
+        probe = end - 1
+        while probe >= start and source[probe] == _HOSTED_BACKSLASH:
+            backslashes += 1
+            probe -= 1
+        if backslashes % 2 == 0:
+            break
+        end = source.find(quote, end + 1, limit)
+    if end < 0:
+        return None
+    raw = source[start:end]
+    if "\n" in raw or "\r" in raw:
+        return None
+    if _HOSTED_BACKSLASH not in raw:
+        return raw
+    unescaped: list[str] = []
+    cursor = 0
+    while cursor < len(raw):
+        if raw[cursor] == _HOSTED_BACKSLASH and cursor + 1 < len(raw):
+            unescaped.append(raw[cursor + 1])
+            cursor += 2
+            continue
+        unescaped.append(raw[cursor])
+        cursor += 1
+    return "".join(unescaped)
 
 
 def _hosted_relative_specifier_candidates(source: str) -> list[str]:
     """Relative specifiers a hosted module may import, in first-seen order (a superset)."""
     candidates: list[str] = []
     seen: set[str] = set()
-    for match in _HOSTED_RELATIVE_SPECIFIER_RE.finditer(source):
-        specifier = match.group(2)
+    scanned_until = 0
+    for match in _HOSTED_SPECIFIER_KEYWORD_RE.finditer(source):
+        if match.start() < scanned_until:
+            continue  # inside a comment that an earlier keyword already skipped
+        cursor = _hosted_skip_separators(source, match.end())
+        scanned_until = cursor
+        if match.group() == "require":
+            if not source.startswith("(", cursor):
+                continue
+            cursor = _hosted_skip_separators(source, cursor + 1)
+            scanned_until = cursor
+        specifier = _hosted_read_quoted_specifier(source, cursor)
+        if specifier is None or not specifier.startswith(("./", "../")):
+            continue
         if specifier not in seen:
             seen.add(specifier)
             candidates.append(specifier)
@@ -767,11 +836,12 @@ def _load_hosted_tsx_dependencies_sync(
 ) -> list[dict[str, str]]:
     """Read every plugin file the entry may import, transitively (a superset).
 
-    Unresolvable specifiers are skipped, and an import back to an already
-    collected file (including the entry itself) simply stops there: the
-    frontend reports missing dependencies and real cycles with their location.
-    Only the safety limits raise here: files outside the plugin root are never
-    read, and the dependency payload is capped by file count and total bytes.
+    Unresolvable specifiers and unreadable candidate files (I/O or UTF-8 errors)
+    are skipped, and an import back to an already collected file (including the
+    entry itself) simply stops there: the frontend reports missing dependencies
+    and real cycles with their location. Only the safety limits raise here:
+    files outside the plugin root are never read, and the dependency payload is
+    capped by file count and total bytes.
     """
     root = _plugin_root_from_meta(plugin_meta)
     if root is None:
@@ -786,51 +856,52 @@ def _load_hosted_tsx_dependencies_sync(
     # The entry is served separately as `source`; never list it as a dependency.
     seen: set[Path] = {entry_path}
     total_bytes = 0
+    reserved_files = 0
 
     def hosted_path(path: Path) -> str:
         return path.relative_to(root).as_posix()
 
-    def read_source(path: Path, *, count_bytes: bool = True) -> str:
+    def read_source(path: Path, *, is_entry: bool) -> str | None:
         nonlocal total_bytes
         try:
             size = path.stat().st_size
-        except OSError as exc:
-            raise ServerDomainError(
-                code="PLUGIN_UI_DEPENDENCY_READ_FAILED",
-                message=f"Failed to read hosted UI dependency '{path.name}'",
-                status_code=500,
-                details={"path": str(path), "error_type": type(exc).__name__},
-            ) from exc
-        # The budget bounds the returned *dependency* payload. The entry's own
-        # source is returned separately by the endpoint, so it must not count.
-        if count_bytes:
-            total_bytes += size
-            if total_bytes > _HOSTED_TSX_DEPENDENCIES_MAX_BYTES:
+            # The budget bounds the returned *dependency* payload. The entry's own
+            # source is returned separately by the endpoint, so it must not count.
+            if not is_entry and total_bytes + size > _HOSTED_TSX_DEPENDENCIES_MAX_BYTES:
                 raise ServerDomainError(
                     code="PLUGIN_UI_DEPENDENCIES_TOO_LARGE",
                     message="Hosted UI dependencies are too large",
                     status_code=500,
                     details={"max_bytes": _HOSTED_TSX_DEPENDENCIES_MAX_BYTES},
                 )
-        try:
-            return path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
+            if not is_entry:
+                # A candidate may only be mentioned in a comment; if the panel
+                # really imports it, the frontend reports it as missing.
+                return None
             raise ServerDomainError(
                 code="PLUGIN_UI_DEPENDENCY_READ_FAILED",
                 message=f"Failed to read hosted UI dependency '{path.name}'",
                 status_code=500,
                 details={"path": str(path), "error_type": type(exc).__name__},
             ) from exc
+        if not is_entry:
+            total_bytes += size
+        return text
 
     # Recursion depth is bounded by the file quota, so a plain DFS is fine.
     # Dependencies are listed in post-order (a file after the files it imports).
-    def visit(path: Path, *, count_bytes: bool = True) -> str:
-        source = read_source(path, count_bytes=count_bytes)
+    def visit(path: Path, *, is_entry: bool = False) -> str | None:
+        nonlocal reserved_files
+        source = read_source(path, is_entry=is_entry)
+        if source is None:
+            return None
         for specifier in _hosted_relative_specifier_candidates(source):
             dependency_path = _resolve_hosted_tsx_relative_dependency(root, path, specifier)
             if dependency_path is None or dependency_path in seen:
                 continue
-            if len(seen) - 1 >= _HOSTED_TSX_DEPENDENCIES_MAX_FILES:
+            if reserved_files >= _HOSTED_TSX_DEPENDENCIES_MAX_FILES:
                 raise ServerDomainError(
                     code="PLUGIN_UI_DEPENDENCIES_TOO_MANY",
                     message="Hosted UI declares too many dependencies",
@@ -838,14 +909,18 @@ def _load_hosted_tsx_dependencies_sync(
                     details={"max_files": _HOSTED_TSX_DEPENDENCIES_MAX_FILES},
                 )
             seen.add(dependency_path)
+            reserved_files += 1
             dependency_source = visit(dependency_path)
+            if dependency_source is None:
+                reserved_files -= 1
+                continue
             dependencies.append({
                 "path": hosted_path(dependency_path),
                 "source": dependency_source,
             })
         return source
 
-    visit(entry_path, count_bytes=False)
+    visit(entry_path, is_entry=True)
     return dependencies
 
 

@@ -11,7 +11,7 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 | 位置 | 用途 | 做法 |
 |---|---|---|
 | `frontend/plugin-manager/src/components/plugin/hosted/hostedTsxModule.mjs` | 浏览器运行时（`tsxRuntime.ts` 调 `compileHostedTsxBundle`）和离线检查脚本（`scripts/check-hosted-tsx.mjs`）共用 | 用 Sucrase 自带解析器（`sucrase/dist/parser`）的 token 流分析每个模块：真实的静态 `import` / `export … from`、是否纯类型、导出契约、保留名；再逐模块调 `sucrase`（`.tsx`/`.jsx` 开 `typescript` + `jsx` + `imports`，`.ts`/`.js` 开 `typescript` + `imports`）编译成 CJS 工厂并经 `__require` 链接。缺文件、循环依赖、语法错误、契约违规都在这里报，带 `文件:行:列` |
-| `plugin/server/application/plugins/ui_query_service.py` 的 `_hosted_relative_specifier_candidates` / `_load_hosted_tsx_dependencies_sync` | 后端 `/plugin/{id}/hosted-ui/source` 端点决定随入口一起发哪些文件 | 不解析 JS/TSX：一条正则收集 `from` / `import` / `require(` 后面（中间可隔空白和注释）的 `./`、`../` 字符串，注释和字符串里的也收；解析不到文件就跳过，已收过的文件（含入口自己）不再重复收。只保留安全约束：必须落在 `plugin_root` 内、32 个文件 / 512 KiB 配额 |
+| `plugin/server/application/plugins/ui_query_service.py` 的 `_hosted_relative_specifier_candidates` / `_load_hosted_tsx_dependencies_sync` | 后端 `/plugin/{id}/hosted-ui/source` 端点决定随入口一起发哪些文件 | 不解析 JS/TSX：线性扫描 `from` / `import` / `require (` 后面（中间可隔空白、U+FEFF 和注释）的 `./`、`../` 字符串，按开头的引号读到同一种引号为止，注释和字符串里的也收；每段注释只扫一次，候选字符串不推进扫描位置，所以同一行里假的 `import '…` 吞不掉后面真的 import。解析不到的文件、读不出来（I/O 或非 UTF-8）的候选文件都跳过，已收过的文件（含入口自己）不再重复收。只保留安全约束：必须落在 `plugin_root` 内、32 个文件 / 512 KiB 配额 |
 
 支持的模块形态：同插件相对模块（`.tsx`/`.ts`/`.jsx`/`.js`）与 `@neko/plugin-ui`（`neko:ui`）；支持 `export const/let/var`（含 CJS 实时绑定）、`export function` / `async function` / generator、`export class` / `abstract class`、`export enum` / `const enum`、`export { … }` 列表、同插件相对路径 `export … from` / `export * from`、只含类型的声明，以及入口文件的 `export default`。
 

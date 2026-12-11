@@ -27,7 +27,7 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 
 5. **插件页面会直接调用的写路由用 `PluginPageMutationGuardedRoute`，token 可选；只给插件管理器和 CLI 用、会改代码或进程生命周期的路由用 `PluginMutationGuardedRoute`，token 必需。** 市场上已发布的插件页面不带 token，所以「把页面路由的 token 改成默认必需」不收。理由和细节都在 `docs/design/security/local-mutation-auth.md`。
 
-6. **hosted TSX 的依赖分析、编译与语法契约统一收归前端 `hostedTsxModule.mjs`，后端只「宁多勿漏」地收文件**：前端用 Sucrase 自带解析器的 token 找真实的 import、判断纯类型和导出契约，再用 `sucrase` 逐模块编译 CJS（运行时和 `check-hosted-tsx.mjs` 共用），缺文件、循环依赖、语法错误都在前端报，带 `文件:行:列`；后端 `ui_query_service.py` 的 `/hosted-ui/source` 只用一条正则粗收集相对路径字符串，解析不到就跳过，只守 `plugin_root` 目录边界和 32 文件 / 512 KiB 配额。不要再在任何一侧手写 JS/TSX 词法扫描。详见 `references/hosted-ui-host-side.md`。
+6. **hosted TSX 的依赖分析、编译与语法契约统一收归前端 `hostedTsxModule.mjs`，后端只「宁多勿漏」地收文件**：前端用 Sucrase 自带解析器的 token 找真实的 import、判断纯类型和导出契约，再用 `sucrase` 逐模块编译 CJS（运行时和 `check-hosted-tsx.mjs` 共用），缺文件、循环依赖、语法错误都在前端报，带 `文件:行:列`；后端 `ui_query_service.py` 的 `/hosted-ui/source` 只线性扫描、粗收集相对路径字符串，解析不到或读不出来的候选就跳过，只守 `plugin_root` 目录边界和 32 文件 / 512 KiB 配额。不要再在任何一侧手写 JS/TSX 词法扫描。详见 `references/hosted-ui-host-side.md`。
 
 7. **hosted surface 调插件入口只能走 `api.call` 桥，并且只能调标了 `@ui.action` 的入口。** surface 跑在没有同源权限的沙箱 iframe 里，直接 `fetch('/runs')` 在浏览器里会被 CORS 拦掉。详见 `references/hosted-ui-host-side.md`。
 

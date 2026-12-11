@@ -659,7 +659,7 @@ def _run_single_surface(
 ):
     plugin_dir = tmp_path / "demo_plugin"
     ui_dir = plugin_dir / "ui"
-    ui_dir.mkdir(parents=True)
+    ui_dir.mkdir(parents=True, exist_ok=True)
     config_path = plugin_dir / "plugin.toml"
     config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
     (ui_dir / "panel.tsx").write_text(panel_source, encoding="utf-8")
@@ -891,6 +891,57 @@ def test_surface_source_collects_dependencies_of_deeply_nested_modules(tmp_path)
         f"const deep = {nested}\n"
         "import { label } from './label'\n"
         "export default function Panel() { return <strong>{String(deep) + label}</strong> }\n",
+        {"label.ts": "export const label = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
+
+
+@pytest.mark.parametrize(
+    ("statement", "filename"),
+    [
+        pytest.param("import x = require /* note */ ('./part')\n", "part.ts", id="comment-before-require-paren"),
+        pytest.param(f"import{chr(0xFEFF)}'./part'\n", "part.ts", id="bom-separator"),
+        pytest.param("import \"./it's.ts\"\n", "it's.ts", id="other-quote-in-path"),
+        pytest.param(
+            "const caption = `import './example`; import './part';\n",
+            "part.ts",
+            id="fake-import-in-template-before-real-one",
+        ),
+    ],
+)
+def test_surface_source_collects_specifier_edge_cases(tmp_path, statement, filename) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        f"{statement}export default function Panel() {{ return <strong>ok</strong> }}\n",
+        {filename: "export const ready = true\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == [f"ui/{filename}"]
+
+
+def test_surface_source_collector_stays_linear_on_repeated_comment_openers(tmp_path) -> None:
+    # Many `from /*` inside one block comment used to make the regex rescan the
+    # comment from every `from`; the scanner now skips each comment once.
+    noise = "/*" + " from /* x" * 50_000 + " */\n"
+    payload = _run_single_surface(
+        tmp_path,
+        f"{noise}import {{ label }} from './label'\n"
+        "export default function Panel() { return <strong>{label}</strong> }\n",
+        {"label.ts": "export const label = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
+
+
+def test_surface_source_skips_unreadable_candidate_files(tmp_path) -> None:
+    # A file only mentioned in a comment must not fail the request when it is
+    # not valid UTF-8; if the panel really imported it, the frontend reports it.
+    plugin_dir = tmp_path / "demo_plugin"
+    (plugin_dir / "ui").mkdir(parents=True)
+    (plugin_dir / "ui" / "legacy.ts").write_bytes(b"\xff\xfe\x00broken")
+    payload = _run_single_surface(
+        tmp_path,
+        "// old: import './legacy'\n"
+        "import { label } from './label'\n"
+        "export default function Panel() { return <strong>{label}</strong> }\n",
         {"label.ts": "export const label = 'ok'\n"},
     )
     assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
