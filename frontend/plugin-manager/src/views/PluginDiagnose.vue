@@ -21,7 +21,7 @@
         <div class="diagnose__actions">
           <!-- The raw start / stop / reload: they leave "start with N.E.K.O" as it is. -->
           <PluginActions :plugin-id="pluginId" />
-          <router-link class="diagnose__link" :to="`/plugins/${encodeURIComponent(pluginId)}`" data-testid="diagnose-detail">{{ d('diagnose.detail') }}</router-link>
+          <router-link class="diagnose__link" :to="`/plugins/${encodeURIComponent(pluginId)}?tab=detail`" data-testid="diagnose-detail">{{ d('diagnose.detail') }}</router-link>
         </div>
       </template>
     </header>

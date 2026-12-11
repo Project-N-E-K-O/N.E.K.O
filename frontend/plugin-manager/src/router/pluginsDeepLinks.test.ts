@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import router, { packagesRedirect } from '@/router'
-import { diagnoseLocation, diagnoseRedirect, sectionOfTab } from '@/components/plugin/detail/pluginRoutes'
+import { placeOfTab } from '@/components/plugin/detail/pluginPlace'
+import { diagnoseLocation, diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 import { placeOf } from '@/components/layout/consoleNav'
 
 /**
@@ -105,12 +106,16 @@ describe('addresses into the plugins and the pages around them', () => {
     expect(diagnoseRedirect(router.resolve(path))).toBe(true)
   })
 
-  it('reads the old tabs of a plugin’s page as the parts it has now', () => {
-    expect(sectionOfTab('constructor')).toBeNull()
-    expect(['info', 'panel', 'ui', 'guide', 'config', 'permissions'].map(sectionOfTab))
-      .toEqual(['intro', 'panel', 'panel', 'guide', 'settings', 'permissions'])
-    expect(sectionOfTab('something-else')).toBeNull()
-    expect(sectionOfTab(undefined)).toBeNull()
+  it('reads the old tabs of a plugin’s page as the sides and the parts it has now', () => {
+    const named = (tab: unknown) => {
+      const place = placeOfTab(tab)
+      return place && [place.side, place.section].filter(Boolean).join(':')
+    }
+    expect(['panel', 'ui'].map(named)).toEqual(['panel', 'panel'])
+    expect(['detail', 'info', 'guide', 'config', 'permissions', 'models'].map(named))
+      .toEqual(['detail', 'detail:intro', 'detail:guide', 'detail:settings', 'detail:permissions', 'detail:models'])
+    // Nothing the page knows, names every object has included: the page decides.
+    for (const tab of ['something-else', 'constructor', undefined, ['panel']]) expect(placeOfTab(tab)).toBeNull()
     expect(router.resolve(diagnoseLocation('a b', 'metrics')).fullPath).toBe('/dev/plugin/a%20b?tab=metrics')
   })
 })

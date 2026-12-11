@@ -1159,7 +1159,7 @@ appearanceTest(
       await expect(page.locator('.plugin-tile')).toHaveCount(8)
       await page.locator('.plugin-tile').first().locator('[data-card-open]').click()
       await expect(page.locator('.plugin-detail .detail-paper')).toBeVisible()
-      await expect(page.locator('.plugin-detail .detail-head .el-switch')).toBeVisible()
+      await expect(page.locator('.plugin-detail .plugin-bar .el-switch')).toBeVisible()
       await expect.poll(() => auditThemePage(mode)).toEqual({
         colorViolations: [],
         weightViolations: [],

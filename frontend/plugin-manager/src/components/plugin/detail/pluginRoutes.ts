@@ -1,7 +1,8 @@
 /**
- * Where a plugin's own page and its diagnosis page are. A plugin's page used to be tabs: links still
- * name one (`?tab=…`). Some of those are parts of the page now, and some moved to the developer
- * center's diagnosis page.
+ * Where a plugin's own page and its diagnosis page are. A plugin's page has two sides, its panel and
+ * its details, and `?tab=` says which. It used to be tabs, and links still name those: the panel's
+ * is the panel side, some are parts of the details, and some moved to the developer center's
+ * diagnosis page.
  */
 import type { LocationQuery } from 'vue-router'
 
@@ -38,13 +39,4 @@ export function diagnoseRedirect(to: Place): true | { path: string; query: Locat
     return { ...diagnoseLocation(id), query: { ...query, tab } }
   }
   return true
-}
-
-/** The old tabs that are parts of the plugin's page now. */
-const SECTION_OF_TAB: ReadonlyMap<string, string> = new Map([
-  ['info', 'intro'], ['panel', 'panel'], ['ui', 'panel'], ['guide', 'guide'], ['config', 'settings'], ['permissions', 'permissions'], ['models', 'models'],
-])
-
-export function sectionOfTab(tab: unknown): string | null {
-  return typeof tab === 'string' ? SECTION_OF_TAB.get(tab) ?? null : null
 }

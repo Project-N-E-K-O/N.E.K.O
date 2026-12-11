@@ -6,7 +6,8 @@ const messages: PluginDetailMessages = {
   sections: { intro: '紹介', settings: '設定', models: 'モデル', diagnose: '診断' },
   source: { title: '入手元', installedOn: '{date} にインストール' },
   update: { text: '新しいバージョン {version} があります', go: '更新する' },
-  panel: { enlarge: '拡大表示' },
+  side: { label: '表示の切り替え', detail: '詳細', unsaved: '保存していない変更があります' },
+  panel: { enlarge: '拡大表示', off: '動いていません。オンにするとパネルを見られます。', turnOn: 'オンにする' },
   menu: {
     label: 'その他',
     profileNow: '「{name}」を使用中',

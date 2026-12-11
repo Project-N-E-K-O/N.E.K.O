@@ -6,7 +6,8 @@ const messages: PluginDetailMessages = {
   sections: { intro: 'О плагине', settings: 'Настройки', models: 'Модели', diagnose: 'Диагностика' },
   source: { title: 'Источник', installedOn: 'Установлен {date}' },
   update: { text: 'Доступна новая версия {version}', go: 'Обновить' },
-  panel: { enlarge: 'Увеличить' },
+  side: { label: 'Что показать', detail: 'Сведения', unsaved: 'Есть несохранённые изменения' },
+  panel: { enlarge: 'Увеличить', off: 'Плагин не запущен. Включите его, чтобы увидеть панель.', turnOn: 'Включить' },
   menu: {
     label: 'Ещё',
     profileNow: 'Используется «{name}»',

@@ -222,7 +222,8 @@ export function usePluginListContextActions() {
     const safeId = encodeURIComponent(plugin.id)
     switch (action.id) {
       case 'open_detail':
-        await router.push(`/plugins/${safeId}`)
+        // Not the panel, which a running plugin's page opens on.
+        await router.push({ path: `/plugins/${safeId}`, query: { tab: 'detail' } })
         return
       case 'open_config':
         await router.push({ path: `/plugins/${safeId}`, query: { tab: 'config' } })

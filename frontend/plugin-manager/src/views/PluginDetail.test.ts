@@ -28,7 +28,7 @@ const routerMocks = vi.hoisted(() => ({
 }))
 const hostedFrameMocks = vi.hoisted(() => ({ refreshContext: vi.fn() }))
 const menuMocks = vi.hoisted(() => ({ asked: [] as boolean[] }))
-const configEditorMocks = vi.hoisted(() => ({ confirmDiscard: vi.fn(async () => true), release: vi.fn(), mounts: 0, sections: [] as Array<{ name: string; label: string; target: string }> }))
+const configEditorMocks = vi.hoisted(() => ({ openProfiles: vi.fn(), confirmDiscard: vi.fn(async () => true), release: vi.fn(), mounts: 0, sections: [] as Array<{ name: string; label: string; target: string }> }))
 const localeRef = ref('en-US')
 
 vi.mock('@/api/plugins', () => ({
@@ -74,11 +74,12 @@ vi.mock('@/components/plugin/detail/PluginDetailMenu.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({
     props: { profile: String, beforeRemove: Function },
-    emits: ['removing', 'removed'],
+    emits: ['removing', 'removed', 'profiles'],
     setup: (props, { emit }) => () => h('div', { 'data-testid': 'detail-menu', 'data-profile': props.profile }, [
       h('button', { 'data-testid': 'menu-ask', onClick: () => { void (props.beforeRemove as () => Promise<boolean>)().then((ok) => { menuMocks.asked.push(ok) }) } }),
       h('button', { 'data-testid': 'menu-removing', onClick: () => emit('removing', true) }),
       h('button', { 'data-testid': 'menu-removed', onClick: () => emit('removed') }),
+      h('button', { 'data-testid': 'menu-profiles', onClick: () => emit('profiles') }),
     ]),
   }) }
 })
@@ -124,11 +125,11 @@ vi.mock('@/components/plugin/HostedSurfaceFrame.vue', async () => {
 vi.mock('@/components/plugin/PluginConfigEditor.vue', async () => {
   const { defineComponent, h, onMounted } = await import('vue')
   return { default: defineComponent({
-    emits: ['sections', 'profile'],
+    emits: ['sections', 'profile', 'dirty'],
     setup(_, { emit, slots, expose }) {
-      expose({ confirmDiscard: configEditorMocks.confirmDiscard, release: configEditorMocks.release })
+      expose({ confirmDiscard: configEditorMocks.confirmDiscard, release: configEditorMocks.release, openProfiles: configEditorMocks.openProfiles })
       onMounted(() => { configEditorMocks.mounts += 1; emit('sections', configEditorMocks.sections); emit('profile', 'everyday') })
-      return () => h('div', { 'data-testid': 'config-editor' }, slots.title?.())
+      return () => h('div', { 'data-testid': 'config-editor' }, [slots.title?.(), h('button', { 'data-testid': 'config-dirty', onClick: () => emit('dirty', true) })])
     },
   }) }
 })
@@ -154,6 +155,37 @@ function surface(overrides: Partial<PluginUiSurface>): PluginUiSurface {
     available: true,
     ...overrides,
   }
+}
+
+/** The address as the router has it: following the page's own changes to the query. */
+function freshRoute(query: Record<string, string> = {}) {
+  routerMocks.route = reactive({ name: 'PluginDetail', params: { id: 'study_companion' }, query }) as typeof routerMocks.route
+  const follow = async (to: unknown) => {
+    const place = to as { path?: string; query?: Record<string, string> }
+    if (place && typeof place === 'object' && !place.path && place.query) routerMocks.route.query = { ...place.query }
+  }
+  routerMocks.push.mockReset().mockImplementation(follow)
+  routerMocks.replace.mockReset().mockImplementation(follow)
+}
+async function settle() {
+  for (let index = 0; index < 10; index += 1) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+const click = async (mounted: MountedDetail, selector: string) => {
+  mounted.container.querySelector<HTMLElement>(selector)!.click()
+  await settle()
+}
+const segment = (id: string) => `[data-segment="${id}"]`
+const testId = (id: string) => `[data-testid="${id}"]`
+/** Which side is looked at: the one that is not hidden, nor on its way out. */
+const sideOf = (mounted: MountedDetail) => {
+  const shown = (name: string) => {
+    const element = mounted.container.querySelector<HTMLElement>(`.plugin-detail__side--${name}`)
+    return !!element && element.style.display !== 'none' && !element.inert
+  }
+  return shown('panel') ? (shown('detail') ? 'both' : 'panel') : shown('detail') ? 'detail' : null
 }
 
 async function mountDetail(surfaces: PluginUiSurface[], { seedStore = true, over = {} }: { seedStore?: boolean; over?: Record<string, unknown> } = {}): Promise<MountedDetail> {
@@ -202,12 +234,10 @@ describe('PluginDetail surface selection', () => {
     apiMocks.get.mockReset()
     apiMocks.getPlugins.mockReset()
     apiMocks.getPluginStatus.mockReset()
-    routerMocks.push.mockReset()
-    routerMocks.replace.mockReset()
     hostedFrameMocks.refreshContext.mockReset()
     configEditorMocks.mounts = 0
     localeRef.value = 'en-US'
-    routerMocks.route.query = {}
+    freshRoute()
   })
 
   it('falls back to the not-found state without an unhandled rejection when the detail fails to load', async () => {
@@ -230,19 +260,18 @@ describe('PluginDetail surface selection', () => {
 
   it('goes on showing its plugin, and sends no request, while the route is cleared on leave', async () => {
     const originalRoute = routerMocks.route
-    const route = reactive({ name: 'PluginDetail', params: { id: 'study_companion' } as Record<string, string>, query: {} })
-    routerMocks.route = route as typeof routerMocks.route
+    const route = routerMocks.route
     try {
       const mounted = await mountDetail([surface({ id: 'main' })])
+      await click(mounted, segment('detail'))
       apiMocks.getPlugin.mockClear()
       apiMocks.getPlugins.mockClear()
       apiMocks.getPluginStatus.mockClear()
       apiMocks.getPluginUiSurfaceInfo.mockClear()
 
-      ;(mounted.container.querySelector('[data-testid="focus-enter"]') as HTMLElement).click()
-      await nextTick()
+      await click(mounted, testId('focus-enter'))
       expect(workspaceFocus.focused.value).toBe(true)
-      Object.assign(route, { name: 'PluginList', params: {} })
+      Object.assign(route, { name: 'PluginList', params: {}, query: {} })
       for (let index = 0; index < 10; index += 1) {
         await Promise.resolve()
         await nextTick()
@@ -254,7 +283,7 @@ describe('PluginDetail surface selection', () => {
       expect(apiMocks.getPluginUiSurfaceInfo).not.toHaveBeenCalled()
 
       expect(mounted.container.querySelector('[data-testid="config-editor"]')).not.toBeNull()
-      expect(mounted.container.querySelector('.plugin-detail__loading')).toBeNull()
+      expect(sideOf(mounted)).toBe('panel')
       // The window is given back at once, not only when the page has faded out.
       expect(workspaceFocus.focused.value).toBe(false)
 
@@ -304,6 +333,7 @@ describe('PluginDetail surface selection', () => {
   })
 
   it('keeps the detail card and its drafts mounted when only the locale changes', async () => {
+    freshRoute({ tab: 'detail' })
     const mounted = await mountDetail([surface({ id: 'main' })])
     expect(configEditorMocks.mounts).toBe(1)
 
@@ -319,16 +349,16 @@ describe('PluginDetail surface selection', () => {
     mounted.unmount()
   })
 
-  it('keeps legacy compatibility main next to the panels the plugin declares, all in one part of the page', async () => {
+  it('keeps legacy compatibility main next to the panels the plugin declares, all on the panel side', async () => {
     const mounted = await mountDetail([
       surface({ id: 'main' }),
       surface({ id: 'legacy-main', mode: 'static', legacy_static_compat: true }),
     ])
 
-    expect(mounted.container.querySelector('#panel [data-surface-id="main"]')).not.toBeNull()
-    expect(mounted.container.querySelector('#panel [data-surface-id="legacy-main"]')).not.toBeNull()
-    expect([...mounted.container.querySelectorAll('#panel [role="tab"]')].map((tab) => tab.getAttribute('data-tab'))).toEqual(['main', 'legacy-main'])
-    expect(mounted.container.querySelector('#models [data-model-bindings-plugin="study_companion"]')).not.toBeNull()
+    const panel = mounted.container.querySelector('[data-surface-slot="panel"]')!
+    expect(panel.querySelector('[data-surface-id="main"]')).not.toBeNull()
+    expect(panel.querySelector('[data-surface-id="legacy-main"]')).not.toBeNull()
+    expect([...panel.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute('data-tab'))).toEqual(['main', 'legacy-main'])
     mounted.unmount()
   })
 
@@ -337,9 +367,9 @@ describe('PluginDetail surface selection', () => {
       surface({ id: 'legacy-main', mode: 'static', legacy_static_compat: true }),
     ])
 
-    expect(mounted.container.querySelector('#panel [data-surface-id="legacy-main"]')).not.toBeNull()
-    expect(mounted.container.querySelectorAll('#panel')).toHaveLength(1)
-    expect(mounted.container.querySelector('[role="tab"]')).toBeNull()
+    const panel = mounted.container.querySelector('[data-surface-slot="panel"]')!
+    expect(panel.querySelector('[data-surface-id="legacy-main"]')).not.toBeNull()
+    expect(panel.querySelector('[role="tab"]')).toBeNull()
     mounted.unmount()
   })
 
@@ -377,13 +407,12 @@ describe('PluginDetail surface selection', () => {
   it('enters focus mode from the panel and leaves it with the exit button or Esc', async () => {
     const mounted = await mountDetail([surface({ id: 'main' })])
     const root = mounted.container.querySelector('.plugin-detail') as HTMLElement
-    const enter = () => (mounted.container.querySelector('[data-testid="focus-enter"]') as HTMLElement).click()
+    const enter = () => click(mounted, testId('focus-enter'))
 
     expect(root.classList.contains('plugin-detail--focus')).toBe(false)
     expect(mounted.container.querySelector('[data-testid="focus-bar"]')).toBeNull()
 
-    enter()
-    await nextTick()
+    await enter()
     expect(root.classList.contains('plugin-detail--focus')).toBe(true)
     expect(workspaceFocus.focused.value).toBe(true)
 
@@ -392,8 +421,7 @@ describe('PluginDetail surface selection', () => {
     expect(root.classList.contains('plugin-detail--focus')).toBe(false)
     expect(workspaceFocus.focused.value).toBe(false)
 
-    enter()
-    await nextTick()
+    await enter()
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
     expect(root.classList.contains('plugin-detail--focus')).toBe(false)
@@ -401,18 +429,15 @@ describe('PluginDetail surface selection', () => {
   })
 
   it('stays as it is while its plugin is removed, after asking about changes not saved', async () => {
+    freshRoute({ tab: 'config' })
     const mounted = await mountDetail([surface({ id: 'main' })])
-    const click = async (id: string) => {
-      ;(mounted.container.querySelector(`[data-testid="${id}"]`) as HTMLElement).click()
-      for (let index = 0; index < 5; index += 1) { await Promise.resolve(); await nextTick() }
-    }
     configEditorMocks.confirmDiscard.mockResolvedValueOnce(false)
     menuMocks.asked.length = 0
-    await click('menu-ask')
-    await click('menu-ask')
+    await click(mounted, testId('menu-ask'))
+    await click(mounted, testId('menu-ask'))
     expect(menuMocks.asked).toEqual([false, true])
 
-    await click('menu-removing')
+    await click(mounted, testId('menu-removing'))
     const store = usePluginStore()
     store.pluginDetails = {}
     store.pluginSummaries = []
@@ -421,7 +446,7 @@ describe('PluginDetail surface selection', () => {
     expect(mounted.container.querySelector('[data-testid="config-editor"]')).not.toBeNull()
     expect(mounted.container.textContent).not.toContain('plugins.pluginNotFound')
     expect(configEditorMocks.release).not.toHaveBeenCalled()
-    await click('menu-removed')
+    await click(mounted, testId('menu-removed'))
     expect(configEditorMocks.release).toHaveBeenCalledTimes(1)
     mounted.unmount()
   })
@@ -438,8 +463,7 @@ describe('PluginDetail surface selection', () => {
 
   it('releases workspace focus when the detail page unmounts', async () => {
     const mounted = await mountDetail([surface({ id: 'main' })])
-    ;(mounted.container.querySelector('[data-testid="focus-enter"]') as HTMLElement).click()
-    await nextTick()
+    await click(mounted, testId('focus-enter'))
     expect(workspaceFocus.focused.value).toBe(true)
 
     mounted.unmount()
@@ -498,6 +522,7 @@ describe('PluginDetail surface selection', () => {
       surface({ id: 'legacy-main', mode: 'static' }),
       ...guides.map((guide) => surface(guide)),
     ])
+    await click(mounted, segment('detail'))
 
     mounted.container.querySelector<HTMLButtonElement>('[data-surface-id="legacy-main"]')
       ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
@@ -510,11 +535,199 @@ describe('PluginDetail surface selection', () => {
   })
 })
 
-describe('PluginDetail: one sheet', () => {
+describe('PluginDetail: the two sides', () => {
+  const panel = () => surface({ id: 'main' })
+  const guide = () => surface({ id: 'quickstart', kind: 'guide' })
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    vi.restoreAllMocks()
+    freshRoute()
+    configEditorMocks.mounts = 0
+    configEditorMocks.sections = []
+    updatesMock.candidates = []
+    localeRef.value = 'en-US'
+    navMocks.jumpTo.mockReturnValue(true)
+  })
+
+  it('opens a running plugin on its panel: the details are not even read yet', async () => {
+    const mounted = await mountDetail([panel(), guide()])
+    expect(sideOf(mounted)).toBe('panel')
+    expect([...mounted.container.querySelectorAll('[data-segment]')].map((item) => item.getAttribute('data-segment'))).toEqual(['panel', 'detail'])
+    expect(mounted.container.querySelector(segment('panel'))!.getAttribute('aria-selected')).toBe('true')
+    expect(configEditorMocks.mounts).toBe(0)
+    expect(mounted.container.querySelector(testId('permissions'))).toBeNull()
+    expect(mounted.container.querySelector('[data-surface-id="main"]')!.getAttribute('data-active')).toBe('true')
+    mounted.unmount()
+  })
+
+  it('opens one that does not run on its details, and says the panel is there once it is turned on', async () => {
+    const mounted = await mountDetail([panel()], { over: { status: 'stopped' } })
+    expect(sideOf(mounted)).toBe('detail')
+    // Its panel is not loaded for nothing.
+    expect(mounted.container.querySelector('[data-surface-id="main"]')).toBeNull()
+    expect(mounted.container.querySelector(testId('panel-hint'))!.textContent).toContain('panel.off')
+    const store = usePluginStore()
+    vi.spyOn(store, 'setAutoStart').mockResolvedValue(undefined as never)
+    gateMock.startWithReview.mockResolvedValueOnce(false)
+    await click(mounted, testId('panel-hint-on'))
+    // Turned down in the review before the start: nothing moves.
+    expect(sideOf(mounted)).toBe('detail')
+    gateMock.startWithReview.mockResolvedValue(true)
+    await click(mounted, testId('panel-hint-on'))
+    expect(sideOf(mounted)).toBe('panel')
+    mounted.unmount()
+  })
+
+  it('has only the details for a plugin without a panel: no sides, no enlarging', async () => {
+    const mounted = await mountDetail([guide()])
+    expect(sideOf(mounted)).toBe('detail')
+    expect(mounted.container.querySelector('[data-segment]')).toBeNull()
+    expect(mounted.container.querySelector(testId('focus-enter'))).toBeNull()
+    expect(mounted.container.querySelector(testId('panel-hint'))).toBeNull()
+    mounted.unmount()
+  })
+
+  it('shows neither side before it knows which, and goes by how the plugin runs now', async () => {
+    let pages: (value: unknown) => void = () => {}
+    let status: (value: unknown) => void = () => {}
+    apiMocks.getPluginUiSurfaceInfo.mockImplementationOnce(() => new Promise((resolve) => { pages = resolve }))
+    const opening = mountDetail([], { over: { status: 'stopped' } })
+    apiMocks.getPluginStatus.mockImplementation(() => new Promise((resolve) => { status = resolve }))
+    const mounted = await opening
+    const waiting = () => {
+      expect(sideOf(mounted)).toBeNull()
+      expect(mounted.container.querySelector(testId('surfaces-loading'))).not.toBeNull()
+      // The bar is there meanwhile.
+      expect(mounted.container.querySelector('[data-yui-guide-id="plugin-detail-title"]')!.textContent).toBe('Study Companion')
+    }
+    waiting()
+    pages({ surfaces: [panel()], warnings: [] })
+    await settle()
+    waiting()
+    status({ plugin_id: 'study_companion', source: 'main_process_synthetic', status: { status: 'running' } })
+    await settle()
+    expect(sideOf(mounted)).toBe('panel')
+    mounted.unmount()
+  })
+
+  it.each([
+    ['panel', 'panel'], ['ui', 'panel'],
+    ['detail', 'detail'], ['info', 'detail'], ['config', 'detail'], ['permissions', 'detail'], ['models', 'detail'], ['guide', 'detail'],
+  ])('opens on the side an address names (?tab=%s), running or not', async (tab, side) => {
+    for (const status of ['running', 'stopped']) {
+      freshRoute({ tab })
+      const mounted = await mountDetail([panel(), guide()], { over: { status } })
+      expect(sideOf(mounted), status).toBe(side)
+      mounted.unmount()
+    }
+  })
+
+  it('opens on the details at once where an address names them, without waiting for the plugin’s pages', async () => {
+    freshRoute({ tab: 'config' })
+    apiMocks.getPluginUiSurfaceInfo.mockImplementationOnce(() => new Promise(() => {}))
+    const mounted = await mountDetail([])
+    expect(sideOf(mounted)).toBe('detail')
+    mounted.unmount()
+    // A panel named for a plugin that has none.
+    freshRoute({ tab: 'panel' })
+    const none = await mountDetail([])
+    expect(sideOf(none)).toBe('detail')
+    none.unmount()
+  })
+
+  it('goes from one to the other through the address, and keeps both as they were', async () => {
+    const mounted = await mountDetail([panel()])
+    const frame = mounted.container.querySelector('[data-surface-id="main"]')
+    await click(mounted, segment('detail'))
+    expect(routerMocks.push).toHaveBeenLastCalledWith({ query: { tab: 'detail' } })
+    await vi.waitFor(() => expect(sideOf(mounted)).toBe('detail'))
+    expect(configEditorMocks.mounts).toBe(1)
+    expect(frame!.getAttribute('data-active')).toBe('false')
+    await click(mounted, segment('panel'))
+    expect(routerMocks.push).toHaveBeenLastCalledWith({ query: { tab: 'panel' } })
+    await vi.waitFor(() => expect(sideOf(mounted)).toBe('panel'))
+    // The very same frame: the plugin's page in it was not loaded again.
+    expect(mounted.container.querySelector('[data-surface-id="main"]')).toBe(frame)
+    expect(frame!.getAttribute('data-active')).toBe('true')
+    await click(mounted, segment('detail'))
+    expect(configEditorMocks.mounts).toBe(1)
+    // Back: to the address without a side, which is the one it opened on.
     routerMocks.route.query = {}
+    await vi.waitFor(() => expect(sideOf(mounted)).toBe('panel'))
+    mounted.unmount()
+  })
+
+  it('drops the panel an address named when the side is chosen by hand', async () => {
+    freshRoute({ tab: 'panel', surface: 'second' })
+    const mounted = await mountDetail([panel(), surface({ id: 'second' })])
+    expect(mounted.container.querySelector('[data-surface-id="second"]')!.getAttribute('data-active')).toBe('true')
+    await click(mounted, segment('detail'))
+    expect(routerMocks.push).toHaveBeenLastCalledWith({ query: { tab: 'detail' } })
+    mounted.unmount()
+  })
+
+  it('stays on its side when the plugin is started or stopped there', async () => {
+    const mounted = await mountDetail([panel()])
+    const store = usePluginStore()
+    store.pluginDetails = { study_companion: { ...store.pluginDetails.study_companion!, status: 'stopped' } }
+    await settle()
+    expect(sideOf(mounted)).toBe('panel')
+    mounted.unmount()
+  })
+
+  it('marks the details while something there is not saved', async () => {
+    freshRoute({ tab: 'config' })
+    const mounted = await mountDetail([panel()])
+    const mark = () => mounted.container.querySelector(`${segment('detail')} .segment__mark`)
+    expect(mark()).toBeNull()
+    await click(mounted, testId('config-dirty'))
+    expect(mark()!.getAttribute('aria-label')).toBe('side.unsaved')
+    await click(mounted, segment('panel'))
+    expect(mark()).not.toBeNull()
+    mounted.unmount()
+  })
+
+  it('enlarges the panel from the details too, and only the panel', async () => {
+    freshRoute({ tab: 'detail' })
+    const mounted = await mountDetail([panel()])
+    await click(mounted, testId('focus-enter'))
+    await vi.waitFor(() => expect(sideOf(mounted)).toBe('panel'))
+    expect(workspaceFocus.focused.value).toBe(true)
+    // Gone back by the address: the window is given back.
+    routerMocks.route.query = { tab: 'detail' }
+    await settle()
+    expect(workspaceFocus.focused.value).toBe(false)
+    mounted.unmount()
+  })
+
+  it('opens the profiles over the details, where the settings are', async () => {
+    const mounted = await mountDetail([panel()])
+    await click(mounted, testId('menu-profiles'))
+    expect(sideOf(mounted)).not.toBe('panel')
+    expect(configEditorMocks.openProfiles).toHaveBeenCalledTimes(1)
+    mounted.unmount()
+  })
+
+  it('goes to the panel once the plugin’s pages, not read at first, are', async () => {
+    let fail: (error: Error) => void = () => {}
+    apiMocks.getPluginUiSurfaceInfo.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const mounted = await mountDetail([panel()])
+    expect(sideOf(mounted)).toBeNull()
+    fail(new Error('offline'))
+    await settle()
+    expect(sideOf(mounted)).toBe('detail')
+    await click(mounted, testId('surfaces-retry'))
+    await vi.waitFor(() => expect(sideOf(mounted)).toBe('panel'))
+    mounted.unmount()
+  })
+})
+
+describe('PluginDetail: the details', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    freshRoute({ tab: 'detail' })
     configEditorMocks.sections = []
     updatesMock.candidates = []
     localeRef.value = 'en-US'
@@ -525,12 +738,11 @@ describe('PluginDetail: one sheet', () => {
   it('lists the parts the plugin has, and its setting groups under the settings', async () => {
     configEditorMocks.sections = [{ name: 'common', label: 'Common', target: '.a' }, { name: 'remind', label: 'Reminders', target: '.b' }]
     const full = await mountDetail([surface({ id: 'main' }), surface({ id: 'quickstart', kind: 'guide' })])
-    expect(nav(full)).toEqual(['intro', 'panel', 'guide', 'settings', 'settings:common', 'settings:remind', 'permissions', 'models', 'diagnose'])
+    expect(nav(full)).toEqual(['intro', 'guide', 'settings', 'settings:common', 'settings:remind', 'permissions', 'models', 'diagnose'])
     full.unmount()
     configEditorMocks.sections = [{ name: 'common', label: 'Common', target: '.a' }]
     const plain = await mountDetail([])
     expect(nav(plain)).toEqual(['intro', 'settings', 'permissions', 'models', 'diagnose'])
-    expect(plain.container.querySelector('#panel')).toBeNull()
     expect(plain.container.querySelector('#guide')).toBeNull()
     plain.unmount()
   })
@@ -538,24 +750,24 @@ describe('PluginDetail: one sheet', () => {
   it.each([
     ['config', 'settings'],
     ['permissions', 'permissions'],
-    ['panel', 'panel'],
-    ['ui', 'panel'],
+    ['models', 'models'],
+    ['info', 'intro'],
     ['guide', 'guide'],
   ])('opens at the part an old address names (?tab=%s)', async (tab, section) => {
-    routerMocks.route.query = { tab }
-    // A panel or a guide is on the page once the plugin's own pages were read: until then it is not found.
+    freshRoute({ tab })
+    // A guide is on the page once the plugin's own pages were read: until then it is not found.
     navMocks.jumpTo.mockImplementation(((id: string) => document.querySelector(`#${id}`) !== null) as never)
     const mounted = await mountDetail([surface({ id: 'main' }), surface({ id: 'quickstart', kind: 'guide' })])
     expect(navMocks.jumpTo).toHaveBeenLastCalledWith(section, { instant: true })
     mounted.unmount()
   })
 
-  it('goes to the panel an old address names once the plugin’s pages, not read at first, are', async () => {
-    routerMocks.route.query = { tab: 'panel' }
+  it('goes to the guide an old address names once the plugin’s pages, not read at first, are', async () => {
+    freshRoute({ tab: 'guide' })
     navMocks.jumpTo.mockImplementation(((id: string) => document.querySelector(`#${id}`) !== null) as never)
     let fail: (error: Error) => void = () => {}
     apiMocks.getPluginUiSurfaceInfo.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
-    const mounted = await mountDetail([surface({ id: 'main' })])
+    const mounted = await mountDetail([surface({ id: 'quickstart', kind: 'guide' })])
     fail(new Error('offline'))
     for (let index = 0; index < 10; index += 1) { await Promise.resolve(); await nextTick() }
     const retry = mounted.container.querySelector<HTMLElement>('[data-testid="surfaces-retry"]')!
@@ -563,7 +775,7 @@ describe('PluginDetail: one sheet', () => {
     navMocks.jumpTo.mockClear()
     retry.click()
     for (let index = 0; index < 10; index += 1) { await Promise.resolve(); await nextTick() }
-    expect(navMocks.jumpTo).toHaveBeenCalledWith('panel', { instant: true })
+    expect(navMocks.jumpTo).toHaveBeenCalledWith('guide', { instant: true })
     expect(navMocks.jumpTo.mock.results.at(-1)!.value).toBe(true)
     // Once there, reading the pages again does not take the page back to it.
     navMocks.jumpTo.mockClear()
@@ -593,6 +805,7 @@ describe('PluginDetail: one sheet', () => {
   })
 
   it('reads the panels again also after a switch that did not work out: the plugin was restarted on the way', async () => {
+    freshRoute()
     const mounted = await mountDetail([surface({ id: 'main' })], { over: { status: 'running', runtime_auto_start: true } })
     const store = usePluginStore()
     const setAutoStart = vi.spyOn(store, 'setAutoStart').mockRejectedValue(new Error('offline'))
@@ -626,8 +839,17 @@ describe('PluginDetail: one sheet', () => {
     other.unmount()
   })
 
+  it('says who made it and which version it is in its introduction', async () => {
+    const mounted = await mountDetail([], { over: { author: { name: 'Tea club' } } })
+    expect(mounted.container.querySelector(testId('detail-meta'))!.textContent!.replace(/\s+/g, ' ')).toContain('Tea club')
+    expect(mounted.container.querySelector(testId('detail-meta'))!.textContent).toContain('1.0.0')
+    mounted.unmount()
+  })
+
   it('leads to the diagnosis page for the log, the entry points, the performance and the manifest', async () => {
+    freshRoute()
     const mounted = await mountDetail([surface({ id: 'main' })])
+    await click(mounted, segment('detail'))
     expect([...mounted.container.querySelectorAll('#diagnose a')].map((link) => link.getAttribute('href'))).toEqual([
       '/dev/plugin/study_companion?tab=logs', '/dev/plugin/study_companion?tab=entries', '/dev/plugin/study_companion?tab=metrics',
       '/dev/plugin/study_companion?tab=manifest', '/dev/plugin/study_companion?tab=info', '/runs',

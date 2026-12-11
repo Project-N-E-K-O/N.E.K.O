@@ -41,6 +41,7 @@ import { openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
 import { resolveLocalizedText } from '@/utils/i18nLabel'
 import type { PluginMeta } from '@/types/api'
+import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { usePluginDetailWords } from './words'
 
 const props = defineProps<{
@@ -51,15 +52,20 @@ const props = defineProps<{
   refreshing?: boolean
   /** Asked before removing is confirmed (settings changed and not saved): false leaves it be. */
   beforeRemove?: () => Promise<boolean>
+  /** There is no room for enlarging the panel on the bar: it is here. */
+  enlarge?: boolean
+  /** Nor for the switch: it is here, and this is whether it is on. */
+  use?: { on: boolean; disabled: boolean } | null
 }>()
 /**
  * `runtime-changed`: the plugin's process was restarted; what it shows here is out of date.
  * `removing`: it is being removed (true), or could not be (false). `removed`: it is gone, and the page
  * goes back to the plugins.
  */
-const emit = defineEmits<{ refresh: []; profiles: []; 'open-panel': []; 'runtime-changed': []; removing: [on: boolean]; removed: [] }>()
+const emit = defineEmits<{ refresh: []; profiles: []; 'open-panel': []; 'runtime-changed': []; removing: [on: boolean]; removed: []; enlarge: []; use: [on: boolean] }>()
 
 const { t, locale } = useI18n()
+const { w } = usePluginConsoleWords()
 const { d } = usePluginDetailWords()
 const router = useRouter()
 const pluginStore = usePluginStore()
@@ -88,9 +94,18 @@ const autoStarts = computed(() => startsWithNeko(props.plugin))
 const autoStartHeld = computed(() => autoStartable.value && props.plugin.autoStart === true && props.plugin.autostart_pending === true)
 
 const items = computed<ActionMenuItem[]>(() => {
-  const list: ActionMenuItem[] = own.value.map((action) => ({
+  const list: ActionMenuItem[] = []
+  if (props.use) {
+    list.push({
+      id: 'use', label: w('installed.switchLabel', { name: props.name }), icon: 'power', disabled: props.use.disabled,
+      checked: props.use.on, checkedLabel: d('menu.on'), uncheckedLabel: d('menu.off'),
+    })
+  }
+  if (props.enlarge) list.push({ id: 'enlarge', label: d('panel.enlarge'), icon: 'expand' })
+  list.push(...own.value.map((action, index): ActionMenuItem => ({
     id: action.id, command: `${OWN}${action.id}`, label: action.label, icon: 'external', disabled: action.disabled, danger: action.danger,
-  }))
+    divided: index === 0 && list.length > 0,
+  })))
   list.push(
     { id: 'reload', label: t('plugins.reload'), icon: 'reloadAll', disabled: reloading.value, divided: list.length > 0 },
     { id: 'refresh', label: t('common.refresh'), icon: 'refresh', disabled: props.refreshing },
@@ -115,6 +130,8 @@ function onSelect(id: string) {
     return
   }
   switch (id) {
+    case 'use': emit('use', !props.use?.on); return
+    case 'enlarge': emit('enlarge'); return
     case 'reload': void reload(); return
     case 'refresh': emit('refresh'); return
     case 'profiles': emit('profiles'); return

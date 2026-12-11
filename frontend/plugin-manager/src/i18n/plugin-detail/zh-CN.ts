@@ -6,7 +6,8 @@ const messages: PluginDetailMessages = {
   sections: { intro: '介绍', settings: '设置', models: '模型', diagnose: '诊断' },
   source: { title: '来源', installedOn: '{date} 安装' },
   update: { text: '有新版本 {version}', go: '去更新' },
-  panel: { enlarge: '放大查看' },
+  side: { label: '看哪一边', detail: '详情', unsaved: '有改动还没保存' },
+  panel: { enlarge: '放大查看', off: '它没在运行，打开以后就能看面板。', turnOn: '打开' },
   menu: {
     label: '更多',
     profileNow: '用的是「{name}」',
