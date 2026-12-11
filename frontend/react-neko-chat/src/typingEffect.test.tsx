@@ -15,6 +15,7 @@ import {
   NOTE_GLYPHS,
   PAW_MIN_GAP_MS,
   PAW_MIN_SPACING_PX,
+  PAW_PAUSE_MS,
   PAW_STEPS,
   STARBURST_IDLE_MS,
   TYPING_EFFECT_CHANGED_EVENT,
@@ -967,6 +968,45 @@ describe('paw prints', () => {
     typeChar(',');
     // 逗号后面的光标在 34px，爪印在它前面一点（不往左跑到字底下）。
     expect(px(items('paw')[0], '--fx-x')).toBeGreaterThan(34);
+  });
+
+  it('drops a paw once typing letters and digits pauses, not while still typing', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
+    for (const ch of 'hello123') {
+      typeChar(ch);
+      vi.advanceTimersByTime(PAW_PAUSE_MS - 100);
+    }
+    expect(count('paw')).toBe(0);
+    vi.advanceTimersByTime(100);
+    flushFrames();
+    const paws = items('paw');
+    expect(paws).toHaveLength(1);
+    // 落在光标（8 个字后面，10 + 64 = 74px）前面一点。
+    expect(px(paws[0], '--fx-x')).toBeGreaterThan(74);
+    // 接着敲空格：离刚才那只太近，不再叠一只。
+    typeChar(' ');
+    vi.advanceTimersByTime(PAW_PAUSE_MS);
+    expect(count('paw')).toBe(1);
+  });
+
+  it('drops no pause paw if the text changed, a line broke or the message went out first', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    typeChar('a');
+    typeChar('\n', 'insertLineBreak');
+    vi.advanceTimersByTime(PAW_PAUSE_MS);
+    expect(count('paw')).toBe(0);
+    typeChar('b');
+    input.value = '';
+    notifyTypingEffectSend(input.closest('section'));
+    vi.advanceTimersByTime(PAW_PAUSE_MS);
+    flushFrames();
+    expect(count('paw')).toBe(0);
+    typeChar('c');
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    vi.advanceTimersByTime(PAW_PAUSE_MS);
+    expect(count('paw')).toBe(0);
   });
 
   it('starts over from the first step after a pause', () => {

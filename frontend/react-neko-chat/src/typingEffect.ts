@@ -852,7 +852,7 @@ export function createComboEffect(): TypingEffectInstance {
 }
 
 // ── 猫爪 ─────────────────────────────────────────────────────────
-// 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），在词后空隙的正下方、字脚下面落一个小爪印，
+// 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），或连着打英文、数字时手停一下，在词后空隙的正下方、字脚下面落一个小爪印，
 // 落点按 PAW_STEPS 四步一轮地换（右上 → 左下 → 左上 → 右下，再回到右上）：上下交替是左右两只脚，
 // 前后再错一点，像真的猫一步步往右走，不是一高一低机械地来回跳，看久了不累眼；停一会儿再淡掉。
 // 爪尖朝右，上面那只脚微微朝上外八、下面那只朝下外八，左右对称。落下时还带一点往前（往右）的冲劲（见 styles.css）。
@@ -862,8 +862,11 @@ export function createComboEffect(): TypingEffectInstance {
 // 删字、换行、组字中不落新的；长按空格、连打标点时至少隔 PAW_MIN_GAP_MS 才落一个。每个爪印只有一个元素，日夜都看得见。
 // 打得快、词很短（「a 」「I 」、一两个字的上屏、「cat, 」里逗号和空格各算一次）时，新爪印离同一行上还在的爪印
 // 不到 PAW_MIN_SPACING_PX 就不落（这一步留给下一个词）：猫不会在同一个地方踩两下，脚印也不叠在一起。
+// 连着打英文字母、数字时一直算同一个词，等不到词尾：手停下 PAW_PAUSE_MS 没再打，就在光标前面落一只，
+// 像猫走一走、停一下。停下之前光标挪了、换了行、删了字、开始组字或发出去了，这一只就不落。
 export const PAW_MIN_GAP_MS = 160;
 export const PAW_MIN_SPACING_PX = 14;
+export const PAW_PAUSE_MS = 500;
 // 爪印的基准点在行的下沿再往下 PAW_DROP_PX：整只落在字脚下面，不压字（字的底边大约在行下沿往上四五像素，
 // 爪印 13px，PAW_STEPS 里偏上的那一步顶上也要在这下面）。
 const PAW_DROP_PX = 4;
@@ -917,46 +920,70 @@ export function createPawEffect(): TypingEffectInstance {
     return prints;
   };
 
+  let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+
   const lift = (print: PawPrint) => {
     if (!print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)) fadeOutItem(print.element);
   };
 
+  const cancelPause = () => {
+    if (pauseTimer !== null) clearTimeout(pauseTimer);
+    pauseTimer = null;
+  };
+
+  const drop = (textarea: HTMLTextAreaElement, text: string | undefined) => {
+    const now = Date.now();
+    if (now - lastAt < PAW_MIN_GAP_MS) return;
+    const position = textarea.selectionEnd ?? textarea.value.length;
+    const caret = getVisibleCaretBox(textarea, position);
+    if (!caret) return;
+    if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
+      step = 0;
+    }
+    const { dx, dy, tilt } = PAW_STEPS[step];
+    const x = gapCenter(textarea, position, caret, text) + dx;
+    // 离同一行上还没抬走的爪印太近：这次不落，也不换步。
+    const crowded = live().some((print) => (
+      print.textarea === textarea
+      && Math.abs(print.lineTop - caret.top) < 1
+      && Math.abs(print.x - x) < PAW_MIN_SPACING_PX
+      && !print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)
+    ));
+    if (crowded) return;
+    lastAt = now;
+    lastLineTop = caret.top;
+    const element = placeItem(
+      textarea.ownerDocument,
+      'paw',
+      x,
+      caret.top + caret.lineHeight + PAW_DROP_PX + dy,
+      { '--fx-tilt': `${tilt}deg` },
+    );
+    // 层满了没落下去：下一个还落这一步。
+    if (!element) return;
+    step = (step + 1) % PAW_STEPS.length;
+    live().push({ element, textarea, position, x, lineTop: caret.top });
+  };
+
   return {
     onInsert: (textarea, insert) => {
-      if (!insert.wordEnd) return;
-      const now = Date.now();
-      if (now - lastAt < PAW_MIN_GAP_MS) return;
-      const position = textarea.selectionEnd ?? textarea.value.length;
-      const caret = getVisibleCaretBox(textarea, position);
-      if (!caret) return;
-      if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
-        step = 0;
+      cancelPause();
+      if (insert.wordEnd) {
+        drop(textarea, insert.text);
+        return;
       }
-      const { dx, dy, tilt } = PAW_STEPS[step];
-      const x = gapCenter(textarea, position, caret, insert.text) + dx;
-      // 离同一行上还没抬走的爪印太近：这次不落，也不换步。
-      const crowded = live().some((print) => (
-        print.textarea === textarea
-        && Math.abs(print.lineTop - caret.top) < 1
-        && Math.abs(print.x - x) < PAW_MIN_SPACING_PX
-        && !print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)
-      ));
-      if (crowded) return;
-      lastAt = now;
-      lastLineTop = caret.top;
-      const element = placeItem(
-        textarea.ownerDocument,
-        'paw',
-        x,
-        caret.top + caret.lineHeight + PAW_DROP_PX + dy,
-        { '--fx-tilt': `${tilt}deg` },
-      );
-      // 层满了没落下去：下一个还落这一步。
-      if (!element) return;
-      step = (step + 1) % PAW_STEPS.length;
-      live().push({ element, textarea, position, x, lineTop: caret.top });
+      // 还在词中间（字母、数字）：等手停下来再落。
+      const armedValue = textarea.value;
+      const armedPosition = textarea.selectionEnd;
+      pauseTimer = setTimeout(() => {
+        pauseTimer = null;
+        if (!textarea.isConnected || textarea.value !== armedValue || textarea.selectionEnd !== armedPosition) return;
+        drop(textarea, '');
+      }, PAW_PAUSE_MS);
     },
+    onCompositionStart: cancelPause,
     onDelete: (textarea) => {
+      cancelPause();
       // 落在光标后面的爪印，它脚下的字已经没了（或被挪走了）：抬起来。
       const position = textarea.selectionEnd ?? textarea.value.length;
       live().forEach((print) => {
@@ -965,11 +992,13 @@ export function createPawEffect(): TypingEffectInstance {
       lastLineTop = null;
     },
     onSend: () => {
+      cancelPause();
       live().forEach(lift);
       prints = [];
       lastLineTop = null;
     },
     dispose: () => {
+      cancelPause();
       lastAt = -Infinity;
       step = 0;
       lastLineTop = null;
