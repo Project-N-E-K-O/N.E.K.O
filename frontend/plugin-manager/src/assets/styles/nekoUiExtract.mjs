@@ -161,12 +161,13 @@ const RELATIVE_UI_ASSET_RE = /url\(\s*(['"]?)\.\.\/assets\/ui\/([^)'"]+)\1\s*\)/
 const PAW_MASK_DECL_RE = /^\s*--nk-paw(?:-shadow)?-mask:[^\n]+$/gm
 
 // Main-window-only / standalone-page-only / deprecated rules unused by plugin-manager.
+// (`--nk-sheen-a`, `--nk-r-panel` and `--nk-type-label` are kept: the colony canvas on the home page uses them.)
 const PRUNED_MAIN_WINDOW_TOKEN_RES = [
   /^\s*--nk-paw-knob:[^\n]+$/gm,
   /^\s*--nk-font-voice-(?:hand|round):[^\n]+$/gm,
   /^\s*--nk-gold(?:-[a-z]+)?:\s*[^;\n]+;?/gm,
   /^\s*--nk-on-gold:[^\n]+$/gm,
-  /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-a|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|track-wide|type-title(?:-track)?|type-label(?:-track)?|r-panel|lit-stroke|z-dock|z-toast|fs-3xl|ink-inverse|nudge-(?:fx|star-fx)|t-nudge):\s*[^;\n]+;/g,
+  /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|track-wide|type-title(?:-track)?|lit-stroke|z-dock|z-toast|fs-3xl|ink-inverse|nudge-(?:fx|star-fx)|t-nudge):\s*[^;\n]+;/g,
   /^@property --nk-nudge-wash[^\n]*$/gm,
   /^@keyframes nk-sheen\s*\{[^\n]*$/gm,
   /@keyframes nk-(?:edge-ignite|nudge-[a-z]+)\s*\{[\s\S]*?\n\}/g,

@@ -765,20 +765,21 @@ def _build_messages(
             + _ev._COMPLETION_EVIDENCE_RULE
         )
     system += (
-        '\nJSON另填 departure_attempt_quote 与 player_departure_state(none|approaching_exit|left_scene)：'
-        '尝试离场或声称已经离场／抵达时从 player_input 逐字摘录对应短句，'
-        '已离场填left_scene、走向出口填approaching_exit、其余/否定/疑问/条件/打算填none；'
-        'unclear亦填，讨论未来安排填空，不授予换幕。'
+        '\nJSON先摘 departure_attempt_quote 再判 player_departure_state(none|approaching_exit|left_scene)：'
+        '尝试离场或声称已经离场／抵达时从 player_input 逐字摘录对应短句，讨论未来安排填空；'
+        '空引文/拿不准/提议/打算/否定/疑问/条件填none，已离场填left_scene(如walk out)，走向出口填approaching_exit；'
+        'unclear亦填，不授予换幕。'
     )
     pending_handoffs = engine.pending_player_handoffs(session)
     if pending_handoffs:
         system += (
             "\n本幕存在需要玩家亲自递交物品的受保护结果（见 pending_player_handoffs）。"
-            '另在JSON中填写 confirmed_player_handoffs：数组，每项为 {"key":"事实键","quote":"逐字引文"}，无确认项填 []。'
-            "仅当本轮 player_input（任意语言）明确表达玩家本人正在或已经实际递出、交给、放下并推给对方、送出对应物品（含同义说法与上下文指代）时，"
-            "才列入该 key，且 quote 必须逐字摘自本轮 player_input。"
-            "否定（不给/先留着/收回）、疑问（要给你吗/能交给你吗）、将来打算或条件句（待会儿给/等会儿再交/如果……就给）、"
-            "仅提及/查看/护住/握紧/整理/询问物品，或旁人动作，均不得列入。"
+            '另在JSON中填写 confirmed_player_handoffs：数组，先摘逐字引文再填键，每项为 {"quote":"逐字引文","key":"事实键"}；'
+            "找不到可逐字抄出的已实施递交原句、或拿不准时一律填 []（绝不猜测，系统会安全引导）。"
+            "仅当本轮 player_input（任意语言）明确表达玩家本人正在或已经实际物理交出对应物品"
+            "（含同义说法与上下文指代，如“把剑匣塞进他怀里”“推过柜台交给他”“I hand him the box”）时，才列入该 key，且 quote 必须逐字摘自本轮 player_input。"
+            "反例均填 []：否定（不给/先留着/收回）、疑问（要给你吗/Should I give it）、将来或条件（待会儿给/答应我就给）、"
+            "仅提及/查看/持握/抱紧/整理/询问物品，或他人伸手拿取等旁人动作。"
             + (
                 "本轮 player_input_verified_suggestion=true，表示玩家点选了上一轮界面展示的推荐输入按钮，"
                 "省略主语的第一人称递交短句（如“双手递过去”“Hand it over”）视作玩家本人动作，但仍须实际实施递交而非提问、否定或打算。"

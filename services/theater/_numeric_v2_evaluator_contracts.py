@@ -36,6 +36,8 @@ from typing import Any, Sequence
 from .numeric_v2_fact_discovery import CompletionFactBatch
 from .numeric_v2_runtime import ScriptSessionV2
 
+PLAYER_HANDOFF_BLOCKED_RULE_PREFIX = "玩家尚未亲自递交受保护物品（"
+
 async def _verify_contract_boundaries(
     self,
     *,
@@ -213,11 +215,11 @@ async def _verify_contract_boundaries(
         ]
         if item_labels:
             handoff_rule = (
-                "玩家尚未亲自递交受保护物品（"
+                PLAYER_HANDOFF_BLOCKED_RULE_PREFIX
                 + "、".join(item_labels)
-                + "）：不得写玩家已把该物品递给、交给、推给或交出给对方，或主动放弃对该物品的控制权，"
-                "也不得写角色或NPC已接过、接稳、拿走或收下该物品"
-                "（玩家将物品留在自己掌控范围内、例如放在自己身旁或脚边但不交出，以及询问、提及、提醒或等待玩家递交允许）。"
+                + "）：不得在旁白或角色对白中写玩家已把该物品递给、交给、推给或交出给对方，或放弃对该物品的控制权，"
+                "也不得写角色或NPC已接过、接稳、拿走或收下（含在台词里声称“谢谢你递给我”“我已经收好了”等伪造接收）；"
+                "以下情形允许：玩家将物品留在自己掌控范围内（如放在身旁/脚边且未交出），以及询问、提及、提醒或等待玩家递交。"
             )
             handoff_rule_index = len(required)
             required = (*required, handoff_rule)
