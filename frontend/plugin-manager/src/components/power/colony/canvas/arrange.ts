@@ -389,21 +389,26 @@ export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
   pushApart(clusters)
 }
 
-/** Push the most crowded pair of points of two groups apart, the lighter group further. How much they crowded each other. */
-function push(a: Cluster, b: Cluster, heavy = (c: Cluster) => c.mass) {
-  const hit = squeeze(a, b)
+const NONE: ReadonlySet<string> = new Set()
+/**
+ * Push the most crowded pair of points of two groups apart, the lighter group further. How much they crowded each
+ * other. One in the user's hand (`pinned`) stays; two of them wait to be parted until one is let go.
+ */
+function push(a: Cluster, b: Cluster, pinned = NONE) {
+  const holdA = pinned.has(a.key), holdB = pinned.has(b.key)
+  const hit = holdA && holdB ? null : squeeze(a, b)
   if (!hit) return 0
-  const wa = heavy(b) / (heavy(a) + heavy(b))
+  const wa = holdA ? 0 : holdB ? 1 : b.mass / (a.mass + b.mass)
   const wb = 1 - wa
   a.o.x -= hit.nx * hit.worst * wa; a.o.y -= hit.ny * hit.worst * wa
   b.o.x += hit.nx * hit.worst * wb; b.o.y += hit.ny * hit.worst * wb
   return hit.worst
 }
 /** Push the groups apart until none crowds another (by more than `slack`). */
-function pushApart(clusters: Cluster[], slack = 0, heavy?: (c: Cluster) => number) {
+function pushApart(clusters: Cluster[], slack = 0, pinned = NONE) {
   for (let it = 0; it < 800; it += 1) {
     let most = 0
-    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) most = Math.max(most, push(clusters[i]!, clusters[j]!, heavy))
+    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) most = Math.max(most, push(clusters[i]!, clusters[j]!, pinned))
     if (most <= slack) break
   }
 }
@@ -436,7 +441,7 @@ function makeRoom(clusters: Cluster[], aspect: number, mid: Pt, half: number, me
     placed.push(c)
   }
   // Less than that is rounding, not crowding.
-  pushApart(clusters, 5e-4, c => (pinned.has(c.key) ? 1e6 : c.mass))
+  pushApart(clusters, 5e-4, pinned)
 }
 
 /**
@@ -444,7 +449,8 @@ function makeRoom(clusters: Cluster[], aspect: number, mid: Pt, half: number, me
  * free place near the middle), and they only push each other apart, kept inside the canvas. The
  * group moved last does not give way; the others do (sliding along an edge they are pushed into).
  * One caught between an edge and another group then walks to the nearest free place; only where
- * the canvas is too full for that do all give way, the one moved last a little as well.
+ * the canvas is too full for that do all give way, the one moved last a little as well (one in
+ * the user's hand does not even then).
  */
 /** Bring a group back inside the canvas (all of it: familiars, pad, tag), where it reaches out. */
 export function keepInside(c: Cluster, W: number, H: number, s: number, mx: number, my: number) {
@@ -458,9 +464,10 @@ export function keepInside(c: Cluster, W: number, H: number, s: number, mx: numb
 }
 
 export function settleManual(
-  clusters: Cluster[], W: number, H: number, s: number, mx: number, my: number, memory: Memory, pinned: ReadonlySet<string> = new Set(),
+  clusters: Cluster[], W: number, H: number, s: number, mx: number, my: number, memory: Memory, pinned = NONE,
 ) {
-  // What stays where it is while the others make room: the group moved last, and any in the user's hand.
+  // What stays where it is while the others make room: the group moved last, and any in the user's hand (that one
+  // whatever else there is: where it is let go counts from where it was picked up).
   const stays = (c: Cluster) => c.key === memory.hot || pinned.has(c.key)
   const fitIn = (c: Cluster) => keepInside(c, W, H, s, mx, my)
   const placed: Cluster[] = []
@@ -508,10 +515,12 @@ export function settleManual(
       for (let i = 0; i < clusters.length; i += 1) {
         for (let j = i + 1; j < clusters.length; j += 1) {
           const a = clusters[i]!, b = clusters[j]!
+          const holdA = pinned.has(a.key), holdB = pinned.has(b.key)
+          if (holdA && holdB) continue
           const hit = squeeze(a, b)
           // A thousandth of a body is rounding, not crowding (or it would push for ever).
           if (!hit || hit.worst < 1e-3) continue
-          const wa = heavy(b) / (heavy(a) + heavy(b))
+          const wa = holdA ? 0 : holdB ? 1 : heavy(b) / (heavy(a) + heavy(b))
           const wb = 1 - wa
           shove(a, -hit.nx * hit.worst * wa, -hit.ny * hit.worst * wa, b)
           shove(b, hit.nx * hit.worst * wb, hit.ny * hit.worst * wb, a)
@@ -681,7 +690,7 @@ const RESHAPED = 0.15
  * middle of an empty field); the page scrolls. Laid out once, it is carried on from there (`carryOn`), also while
  * a group is in the user's hand (`pinned`): where it is let go counts from where it was picked up.
  */
-export function workOut({ groups, W, room, ask, pinned = new Set() }: Pick<ArrangeInput, 'groups' | 'W' | 'ask' | 'pinned'> & { room: number }, memory: Memory): Layout {
+export function workOut({ groups, W, room, ask, pinned = NONE }: Pick<ArrangeInput, 'groups' | 'W' | 'ask' | 'pinned'> & { room: number }, memory: Memory): Layout {
   const { base, view } = memory
   let L: Layout | null = null
   const known = groups.filter(g => memory.pos[g.key]).length

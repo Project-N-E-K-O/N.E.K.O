@@ -11,7 +11,7 @@
       :aria-label="t('power.home.power')"
       :aria-describedby="note ? 'titlebar-power-note' : undefined"
       :aria-busy="switching"
-      :disabled="!switches || switching"
+      :disabled="!switches"
       :title="hint"
       data-testid="power-switch"
       @click="flip(!switches?.enabled)"
@@ -24,7 +24,7 @@
       <MotionTransition mode="out-in">
         <div v-if="note" ref="line" class="titlebar-power__line" :class="{ 'titlebar-power__line--out': !fits }">
           <span id="titlebar-power-note" class="titlebar-power__note" :data-testid="noteIs">{{ note }}</span>
-          <el-button v-if="off" type="primary" plain class="titlebar-power__on" :disabled="switching" data-testid="power-turn-on" @click="turnOn">{{ t('console.powerTurnOn') }}</el-button>
+          <el-button v-if="off" type="primary" plain class="titlebar-power__on" data-testid="power-turn-on" @click="turnOn">{{ t('console.powerTurnOn') }}</el-button>
         </div>
       </MotionTransition>
     </div>
@@ -104,6 +104,8 @@ async function load() {
 }
 
 async function flip(enabled: boolean) {
+  // Pressed again meanwhile: not sent twice. Not disabled for that, or the keyboard would lose its place on it.
+  if (switching.value) return
   switching.value = true
   flipError.value = ''
   try {
@@ -150,6 +152,7 @@ onBeforeUnmount(() => {
 .pill:not(:disabled):hover { filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
 .pill:not(:disabled):active { transform: scale(var(--nk-press-sm)); }
 .pill:disabled { cursor: not-allowed; }
+.pill[aria-busy="true"] { cursor: progress; }
 .pill:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
 .pill__word { display: grid; justify-items: center; font: 500 var(--nk-fs-sm) / 1.4 var(--nk-font); letter-spacing: var(--nk-type-row-track); white-space: nowrap; }
 .pill__word::after { content: attr(data-other); height: 0; overflow: hidden; visibility: hidden; }

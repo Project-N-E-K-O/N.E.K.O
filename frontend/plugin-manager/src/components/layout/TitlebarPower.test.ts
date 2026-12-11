@@ -90,7 +90,13 @@ describe('the switch for all of it, in the titlebar', () => {
     turnOn.click()
     await flush()
     expect(api.setPower).toHaveBeenCalledWith(true)
-    expect(turnOn.disabled).toBe(true)
+    // Pressed again before the service answered: sent once. (Disabled, the browser would take the keyboard's place from it.)
+    expect(turnOn.disabled).toBe(false)
+    expect((byTest('power-switch') as HTMLButtonElement).disabled).toBe(false)
+    turnOn.click()
+    byTest('power-switch')!.click()
+    await flush()
+    expect(api.setPower).toHaveBeenCalledTimes(1)
     taken({ success: true })
     await flush()
     // The button is gone, with the keyboard's place on the switch.
@@ -174,9 +180,12 @@ describe('the switch for all of it, in the titlebar', () => {
     api.getSwitches.mockResolvedValue(switches(false))
     api.setPower.mockRejectedValue(Object.assign(new Error('x'), { code: 'switch_failed', response: { status: 502 } }))
     await mount()
-    byTest('power-switch')!.click()
+    byTest('power-turn-on')!.focus()
+    byTest('power-turn-on')!.click()
     await flush()
     expect(byTest('power-error')?.textContent).toBe(power.errors.switch_failed)
+    // The keyboard's place stays on what was pressed.
+    expect(document.activeElement).toBe(byTest('power-turn-on'))
     expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
     // Said where the words do not fit as well: on hover and to a screen reader.
     expect(byTest('power-switch')?.getAttribute('title')).toBe(power.errors.switch_failed)

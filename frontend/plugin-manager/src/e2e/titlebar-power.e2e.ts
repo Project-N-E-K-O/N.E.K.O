@@ -95,3 +95,32 @@ test('is switched on from the line beside it, and nothing on the page moves', as
   await page.mouse.move(640, 500)
   await expect.poll(places).toEqual(before)
 })
+
+test('keeps the keyboard where it is when the switch does not take, and hands it on when it does', async ({ page }) => {
+  await isolateAppearanceApis(page)
+  await serveSwitch(page, false)
+  let refuse = true
+  await page.route('**/console/switch', async (route) => {
+    // Long enough for the browser to take the focus from a button that was disabled meanwhile.
+    await new Promise((done) => setTimeout(done, 300))
+    return refuse ? route.fulfill({ status: 502, json: { detail: { code: 'switch_failed' } } }) : route.fallback()
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  const pill = page.getByTestId('power-switch')
+  const turnOn = page.getByTestId('power-turn-on')
+  await turnOn.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('power-error')).toBeVisible()
+  await expect(turnOn).toBeFocused()
+  await pill.focus()
+  await page.keyboard.press('Enter')
+  await expect(pill).toHaveAttribute('aria-busy', 'true')
+  await expect(page.getByTestId('power-error')).toHaveCount(0)
+  await expect(page.getByTestId('power-error')).toBeVisible()
+  await expect(pill).toBeFocused()
+  refuse = false
+  await turnOn.focus()
+  await page.keyboard.press('Enter')
+  await expect(pill).toHaveAttribute('aria-checked', 'true')
+  await expect(pill).toBeFocused()
+})
