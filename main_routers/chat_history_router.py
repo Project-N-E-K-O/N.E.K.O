@@ -56,15 +56,17 @@ def _discover_memory_dir_characters(memory_root: Path) -> set[str]:
     )
 
     found: set[str] = set()
-    for filename in iter_recent_memory_files(memory_root):
-        name = extract_catgirl_name_from_recent_filename(filename)
-        if name:
-            found.add(name)
-
-    if not memory_root.exists() or not memory_root.is_dir():
-        return found
+    try:
+        for filename in iter_recent_memory_files(memory_root):
+            name = extract_catgirl_name_from_recent_filename(filename)
+            if name:
+                found.add(name)
+    except OSError:
+        pass
 
     try:
+        if not memory_root.exists() or not memory_root.is_dir():
+            return found
         children = list(memory_root.iterdir())
     except OSError:
         return found
@@ -76,14 +78,20 @@ def _discover_memory_dir_characters(memory_root: Path) -> set[str]:
             or name in (".", "..")
             or len(name) > 200
             or any(ch in name for ch in "/\\\0")
-            or child.is_symlink()
-            or not child.is_dir()
-            or is_legacy_vector_store_dir(memory_root, name)
         ):
             continue
-        db_path = child / "time_indexed.db"
-        if db_path.is_file() and not db_path.is_symlink():
-            found.add(name)
+        try:
+            if (
+                child.is_symlink()
+                or not child.is_dir()
+                or is_legacy_vector_store_dir(memory_root, name)
+            ):
+                continue
+            db_path = child / "time_indexed.db"
+            if db_path.is_file() and not db_path.is_symlink():
+                found.add(name)
+        except OSError:
+            continue
 
     return found
 

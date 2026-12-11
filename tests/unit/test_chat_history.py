@@ -647,3 +647,31 @@ def test_router_validation_access_and_recent_character_discovery(archive, monkey
     # Non-local clients without instance identity are rejected with 403.
     with TestClient(app, client=("203.0.113.10", 54321)) as remote_client:
         assert remote_client.get("/api/chat-history/characters").status_code == 403
+
+
+def test_router_tolerates_oserror_during_recent_file_discovery(archive, monkeypatch):
+    from main_routers import chat_history_router as module
+    from main_routers.memory_router import paths as memory_paths
+
+    class Config:
+        memory_dir = archive
+
+        async def aload_characters(self):
+            return {"猫娘": {"Alice": {}}}
+
+    def fail_iter_recent(_root):
+        raise PermissionError("unreadable recent directory")
+
+    monkeypatch.setattr(module, "get_config_manager", lambda: Config())
+    monkeypatch.setattr(memory_paths, "iter_recent_memory_files", fail_iter_recent)
+    app = FastAPI()
+    app.include_router(module.router)
+
+    with TestClient(app) as client:
+        resp_chars = client.get("/api/chat-history/characters")
+        assert resp_chars.status_code == 200
+        assert resp_chars.json() == {"characters": ["Alice"]}
+
+        resp_msgs = client.get("/api/chat-history/messages?character=Alice&limit=5")
+        assert resp_msgs.status_code == 200
+        assert len(resp_msgs.json()["messages"]) == 5
