@@ -173,6 +173,13 @@ const routes: RouteRecordRaw[] = [
           titleKey: 'nav.knowledge'
         }
       },
+      // Until the developer center takes it: the knowledge base's recent lookups and indexing.
+      {
+        path: 'knowledge/diagnostics',
+        name: 'KnowledgeDiagnostics',
+        component: () => import('@/views/KnowledgeDiagnosticsPage.vue'),
+        meta: { section: 'knowledge', titleKey: 'knowledge.tabDiagnostics' }
+      },
       {
         path: 'logs/:id',
         name: 'Logs',

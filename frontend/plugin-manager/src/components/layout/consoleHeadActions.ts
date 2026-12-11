@@ -9,9 +9,15 @@
 import { defineAsyncComponent, type Component } from 'vue'
 import type { ConsolePlace } from './consoleNav'
 
+// The same buttons on its three tabs: one component, so they stay put while the tabs change.
+const knowledgeHeadActions = defineAsyncComponent(() => import('@/components/knowledge/KnowledgeHeadActions.vue'))
+
 const HEAD_ACTIONS: Readonly<Record<string, Component>> = {
   'plugins:installed': defineAsyncComponent(() => import('@/components/plugin/console/InstalledHeadActions.vue')),
   'plugins:market': defineAsyncComponent(() => import('@/components/plugin/console/MarketHeadActions.vue')),
+  'knowledge:overview': knowledgeHeadActions,
+  'knowledge:entries': knowledgeHeadActions,
+  'knowledge:packs': knowledgeHeadActions,
 }
 
 export function headActionsOf(place: ConsolePlace): Component | null {

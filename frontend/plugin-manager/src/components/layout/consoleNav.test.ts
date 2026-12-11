@@ -20,7 +20,12 @@ describe('where each page of the console sits', () => {
       '/market': ['plugins', 'market'],
       '/plugins/_privacy': ['plugins', 'privacy'],
       '/plugins/demo?tab=config': ['plugins', null],
-      '/knowledge': ['knowledge', 'knowledge'],
+      '/knowledge': ['knowledge', 'overview'],
+      '/knowledge?v=7&yui_opener_origin=http%3A%2F%2F127.0.0.1': ['knowledge', 'overview'],
+      '/knowledge?tab=entries': ['knowledge', 'entries'],
+      '/knowledge?tab=packs': ['knowledge', 'packs'],
+      '/knowledge?tab=unheard-of': ['knowledge', 'overview'],
+      '/knowledge/diagnostics': ['knowledge', null],
       '/settings': ['settings', 'common'],
       '/settings#permissions': ['settings', 'common'],
       '/settings/advanced': ['settings', 'advanced'],
@@ -75,6 +80,8 @@ describe('where each page of the console sits', () => {
     expect(pageKeyOf(router.resolve('/plugins'))).not.toBe(pageKeyOf(router.resolve('/plugins/demo')))
     expect(pageKeyOf(router.resolve('/plugins/demo'))).not.toBe(pageKeyOf(router.resolve('/plugins/other')))
     expect(pageKeyOf(router.resolve('/plugins/demo?tab=config'))).toBe(pageKeyOf(router.resolve('/plugins/demo?tab=logs')))
+    expect(pageKeyOf(router.resolve('/knowledge'))).toBe(pageKeyOf(router.resolve('/knowledge?tab=packs')))
+    expect(pageKeyOf(router.resolve('/knowledge'))).not.toBe(pageKeyOf(router.resolve('/knowledge/diagnostics')))
     expect(pageKeyOf(router.resolve('/dev'))).not.toBe(pageKeyOf(router.resolve('/runs')))
   })
 })

@@ -39,6 +39,13 @@ export interface ConsoleSection {
  * center's; the ones that were settings are cards of the settings' pages now (components/settings/cards.ts). */
 export const FAMILIARS_RUNTIME_TAB = 'cron'
 
+/** The knowledge base's tabs, one page (`?tab=`, the first one without). */
+export const KNOWLEDGE_TABS = [
+  { id: 'overview', label: 'knowledge.tabOverview' },
+  { id: 'entries', label: 'knowledge.tabCatalog' },
+  { id: 'packs', label: 'knowledge.tabPacks' },
+] as const
+
 const runtimeTab = (id: string) => `/familiars/runtime?tab=${id}`
 
 export const SECTIONS: readonly ConsoleSection[] = [
@@ -61,7 +68,7 @@ export const SECTIONS: readonly ConsoleSection[] = [
   },
   {
     id: 'knowledge', label: 'nav.knowledge', icon: 'book', to: '/knowledge',
-    tabs: [{ id: 'knowledge', label: 'nav.knowledge', to: '/knowledge' }],
+    tabs: KNOWLEDGE_TABS.map(({ id, label }, index) => ({ id, label, to: index ? `/knowledge?tab=${id}` : '/knowledge' })),
   },
   {
     id: 'settings', label: 'nav.settings', icon: 'gear', to: SETTINGS_PATH,
@@ -88,17 +95,21 @@ export interface ConsolePlace {
 /** What of a route the console's place is read from (a loaded route or one only resolved). */
 export type RouteLike = { name?: RouteRecordNameGeneric | null; path: string; query: LocationQuery; meta: RouteMeta }
 
-const queryTab = (route: RouteLike) => {
+const queryTab = (route: RouteLike, fallback: string) => {
   const tab = route.query.tab
-  return typeof tab === 'string' && tab ? tab : 'runtime'
+  return typeof tab === 'string' && tab ? tab : fallback
 }
 
 export function placeOf(route: RouteLike): ConsolePlace {
   // One page, two entries: the schedule is the familiars', the rest the developer center's.
   if (route.name === 'FamiliarRuntime') {
-    const tab = queryTab(route)
+    const tab = queryTab(route, 'runtime')
     if (tab === FAMILIARS_RUNTIME_TAB) return { section: 'familiars', tab }
     return { section: 'developer', tab: null }
+  }
+  if (route.name === 'KnowledgeManager') {
+    const tab = queryTab(route, KNOWLEDGE_TABS[0].id)
+    return { section: 'knowledge', tab: KNOWLEDGE_TABS.some(({ id }) => id === tab) ? tab : KNOWLEDGE_TABS[0].id }
   }
   const section = SECTIONS.find((entry) => entry.id === route.meta.section)
   if (!section) return { section: null, tab: null }
