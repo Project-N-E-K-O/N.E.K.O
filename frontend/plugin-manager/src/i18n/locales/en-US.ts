@@ -1430,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: 'Detail Actions',
-        body: 'The switch is beside the plugin’s name; Enlarge and More are at the top right. All are for this plugin.'
+        body: 'Press the state beside the plugin’s name to switch it on or off; Enlarge and More are at the top right. All are for this plugin.'
       },
       runs: {
         title: 'Runs',

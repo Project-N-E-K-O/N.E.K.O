@@ -238,9 +238,11 @@ async function fixture(page: Page, options: Options = {}) {
   return calls
 }
 
-/** The plugin page's switch: turning it on starts the plugin, with the review before it. */
-const startSwitch = (page: Page) =>
-  page.locator('.plugin-bar .el-switch')
+/** The plugin page's switch, on the card out of its state: turning it on starts the plugin, with the review before it. */
+async function flipUse(page: Page) {
+  await page.getByTestId('plugin-detail-state').click()
+  await page.getByTestId('plugin-detail-switch').click()
+}
 /** The permission answered for one item: what is chosen in its row. */
 async function answer(page: Page, permission: string, choice: 'Allow' | "Don't allow" | 'Not decided yet') {
   const select = page.locator(`.perm-tab [data-test="state-${permission}"]`)
@@ -270,7 +272,7 @@ test('a plugin with nothing waiting starts without a dialog', async ({ page }) =
   await expect(permissions.locator('[data-test="summary"]')).toHaveCount(0)
   await expect(permissions.locator('.perm-head')).toHaveCount(0)
   await expect(permissions.getByRole('button', { name: 'Decide item by item' })).toHaveCount(0)
-  await startSwitch(page).click()
+  await flipUse(page)
   await expect.poll(() => calls.started).toBe(1)
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })
@@ -308,7 +310,7 @@ test('before the first start: answers are saved one by one and Start is always t
 }, testInfo) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'to_confirm' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startSwitch(page).click()
+  await flipUse(page)
   const dialog = page.getByRole('dialog', { name: 'Before starting “Conversation reminder”' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('Connect to the internet')
@@ -337,7 +339,7 @@ test('a plugin that declares nothing is asked about the high-risk items the scan
     waiting: 'inferred_high',
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startSwitch(page).click()
+  await flipUse(page)
   const dialog = page.getByRole('dialog', { name: 'Before starting “Conversation reminder”' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('This plugin has no usable permission declaration.')
@@ -363,7 +365,7 @@ test('a plugin that declares nothing, with only medium and low items found, star
     waiting: 'inferred_high',
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startSwitch(page).click()
+  await flipUse(page)
   await expect.poll(() => calls.started).toBe(1)
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })
@@ -389,7 +391,7 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
       await expect(html).not.toHaveClass(/\bdark\b/)
       await expect(html).not.toHaveAttribute('data-theme', 'dark')
     }
-    await startSwitch(page).click()
+    await flipUse(page)
 
     const content = '[data-test="permission-dialog"][data-kind="inferred"]'
     const dialog = page.getByRole('dialog').filter({ has: page.locator(content) })
@@ -418,7 +420,7 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
       waiting: 'to_confirm',
     })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-    await startSwitch(page).click()
+    await flipUse(page)
 
     const dialog = '[data-test="permission-dialog"][data-kind="first"]'
     await expect(page.locator(dialog)).toBeVisible()
@@ -476,7 +478,7 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
 test('"Don\'t start" sends no start', async ({ page }) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'to_confirm' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startSwitch(page).click()
+  await flipUse(page)
   await page.getByRole('button', { name: 'Don\'t start', exact: true }).click()
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
   expect(calls.started).toBe(0)
@@ -486,12 +488,12 @@ test('"Don\'t start" sends no start', async ({ page }) => {
 test('items still to decide after earlier decisions: only those items, then start', async ({ page }) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'upgraded' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startSwitch(page).click()
+  await flipUse(page)
   const dialog = page.getByRole('dialog', { name: '“Conversation reminder” has permissions not decided yet' })
   await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: 'Not now', exact: true }).click()
   expect(calls.started).toBe(0)
-  await startSwitch(page).click()
+  await flipUse(page)
   await dialog.getByRole('button', { name: /^Start/ }).click()
   await expect.poll(() => calls.started).toBe(1)
 })
@@ -499,7 +501,7 @@ test('items still to decide after earlier decisions: only those items, then star
 test('a pending list that cannot be read starts the plugin', async ({ page }) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'to_confirm', pendingFails: true })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startSwitch(page).click()
+  await flipUse(page)
   await expect.poll(() => calls.started).toBe(1)
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })

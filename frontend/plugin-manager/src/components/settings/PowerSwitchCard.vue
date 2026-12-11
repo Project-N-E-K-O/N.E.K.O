@@ -14,7 +14,7 @@
           @update:model-value="press($event === true)"
         />
         <MotionTransition preset="quiet" mode="out-in">
-          <PowerCard v-if="asking" class="ask" from="above" :warning="failed" :busy="busy" @sleep="sleep" @close="close" />
+          <PowerCard v-if="asking" class="ask" from="above-end" :warning="failed" :busy="busy" @sleep="sleep" @close="close" />
         </MotionTransition>
       </div>
     </SettingRow>
@@ -26,7 +26,7 @@
 import { defineAsyncComponent, ref, watch } from 'vue'
 import SettingCard from '@/components/console/SettingCard.vue'
 import SettingRow from '@/components/console/SettingRow.vue'
-import { usePowerAsk } from '@/composables/usePowerAsk'
+import { usePopCard } from '@/composables/usePopCard'
 import { flipPower, powerEnabled, powerWarning } from '@/composables/usePowerState'
 import MotionTransition from '@/motion/MotionTransition.vue'
 import { cardElementId } from './cards'
@@ -34,7 +34,7 @@ import { useSettingsWords } from './words'
 
 const PowerCard = defineAsyncComponent(() => import('@/components/layout/PowerCard.vue'))
 const { w } = useSettingsWords()
-const { holder, asking, close } = usePowerAsk()
+const { holder, open: asking, close } = usePopCard()
 const busy = ref(false)
 const failed = ref('')
 

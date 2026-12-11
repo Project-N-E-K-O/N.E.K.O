@@ -94,7 +94,7 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // (~994.5 KB measured, +2.4 KB over main at 992.1 KB after #4744: its three
   // tabs in the console's nav, and the list of chunks its page, its buttons in
   // the head and its diagnostics load; all of those stay lazy-loaded;
-  // ~989.6 KB JS / ~134.6 KB CSS since NekoPower's switch is the brand's star,
+  // ~989.9 KB JS / ~134.6 KB CSS since NekoPower's switch is the brand's star,
   // the card it asks from and its words lazy-loaded as well), while RemoteUnlockCard, ChannelsTab,
   // SettingChangesTab, AskBox, and the authoring dependency page stay
   // lazy-loaded.

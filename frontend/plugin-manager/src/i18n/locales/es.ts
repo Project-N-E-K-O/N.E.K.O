@@ -1430,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: 'Acciones del detalle',
-        body: 'El interruptor está junto al nombre del plugin; Ampliar y Más, arriba a la derecha. Todo es para este plugin.'
+        body: 'Pulsa el estado junto al nombre para activar o desactivar el plugin; Ampliar y Más están arriba a la derecha. Todo es para este plugin.'
       },
       runs: {
         title: 'Ejecuciones',

@@ -38,7 +38,7 @@ import { useI18n } from 'vue-i18n'
 import { getSwitches, setPower } from '@/api/console'
 import type { Switches } from '@/api/console'
 import MotionTransition from '@/motion/MotionTransition.vue'
-import { usePowerAsk } from '@/composables/usePowerAsk'
+import { usePopCard } from '@/composables/usePopCard'
 import { announcePowerFlipped, flipPower, powerEnabled, powerWarning } from '@/composables/usePowerState'
 import { describeConsoleError } from '@/components/power/powerFormat'
 
@@ -120,7 +120,7 @@ async function send(enabled: boolean) {
 }
 
 // On at a press, off only from the card.
-const { holder, asking, close } = usePowerAsk()
+const { holder, open: asking, close } = usePopCard()
 function press() {
   if (switches.value?.enabled) asking.value = !asking.value
   else void flip(true)
@@ -150,7 +150,7 @@ onBeforeUnmount(() => {
 /* The titlebar moves the window: only the brand and its card do not. */
 .titlebar-power { flex: 1 1 auto; position: relative; display: flex; align-items: center; min-width: min-content; }
 .titlebar-power__lead { flex: none; box-sizing: border-box; width: var(--side, auto); padding-left: var(--lead-pad, 16px); overflow: clip; overflow-clip-margin: 8px; transition: width var(--nk-t-base) var(--nk-ease), padding var(--nk-t-base) var(--nk-ease); }
-.titlebar-power__card { position: absolute; z-index: 1; top: 2px; left: calc(var(--side) + 14px); max-width: calc(100vw - var(--side) - 28px); -webkit-app-region: no-drag; }
+.titlebar-power__card { position: absolute; z-index: 1; top: 2px; left: calc(var(--side) + 14px); max-width: calc(100vw - var(--side) - 28px); }
 
 .spark { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; -webkit-app-region: no-drag; }
 .spark:disabled { cursor: not-allowed; }

@@ -91,6 +91,7 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
   await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins/${plugin.id}`)
   const detailState = page.getByTestId('detail-state')
   await expect(detailState).toHaveAttribute('data-state', 'on')
+  await page.getByTestId('plugin-detail-state').click()
   await expect(page.locator('.plugin-detail .plugin-bar').getByRole('switch')).toBeChecked()
 
   // The page reads its plugin's state each time it opens.

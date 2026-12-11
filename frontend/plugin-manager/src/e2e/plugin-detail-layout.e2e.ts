@@ -177,7 +177,7 @@ test('换一边：栏一动不动，两边叠着换，插件自己的页面不�
 
   for (const round of [1, 2]) {
     await record()
-    await page.locator('[data-segment="detail"]').click()
+    await page.locator('.plugin-bar [data-tab="detail"]').click()
     await expect(page).toHaveURL(/\?tab=detail$/)
     await expect(page.locator(PANEL)).toBeHidden()
     const there = await recorded()
@@ -190,7 +190,7 @@ test('换一边：栏一动不动，两边叠着换，插件自己的页面不�
     await expect.poll(() => page.locator(DETAIL).evaluate((element) => element.scrollTop), { message: '详情没停在原来滚到的地方' }).toBe(300)
 
     await record()
-    await page.locator('[data-segment="panel"]').click()
+    await page.locator('.plugin-bar [data-tab="panel"]').click()
     await expect(page).toHaveURL(/\?tab=panel$/)
     await expect(page.locator(DETAIL)).toBeHidden()
     const back = await recorded()
@@ -381,10 +381,10 @@ test('插件的界面还没读到时只有那条栏，读到以后直接是面�
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`)
   // 栏里该有的都有了（插件读到了），只差它有没有界面
-  await expect(page.getByTestId('plugin-detail-switch')).toBeVisible()
+  await expect(page.getByTestId('plugin-detail-state')).toBeVisible()
   await expect(page.getByTestId('surfaces-loading')).toBeVisible()
   await expect(page.locator(DETAIL)).toHaveCount(0)
-  const places = () => page.evaluate(() => ['.plugin-bar', '.plugin-bar h1', '.plugin-bar .state-dot', '[data-yui-guide-id="plugin-detail-back"]', '[data-testid="plugin-detail-switch"]', '[data-testid="plugin-detail-more"]'].map((selector) => {
+  const places = () => page.evaluate(() => ['.plugin-bar', '.plugin-bar h1', '.plugin-bar .plugin-bar__state', '[data-yui-guide-id="plugin-detail-back"]', '[data-testid="plugin-detail-more"]'].map((selector) => {
     const rect = document.querySelector(selector)!.getBoundingClientRect()
     return [selector, Math.round(rect.right), Math.round(rect.top)].join(' ')
   }))
@@ -401,12 +401,12 @@ test('插件的界面还没读到时只有那条栏，读到以后直接是面�
 })
 
 // ── 窄窗口的那条栏 ──────────────────────────────────────────────────────────
-for (const [width, locale] of [[1280, 'zh-CN'], [860, 'zh-CN'], [640, 'ru'], [480, 'zh-CN'], [480, 'ru'], [375, 'zh-CN'], [375, 'pt']] as const) {
-  test(`[w=${width} ${locale}] 栏里放得下：切换始终在，放不下的动作进了「更多」`, async ({ page }) => {
+for (const [width, locale] of [[1440, 'zh-CN'], [1280, 'zh-CN'], [1280, 'en-US'], [1280, 'ja'], [1280, 'ru'], [860, 'zh-CN'], [640, 'ru'], [480, 'zh-CN'], [480, 'ru'], [375, 'zh-CN'], [375, 'pt']] as const) {
+  test(`[w=${width} ${locale}] 栏里放得下：页签始终在，放不下的动作进了「更多」`, async ({ page }) => {
     await page.addInitScript((value) => window.localStorage.setItem('locale', value), locale)
     await openPanel(page, 800, { width })
     const bar = (await page.locator('.plugin-bar').boundingBox())!
-    const shown = page.locator('.plugin-bar :is(a, h1, .state-dot, [role="tab"], .el-switch, .plugin-bar__enlarge, .action-menu__trigger):visible')
+    const shown = page.locator('.plugin-bar :is(a, h1, .plugin-bar__state, [role="tab"], .plugin-bar__enlarge, .action-menu__trigger):visible')
     const boxes = await shown.evaluateAll((elements) => elements.map((element) => {
       const rect = element.getBoundingClientRect()
       return { name: element.className || element.tagName, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
@@ -421,26 +421,69 @@ for (const [width, locale] of [[1280, 'zh-CN'], [860, 'zh-CN'], [640, 'ru'], [48
     await expect(page.locator('.plugin-bar [role="tab"]')).toHaveCount(2)
     await expect(page.locator('.plugin-bar [role="tab"]').first()).toBeVisible()
     expect((await page.locator('.plugin-bar h1').boundingBox())!.width, '名字一个字都看不见').toBeGreaterThan(24)
-    // 这个插件的开关挨着它的名字，不在右边那一头（窗口上面还有一颗管全部的）
-    const ownSwitch = page.locator('.plugin-bar [data-testid="plugin-detail-switch"]:visible')
-    if (await ownSwitch.count()) {
-      const own = (await ownSwitch.boundingBox())!
-      const name = (await page.locator('.plugin-bar h1').boundingBox())!
-      expect(own.x - (name.x + name.width), '开关没挨着名字').toBeLessThanOrEqual(20)
-      expect(own.x + own.width, '开关跑到切换后面去了').toBeLessThan((await page.locator('.plugin-bar [role="tablist"]').boundingBox())!.x)
-    }
+    // 状态挨着名字，页签在它后面；宽的时候页签在栏的正中间，窄了就跟着状态排
+    const name = (await page.locator('.plugin-bar h1').boundingBox())!
+    const state = (await page.getByTestId('plugin-detail-state').boundingBox())!
+    expect(state.x - (name.x + name.width), '状态没挨着名字').toBeLessThanOrEqual(16)
+    // 连着看一会儿：居不居中不能自己来回变
+    const lefts = await page.evaluate(() => new Promise<number[]>((resolve) => {
+      const seen: number[] = []
+      const sample = () => {
+        seen.push(Math.round(document.querySelector('.plugin-bar [role="tablist"]')!.getBoundingClientRect().left))
+        if (seen.length < 40) requestAnimationFrame(sample)
+        else resolve([...new Set(seen)])
+      }
+      sample()
+    }))
+    expect(lefts, '页签自己挪来挪去').toHaveLength(1)
+    const tabs = (await page.locator('.plugin-bar [role="tablist"]').boundingBox())!
+    const off = tabs.x + tabs.width / 2 - (bar.x + bar.width / 2)
+    if (width >= 1280) expect(Math.abs(off), '页签不在正中间').toBeLessThanOrEqual(1)
+    else expect(tabs.x - (state.x + state.width), '页签没跟着状态排').toBeLessThanOrEqual(20)
+    // 当前那个下面的线压在栏的底边上
+    const ink = (await page.locator('.plugin-bar .section-tabs__ink').boundingBox())!
+    expect(Math.abs(ink.y + ink.height - (bar.y + bar.height)), '线没落在栏的底边上').toBeLessThanOrEqual(1)
 
     // 栏上没有的，「更多」里有
     await page.getByTestId('plugin-detail-more').click()
     const menu = page.locator('.action-menu__popper:visible')
-    for (const [testid, action] of [['focus-enter', 'enlarge'], ['plugin-detail-switch', 'use']] as const) {
-      const onBar = await page.locator(`.plugin-bar [data-testid="${testid}"]:visible`).count()
-      await expect(menu.locator(`[data-action="${action}"]`)).toHaveCount(onBar ? 0 : 1)
-    }
+    await expect(menu.locator('[data-action="enlarge"]')).toHaveCount(await page.locator('.plugin-bar [data-testid="focus-enter"]:visible').count() ? 0 : 1)
     if (width <= 480) {
       await menu.locator('[data-action="enlarge"]').click()
       await expect(page.getByTestId('focus-bar')).toBeVisible()
     }
+  })
+}
+
+for (const width of [1280, 560, 375]) {
+  test(`[w=${width}] 状态小字点开是一张小卡：键盘能开能关，不伸出那条栏`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openPanel(page, 800, { width })
+    const state = page.getByTestId('plugin-detail-state')
+    const card = page.getByTestId('plugin-use-card')
+    await state.focus()
+    await page.keyboard.press('Enter')
+    await expect(card).toBeFocused()
+    await expect(state).toHaveAttribute('aria-expanded', 'true')
+    const [bar, box] = [(await page.locator('.plugin-bar').boundingBox())!, (await card.boundingBox())!]
+    expect(box.x, '小卡伸出了左边').toBeGreaterThanOrEqual(bar.x)
+    expect(box.x + box.width, '小卡伸出了右边').toBeLessThanOrEqual(bar.x + bar.width)
+    expect(box.y, '小卡压着栏').toBeGreaterThanOrEqual(bar.y + bar.height)
+    // 小尖角指着状态
+    const tip = await card.evaluate((element) => element.getBoundingClientRect().left + parseFloat(getComputedStyle(element, '::before').left) + 5)
+    const chip = (await state.boundingBox())!
+    expect(tip, '小尖角没指着状态').toBeGreaterThan(chip.x)
+    expect(tip, '小尖角没指着状态').toBeLessThan(chip.x + chip.width)
+    await page.keyboard.press('Tab')
+    await expect(card.getByRole('switch')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(card).toHaveCount(0)
+    await expect(state).toBeFocused()
+    // 点进插件自己的页面，也算点了别处
+    await state.click()
+    await expect(card).toBeVisible()
+    await page.locator(`${PANEL} iframe:visible`).click({ position: { x: 20, y: 400 } })
+    await expect(card).toHaveCount(0)
   })
 }
 
@@ -494,15 +537,15 @@ test('没保存的改动：换到面板再回来还在，「详情」上有个�
   await openDetail(page, 768, { query: '?tab=config' })
   const field = page.locator('input[aria-label="greeting"]')
   await field.fill('good evening')
-  const mark = page.locator('[data-segment="detail"] .segment__mark')
+  const mark = page.locator('.plugin-bar [data-tab="detail"] .section-tabs__mark')
   await expect(mark).toBeVisible()
   await expect(page.locator('.config-footer')).toBeVisible()
-  await page.locator('[data-segment="panel"]').click()
+  await page.locator('.plugin-bar [data-tab="panel"]').click()
   await expect(page.locator(`${PANEL} iframe:visible`)).toBeVisible()
   // 保存条只在详情那一边
   await expect(page.locator('.config-footer')).toBeHidden()
   await expect(mark).toBeVisible()
-  await page.locator('[data-segment="detail"]').click()
+  await page.locator('.plugin-bar [data-tab="detail"]').click()
   await expect(field).toHaveValue('good evening')
   await page.getByTestId('config-undo').click()
   await expect(mark).toHaveCount(0)
@@ -543,7 +586,7 @@ test('没有面板的插件没有切换，直接是那张纸', async ({ page }) 
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}${query}`)
     await expect(page.locator(DETAIL)).toBeVisible()
     await expect(page.locator('.plugin-bar h1')).toBeVisible()
-    await expect(page.locator('[data-segment]')).toHaveCount(0)
+    await expect(page.locator('.plugin-bar [role="tab"]')).toHaveCount(0)
     await expect(page.getByTestId('focus-enter')).toHaveCount(0)
   }
 })
