@@ -279,56 +279,17 @@ def test_surface_source_includes_same_plugin_relative_dependencies(tmp_path) -> 
     ]
 
 
-def test_surface_source_rejects_unresolved_relative_dependencies(tmp_path) -> None:
-    plugin_dir = tmp_path / "demo_plugin"
-    ui_dir = plugin_dir / "ui"
-    ui_dir.mkdir(parents=True)
-    config_path = plugin_dir / "plugin.toml"
-    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
-    (ui_dir / "panel.tsx").write_text(
+def test_surface_source_skips_unresolved_relative_specifiers(tmp_path) -> None:
+    # The backend only over-collects; a specifier that resolves to no file is
+    # skipped. The frontend linker reports it with file:line:column instead.
+    payload = _run_single_surface(
+        tmp_path,
         "import { label } from './missing'\n"
-        "export default function Panel() { return <strong>{label}</strong> }\n",
-        encoding="utf-8",
+        "import { other } from './present'\n"
+        "export default function Panel() { return <strong>{label + other}</strong> }\n",
+        {"present.ts": "export const other = 'ok'\n"},
     )
-    plugin_ui = normalize_plugin_ui_manifest(
-        {
-            "plugin": {
-                "ui": {
-                    "panel": [{
-                        "id": "main",
-                        "entry": "ui/panel.tsx",
-                        "permissions": ["state:read"],
-                    }],
-                },
-            },
-        },
-        plugin_id="demo",
-    )
-
-    plugins_backup = dict(state.plugins)
-    try:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins["demo"] = {
-                "id": "demo",
-                "config_path": str(config_path),
-                "plugin_ui": plugin_ui,
-                "entries": [],
-            }
-
-        with pytest.raises(ServerDomainError) as exc_info:
-            asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
-    finally:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins.update(plugins_backup)
-
-    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCY_NOT_FOUND"
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.details == {
-        "specifier": "./missing",
-        "importer": "ui/panel.tsx",
-    }
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/present.ts"]
 
 
 def test_surface_source_ignores_commented_and_string_imports(tmp_path) -> None:
@@ -921,29 +882,60 @@ def test_surface_source_reads_unicode_import_bindings(tmp_path, binding) -> None
     assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
 
 
-def test_surface_source_reports_too_deeply_nested_module_as_structured_error(tmp_path) -> None:
+def test_surface_source_collects_dependencies_of_deeply_nested_modules(tmp_path) -> None:
+    # The collector does not parse, so nesting depth cannot exhaust the stack.
     depth = 5000
     nested = "{a:" * depth + "1" + "}" * depth
+    payload = _run_single_surface(
+        tmp_path,
+        f"const deep = {nested}\n"
+        "import { label } from './label'\n"
+        "export default function Panel() { return <strong>{String(deep) + label}</strong> }\n",
+        {"label.ts": "export const label = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
+
+
+def test_surface_source_never_collects_files_outside_the_plugin_root(tmp_path) -> None:
+    (tmp_path / "secret.ts").write_text("export const secret = 'outside'\n", encoding="utf-8")
+    payload = _run_single_surface(
+        tmp_path,
+        "import { secret } from '../../secret'\n"
+        "export default function Panel() { return <strong>{secret}</strong> }\n",
+        {},
+    )
+    assert payload["dependencies"] == []
+
+
+def test_surface_source_still_enforces_the_dependency_file_quota(tmp_path) -> None:
+    count = ui_query_module._HOSTED_TSX_DEPENDENCIES_MAX_FILES + 1
+    imports = "".join(f"import './dep{index}'\n" for index in range(count))
     with pytest.raises(ServerDomainError) as exc_info:
         _run_single_surface(
             tmp_path,
-            f"const deep = {nested}\n"
-            "export default function Panel() { return <strong>{String(deep)}</strong> }\n",
-            {},
+            f"{imports}export default function Panel() {{ return <strong>ok</strong> }}\n",
+            {f"dep{index}.ts": f"export const v{index} = {index}\n" for index in range(count)},
         )
-    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCY_TOO_DEEP"
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.details == {"path": "ui/panel.tsx"}
+    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCIES_TOO_MANY"
 
 
-def test_surface_source_skips_fully_inline_type_only_imports(tmp_path) -> None:
+def test_surface_source_over_collects_type_only_and_commented_import_targets(tmp_path) -> None:
+    # Type-only imports and imports mentioned in comments are still sent when the
+    # file exists: an unused extra file is harmless, the frontend links only real
+    # runtime imports. The entry itself is never listed as a dependency.
     payload = _run_single_surface(
         tmp_path,
         "import { type Theme } from './types'\n"
+        "// previously: import { old } from './legacy'\n"
+        "import { self } from './panel'\n"
+        "export const self = 1\n"
         "export default function Panel() { const t: Theme = 'x'; return <strong>{t}</strong> }\n",
-        {"types.ts": "export type Theme = string\n"},
+        {
+            "types.ts": "export type Theme = string\n",
+            "legacy.ts": "export const old = 1\n",
+        },
     )
-    assert payload["dependencies"] == []
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/types.ts", "ui/legacy.ts"]
 
 
 def test_surface_source_follows_relative_runtime_reexports_and_skips_type_reexports(tmp_path) -> None:
@@ -1066,14 +1058,14 @@ def test_surface_source_ignores_member_calls_and_non_relative_specifiers_without
 
 
 @pytest.mark.parametrize(
-    ("sources", "expected_cycle"),
+    ("sources", "expected_paths"),
     [
         (
             {
                 "panel.tsx": "import { value } from './a'\nexport default function Panel() { return value }\n",
                 "a.ts": "import Panel from './panel'\nexport const value = String(Panel)\n",
             },
-            ["ui/panel.tsx", "ui/a.ts", "ui/panel.tsx"],
+            ["ui/a.ts"],
         ),
         (
             {
@@ -1081,11 +1073,14 @@ def test_surface_source_ignores_member_calls_and_non_relative_specifiers_without
                 "a.ts": "import { value as next } from './b'\nexport const value = next\n",
                 "b.ts": "import { value } from './a'\nexport const value = String(value)\n",
             },
-            ["ui/a.ts", "ui/b.ts", "ui/a.ts"],
+            ["ui/b.ts", "ui/a.ts"],
         ),
     ],
 )
-def test_surface_source_rejects_circular_relative_dependencies(tmp_path, sources, expected_cycle) -> None:
+def test_surface_source_collects_circular_dependencies_once_without_rejecting(tmp_path, sources, expected_paths) -> None:
+    # Cycles are no longer a backend error: the walk stops at files it already
+    # collected, and the frontend linker reports the real cycle with the
+    # location of the import that closes it.
     plugin_dir = tmp_path / "demo_plugin"
     ui_dir = plugin_dir / "ui"
     ui_dir.mkdir(parents=True)
@@ -1119,16 +1114,13 @@ def test_surface_source_rejects_circular_relative_dependencies(tmp_path, sources
                 "entries": [],
             }
 
-        with pytest.raises(ServerDomainError) as exc_info:
-            asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
+        payload = asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
     finally:
         with state.acquire_plugins_write_lock():
             state.plugins.clear()
             state.plugins.update(plugins_backup)
 
-    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCY_CYCLE"
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.details == {"cycle": expected_cycle}
+    assert [item["path"] for item in payload["dependencies"]] == expected_paths
 
 
 def test_call_surface_action_preserves_plugin_entry_error(monkeypatch, tmp_path) -> None:

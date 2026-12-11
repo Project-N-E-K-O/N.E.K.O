@@ -6,33 +6,35 @@
 
 hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏览器原生 ESM 模块加载器。surface 一旦引用同插件相对模块（`import './sibling'` 或 `export ... from './sibling'`），宿主就要在注入前把模块编译并链接成一段自包含脚本。
 
-前后端职责明确分层，**不在 Python 侧重复手写 TS 语法审查**：
+前后端职责分层：**前端精确、后端宁多勿漏**，两边不再各写一份 JS/TSX 扫描器。
 
 | 位置 | 用途 | 做法 |
 |---|---|---|
-| `frontend/plugin-manager/src/components/plugin/hosted/hostedTsxModule.mjs` | 浏览器运行时（`tsxRuntime.ts` 调 `compileHostedTsxBundle`）和离线检查脚本（`scripts/check-hosted-tsx.mjs`）共用 | 对入口与每个相对依赖逐模块调已内置的 `sucrase`（`.tsx`/`.jsx` 开 `typescript` + `jsx` + `imports`，`.ts`/`.js` 开 `typescript` + `imports`）编译成 CJS 闭包并经 `__require` 链接；编译前统一校验导入导出契约 |
-| `plugin/server/application/plugins/ui_query_service.py` 里的 `_hosted_*` 函数 | 后端 `/plugin/{id}/hosted-ui/source` 端点收集相对依赖文件 | 仅提取顶层相对路径 `import` 与 `export ... from`（跳过纯 `type`），并守住 `plugin_root` 目录边界、404 缺文件、400 循环依赖与 32 文件 / 512 KiB 配额 |
+| `frontend/plugin-manager/src/components/plugin/hosted/hostedTsxModule.mjs` | 浏览器运行时（`tsxRuntime.ts` 调 `compileHostedTsxBundle`）和离线检查脚本（`scripts/check-hosted-tsx.mjs`）共用 | 用 Sucrase 自带解析器（`sucrase/dist/parser`）的 token 流分析每个模块：真实的静态 `import` / `export … from`、是否纯类型、导出契约、保留名；再逐模块调 `sucrase`（`.tsx`/`.jsx` 开 `typescript` + `jsx` + `imports`，`.ts`/`.js` 开 `typescript` + `imports`）编译成 CJS 工厂并经 `__require` 链接。缺文件、循环依赖、语法错误、契约违规都在这里报，带 `文件:行:列` |
+| `plugin/server/application/plugins/ui_query_service.py` 的 `_hosted_relative_specifier_candidates` / `_load_hosted_tsx_dependencies_sync` | 后端 `/plugin/{id}/hosted-ui/source` 端点决定随入口一起发哪些文件 | 不解析 JS/TSX：一条正则收集 `from` / `import` / `require(` 后面（中间可隔空白和注释）的 `./`、`../` 字符串，注释和字符串里的也收；解析不到文件就跳过，已收过的文件（含入口自己）不再重复收。只保留安全约束：必须落在 `plugin_root` 内、32 个文件 / 512 KiB 配额 |
 
 支持的模块形态：同插件相对模块（`.tsx`/`.ts`/`.jsx`/`.js`）与 `@neko/plugin-ui`（`neko:ui`）；支持 `export const/let/var`（含 CJS 实时绑定）、`export function` / `async function` / generator、`export class` / `abstract class`、`export enum` / `const enum`、`export { … }` 列表、同插件相对路径 `export … from` / `export * from`、只含类型的声明，以及入口文件的 `export default`。
 
-明确拒绝（在 `hostedTsxModule.mjs` 编译前与 `check-hosted-tsx.mjs` 门禁统一拦截）：
+明确拒绝（在 `hostedTsxModule.mjs` 编译前与 `check-hosted-tsx.mjs` 门禁统一拦截，报错带 `文件:行:列`）：
 - 相对路径与 `@neko/plugin-ui` 之外的裸外部模块（运行时无 npm 包解析器）；
 - 动态 `import()`（`srcdoc` 无异步模块加载器）；
-- `sucrase` 3.x 在严格模式 CJS 下会擦除或错编的 3 种冷门导出：`export namespace` / `export module`、解构导出（`export const { a } = obj`）、单条语句多声明（`export const a = 1, b = 2`）。
+- `sucrase` 3.x 在严格模式 CJS 下会擦除或错编的 3 种冷门导出：`export namespace` / `export module`、解构导出（`export const { a } = obj`）、单条语句多声明（`export const a = 1, b = 2`）；
+- 顶层名为 `require` / `exports` / `module` 的运行时绑定（链接器的工厂参数）。
 
 为什么这样分层：
-- 所有面板（包括用户本地安装的第三方插件）打开时都必经前端 `compileHostedTsxBundle`，契约在前端编译器入口处守一份即可覆盖在线运行与离线检查，彻底避免了过去 JS / Python 两套手写原始 TSX 字符串扫描器在 JSX 文本、TS 泛型、正则前缀与 `export default` 裸正则上双向漂移的问题。
+- 判断「这是不是顶层的真实 import」要正确跳过字符串、注释、模板、JSX 和正则，而 `/` 是除号还是正则、`<` 是 JSX 还是泛型，只看前一个字符判断不了，需要语法上下文。手写扫描器在这上面反复出边角错（`i++ / 2`、`this.#return / 2`、`for (… of /re/)` 等），而且前后端各一份要同步修。Sucrase 本来就随运行时加载，是完整的 TS/JSX 解析器，交给它就没有这类歧义。
+- 后端只决定多发哪些文件：多发一个用不上的文件无害（前端只链接真实导入的模块，多余文件连解析都不做），漏发才有害，所以后端只需「宁多勿漏」，不需要读懂语法。
 - 离线检查脚本 `scripts/check-hosted-tsx.mjs` 通过仓库 Python 标准库 `tomllib` 批量解析 `plugin.toml`，用 TypeScript 官方语法树做类型诊断、动态 `import()` 与未遮蔽全局 `api.` 检查，并直接调 `compileHostedTsxBundle` 做运行期编译冒烟。
+- `sucrase/dist/parser` 不是公开 API（包没有 `exports` 字段限制，可以深导入），所以 `package.json` 把 `sucrase` 锁在 `~3.35.1`；升级 Sucrase 时先跑 hosted vitest。
 
-前后端依赖收集仍须保持一致的几个不变式：
+前端分析和链接要守住的不变式：
 
-- 只含类型的导入/重导出要擦掉、不进运行时依赖图：`import type …`、`import { type Foo }`、`export type …`、`export { type Foo } from './x'`。
-- 空的 `import {} from './x'`、`export {} from './x'` 和裸的 `import './x'` 不是只含类型，要进依赖图并保留副作用执行。
-- `import { type as kind }` 与 `import type from './x'` 导入的是名字叫 `type` 的**值**，属于运行时依赖。按 TypeScript 的消歧规则，`{ type as }` 和 `{ type as as Alias }` 是名字叫 `as` 的纯类型导入，会被擦除；`{ type as as }` 又是值 `type` 改名为 `as`。前后端扫描器两边要一起改。
-- 依赖图的上限：32 个文件、512 KiB（`_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`）。
-- 嵌套过深、扫描器递归爆栈的模块：后端返回 400 `PLUGIN_UI_DEPENDENCY_TOO_DEEP`，前端抛出 “nested too deeply to scan”，不让裸的 `RecursionError` / `RangeError` 冒出去。
+- 只含类型的导入/重导出不进运行时依赖图：`import type …`、`import { type Foo }`、`export type …`、`export { type Foo } from './x'`。单项是否纯类型看 Sucrase 给 token 打的类型标记（它按 TypeScript 的规则处理 `{ type as as Alias }` 这类写法）；语句级的 `import type` / `export type` 在 token 上没有标记，要按语法判断，注意 `import type from './x'` 和 `import type, { a } from './x'` 导入的是名字叫 `type` 的**值**。
+- 空的 `import {} from './x'`、`export {} from './x'` 和裸的 `import './x'` 要进依赖图并保留副作用执行（Sucrase 会删掉空的具名导入，所以编译前改写成 `import './x'`）。
+- 后端发来的多余文件不会被分析或编译；只有从入口沿真实导入能到达的模块才进链接图。
+- 后端不再返回 `PLUGIN_UI_DEPENDENCY_NOT_FOUND`（404）、`PLUGIN_UI_DEPENDENCY_CYCLE`（400）、`PLUGIN_UI_DEPENDENCY_TOO_DEEP`（400）。对应情况由前端报：`Missing hosted TSX dependency: ./x (from ui/panel.tsx:3:22); …`、`Circular hosted TSX dependency: a -> b -> a (closed by the import at b:2:40)`、`Hosted TSX module … is nested too deeply to scan`。安全相关的 `PLUGIN_UI_DEPENDENCIES_TOO_MANY` / `_TOO_LARGE` 仍由后端返回。
 - 前端链接器在每个模块的工厂开头，按源码顺序先 `require` 该模块的静态运行时相对依赖，再执行模块体，对齐 ESM 的「依赖先执行」语义（Sucrase 自己会把 `require` 留在原 `import` 位置）。纯类型导入不在解析表里，不会被执行。
-- 工厂签名是 `function(exports, require, module)`，Sucrase 的输出直接引用这几个名字。插件顶层的同名运行时绑定由 `assertHostedReservedBindings` 在编译前统一拒绝（三个名字一视同仁，报错给出 `文件:行:列`），门禁 `check-hosted-tsx` 调同一个函数。判断用的是 Sucrase 解析器给每个标识符标的作用域角色（`isTopLevelDeclaration`），不是文本扫描；函数内部、对象属性、类型名不受影响。
+- 工厂签名是 `function(exports, require, module)`，Sucrase 的输出直接引用这几个名字。插件顶层的同名运行时绑定在编译前统一拒绝（三个名字一视同仁），判断用 Sucrase 给每个标识符标的作用域角色（`isTopLevelDeclaration`）；函数内部、对象属性、类型名不受影响。
 - `check-hosted-tsx` 冒烟编译之后，会用 `vm.Script` 把链接好的最终脚本按经典 `<script>` 只解析、不执行，`import.meta`、顶层 `await` 这类只在模块里合法的写法会在这里被拦下。
 
 相关验证命令（Python 单测在 PR 上由 `plugin-tests.yml` 自动跑；`frontend/plugin-manager` 的前四条在 `unit-tests.yml` 中仅于合入 `main` 后及 `workflow_dispatch` 运行，PR 阶段改到时须在本地跑齐，Playwright hosted e2e 亦按需本地补跑）。
