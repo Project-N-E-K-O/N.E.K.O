@@ -1096,13 +1096,19 @@ async def test_advisor_version_filtered_demotions_evidence_threads_and_apply_res
             raise PluginOperationBusy("policy lock busy")
 
         monkeypatch.setattr(store, "adismiss_advisory", _busy_dismiss)
+        keep_aid = "user:USER_PLUGIN_DEMOTED_THREADS:thread_leaker"
         keep_res = await service.apply_advisory(
-            "user:USER_PLUGIN_DEMOTED_THREADS:thread_leaker",
+            keep_aid,
             action_id="keep_dedicated",
         )
         assert keep_res["success"] is True
         assert keep_res["result"]["dismissed"] is False
         assert keep_res["result"]["dismiss_error"] == "PLUGIN_OPERATION_BUSY"
+        reloaded_after_keep = TenantPolicyStore(path=tmp_path / "host_state.json").policy_snapshot()
+        saved_leaker = reloaded_after_keep.user_overrides["thread_leaker"]
+        assert saved_leaker.target_mode == "dedicated"
+        assert saved_leaker.lock_assignment is True
+        assert keep_aid not in reloaded_after_keep.dismissed_advisories
     finally:
         with state.acquire_plugins_write_lock():
             for pid, prev in saved.items():
@@ -1185,11 +1191,62 @@ async def test_advisor_round3_signal_accuracy_and_status_standby_overlay(
         encoding="utf-8",
     )
 
-    # Static scanner detects timer_interval, create_task, ensure_future and excludes service/adapter.
-    for bg_dir in (pdir_timer, pdir_task, pdir_future):
+    pdir_from_import_task = _write_plugin(
+        tmp_path,
+        "from_asyncio_task_plugin",
+        py_body=(
+            "from asyncio import create_task\n"
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            "    def start(self):\n"
+            "        create_task(self.ping())\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        return {"ok": True}\n'
+        ),
+    )
+    pdir_loop_task = _write_plugin(
+        tmp_path,
+        "loop_create_task_plugin",
+        py_body=(
+            "import asyncio\n"
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            "    def start(self):\n"
+            "        loop = asyncio.get_running_loop()\n"
+            "        loop.create_task(self.ping())\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        return {"ok": True}\n'
+        ),
+    )
+    pdir_local_helper = _write_plugin(
+        tmp_path,
+        "local_create_task_helper",
+        py_body=(
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "def create_task(title: str) -> dict[str, str]:\n"
+            '    return {"title": title}\n'
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        return create_task("demo")\n'
+        ),
+    )
+
+    # Static scanner detects timer_interval, asyncio/loop create_task & ensure_future,
+    # while ignoring unrelated local create_task helper functions, and excludes service/adapter.
+    for bg_dir in (pdir_timer, pdir_task, pdir_future, pdir_from_import_task, pdir_loop_task):
         codes = {a["code"] for a in analyze_plugin_dir_runtime_advisories(bg_dir)}
         assert "DEV_CANDIDATE_ON_DEMAND" not in codes
         assert "DEV_IDLE_WAKEUP_HINT" in codes
+
+    local_helper_codes = {a["code"] for a in analyze_plugin_dir_runtime_advisories(pdir_local_helper)}
+    assert "DEV_CANDIDATE_ON_DEMAND" in local_helper_codes
+    assert "DEV_IDLE_WAKEUP_HINT" not in local_helper_codes
 
     assert "DEV_CANDIDATE_ON_DEMAND" not in {
         a["code"] for a in analyze_plugin_dir_runtime_advisories(pdir_service)

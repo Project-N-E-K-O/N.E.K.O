@@ -268,8 +268,17 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
         lifecycle_aliases: set[str] = {"lifecycle"}
         entry_aliases: set[str] = {"plugin_entry"}
         timer_aliases: set[str] = {"timer_interval"}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
+        asyncio_module_aliases: set[str] = set()
+        asyncio_task_aliases: set[str] = set()
+        loop_var_names: set[str] = set()
+        loop_getter_aliases: set[str] = set()
+        nodes = list(ast.walk(tree))
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "asyncio":
+                        asyncio_module_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom):
                 mod = str(node.module or "")
                 if mod.startswith("plugin.sdk") or mod == "plugin":
                     for alias in node.names:
@@ -280,7 +289,37 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
                             entry_aliases.add(local)
                         elif alias.name == "timer_interval":
                             timer_aliases.add(local)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                elif mod == "asyncio":
+                    for alias in node.names:
+                        local = alias.asname or alias.name
+                        if alias.name in {"create_task", "ensure_future"}:
+                            asyncio_task_aliases.add(local)
+                        elif alias.name in {"get_running_loop", "get_event_loop", "new_event_loop"}:
+                            loop_getter_aliases.add(local)
+
+        def _is_loop_getter_call(expr: ast.AST) -> bool:
+            if not isinstance(expr, ast.Call):
+                return False
+            if isinstance(expr.func, ast.Name):
+                return expr.func.id in loop_getter_aliases
+            if isinstance(expr.func, ast.Attribute) and isinstance(expr.func.value, ast.Name):
+                return (
+                    expr.func.value.id in asyncio_module_aliases
+                    and expr.func.attr in {"get_running_loop", "get_event_loop", "new_event_loop"}
+                )
+            return False
+
+        for node in nodes:
+            if isinstance(node, ast.Assign) and _is_loop_getter_call(node.value):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        loop_var_names.add(target.id)
+            elif isinstance(node, ast.AnnAssign) and node.value is not None and _is_loop_getter_call(node.value):
+                if isinstance(node.target, ast.Name):
+                    loop_var_names.add(node.target.id)
+
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in node.decorator_list:
                     dname = _decorator_name(dec)
                     if dname in entry_aliases:
@@ -297,16 +336,20 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
                     "Timer",
                     "start_server",
                     "create_server",
-                    "create_task",
-                    "ensure_future",
                 } or cname in timer_aliases:
                     has_bg_loop = True
-                elif isinstance(node.func, ast.Attribute) and node.func.attr in {
-                    "watch",
-                    "subscribe",
-                    "on_bus_change",
-                }:
+                elif isinstance(node.func, ast.Name) and node.func.id in asyncio_task_aliases:
                     has_bg_loop = True
+                elif isinstance(node.func, ast.Attribute):
+                    if node.func.attr in {"watch", "subscribe", "on_bus_change"}:
+                        has_bg_loop = True
+                    elif node.func.attr in {"create_task", "ensure_future"}:
+                        recv = node.func.value
+                        if (
+                            (isinstance(recv, ast.Name) and (recv.id in asyncio_module_aliases or recv.id in loop_var_names))
+                            or _is_loop_getter_call(recv)
+                        ):
+                            has_bg_loop = True
 
     return _StaticPluginHints(
         has_plugin_entry=has_entry,

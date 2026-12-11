@@ -318,7 +318,11 @@ function sampleAdvisories(): RuntimeAdvisoriesResponse {
 function installStubs(app: ReturnType<typeof createApp>) {
   app.component('ElButton', defineComponent({
     props: { disabled: Boolean, loading: Boolean, type: String, size: String, plain: Boolean, text: Boolean },
-    setup: (props, { slots, attrs }) => () => h('button', { ...attrs, disabled: props.disabled }, slots.default?.()),
+    setup: (props, { slots, attrs }) => () => h('button', {
+      ...attrs,
+      disabled: props.disabled,
+      'data-loading': props.loading ? 'true' : 'false',
+    }, slots.default?.()),
   }))
   app.component('ElSwitch', defineComponent({
     props: { modelValue: Boolean, disabled: Boolean, loading: Boolean },
@@ -836,15 +840,33 @@ describe('RuntimeScheduler view', () => {
     })
 
     // Overview succeeds while advisories fail: page stays usable and shows isolated retry.
+    let resolveSlowRetry!: (value: RuntimeAdvisoriesResponse) => void
+    const slowRetryPromise = new Promise<RuntimeAdvisoriesResponse>((resolve) => {
+      resolveSlowRetry = resolve
+    })
     api.getRuntimeOverview.mockResolvedValue(ov)
     api.getRuntimeAdvisories
       .mockRejectedValueOnce(new Error('advisory scan failed'))
+      .mockReturnValueOnce(slowRetryPromise)
+      .mockRejectedValueOnce(new Error('refresh advisories failed'))
       .mockResolvedValueOnce(sampleAdvisories())
 
     const root = await mountPage('en-US')
     expect(root.querySelector('[data-testid="runtime-user-view"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="draining-pool-row"][data-pool-id="constructor"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="user-advisories-error"]')).not.toBeNull()
+
+    // Start retryAdvisories, then trigger loadAll while retry is still pending:
+    // loadAll taking over advSeq must still clear advisoriesLoading in its finally block.
+    const retryBtn = root.querySelector<HTMLButtonElement>('[data-testid="user-advisories-retry"]')!
+    retryBtn.click()
+    await flush()
+    expect(retryBtn.getAttribute('data-loading')).toBe('true')
+    root.querySelector<HTMLButtonElement>('[data-testid="runtime-refresh"]')!.click()
+    await flush()
+    resolveSlowRetry(sampleAdvisories())
+    await flush()
+    expect(root.querySelector<HTMLButtonElement>('[data-testid="user-advisories-retry"]')?.getAttribute('data-loading')).toBe('false')
 
     // Retry advisories independently and recover.
     root.querySelector<HTMLButtonElement>('[data-testid="user-advisories-retry"]')!.click()

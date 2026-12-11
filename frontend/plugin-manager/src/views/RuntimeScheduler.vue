@@ -1122,6 +1122,7 @@ async function loadAll(refreshTelemetry = true, forceDraftIds?: ReadonlySet<stri
     }
   } finally {
     if (seq === loadSeq) loading.value = false
+    if (myAdvSeq === advSeq) advisoriesLoading.value = false
   }
 }
 

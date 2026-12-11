@@ -75,6 +75,8 @@ export const usePluginStore = defineStore('plugin', () => {
   // registry/list request fails after the installation itself succeeded.
   const registryRevision = ref(0)
   let statusReadSequence = 0
+  let lifecycleMutationSeq = 0
+  const latestLifecycleSeq = new Map<string, number>()
   const runtimeStatusTickets = new Map<string, number>()
   // Request ticket of the latest running status per plugin. Metadata and
   // status requests share one sequence, so one rule covers every arrival
@@ -688,6 +690,7 @@ export const usePluginStore = defineStore('plugin', () => {
   }
 
   async function start(pluginId: string, options: PluginMutationOptions = {}) {
+    latestLifecycleSeq.set(pluginId, ++lifecycleMutationSeq)
     const pendingRevision = pendingReloadRevision(pluginId)
     const result = await startPlugin(pluginId)
     // The server knows which effective config the host actually loaded. Keep the
@@ -701,8 +704,26 @@ export const usePluginStore = defineStore('plugin', () => {
   }
 
   async function stop(pluginId: string, options: PluginMutationOptions = {}) {
+    const mutationSeq = ++lifecycleMutationSeq
+    latestLifecycleSeq.set(pluginId, mutationSeq)
     const pendingRevision = pendingReloadRevision(pluginId)
     await stopPlugin(pluginId)
+    // Invalidate stale standby metadata immediately after stop succeeds so a
+    // failed follow-up metadata refresh cannot leave the UI showing "standby"
+    // or counting it as running, while guarding against a newer start/reload.
+    if (latestLifecycleSeq.get(pluginId) === mutationSeq) {
+      const currentMetaStatus =
+        metadataStatuses.value[pluginId]?.status
+        || pluginDetails.value[pluginId]?.status
+        || pluginSummaries.value.find(item => item.id === pluginId)?.status
+      if (currentMetaStatus === 'standby') {
+        const stopTicket = ++statusReadSequence
+        metadataStatuses.value = {
+          ...metadataStatuses.value,
+          [pluginId]: { status: StatusEnum.STOPPED, ticket: stopTicket },
+        }
+      }
+    }
     await syncPluginApplicationState(pluginId, pendingRevision)
     if (options.refresh !== false) await refreshAfterMutation(pluginId)
   }
@@ -733,6 +754,7 @@ export const usePluginStore = defineStore('plugin', () => {
   }
 
   async function reload(pluginId: string, options: PluginMutationOptions = {}) {
+    latestLifecycleSeq.set(pluginId, ++lifecycleMutationSeq)
     const pendingRevision = pendingReloadRevision(pluginId)
     const result = await reloadPlugin(pluginId)
     await syncPluginApplicationState(pluginId, pendingRevision, result.success === true)
