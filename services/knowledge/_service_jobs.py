@@ -313,12 +313,17 @@ class _KnowledgeJobsMixin:
         # an admission that has not written one yet; taken together with the
         # set of active jobs the disk scan leaves out.
         from . import service as _svc
-        active = [job for job in self._jobs.values() if job.state in ACTIVE_JOB_STATES]
-        staged_bytes = sum(job.staged_bytes for job in active) + sum(
+        # Exports leave the registered pack in place and have no staged import
+        # bytes to replace its size in the admission budget.
+        active_imports = [
+            job for job in self._jobs.values()
+            if job.state in ACTIVE_JOB_STATES and job.kind != "pack_export"
+        ]
+        staged_bytes = sum(job.staged_bytes for job in active_imports) + sum(
             size for pack_id, size in self._admitting.items() if pack_id != pack.pack_id
         )
         installed_bytes = await self._thread(
-            self._installed_pack_bytes, pack.pack_id, _svc._job_files(active, installing=self._registry)
+            self._installed_pack_bytes, pack.pack_id, _svc._job_files(active_imports, installing=self._registry)
         )
         if installed_bytes + staged_bytes + len(canonical) > _svc.MAX_TOTAL_PACK_BYTES:
             return {"ok": False, "reason": "capacity_bytes"}
