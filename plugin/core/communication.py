@@ -286,7 +286,8 @@ class PluginCommunicationResourceManager:
         if self._startup_result is None:
             if self._startup_ready is None:
                 self._startup_ready = asyncio.Event()
-            await asyncio.wait_for(self._startup_ready.wait(), timeout=timeout)
+            async with asyncio.timeout(timeout):
+                await self._startup_ready.wait()
         result, self._startup_result = self._startup_result, None
         self._startup_ready = None
         if not isinstance(result, dict):

@@ -666,6 +666,7 @@ class PluginHostBase:
         self,
         *,
         fail_closed: bool,
+        commit_state: bool = True,
     ) -> tuple[dict[str, Any], int, str | None] | None:
         """Resolve the initial Host-SSoT effective config snapshot under the per-plugin lock."""
         from plugin.core.config_locking import get_plugin_update_lock
@@ -685,8 +686,9 @@ class PluginHostBase:
                     raise TypeError("Startup effective config must be a mapping")
                 fp_obj = resolved.get("config_fingerprint")
                 fingerprint = fp_obj if isinstance(fp_obj, str) and fp_obj else None
-                self._config_rev = 1
-                self._live_config = None
+                if commit_state:
+                    self._config_rev = 1
+                    self._live_config = None
                 return copy.deepcopy(effective), 1, fingerprint
         except Exception as exc:
             if fail_closed:

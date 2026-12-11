@@ -366,8 +366,11 @@ class SharedPluginHost(PluginHostBase):
         self._clear_host_bus_subscriptions()
 
     def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None]:
-        """Resolve mandatory Host-SSoT startup config snapshot under per-plugin lock."""
-        snapshot = self._prepare_startup_config_snapshot_core(fail_closed=True)
+        """Resolve mandatory Host-SSoT startup config snapshot under per-plugin lock without mutating host state."""
+        snapshot = self._prepare_startup_config_snapshot_core(
+            fail_closed=True,
+            commit_state=False,
+        )
         assert snapshot is not None
         return snapshot
 
@@ -430,13 +433,21 @@ class SharedPluginHost(PluginHostBase):
                 pre_budget = deadline - time.monotonic()
                 if pre_budget <= 0:
                     raise TimeoutError("startup deadline expired before checking shared pool policy")
-                active_policy = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        self._pool_manager.policy_store.get_pool,
-                        pool_id,
-                    ),
-                    timeout=pre_budget,
-                )
+                pre_loop_deadline = asyncio.get_running_loop().time() + pre_budget
+                try:
+                    async with asyncio.timeout_at(pre_loop_deadline):
+                        active_policy = await asyncio.to_thread(
+                            self._pool_manager.policy_store.get_pool,
+                            pool_id,
+                        )
+                except (asyncio.TimeoutError, TimeoutError):
+                    raise TimeoutError(
+                        "startup deadline expired while checking shared pool policy"
+                    ) from None
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        "startup deadline expired while checking shared pool policy"
+                    )
                 if self._startup_aborted or self._pool_manager.is_shutting_down():
                     raise PluginLifecycleError(
                         self.plugin_id,
@@ -455,9 +466,25 @@ class SharedPluginHost(PluginHostBase):
 
                 self._issue_launch_credentials()
                 _refresh_child_storage_layout_env(self.logger)
-                initial_cfg, initial_rev, initial_fp = await asyncio.to_thread(
-                    self._prepare_startup_config_snapshot
-                )
+                snap_remaining = deadline - time.monotonic()
+                if snap_remaining <= 0:
+                    raise TimeoutError(
+                        "startup deadline expired before reading startup config snapshot"
+                    )
+                snap_loop_deadline = asyncio.get_running_loop().time() + snap_remaining
+                try:
+                    async with asyncio.timeout_at(snap_loop_deadline):
+                        initial_cfg, initial_rev, initial_fp = await asyncio.to_thread(
+                            self._prepare_startup_config_snapshot
+                        )
+                except (asyncio.TimeoutError, TimeoutError):
+                    raise TimeoutError(
+                        "startup deadline expired while reading startup config snapshot"
+                    ) from None
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        "startup deadline expired while reading startup config snapshot"
+                    )
                 if self._startup_aborted or self._pool_manager.is_shutting_down():
                     raise PluginLifecycleError(
                         self.plugin_id,
@@ -470,6 +497,8 @@ class SharedPluginHost(PluginHostBase):
                         pool_id,
                         "runtime_config_requires_dedicated",
                     )
+                self._config_rev = initial_rev
+                self._live_config = None
                 self._startup_options["initial_config"] = initial_cfg
                 self._startup_options["initial_config_rev"] = initial_rev
                 if initial_fp:
@@ -4869,7 +4898,7 @@ class SharedHostManager:
             # Re-check drained retiring pools OUTSIDE self._lock so lock ordering never
             # nests manager._lock -> pool._tenants_lock; evict only if fully drained.
             if not self._try_retire_drained_pool_sync(pool):
-                if self._needs_control_transport_retry(pool):
+                if self._needs_retiring_pool_retry(pool):
                     self._schedule_retiring_pool_retry(pid, pool)
                 return pool
             self._evict_if_same(pid, pool)
@@ -5045,8 +5074,8 @@ class SharedHostManager:
         return True
 
     @staticmethod
-    def _needs_control_transport_retry(pool: SharedWorkerPool) -> bool:
-        """Return True when a retiring pool's worker has exited but its control transport is still open."""
+    def _needs_retiring_pool_retry(pool: SharedWorkerPool) -> bool:
+        """Return True when a retiring pool's worker has exited but transport or host cleanup remains."""
         if not getattr(pool, "_retiring", False) or getattr(pool, "_retired", False):
             return False
         tenants_lock = getattr(pool, "_tenants_lock", None)
@@ -5062,10 +5091,17 @@ class SharedHostManager:
             int(getattr(pool, "_active_unloads", 0) or 0) != 0
             or int(getattr(pool, "_active_unload_ops", 0) or 0) != 0
             or getattr(pool, "_starting_worker", False)
-            or getattr(pool, "_control_transport", None) is None
         ):
             return False
-        return SharedWorkerPool._is_process_exited(getattr(pool, "_process", None))
+        if not SharedWorkerPool._is_process_exited(getattr(pool, "_process", None)):
+            return False
+        if getattr(pool, "_control_transport", None) is not None:
+            return True
+        bg_lock = getattr(pool, "_background_tasks_lock", None)
+        if bg_lock is not None:
+            with bg_lock:
+                return bool(getattr(pool, "_pending_cleanup_hosts", None))
+        return bool(getattr(pool, "_pending_cleanup_hosts", None))
 
     def _schedule_retiring_pool_retry(
         self,
@@ -5151,7 +5187,7 @@ class SharedHostManager:
                 self._evict_if_same(pid, pool)
             else:
                 all_settled = False
-                if schedule_retry and self._needs_control_transport_retry(pool):
+                if schedule_retry and self._needs_retiring_pool_retry(pool):
                     self._schedule_retiring_pool_retry(
                         pid,
                         pool,
