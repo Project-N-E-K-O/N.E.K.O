@@ -46,6 +46,16 @@ export function assertHostedExportContract(
   options?: HostedTsxScanOptions,
 ): void
 
+/**
+ * Throw if a hosted module declares a top-level runtime binding named
+ * `require`, `exports` or `module` (reserved by the module linker). The error
+ * names `path:line:column`.
+ */
+export function assertHostedReservedBindings(
+  source: string,
+  options?: HostedTsxScanOptions & { path?: string },
+): void
+
 /** Throw if a hosted module uses dynamic import() or a bare external module. */
 export function assertHostedImportContract(
   source: string,

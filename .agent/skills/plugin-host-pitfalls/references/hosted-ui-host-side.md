@@ -32,6 +32,7 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 - 依赖图的上限：32 个文件、512 KiB（`_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`）。
 - 嵌套过深、扫描器递归爆栈的模块：后端返回 400 `PLUGIN_UI_DEPENDENCY_TOO_DEEP`，前端抛出 “nested too deeply to scan”，不让裸的 `RecursionError` / `RangeError` 冒出去。
 - 前端链接器在每个模块的工厂开头，按源码顺序先 `require` 该模块的静态运行时相对依赖，再执行模块体，对齐 ESM 的「依赖先执行」语义（Sucrase 自己会把 `require` 留在原 `import` 位置）。纯类型导入不在解析表里，不会被执行。
+- 工厂签名是 `function(exports, require, module)`，Sucrase 的输出直接引用这几个名字。插件顶层的同名运行时绑定由 `assertHostedReservedBindings` 在编译前统一拒绝（三个名字一视同仁，报错给出 `文件:行:列`），门禁 `check-hosted-tsx` 调同一个函数。判断用的是 Sucrase 解析器给每个标识符标的作用域角色（`isTopLevelDeclaration`），不是文本扫描；函数内部、对象属性、类型名不受影响。
 - `check-hosted-tsx` 冒烟编译之后，会用 `vm.Script` 把链接好的最终脚本按经典 `<script>` 只解析、不执行，`import.meta`、顶层 `await` 这类只在模块里合法的写法会在这里被拦下。
 
 相关验证命令（Python 单测在 PR 上由 `plugin-tests.yml` 自动跑；`frontend/plugin-manager` 的前四条在 `unit-tests.yml` 中仅于合入 `main` 后及 `workflow_dispatch` 运行，PR 阶段改到时须在本地跑齐，Playwright hosted e2e 亦按需本地补跑）。

@@ -21,6 +21,11 @@
 //          3.x either erases or miscompiles under strict CJS).
 
 import { transform as sucraseTransform } from 'sucrase'
+// Sucrase's own parser (CJS build: the ESM build uses extensionless internal
+// imports that Node cannot load). Its identifier roles say exactly which names
+// a module declares at top level, which a text scanner cannot.
+import { parse as sucraseParse } from 'sucrase/dist/parser/index.js'
+import { isTopLevelDeclaration } from 'sucrase/dist/parser/tokenizer/index.js'
 
 const HOSTED_CODE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js']
 
@@ -1839,6 +1844,7 @@ export function compileHostedTsxBundle(source, dependencies = [], entryPath = 'e
     if (typeof modSource !== 'string') return
 
     const allowJsx = isJsxHostedPath(modulePath)
+    assertHostedReservedBindings(modSource, { allowJsx, path: modulePath })
     assertHostedExportContract(modSource, { allowJsx })
     const scanned = scanHostedModule(modSource, { allowJsx, rejectDynamicImport: true })
     assertClausesImportContract(scanned.moduleClauses)
@@ -1870,27 +1876,22 @@ export function compileHostedTsxBundle(source, dependencies = [], entryPath = 'e
     const fallbackTail = isEntry
       ? '\n  if (exports.default === undefined && typeof Panel === "function") { exports.default = Panel; }'
       : ''
-    // The module body runs inside a nested block so a plugin top-level `const` /
-    // `let` / `class` binding named `module` (which Sucrase's output does not use
-    // unless the module writes `export =`) shadows the linker parameter instead
-    // of redeclaring it (a SyntaxError). Sucrase's
-    // own `"use strict"` prologue would stop being a directive inside the block,
-    // so it is repeated at function level to keep strict-mode semantics.
-    //
     // ESM evaluates every static dependency before the importing module body,
     // while Sucrase leaves each `require()` where its `import` was. Requiring the
     // module's runtime relative dependencies up front, in source order, restores
     // that ordering; the later in-place `require()` calls hit the cache.
     // Type-only clauses are not in `resolutionTable` and are never run.
+    // `"use strict"` is repeated first because the prelude would otherwise stop
+    // Sucrase's own prologue from being a directive.
+    // The factory parameters `exports` / `require` / `module` cannot be shadowed:
+    // assertHostedReservedBindings rejects top-level bindings with those names.
     const staticDependencyPrelude = Object.keys(resolutionTable[modulePath] || {})
       .map((specifier) => `require(${JSON.stringify(specifier)});\n`)
       .join('')
     return `/* hosted module: ${sourceCommentPath(modulePath)} */
 __factories[${JSON.stringify(modulePath)}] = function(exports, require, module) {
 "use strict";
-${staticDependencyPrelude}{
-${compiled}${fallbackTail}
-}
+${staticDependencyPrelude}${compiled}${fallbackTail}
 };`
   })
 
@@ -1959,6 +1960,52 @@ export function findHostedRelativeImportSpecifiers(source, { allowJsx = true } =
     }
   }
   return { runtime, typeOnly }
+}
+
+// The linker runs every module as `function(exports, require, module) { ... }`
+// and Sucrase's output writes `exports.x` / calls `require(...)`. A top-level
+// binding with one of these names would shadow (or, for `module`, redeclare)
+// the linker parameter, so it is rejected before compiling.
+const LINKER_RESERVED_BINDINGS = new Set(['require', 'exports', 'module'])
+
+function lineColumnAt(source, index) {
+  let line = 1
+  let lineStart = 0
+  for (let cursor = 0; cursor < index; cursor += 1) {
+    const char = source[cursor]
+    if (char === '\n' || (char === '\r' && source[cursor + 1] !== '\n') || char === '\u2028' || char === '\u2029') {
+      line += 1
+      lineStart = cursor + 1
+    }
+  }
+  return { line, column: index - lineStart + 1 }
+}
+
+/**
+ * Throw if a hosted module declares a top-level runtime binding named
+ * `require`, `exports` or `module` (variables, functions, classes, enums,
+ * import bindings, destructured names). Type-only declarations are erased and
+ * allowed; nested scopes are unaffected. A source that does not parse is left
+ * to the compiler, which reports the syntax error itself.
+ */
+export function assertHostedReservedBindings(source, { allowJsx = true, path = 'module' } = {}) {
+  let tokens
+  try {
+    ({ tokens } = sucraseParse(String(source ?? ''), allowJsx, true, false))
+  } catch {
+    return
+  }
+  for (const token of tokens) {
+    if (token.isType || !isTopLevelDeclaration(token)) continue
+    const name = source.slice(token.start, token.end)
+    if (!LINKER_RESERVED_BINDINGS.has(name)) continue
+    const { line, column } = lineColumnAt(source, token.start)
+    throw new Error(
+      `Unsupported hosted TSX binding: ${path}:${line}:${column} declares a top-level \`${name}\`. `
+      + '`require`, `exports` and `module` are reserved by the hosted module linker; '
+      + `rename it (for example \`${name}Value\`).`,
+    )
+  }
 }
 
 /**

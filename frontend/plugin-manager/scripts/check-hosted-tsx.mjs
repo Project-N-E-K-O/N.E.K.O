@@ -9,6 +9,7 @@ import ts from 'typescript'
 import {
   assertHostedExportContract,
   assertHostedImportContract,
+  assertHostedReservedBindings,
   compileHostedTsxBundle,
   findHostedRelativeImportSpecifiers,
 } from '../src/components/plugin/hosted/hostedTsxModule.mjs'
@@ -816,6 +817,7 @@ function copyRelativeDependencies(
   visiting.push(resolvedPath)
   const source = readSourceFile(resolvedPath)
   const allowJsx = isJsxFilePath(resolvedPath)
+  assertHostedReservedBindings(source, { allowJsx, path: resolvedPath })
   assertHostedExportContract(source, { allowJsx })
   assertHostedImportContract(source, { allowJsx })
   assertNoDynamicImport(resolvedPath, source)

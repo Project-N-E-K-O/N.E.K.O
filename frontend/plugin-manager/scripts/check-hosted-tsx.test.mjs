@@ -250,6 +250,28 @@ test('rejects relative dynamic imports in hosted TSX', () => {
   })
 })
 
+test('rejects top-level bindings that shadow the hosted module linker', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'reserved-binding')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import { label } from './helper'
+export default function Panel() {
+  return <Page title={label} />
+}
+`,
+    )
+    writeFixtureFile(join(pluginDir, 'helper.ts'), 'const exports = {}\nexport const label = "x"\n')
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /helper\.ts:1:7 declares a top-level `exports`/)
+    assert.match(result.stderr, /rename it/)
+  })
+})
+
 test('rejects hosted TSX whose linked bundle does not parse as a browser script', () => {
   withFixture((root) => {
     const pluginDir = join(root, 'bundle-parse')

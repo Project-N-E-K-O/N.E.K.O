@@ -7,7 +7,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildHostedTsxDocument, type HostedTsxErrorLabels } from './tsxRuntime'
-import { assertHostedExportContract, findHostedRelativeImportSpecifiers } from './hostedTsxModule.mjs'
+import {
+  assertHostedExportContract,
+  assertHostedReservedBindings,
+  findHostedRelativeImportSpecifiers,
+} from './hostedTsxModule.mjs'
 import type { PluginUiContext, PluginUiSurface } from '@/types/api'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../..')
@@ -138,6 +142,7 @@ function executeHostedDocument(
   refreshContext: PluginUiContext = context,
   dependencies: Array<{ path: string; source: string }> = [],
   errorLabels?: HostedTsxErrorLabels,
+  sourcePath?: string,
 ) {
   const messages: any[] = []
   document.documentElement.innerHTML = '<head></head><body><main id="root"></main></body>'
@@ -163,6 +168,7 @@ function executeHostedDocument(
 
   const html = buildHostedTsxDocument({
     source,
+    sourcePath,
     dependencies,
     pluginId: 'demo',
     surface: baseSurface(),
@@ -1118,12 +1124,64 @@ export default function Fake() {}
     `)).toThrow(/nested too deeply to scan/)
   })
 
-  it('lets a plugin top-level binding named module shadow the linker parameter', () => {
+  it('uses the served source path as the entry module so a localized entry can import its default sibling', () => {
+    const localizedSource = `
+      import { Body } from "./panel"
+      export default function Panel() { return <strong id="localized">{"zh-TW:"}<Body /></strong> }
+    `
+    const dependencies = [{
+      path: 'ui/panel.tsx',
+      source: 'export function Body() { return <em>default</em> }\nexport default function Panel() { return <Body /> }',
+    }]
+    const { root } = executeHostedDocument(
+      localizedSource, baseContext(), baseContext(), dependencies, undefined, 'ui/panel.zh-TW.tsx',
+    )
+    expect(root.querySelector('#localized')?.textContent).toBe('zh-TW:default')
+
+    // Without the served path the localized source would be registered under the
+    // manifest entry `ui/panel.tsx`, colliding with its own dependency.
+    expect(() => executeHostedDocument(localizedSource, baseContext(), baseContext(), dependencies))
+      .toThrow(/Circular hosted TSX dependency|Duplicate hosted TSX dependency/)
+  })
+
+  it('rejects top-level require/exports/module bindings with file:line:column before compiling', () => {
+    const cases: Array<[string, RegExp]> = [
+      ['const module = 1', /ui\/panel\.tsx:2:13 declares a top-level `module`/],
+      ['const exports = {}', /ui\/panel\.tsx:2:13 declares a top-level `exports`/],
+      ['let require = 5', /ui\/panel\.tsx:2:11 declares a top-level `require`/],
+      ['import exports from "./helper"', /ui\/panel\.tsx:2:14 declares a top-level `exports`/],
+      ['const { require } = { require: 1 }', /ui\/panel\.tsx:2:15 declares a top-level `require`/],
+      ['function module() { return 1 }', /ui\/panel\.tsx:2:16 declares a top-level `module`/],
+    ]
+    for (const [declaration, expected] of cases) {
+      expect(() => executeHostedDocument(`
+      ${declaration}
+      export default function Panel() { return <div>x</div> }
+    `, baseContext(), baseContext(), [{ path: 'ui/helper.ts', source: 'export default 1' }]))
+        .toThrow(expected)
+    }
+    // The error says how to fix it.
+    expect(() => assertHostedReservedBindings('const exports = {}', { path: 'ui/a.ts', allowJsx: false }))
+      .toThrow(/reserved by the hosted module linker; rename it \(for example `exportsValue`\)/)
+    // Dependency modules are checked with their own path.
+    expect(() => executeHostedDocument(`
+      import { value } from "./dep"
+      export default function Panel() { return <div>{value}</div> }
+    `, baseContext(), baseContext(), [{ path: 'ui/dep.ts', source: 'const require = 1\nexport const value = require' }]))
+      .toThrow(/ui\/dep\.ts:1:7 declares a top-level `require`/)
+  })
+
+  it('allows the reserved names in nested scopes, as properties, and as erased types', () => {
     const { root } = executeHostedDocument(`
-      const module = 1
-      export default function View() { return <strong id="shadow">{module}</strong> }
+      type exports = { a: number }
+      interface module { b: number }
+      function pick(require: number) { const exports = require + 1; return exports }
+      const holder = { module: 1, exports: 2 }
+      export default function Panel() {
+        return <strong id="nested">{String(pick(holder.module) + holder.exports)}</strong>
+      }
     `)
-    expect(root.querySelector('#shadow')?.textContent).toBe('1')
+    expect(root.querySelector('#nested')?.textContent).toBe('4')
   })
 
   it('treats `type as` / `type as as Alias` specifiers as erased type-only imports', () => {
