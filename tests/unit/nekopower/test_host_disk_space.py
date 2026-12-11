@@ -597,6 +597,23 @@ async def test_a_job_is_not_held_back_by_the_disk_of_a_session_it_does_not_run_i
     assert await host._cron_has_room(job) is True
 
 
+async def test_a_job_is_held_back_by_the_disk_of_the_project_its_words_name(hosts, tmp_path, disks):
+    host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([_report()]))
+    home = tmp_path / "on_d"
+    home.mkdir()
+    await host.space.touch_project("shop", workdir=str(home), count=False)
+    disks.others[str(home)] = ("D:", GIB)
+    naming = await host.create_cron_job(name="a", schedule="0 9 * * *", prompt="look at the shop", lanlan_name="Lan")
+    other = await host.create_cron_job(name="b", schedule="0 9 * * *", prompt="look at the news", lanlan_name="Lan")
+    assert await host._cron_has_room(other) is True
+    result = await host.run_cron_job_now(naming.id)
+    assert result["status"] == "low_disk"
+    # Told before anything is filed for it.
+    assert await host.ledger.select(lanlan_name="Lan") == []
+    disks.others[str(home)] = ("D:", 100 * GIB)
+    assert await host._cron_has_room(naming) is True
+
+
 # -- the console -----------------------------------------------------------------------
 
 

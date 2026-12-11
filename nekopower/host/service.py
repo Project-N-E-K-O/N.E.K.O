@@ -3237,10 +3237,19 @@ class NekoPowerHost:
             or not await self.ledger.session_alive(session)
         ):
             session = None
+        workdir = session.workdir if session is not None else None
+        if session is None and job.project is None:
+            # It is given the project its words name, once it is filed
+            # (``Families.decide``): looked for here, where nothing is filed yet.
+            try:
+                named = await self.space.project_named(job.prompt)
+                workdir = named.workdir if named is not None else None
+            except Exception:  # noqa: BLE001 - as one that names none
+                logger.warning("looking for the project cron job %s names failed", job.id, exc_info=True)
         short = await self.disk_gate.refuse(
             job.lanlan_name or "default",
             project=job.project or (session.project if session is not None else None),
-            directories=(session.workdir if session is not None else None,),
+            directories=(workdir,),
         )
         return short is None
 
