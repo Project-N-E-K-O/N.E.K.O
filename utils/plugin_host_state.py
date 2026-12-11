@@ -37,9 +37,11 @@ from typing import Any, Literal
 
 HOST_STATE_FILENAME = "plugin_host_state.json"
 HOST_STATE_SCHEMA_VERSION = 1
+RUNTIME_POLICY_SCHEMA_VERSION = 1
 DEFAULT_EXEC_ROOT_SCOPE = "default"
 
 ENV_HOST_STATE_PATH = "NEKO_PLUGIN_HOST_STATE_PATH"
+ENV_RUNTIME_POLICY_PATH = "NEKO_PLUGIN_RUNTIME_POLICY_PATH"
 ENV_INSTALL_LOCK_PATH = "NEKO_PLUGIN_INSTALL_LOCK_PATH"
 ENV_PLUGIN_CONFIG_ROOT = "PLUGIN_CONFIG_ROOT"
 
@@ -258,14 +260,36 @@ def resolve_active_runtime_data_root() -> Path:
     return anchor_root
 
 
-def resolve_env_host_state_override() -> tuple[Path, str] | None:
-    """Resolve explicit ``NEKO_PLUGIN_HOST_STATE_PATH`` or ``NEKO_PLUGIN_INSTALL_LOCK_PATH``."""
+def resolve_env_host_state_override(
+    *,
+    default_exec_root: Path | None = None,
+) -> tuple[Path, str] | None:
+    """Resolve explicit host-state path env overrides.
+
+    Priority: ``NEKO_PLUGIN_HOST_STATE_PATH`` > ``NEKO_PLUGIN_RUNTIME_POLICY_PATH``
+    > ``NEKO_PLUGIN_INSTALL_LOCK_PATH``.
+    """
     execution_root = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
+    resolved_default_exec_root = (
+        default_exec_root
+        if default_exec_root is not None
+        else (
+            resolve_active_runtime_data_root() / ".neko-plugin-installations" / "plugins"
+            if execution_root
+            else None
+        )
+    )
     host_state_env = os.environ.get(ENV_HOST_STATE_PATH, "").strip()
     if host_state_env:
         return (
             Path(host_state_env).expanduser().resolve(),
-            effective_exec_root_scope(execution_root),
+            effective_exec_root_scope(execution_root, default_exec_root=resolved_default_exec_root),
+        )
+    runtime_policy_env = os.environ.get(ENV_RUNTIME_POLICY_PATH, "").strip()
+    if runtime_policy_env:
+        return (
+            Path(runtime_policy_env).expanduser().resolve(),
+            effective_exec_root_scope(execution_root, default_exec_root=resolved_default_exec_root),
         )
     install_lock_env = os.environ.get(ENV_INSTALL_LOCK_PATH, "").strip()
     if install_lock_env:
@@ -275,7 +299,10 @@ def resolve_env_host_state_override() -> tuple[Path, str] | None:
         else:
             lock_scope = compute_exec_root_scope(lock_path)
             sibling = lock_path.with_name(f"plugin_host_state.{lock_scope}.json")
-        return sibling, effective_exec_root_scope(execution_root)
+        return sibling, effective_exec_root_scope(
+            execution_root,
+            default_exec_root=resolved_default_exec_root,
+        )
     return None
 
 
@@ -286,19 +313,26 @@ def resolve_host_state_location_for_root(
 ) -> HostStateLocation:
     """Resolve ``(exec_root, host_state_path, exec_root_scope)`` for ``data_root``.
 
-    Honours ``NEKO_PLUGIN_HOST_STATE_PATH`` / ``NEKO_PLUGIN_INSTALL_LOCK_PATH`` /
-    ``PLUGIN_CONFIG_ROOT`` when ``honor_env_overrides`` is ``True``, ignores them
-    when ``False``, and applies them only when ``data_root`` matches the active
-    runtime data root when ``honor_env_overrides`` is ``None``.
+    Honours ``NEKO_PLUGIN_HOST_STATE_PATH`` / ``NEKO_PLUGIN_RUNTIME_POLICY_PATH`` /
+    ``NEKO_PLUGIN_INSTALL_LOCK_PATH`` / ``PLUGIN_CONFIG_ROOT`` when
+    ``honor_env_overrides`` is ``True``, ignores them when ``False``, and applies
+    them only when ``data_root`` matches the active runtime data root when
+    ``honor_env_overrides`` is ``None``.
     """
     root = Path(data_root)
     default_exec_root = root / ".neko-plugin-installations" / "plugins"
     default_host_state = root / HOST_STATE_FILENAME
     host_state_override = os.environ.get(ENV_HOST_STATE_PATH, "").strip()
+    runtime_policy_override = os.environ.get(ENV_RUNTIME_POLICY_PATH, "").strip()
     install_lock_override = os.environ.get(ENV_INSTALL_LOCK_PATH, "").strip()
     exec_root_override = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
 
-    if not (host_state_override or install_lock_override or exec_root_override):
+    if not (
+        host_state_override
+        or runtime_policy_override
+        or install_lock_override
+        or exec_root_override
+    ):
         return HostStateLocation(
             exec_root=default_exec_root,
             host_state_path=default_host_state,
@@ -325,7 +359,7 @@ def resolve_host_state_location_for_root(
             if exec_root_override
             else default_exec_root
         )
-        env_override = resolve_env_host_state_override()
+        env_override = resolve_env_host_state_override(default_exec_root=default_exec_root)
         if env_override is not None:
             host_state_path, scope = env_override
             return HostStateLocation(
@@ -821,7 +855,79 @@ def validate_host_state_document(raw: Any) -> dict[str, Any]:
             field_name="install_source_meta.created_at",
         )
 
+    if "runtime_policy" in raw:
+        validate_runtime_policy_section(raw.get("runtime_policy"))
+
     return raw
+
+
+def validate_runtime_policy_section(runtime_policy: Any) -> None:
+    """Strictly validate the optional ``runtime_policy`` section of ``plugin_host_state.json``."""
+    import math as _math
+
+    if not isinstance(runtime_policy, dict):
+        raise InvalidHostStateSchemaError("runtime_policy must be an object")
+    if "fault_events" in runtime_policy:
+        raise InvalidHostStateSchemaError(
+            "runtime_policy.fault_events must live in state/runtime_fault_events.json, not plugin_host_state.json"
+        )
+    if "schema_version" not in runtime_policy:
+        raise InvalidHostStateSchemaError("runtime_policy.schema_version is required")
+    rp_ver = runtime_policy.get("schema_version")
+    if not is_strict_int(rp_ver):
+        raise InvalidHostStateSchemaError("runtime_policy.schema_version must be an integer")
+    if rp_ver > RUNTIME_POLICY_SCHEMA_VERSION:
+        raise UnsupportedHostStateSchemaError(
+            rp_ver,
+            supported=RUNTIME_POLICY_SCHEMA_VERSION,
+        )
+    if rp_ver != RUNTIME_POLICY_SCHEMA_VERSION:
+        raise InvalidHostStateSchemaError(f"Invalid runtime_policy.schema_version: {rp_ver}")
+    for bool_key in ("shared_host_enabled", "marketplace_fault_reporting_enabled"):
+        if bool_key in runtime_policy and not isinstance(runtime_policy.get(bool_key), bool):
+            raise InvalidHostStateSchemaError(f"runtime_policy.{bool_key} must be bool")
+    if "min_market_reputation_score" in runtime_policy:
+        score = runtime_policy.get("min_market_reputation_score")
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or (isinstance(score, float) and not _math.isfinite(score))
+            or not (0 <= score <= 100)
+        ):
+            raise InvalidHostStateSchemaError(
+                "runtime_policy.min_market_reputation_score must be a finite number in [0, 100]"
+            )
+    for map_key in ("pools", "user_overrides", "watchdog_demotions", "market_reputations"):
+        if map_key in runtime_policy:
+            table = runtime_policy.get(map_key)
+            if not isinstance(table, dict):
+                raise InvalidHostStateSchemaError(f"runtime_policy.{map_key} must be an object")
+            for k, v in table.items():
+                if not isinstance(k, str) or not k or not isinstance(v, dict):
+                    raise InvalidHostStateSchemaError(
+                        f"runtime_policy.{map_key} contains an invalid entry"
+                    )
+    _validate_optional_str(
+        runtime_policy.get("updated_at"),
+        field_name="runtime_policy.updated_at",
+    )
+
+
+def forget_runtime_policy_plugin_in_draft(draft: dict[str, Any], plugin_id: str) -> bool:
+    """Remove per-plugin scheduling overrides, demotions, and market reputations from a host-state draft."""
+    pid = str(plugin_id or "").strip()
+    if not pid:
+        return False
+    runtime_policy = draft.get("runtime_policy")
+    if not isinstance(runtime_policy, dict):
+        return False
+    changed = False
+    for section in ("user_overrides", "watchdog_demotions", "market_reputations"):
+        table = runtime_policy.get(section)
+        if isinstance(table, dict) and pid in table:
+            table.pop(pid, None)
+            changed = True
+    return changed
 
 
 def load_host_state_readonly(path: Path | str) -> HostStateReadResult:
