@@ -78,7 +78,7 @@ function wordViewportWidth(session: unknown, fallback: number): number {
 }
 const wordReadingState = (session: unknown) => session && Object.keys(session).some(key => key !== 'viewportWidth') ? session as WordViewState : undefined;
 
-type WordGeometry = { regions: WordRegion[]; documentRegion?: WordRegion; viewportWidth?: number; reportedWidth?: number };
+type WordGeometry = { regions: WordRegion[]; documentRegion?: WordRegion; viewportWidth?: number; reportedWidth?: number; requestedWidth?: number };
 function wordPresentation(geometry: WordGeometry, frame: MaterialData['frame']) {
   const bounds = geometry.documentRegion;
   // The editor viewport contains the complete paper column. Its own menus and
@@ -86,10 +86,16 @@ function wordPresentation(geometry: WordGeometry, frame: MaterialData['frame']) 
   const width = bounds ? Math.ceil(bounds.width) : geometry.viewportWidth || frame.width;
   const scale = frame.width / (bounds?.width || width), left = bounds ? -bounds.x * scale : 0;
   const height = (frame.height - MATERIAL_HEADER_HEIGHT) / scale;
-  const ready = !!bounds && (geometry.reportedWidth === undefined || geometry.reportedWidth === width);
+  // Chromium may snap the iframe edges independently on fractional-DPI displays.
+  // Accept a rounded extra CSS pixel only after requesting this exact width
+  // and only when the reported viewport contains the entire paper column.
+  const measured = geometry.reportedWidth;
+  const snapped = bounds && measured !== undefined && geometry.requestedWidth === width
+    && measured > width && measured <= width + 1 && bounds.x >= 0 && bounds.x + bounds.width <= measured;
+  const ready = !!bounds && (measured === undefined || measured === width || snapped);
   let column: WordRegion | undefined;
   if (bounds) {
-    const x = Math.max(0, bounds.x), y = Math.max(0, bounds.y), right = Math.min(width, bounds.x + bounds.width);
+    const x = Math.max(0, bounds.x), y = Math.max(0, bounds.y), right = Math.min(snapped ? measured! : width, bounds.x + bounds.width);
     const bottom = Math.min(height, bounds.y + bounds.height);
     if (right > x && bottom > y) column = { x, y, width: right - x, height: bottom - y };
   }
@@ -134,7 +140,7 @@ function WordContent({ data }: { data: MaterialData }) {
         onSave: () => { if (latest.current.active) latest.current.report(t('saveUnavailable', 'Use Export copy to save the current content. Saving back or Save As is not available here yet.')); },
         onOpen: () => { if (latest.current.active) latest.current.open(); },
         onGesture: active => dispatchCanvasGesture(active && latest.current.active),
-        onRegions: (regions, documentRegion) => { if (current()) onGeometry({ regions, documentRegion, viewportWidth: viewportWidth.current, reportedWidth: frame.current?.clientWidth || undefined }); },
+        onRegions: (regions, documentRegion) => { if (current()) onGeometry({ regions, documentRegion, viewportWidth: viewportWidth.current, reportedWidth: frame.current?.clientWidth || undefined, requestedWidth: parseFloat(frame.current?.style.width || '') }); },
         onNew: content => {
           return latest.current.create(content);
         },

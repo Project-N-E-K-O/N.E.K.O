@@ -164,7 +164,7 @@ it('initializes Word once per content revision and keeps New separate from the o
   view.unmount();
 });
 
-it('restores the retained Word caret with focus only for the first body gesture before replay', async () => {
+it.each([[1, true], [3, false]] as const)('restores the Word caret before first body replay (clicks %i, Shift %s)', async (clickCount, shiftKey) => {
   const retained = { version: 1 as const, zoom: .79, page: 1, scroll: { top: 0, left: 0 }, selection: { from: 48, to: 48 }, undoTransfer: false as const };
   const native = fakeNativeDesk([sampleMaterial({ name: 'test-only.docx', kind: 'word', editorState: retained })]);
   const old = native.api('old'), destination = native.api('word-destination'); await old.claim('one-material');
@@ -176,9 +176,11 @@ it('restores the retained Word caret with focus only for the first body gesture 
   await waitFor(() => expect(session.restoreSession).toHaveBeenCalledWith(retained));
   expect(vi.mocked(session.restoreSession).mock.calls.some(call => call[1]?.focus === true)).toBe(false);
   const gate = view.container.querySelector('.nk-canvas-edit-gate')!;
-  fireEvent.pointerDown(gate, { button: 0, pointerId: 1, clientX: 150, clientY: 150, shiftKey: true });
-  fireEvent.pointerUp(gate, { button: 0, pointerId: 1, clientX: 150, clientY: 150, shiftKey: true });
+  fireEvent.pointerDown(gate, { button: 0, pointerId: 1, clientX: 150, clientY: 150, shiftKey });
+  fireEvent.mouseDown(gate, { detail: clickCount, shiftKey });
+  fireEvent.pointerUp(gate, { button: 0, pointerId: 1, clientX: 150, clientY: 150, shiftKey });
   await waitFor(() => expect(destination.replayGesture).toHaveBeenCalledOnce());
+  expect(destination.replayGesture).toHaveBeenCalledWith('one-material', expect.objectContaining({ clickCount, modifiers: shiftKey ? ['shift'] : [], frame: true }));
   expect(session.restoreSession).toHaveBeenLastCalledWith(retained, { focus: true });
   const restoreOrder = vi.mocked(session.restoreSession).mock.invocationCallOrder.slice(-1)[0];
   expect(restoreOrder).toBeLessThan(vi.mocked(destination.replayGesture!).mock.invocationCallOrder[0]);
@@ -712,6 +714,30 @@ it('an image layout conflict waits quietly for native state instead of retrying 
   expect(within(view.container).getByRole('status').textContent).not.toContain('could not be retained');
   await act(async () => { await remote.updateLayout('one-material', { width: 800, height: 436 }); });
   expect(api.updateLayout).toHaveBeenCalledOnce(); expect(native.state().materials[0].width).toBe(800); view.unmount();
+});
+
+it('reveals the 125% Letter report only after the requested viewport contains its paper', async () => {
+  const native = fakeNativeDesk([sampleMaterial({ name: 'letter.docx', kind: 'word', width: 646, height: 680 })]);
+  window.nekoCanvasDesk = native.api('word');
+  const paper = { x: .474999994, y: 0, width: 644.6375122, height: 834.2374878 };
+  let width = 646;
+  let callbacks!: Parameters<typeof mountWord>[3];
+  vi.mocked(mountWord).mockImplementation(async (frame, _bytes, _name, listener) => {
+    Object.defineProperty(frame, 'clientWidth', { get: () => width });
+    callbacks = listener;
+    listener.onRegions([paper], paper);
+    return wordSession();
+  });
+  const view = render(<CanvasSurface state={state()} />);
+  await waitFor(() => expect(view.container.querySelector('iframe')?.style.width).toBe('645px'));
+  const frame = view.container.querySelector('iframe')!;
+  expect(frame.style.clipPath).toBe('inset(50%)');
+  for (width of [644, 647, 645.6000366, 646]) {
+    await act(async () => { callbacks.onRegions([paper], paper); });
+    expect(view.container.querySelectorAll('.nk-canvas-edit-gate')).toHaveLength(width >= 645 && width <= 646 ? 1 : 0);
+  }
+  expect(frame.style.clipPath).toContain('h644.6375122');
+  view.unmount();
 });
 
 it('contains the complete high-zoom paper in the logical viewport before revealing its projection', async () => {
