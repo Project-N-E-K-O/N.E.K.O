@@ -81,4 +81,5 @@ const inUse = computed(() => installed.value.filter((pack) => pack.enabled !== f
 .knowledge-packs-tab__formats { margin-inline-start: auto; color: var(--nk-ink-3); }
 .knowledge-packs-tab__hint { margin: 0 4px var(--nk-s-3); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .knowledge-packs-tab__exports { padding: var(--nk-s-2) var(--nk-s-3); }
+@media (max-width: 720px) { .knowledge-packs-tab__formats { margin-inline-start: 0; } }
 </style>

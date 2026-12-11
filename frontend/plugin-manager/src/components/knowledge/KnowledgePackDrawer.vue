@@ -39,7 +39,7 @@
                 {{ t('knowledge.localVectorsHint') }}
                 <span class="pack-drawer__index" data-testid="pack-drawer-index">
                   <StateDot :kind="indexKind" :text="vectorStateLabel(pack.vector_state)" />
-                  <span v-if="pack.chunks_total > 0">{{ t('knowledge.vectorCounts', { ready: pack.chunks_ready, total: pack.chunks_total }) }}</span>
+                  <span v-if="pack.chunks_total > 0" :title="t('knowledge.vectorCounts', { ready: pack.chunks_ready, total: pack.chunks_total })">{{ pack.chunks_ready }} / {{ pack.chunks_total }}</span>
                   <span v-if="pack.chunks_failed > 0" class="pack-drawer__warn">{{ t('knowledge.chunksFailed', { count: pack.chunks_failed }) }}</span>
                 </span>
               </template>
