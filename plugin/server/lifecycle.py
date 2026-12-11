@@ -649,7 +649,10 @@ class ServerLifecycleService:
         from plugin.server.application.plugins import call_audit
         call_audit.reopen()
         from plugin.core.shared_host import get_shared_host_manager
-        get_shared_host_manager().reopen()
+
+        shared_mgr = get_shared_host_manager()
+        await shared_mgr.settle_retiring_pools(timeout=min(PLUGIN_SHUTDOWN_TIMEOUT, 2.0))
+        shared_mgr.reopen()
         # From here on every use is audited (last use / unused for 30 days).
         from plugin.server.application.plugins.permission_usage import record_coverage_start, start_summary_saver
         record_coverage_start()
