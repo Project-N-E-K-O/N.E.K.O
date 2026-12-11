@@ -25,7 +25,8 @@
         const supportedLanguages = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'pt', 'ru'];
         const report = (error = 'viewport_load_failed') => {
             if (disposed) return;
-            const key = typeof error === 'string' ? error : 'viewport_load_failed';
+            // Thrown host operations (ready, changeLanguage) must not suppress a later viewport load failure.
+            const key = typeof error === 'string' ? error : 'host_operation_failed';
             if (reportedError === key) return;
             reportedError = key;
             const translated = window.t ? window.t('canvas.hostFailed') : '';

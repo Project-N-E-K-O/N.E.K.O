@@ -8,7 +8,9 @@ export interface MaterialEditor {
 }
 type Writer = { claimId?: string; ready?: boolean; revision: number; changed: number; committed: number;
   /** The `changed` count of the latest text edit; anything newer is reading state only. */
-  edit: number; edited: boolean; running?: Promise<void>; claiming?: Promise<CanvasMaterial>; timer?: ReturnType<typeof setTimeout> };
+  edit: number; edited: boolean; /** `changed` covered by a rescue copy awaiting its save result. */ exported?: number; running?: Promise<void>; claiming?: Promise<CanvasMaterial>; timer?: ReturnType<typeof setTimeout> };
+/** Longest an activation waits for editor focus before replaying input. */
+const FOCUS_WAIT_MS = 1000;
 type Layout = { position?: { x: number; y: number }; width?: number; height?: number };
 
 /** A view's pending operations, never a second material store. Durable state belongs to the native desk. */
@@ -97,7 +99,7 @@ export class WorkdeskClient {
       && !this.dropReadingState(writer)) throw Error('draft_conflict');
     if (writer.claiming) {
       const material = await writer.claiming;
-      if (focus && canFocus()) await this.editors.get(id)?.focus?.(() => canFocus() && this.owns(id));
+      if (focus && canFocus()) await this.focusEditor(id, canFocus);
       return material;
     }
     const api = this.api;
@@ -127,14 +129,27 @@ export class WorkdeskClient {
         const editor = this.editors.get(id);
         writer.ready = false;
         await editor?.apply(merged);
+        // A replacement registered during the restore has not been restored; leave it for its own activation.
+        if (this.editors.get(id) !== editor) { this.notify(); return merged; }
       }
       writer.ready = true;
       this.notify(); return merged;
     })();
     let material: CanvasMaterial;
     try { material = await writer.claiming; } finally { writer.claiming = undefined; this.notify(); }
-    if (focus && canFocus()) await this.editors.get(id)?.focus?.(() => canFocus() && this.owns(id));
+    if (focus && canFocus()) await this.focusEditor(id, canFocus);
     return material;
+  }
+  /**
+   * Focus is best effort once the claim succeeded: its failure must not fail the activation,
+   * and a stalled editor must not hold the activation queue for its whole request timeout.
+   */
+  private async focusEditor(id: string, canFocus: () => boolean) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([this.editors.get(id)?.focus?.(() => canFocus() && this.owns(id)),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, FOCUS_WAIT_MS); })]);
+    } catch { /* The claim stands. */ } finally { clearTimeout(timer); }
   }
   changed(id: string, edited = true) {
     const writer = this.writer(id); writer.changed++;
@@ -258,10 +273,20 @@ export class WorkdeskClient {
     const content = await editor.snapshot();
     if (!current() || this.editors.get(id) !== editor)
       throw Error('stale_claim');
-    // The exported copy now holds the conflicting draft. Release it so the next
-    // activation adopts the other view's content instead of staying blocked.
-    if (rescue) { writer.committed = Math.max(writer.committed, version); this.notify(); }
+    // The draft stays protected until the caller confirms the copy was saved (exportSaved).
+    writer.exported = rescue ? version : undefined;
     return { name: content.name, mime: content.mime, bytes: content.bytes.slice() };
+  }
+  /**
+   * The rescue copy from exportCurrent was saved: release the conflicting draft it holds so the
+   * next activation adopts the other view's content. Cancelled or failed saves keep the conflict.
+   */
+  exportSaved(id: string) {
+    const writer = this.writers.get(id), version = writer?.exported;
+    if (!writer || version === undefined) return;
+    writer.exported = undefined;
+    if (writer.claimId) return;
+    writer.committed = Math.max(writer.committed, version); this.notify();
   }
   activating(id: string) { return (this.activations.get(id)?.pending || 0) > 0; }
   cancelInput() { this.inputGeneration++; }

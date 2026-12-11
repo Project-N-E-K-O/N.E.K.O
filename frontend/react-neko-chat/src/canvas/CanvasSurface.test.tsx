@@ -654,6 +654,8 @@ it('keeps header and handles on the shared frame and only reveals the complete n
   expect(frame.style.left).toBe('0px'); expect(frame.style.transform).toBe(`scale(${650 / 600})`);
   expect(frame.style.clipPath).toContain('M0 0h600v500'); expect(frame.style.clipPath).toContain('M500 40h20v30');
   expect(parseFloat(view.container.querySelector<HTMLElement>('.nk-canvas-edit-gate')!.style.width)).toBeCloseTo(650);
+  // Every visible region still receives input, but the material is a single keyboard stop.
+  expect([...view.container.querySelectorAll<HTMLElement>('.nk-canvas-edit-gate')].map(gate => gate.tabIndex)).toEqual([0, -1]);
   view.unmount();
 });
 

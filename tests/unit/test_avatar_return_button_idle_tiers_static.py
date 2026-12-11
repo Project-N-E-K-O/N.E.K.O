@@ -4497,8 +4497,15 @@ def test_cat1_walk_is_blocked_while_return_ball_drag_is_active_or_pending():
     )
     _assert_source_contains(
         finish_drag_state_block,
-        "if (suppressClick) {\n                    setTimeout(() => setReturnClickSuppressed(false), 120);\n                } else {\n                    setReturnClickSuppressed(false);\n                }",
-        "completed or safely cancelled drag suppresses click while a no-move release restores it immediately",
+        "if (suppressClick) {\n"
+        "                    // As in the VRM path, an older drag's grace timer cannot release a newer drag.\n"
+        "                    setTimeout(() => {\n"
+        "                        if (safetyToken === dragSafetyToken && !canvasDisplaySettlementPending) setReturnClickSuppressed(false);\n"
+        "                    }, 120);\n"
+        "                } else {\n"
+        "                    setReturnClickSuppressed(false);\n"
+        "                }",
+        "completed or safely cancelled drag suppresses click (token-guarded) while a no-move release restores it immediately",
     )
 
     sync_block = _source_slice_between(

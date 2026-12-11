@@ -133,6 +133,7 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
       const content = contentTraits(material.kind).editable ? await client.exportCurrent(id)
         : { name: material.name, bytes: new Uint8Array(material.bytes), mime: material.mime };
       const result = await window.nekoCanvasFiles.exportCopy({ id, name: content.name, bytes: content.bytes, mime: content.mime });
+      if (result.status === 'success') client.exportSaved(id);
       report(result.status === 'success' ? t('saved', 'Saved: {{name}}', { name: result.name })
         : result.status === 'cancelled' ? t('cancelled', 'Cancelled') : t('saveFailed', 'Saving failed. Your changes are retained.'));
     } catch { report(t('saveFailed', 'Saving failed. Your changes are retained.')); }

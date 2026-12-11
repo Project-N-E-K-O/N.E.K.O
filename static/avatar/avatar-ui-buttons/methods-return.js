@@ -894,7 +894,10 @@ Object.assign(AvatarButtonMixin.methods, {
                     });
                 }
                 if (suppressClick) {
-                    setTimeout(() => setReturnClickSuppressed(false), 120);
+                    // As in the VRM path, an older drag's grace timer cannot release a newer drag.
+                    setTimeout(() => {
+                        if (safetyToken === dragSafetyToken && !canvasDisplaySettlementPending) setReturnClickSuppressed(false);
+                    }, 120);
                 } else {
                     setReturnClickSuppressed(false);
                 }

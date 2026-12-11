@@ -37,8 +37,9 @@ function reportInputFailure(error: unknown, data: MaterialContentData) {
     : t('retainFailed', 'Your draft could not be retained. Please retry.'));
 }
 /** Finish the user's first gesture only after the previous view has retained its latest draft. */
-export function EditGate({ data, style, surface = false, failure }: { data: MaterialContentData; style?: React.CSSProperties; surface?: boolean;
-  failure: React.MutableRefObject<(() => void) | undefined> }) {
+/** `focusable` keeps one keyboard stop per material when several regions each render a gate. */
+export function EditGate({ data, style, surface = false, focusable = true, failure }: { data: MaterialContentData; style?: React.CSSProperties; surface?: boolean;
+  focusable?: boolean; failure: React.MutableRefObject<(() => void) | undefined> }) {
   const settle = (operation: Promise<void>) => {
     void operation.then(() => {
       failure.current?.(); failure.current = undefined;
@@ -68,7 +69,7 @@ export function EditGate({ data, style, surface = false, failure }: { data: Mate
     settle(replayMaterialGesture(data.client, data.material.id, gesture.points, gesture.modifiers, surface, gesture.clickCount));
   };
   return <div className="nk-canvas-edit-gate nodrag nowheel" style={style} data-neko-canvas-surface={surface ? '' : undefined}
-    tabIndex={0} role="button" aria-label={data.material.name}
+    tabIndex={focusable ? 0 : -1} role="button" aria-label={data.material.name}
     onKeyDown={event => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault(); event.stopPropagation();

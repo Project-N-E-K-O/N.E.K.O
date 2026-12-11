@@ -155,6 +155,19 @@ test('shared cross-display reprojection cannot turn a real move into zero local 
   assert.ok(h.events.find(event => event.reason === 'return-ball-drag-end').movedDistancePx > 5);
 });
 
+test('shared drag: an older release timer cannot clear a newer drag click suppression', async () => {
+  const h = harness('shared');
+  h.window.__nekoCanvasActive = false;
+  h.down(); h.move(300, 260); await h.flush(); h.up(300, 260); await h.flush();
+  assert.equal(h.container.getAttribute('data-neko-return-click-suppressed'), 'true');
+  h.down(320, 280);
+  h.timeouts(120);
+  assert.equal(h.container.getAttribute('data-neko-return-click-suppressed'), 'true');
+  h.move(400, 300); await h.flush(); h.up(400, 300); await h.flush();
+  h.timeouts(120);
+  assert.equal(h.container.getAttribute('data-neko-return-click-suppressed'), null);
+});
+
 test('VRM keeps the real pointer release time while native switching is pending', async () => {
   let resolve;
   const h = harness('vrm', new Promise(done => { resolve = done; }));

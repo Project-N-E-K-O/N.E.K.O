@@ -226,7 +226,7 @@ function WordContent({ data }: { data: MaterialData }) {
     onClick={() => setRetry(value => value + 1)}>{t('retry', 'Retry')}</button>}
     {(owned ? visible : gates).map((rect, index) => owned
     ? <div key={index} aria-hidden="true" className="nk-canvas-word-region" data-neko-canvas-surface="" style={{ left: presentation.left + rect.x * scale, top: rect.y * scale, width: rect.width * scale, height: rect.height * scale }} />
-    : <EditGate key={index} data={data} failure={inputFailure} surface style={{ left: receiving.left + rect.x * receiving.scale, top: rect.y * receiving.scale, width: rect.width * receiving.scale, height: rect.height * receiving.scale }} />)}
+    : <EditGate key={index} data={data} failure={inputFailure} surface focusable={index === 0} style={{ left: receiving.left + rect.x * receiving.scale, top: rect.y * receiving.scale, width: rect.width * receiving.scale, height: rect.height * receiving.scale }} />)}
     <iframe ref={frame} sandbox="allow-scripts" tabIndex={owned ? 0 : -1} title={data.material.name} className="nk-canvas-word nodrag nowheel"
       style={{ left: presentation.left, width: presentation.width, height: presentation.height, transform: `scale(${scale})`, transformOrigin: 'top left',
         clipPath: path ? 'path("' + path + '")' : 'inset(50%)', pointerEvents: owned ? 'auto' : 'none' }} /></>;

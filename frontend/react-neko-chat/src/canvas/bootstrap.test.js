@@ -30,6 +30,24 @@ it('reports resident host errors without invoking the retired activation entry',
   expect(setActive).not.toHaveBeenCalled();
 });
 
+it('a thrown host operation error does not hide a later viewport load failure', async () => {
+  document.body.innerHTML = '<div id="neko-canvas-root"></div>';
+  const toast = vi.fn();
+  vi.stubGlobal('showStatusToast', toast);
+  vi.stubGlobal('changeLanguage', vi.fn(async () => { throw Error('locale failed'); }));
+  let mounted;
+  const ready = vi.fn(async () => {});
+  window.NekoChatWindow = { mountCanvasSurface: (_root, _state, callback) => { mounted = callback; }, unmountCanvasSurface: vi.fn() };
+  window.nekoCanvasHost = { getState: async () => ({ context: 'viewport', active: true, documentEpoch: 7, language: document.documentElement.lang === 'ja' ? 'ko' : 'ja' }),
+    subscribe: () => () => {}, setActive: vi.fn(), ready };
+  new Function(source)();
+  if (document.readyState === 'loading') document.dispatchEvent(new Event('DOMContentLoaded'));
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+  mounted(Error('workdesk_read_failed'));
+  await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+  expect(ready).toHaveBeenCalledExactlyOnceWith({ ready: false, error: 'viewport_load_failed', documentEpoch: 7 });
+});
+
 it('acknowledges an inactive viewport only after its shared React mount is ready and keeps it mounted while hidden', async () => {
   document.body.innerHTML = '<div id="neko-canvas-root"></div>';
   let update;

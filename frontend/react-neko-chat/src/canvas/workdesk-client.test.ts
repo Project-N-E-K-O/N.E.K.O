@@ -19,10 +19,44 @@ it('never reacquires a lost claim from background flush or overwrites another vi
   expect(api.claim).not.toHaveBeenCalled(); expect(api.updateContent).toHaveBeenCalledOnce();
   expect(new TextDecoder().decode((await client.exportCurrent('one-material')).bytes)).toBe('local rescue');
   expect(new TextDecoder().decode(client.material('one-material')!.bytes)).toBe('newer remote');
-  // Exporting the rescue copy releases the conflicting draft; the view can edit again with the other view's content.
+  // A cancelled or failed save keeps the draft protected; only a saved rescue copy releases it.
+  expect(client.pending('one-material')).toBe(true);
+  await expect(client.claim('one-material')).rejects.toThrow('draft_conflict');
+  client.exportSaved('one-material');
   expect(client.pending('one-material')).toBe(false);
   await client.claim('one-material');
   expect(api.claim).toHaveBeenCalledOnce(); expect(client.owns('one-material')).toBe(true); client.stop();
+});
+
+it('does not mark an editor registered during restoration as ready; its next activation restores it', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  const restored = deferred<void>(), first = vi.fn(() => restored.promise), second = vi.fn(async () => {});
+  const snapshot = async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('original')) });
+  client.register('one-material', { apply: first, snapshot });
+  const claimed = client.claim('one-material');
+  await vi.waitFor(() => expect(first).toHaveBeenCalledOnce());
+  client.register('one-material', { apply: second, snapshot });
+  restored.resolve(); await claimed;
+  expect(client.owns('one-material')).toBe(false); expect(second).not.toHaveBeenCalled();
+  await client.claim('one-material');
+  expect(second).toHaveBeenCalledOnce(); expect(client.owns('one-material')).toBe(true); client.stop();
+});
+
+it('keeps a successful claim when editor focus fails or stalls', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  const focus = vi.fn().mockRejectedValueOnce(Error('focus failed')).mockImplementation(() => new Promise(() => {}));
+  client.register('one-material', { apply: vi.fn(), focus, snapshot: vi.fn() });
+  await client.claim('one-material', true);
+  expect(focus).toHaveBeenCalledOnce(); expect(client.owns('one-material')).toBe(true);
+  vi.useFakeTimers();
+  try {
+    const stalled = client.claim('one-material', true), settled = vi.fn(); void stalled.then(settled);
+    await vi.advanceTimersByTimeAsync(999); expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1); expect(settled).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+  expect(focus).toHaveBeenCalledTimes(2); client.stop();
 });
 
 it('drops reading-state-only changes on a lost claim instead of raising a draft conflict', async () => {
