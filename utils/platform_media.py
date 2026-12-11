@@ -189,21 +189,29 @@ def read_document(name: str, mime: str, data: bytes) -> dict:
     """Reuse the desktop Office/PDF parser, with a bounded plain-text fallback."""
     from utils.document_parser import DocumentLimits, DocumentParseError, parse_document
 
-    extension = name.lower().rsplit(".", 1)[-1]
-    plain_text = mime.split(";", 1)[0].strip().lower() == "text/plain"
-    if extension in {"txt", "md", "csv", "json", "log"} or plain_text:
-        text = data.decode("utf-8-sig")
-        if "\x00" in text:
-            raise MediaError("document_binary_text")
-        return {"content": text[:settings.PLATFORM_MEDIA_TEXT_CHARS],
-                "truncated": len(text) > settings.PLATFORM_MEDIA_TEXT_CHARS}
+    # Use desktop format detection first: a misleading text/plain MIME must
+    # not bypass supported binary formats or their validation/policy errors.
     try:
         return parse_document(name, mime, data, limits=DocumentLimits(
             max_document_bytes=settings.PLATFORM_MEDIA_MAX_BYTES,
             max_extracted_chars=settings.PLATFORM_MEDIA_TEXT_CHARS,
         ))
     except DocumentParseError as exc:
-        raise MediaError(exc.code) from None
+        if exc.code != "unsupported_document":
+            raise MediaError(exc.code) from None
+    extension = name.lower().rsplit(".", 1)[-1]
+    plain_text = mime.split(";", 1)[0].strip().lower() == "text/plain"
+    if extension in {"txt", "md", "csv", "json", "log"} or plain_text:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            # Invalid bytes are deterministic, not a transient download failure.
+            raise MediaError("unsupported_document") from None
+        if "\x00" in text:
+            raise MediaError("document_binary_text")
+        return {"content": text[:settings.PLATFORM_MEDIA_TEXT_CHARS],
+                "truncated": len(text) > settings.PLATFORM_MEDIA_TEXT_CHARS}
+    raise MediaError("unsupported_document")
 
 
 def _observe_task(task):

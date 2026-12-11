@@ -1170,8 +1170,9 @@ async def test_annotation_overflow_preserves_all_canonical_words(ingress, body, 
     item = await _latest_item(host, bridge)
     expected = "\n".join(filter(None, [body, *(a["transcript"] for a in attachments)]))
     assert canonical_platform_words([item["content"]]) == expected
-    assert item["text"] == expected + "\n" + PLATFORM_CONTENT_COMPACT_NOTE
-    assert len(expected) <= settings.PLATFORM_CORE_MAX_TEXT_CHARS
+    compact = expected + "\n" + PLATFORM_CONTENT_COMPACT_NOTE
+    assert item["text"] == (compact if len(compact) <= settings.PLATFORM_CORE_MAX_TEXT_CHARS else expected)
+    assert len(item["text"]) <= settings.PLATFORM_CORE_MAX_TEXT_CHARS
     scheduled.assert_called_once()
 
 
@@ -1223,3 +1224,35 @@ async def test_oversized_input_rechecks_authorization_before_queuing_reply(ingre
     assert not result["accepted"] and not result["reply_queued"]
     assert not scheduled.called
     assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_outbox").fetchone()[0]) == 0
+
+
+@pytest.mark.parametrize("scope", ["conversation", "platform"])
+async def test_oversize_reply_dedup_is_scoped_to_conversation(ingress, scope):
+    from nekopower.host.platform_adapters import PlatformSource
+    host, bridge, source, scheduled, send = ingress
+    other_source = source
+    second = {"external_chat_id": "g2"} if scope == "conversation" else {}
+    if scope == "platform":
+        other_source = PlatformSource("other_media", True)
+        await bridge.bind_plugin_platform(other_source.binding_id, other_source.platform)
+    payload = {"chat_type": "group", "external_chat_id": "g", "sender_id": "u",
+               "external_message_id": "42", "text": "x" * 4001, "mentioned": True}
+    for _ in range(2):
+        for selected, changes in [(source, {}), (other_source, second)]:
+            result = await bridge.handle_platform_inbound(selected, {
+                **payload, "platform": selected.platform, **changes})
+            assert not result["accepted"] and result["reply_queued"], result
+    rows = await host.ledger.run(lambda c: c.execute(
+        "SELECT plugin_id,platform,external_chat_id,chat_type,semantic_key,reply_to_message_id "
+        "FROM channel_outbox").fetchall())
+    assert len(rows) == 2
+    assert len({row["semantic_key"] for row in rows}) == 2
+    assert {(row["plugin_id"], row["platform"], row["external_chat_id"], row["chat_type"]) for row in rows} == {
+        (source.binding_id, source.platform, "g", "group"),
+        (other_source.binding_id, other_source.platform, second.get("external_chat_id", "g"),
+         second.get("chat_type", "group")),
+    }
+    assert all(row["reply_to_message_id"] == "42" for row in rows)
+    assert await host.ledger.run(lambda c: c.execute(
+        "SELECT COUNT(*) FROM channel_messages WHERE direction='in'").fetchone()[0]) == 0
+    scheduled.assert_not_called()

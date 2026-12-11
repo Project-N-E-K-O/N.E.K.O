@@ -2332,7 +2332,10 @@ class ExternalChannelAdapter:
                     channel_slug=channel_slug, plugin_id=clean_plugin, platform=platform,
                     external_chat_id=external_chat_id, chat_type=chat_type, peer_sender_id=sender_id,
                     expected_lanlan_name=lanlan_name, reply_to_message_id=external_message_id,
-                    semantic_key="input_rejected:" + hashlib.sha256(external_message_id.encode()).hexdigest(),
+                    semantic_key="input_rejected:" + hashlib.sha256(json.dumps(
+                        [clean_plugin, platform, channel_slug, external_message_id],
+                        ensure_ascii=False, separators=(",", ":"),
+                    ).encode("utf-8")).hexdigest(),
                     text=get_platform_input_too_long_reply(get_global_language_full()),
                 )
                 queued = bool(delivery.get("queued"))

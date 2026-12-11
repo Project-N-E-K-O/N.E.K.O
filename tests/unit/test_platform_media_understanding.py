@@ -836,7 +836,7 @@ def test_plain_text_mime_without_extension_is_bounded(name, mime, monkeypatch):
     monkeypatch.setattr(settings, "PLATFORM_MEDIA_TEXT_CHARS", 5)
     assert media.read_document(name, mime, b"\xef\xbb\xbfhello world") == {"content": "hello", "truncated": True}
     assert media.read_document(name, mime, b"hello") == {"content": "hello", "truncated": False}
-    with pytest.raises(UnicodeDecodeError):
+    with pytest.raises(media.MediaError, match="^unsupported_document$"):
         media.read_document(name, mime, b"\xff")
     with pytest.raises(media.MediaError, match="document_binary_text"):
         media.read_document(name, mime, b"hello world\x00")
@@ -857,3 +857,48 @@ async def test_unnamed_plain_text_attachment_reaches_resolved_evidence():
     assert '"body_status": "extracted"' in result["media_texts"][0]
     asr.assert_not_awaited()
     downloader.assert_awaited_once()
+
+
+@pytest.mark.parametrize("extension", ["pdf", "docx", "xlsx", "pptx"])
+def test_supported_document_precedes_misleading_text_mime(extension, monkeypatch):
+    from tests.unit import test_document_parser as fixtures
+    content = "Supported document words"
+    blob = getattr(fixtures, f"_{extension}_bytes")(content)
+    if extension == "pdf":
+        blob += b"\x00"
+    result = media.read_document("report." + extension, "text/plain", blob)
+    assert result["document_type"] == extension and content in result["content"]
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_TEXT_CHARS", 12)
+    limited = media.read_document("report." + extension, "text/plain", blob)
+    assert len(limited["content"]) <= 12 and limited["truncated"]
+
+
+@pytest.mark.parametrize("name", ["report.txt", ""])
+def test_pdf_magic_precedes_text_extension_and_mime(name):
+    from tests.unit.test_document_parser import _pdf_bytes
+    result = media.read_document(name, "text/plain", _pdf_bytes("Detected PDF") + b"\x00")
+    assert result["document_type"] == "pdf" and "Detected PDF" in result["content"]
+
+
+@pytest.mark.parametrize("name,error", [("report.pdf", "invalid_pdf"), ("report.docx", "invalid_ooxml"),
+    ("report.docm", "macro_document_unsupported"), ("report.doc", "legacy_office_unsupported")])
+def test_document_validation_failure_never_falls_back_to_text(name, error):
+    with pytest.raises(media.MediaError, match="^" + error + "$"):
+        media.read_document(name, "text/plain", b"plain words")
+
+
+@pytest.mark.parametrize("name,mime", [("", "text/plain"), ("attachment", "TEXT/PLAIN; charset=utf-8"),
+                                       ("note.txt", "application/octet-stream")])
+async def test_invalid_text_encoding_is_permanent_and_cached(name, mime):
+    downloader = AsyncMock(return_value=b"\xffinvalid")
+    asr = AsyncMock()
+    resolver = media.PlatformMediaResolver(asr, downloader=downloader)
+    contents = [{"attachments": [{"type": "file", "name": name, "content_type": mime,
+                                 "url": "https://example.com/invalid"}]}]
+    for _ in range(2):
+        result = await resolver.resolve("cat", contents)
+        assert '"reason": "unsupported_document"' in result["media_texts"][0]
+        assert '"body_status": "unavailable"' in result["media_texts"][0]
+        assert "media_read_failed" not in result["media_texts"][0]
+    downloader.assert_awaited_once()
+    asr.assert_not_awaited()

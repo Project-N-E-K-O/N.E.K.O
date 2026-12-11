@@ -92,7 +92,10 @@ def render_content(text: str, content: dict) -> str:
         # the annotation budget. Structured content stays intact in the ledger
         # for media resolution; this fallback never promotes quotes to speech.
         from config.prompts.prompts_platform_input import PLATFORM_CONTENT_COMPACT_NOTE
-        return "\n".join(filter(None, [words, PLATFORM_CONTENT_COMPACT_NOTE]))
+        compact = "\n".join(filter(None, [words, PLATFORM_CONTENT_COMPACT_NOTE]))
+        # The Core wire text has the same hard bound as canonical words.
+        # Optional guidance must not reject or truncate an admitted transcript.
+        return compact if len(compact) <= settings.PLATFORM_CORE_MAX_TEXT_CHARS else words
     return rendered
 
 

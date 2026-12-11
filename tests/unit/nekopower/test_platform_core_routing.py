@@ -744,3 +744,74 @@ async def test_image_only_budget_rejection_does_not_request_voice_recordings(tmp
         assert json.loads(rows[0][0])["text"] == get_platform_input_too_long_reply(get_global_language_full())
         assert "语音" not in get_platform_input_too_long_reply("zh-CN")
         assert "recording" not in get_platform_input_too_long_reply("en")
+
+
+@pytest.mark.parametrize("boundary", ["six_transcripts", "note_fits", "note_overflows", "canonical_limit"])
+async def test_compact_ingress_reaches_core_and_reply_without_losing_words(tmp_path, monkeypatch, boundary):
+    from unittest.mock import Mock
+    import httpx
+    from fastapi import FastAPI
+    from config import nekopower_settings as settings
+    from config.prompts.prompts_platform_input import PLATFORM_CONTENT_COMPACT_NOTE
+    from main_logic.platform_gateway import OwnerDialogueGateway
+    from main_logic.platform_turn import current_platform_turn
+    from main_routers import platform_dialogue_router as routes
+    from nekopower.host import platform_core_client as client
+    from tests.unit.test_platform_core_gateway import Manager
+    from utils import instance_access
+    from utils.platform_media import PlatformMediaResolver
+
+    limit = settings.PLATFORM_CORE_MAX_TEXT_CHARS
+    note_size = len(PLATFORM_CONTENT_COMPACT_NOTE) + 1
+    word_count = {"six_transcripts": 12005, "note_fits": limit - note_size,
+                  "note_overflows": limit - note_size + 1, "canonical_limit": limit}[boundary]
+    count = 6 if boundary == "six_transcripts" else 7
+    body = "b" * (word_count - 14007) if count == 7 else ""
+    attachments = [{"type": "audio", "transcript": str(i) * 2000} for i in range(count)]
+    expected = "\n".join(filter(None, [body, *(a["transcript"] for a in attachments)]))
+    assert len(expected) == word_count
+    monkeypatch.setattr(instance_access, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    manager = Manager()
+    async def reply(message):
+        assert message["memory_text"] == expected
+        assert message["data"].startswith(expected)
+        turn = current_platform_turn(manager)
+        await turn.output.send_text({"type": "gemini_response", "request_id": message["request_id"],
+                                     "text": "complete reply"})
+        await turn.output.send_turn_end({"data": "turn end", "request_id": message["request_id"]})
+    manager._process_stream_input = AsyncMock(side_effect=reply)
+    resolver = PlatformMediaResolver(AsyncMock(), downloader=AsyncMock())
+    gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, AsyncMock(return_value=True),
+                                   resolve_media=resolver.resolve)
+    gateway.submit = AsyncMock(wraps=gateway.submit)
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_dialogue_gateway = gateway
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        monkeypatch.setattr(adapter, "_kick_channel", Mock())
+        adapter._owner_core_turn = client.run_owner_core_turn
+        result = await adapter.handle_platform_inbound(source, {
+            "platform": source.platform, "chat_type": "dm", "external_chat_id": "owner",
+            "sender_id": "owner", "external_message_id": "boundary", "text": body,
+            "attachments": attachments})
+        assert result["accepted"], result
+        row = await host.ledger.run(lambda c: c.execute(
+            "SELECT channel_slug,text FROM channel_messages WHERE direction='in'").fetchone())
+        compact = expected + "\n" + PLATFORM_CONTENT_COMPACT_NOTE
+        assert row["text"] == (compact if len(compact) <= limit else expected)
+        claim = (await adapter._claim_next_batch(row["channel_slug"], debounced=True)).claim
+        assert claim is not None
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as http:
+            monkeypatch.setattr(client, "get_internal_http_client", lambda: http)
+            await adapter._process_claim(claim)
+        gateway.submit.assert_awaited_once()
+        wire = gateway.submit.await_args.args[0]
+        assert wire.text == row["text"] and len(wire.text) <= limit
+        assert wire.memory_text == expected
+        manager._process_stream_input.assert_awaited_once()
+        resolver.downloader.assert_not_awaited()
+        rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
+        assert len(rows) == 1
+        assert json.loads(rows[0][0])["text"] == "complete reply"
