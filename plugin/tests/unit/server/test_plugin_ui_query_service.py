@@ -811,9 +811,9 @@ def test_surface_source_never_collects_files_outside_the_plugin_root(tmp_path) -
     assert payload["dependencies"] == []
 
 
-def test_surface_source_has_no_dependency_file_count_limit(tmp_path) -> None:
-    # Only the total byte budget limits the payload; a plugin with many small
-    # modules (more than the former 32-file limit) is served in full.
+def test_surface_source_serves_more_than_the_former_32_file_limit(tmp_path) -> None:
+    # The file-count backstop is loose (512); a plugin with many small modules
+    # is served in full.
     count = 40
     imports = "".join(f"import './dep{index}'\n" for index in range(count))
     payload = _run_single_surface(
@@ -824,8 +824,24 @@ def test_surface_source_has_no_dependency_file_count_limit(tmp_path) -> None:
     assert len(payload["dependencies"]) == count
 
 
-def test_surface_source_collects_long_dependency_chains_without_recursion(tmp_path) -> None:
-    # Without a file-count limit the walk must not recurse per file.
+def test_surface_source_enforces_the_loose_dependency_file_backstop(tmp_path, monkeypatch) -> None:
+    # Empty files cost no bytes, so a file-count backstop bounds the number of reads.
+    monkeypatch.setattr(ui_query_module, "_HOSTED_TSX_DEPENDENCIES_MAX_FILES", 3)
+    imports = "".join(f"import './empty{index}'\n" for index in range(4))
+    with pytest.raises(ServerDomainError) as exc_info:
+        _run_single_surface(
+            tmp_path,
+            f"{imports}export default function Panel() {{ return <strong>ok</strong> }}\n",
+            {f"empty{index}.ts": "" for index in range(4)},
+        )
+    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCIES_TOO_MANY"
+    assert exc_info.value.details == {"max_files": 3}
+
+
+def test_surface_source_collects_long_dependency_chains_without_recursion(tmp_path, monkeypatch) -> None:
+    # The walk must not recurse per file: a chain longer than Python's default
+    # recursion limit (about 1000 frames) is collected.
+    monkeypatch.setattr(ui_query_module, "_HOSTED_TSX_DEPENDENCIES_MAX_FILES", 2000)
     count = 1500
     files = {f"chain{index}.ts": f"import './chain{index + 1}'\n" for index in range(count - 1)}
     files[f"chain{count - 1}.ts"] = "export const end = true\n"

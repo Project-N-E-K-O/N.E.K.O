@@ -175,15 +175,6 @@ function readImportStatement(source, tokens, index) {
   if (!next) return null
   if (next.type === tt.parenL) return { dynamic: true }
 
-  // TypeScript `import x = require('./y')`, compiled by Sucrase to a require().
-  if (next.type === tt.name && tokens[index + 2]?.type === tt.eq) {
-    const [requireName, paren, spec] = [tokens[index + 3], tokens[index + 4], tokens[index + 5]]
-    if (isNameToken(source, requireName, 'require') && paren?.type === tt.parenL && spec?.type === tt.string) {
-      return { clause: makeClause(source, importToken, spec, { typeOnly: false, emptyNamed: false }) }
-    }
-    return null
-  }
-
   // `import type X from` / `import type { ... } from` / `import type * as ns from`
   // are erased. `import type from './x'` and `import type, { a } from './x'`
   // import a value binding named `type`.

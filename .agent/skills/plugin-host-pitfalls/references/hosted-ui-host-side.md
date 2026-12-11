@@ -11,7 +11,7 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 | 位置 | 用途 | 做法 |
 |---|---|---|
 | `frontend/plugin-manager/src/components/plugin/hosted/hostedTsxModule.mjs` | 浏览器运行时（`tsxRuntime.ts` 调 `compileHostedTsxBundle`）和离线检查脚本（`scripts/check-hosted-tsx.mjs`）共用 | 用 Sucrase 自带解析器（`sucrase/dist/parser`）的 token 流分析每个模块：真实的静态 `import` / `export … from`、是否纯类型、导出契约、保留名；再逐模块调 `sucrase`（`.tsx`/`.jsx` 开 `typescript` + `jsx` + `imports`，`.ts`/`.js` 开 `typescript` + `imports`）编译成 CJS 工厂并经 `__require` 链接。缺文件、循环依赖、语法错误、契约违规都在这里报，带 `文件:行:列` |
-| `plugin/server/application/plugins/ui_query_service.py` 的 `_hosted_relative_specifier_candidates` / `_load_hosted_tsx_dependencies_sync` | 后端 `/plugin/{id}/hosted-ui/source` 端点决定随入口一起发哪些文件 | 不解析 JS/TSX：线性扫描 `from` / `import` 后面（中间可隔空白和注释）或 `require(` 里面的 `./`、`../` 引号字符串，注释和字符串里的也收；每段注释只扫一次，插件内容放大不出平方级耗时。解析不到的文件、读不出来（I/O 或非 UTF-8）的候选文件都跳过，已收过的文件（含入口自己）不再重复收；遍历用显式栈，不随文件数递归。只保留安全约束：必须落在 `plugin_root` 内、依赖总字节 4 MiB（不限文件数） |
+| `plugin/server/application/plugins/ui_query_service.py` 的 `_hosted_relative_specifier_candidates` / `_load_hosted_tsx_dependencies_sync` | 后端 `/plugin/{id}/hosted-ui/source` 端点决定随入口一起发哪些文件 | 不解析 JS/TSX：线性扫描 `from` / `import` 后面（中间可隔空白和注释）的 `./`、`../` 引号字符串，注释和字符串里的也收；每段注释只扫一次，插件内容放大不出平方级耗时。解析不到的文件、读不出来（I/O 或非 UTF-8）的候选文件都跳过，已收过的文件（含入口自己）不再重复收；遍历用显式栈，不随文件数递归。只保留安全约束：必须落在 `plugin_root` 内、依赖总字节 4 MiB，另有 512 个文件的宽松上限（空文件不占字节，用它兜住读取次数） |
 
 支持的模块形态：同插件相对模块（`.tsx`/`.ts`/`.jsx`/`.js`）与 `@neko/plugin-ui`（`neko:ui`）；支持 `export const/let/var`（含 CJS 实时绑定）、`export function` / `async function` / generator、`export class` / `abstract class`、`export enum` / `const enum`、`export { … }` 列表、同插件相对路径 `export … from` / `export * from`、只含类型的声明，以及入口文件的 `export default`。
 
@@ -32,7 +32,7 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 - 只含类型的导入/重导出不进运行时依赖图：`import type …`、`import { type Foo }`、`export type …`、`export { type Foo } from './x'`。单项是否纯类型看 Sucrase 给 token 打的类型标记（它按 TypeScript 的规则处理 `{ type as as Alias }` 这类写法）；语句级的 `import type` / `export type` 在 token 上没有标记，要按语法判断，注意 `import type from './x'` 和 `import type, { a } from './x'` 导入的是名字叫 `type` 的**值**。
 - 空的 `import {} from './x'`、`export {} from './x'` 和裸的 `import './x'` 要进依赖图并保留副作用执行（Sucrase 会删掉空的具名导入，所以编译前改写成 `import './x'`）。
 - 后端发来的多余文件不会被分析或编译；只有从入口沿真实导入能到达的模块才进链接图。
-- 后端不再返回 `PLUGIN_UI_DEPENDENCY_NOT_FOUND`（404）、`PLUGIN_UI_DEPENDENCY_CYCLE`（400）、`PLUGIN_UI_DEPENDENCY_TOO_DEEP`（400）。对应情况由前端报：`Missing hosted TSX dependency: ./x (from ui/panel.tsx:3:22); …`、`Circular hosted TSX dependency: a -> b -> a (closed by the import at b:2:40)`、`Hosted TSX module … is nested too deeply to scan`。文件数上限和 `PLUGIN_UI_DEPENDENCIES_TOO_MANY` 已删除；防止读爆内存的 `PLUGIN_UI_DEPENDENCIES_TOO_LARGE` 仍由后端返回，阈值是依赖总字节 4 MiB（`_HOSTED_TSX_DEPENDENCIES_MAX_BYTES`，入口自身不计）。
+- 后端不再返回 `PLUGIN_UI_DEPENDENCY_NOT_FOUND`（404）、`PLUGIN_UI_DEPENDENCY_CYCLE`（400）、`PLUGIN_UI_DEPENDENCY_TOO_DEEP`（400）。对应情况由前端报：`Missing hosted TSX dependency: ./x (from ui/panel.tsx:3:22); …`、`Circular hosted TSX dependency: a -> b -> a (closed by the import at b:2:40)`、`Hosted TSX module … is nested too deeply to scan`。安全相关的配额仍由后端返回：`PLUGIN_UI_DEPENDENCIES_TOO_LARGE`（依赖总字节超过 4 MiB，`_HOSTED_TSX_DEPENDENCIES_MAX_BYTES`，入口自身不计）和 `PLUGIN_UI_DEPENDENCIES_TOO_MANY`（候选文件超过 512 个，`_HOSTED_TSX_DEPENDENCIES_MAX_FILES`，读不出来而被跳过的候选也算）。
 - 前端链接器在每个模块的工厂开头，按源码顺序先 `require` 该模块的静态运行时相对依赖，再执行模块体，对齐 ESM 的「依赖先执行」语义（Sucrase 自己会把 `require` 留在原 `import` 位置）。纯类型导入不在解析表里，不会被执行。
 - 工厂签名是 `function(exports, require, module)`，Sucrase 的输出直接引用这几个名字。插件顶层的同名运行时绑定在编译前统一拒绝（三个名字一视同仁），判断用 Sucrase 给每个标识符标的作用域角色（`isTopLevelDeclaration`）；函数内部、对象属性、类型名不受影响。
 - `check-hosted-tsx` 冒烟编译之后，会用 `vm.Script` 把链接好的最终脚本按经典 `<script>` 只解析、不执行，`import.meta`、顶层 `await` 这类只在模块里合法的写法会在这里被拦下。
@@ -50,6 +50,8 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 | `export const a = 1` 不加分号，下一行以 `expr, [ … ]` 开头 | 语句末尾加分号 |
 | `export import X = require('./x')` / `export import A = B.C` | 先 `import`，再 `export { X }` |
 | 空模块名 `import ''` | 删掉 |
+| TypeScript 的 `import x = require('./y')` | `import x from './y'` 或 `import * as x from './y'` |
+| 模块顶层声明 `Object`（`const Object = …`），会遮蔽编译产物里用到的全局 `Object` | 换一个名字 |
 
 相关验证命令（Python 单测在 PR 上由 `plugin-tests.yml` 自动跑；`frontend/plugin-manager` 的前四条在 `unit-tests.yml` 中仅于合入 `main` 后及 `workflow_dispatch` 运行，PR 阶段改到时须在本地跑齐，Playwright hosted e2e 亦按需本地补跑）。
 

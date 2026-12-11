@@ -46,6 +46,7 @@ _ALLOWED_PLUGIN_LIST_ACTION_BUILTINS = {
 }
 _HOSTED_TRANSLATIONS_MAX_BYTES = 128 * 1024
 _HOSTED_TRANSLATIONS_DEFAULT_SOURCE_LOCALE = "en-US"
+_HOSTED_TSX_DEPENDENCIES_MAX_FILES = 512
 _HOSTED_TSX_DEPENDENCIES_MAX_BYTES = 4 * 1024 * 1024
 _HOSTED_TSX_CODE_EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
 _PLUGIN_NOT_RUNNING_MESSAGE_EN = (
@@ -718,14 +719,16 @@ def _resolve_hosted_tsx_relative_dependency(root: Path, from_path: Path, specifi
 
 # Over-approximate collector for the relative modules a hosted TSX file may
 # import. It deliberately does not parse JS/TSX: a quoted `./` / `../` string
-# right after `from` or `import` (whitespace and comments allowed in between), or
-# after `require(`, is collected, even inside comments or strings. Sending an
+# right after `from` or `import` (whitespace and comments allowed in between) is
+# collected, even inside comments or strings. Sending an
 # extra file is harmless because the frontend links only the modules its
 # Sucrase-based analysis (hostedTsxModule.mjs) finds really imported; it is also
 # the side that reports missing files, cycles and unsupported syntax, with
 # file:line:column. What stays here are the safety limits: candidates must
 # resolve inside the plugin root (`_resolve_hosted_tsx_relative_dependency`),
-# and the dependency payload is capped at `_HOSTED_TSX_DEPENDENCIES_MAX_BYTES`.
+# and the dependency payload is capped at `_HOSTED_TSX_DEPENDENCIES_MAX_BYTES`
+# (memory) and, as a loose backstop, `_HOSTED_TSX_DEPENDENCIES_MAX_FILES` (number
+# of reads: empty files cost no bytes).
 # Unusual spellings outside this shape (see the support boundary in
 # `.agent/skills/plugin-host-pitfalls/references/hosted-ui-host-side.md`) are
 # not collected; the frontend then reports them as missing.
@@ -734,7 +737,7 @@ def _resolve_hosted_tsx_relative_dependency(root: Path, from_path: Path, specifi
 # (whitespace or comment) is scanned at most once, because a keyword that falls
 # inside an already-skipped separator region (i.e. inside a comment) is not
 # retried, and the quoted string after a keyword is read with a length cap.
-_HOSTED_SPECIFIER_KEYWORD_RE = re.compile(r"\b(?:from|import|require)\b")
+_HOSTED_SPECIFIER_KEYWORD_RE = re.compile(r"\b(?:from|import)\b")
 _HOSTED_SPECIFIER_MAX_LENGTH = 1024
 
 
@@ -778,14 +781,7 @@ def _hosted_relative_specifier_candidates(source: str) -> list[str]:
     for match in _HOSTED_SPECIFIER_KEYWORD_RE.finditer(source):
         if match.start() < scanned_until:
             continue  # inside a comment that an earlier keyword already skipped
-        cursor = match.end()
-        if match.group() == "require":
-            while cursor < len(source) and source[cursor].isspace():
-                cursor += 1
-            if not source.startswith("(", cursor):
-                continue
-            cursor += 1
-        cursor = _hosted_skip_separators(source, cursor)
+        cursor = _hosted_skip_separators(source, match.end())
         scanned_until = cursor
         specifier = _hosted_read_quoted_specifier(source, cursor)
         if specifier is None or not specifier.startswith(("./", "../")):
@@ -818,7 +814,7 @@ def _load_hosted_tsx_dependencies_sync(
     entry itself) simply stops there: the frontend reports missing dependencies
     and real cycles with their location. Only the safety limits raise here:
     files outside the plugin root are never read, and the dependency payload is
-    capped by total bytes (there is no file-count limit).
+    capped by total bytes, with a loose file-count backstop.
     """
     root = _plugin_root_from_meta(plugin_meta)
     if root is None:
@@ -866,7 +862,7 @@ def _load_hosted_tsx_dependencies_sync(
             total_bytes += size
         return text
 
-    # Iterative DFS: without a file-count limit a long chain of small files could
+    # Iterative DFS: a chain of up to the file limit of small files would
     # otherwise exhaust the Python stack. Dependencies are listed in post-order
     # (a file after the files it imports). Each stack frame is
     # (path, remaining candidate specifiers, source or None for the entry).
@@ -880,6 +876,15 @@ def _load_hosted_tsx_dependencies_sync(
             dependency_path = _resolve_hosted_tsx_relative_dependency(root, path, specifier)
             if dependency_path is None or dependency_path in seen:
                 continue
+            # Every candidate file read counts, including skipped unreadable ones:
+            # the byte budget alone does not bound reads of empty files.
+            if len(seen) - 1 >= _HOSTED_TSX_DEPENDENCIES_MAX_FILES:
+                raise ServerDomainError(
+                    code="PLUGIN_UI_DEPENDENCIES_TOO_MANY",
+                    message="Hosted UI declares too many dependencies",
+                    status_code=500,
+                    details={"max_files": _HOSTED_TSX_DEPENDENCIES_MAX_FILES},
+                )
             seen.add(dependency_path)
             dependency_source = read_source(dependency_path, is_entry=False)
             if dependency_source is None:
