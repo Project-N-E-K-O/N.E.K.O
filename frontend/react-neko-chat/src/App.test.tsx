@@ -5789,6 +5789,20 @@ describe('App', () => {
     expect(cell).toHaveAttribute('data-neko-tooltip-only-truncated', '.compact-input-tool-label');
   });
 
+  it('keeps the row-side corners of the glass at the one-row radius while the drawer is open, and the star on the round button inside the outline', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    // 抽屉往下开：上面两个角（文字那一行这一侧）是一行时的圆角，下面两个是卡片圆角；往上开反过来
+    const down = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-grow-direction="down"\] > \.compact-chat-surface-frame\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(down).toMatch(/border-radius:\s*calc\(var\(--compact-row\) \/ 2\) calc\(var\(--compact-row\) \/ 2\) var\(--nk-r-card\) var\(--nk-r-card\);/);
+    const up = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-grow-direction="up"\] > \.compact-chat-surface-frame\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(up).toMatch(/border-radius:\s*var\(--nk-r-card\) var\(--nk-r-card\) calc\(var\(--compact-row\) \/ 2\) calc\(var\(--compact-row\) \/ 2\);/);
+    // 圆钮离外框 6px、和圆角同心：星放在圆钮的盒子里面（不是往外伸 5px），两个尖才不会戳出外框
+    const star = css.match(/\n\.compact-orb-star\s*\{([^}]*)\}/)?.[1] ?? '';
+    const offset = (name: string) => Number(new RegExp(`\\b${name}:\\s*(-?[\\d.]+)px;`).exec(star)?.[1] ?? NaN);
+    expect(offset('top')).toBeGreaterThanOrEqual(0);
+    expect(offset('right')).toBeGreaterThanOrEqual(0);
+  });
+
   it('opens compact avatar tool manager near the edit button and supports header dragging', async () => {
     const originalInnerWidth = window.innerWidth;
     const originalInnerHeight = window.innerHeight;
