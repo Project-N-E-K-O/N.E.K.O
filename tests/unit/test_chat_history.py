@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -273,6 +273,50 @@ def test_context_spans_per_turn_uuids_within_same_sitting_and_stops_at_gap(archi
     assert ctx_ids == list(range(301, 321))
     assert 300 not in ctx_ids
     assert row_id not in ctx_ids
+
+
+def test_context_groups_mixed_timezone_offset_and_local_naive_rows(archive):
+    """Offset-aware imported rows convert to local time before sitting-gap comparison."""
+    local_anchor = datetime(2026, 11, 15, 20, 0, 0)
+    local_aware = local_anchor.astimezone()
+    local_offset = local_aware.utcoffset() or timedelta(0)
+    # Shift by 6 hours from the host's local timezone so naive wall-clock comparison
+    # would falsely exceed the 30-minute sitting gap on both UTC and non-UTC runners.
+    foreign_tz = timezone(local_offset - timedelta(hours=6))
+    five_min_before_foreign = (
+        (local_aware - timedelta(minutes=5)).astimezone(foreign_tz).isoformat()
+    )
+    two_hours_before_foreign = (
+        (local_aware - timedelta(hours=2)).astimezone(foreign_tz).isoformat()
+    )
+
+    with closing(sqlite3.connect(archive / "Alice" / "time_indexed.db")) as db, db:
+        db.executemany(
+            "INSERT INTO time_indexed_original VALUES(?,?,?,?)",
+            [
+                (
+                    500,
+                    "tz-s0",
+                    json.dumps({"type": "human", "data": {"content": "two hours earlier", "metadata": {}}}),
+                    two_hours_before_foreign,
+                ),
+                (
+                    501,
+                    "tz-s1",
+                    json.dumps({"type": "human", "data": {"content": "five minutes earlier imported", "metadata": {}}}),
+                    five_min_before_foreign,
+                ),
+                (
+                    502,
+                    "tz-s2",
+                    json.dumps({"type": "ai", "data": {"content": "local naive reply", "metadata": {}}}),
+                    local_anchor.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            ],
+        )
+
+    ctx = browse(archive, "Alice", anchor=502)
+    assert [m["id"] for m in ctx["messages"]] == [501, 502]
 
 
 def test_empty_database_without_table_reports_unavailable_gracefully(archive):

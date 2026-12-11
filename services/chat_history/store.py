@@ -29,7 +29,10 @@ from pathlib import Path
 from typing import Any
 
 from config.session_settings import HABITUAL_PHRASE_SESSION_GAP_SECONDS
-from memory.timeindex import _assistant_text_from_stored_message
+from memory.timeindex import (
+    _assistant_text_from_stored_message,
+    _coerce_row_timestamp,
+)
 
 _CONTEXT_ID_RADIUS = 2000
 _CONTEXT_BEFORE_LIMIT = 10
@@ -57,16 +60,13 @@ class HistoryUnavailable(Exception):
 
 
 def _parse_timestamp(raw: Any) -> datetime | None:
-    """Parse an ISO-8601 archive timestamp string, returning None if absent or malformed."""
+    """Parse an archive timestamp into a naive local datetime, matching timeindex rules."""
     if not isinstance(raw, str):
         return None
     text = raw.strip()
     if not text:
         return None
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
+    return _coerce_row_timestamp(text)
 
 
 def _within_sitting(
@@ -77,9 +77,6 @@ def _within_sitting(
 ) -> bool:
     """Return whether two adjacent visible archive entries belong to the same sitting."""
     if curr_ts is not None and prev_ts is not None:
-        if (curr_ts.tzinfo is None) != (prev_ts.tzinfo is None):
-            curr_ts = curr_ts.replace(tzinfo=None)
-            prev_ts = prev_ts.replace(tzinfo=None)
         return abs((curr_ts - prev_ts).total_seconds()) <= _CONTEXT_SESSION_GAP_SECONDS
     return curr_entry["session"] == prev_entry["session"]
 

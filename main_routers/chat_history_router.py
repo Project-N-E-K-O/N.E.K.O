@@ -62,6 +62,7 @@ def _discover_memory_dir_characters(memory_root: Path) -> set[str]:
             if name:
                 found.add(name)
     except OSError:
+        # Best-effort: unreadable recent files must not hide configured or archive-only characters.
         pass
 
     try:

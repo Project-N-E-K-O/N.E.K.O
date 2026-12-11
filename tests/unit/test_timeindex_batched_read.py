@@ -451,6 +451,42 @@ def test_latest_assistant_texts_preserve_non_template_bracketed_tail(
     assert result.messages == [content]
 
 
+def test_legacy_action_note_matcher_covers_all_templates_and_avoids_backtracking(
+    timeindex_module,
+):
+    import time
+
+    strip = timeindex_module._strip_legacy_proactive_action_note
+    delimiters = timeindex_module._LEGACY_PROACTIVE_ACTION_NOTE_DELIMITERS
+    assert len(delimiters) == 24
+
+    for prefix, sep1, sep2, suffix in delimiters:
+        note = f"{prefix}Alice{sep1}Song{sep2}Artist{suffix}"
+        assert strip(f"Visible\n{note}") == "Visible"
+        # Nested separators inside the middle slot still match.
+        nested = f"{prefix}Alice{sep1}A{sep1}B{sep2}C{sep2}Artist{suffix}"
+        assert strip(f"Visible\n{nested}") == "Visible"
+        # Empty slots or embedded carriage returns must not match.
+        for invalid in (
+            f"{prefix}{sep1}Song{sep2}Artist{suffix}",
+            f"{prefix}Alice{sep1}{sep2}Artist{suffix}",
+            f"{prefix}Alice{sep1}Song{sep2}{suffix}",
+            f"{prefix}Alice\r{sep1}Song{sep2}Artist{suffix}",
+        ):
+            text = f"Visible\n{invalid}"
+            assert strip(text) == text
+
+    # Pathological long tails (both missing and carrying a closing bracket) stay linear.
+    adversarial_cases = [
+        "Visible\n[Played for " + ': "a" by ' * 2500 + "tail",
+        "Visible\n[Played for " + 'x: "' * 5000 + "]",
+    ]
+    start = time.monotonic()
+    for case in adversarial_cases:
+        assert strip(case) == case
+    assert time.monotonic() - start < 0.5
+
+
 def test_latest_assistant_texts_missing_source_does_not_create_engine(
     timeindex_module,
 ):
