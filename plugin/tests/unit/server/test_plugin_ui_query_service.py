@@ -784,6 +784,25 @@ def test_surface_source_collector_stays_linear_on_repeated_comment_openers(tmp_p
     assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        pytest.param('const note = "from /*";\n', id="unterminated-comment-opener-in-string"),
+        pytest.param('const glob = "files from /*.json"; /* real comment */\n', id="opener-in-string-closed-later"),
+    ],
+)
+def test_surface_source_keeps_real_imports_after_a_comment_opener_in_a_string(tmp_path, prefix) -> None:
+    # Each keyword is judged on its own: a `from /*` inside a string must not
+    # hide the real imports that follow it.
+    payload = _run_single_surface(
+        tmp_path,
+        f"{prefix}import './label';\n"
+        "export default function Panel() { return <strong>ok</strong> }\n",
+        {"label.ts": "export const label = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
+
+
 def test_surface_source_skips_unreadable_candidate_files(tmp_path) -> None:
     # A file only mentioned in a comment must not fail the request when it is
     # not valid UTF-8; if the panel really imported it, the frontend reports it.

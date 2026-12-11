@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import uuid
+from bisect import bisect_left
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
@@ -733,58 +734,69 @@ def _resolve_hosted_tsx_relative_dependency(root: Path, from_path: Path, specifi
 # `.agent/skills/plugin-host-pitfalls/references/hosted-ui-host-side.md`) are
 # not collected; the frontend then reports them as missing.
 #
-# Cost stays linear on plugin-controlled input: every separator character
-# (whitespace or comment) is scanned at most once, because a keyword that falls
-# inside an already-skipped separator region (i.e. inside a comment) is not
-# retried, and the quoted string after a keyword is read with a length cap.
+# Cost stays linear on plugin-controlled input, and every keyword is judged on
+# its own (a fake `from /*` inside a string cannot hide later real imports):
+# - comment ends are found by binary search over the `*/` and newline positions
+#   collected once per file, never by rescanning the comment;
+# - the whitespace run right after a keyword is disjoint from every other
+#   keyword's run, and the separators that follow a comment are skipped once per
+#   landing position (memoized), however many keywords jump to it;
+# - the quoted string after a keyword is matched by a bounded regex that stops
+#   at any quote or line break, so the read spans of different keywords are
+#   disjoint as well.
 _HOSTED_SPECIFIER_KEYWORD_RE = re.compile(r"\b(?:from|import)\b")
+_HOSTED_SPECIFIER_WHITESPACE_RE = re.compile(r"\s*")
 _HOSTED_SPECIFIER_MAX_LENGTH = 1024
+_HOSTED_QUOTED_SPECIFIER_RE = re.compile(
+    r"""(['"])([^'"\r\n]{0,%d})(['"])""" % _HOSTED_SPECIFIER_MAX_LENGTH
+)
 
 
-def _hosted_skip_separators(source: str, index: int) -> int:
-    """Skip whitespace and `/* */` / `//` comments."""
-    length = len(source)
-    while index < length:
-        if source[index].isspace():
-            index += 1
-        elif source.startswith("/*", index):
-            end = source.find("*/", index + 2)
-            index = length if end < 0 else end + 2
-        elif source.startswith("//", index):
-            end = source.find("\n", index + 2)
-            index = length if end < 0 else end + 1
-        else:
-            break
-    return index
-
-
-def _hosted_read_quoted_specifier(source: str, index: int) -> str | None:
-    """A `'...'` / `"..."` string at `index` without quotes or line breaks inside."""
-    if index >= len(source) or source[index] not in {"'", '"'}:
-        return None
-    start = index + 1
-    limit = min(len(source), start + _HOSTED_SPECIFIER_MAX_LENGTH)
-    for end in range(start, limit):
-        char = source[end]
-        if char in {"'", '"'}:
-            return source[start:end] if char == source[index] else None
-        if char in {"\n", "\r"}:
-            return None
-    return None
+def _hosted_all_positions(source: str, needle: str) -> list[int]:
+    positions: list[int] = []
+    index = source.find(needle)
+    while index >= 0:
+        positions.append(index)
+        index = source.find(needle, index + len(needle))
+    return positions
 
 
 def _hosted_relative_specifier_candidates(source: str) -> list[str]:
     """Relative specifiers a hosted module may import, in first-seen order (a superset)."""
+    length = len(source)
+    block_closes = _hosted_all_positions(source, "*/")
+    line_ends = _hosted_all_positions(source, "\n")
+    landing_results: dict[int, int] = {}
+
+    def skip_separators(index: int) -> int:
+        """Skip whitespace and `/* */` / `//` comments starting at `index`."""
+        landings: list[int] = []
+        while True:
+            index = _HOSTED_SPECIFIER_WHITESPACE_RE.match(source, index).end()
+            if source.startswith("/*", index):
+                position = bisect_left(block_closes, index + 2)
+                index = block_closes[position] + 2 if position < len(block_closes) else length
+            elif source.startswith("//", index):
+                position = bisect_left(line_ends, index + 2)
+                index = line_ends[position] + 1 if position < len(line_ends) else length
+            else:
+                break
+            if index in landing_results:
+                index = landing_results[index]
+                break
+            landings.append(index)
+        for landing in landings:
+            landing_results[landing] = index
+        return index
+
     candidates: list[str] = []
     seen: set[str] = set()
-    scanned_until = 0
     for match in _HOSTED_SPECIFIER_KEYWORD_RE.finditer(source):
-        if match.start() < scanned_until:
-            continue  # inside a comment that an earlier keyword already skipped
-        cursor = _hosted_skip_separators(source, match.end())
-        scanned_until = cursor
-        specifier = _hosted_read_quoted_specifier(source, cursor)
-        if specifier is None or not specifier.startswith(("./", "../")):
+        quoted = _HOSTED_QUOTED_SPECIFIER_RE.match(source, skip_separators(match.end()))
+        if quoted is None or quoted.group(1) != quoted.group(3):
+            continue
+        specifier = quoted.group(2)
+        if not specifier.startswith(("./", "../")):
             continue
         if specifier not in seen:
             seen.add(specifier)
