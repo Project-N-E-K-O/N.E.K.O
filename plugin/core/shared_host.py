@@ -710,21 +710,31 @@ class SharedPluginHost(PluginHostBase):
                 running_here = asyncio.get_running_loop() is owner_loop
             except RuntimeError:
                 running_here = False
-            if not running_here:
-                coro = self.shutdown(timeout=timeout)
+            if running_here:
+                with self._state_lock:
+                    if self._state is not _HostState.STOPPED:
+                        self._state = _HostState.STOPPING
+                task = owner_loop.create_task(
+                    self.shutdown(timeout=timeout),
+                    name=f"shared-host-shutdown-sync:{self.plugin_id}",
+                    context=contextvars.Context(),
+                )
+                task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+                return
+            coro = self.shutdown(timeout=timeout)
+            try:
+                fut = asyncio.run_coroutine_threadsafe(coro, owner_loop)
+            except RuntimeError:
+                coro.close()
+            else:
+                with self._state_lock:
+                    if self._state is not _HostState.STOPPED:
+                        self._state = _HostState.STOPPING
                 try:
-                    fut = asyncio.run_coroutine_threadsafe(coro, owner_loop)
-                except RuntimeError:
-                    coro.close()
-                else:
-                    with self._state_lock:
-                        if self._state is not _HostState.STOPPED:
-                            self._state = _HostState.STOPPING
-                    try:
-                        fut.result(timeout=max(1.0, float(timeout) + 1.0))
-                    except Exception:
-                        pass
-                    return
+                    fut.result(timeout=max(1.0, float(timeout) + 1.0))
+                except Exception:
+                    pass
+                return
         self._mark_locally_stopped()
         if pool is not None:
             pool.detach_tenant(self.plugin_id, expected_host=self)
@@ -833,6 +843,7 @@ class SharedWorkerPool:
         self._effective_thresholds: dict[str, float | int] = dict(WATCHDOG_THRESHOLDS["standard"])
         self._effective_sensitivity: str = "standard"
         self._pending_policy_update: PoolPolicy | None = None
+        self._policy_update_seq: int = 0
         self._cold_start_lock = threading.Lock()
         self._cold_start_deadlines: dict[tuple[int, str], float] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
@@ -1332,7 +1343,7 @@ class SharedWorkerPool:
 
         pending_policy = self._pending_policy_update
         if pending_policy is not None:
-            await self._apply_policy_update_impl(self._last_known_policy or pending_policy)
+            await self._apply_policy_update_impl(pending_policy)
 
     async def _send_control_request(
         self,
@@ -2288,7 +2299,7 @@ class SharedWorkerPool:
             return self.telemetry_snapshot()
         pending = self._pending_policy_update
         if pending is not None:
-            await self._apply_policy_update_impl(self._last_known_policy or pending)
+            await self._apply_policy_update_impl(pending)
         try:
             reply = await self._send_control_request("GET_TELEMETRY", {}, timeout=timeout)
             data = reply.get("data") if isinstance(reply, Mapping) else None
@@ -2324,6 +2335,8 @@ class SharedWorkerPool:
         return await self._run_on_owner_loop(lambda: self._apply_policy_update_impl(policy))
 
     async def _apply_policy_update_impl(self, policy: PoolPolicy) -> dict[str, Any]:
+        self._policy_update_seq += 1
+        seq = self._policy_update_seq
         self._last_known_policy = policy
         if self._starting_worker:
             self._pending_policy_update = policy
@@ -2343,7 +2356,7 @@ class SharedWorkerPool:
                 timeout=3.0,
             )
             if isinstance(reply, Mapping) and reply.get("success") is True:
-                if self._last_known_policy is policy:
+                if self._policy_update_seq == seq:
                     self._effective_thresholds = dict(thresholds)
                     self._effective_sensitivity = policy.watchdog_sensitivity
                     self._pending_policy_update = None
@@ -2356,7 +2369,7 @@ class SharedWorkerPool:
         except Exception as exc:
             err = str(exc) or type(exc).__name__
             self.logger.debug("Failed to push watchdog config to pool '{}': {}", self.pool_id, err)
-        if self._last_known_policy is policy:
+        if self._policy_update_seq == seq:
             self._pending_policy_update = policy
         return {"applied": False, "live_worker": True, "pending_sync": True, "error": err}
 
@@ -2544,11 +2557,22 @@ class SharedHostManager:
             self._pools.clear()
             recovery_tasks = list(self._recovery_tasks)
 
+        cur_loop = asyncio.get_running_loop()
+        same_loop_recovery: list[asyncio.Task[Any]] = []
         for task in recovery_tasks:
-            if not task.done():
+            if task.done():
+                continue
+            task_loop = task.get_loop()
+            if task_loop is cur_loop:
                 task.cancel()
-        if recovery_tasks:
-            await asyncio.wait(recovery_tasks, timeout=1.0)
+                same_loop_recovery.append(task)
+            elif not task_loop.is_closed() and task_loop.is_running():
+                try:
+                    task_loop.call_soon_threadsafe(task.cancel)
+                except RuntimeError:
+                    pass
+        if same_loop_recovery:
+            await asyncio.wait(same_loop_recovery, timeout=1.0)
 
         if not pools:
             return True

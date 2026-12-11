@@ -1993,10 +1993,15 @@ class _SharedWorkerRuntime:
             )
 
         # Wait within remaining unload budget for any in-flight startup-result put() thread
-        # before closing child_transport; flag unclean if it stays blocked.
+        # without depending on the shared executor (which a misbehaving tenant could saturate).
         if not tenant.startup_send_lock.acquire(blocking=False):
-            send_budget = max(0.05, min(deadline - time.monotonic(), 2.0))
-            acquired = await asyncio.to_thread(tenant.startup_send_lock.acquire, True, send_budget)
+            send_deadline = time.monotonic() + max(0.05, min(deadline - time.monotonic(), 2.0))
+            acquired = False
+            while time.monotonic() < send_deadline:
+                await asyncio.sleep(0.02)
+                if tenant.startup_send_lock.acquire(blocking=False):
+                    acquired = True
+                    break
             if acquired:
                 tenant.startup_send_lock.release()
             else:

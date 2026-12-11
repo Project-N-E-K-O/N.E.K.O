@@ -437,14 +437,17 @@ async def test_cross_loop_pool_shutdown_forwards_to_owner_loop(
 
         pool._monitor_task = asyncio.create_task(_loop_task("monitor"))
         pool._uplink_task = asyncio.create_task(_loop_task("uplink"))
+        manager.spawn_recovery_task(_loop_task("recovery"), name="cross-loop-recovery")
 
     try:
         asyncio.run_coroutine_threadsafe(_setup_owner_resources(), owner_loop).result(timeout=2.0)
-        # Call shutdown from the test's separate event loop (simulating embedded plugin-server thread).
-        exited = await pool.shutdown(timeout=2.0, retire=True)
+        # Call shutdown_all from the test's separate event loop (simulating embedded plugin-server thread).
+        exited = await manager.shutdown_all(timeout=2.0)
         assert exited is True
         assert pool.is_alive() is False
-        assert set(cancelled) == {"monitor", "uplink"}
+        # Wait briefly for cross-loop cancellation callback to run on owner_loop.
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.05), owner_loop).result(timeout=2.0)
+        assert set(cancelled) == {"monitor", "uplink", "recovery"}
     finally:
         owner_loop.call_soon_threadsafe(owner_loop.stop)
         thread.join(timeout=2.0)
@@ -474,6 +477,8 @@ async def test_pending_policy_update_retries_on_refresh_telemetry(
             if fail_first_set:
                 fail_first_set = False
                 raise TimeoutError("transient worker timeout")
+            # Simulate concurrent policy read replacing cached snapshot object identity mid-RPC.
+            pool._last_known_policy = store.get_pool("test_pool")
             return {"success": True, "data": {}}
         if cmd == "GET_TELEMETRY":
             return {"success": True, "data": {"worker_pid": 8822, "tenants": {}}}

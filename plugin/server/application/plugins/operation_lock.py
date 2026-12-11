@@ -416,3 +416,13 @@ def serialized_plugin_operation(
         )
 
     return wrapped
+
+
+__all__ = [
+    "_OPERATION_WAIT_BUDGET",
+    "PluginOperationBusy",
+    "_wait_deadline",
+    "bounded_operation_wait",
+    "plugin_operation_lock",
+    "serialized_plugin_operation",
+]
