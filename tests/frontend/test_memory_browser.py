@@ -7663,6 +7663,18 @@ def test_memory_browser_star_map_frames_every_star_then_zooms_to_one_cluster(
     for (x, y), (x0, y0) in zip(mock_page.evaluate(frame), initial):
         assert x == pytest.approx(x0, abs=0.5) and y == pytest.approx(y0, abs=0.5)
 
+    # A drag moves the map by all of it, even when it arrives as a single move
+    canvas.scroll_into_view_if_needed()
+    box = canvas.bounding_box()
+    blank = (box["x"] + w / 2, box["y"] + h * 0.3)
+    mock_page.mouse.move(*blank)
+    mock_page.mouse.down()
+    mock_page.mouse.move(blank[0] + 60, blank[1])
+    mock_page.mouse.up()
+    assert mock_page.evaluate(frame)[0][0] == pytest.approx(initial[0][0] + 60, abs=0.5)
+    mock_page.get_by_role("button", name="重置视角").click()
+    settle()
+
     # A click on the canvas itself picks the star under it
     last = initial[-1]
     canvas.click(position={"x": last[0], "y": last[1]})

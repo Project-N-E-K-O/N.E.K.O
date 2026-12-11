@@ -602,8 +602,8 @@
                     dragMoved = true;
                     tracking = false;
                     stopCameraAnimation();
-                    dragOrigOffsetX = offsetX - dx;
-                    dragOrigOffsetY = offsetY - dy;
+                    dragOrigOffsetX = offsetX;
+                    dragOrigOffsetY = offsetY;
                 }
                 offsetX = dragOrigOffsetX + dx;
                 offsetY = dragOrigOffsetY + dy;
