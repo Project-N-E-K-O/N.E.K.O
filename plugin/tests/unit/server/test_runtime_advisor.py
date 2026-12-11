@@ -1,0 +1,502 @@
+"""Unit tests for the bidirectional runtime advisor engine, routes, and CLI check integration."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from plugin.core.state import state
+from plugin.neko_plugin_cli.commands.validate_cmd import collect_advisory_issues
+from plugin.server.application.monitoring.advisor_service import (
+    RuntimeAdvisorService,
+    analyze_plugin_dir_runtime_advisories,
+)
+from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+from plugin.server.routes import runtime_scheduler as runtime_routes
+
+
+def _write_plugin(
+    root: Path,
+    plugin_id: str,
+    *,
+    runtime_toml: str = 'enabled = true\nauto_start = true\n',
+    extra_toml: str = "",
+    py_body: str = (
+        "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+        "@neko_plugin\n"
+        "class DemoPlugin(NekoPluginBase):\n"
+        '    @plugin_entry(id="ping")\n'
+        "    async def ping(self):\n"
+        '        return {"ok": True}\n'
+    ),
+    create_vendor: bool = False,
+) -> Path:
+    pdir = root / plugin_id
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "plugin.toml").write_text(
+        "[plugin]\n"
+        f'id = "{plugin_id}"\n'
+        f'name = "{plugin_id}"\n'
+        'version = "1.0.0"\n'
+        f'entry = "plugins.{plugin_id}:DemoPlugin"\n'
+        "[plugin_runtime]\n"
+        f"{runtime_toml}"
+        f"{extra_toml}",
+        encoding="utf-8",
+    )
+    (pdir / "__init__.py").write_text(py_body, encoding="utf-8")
+    if create_vendor:
+        vdir = pdir / "vendor"
+        vdir.mkdir(exist_ok=True)
+        (vdir / "dummy.py").write_text("x = 1\n", encoding="utf-8")
+    return pdir
+
+
+class _FakeScheduler:
+    def __init__(self, overview: dict[str, Any], policy_store: TenantPolicyStore) -> None:
+        self._overview = overview
+        self.policy_store = policy_store
+        self.set_assignment_calls: list[dict[str, Any]] = []
+        self.clear_demotion_calls: list[dict[str, Any]] = []
+
+    async def get_overview(self, *, refresh_telemetry: bool = True) -> dict[str, Any]:
+        del refresh_telemetry
+        return self._overview
+
+    async def set_assignment(self, plugin_id: str, **kwargs: Any) -> dict[str, Any]:
+        self.set_assignment_calls.append({"plugin_id": plugin_id, **kwargs})
+        return {
+            "success": True,
+            "plugin_id": plugin_id,
+            "target_mode": kwargs.get("target_mode"),
+            "pool_id": kwargs.get("pool_id"),
+            "apply_now": bool(kwargs.get("apply_now", False)),
+        }
+
+    async def clear_demotion(self, plugin_id: str, *, apply_now: bool = False) -> dict[str, Any]:
+        self.clear_demotion_calls.append({"plugin_id": plugin_id, "apply_now": apply_now})
+        return {"success": True, "plugin_id": plugin_id, "apply_now": apply_now}
+
+
+class _FakeLifecycle:
+    def __init__(self) -> None:
+        self.reloaded: list[str] = []
+
+    async def reload_plugin(self, plugin_id: str) -> dict[str, Any]:
+        self.reloaded.append(plugin_id)
+        return {"success": True, "plugin_id": plugin_id}
+
+
+def _sample_overview(plugin_dir: Path) -> dict[str, Any]:
+    return {
+        "shared_host_enabled": True,
+        "pools": [
+            {
+                "pool_id": "builtin_shared",
+                "builtin": True,
+                "max_plugins": 16,
+                "alive": True,
+                "plugin_count": 2,
+                "plugin_ids": ["p_a", "p_b"],
+                "event_loop_lag_ms_p95": 12.0,
+            },
+            {
+                "pool_id": "market_shared",
+                "builtin": True,
+                "max_plugins": 5,
+                "alive": True,
+                "plugin_count": 4,
+                "plugin_ids": ["m1", "m2", "m3", "m4"],
+                "event_loop_lag_ms_p95": 145.0,
+            },
+        ],
+        "processes": [
+            {
+                "pid": 1001,
+                "pool_id": None,
+                "isolation_mode": "dedicated",
+                "plugin_ids": ["idle_ded"],
+                "plugin_count": 1,
+                "memory_mb": 90.0,
+                "memory_uss_mb": 70.0,
+                "pending_requests": 0,
+            },
+            {
+                "pid": 1002,
+                "pool_id": None,
+                "isolation_mode": "dedicated",
+                "plugin_ids": ["heavy_ded"],
+                "plugin_count": 1,
+                "memory_mb": 340.0,
+                "memory_uss_mb": 295.0,
+                "pending_requests": 0,
+            },
+        ],
+        "plugins": [
+            {
+                "plugin_id": "idle_ded",
+                "name": "Idle Dedicated",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {
+                    "technically_eligible": True,
+                    "install_channel": "market",
+                    "default_pool_id": "market_shared",
+                    "hard_blocked_reasons": [],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {
+                    "active_subscriptions": 0,
+                    "spawned_threads": 0,
+                    "blocking_events_count": 0,
+                    "max_sync_block_ms": 0.0,
+                    "event_loop_lag_ms_p95": 0.0,
+                },
+                "lazy_activation": {
+                    "activation_mode": "always",
+                    "idle_freeze_seconds": None,
+                    "standby": False,
+                    "idle_seconds": 2400.0,
+                },
+            },
+            {
+                "plugin_id": "blocked_dev",
+                "name": "Blocked Dev",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {
+                    "technically_eligible": False,
+                    "install_channel": "manual",
+                    "default_pool_id": None,
+                    "hard_blocked_reasons": [
+                        "bundled_vendor",
+                        "native_loader_import",
+                        "global_state_mutation",
+                    ],
+                    "findings": [
+                        {
+                            "code": "native_loader_import",
+                            "file": "__init__.py",
+                            "line": 7,
+                            "symbol": "ctypes",
+                        },
+                        {
+                            "code": "global_state_mutation",
+                            "file": "__init__.py",
+                            "line": 12,
+                            "symbol": "os.environ",
+                        },
+                    ],
+                },
+                "user_override": None,
+                "watchdog_profile": {
+                    "blocking_events_count": 4,
+                    "max_sync_block_ms": 230.5,
+                    "event_loop_lag_ms_p95": 115.0,
+                    "unclean_stop_count": 1,
+                    "leaked_threads": ["worker-leak-1"],
+                },
+                "lazy_activation": {
+                    "activation_mode": "always",
+                    "idle_freeze_seconds": None,
+                    "standby": False,
+                    "idle_seconds": 50.0,
+                    "last_freeze_veto": {"reason": "busy"},
+                },
+            },
+            {
+                "plugin_id": "heavy_ded",
+                "name": "Heavy Dedicated",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {
+                    "technically_eligible": False,
+                    "hard_blocked_reasons": ["managed_local_service"],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {},
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 10.0},
+            },
+        ],
+        "watchdog_demotions": {
+            "blocked_dev": {
+                "plugin_id": "blocked_dev",
+                "plugin_version": "1.0.0",
+                "reason_code": "event_loop_blocking_demotion",
+                "metrics_summary": {"entry_id": "sync_entry"},
+            }
+        },
+        "_plugin_dir": str(plugin_dir),
+    }
+
+
+@pytest.mark.asyncio
+async def test_advisor_generates_user_and_developer_rules_and_dismissal_persists(
+    tmp_path: Path,
+) -> None:
+    pdir = _write_plugin(tmp_path, "idle_ded")
+    store = TenantPolicyStore(path=tmp_path / "host_state.json")
+    overview = _sample_overview(pdir)
+    scheduler = _FakeScheduler(overview, store)
+    lifecycle = _FakeLifecycle()
+    service = RuntimeAdvisorService(
+        scheduler=scheduler,  # type: ignore[arg-type]
+        policy_store=store,
+        lifecycle_service=lifecycle,  # type: ignore[arg-type]
+    )
+
+    with state.acquire_plugins_write_lock():
+        prev_idle = state.plugins.get("idle_ded")
+        state.plugins["idle_ded"] = {
+            "id": "idle_ded",
+            "config_path": str(pdir / "plugin.toml"),
+            "entries_preview": [{"id": "ping"}],
+            "runtime_enabled": True,
+        }
+    try:
+        full = await service.get_advisories()
+        codes = {item["code"] for item in full["advisories"]}
+        assert {
+            "USER_CONSOLIDATE_TO_SHARED",
+            "USER_ENABLE_ON_DEMAND",
+            "USER_PLUGIN_DEMOTED_LAG",
+            "USER_HIGH_MEMORY_PROCESS",
+            "USER_SHARED_POOL_CROWDED",
+            "DEV_CANDIDATE_ON_DEMAND",
+            "DEV_BLOCKED_FROM_SHARED_VENDOR",
+            "DEV_BLOCKED_FROM_SHARED_NATIVE",
+            "DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION",
+            "DEV_BLOCKED_FROM_SHARED_SERVICE",
+            "DEV_SYNC_BLOCKING_IN_ASYNC",
+            "DEV_UNCLEAN_SHUTDOWN_THREADS",
+            "DEV_IDLE_WAKEUP_HINT",
+        }.issubset(codes)
+
+        native_adv = next(
+            item for item in full["advisories"] if item["code"] == "DEV_BLOCKED_FROM_SHARED_NATIVE"
+        )
+        assert native_adv["params"]["first_file"] == "__init__.py"
+        assert native_adv["params"]["first_line"] == 7
+        assert native_adv["params"]["first_detail"] == "ctypes"
+
+        # Audience & plugin filtering.
+        user_only = await service.get_advisories(audience="user")
+        assert all(item["audience"] == "user" for item in user_only["advisories"])
+        dev_blocked = await service.get_advisories(audience="developer", plugin_id="blocked_dev")
+        assert all(item["plugin_id"] == "blocked_dev" for item in dev_blocked["advisories"])
+
+        # Dismiss persists across a fresh TenantPolicyStore instance reading the same file.
+        consolidate = next(
+            item for item in user_only["advisories"] if item["code"] == "USER_CONSOLIDATE_TO_SHARED"
+        )
+        dismiss_res = await service.dismiss_advisory(consolidate["id"])
+        assert dismiss_res["dismissed"] is True
+
+        reloaded_store = TenantPolicyStore(path=tmp_path / "host_state.json")
+        assert consolidate["id"] in reloaded_store.policy_snapshot().dismissed_advisories
+
+        after_dismiss = await service.get_advisories(audience="user")
+        assert all(item["id"] != consolidate["id"] for item in after_dismiss["advisories"])
+        with_dismissed = await service.get_advisories(audience="user", include_dismissed=True)
+        matched = next(
+            item for item in with_dismissed["advisories"] if item["id"] == consolidate["id"]
+        )
+        assert matched["dismissed"] is True
+
+        undismiss_res = await service.undismiss_advisory(consolidate["id"])
+        assert undismiss_res["restored"] is True
+        after_restore = await service.get_advisories(audience="user")
+        assert any(item["id"] == consolidate["id"] for item in after_restore["advisories"])
+    finally:
+        with state.acquire_plugins_write_lock():
+            if prev_idle is None:
+                state.plugins.pop("idle_ded", None)
+            else:
+                state.plugins["idle_ded"] = prev_idle
+
+
+@pytest.mark.asyncio
+async def test_advisor_apply_executes_verified_actions_and_preserves_overrides(
+    tmp_path: Path,
+) -> None:
+    pdir = _write_plugin(tmp_path, "idle_ded")
+    store = TenantPolicyStore(path=tmp_path / "host_state.json")
+    store.set_assignment(
+        "idle_ded",
+        target_mode="shared",
+        pool_id="market_shared",
+        lock_assignment=True,
+    )
+    overview = _sample_overview(pdir)
+    scheduler = _FakeScheduler(overview, store)
+    lifecycle = _FakeLifecycle()
+    service = RuntimeAdvisorService(
+        scheduler=scheduler,  # type: ignore[arg-type]
+        policy_store=store,
+        lifecycle_service=lifecycle,  # type: ignore[arg-type]
+    )
+
+    with state.acquire_plugins_write_lock():
+        prev_idle = state.plugins.get("idle_ded")
+        state.plugins["idle_ded"] = {
+            "id": "idle_ded",
+            "config_path": str(pdir / "plugin.toml"),
+            "entries_preview": [{"id": "ping"}],
+            "runtime_enabled": True,
+        }
+    try:
+        # 1) enable_on_demand preserves existing target_mode/pool_id/lock_assignment.
+        res_on_demand = await service.apply_advisory("user:USER_ENABLE_ON_DEMAND:idle_ded")
+        assert res_on_demand["action_id"] == "enable_on_demand"
+        assert scheduler.set_assignment_calls[-1]["target_mode"] == "shared"
+        assert scheduler.set_assignment_calls[-1]["pool_id"] == "market_shared"
+        assert scheduler.set_assignment_calls[-1]["lock_assignment"] is True
+        assert scheduler.set_assignment_calls[-1]["activation_mode"] == "on_demand"
+        assert scheduler.set_assignment_calls[-1]["idle_freeze_seconds"] == 300
+
+        # 2) assign_shared applies to target pool.
+        res_shared = await service.apply_advisory("user:USER_CONSOLIDATE_TO_SHARED:idle_ded")
+        assert res_shared["action_id"] == "assign_shared"
+        assert scheduler.set_assignment_calls[-1]["pool_id"] == "market_shared"
+        assert scheduler.set_assignment_calls[-1]["apply_now"] is True
+
+        # 3) demotion supports both clear_demotion and keep_dedicated.
+        res_clear = await service.apply_advisory(
+            "user:USER_PLUGIN_DEMOTED_LAG:blocked_dev",
+            action_id="clear_demotion",
+        )
+        assert res_clear["action_id"] == "clear_demotion"
+        assert scheduler.clear_demotion_calls[-1] == {
+            "plugin_id": "blocked_dev",
+            "apply_now": True,
+        }
+
+        res_keep = await service.apply_advisory(
+            "user:USER_PLUGIN_DEMOTED_LAG:blocked_dev",
+            action_id="keep_dedicated",
+        )
+        assert res_keep["action_id"] == "keep_dedicated"
+        assert scheduler.set_assignment_calls[-1]["target_mode"] == "dedicated"
+        assert scheduler.set_assignment_calls[-1]["lock_assignment"] is True
+        assert "user:USER_PLUGIN_DEMOTED_LAG:blocked_dev" in store.policy_snapshot().dismissed_advisories
+
+        # 4) restart_plugin reloads dedicated high-memory plugin.
+        res_restart = await service.apply_advisory("user:USER_HIGH_MEMORY_PROCESS:heavy_ded")
+        assert res_restart["action_id"] == "restart_plugin"
+        assert lifecycle.reloaded == ["heavy_ded"]
+
+        # 5) unknown advisory -> 404; non-apply advisory -> 400.
+        with pytest.raises(ServerDomainError) as not_found:
+            await service.apply_advisory("user:USER_CONSOLIDATE_TO_SHARED:missing")
+        assert not_found.value.status_code == 404
+
+        with pytest.raises(ServerDomainError) as not_applicable:
+            await service.apply_advisory("dev:DEV_CANDIDATE_ON_DEMAND:idle_ded")
+        assert not_applicable.value.status_code == 400
+    finally:
+        with state.acquire_plugins_write_lock():
+            if prev_idle is None:
+                state.plugins.pop("idle_ded", None)
+            else:
+                state.plugins["idle_ded"] = prev_idle
+
+
+def test_static_dir_advisories_and_cli_check_integration(tmp_path: Path) -> None:
+    pure_dir = _write_plugin(tmp_path, "pure_tool")
+    pure_advs = analyze_plugin_dir_runtime_advisories(pure_dir)
+    assert [a["code"] for a in pure_advs] == ["DEV_CANDIDATE_ON_DEMAND"]
+    cli_pure = collect_advisory_issues(pure_dir)
+    assert any("runtime[DEV_CANDIDATE_ON_DEMAND]" in msg for sev, msg in cli_pure if sev == "advisory")
+
+    blocked_dir = _write_plugin(
+        tmp_path,
+        "blocked_tool",
+        create_vendor=True,
+        py_body=(
+            "import ctypes\n"
+            "import os\n"
+            "import threading\n"
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "os.environ['X'] = '1'\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            "    def start_bg(self):\n"
+            "        threading.Thread(target=lambda: None)\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        return {"ok": True}\n'
+        ),
+    )
+    blocked_codes = {a["code"] for a in analyze_plugin_dir_runtime_advisories(blocked_dir)}
+    assert {
+        "DEV_BLOCKED_FROM_SHARED_VENDOR",
+        "DEV_BLOCKED_FROM_SHARED_NATIVE",
+        "DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION",
+        "DEV_IDLE_WAKEUP_HINT",
+    }.issubset(blocked_codes)
+    assert "DEV_CANDIDATE_ON_DEMAND" not in blocked_codes
+
+    # Built-in web_search opted into on_demand must emit 0 spurious static runtime advisories.
+    repo_web_search = Path(__file__).resolve().parents[3] / "plugins" / "web_search"
+    assert analyze_plugin_dir_runtime_advisories(repo_web_search) == []
+
+
+def test_runtime_advisory_routes_http_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdir = _write_plugin(tmp_path, "idle_ded")
+    store = TenantPolicyStore(path=tmp_path / "host_state.json")
+    scheduler = _FakeScheduler(_sample_overview(pdir), store)
+    lifecycle = _FakeLifecycle()
+    service = RuntimeAdvisorService(
+        scheduler=scheduler,  # type: ignore[arg-type]
+        policy_store=store,
+        lifecycle_service=lifecycle,  # type: ignore[arg-type]
+    )
+
+    from config.network import USER_PLUGIN_SERVER_PORT
+    from plugin.server.infrastructure.mutation_auth import csrf_token
+
+    monkeypatch.setattr(runtime_routes, "runtime_advisor_service", service)
+    app = FastAPI()
+    app.dependency_overrides[runtime_routes.require_admin.dependency] = lambda: "admin"
+    app.include_router(runtime_routes.router)
+
+    origin = f"http://127.0.0.1:{USER_PLUGIN_SERVER_PORT}"
+    headers = {"X-CSRF-Token": csrf_token(), "Origin": origin}
+    client = TestClient(app, base_url=origin, client=("127.0.0.1", 50000))
+    resp = client.get("/plugin/runtime/advisories", params={"audience": "user"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["summary"]["user_active"] >= 1
+
+    aid = "user:USER_CONSOLIDATE_TO_SHARED:idle_ded"
+    r_dismiss = client.post(f"/plugin/runtime/advisories/{aid}/dismiss", headers=headers)
+    assert r_dismiss.status_code == 200
+    assert r_dismiss.json()["dismissed"] is True
+
+    r_undismiss = client.delete(f"/plugin/runtime/advisories/{aid}/dismiss", headers=headers)
+    assert r_undismiss.status_code == 200
+    assert r_undismiss.json()["dismissed"] is False
+
+    r_apply = client.post(
+        f"/plugin/runtime/advisories/{aid}/apply",
+        json={"action_id": "assign_shared"},
+        headers=headers,
+    )
+    assert r_apply.status_code == 200
+    assert r_apply.json()["success"] is True
+    assert r_apply.json()["action_id"] == "assign_shared"

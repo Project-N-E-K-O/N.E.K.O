@@ -2282,7 +2282,63 @@ def collect_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
         constraint = _ADVISORY_RULES[code][0]
         issues.extend(("advisory", f"{code}: {location} -> AGENTS.md #{constraint}") for location in locations)
         issues.append(("advisory", _advisory_explanation(code)))
+    issues.extend(_collect_runtime_advisory_issues(plugin_dir))
     return issues
+
+
+def _collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
+    """Emit non-blocking runtime scheduling hints shared with ``/plugins/_runtime``."""
+    try:
+        from plugin.server.application.monitoring.advisor_service import (
+            analyze_plugin_dir_runtime_advisories,
+        )
+
+        raw = analyze_plugin_dir_runtime_advisories(plugin_dir)
+    except Exception:
+        return []
+
+    messages: dict[str, str] = {
+        "DEV_CANDIDATE_ON_DEMAND": (
+            'Pure request-response plugin candidate: consider adding activation = "on_demand" '
+            "and idle_freeze_seconds = 300 under [plugin_runtime] in plugin.toml."
+        ),
+        "DEV_IDLE_WAKEUP_HINT": (
+            'Consider implementing @lifecycle(id="can_freeze") returning '
+            '{"allow": True, "wake_at": "<ISO8601>"} for clean idle hibernation.'
+        ),
+        "DEV_BLOCKED_FROM_SHARED_VENDOR": (
+            "Bundled vendor/ or private dependency lock restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_NATIVE": (
+            "Native extension or ctypes/cffi loader restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION": (
+            "Process-global state mutation (sys.path/os.environ/chdir/signal) restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_DYNAMIC_EXEC": (
+            "Dynamic execution (exec/eval/compile/__import__) restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_SERVICE": (
+            "Managed local [plugin.service] restricts this plugin to a dedicated process."
+        ),
+    }
+
+    result: list[tuple[str, str]] = []
+    for item in raw:
+        code = str(item.get("code") or "").strip()
+        if not code:
+            continue
+        summary = messages.get(code, code)
+        evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
+        findings = evidence.get("findings") if isinstance(evidence.get("findings"), list) else []
+        location = ""
+        if findings and isinstance(findings[0], dict):
+            file_part = str(findings[0].get("file") or "").strip()
+            line_part = findings[0].get("line")
+            if file_part:
+                location = f" ({file_part}:{line_part})" if line_part else f" ({file_part})"
+        result.append(("advisory", f"runtime[{code}]{location}: {summary}"))
+    return result
 
 
 def _advisory_explanation(code: str) -> str:

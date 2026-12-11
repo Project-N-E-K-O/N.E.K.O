@@ -1,0 +1,519 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
+import { createI18n } from 'vue-i18n'
+import RuntimeScheduler from './RuntimeScheduler.vue'
+import DeveloperAdvisoryList from '@/components/runtime/DeveloperAdvisoryList.vue'
+import { pluginState } from '@/components/plugin/console/pluginState'
+import { inUse } from '@/components/plugin/console/usePluginUseSwitch'
+import { runtimeSchedulerMessages } from '@/i18n/runtime-scheduler/words'
+import type { RuntimeAdvisoriesResponse, RuntimeOverviewResponse } from '@/api/runtimeScheduler'
+
+const api = vi.hoisted(() => ({
+  getRuntimeOverview: vi.fn(),
+  getRuntimeAdvisories: vi.fn(),
+  applyRuntimeAdvisory: vi.fn(),
+  dismissRuntimeAdvisory: vi.fn(),
+  undismissRuntimeAdvisory: vi.fn(),
+  createRuntimePool: vi.fn(),
+  deleteRuntimePool: vi.fn(),
+  setPluginRuntimeAssignment: vi.fn(),
+  clearPluginDemotion: vi.fn(),
+  updateRuntimeSettings: vi.fn(),
+  updateFaultReporting: vi.fn(),
+  push: vi.fn(),
+  replace: vi.fn(),
+}))
+
+const routeState = reactive({
+  name: 'RuntimeScheduler',
+  path: '/plugins/_runtime',
+  query: {} as Record<string, string>,
+})
+
+vi.mock('vue-router', () => ({
+  useRoute: () => routeState,
+  useRouter: () => ({ push: api.push, replace: api.replace }),
+}))
+
+vi.mock('@/api/runtimeScheduler', () => ({
+  getRuntimeOverview: api.getRuntimeOverview,
+  getRuntimeAdvisories: api.getRuntimeAdvisories,
+  applyRuntimeAdvisory: api.applyRuntimeAdvisory,
+  dismissRuntimeAdvisory: api.dismissRuntimeAdvisory,
+  undismissRuntimeAdvisory: api.undismissRuntimeAdvisory,
+  createRuntimePool: api.createRuntimePool,
+  deleteRuntimePool: api.deleteRuntimePool,
+  setPluginRuntimeAssignment: api.setPluginRuntimeAssignment,
+  clearPluginDemotion: api.clearPluginDemotion,
+  updateRuntimeSettings: api.updateRuntimeSettings,
+  updateFaultReporting: api.updateFaultReporting,
+}))
+
+vi.mock('element-plus', () => ({
+  ElMessage: { success: vi.fn(), error: vi.fn() },
+  ElMessageBox: { confirm: vi.fn(async () => 'confirm') },
+}))
+
+function sampleOverview(): RuntimeOverviewResponse {
+  return {
+    shared_host_enabled: true,
+    policy_shared_host_enabled: true,
+    min_market_reputation_score: 60,
+    marketplace_fault_reporting_enabled: false,
+    global: {
+      process_count: 2,
+      shared_process_count: 1,
+      total_memory_mb: 140,
+      total_memory_uss_mb: 112.5,
+      total_threads: 14,
+      running_plugins: 3,
+    },
+    processes: [
+      {
+        pid: 4001,
+        pool_id: 'builtin_shared',
+        isolation_mode: 'shared',
+        plugin_ids: ['memo_reminder'],
+        plugin_count: 1,
+        cpu_percent: 0.4,
+        memory_mb: 72,
+        memory_uss_mb: 58.2,
+        memory_percent: 0.4,
+        num_threads: 8,
+        pending_requests: 0,
+      },
+      {
+        pid: 4002,
+        pool_id: null,
+        isolation_mode: 'dedicated',
+        plugin_ids: ['idle_ded'],
+        plugin_count: 1,
+        cpu_percent: 0.1,
+        memory_mb: 68,
+        memory_uss_mb: 54.3,
+        memory_percent: 0.3,
+        num_threads: 6,
+        pending_requests: 0,
+      },
+    ],
+    pools: [
+      {
+        pool_id: 'builtin_shared',
+        builtin: true,
+        max_plugins: 16,
+        watchdog_sensitivity: 'standard',
+        auto_demote: true,
+        description: 'Built-in shared pool',
+        alive: true,
+        pid: 4001,
+        plugin_ids: ['memo_reminder'],
+        plugin_count: 1,
+        event_loop_lag_ms_p95: 8.5,
+        metrics: {
+          pid: 4001,
+          pool_id: 'builtin_shared',
+          isolation_mode: 'shared',
+          plugin_ids: ['memo_reminder'],
+          plugin_count: 1,
+          cpu_percent: 0.4,
+          memory_mb: 72,
+          memory_uss_mb: 58.2,
+          memory_percent: 0.4,
+          num_threads: 8,
+          pending_requests: 0,
+        },
+      },
+      {
+        pool_id: 'im_bridges',
+        builtin: false,
+        max_plugins: 8,
+        watchdog_sensitivity: 'strict',
+        auto_demote: true,
+        description: 'Chat bridges',
+        alive: false,
+        pid: null,
+        plugin_ids: [],
+        plugin_count: 0,
+        event_loop_lag_ms_p95: 0,
+        metrics: null,
+      },
+    ],
+    standby_pool: { enabled: true, target_size: 1, idle_shells: 1, claims: 3 },
+    plugins: [
+      {
+        plugin_id: 'idle_ded',
+        name: 'Idle Dedicated',
+        version: '1.0.0',
+        placement: null,
+        eligibility: {
+          plugin_id: 'idle_ded',
+          plugin_version: '1.0.0',
+          install_channel: 'market',
+          manifest_isolation: 'auto',
+          technically_eligible: true,
+          auto_shared_eligible: true,
+          hard_blocked_reasons: [],
+          trust_blocked_reasons: [],
+          findings: [],
+          default_pool_id: 'builtin_shared',
+        },
+        running: true,
+        running_isolation_mode: 'dedicated',
+        running_pool_id: null,
+        startup_ms: 420,
+        user_override: null,
+        watchdog_profile: { event_loop_lag_ms_p95: 4, blocking_events_count: 0, spawned_threads: 0 },
+        lazy_activation: {
+          activation_mode: 'always',
+          idle_freeze_seconds: null,
+          standby: false,
+          standby_blocked_reasons: [],
+          manually_stopped: false,
+          idle_seconds: 2100,
+        },
+      },
+      {
+        plugin_id: 'web_search',
+        name: 'Web Search',
+        version: '0.1.6',
+        placement: null,
+        eligibility: {
+          plugin_id: 'web_search',
+          plugin_version: '0.1.6',
+          install_channel: 'builtin',
+          manifest_isolation: 'auto',
+          technically_eligible: true,
+          auto_shared_eligible: true,
+          hard_blocked_reasons: [],
+          trust_blocked_reasons: [],
+          findings: [],
+          default_pool_id: 'builtin_shared',
+        },
+        running: false,
+        running_isolation_mode: null,
+        running_pool_id: null,
+        startup_ms: null,
+        user_override: null,
+        watchdog_profile: null,
+        lazy_activation: {
+          activation_mode: 'on_demand',
+          idle_freeze_seconds: 300,
+          standby: true,
+          standby_blocked_reasons: [],
+          manually_stopped: false,
+          idle_seconds: null,
+        },
+      },
+      {
+        plugin_id: 'native_tool',
+        name: 'Native Tool',
+        version: '1.0.0',
+        placement: null,
+        eligibility: {
+          plugin_id: 'native_tool',
+          plugin_version: '1.0.0',
+          install_channel: 'manual',
+          manifest_isolation: 'auto',
+          technically_eligible: false,
+          auto_shared_eligible: false,
+          hard_blocked_reasons: ['native_loader'],
+          trust_blocked_reasons: [],
+          findings: [{ code: 'native_loader', file: '__init__.py', line: 3, symbol: 'ctypes' }],
+          default_pool_id: null,
+        },
+        running: false,
+        running_isolation_mode: null,
+        running_pool_id: null,
+        startup_ms: null,
+        user_override: null,
+        watchdog_profile: null,
+        lazy_activation: {
+          activation_mode: 'always',
+          idle_freeze_seconds: null,
+          standby: false,
+          standby_blocked_reasons: [],
+          manually_stopped: false,
+          idle_seconds: null,
+        },
+      },
+    ],
+    watchdog_demotions: {
+      native_tool: {
+        plugin_id: 'native_tool',
+        plugin_version: '1.0.0',
+        reason_code: 'event_loop_blocking_demotion',
+      },
+    },
+    fault_events_count: 1,
+  }
+}
+
+function sampleAdvisories(): RuntimeAdvisoriesResponse {
+  return {
+    advisories: [
+      {
+        id: 'user:USER_CONSOLIDATE_TO_SHARED:idle_ded',
+        audience: 'user',
+        code: 'USER_CONSOLIDATE_TO_SHARED',
+        severity: 'action',
+        plugin_id: 'idle_ded',
+        pool_id: 'builtin_shared',
+        params: { plugin_id: 'idle_ded', plugin_name: 'Idle Dedicated', pool_id: 'builtin_shared', mb: 39.1 },
+        estimated_savings_mb: 39.1,
+        evidence: {},
+        actions: [{ action_id: 'assign_shared', kind: 'apply', payload: { plugin_id: 'idle_ded', pool_id: 'builtin_shared' } }],
+        dismissible: true,
+        dismissed: false,
+        dismissed_at: null,
+      },
+      {
+        id: 'dev:DEV_CANDIDATE_ON_DEMAND:idle_ded',
+        audience: 'developer',
+        code: 'DEV_CANDIDATE_ON_DEMAND',
+        severity: 'info',
+        plugin_id: 'idle_ded',
+        pool_id: null,
+        params: { plugin_id: 'idle_ded', estimated_savings_mb: 60 },
+        estimated_savings_mb: 60,
+        evidence: { toml_snippet: '[plugin_runtime]\nactivation = "on_demand"\nidle_freeze_seconds = 300' },
+        actions: [{ action_id: 'copy_toml_snippet', kind: 'copy', payload: { text: '[plugin_runtime]\nactivation = "on_demand"' } }],
+        dismissible: true,
+        dismissed: false,
+        dismissed_at: null,
+      },
+    ],
+    summary: {
+      total: 2,
+      active: 2,
+      dismissed: 0,
+      user_active: 1,
+      developer_active: 1,
+      estimated_savings_mb: 39.1,
+    },
+  }
+}
+
+function installStubs(app: ReturnType<typeof createApp>) {
+  app.component('ElButton', defineComponent({
+    props: { disabled: Boolean, loading: Boolean, type: String, size: String, plain: Boolean, text: Boolean },
+    setup: (props, { slots, attrs }) => () => h('button', { ...attrs, disabled: props.disabled }, slots.default?.()),
+  }))
+  app.component('ElSwitch', defineComponent({
+    props: { modelValue: Boolean, disabled: Boolean, loading: Boolean },
+    emits: ['update:modelValue'],
+    setup: (props, { attrs, emit }) => () => h('button', {
+      ...attrs,
+      role: 'switch',
+      'aria-checked': String(props.modelValue),
+      disabled: props.disabled,
+      onClick: () => emit('update:modelValue', !props.modelValue),
+    }),
+  }))
+  app.component('ElSelect', defineComponent({
+    props: { modelValue: String, disabled: Boolean },
+    emits: ['update:modelValue'],
+    setup: (props, { attrs, emit, slots }) => () => h('select', {
+      ...attrs,
+      value: props.modelValue,
+      disabled: props.disabled,
+      onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value),
+    }, slots.default?.()),
+  }))
+  app.component('ElOption', defineComponent({
+    props: { value: String, label: String, disabled: Boolean },
+    setup: (props) => () => h('option', { value: props.value, disabled: props.disabled }, props.label),
+  }))
+  app.component('ElInput', defineComponent({
+    props: { modelValue: String },
+    emits: ['update:modelValue'],
+    setup: (props, { attrs, emit }) => () => h('input', {
+      ...attrs,
+      value: props.modelValue,
+      onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value),
+    }),
+  }))
+  app.component('ElInputNumber', defineComponent({
+    props: { modelValue: Number },
+    emits: ['update:modelValue'],
+    setup: (props, { attrs, emit }) => () => h('input', {
+      ...attrs,
+      type: 'number',
+      value: props.modelValue,
+      onInput: (event: Event) => emit('update:modelValue', Number((event.target as HTMLInputElement).value)),
+    }),
+  }))
+  app.component('ElDialog', defineComponent({
+    props: { modelValue: Boolean, title: String },
+    emits: ['update:modelValue'],
+    setup: (props, { slots, attrs }) => () => (props.modelValue
+      ? h('div', { ...attrs, role: 'dialog' }, [slots.default?.(), slots.footer?.()])
+      : null),
+  }))
+  app.component('RouterLink', defineComponent({
+    props: ['to'],
+    setup: (props, { slots, attrs }) => () => h('a', {
+      ...attrs,
+      href: typeof props.to === 'string' ? props.to : JSON.stringify(props.to),
+    }, slots.default?.()),
+  }))
+}
+
+async function flush() {
+  for (let i = 0; i < 12; i += 1) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+
+let cleanup = () => {}
+afterEach(() => {
+  cleanup()
+  cleanup = () => {}
+})
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  routeState.name = 'RuntimeScheduler'
+  routeState.query = {}
+  api.getRuntimeOverview.mockResolvedValue(sampleOverview())
+  api.getRuntimeAdvisories.mockResolvedValue(sampleAdvisories())
+  api.applyRuntimeAdvisory.mockResolvedValue({ success: true })
+  api.dismissRuntimeAdvisory.mockResolvedValue({ success: true })
+  api.undismissRuntimeAdvisory.mockResolvedValue({ success: true })
+  api.createRuntimePool.mockResolvedValue({ success: true })
+  api.deleteRuntimePool.mockResolvedValue({ success: true })
+  api.setPluginRuntimeAssignment.mockResolvedValue({ success: true })
+  api.clearPluginDemotion.mockResolvedValue({ success: true })
+  api.updateRuntimeSettings.mockResolvedValue({ success: true })
+  api.updateFaultReporting.mockResolvedValue({ success: true })
+})
+
+async function mountPage(locale = 'en-US') {
+  const root = document.createElement('div')
+  document.body.append(root)
+  const app = createApp(RuntimeScheduler)
+  app.use(createI18n({ legacy: false, locale, fallbackLocale: 'en-US', messages: { 'en-US': {}, 'zh-CN': {} } }))
+  installStubs(app)
+  app.mount(root)
+  cleanup = () => {
+    app.unmount()
+    root.remove()
+  }
+  await flush()
+  return root
+}
+
+function keyPaths(value: unknown, prefix = ''): string[] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return [prefix]
+  return Object.entries(value as Record<string, unknown>).flatMap(([key, child]) =>
+    keyPaths(child, prefix ? `${prefix}.${key}` : key),
+  )
+}
+
+describe('RuntimeScheduler view', () => {
+  it('renders user KPIs, advisories, pools, standby strip, and executes apply/dismiss', async () => {
+    const root = await mountPage('en-US')
+    expect(root.querySelector('[data-testid="runtime-kpis"]')?.textContent).toContain('112.5 MB')
+    expect(root.querySelector('[data-testid="standby-plugins-list"]')?.textContent).toContain('Web Search')
+    expect(root.querySelectorAll('[data-testid="pool-row"]').length).toBe(2)
+
+    const applyBtn = root.querySelector<HTMLButtonElement>('[data-action="assign_shared"]')!
+    applyBtn.click()
+    await flush()
+    expect(api.applyRuntimeAdvisory).toHaveBeenCalledWith(
+      'user:USER_CONSOLIDATE_TO_SHARED:idle_ded',
+      'assign_shared',
+    )
+
+    const dismissBtn = root.querySelector<HTMLButtonElement>('[data-testid="user-advisory-dismiss"]')!
+    dismissBtn.click()
+    await flush()
+    expect(api.dismissRuntimeAdvisory).toHaveBeenCalledWith('user:USER_CONSOLIDATE_TO_SHARED:idle_ded')
+  })
+
+  it('supports creating/deleting custom pools, saving assignments, and switching to developer view', async () => {
+    const root = await mountPage('zh-CN')
+
+    // Open create pool dialog and submit.
+    root.querySelector<HTMLButtonElement>('[data-testid="open-create-pool"]')!.click()
+    await flush()
+    const idInput = root.querySelector<HTMLInputElement>('[data-testid="pool-id-input"]')!
+    idInput.value = 'chat_pool'
+    idInput.dispatchEvent(new Event('input'))
+    await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="submit-create-pool"]')!.click()
+    await flush()
+    expect(api.createRuntimePool).toHaveBeenCalledWith(
+      expect.objectContaining({ pool_id: 'chat_pool' }),
+    )
+
+    // Delete custom pool.
+    root.querySelector<HTMLButtonElement>('[data-testid="delete-pool-btn"]')!.click()
+    await flush()
+    expect(api.deleteRuntimePool).toHaveBeenCalledWith('im_bridges', true)
+
+    // Save assignment & clear demotion.
+    root.querySelector<HTMLButtonElement>('[data-plugin-id="idle_ded"] [data-testid="save-assignment-btn"]')!.click()
+    await flush()
+    expect(api.setPluginRuntimeAssignment).toHaveBeenCalledWith(
+      'idle_ded',
+      expect.objectContaining({ apply_now: true }),
+    )
+
+    root.querySelector<HTMLButtonElement>('[data-plugin-id="native_tool"] [data-testid="clear-demotion-btn"]')!.click()
+    await flush()
+    expect(api.clearPluginDemotion).toHaveBeenCalledWith('native_tool', true)
+
+    // Switch to developer view and check advisory snippet rendering.
+    root.querySelector<HTMLButtonElement>('[data-view="developer"]')!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="runtime-developer-view"]')).not.toBeNull()
+    expect(root.querySelector('[data-advisory-code="DEV_CANDIDATE_ON_DEMAND"]')?.textContent).toContain(
+      'activation = "on_demand"',
+    )
+  })
+
+  it('embeds DeveloperAdvisoryList in compact mode for /plugins/_forge', async () => {
+    const root = document.createElement('div')
+    document.body.append(root)
+    const app = createApp({
+      render: () => h(DeveloperAdvisoryList, { pluginId: 'idle_ded', compact: true }),
+    })
+    app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': {} } }))
+    installStubs(app)
+    app.mount(root)
+    cleanup = () => {
+      app.unmount()
+      root.remove()
+    }
+    await flush()
+    expect(api.getRuntimeAdvisories).toHaveBeenCalledWith({
+      audience: 'developer',
+      plugin_id: 'idle_ded',
+      include_dismissed: false,
+    })
+    const openBtn = root.querySelector<HTMLButtonElement>('[data-testid="forge-open-runtime-panel"]')
+    expect(openBtn).not.toBeNull()
+    openBtn!.click()
+    await flush()
+    expect(api.push).toHaveBeenCalledWith({
+      path: '/plugins/_runtime',
+      query: { view: 'developer', plugin: 'idle_ded' },
+    })
+  })
+
+  it('treats standby plugins as ready and in-use in PluginTile state helpers', () => {
+    const state = pluginState({ id: 'web_search', name: 'Web Search', status: 'standby' }, (k) => k)
+    expect(state).toEqual({ kind: 'standby', text: 'installed.state.standby' })
+    expect(inUse({ id: 'web_search', name: 'Web Search', status: 'standby' })).toBe(true)
+  })
+
+  it('keeps identical runtime-scheduler i18n keys across all 8 locales', () => {
+    const reference = keyPaths(runtimeSchedulerMessages['en-US']).sort()
+    expect(reference.length).toBeGreaterThan(50)
+    for (const [locale, bundle] of Object.entries(runtimeSchedulerMessages)) {
+      expect(keyPaths(bundle).sort(), `locale ${locale}`).toEqual(reference)
+    }
+  })
+})

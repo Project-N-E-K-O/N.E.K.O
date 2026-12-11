@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from plugin.logging_config import get_logger
+from plugin.server.application.monitoring.advisor_service import runtime_advisor_service
 from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.application.plugins.operation_lock import (
     PluginOperationBusy,
@@ -83,6 +84,12 @@ class RuntimeSettingsRequest(BaseModel):
     apply_now: StrictBool = False
 
 
+class ApplyAdvisoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    action_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+
+
 @router.get("/overview")
 async def get_runtime_overview(
     refresh_telemetry: bool = Query(default=True),
@@ -109,6 +116,24 @@ async def list_fault_events(
 ) -> dict[str, object]:
     try:
         return await runtime_scheduler_service.list_fault_events(plugin_id=plugin_id)
+    except ServerDomainError as error:
+        raise_http_from_domain(error, logger=logger)
+
+
+@router.get("/advisories")
+async def list_runtime_advisories(
+    audience: Optional[Literal["user", "developer"]] = Query(default=None),
+    plugin_id: Optional[str] = Query(default=None),
+    include_dismissed: bool = Query(default=False),
+    refresh_telemetry: bool = Query(default=False),
+) -> dict[str, object]:
+    try:
+        return await runtime_advisor_service.get_advisories(
+            audience=audience,
+            plugin_id=plugin_id,
+            include_dismissed=include_dismissed,
+            refresh_telemetry=refresh_telemetry,
+        )
     except ServerDomainError as error:
         raise_http_from_domain(error, logger=logger)
 
@@ -224,6 +249,45 @@ async def update_runtime_settings(body: RuntimeSettingsRequest) -> dict[str, obj
                 body.shared_host_enabled,
                 apply_now=body.apply_now,
             )
+    except PluginOperationBusy:
+        raise _busy_response()
+    except ServerDomainError as error:
+        raise_http_from_domain(error, logger=logger)
+
+
+@mutation_router.post("/advisories/{advisory_id}/apply")
+async def apply_runtime_advisory(
+    advisory_id: str,
+    body: Optional[ApplyAdvisoryRequest] = None,
+) -> dict[str, object]:
+    try:
+        with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
+            return await runtime_advisor_service.apply_advisory(
+                advisory_id,
+                action_id=body.action_id if body is not None else None,
+            )
+    except PluginOperationBusy:
+        raise _busy_response()
+    except ServerDomainError as error:
+        raise_http_from_domain(error, logger=logger)
+
+
+@mutation_router.post("/advisories/{advisory_id}/dismiss")
+async def dismiss_runtime_advisory(advisory_id: str) -> dict[str, object]:
+    try:
+        with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
+            return await runtime_advisor_service.dismiss_advisory(advisory_id)
+    except PluginOperationBusy:
+        raise _busy_response()
+    except ServerDomainError as error:
+        raise_http_from_domain(error, logger=logger)
+
+
+@mutation_router.delete("/advisories/{advisory_id}/dismiss")
+async def undismiss_runtime_advisory(advisory_id: str) -> dict[str, object]:
+    try:
+        with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
+            return await runtime_advisor_service.undismiss_advisory(advisory_id)
     except PluginOperationBusy:
         raise _busy_response()
     except ServerDomainError as error:

@@ -53,6 +53,7 @@ from plugin.core.tenant_policy_types import (
     WatchdogSensitivity,
     _DEFAULT_FAULT_DEDUP_SECONDS,
     _DEFAULT_MIN_MARKET_REPUTATION_SCORE,
+    _MAX_DISMISSED_ADVISORIES,
     _MAX_FAULT_EVENTS,
     _POOL_ID_RE,
     _RESERVED_POOL_IDS,
@@ -69,6 +70,7 @@ from plugin.core.tenant_policy_types import (
     is_shared_host_env_enabled,
     register_default_tenant_policy_store_provider,
     sanitize_desensitized_metrics,
+    validate_advisory_id,
     validate_pool_id,
 )
 from plugin.logging_config import get_logger
@@ -1014,6 +1016,68 @@ class TenantPolicyStore:
 
     async def arecord_fault_event(self, **kwargs: Any) -> MarketplaceFaultEvent | None:
         return await asyncio.to_thread(self.record_fault_event, **kwargs)
+
+    def dismiss_advisory(
+        self,
+        advisory_id: str,
+        *,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> str:
+        """Persist a dismissed runtime advisory identifier and return its timestamp."""
+        aid = validate_advisory_id(advisory_id)
+        effective_deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(effective_deadline):
+
+            def _apply(snap: TenantPolicySnapshot) -> str:
+                ts = _utc_now_iso()
+                snap.dismissed_advisories[aid] = ts
+                if len(snap.dismissed_advisories) > _MAX_DISMISSED_ADVISORIES:
+                    ordered = sorted(
+                        snap.dismissed_advisories.items(),
+                        key=lambda pair: (pair[1], pair[0]),
+                    )
+                    snap.dismissed_advisories = dict(ordered[-_MAX_DISMISSED_ADVISORIES:])
+                return ts
+
+            return self._mutate_policy_locked(_apply, lock_deadline=effective_deadline)
+
+    async def adismiss_advisory(self, advisory_id: str) -> str:
+        deadline = _wait_deadline()
+        return await asyncio.to_thread(
+            self.dismiss_advisory,
+            advisory_id,
+            lock_deadline=deadline,
+        )
+
+    def undismiss_advisory(
+        self,
+        advisory_id: str,
+        *,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> bool:
+        """Remove a persisted advisory dismissal; returns True when an entry existed."""
+        aid = validate_advisory_id(advisory_id)
+        effective_deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(effective_deadline):
+
+            def _apply(snap: TenantPolicySnapshot) -> bool:
+                return snap.dismissed_advisories.pop(aid, None) is not None
+
+            return bool(
+                self._mutate_policy_locked(
+                    _apply,
+                    skip_if_unchanged=True,
+                    lock_deadline=effective_deadline,
+                )
+            )
+
+    async def aundismiss_advisory(self, advisory_id: str) -> bool:
+        deadline = _wait_deadline()
+        return await asyncio.to_thread(
+            self.undismiss_advisory,
+            advisory_id,
+            lock_deadline=deadline,
+        )
 
     def list_fault_events(self, *, plugin_id: str | None = None) -> list[MarketplaceFaultEvent]:
         with self._fault_lock:
