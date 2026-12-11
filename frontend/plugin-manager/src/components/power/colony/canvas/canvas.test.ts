@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  BASE_PX, FLOOR_PX, LEAD_K, MAX_PX, MEMBER_R, MIN_PX, PAD_R, arrange, buildClusters, dist, hexCells, memberOrder, newMemory, placeBubble, placeMembers, settleManual, squeeze,
+  BASE_PX, BODY_Y, FLOOR_PX, LEAD_K, MAX_PX, MEMBER_R, MIN_PX, PAD_R, arrange, buildClusters, dist, hexCells, memberOrder, newMemory, placeBubble, placeMembers, settleManual, squeeze,
   toPx, toWorld, workOut,
 } from './arrange'
 import type { Body, Group, Memory, Mood } from './arrange'
@@ -276,6 +276,54 @@ describe('many groups on one canvas', () => {
       // The body of each familiar (as hit tests take it) is not under the bubble.
       const covers = c.x + c.size * 0.36 > spot.x && c.x - c.size * 0.36 < spot.x + 278 && c.y + c.size * 0.3 > spot.y && c.y - c.size * 0.32 < spot.y + 150
       expect(covers, c.id).toBe(false)
+    }
+  })
+
+  it('stacks groups vertically without side-by-side jams when a narrow canvas grows taller', () => {
+    const narrowCrowd = (prefix: string, tagA: number, tagC: number): Group[] => [
+      {
+        key: `project:${prefix}A`, loose: false,
+        bodies: [body('one', { mood: 'waiting' }), body('a1', { mood: 'busy' }), body('a2', { mood: 'idle' })],
+        tag: { w: tagA, h: 26 },
+      },
+      {
+        key: `project:${prefix}B`, loose: false,
+        bodies: [body('b0', { leader: true, mood: 'busy' }), body('b1', { mood: 'busy' }), body('b2', { mood: 'sleeping' })],
+        tag: { w: 77, h: 26 },
+      },
+      {
+        key: `project:${prefix}C`, loose: false,
+        bodies: [body('c0', { mood: 'idle' }), body('c1', { mood: 'busy' })],
+        tag: { w: tagC, h: 26 },
+      },
+      {
+        key: `project:${prefix}D`, loose: false,
+        bodies: [body('d0', { mood: 'sleeping' })],
+        tag: { w: 83, h: 26 },
+      },
+    ]
+    // Covers both the Linux font tag-width case (project:A tag 122px) and keys that previously jammed beside the below bubble.
+    for (const [prefix, tagA, tagC, W, room] of [
+      ['', 122, 78, 294, 512],
+      ['', 126, 77, 294, 460],
+      ['s1_', 113, 69, 320, 460],
+      ['s1_', 126, 77, 264, 460],
+      ['s2_', 113, 69, 284, 460],
+    ] as const) {
+      const groups = narrowCrowd(prefix, tagA, tagC)
+      const bw = Math.min(280, Math.max(160, W - 16))
+      const L = workOut({ groups, W, room, ask: { id: 'one', w: bw, h: 119, place: 'below' } }, newMemory())
+      // Not crushed to the floor or trapped near 40px by the shorter canvas's stale sEst fixed point.
+      expect(L.s, `${prefix}@${W}`).toBeGreaterThan(50)
+      for (let i = 0; i < L.clusters.length; i += 1) for (let j = i + 1; j < L.clusters.length; j += 1) {
+        expect(squeeze(L.clusters[i]!, L.clusters[j]!)?.worst ?? 0, `${prefix}@${W}`).toBeLessThan(1e-3)
+      }
+      for (const c of L.cats) {
+        expect(c.x - c.size / 2, `${prefix}@${W}:${c.id} left`).toBeGreaterThanOrEqual(-1)
+        expect(c.x + c.size / 2, `${prefix}@${W}:${c.id} right`).toBeLessThanOrEqual(L.W + 1)
+        expect(c.y - c.size * BODY_Y, `${prefix}@${W}:${c.id} top`).toBeGreaterThanOrEqual(-1)
+        expect(c.y + c.size * (1 - BODY_Y), `${prefix}@${W}:${c.id} bottom`).toBeLessThanOrEqual(L.H + 1)
+      }
     }
   })
 })
