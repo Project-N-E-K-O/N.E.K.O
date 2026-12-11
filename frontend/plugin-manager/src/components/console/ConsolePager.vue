@@ -5,7 +5,7 @@
       <ConsoleIcon name="chevronLeft" class="console-pager__icon" />
       <span>{{ prevLabel }}</span>
     </el-button>
-    <span class="console-pager__at" aria-live="polite">{{ page }} / {{ pages }}</span>
+    <span class="console-pager__at" aria-live="polite">{{ at ?? `${page} / ${pages}` }}</span>
     <el-button size="small" :disabled="page >= pages" data-pager="next" @click="emit('update:page', page + 1)">
       <span>{{ nextLabel }}</span>
       <ConsoleIcon name="chevronRight" class="console-pager__icon" />
@@ -16,7 +16,15 @@
 <script setup lang="ts">
 import ConsoleIcon from './ConsoleIcon.vue'
 
-defineProps<{ page: number; pages: number; label: string; prevLabel: string; nextLabel: string }>()
+defineProps<{
+  page: number
+  pages: number
+  label: string
+  prevLabel: string
+  nextLabel: string
+  /** Said instead of "2 / 4": how many pages there are is not known. */
+  at?: string
+}>()
 const emit = defineEmits<{ 'update:page': [page: number] }>()
 </script>
 

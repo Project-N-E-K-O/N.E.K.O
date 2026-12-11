@@ -90,9 +90,13 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // in the two packs, and the canvas's and the question bubble's styles; the
   // frame loop that moves it (~25 KB) loads after the first screen, and so does
   // the familiars' artwork (~96 KB), also where an empty colony shows a sleeper:
-  // a plain stand-in first), while RemoteUnlockCard, ChannelsTab,
+  // a plain stand-in first), and to 998_000 with the knowledge base's redesign
+  // (~994.5 KB measured, +2.4 KB over main at 992.1 KB after #4744: its three
+  // tabs in the console's nav, and the list of chunks its page, its buttons in
+  // the head and its diagnostics load; all of those stay lazy-loaded), while
+  // RemoteUnlockCard, ChannelsTab,
   // SettingChangesTab, AskBox, and the authoring dependency page stay
   // lazy-loaded.
-  expect(scriptBytes).toBeLessThan(995_000)
+  expect(scriptBytes).toBeLessThan(998_000)
   expect(stylesheetBytes).toBeLessThan(138_000)
 })

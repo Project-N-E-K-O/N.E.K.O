@@ -81,7 +81,7 @@ const status = computed(() => {
         : t('console.pluginsStatus', counts)
     }
     case 'knowledge':
-      return t('console.knowledgeStatus')
+      return pageStatus.value || t('console.knowledgeStatus')
     case 'settings':
       return t('console.settingsStatus')
     case 'developer':

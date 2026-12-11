@@ -1,9 +1,9 @@
+import dayjs from 'dayjs'
 import {
   isActiveKnowledgeJob,
   type KnowledgeDiagnosticQuery,
   type KnowledgeEntry,
   type KnowledgePackJob,
-  type KnowledgeVectorState,
 } from '@/api/knowledge'
 
 export type KnowledgeTagType = 'success' | 'info' | 'warning' | 'danger' | 'primary'
@@ -35,23 +35,6 @@ export function visibleDiagnosticQueries(
   showMisses: boolean,
 ): KnowledgeDiagnosticQuery[] {
   return showMisses ? [...queries] : queries.filter((query) => query.result !== 'miss')
-}
-
-export function vectorStateTagType(state: KnowledgeVectorState | string): KnowledgeTagType {
-  switch (state) {
-    // Reuse the pack's repair state instead of presenting an endless build.
-    case 'unavailable':
-      return 'danger'
-    case 'complete':
-      return 'success'
-    case 'building':
-      return 'primary'
-    case 'partial':
-      return 'warning'
-    default:
-      // none, waiting, paused, off
-      return 'info'
-  }
 }
 
 export function vectorProgressPercent(ready: unknown, total: unknown): number {
@@ -116,4 +99,17 @@ export function nextKnowledgePollDelay(options: {
 /** One tuple identity for catalog rows and pending writes; titles may contain delimiters. */
 export function knowledgeEntryKey(row: Pick<KnowledgeEntry, 'pack_id' | 'title'>): string {
   return JSON.stringify([row.pack_id, row.title])
+}
+
+/** A stored time, to the minute or the second; a dash when there is none. */
+export function formatKnowledgeTime(value: string, seconds = false): string {
+  const date = value ? dayjs(value) : null
+  return date?.isValid() ? date.format(seconds ? 'YYYY-MM-DD HH:mm:ss' : 'YYYY-MM-DD HH:mm') : '—'
+}
+
+export function formatKnowledgeSize(bytes: number, locale: string): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  const unit = bytes >= 1024 * 1024 ? 'MiB' : bytes >= 1024 ? 'KiB' : 'B'
+  const size = unit === 'MiB' ? bytes / (1024 * 1024) : unit === 'KiB' ? bytes / 1024 : bytes
+  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(size)} ${unit}`
 }
