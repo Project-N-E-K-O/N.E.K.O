@@ -8,7 +8,7 @@
   >
     <component :is="displayDialogComponent" v-if="displayDialogComponent" />
     <header class="window-titlebar nk-titlebar nk-streak-enter">
-      <div class="titlebar-left" :class="{ 'titlebar-left--off': powerEnabled === false }">
+      <div class="titlebar-left">
         <span class="nk-star nk-star--mark nk-star--idle titlebar-star" aria-hidden="true"></span>
         <span class="titlebar-text nk-capbox" :title="t('app.brand')">{{ t('app.brand') }}</span>
       </div>
@@ -117,7 +117,6 @@ import { pageKeyOf, placeOf, sectionById } from './consoleNav'
 import { pendingPluginUpdates } from './pluginUpdateSignal'
 import { backToTopKeepingFrame, rememberFrame } from './tabScroll'
 import { useReconnectRefresh } from '@/composables/useReconnectRefresh'
-import { powerEnabled } from '@/composables/usePowerState'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -360,10 +359,8 @@ onBeforeUnmount(() => {
 .app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { visibility: hidden; opacity: 0; }
 .app-root--focused .titlebar-left { width: auto; flex-shrink: 1; min-width: 0; padding: 0 0 0 20px; color: var(--nk-ink); }
 .app-root--focused .titlebar-star { color: var(--nk-icon); }
-.titlebar-left > * { transition: opacity var(--nk-t-base); }
-.titlebar-left--off > * { opacity: .55; }
 .titlebar-star { width: 20px; height: 20px; flex-shrink: 0; }
-.titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) calc(var(--nk-fs-lg) * 1.2) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
+.titlebar-text { min-width: 0; transition: opacity var(--nk-t-base); font: var(--nk-fw-title-strong) calc(var(--nk-fs-lg) * 1.2) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 .titlebar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; -webkit-app-region: no-drag; }
 .titlebar-controls { display: flex; align-items: center; gap: 6px; padding-left: 8px; position: relative; -webkit-app-region: no-drag; }
 .titlebar-controls::before { content: ""; position: absolute; left: 0; top: 50%; width: 1px; height: 14px; transform: translateY(-50%); background: var(--nk-line); }

@@ -83,7 +83,6 @@ test('is switched on from the line beside it, and nothing on the page moves', as
   const pill = page.getByTestId('power-switch')
   await expect(pill).toHaveAttribute('aria-checked', 'false')
   await expect(page.getByTestId('power-off')).toBeVisible()
-  await expect(page.locator('.titlebar-left')).toHaveClass(/titlebar-left--off/)
   const places = () => page.evaluate(() => ['.app-main', '.console-head', '.titlebar-actions', '[data-testid="power-switch"]']
     .map((selector) => JSON.stringify(document.querySelector(selector)!.getBoundingClientRect())))
   await expect(page.locator('.console-head')).toBeVisible()
@@ -91,7 +90,6 @@ test('is switched on from the line beside it, and nothing on the page moves', as
   await page.getByTestId('power-turn-on').click()
   await expect(pill).toHaveAttribute('aria-checked', 'true')
   await expect(page.locator('.titlebar-power__line')).toHaveCount(0)
-  await expect(page.locator('.titlebar-left')).not.toHaveClass(/titlebar-left--off/)
   await page.mouse.move(640, 500)
   await expect.poll(places).toEqual(before)
   await pill.click()
