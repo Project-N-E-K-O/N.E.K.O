@@ -176,6 +176,16 @@ class ChatSyncScheduler:
             conn.execute("UPDATE scheduler_tasks SET selector_error=NULL WHERE domain=? AND channel='profile' "
                          "AND selector_error IS NOT NULL", (domain,))
 
+    def selector_responded(self, domain) -> None:
+        """Drop stale transport selector faults once the service answered, even without a receipt."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE scheduler_tasks SET selector_error=NULL WHERE domain=? AND channel='profile' "
+                "AND selector_error IN ('chat_sync_network_unavailable','chat_sync_unavailable',"
+                "'chat_sync_session_unavailable','chat_sync_retry_later')",
+                (domain,),
+            )
+
     def profile_export_error(self, domain, code):
         """Preserve the last confirmed sync and keep the next profile check eligible."""
         if code not in PROFILE_EXPORT_ERRORS:

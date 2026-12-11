@@ -2036,12 +2036,11 @@ async def test_unavailable_selector_keeps_queued_switch_and_publishes_approved_p
         await runtime.profiles.step(UID, manual=True)
         assert service.head["profile"] == local["local"]
         assert runtime.profiles.store.pending_default_version(key) == "v1"
-        # Profile can succeed while the earlier selector fault stays visible until a valid receipt.
+        # An answered selector defer (404/5xx/bad body) retires the stale outage while the choice stays queued.
         assert runtime.scheduler.channel_status(DOMAIN.key())["profile"] == {
-            "status": "error", "lastSuccessAt": runtime.test_clock[0],
-            "lastError": "chat_sync_network_unavailable",
+            "status": "success", "lastSuccessAt": runtime.test_clock[0], "lastError": None,
         }
-        assert runtime.scheduler.last_error(DOMAIN.key()) == "chat_sync_network_unavailable"
+        assert runtime.scheduler.last_error(DOMAIN.key()) is None
 
         # A later valid receipt still delivers the queued choice after normal profile sync resumed.
         response = None

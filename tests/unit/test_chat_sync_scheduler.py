@@ -537,6 +537,20 @@ def test_profile_success_keeps_unresolved_selector_error(tmp_path):
     }
 
 
+def test_selector_response_retires_only_stale_transport_faults(tmp_path):
+    scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
+    scheduler.claim('role', 'profile', 1, 'session')
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_network_unavailable'), selector=True)
+    scheduler.success('role', 'profile')
+    scheduler.selector_responded('role')
+    assert scheduler.channel_status('role')['profile'] == {
+        'status': 'success', 'lastSuccessAt': 1000, 'lastError': None,
+    }
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_login_required'), selector=True)
+    scheduler.selector_responded('role')
+    assert scheduler.channel_status('role')['profile']['lastError'] == 'chat_sync_login_required'
+
+
 def test_profile_protocol_fault_does_not_fence_selector_admission(tmp_path):
     scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
     assert scheduler.claim('role', 'profile', 1, 'session')

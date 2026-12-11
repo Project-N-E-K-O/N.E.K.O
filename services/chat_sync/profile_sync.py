@@ -425,8 +425,8 @@ class DesktopProfileAdapter:
                 return version if version in ("v1", "v2") else None
         return None
 
-    async def sync_default_version(self, uid, binding_id, store, request, commit, *, upload_only=False) -> bool:
-        """Update only the base selector. An active preset or call keeps its own prompt."""
+    async def sync_default_version(self, uid, binding_id, store, request, commit, *, upload_only=False) -> bool | None:
+        """Update only the base selector. True=receipt, False=answered but deferred, None=skipped."""
         from utils.character_memory import character_config_mutation_lock
         from utils.config_manager import delete_reserved, get_reserved, set_reserved
 
@@ -443,7 +443,7 @@ class DesktopProfileAdapter:
         queued = await asyncio.to_thread(store.pending_default_version, binding_id)
         pending = local if local in ("v1", "v2") else queued
         if upload_only and not pending:
-            return False  # Finishing a first upload for an inactive role never polls its cloud settings.
+            return None  # Finishing a first upload for an inactive role never polls its cloud settings.
         try:
             reply = await request("PUT", path, _canonical({"defaultPromptVersion": pending})) if pending else await request("GET", path, None)
         except ValueError as error:
@@ -902,8 +902,11 @@ class DesktopProfileSync:
                 received = await self.adapter.sync_default_version(uid, binding["binding_id"], self.store, request, commit,
                                                                   upload_only=initial_upload_only)
                 selector_attempt = False
-                if received:
+                if received is True:
                     await asyncio.to_thread(scheduler.selector_received, domain, selector_only=selector_only)
+                elif received is False:
+                    # An answered defer (404/5xx/bad body) retires only stale transport selector faults.
+                    await asyncio.to_thread(scheduler.selector_responded, domain)
                 if selector_only:
                     return state  # No profile read, draft publication, or profile success receipt.
                 if not initial_upload_only:
