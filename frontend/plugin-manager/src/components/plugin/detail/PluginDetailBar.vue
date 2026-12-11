@@ -20,7 +20,8 @@
         @update:model-value="emit('update:side', $event as PluginSide)"
       />
       <div class="plugin-bar__end" data-yui-guide-id="plugin-detail-actions">
-        <button v-if="sides.length && !folds.enlarge" type="button" class="plugin-bar__link plugin-bar__enlarge" :title="t('plugins.ui.focusHint')" data-testid="focus-enter" @click="emit('enlarge')">
+        <!-- Only the panel is enlarged. On the details it is not seen but keeps its place: nothing on the bar moves. -->
+        <button v-if="sides.length && !folds.enlarge" type="button" class="plugin-bar__link plugin-bar__enlarge" :class="{ 'is-off': side !== 'panel' }" :title="t('plugins.ui.focusHint')" data-testid="focus-enter" @click="emit('enlarge')">
           <ConsoleIcon name="expand" class="plugin-bar__icon" />
           <span>{{ d('panel.enlarge') }}</span>
         </button>
@@ -111,7 +112,9 @@ const folds = computed(() => ({ enlarge: narrow.value >= 2, use: narrow.value >=
 }
 .plugin-bar__link:hover { text-decoration-color: currentColor; }
 .plugin-bar__link:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; border-radius: 4px; }
-.plugin-bar__enlarge { text-decoration: none; height: 32px; }
+.plugin-bar__enlarge { text-decoration: none; height: 32px; transition: opacity var(--nk-t-base) var(--nk-ease), visibility var(--nk-t-base) var(--nk-ease); }
+.plugin-bar__enlarge.is-off { opacity: 0; visibility: hidden; }
+@media (prefers-reduced-motion: reduce) { .plugin-bar__enlarge { transition: none; } }
 .plugin-bar__icon { font-size: 16px; }
 
 .plugin-bar:is([data-narrow='1'], [data-narrow='2'], [data-narrow='3'], [data-narrow='4']) .plugin-bar__state :deep(.state-dot__text) {

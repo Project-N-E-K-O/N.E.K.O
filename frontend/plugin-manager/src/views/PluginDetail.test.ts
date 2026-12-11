@@ -265,6 +265,7 @@ describe('PluginDetail surface selection', () => {
     try {
       const mounted = await mountDetail([surface({ id: 'main' })])
       await click(mounted, segment('detail'))
+      await click(mounted, segment('panel'))
       apiMocks.getPlugin.mockClear()
       apiMocks.getPlugins.mockClear()
       apiMocks.getPluginStatus.mockClear()
@@ -689,11 +690,14 @@ describe('PluginDetail: the two sides', () => {
     mounted.unmount()
   })
 
-  it('enlarges the panel from the details too, and only the panel', async () => {
+  it('enlarges the panel, and only the panel', async () => {
     freshRoute({ tab: 'detail' })
     const mounted = await mountDetail([panel()])
+    const off = () => mounted.container.querySelector(testId('focus-enter'))!.classList.contains('is-off')
+    expect(off()).toBe(true)
+    await click(mounted, segment('panel'))
+    expect(off()).toBe(false)
     await click(mounted, testId('focus-enter'))
-    await vi.waitFor(() => expect(sideOf(mounted)).toBe('panel'))
     expect(workspaceFocus.focused.value).toBe(true)
     // Gone back by the address: the window is given back.
     routerMocks.route.query = { tab: 'detail' }

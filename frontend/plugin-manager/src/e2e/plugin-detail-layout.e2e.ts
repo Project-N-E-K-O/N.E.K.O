@@ -38,7 +38,7 @@ const LOGS = Array.from({ length: 200 }, (_, index) => ({
   message: `日志第 ${index} 行，用来让内层滚动条有内容可滚。`,
 }))
 
-async function stubLayoutPluginApis(page: Page, logs: typeof LOGS = LOGS, embeddedHeight = 0) {
+async function stubLayoutPluginApis(page: Page, logs: typeof LOGS = LOGS, embeddedHeight = 0, name = '布局样本') {
   await stubCorePluginManagerApis(page)
   await stubPluginPageApis(page, PLUGIN_ID)
   // 后注册的 route 先生效：覆盖 helpers 里的空插件列表
@@ -48,7 +48,7 @@ async function stubLayoutPluginApis(page: Page, logs: typeof LOGS = LOGS, embedd
         plugins: [
           {
             id: PLUGIN_ID,
-            name: '布局样本',
+            name,
             description: '用于布局回归的样本插件。',
             version: '1.0.0',
             type: 'plugin',
@@ -81,11 +81,11 @@ async function stubLayoutPluginApis(page: Page, logs: typeof LOGS = LOGS, embedd
   )
 }
 
-type OpenOptions = { width?: number; embeddedHeight?: number; query?: string }
+type OpenOptions = { width?: number; embeddedHeight?: number; query?: string; name?: string }
 
-async function openPage(page: Page, viewportHeight: number, query: string, ready: string, { width = 1280, embeddedHeight = 0 }: OpenOptions) {
+async function openPage(page: Page, viewportHeight: number, query: string, ready: string, { width = 1280, embeddedHeight = 0, name }: OpenOptions) {
   await page.setViewportSize({ width, height: viewportHeight })
-  await stubLayoutPluginApis(page, LOGS, embeddedHeight)
+  await stubLayoutPluginApis(page, LOGS, embeddedHeight, name)
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}${query}`, { waitUntil: 'load' })
   await page.waitForSelector(ready, { timeout: 15_000 })
   await page.evaluate(() => document.getElementById('plugin-manager-boot-shell')?.remove())
@@ -143,7 +143,8 @@ for (const [width, height] of [[1280, 1340], [1280, 768], [2200, 1200], [860, 90
 }
 
 test('换一边：栏一动不动，两边叠着换，插件自己的页面不重载，详情滚到哪还在哪', async ({ page }) => {
-  await openPanel(page, 768)
+  // 名字长到要截断：栏上少一样、多一样，名字都会跟着变宽变窄，切换就挪了
+  await openPanel(page, 768, { name: '名字特别长、栏里怎么都放不下、只好截断的那一种插件' })
   const token = () => page.locator(`${PANEL} iframe`).first().contentFrame().locator('body').evaluate(() => (window as Window & { panelToken?: number }).panelToken)
   const before = await token()
   expect(before).toBeGreaterThan(0)
@@ -158,7 +159,7 @@ test('换一边：栏一动不动，两边叠着换，插件自己的页面不�
     }
     const sample = () => {
       const bar = document.querySelector('.plugin-bar')!
-      const places = [bar, ...bar.querySelectorAll('a, h1, .state-dot, [role="tablist"], [role="tab"], button, .el-switch')].map((element) => {
+      const places = [bar, ...bar.querySelectorAll('a, h1, .state-dot, [role="tablist"], [role="tab"], button, .el-switch')].filter((element) => !element.matches('.plugin-bar__enlarge')).map((element) => {
         const rect = element.getBoundingClientRect()
         return [rect.left, rect.top, rect.width, rect.height].map(Math.round).join(',')
       }).join(' ')
@@ -181,6 +182,8 @@ test('换一边：栏一动不动，两边叠着换，插件自己的页面不�
     await expect(page.locator(PANEL)).toBeHidden()
     const there = await recorded()
     expect(there.bars, `第 ${round} 次换到详情，栏动了`).toHaveLength(1)
+    // 详情没有可放大的
+    await expect(page.getByTestId('focus-enter')).toBeHidden()
     expect(there.pairs.some(([a, b]) => a > 0 && b > 0), '两边没有叠着换').toBe(true)
     expect(Math.min(...there.pairs.map(([a, b]) => Math.max(a, b))), '中间空了一下').toBeGreaterThan(0.3)
     if (round === 1) await page.locator(DETAIL).evaluate((element) => { element.scrollTop = 300 })
@@ -192,6 +195,7 @@ test('换一边：栏一动不动，两边叠着换，插件自己的页面不�
     await expect(page.locator(DETAIL)).toBeHidden()
     const back = await recorded()
     expect(back.bars, `第 ${round} 次换回面板，栏动了`).toHaveLength(1)
+    await expect(page.getByTestId('focus-enter')).toBeVisible()
     expect(await token(), '插件自己的页面被重新加载了').toBe(before)
   }
   // 后退一步一步退回去

@@ -21,7 +21,7 @@
           :name="pluginDisplayText.name"
           :profile="profileNow"
           :refreshing="refreshing"
-          :enlarge="folds.enlarge && hasPanel"
+          :enlarge="folds.enlarge && side === 'panel'"
           :use="folds.use ? { on: used, disabled: switching || starting } : null"
           :before-remove="async () => (await configEditor?.confirmDiscard()) ?? true"
           @refresh="refreshAll"
@@ -430,8 +430,7 @@ async function turnOnForPanel() {
   if (await flip(true)) await goSide('panel')
 }
 
-async function enlarge() {
-  await goSide('panel')
+function enlarge() {
   focusRequested.value = true
 }
 
