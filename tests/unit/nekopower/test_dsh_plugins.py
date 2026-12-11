@@ -380,6 +380,19 @@ async def test_one_stopped_before_the_list_says_what_was_put_in_its_place_is_put
     assert dsh.calls()[-1]["arguments"] == ["install", "--frozen-lockfile"] and dsh.bundles() == ["good"]
 
 
+async def test_a_dsh_that_did_not_start_before_does_not_cost_the_next_plugin_its_place(dsh: Dsh) -> None:
+    for package in ("good", "other"):
+        await dsh.change("install", package, confirmed=True)
+    await dsh.change("disable", "good")
+    module = dsh.profile / "node_modules" / "other" / "package.json"
+    module.write_text(json.dumps({**json.loads(module.read_text("utf-8")), "version": "8.0.0"}), encoding="utf-8")
+    # Neither one added nor one switched on is blamed for it, and both stay as asked.
+    assert (await dsh.change("install", "@scope/good", confirmed=True))["state"] == "done"
+    assert (await dsh.change("enable", "good"))["state"] == "done"
+    assert dsh.bundles() == ["other", "@scope/good", "good"]
+    assert {plugin["load"] for plugin in dsh.plugins() if plugin["enabled"]} == {"failed"}
+
+
 async def test_an_install_can_be_taken_back_until_it_stands_and_not_after(
     dsh: Dsh, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -824,6 +837,31 @@ async def test_an_uninstall_ends_a_dsh_that_is_only_asked_what_it_loads(
         assert manager._looking is None
 
 
+async def test_an_uninstall_waits_for_dsh_asked_on_the_way_and_none_is_asked_while_it_runs(
+    dsh: Dsh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager, seen = dsh.plugin_manager, []
+    ask = manager._dsh
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:
+        seen.append(("asked", dsh.installed()))
+        await asyncio.sleep(0.3)
+        return await ask(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "_dsh", slow)
+    # As ``start`` asks it to make its profile, which is no operation of its own.
+    on_the_way = asyncio.ensure_future(manager._ready_profile())
+    await asyncio.sleep(0.05)
+    removed = asyncio.ensure_future(dsh.uninstall())
+    await asyncio.wait({on_the_way, removed})
+    assert on_the_way.exception() is None and removed.exception() is None and not dsh.installed()
+    assert seen == [("asked", True)]
+    async with dsh._lock:
+        with pytest.raises(DshUnavailable):
+            await manager._check()
+    assert len(seen) == 1
+
+
 async def test_an_uninstall_keeps_the_plugins_with_what_was_confirmed_and_a_purge_neither(dsh: Dsh) -> None:
     await dsh.change("install", "good", confirmed=True)
     await dsh.uninstall()
@@ -942,13 +980,28 @@ async def test_a_directory_that_is_copied_is_added_without_a_registry_when_there
         assert dsh.calls()[-1]["arguments"] == ["add", f"file:{directory}"]
         assert dsh.calls()[-1]["environment"].get("pnpm_config_registry") == named
         assert dsh.listed("mine")["source"] == "local" and dsh.listed("mine")["confirmed"] is True
+    # None answering, as for a command that fetches nothing: the one that last delivered, asked about nothing.
+    pnpm.remember_registry(dsh.root(), SECOND)
+    registries.silent = {FIRST, SECOND}
+    manager.approve("neko-dsh-plugin add file:./mine", str(directory.parent))
+    assert (await manager.serve_command(str(directory.parent), ["add", "file:./mine"]))[0] == 0
+    environment = dsh.calls()[-1]["environment"]
+    assert (environment["pnpm_config_registry"], environment["pnpm_config_minimum_release_age"]) == (SECOND + "/", "0")
 
 
-@pytest.mark.parametrize("argument", ["C:mine", "file:C:mine", "link:d:x", "C:"])
+@pytest.mark.parametrize("argument", [
+    "C:mine", "file:C:mine", "link:d:x", "C:", "~/mine", "file:~/mine", "mine@file:../x", "mine@link:./x", "mine@file:x",
+    "mine@./x", "@a/mine@file:../x", "mine@file:C:x",
+])
 async def test_a_path_on_a_drive_but_from_nowhere_in_particular_is_not_taken(dsh: Dsh, argument: str) -> None:
     dsh.plugin_manager.approve(f"neko-dsh-plugin add {argument}", str(dsh.root()))
     code, said = await dsh.plugin_manager.serve_command(str(dsh.root()), ["add", argument])
     assert code == 1 and "full path" in said and dsh.calls() == []
+
+
+@pytest.mark.parametrize("argument", ["good", "good@1.2", "@scope/good@^1", "good@latest", "--save-exact", "mine@file:/x"])
+def test_what_says_where_it_is_or_is_no_path_is_taken(argument: str) -> None:
+    assert plugins_module._UNPLACED.match(argument) is None
 
 
 async def test_the_command_says_why_it_did_not_work(dsh: Dsh) -> None:

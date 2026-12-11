@@ -208,7 +208,17 @@ async def test_what_cannot_be_told_apart_is_not_guessed_at(host: Host, body: byt
         answer = await client.post(
             variables[PLUGINS_URL_VARIABLE], content=body, headers={"Authorization": f"Bearer {variables[PLUGINS_PASS_VARIABLE]}"}
         )
-    assert answer.status_code == 400 and host.asked == []
+    # Answered as the script prints it: with why, for the task agent to write the command otherwise.
+    assert (answer.status_code, answer.text.split("\n")[0]) == (200, "1") and "line break" in answer.text
+    assert host.asked == []
+
+
+@needs_shell
+@pytest.mark.skipif(WINDOWS, reason="cmd.exe passes no line break in an argument on to the script")
+async def test_a_command_with_a_line_break_says_so(tmp_path: Path, host: Host) -> None:
+    directory = plugin_command.write_command(tmp_path / "dsh")
+    done = await _run(directory, "add", "one\ntwo", extra=await host.start())
+    assert done.returncode == 1 and "line break" in done.stdout and host.asked == []
 
 
 @pytest.mark.parametrize(("body", "asked"), [

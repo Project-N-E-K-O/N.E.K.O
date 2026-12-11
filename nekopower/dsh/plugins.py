@@ -79,8 +79,12 @@ _NAME_LENGTH = 214  # npm's own limit
 _ADDING_COMMANDS = ("add", "install", "i")
 # A path that is meant from where the command runs: one that starts with a dot, or any behind ``file:``
 # or ``link:`` that is not whole.
-# On Windows, a path on a drive meant from whatever directory is current there: nobody can tell which.
-_DRIVE_RELATIVE = re.compile(r"(?:file:|link:)?[A-Za-z]:(?![/\\])")
+# A path that cannot be told where it leads from what the user was shown: on a drive but from whatever directory
+# is current there, from a home directory, or behind a name the package is to have (``mine@file:../x``), which
+# pnpm takes from the directory of the profile.
+_UNPLACED = re.compile(
+    r"(?:[^\s:]+@)?(?:(?:file|link):)?(?:[A-Za-z]:(?![/\\])|~)|[^\s:]+@(?:(?:file|link):(?![/\\]|[A-Za-z]:[/\\])|\.)"
+)
 _RELATIVE = re.compile(r"(file:|link:)(?![/\\]|[A-Za-z]:)(.+)|()(\.{1,2}(?:[/\\].*)?)")
 _SKIPPED = re.compile(r'skipping profile bundle ("(?:[^"\\]|\\.)*"): (.*)')
 _LAYER = re.compile(r"# == (.+)")
@@ -168,6 +172,8 @@ class DshPlugins:
         self._part_stopped = False
         self._loads: _Loads | None = None
         self._looking: asyncio.Task[None] | None = None
+        # Held while dsh is asked what it loads, from wherever: its program is not to be removed under it.
+        self._check_lock = asyncio.Lock()
         # What the user allowed to be added by a command, until that command asks for it: when, where it was
         # to run, and its arguments.
         self._approved: list[tuple[float, str, tuple[str, ...]]] = []
@@ -406,6 +412,12 @@ class DshPlugins:
 
     async def _check(self) -> _Loads:
         """Have dsh say what it would load if it were started now, without starting it."""
+        async with self._check_lock:
+            if self._installation.changing:
+                raise DshUnavailable("dsh is being installed or removed")
+            return await self._check_now()
+
+    async def _check_now(self) -> _Loads:
         from config.nekopower_settings import DSH_PLUGIN_CHECK_SECONDS
 
         state = await asyncio.to_thread(self.state)
@@ -452,7 +464,10 @@ class DshPlugins:
         if action == "restart":
             return self._begin(action, "", self._restart)
         self._refuse_when_busy()
-        await self._ready_profile()
+        try:
+            await self._ready_profile()
+        except DshUnavailable as exc:
+            raise DshPluginError("dsh_plugin_busy", str(exc)) from exc
         if action == "remove":
             await asyncio.to_thread(self._removable, package)
             return self._begin(action, package, lambda operation: self._remove(operation, package))
@@ -530,10 +545,22 @@ class DshPlugins:
         part.result()
 
     async def stop_looking(self) -> None:
-        """End a dsh that is only asked what it loads: its program is about to be removed."""
+        """End a dsh that is only asked what it loads, and wait for one asked so otherwise: its program is about to go.
+
+        Called with dsh being removed (``changing``), so that no other is asked afterwards.
+        """
         if self._looking is not None and not self._looking.done():
             self._looking.cancel()
             await asyncio.wait({self._looking})
+        async with self._check_lock:
+            pass
+
+    async def _loads_now(self) -> _Loads:
+        """Return what dsh says it loads as things are; asked only when that is not known."""
+        state = await asyncio.to_thread(self.state)
+        if self._loads is not None and self._loads.of == state and self._loads.unanswered_at is None:
+            return self._loads
+        return await self._check()
 
     async def settled(self) -> None:
         """Wait until no operation is under way."""
@@ -561,6 +588,8 @@ class DshPlugins:
         await self._apply(operation)
 
     async def _enable(self, operation: Operation, name: str, source: str | None) -> None:
+        # Whether dsh started before: if not, that this keeps it from starting cannot be told.
+        before = await self._loads_now()
         # Noted first: the other way round, a host that ended in between
         # would leave dsh with a plugin nobody confirmed.
         await to_thread_through_cancellation(self._confirm, {name: source})
@@ -570,12 +599,13 @@ class DshPlugins:
         if loads.broken is not None and not switched:
             # It was on already: whatever keeps dsh from starting, it is not this.
             raise DshPluginError("dsh_plugin_breaks_dsh", f"dsh does not start with the plugins that are on: {loads.broken}")
-        if loads.broken is not None:
+        if loads.broken is not None and before.broken is None:
             await to_thread_through_cancellation(self._switch, name, False)
             await self._check()
             raise DshPluginError(
                 "dsh_plugin_breaks_dsh", f"dsh does not start with it, so it was switched off again: {loads.broken}"
             )
+        # (When dsh did not start before either, it stays as asked; what dsh says is shown with the plugins.)
         await self._apply(operation)
 
     async def _disable(self, operation: Operation, name: str) -> None:
@@ -691,21 +721,24 @@ class DshPlugins:
         delivered = await pnpm.fetch(root, tag, transport=self._transport, on_progress=progress)
         operation.phase = "packages"
         fetches, may_fetch = await asyncio.to_thread(_fetches, arguments)
+        online = fetches or may_fetch
         try:
-            registries = await pnpm.registries_for(
-                root, fetches=fetches or may_fetch, first=delivered, transport=self._transport
-            )
+            registries = await pnpm.registries_for(root, fetches=online, first=delivered, transport=self._transport)
         except DshPluginError:
             if fetches:
                 raise
-            registries = []
+            # None answers, and the directories may need none: as for a command that fetches nothing.
+            online = False
+            registries = await pnpm.registries_for(root, fetches=False, transport=self._transport)
+        # Whether dsh started before: if not, what this brings cannot be told to be what keeps it from it.
+        before = await self._loads_now() if confirmed or target is not None else None
         saved = await asyncio.to_thread(self._save)
         try:
-            output = await self._try_registries(root, arguments, registries, saved, fetches=fetches or may_fetch)
+            output = await self._try_registries(root, arguments, registries, saved, fetches=online)
             brought = await to_thread_through_cancellation(self._accept, saved, confirmed, target, named)
             operation.phase = "checking"
             loads = await self._check()
-            if loads.broken is not None and brought:
+            if loads.broken is not None and brought and (before is None or before.broken is None):
                 raise DshPluginError("dsh_plugin_breaks_dsh", f"dsh does not start with it: {loads.broken}")
         except BaseException:
             await self._undo(root, saved, [*named, *([target] if target is not None else [])])
@@ -897,8 +930,8 @@ class DshPlugins:
         word = given[0].lower() if given else ""
         if not word:
             return 1, "Say what to do: add <package>, remove <plugin>, or list."
-        if any(_DRIVE_RELATIVE.match(argument) for argument in given):
-            return 1, "Nothing was done: give a directory by its full path, with a slash after the drive."
+        if any(_UNPLACED.match(argument) for argument in given):
+            return 1, "Nothing was done: give a directory by its full path."
         if word in LISTING_COMMANDS:
             return 0, await asyncio.to_thread(self._listed)
         if self.busy:

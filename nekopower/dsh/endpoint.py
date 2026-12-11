@@ -425,7 +425,8 @@ class LocalEndpoint:
             return
         asked = parse_request(body)
         if asked is None:
-            await respond_json(send, 400, {"error": "the directory or an argument holds a line break"})
+            # Said to the command, which prints it: it is the task agent's to write the command otherwise.
+            await _answer_command(send, (1, "Nothing was done: the directory or an argument holds a line break."))
             return
         work = asyncio.ensure_future(self._plugin_command(*asked))
         gone = asyncio.ensure_future(_wait_disconnect(receive))
@@ -434,14 +435,21 @@ class LocalEndpoint:
             if not work.done():
                 # The command was given up: what it asked for is stopped with it, and undone.
                 return
-            answer = render_answer(*work.result())
+            answer = work.result()
         finally:
             gone.cancel()
             work.cancel()
             await asyncio.gather(work, gone, return_exceptions=True)
-        headers = [(b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(answer)).encode("ascii"))]
-        await send({"type": "http.response.start", "status": 200, "headers": headers})
-        await send({"type": "http.response.body", "body": answer})
+        await _answer_command(send, answer)
+
+
+async def _answer_command(send: Send, answer: tuple[int, str]) -> None:
+    """Answer ``neko-dsh-plugin`` with the exit code it is to end with and what it prints: always as a success
+    of the request, which is the only one the script prints the body of."""
+    body = render_answer(*answer)
+    headers = [(b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(body)).encode("ascii"))]
+    await send({"type": "http.response.start", "status": 200, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
 
 
 async def _close_listener(server: Any, task: "asyncio.Task[Any] | None") -> None:
