@@ -466,10 +466,21 @@ class KnowledgeService(
                     # The restart order below sorts by these; one damaged
                     # record must be skipped, not fail the whole start.
                     continue
-                if job.state in ACTIVE_JOB_STATES:
+                retry_export_recovery = (
+                    job.kind == "pack_export" and job.state == "failed"
+                    and job.reason == "process_interrupted" and bool(job.pending_export_id)
+                )
+                if job.state in ACTIVE_JOB_STATES or retry_export_recovery:
                     if job.kind == "pack_export":
-                        job.result = self._exports.recover_published_export(job)
-                        job.pending_export_id = ""
+                        try:
+                            job.result = self._exports.recover_published_export(job)
+                        except OSError as exc:
+                            # Keep the identity so a later start can retry the read.
+                            job.result = None
+                            logger.warning("[Knowledge] export recovery read failed job=%s (%s)",
+                                           job.job_id, type(exc).__name__)
+                        else:
+                            job.pending_export_id = ""
                         published = job.result is not None
                     else:
                         record = self._registry.packs.get(job.pack_id)
