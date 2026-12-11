@@ -684,8 +684,11 @@ class SharedPluginHost(PluginHostBase):
                 self._shutdown_task = abort_task
 
         teardown_pool = self._pool
-        if abort_task is not None and teardown_pool is not None:
-            teardown_pool._register_host_teardown_task(abort_task)
+        if abort_task is not None:
+            if teardown_pool is not None:
+                teardown_pool._register_host_teardown_task(abort_task)
+            else:
+                self._pool_manager._register_host_teardown_task(abort_task)
 
         self.comm_manager.reject_startup_results()
         self._revoke_model_gateway_access()
@@ -1140,8 +1143,11 @@ class SharedPluginHost(PluginHostBase):
                         self._shutdown_task = created_task
 
         teardown_pool = self._pool
-        if created_task is not None and teardown_pool is not None:
-            teardown_pool._register_host_teardown_task(created_task)
+        if created_task is not None:
+            if teardown_pool is not None:
+                teardown_pool._register_host_teardown_task(created_task)
+            else:
+                self._pool_manager._register_host_teardown_task(created_task)
 
         if join_task is not None:
             return await self._await_unload_task(join_task)
@@ -2239,8 +2245,14 @@ class SharedWorkerPool:
                     break
 
     def _track_pending_host_cleanup(self, host: SharedPluginHost) -> None:
+        handoff_to_manager = False
         with self._background_tasks_lock:
-            self._pending_cleanup_hosts.add(host)
+            if self._retired:
+                handoff_to_manager = True
+            else:
+                self._pending_cleanup_hosts.add(host)
+        if handoff_to_manager:
+            self._manager._track_pending_host_cleanup(host)
 
     def _clear_pending_host_cleanup(self, host: SharedPluginHost) -> None:
         with self._background_tasks_lock:
@@ -2249,9 +2261,16 @@ class SharedWorkerPool:
     def _register_host_teardown_task(self, task: asyncio.Task[Any]) -> None:
         if task.done():
             return
+        handoff_to_manager = False
         with self._background_tasks_lock:
-            self._background_tasks.add(task)
-            self._host_teardown_tasks.add(task)
+            if self._retired:
+                handoff_to_manager = True
+            else:
+                self._background_tasks.add(task)
+                self._host_teardown_tasks.add(task)
+        if handoff_to_manager:
+            self._manager._register_host_teardown_task(task)
+            return
 
         def _cleanup_done(done_task: asyncio.Task[Any]) -> None:
             with self._background_tasks_lock:
@@ -2269,6 +2288,9 @@ class SharedWorkerPool:
             try:
                 task_loop.call_soon_threadsafe(task.add_done_callback, _cleanup_done)
             except RuntimeError:
+                if task.done():
+                    _cleanup_done(task)
+            else:
                 if task.done():
                     _cleanup_done(task)
         elif task.done():
@@ -2991,21 +3013,24 @@ class SharedWorkerPool:
                         and not self._retiring
                         and self._shutdown_in_progress == 0
                     )
-                with self._background_tasks_lock:
-                    has_pending_teardown = (
-                        any(not t.done() for t in self._host_teardown_tasks)
-                        or bool(self._pending_cleanup_hosts)
-                    )
+                should_evict = False
                 if (
                     no_tenants
-                    and not has_pending_teardown
                     and self._active_unloads == 0
                     and self._active_unload_ops == 0
                     and not self.is_alive()
                     and self._control_transport is None
                     and not self._starting_worker
                 ):
-                    self._retired = True
+                    with self._background_tasks_lock:
+                        has_pending_teardown = (
+                            any(not t.done() for t in self._host_teardown_tasks)
+                            or bool(self._pending_cleanup_hosts)
+                        )
+                        if not has_pending_teardown:
+                            self._retired = True
+                            should_evict = True
+                if should_evict:
                     self._manager._evict_if_same(self.pool_id, self)
                 return "pool_policy_deleted"
             if (
@@ -4145,7 +4170,6 @@ class SharedWorkerPool:
                 for host in hosts_to_stop:
                     host._mark_locally_stopped()
                 await self._stop_worker_locked(timeout=timeout)
-            bg_settled = True
             running_loop = asyncio.get_running_loop()
             cur_task = asyncio.current_task()
             bg_deadline = running_loop.time() + min(max(0.2, float(timeout)), 2.0)
@@ -4162,8 +4186,6 @@ class SharedWorkerPool:
                 remaining_grace = bg_deadline - running_loop.time()
                 if remaining_grace <= 0:
                     cancellable_late = [t for t in pending_bg if t not in teardown_snapshot]
-                    if len(pending_bg) > len(cancellable_late):
-                        bg_settled = False
                     if cancellable_late:
                         late_waiters: list[asyncio.Future[Any]] = []
                         late_detaches: list[Callable[[], None]] = []
@@ -4188,8 +4210,6 @@ class SharedWorkerPool:
                         finally:
                             for detach in late_detaches:
                                 detach()
-                        if any(not task.done() for task in cancellable_late):
-                            bg_settled = False
                     break
                 waiter_to_task: dict[asyncio.Future[Any], asyncio.Task[Any]] = {}
                 foreign_detaches: list[Callable[[], None]] = []
@@ -4222,8 +4242,6 @@ class SharedWorkerPool:
                         cancellable_pairs = [
                             (w, t) for w, t in still_pending_pairs if t not in teardown_snapshot
                         ]
-                        if len(still_pending_pairs) > len(cancellable_pairs):
-                            bg_settled = False
                         if cancellable_pairs:
                             for _w, task in cancellable_pairs:
                                 if not task.done():
@@ -4239,8 +4257,6 @@ class SharedWorkerPool:
                             cancel_waiters = [w for w, _ in cancellable_pairs if not w.done()]
                             if cancel_waiters:
                                 await asyncio.wait(cancel_waiters, timeout=cancel_grace)
-                            if any(not task.done() for _, task in cancellable_pairs):
-                                bg_settled = False
                         break
                 finally:
                     for detach in foreign_detaches:
@@ -4263,34 +4279,43 @@ class SharedWorkerPool:
                     pending_cleanup_settled = False
                 if not pending_host._shutdown_completed:
                     pending_cleanup_settled = False
+            # Re-check any worker process retained after an initial stop timeout: if
+            # it exited during background/pending drain, clear the handle before final
+            # settlement; otherwise keep retaining it so settled remains False.
+            retained_proc = self._process
+            if retained_proc is not None and self._is_process_exited(retained_proc):
+                if self._process is retained_proc:
+                    self._process = None
+            # Evaluate final drain state and commit pool retirement atomically under
+            # _background_tasks_lock so cross-loop teardown / pending host registrations
+            # either block retirement here or observe _retired=True and hand off to
+            # SharedHostManager without being orphaned on an evicted pool.
             with self._background_tasks_lock:
                 done_tasks = [task for task in list(self._background_tasks) if task.done()]
                 for task in done_tasks:
                     self._background_tasks.discard(task)
                     self._host_teardown_tasks.discard(task)
-                if any(task is not cur_task and not task.done() for task in self._background_tasks):
-                    bg_settled = False
+                bg_settled = not any(
+                    task is not cur_task and not task.done()
+                    for task in self._background_tasks
+                )
                 if self._pending_cleanup_hosts:
                     pending_cleanup_settled = False
+                settled = bool(
+                    self._process is None
+                    and self._control_transport is None
+                    and not self._starting_worker
+                    and bg_settled
+                    and pending_cleanup_settled
+                )
+                if settled and retire:
+                    self._retired = True
             for task in done_tasks:
                 if not task.cancelled():
                     try:
                         task.exception()
                     except Exception:
                         pass
-            # Re-evaluate final worker and transport state after draining background
-            # retries and pending host cleanups: a background retry may have closed
-            # a control transport whose initial close returned False, while still
-            # returning False if the worker has not exited or transport stays open.
-            settled = bool(
-                self._process is None
-                and self._control_transport is None
-                and not self._starting_worker
-                and bg_settled
-                and pending_cleanup_settled
-            )
-            if settled and retire:
-                self._retired = True
             return settled
         finally:
             if shutdown_entered:
@@ -4417,7 +4442,74 @@ class SharedHostManager:
         self._pools: dict[str, SharedWorkerPool] = {}
         self._migration_handler: MigrationHandler | None = None
         self._recovery_tasks: set[asyncio.Task[Any]] = set()
+        self._host_teardown_tasks: set[asyncio.Task[Any]] = set()
         self._pending_cleanup_hosts: set[SharedPluginHost] = set()
+
+    def _register_host_teardown_task(self, task: asyncio.Task[Any]) -> None:
+        if task.done():
+            return
+        with self._lock:
+            self._host_teardown_tasks.add(task)
+
+        def _cleanup_done(done_task: asyncio.Task[Any]) -> None:
+            with self._lock:
+                self._host_teardown_tasks.discard(done_task)
+
+        task_loop = task.get_loop()
+        try:
+            running_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is task_loop:
+            task.add_done_callback(_cleanup_done)
+        elif not task_loop.is_closed():
+            try:
+                task_loop.call_soon_threadsafe(task.add_done_callback, _cleanup_done)
+            except RuntimeError:
+                if task.done():
+                    _cleanup_done(task)
+            else:
+                if task.done():
+                    _cleanup_done(task)
+        elif task.done():
+            _cleanup_done(task)
+
+    async def _drain_host_teardown_tasks(self, *, timeout: float) -> None:
+        """Wait for manager-tracked host teardown tasks without cancelling them."""
+        running_loop = asyncio.get_running_loop()
+        cur_task = asyncio.current_task()
+        deadline = running_loop.time() + min(max(0.2, float(timeout)), 2.0)
+        while True:
+            with self._lock:
+                snapshot = list(self._host_teardown_tasks)
+            pending = [
+                task for task in snapshot
+                if task is not cur_task and not task.done()
+            ]
+            if not pending:
+                break
+            remaining = deadline - running_loop.time()
+            if remaining <= 0:
+                break
+            waiter_to_task: dict[asyncio.Future[Any], asyncio.Task[Any]] = {}
+            foreign_detaches: list[Callable[[], None]] = []
+            try:
+                for task in pending:
+                    if task.get_loop() is running_loop:
+                        waiter_to_task[task] = task
+                    else:
+                        bridge, detach = SharedWorkerPool._observe_foreign_task_done(
+                            task,
+                            running_loop,
+                        )
+                        waiter_to_task[bridge] = task
+                        foreign_detaches.append(detach)
+                await asyncio.wait(list(waiter_to_task.keys()), timeout=remaining)
+            finally:
+                for detach in foreign_detaches:
+                    detach()
+            if any(not task.done() for task in pending):
+                break
 
     def _track_pending_host_cleanup(self, host: SharedPluginHost) -> None:
         with self._lock:
@@ -4713,8 +4805,36 @@ class SharedHostManager:
                     len(unsettled_names),
                     ", ".join(sorted(unsettled_names)),
                 )
+        await self._drain_host_teardown_tasks(timeout=timeout)
         if not await self.retry_pending_host_cleanups(timeout=min(max(0.2, float(timeout)), 2.0)):
             all_settled = False
+        cur_task = asyncio.current_task()
+        with self._lock:
+            done_teardowns = [
+                task for task in list(self._host_teardown_tasks) if task.done()
+            ]
+            for task in done_teardowns:
+                self._host_teardown_tasks.discard(task)
+            unsettled_teardowns = [
+                task.get_name()
+                for task in self._host_teardown_tasks
+                if task is not cur_task and not task.done()
+            ]
+            if self._pending_cleanup_hosts:
+                all_settled = False
+        for task in done_teardowns:
+            if not task.cancelled():
+                try:
+                    task.exception()
+                except Exception:
+                    pass
+        if unsettled_teardowns:
+            all_settled = False
+            logger.warning(
+                "SharedHostManager.shutdown_all() left {} unsettled host teardown task(s): {}",
+                len(unsettled_teardowns),
+                ", ".join(sorted(unsettled_teardowns)),
+            )
         return all_settled
 
     def clear_inherited_references_after_fork(self) -> None:
@@ -4723,6 +4843,7 @@ class SharedHostManager:
         pools = list(self._pools.values())
         self._pools.clear()
         self._recovery_tasks.clear()
+        self._host_teardown_tasks.clear()
         self._pending_cleanup_hosts.clear()
         self._migration_handler = None
         for pool in pools:
@@ -4740,6 +4861,7 @@ class SharedHostManager:
         with self._lock:
             self._pools.clear()
             self._recovery_tasks.clear()
+            self._host_teardown_tasks.clear()
             self._pending_cleanup_hosts.clear()
             self._migration_handler = None
 

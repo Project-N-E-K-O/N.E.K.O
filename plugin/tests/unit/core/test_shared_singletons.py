@@ -8907,18 +8907,33 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         proc_sr = _GenProc(alive=False)
         ctrl_sr = HostTransport()
         orig_sr_dl_close = ctrl_sr._dl_sock.close
+        orig_sr_sleep = asyncio.sleep
         sr_close_calls = 0
         sr_first_failed = asyncio.Event()
+        sr_explicit_failed = asyncio.Event()
+        sr_close_callers: list[str] = []
+        sr_bg_task_name = f"shared-exited-cleanup:{pool_sr.pool_id}"
+
+        async def _sync_sr_sleep(delay: float, result: Any = None) -> Any:
+            cur = asyncio.current_task()
+            if cur is not None and cur.get_name() == sr_bg_task_name and delay > 0.0:
+                await asyncio.wait_for(sr_explicit_failed.wait(), timeout=2.0)
+                return result
+            return await orig_sr_sleep(delay, result=result)
 
         def _flaky_sr_dl_close(linger: int | None = None) -> None:
             nonlocal sr_close_calls
             sr_close_calls += 1
-            if sr_close_calls <= 2:
-                # Call 1: background retry attempt 1 fails -> sleeps 0.05s;
-                # Call 2: explicit pool.shutdown() initial _stop_worker_locked() fails;
-                # Call 3: background retry attempt 2 succeeds during pool.shutdown() drain!
-                if sr_close_calls == 1:
-                    sr_first_failed.set()
+            cur = asyncio.current_task()
+            sr_close_callers.append(cur.get_name() if cur is not None else "")
+            if sr_close_calls == 1:
+                # Call 1: background retry attempt 1 fails -> pauses on sr_explicit_failed.
+                sr_first_failed.set()
+                raise RuntimeError("transient close error before explicit shutdown")
+            if sr_close_calls == 2:
+                # Call 2: explicit pool.shutdown() initial _stop_worker_locked() fails ->
+                # releases background retry attempt 2 to succeed during shutdown drain.
+                sr_explicit_failed.set()
                 raise RuntimeError("transient close error before retry succeeds")
             orig_sr_dl_close(linger=linger)
 
@@ -8927,6 +8942,7 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         pool_sr._control_transport = ctrl_sr
         try:
             with monkeypatch.context() as mp:
+                mp.setattr(asyncio, "sleep", _sync_sr_sleep)
                 mp.setattr(ctrl_sr._dl_sock, "close", _flaky_sr_dl_close)
                 try:
                     pool_sr.schedule_exited_worker_cleanup(expected_proc=proc_sr, expected_gen=1)
@@ -8934,11 +8950,15 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                     settled_sr = await pool_sr.shutdown(timeout=1.0, retire=True)
                     assert settled_sr is True
                     assert sr_close_calls == 3
+                    assert sr_close_callers[0] == sr_bg_task_name
+                    assert sr_close_callers[1] != sr_bg_task_name
+                    assert sr_close_callers[2] == sr_bg_task_name
                     assert pool_sr._retired is True
                     assert pool_sr._process is None
                     assert pool_sr._control_transport is None
                     assert ctrl_sr._resources_closed is True
                 finally:
+                    sr_explicit_failed.set()
                     await _reap_pool_bg(pool_sr)
         finally:
             pool_sr._process = None
@@ -8972,6 +8992,239 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             pool_su._process = None
             pool_su._control_transport = None
             ctrl_su.close()
+
+        # 10j. Final shutdown settlement re-checks retained worker exit status, computes
+        #      bg_settled from post-cancel-grace task state (without cancelling protected
+        #      teardown tasks), and commits pool._retired atomically with cross-loop
+        #      teardown/pending-cleanup registration (handing off to SharedHostManager
+        #      once retired so work is never orphaned on an evicted pool).
+        store.create_pool(pool_id="r14_retained_exit_pool", max_plugins=4)
+        pool_re = mgr.get_or_create_pool("r14_retained_exit_pool")
+        proc_re = _GenProc(alive=True)
+        pool_re._worker_gen = 1
+        pool_re._process = proc_re
+        re_stop_returned = asyncio.Event()
+
+        def _re_stop_timeout(_proc: Any, _timeout: float) -> bool:
+            # Simulate join/terminate timeout leaving proc_re alive during _stop_worker_locked().
+            return False
+
+        async def _re_exit_during_drain() -> None:
+            await asyncio.wait_for(re_stop_returned.wait(), timeout=2.0)
+            proc_re.alive = False
+
+        orig_re_stop_worker = pool_re._stop_worker_locked
+
+        async def _wrapped_re_stop_worker(*, timeout: float) -> bool:
+            res = await orig_re_stop_worker(timeout=timeout)
+            re_stop_returned.set()
+            return res
+
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(pool_re, "_terminate_process_sync", _re_stop_timeout)
+                mp.setattr(pool_re, "_stop_worker_locked", _wrapped_re_stop_worker)
+                try:
+                    pool_re._spawn_background_task(
+                        _re_exit_during_drain(),
+                        name="r14-re-exit-during-drain",
+                    )
+                    settled_re = await pool_re.shutdown(timeout=1.0, retire=True)
+                    assert settled_re is True
+                    assert pool_re._process is None
+                    assert pool_re._control_transport is None
+                    assert pool_re._retired is True
+                finally:
+                    re_stop_returned.set()
+                    await _reap_pool_bg(pool_re)
+        finally:
+            pool_re._process = None
+            pool_re._control_transport = None
+
+        # A retained worker that remains alive past drain must stay retained and unsettled.
+        store.create_pool(pool_id="r14_retained_alive_pool", max_plugins=4)
+        pool_ra = mgr.get_or_create_pool("r14_retained_alive_pool")
+        proc_ra = _GenProc(alive=True)
+        pool_ra._worker_gen = 1
+        pool_ra._process = proc_ra
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(pool_ra, "_terminate_process_sync", lambda _p, _t: False)
+                settled_ra = await pool_ra.shutdown(timeout=0.25, retire=True)
+                assert settled_ra is False
+                assert pool_ra._process is proc_ra
+                assert pool_ra._retired is False
+        finally:
+            pool_ra._process = None
+            pool_ra._control_transport = None
+
+        # Protected teardown finishing during cancellable task's cancel_grace still settles
+        # the pool (without ever cancelling the protected teardown task).
+        store.create_pool(pool_id="r14_bg_teardown_grace_pool", max_plugins=4)
+        pool_bg = mgr.get_or_create_pool("r14_bg_teardown_grace_pool")
+        bg_release_td = asyncio.Event()
+        bg_td_cancelled = False
+        bg_td_finished = asyncio.Event()
+
+        async def _protected_td_body() -> None:
+            nonlocal bg_td_cancelled
+            try:
+                await bg_release_td.wait()
+                bg_td_finished.set()
+            except asyncio.CancelledError:
+                bg_td_cancelled = True
+                raise
+
+        async def _cancellable_triggers_td() -> None:
+            try:
+                await asyncio.sleep(60.0)
+            except asyncio.CancelledError:
+                # Release protected teardown during cancel_grace and wait until it completes
+                # before exiting this cancelled background task.
+                bg_release_td.set()
+                await asyncio.wait_for(bg_td_finished.wait(), timeout=1.0)
+                return
+
+        bg_td_task = asyncio.create_task(_protected_td_body(), name="r14-bg-protected-td")
+        try:
+            pool_bg._register_host_teardown_task(bg_td_task)
+            pool_bg._spawn_background_task(
+                _cancellable_triggers_td(),
+                name="r14-bg-cancellable-helper",
+            )
+            settled_bg = await pool_bg.shutdown(timeout=0.25, retire=True)
+            assert bg_td_cancelled is False
+            assert bg_td_task.done() is True
+            assert settled_bg is True
+            assert pool_bg._retired is True
+        finally:
+            bg_release_td.set()
+            if not bg_td_task.done():
+                bg_td_task.cancel()
+            await asyncio.gather(bg_td_task, return_exceptions=True)
+            await _reap_pool_bg(pool_bg)
+
+        # Cross-loop teardown/pending registration racing with pool retirement:
+        # (a) registering before retirement commits keeps the pool unretired & un-evicted;
+        # (b) registering after retirement hands off to SharedHostManager so shutdown_all()
+        #     tracks and drains the foreign-loop teardown + pending host without orphaning.
+        mgr_ho = SharedHostManager(policy_store=store)
+        store.create_pool(pool_id="r14_retire_handoff_pool", max_plugins=4)
+        pool_pre = mgr_ho.get_or_create_pool("r14_retire_handoff_pool")
+        pre_td_release = asyncio.Event()
+        pre_td_cancelled = False
+
+        async def _pre_retire_td() -> None:
+            nonlocal pre_td_cancelled
+            try:
+                await pre_td_release.wait()
+            except asyncio.CancelledError:
+                pre_td_cancelled = True
+                raise
+
+        pre_td_task = asyncio.create_task(_pre_retire_td(), name="r14-pre-retire-td")
+        foreign_loop = asyncio.new_event_loop()
+        foreign_started = threading.Event()
+        foreign_thread = threading.Thread(
+            target=lambda: (foreign_started.set(), foreign_loop.run_forever()),
+            daemon=True,
+        )
+        foreign_thread.start()
+        assert foreign_started.wait(timeout=2.0)
+        foreign_release_cf: concurrent.futures.Future[asyncio.Event] = (
+            asyncio.run_coroutine_threadsafe(
+                asyncio.sleep(0, result=None),
+                foreign_loop,
+            )
+        )
+        foreign_release_cf.result(timeout=2.0)
+
+        async def _make_foreign_teardown() -> tuple[asyncio.Event, asyncio.Task[Any], list[bool]]:
+            ev = asyncio.Event()
+            cancelled_flag = [False]
+
+            async def _body() -> None:
+                try:
+                    await ev.wait()
+                except asyncio.CancelledError:
+                    cancelled_flag[0] = True
+                    raise
+
+            t = asyncio.create_task(_body(), name="r14-foreign-late-teardown")
+            return ev, t, cancelled_flag
+
+        foreign_ev, foreign_td_task, foreign_td_cancelled = asyncio.run_coroutine_threadsafe(
+            _make_foreign_teardown(),
+            foreign_loop,
+        ).result(timeout=2.0)
+
+        late_host = SharedPluginHost(
+            "r14_late_handoff_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_retire_handoff_pool",
+            pool_manager=mgr_ho,
+        )
+        late_host._pool = pool_pre
+        try:
+            # (a) Before retirement commits: teardown on pool_pre blocks retirement & eviction.
+            pool_pre._register_host_teardown_task(pre_td_task)
+            assert await mgr_ho.shutdown_all(timeout=0.25) is False
+            assert pre_td_cancelled is False
+            assert pool_pre._retired is False
+            assert mgr_ho.get_pool("r14_retire_handoff_pool") is pool_pre
+
+            pre_td_release.set()
+            await asyncio.wait_for(pre_td_task, timeout=1.0)
+            assert await mgr_ho.shutdown_all(timeout=0.5) is True
+            assert pool_pre._retired is True
+            assert mgr_ho.get_pool("r14_retire_handoff_pool") is None
+
+            # (b) After retirement commits: late cross-loop teardown + pending cleanup hand
+            #     off directly to mgr_ho instead of being orphaned on evicted pool_pre.
+            pool_pre._register_host_teardown_task(foreign_td_task)
+            pool_pre._track_pending_host_cleanup(late_host)
+            assert pool_pre._background_tasks == set()
+            assert pool_pre._host_teardown_tasks == set()
+            assert pool_pre._pending_cleanup_hosts == set()
+            assert foreign_td_task in mgr_ho._host_teardown_tasks
+            assert late_host in mgr_ho._pending_cleanup_hosts
+
+            with monkeypatch.context() as mp:
+                mp.setattr(late_host.comm_manager, "shutdown", AsyncMock())
+                # While foreign-loop teardown is still in flight, shutdown_all() returns False
+                # and does not cancel the protected teardown task.
+                assert await mgr_ho.shutdown_all(timeout=0.25) is False
+                assert foreign_td_cancelled[0] is False
+                assert not foreign_td_task.done()
+
+                # Release foreign teardown: next shutdown_all() drains it and settles cleanly.
+                foreign_loop.call_soon_threadsafe(foreign_ev.set)
+                assert await mgr_ho.shutdown_all(timeout=1.0) is True
+                assert foreign_td_cancelled[0] is False
+                assert foreign_td_task.done() is True
+                assert late_host._shutdown_completed is True
+                assert mgr_ho._host_teardown_tasks == set()
+                assert mgr_ho._pending_cleanup_hosts == set()
+        finally:
+            pre_td_release.set()
+            if not pre_td_task.done():
+                pre_td_task.cancel()
+            await asyncio.gather(pre_td_task, return_exceptions=True)
+            foreign_loop.call_soon_threadsafe(foreign_ev.set)
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    asyncio.wait_for(asyncio.shield(foreign_td_task), timeout=1.0),
+                    foreign_loop,
+                ).result(timeout=2.0)
+            except Exception:
+                pass
+            foreign_loop.call_soon_threadsafe(foreign_loop.stop)
+            foreign_thread.join(timeout=2.0)
+            if not foreign_loop.is_closed():
+                foreign_loop.close()
+            late_host.transport.close()
+            await _reap_pool_bg(pool_pre)
     finally:
         pool_gp._tenants.clear()
         pool_gp._pending_admissions.clear()
