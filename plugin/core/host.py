@@ -667,14 +667,23 @@ class PluginHostBase:
         *,
         fail_closed: bool,
         commit_state: bool = True,
+        initialize_runtime_config: bool = True,
     ) -> tuple[dict[str, Any], int, str | None] | None:
         """Resolve the initial Host-SSoT effective config snapshot under the per-plugin lock."""
         from plugin.core.config_locking import get_plugin_update_lock
-        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+        from plugin.server.infrastructure.config_resolver import (
+            read_plugin_config_from_path,
+            resolve_plugin_config_from_path,
+        )
 
+        resolver_fn = (
+            resolve_plugin_config_from_path
+            if initialize_runtime_config
+            else read_plugin_config_from_path
+        )
         try:
             with get_plugin_update_lock(self.plugin_id):
-                resolved = resolve_plugin_config_from_path(
+                resolved = resolver_fn(
                     self.plugin_id,
                     config_path=Path(self.config_path),
                     include_effective_config=True,

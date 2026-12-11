@@ -215,6 +215,7 @@ def read_plugin_config_from_path(
     base_config: dict[str, object] | None = None,
     include_effective_config: bool = True,
     validate_schema: bool = True,
+    strict_profile_read: bool = False,
     read_cache: PathResolutionCache | None = None,
 ) -> dict[str, object]:
     """Resolve discovery configuration without initializing runtime files."""
@@ -265,6 +266,7 @@ def read_plugin_config_from_path(
                 validate_schema=validate_schema,
                 last_modified=modified,
                 read_cache=read_cache,
+                strict_profile_read=strict_profile_read,
             )
 
 

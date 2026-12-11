@@ -1070,7 +1070,8 @@ async def test_startup_cancel_before_ready_cross_loop_and_deadline_enforcement(
             await host2.start(startup_timeout=0.12)
         assert ensure_called is True
         assert isinstance(exc_info.value.__cause__, TimeoutError)
-        assert "startup deadline expired" in str(exc_info.value)
+        assert "startup timed out after" in str(exc_info.value)
+        assert "startup deadline expired" in str(exc_info.value.__cause__)
         assert "LOAD_PLUGIN" not in sent_commands
         assert host2._remote_load_dispatched is False
         assert "c2" not in pool._tenants
@@ -10047,12 +10048,28 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             host_hs_ok.transport.close()
 
         # (a4c) Startup config snapshot read respects startup_timeout deadline without
-        #       blocking on a held plugin config lock and without mutating host state
-        #       when the worker finishes late.
+        #       blocking on a held plugin config lock, reports lifecycle-recognized startup
+        #       timeout (504) while preserving stage detail in __cause__, does not mutate
+        #       host state or initialize runtime config files on disk when finishing late,
+        #       keeps ordinary config parse errors as non-timeout startup failures, and
+        #       still succeeds in-budget when no runtime config exists on disk yet.
+        from plugin.core.plugin_layout import resolve_plugin_layout
+        from plugin.server.application.plugins.lifecycle_service import _is_startup_timeout_error
+
+        snap_dir = tmp_path / "r14_snap_fresh_plug"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        snap_manifest = snap_dir / "plugin.toml"
+        snap_manifest.write_text(
+            '[plugin]\nid = "r14_snap_timeout_plug"\nname = "r14_snap"\nentry = "x:Y"\n',
+            encoding="utf-8",
+        )
+        snap_layout = resolve_plugin_layout("r14_snap_timeout_plug", snap_dir)
+        assert not snap_layout.config_path.exists()
+
         host_snap_to = SharedPluginHost(
             "r14_snap_timeout_plug",
             "x:Y",
-            cfg,
+            snap_manifest,
             pool_id="r14_fp_abort_pool",
             pool_manager=mgr_fp_can,
         )
@@ -10060,6 +10077,7 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         snap_lock_release = threading.Event()
         snap_entered = threading.Event()
         snap_exited = threading.Event()
+        snap_results: list[tuple[bool, Any]] = []
         orig_snap_fn = host_snap_to._prepare_startup_config_snapshot
 
         def _hold_snap_update_lock() -> None:
@@ -10070,13 +10088,32 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         def _wrapped_snap_fn() -> tuple[dict[str, Any], int, str | None]:
             snap_entered.set()
             try:
-                return orig_snap_fn()
+                res = orig_snap_fn()
+                snap_results.append((True, res))
+                return res
+            except BaseException as exc:
+                snap_results.append((False, exc))
+                raise
             finally:
                 snap_exited.set()
 
         snap_lock_thread = threading.Thread(target=_hold_snap_update_lock, daemon=True)
         snap_lock_started = False
         snap_start_task: asyncio.Task[Any] | None = None
+        host_snap_err = SharedPluginHost(
+            "r14_snap_parse_err_plug",
+            "x:Y",
+            snap_manifest,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_can,
+        )
+        host_snap_ok = SharedPluginHost(
+            "r14_snap_ok_plug",
+            "x:Y",
+            snap_manifest,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_can,
+        )
         try:
             snap_lock_thread.start()
             snap_lock_started = True
@@ -10092,15 +10129,56 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 )
                 assert await asyncio.to_thread(snap_entered.wait, 2.0)
                 t_snap0 = time.monotonic()
-                with pytest.raises(PluginLifecycleError, match="startup deadline expired"):
+                with pytest.raises(PluginLifecycleError) as snap_exc:
                     await asyncio.wait_for(snap_start_task, timeout=2.0)
                 assert (time.monotonic() - t_snap0) < 1.5
+                assert _is_startup_timeout_error(snap_exc.value) is True
+                assert isinstance(snap_exc.value.__cause__, TimeoutError)
+                assert "reading startup config snapshot" in str(snap_exc.value.__cause__)
                 assert host_snap_to._local_resources_cleaned is True
+                assert not snap_layout.config_path.exists()
             snap_lock_release.set()
             await asyncio.to_thread(snap_lock_thread.join, 2.0)
             assert await asyncio.to_thread(snap_exited.wait, 2.0)
-            # Worker never mutates _config_rev when startup timed out before commit.
+            # Confirm the late snapshot thread actually succeeded (did not fail before assignment),
+            # left host._config_rev untouched, and did not create a runtime config file on disk.
+            assert len(snap_results) == 1 and snap_results[0][0] is True
             assert host_snap_to._config_rev == 0
+            assert not snap_layout.config_path.exists()
+
+            # Ordinary config parse failure remains non-timeout PLUGIN_START_FAILED (not 504).
+            with monkeypatch.context() as mp:
+                mp.setattr(host_snap_err.comm_manager, "start", AsyncMock())
+                mp.setattr(host_snap_err.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_snap_err.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(
+                    host_snap_err,
+                    "_prepare_startup_config_snapshot",
+                    MagicMock(side_effect=ValueError("invalid plugin config syntax")),
+                )
+                with pytest.raises(PluginLifecycleError, match="invalid plugin config syntax") as parse_exc:
+                    await asyncio.wait_for(host_snap_err.start(startup_timeout=2.0), timeout=2.0)
+                assert _is_startup_timeout_error(parse_exc.value) is False
+
+            # In-budget startup still succeeds cleanly when no runtime config exists on disk yet.
+            pool_snap_ok = mgr_fp_can.get_or_create_pool("r14_fp_abort_pool")
+            with monkeypatch.context() as mp:
+                mp.setattr(host_snap_ok.comm_manager, "start", AsyncMock())
+                mp.setattr(host_snap_ok.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_snap_ok.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(
+                    host_snap_ok.comm_manager,
+                    "wait_for_startup",
+                    AsyncMock(return_value={"status": "ready"}),
+                )
+                mp.setattr(host_snap_ok, "_tenant_is_alive", lambda: not host_snap_ok._stopped)
+                mp.setattr(pool_snap_ok, "load_tenant", AsyncMock(return_value={"success": True}))
+                res_snap_ok = await asyncio.wait_for(
+                    host_snap_ok.start(startup_timeout=2.0),
+                    timeout=2.0,
+                )
+                assert isinstance(res_snap_ok, dict) and res_snap_ok.get("status") == "ready"
+                assert host_snap_ok._config_rev == 1
         finally:
             snap_lock_release.set()
             if snap_start_task is not None and not snap_start_task.done():
@@ -10108,7 +10186,162 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 await asyncio.gather(snap_start_task, return_exceptions=True)
             if snap_lock_started and snap_lock_thread.is_alive():
                 snap_lock_thread.join(timeout=2.0)
-            host_snap_to.transport.close()
+            for h_sn in (host_snap_to, host_snap_err, host_snap_ok):
+                _plugin_state.remove_downlink_sender(
+                    h_sn.plugin_id,
+                    expected_sender=h_sn.comm_manager.send_plugin_response,
+                    host_instance_id=h_sn._host_instance_id,
+                )
+                h_sn.transport.close()
+
+        # (a4d) Cold-pool _pool_policy() initial read obeys tenant startup deadline and
+        #       releases the pool lock on timeout; post-WORKER_READY policy reconciliation
+        #       runs off the startup critical path without blocking startup or holding the
+        #       pool lock, and still pushes/retains retryable policy updates when drift occurs.
+        mgr_cold_pol = SharedHostManager(policy_store=store)
+        store.create_pool(pool_id="r14_cold_pol_pool", max_plugins=4, watchdog_sensitivity="standard")
+        pool_cp = mgr_cold_pol.get_or_create_pool("r14_cold_pol_pool")
+        host_cp_to = SharedPluginHost(
+            "r14_cold_pol_to_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_cold_pol_pool",
+            pool_manager=mgr_cold_pol,
+        )
+        cp_pol_entered = threading.Event()
+        cp_pol_release = threading.Event()
+        orig_cp_policy = pool_cp._pool_policy
+
+        def _slow_cold_policy() -> Any:
+            cp_pol_entered.set()
+            cp_pol_release.wait(timeout=3.0)
+            return orig_cp_policy()
+
+        cp_to_task: asyncio.Task[Any] | None = None
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(pool_cp, "_pool_policy", _slow_cold_policy)
+                mp.setattr(host_cp_to.comm_manager, "start", AsyncMock())
+                mp.setattr(host_cp_to.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_cp_to.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(host_cp_to, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp-cp"))
+                cp_to_task = asyncio.create_task(
+                    host_cp_to.start(startup_timeout=0.15),
+                    name="r14-cold-pol-timeout",
+                )
+                assert await asyncio.to_thread(cp_pol_entered.wait, 2.0)
+                t_cp0 = time.monotonic()
+                with pytest.raises(PluginLifecycleError) as cp_exc:
+                    await asyncio.wait_for(cp_to_task, timeout=2.0)
+                assert (time.monotonic() - t_cp0) < 1.5
+                assert _is_startup_timeout_error(cp_exc.value) is True
+                assert isinstance(cp_exc.value.__cause__, TimeoutError)
+                assert "reading pool policy" in str(cp_exc.value.__cause__)
+                # Pool lock must already be released on timeout.
+                assert not pool_cp._get_lock().locked()
+                assert pool_cp._starting_worker is False
+        finally:
+            cp_pol_release.set()
+            if cp_to_task is not None and not cp_to_task.done():
+                cp_to_task.cancel()
+                await asyncio.gather(cp_to_task, return_exceptions=True)
+            _plugin_state.remove_downlink_sender(
+                host_cp_to.plugin_id,
+                expected_sender=host_cp_to.comm_manager.send_plugin_response,
+                host_instance_id=host_cp_to._host_instance_id,
+            )
+            host_cp_to.transport.close()
+            await _reap_pool_bg(pool_cp)
+
+        # Post-WORKER_READY policy reconciliation runs off-critical-path and remains retryable.
+        from plugin.server.infrastructure.tenant_policy import PoolPolicy as _R14PoolPolicy
+
+        store.create_pool(pool_id="r14_reconcile_pool", max_plugins=4, watchdog_sensitivity="standard")
+        pool_rec = mgr_cold_pol.get_or_create_pool("r14_reconcile_pool")
+        rec_pol_calls = 0
+        rec_second_entered = threading.Event()
+        rec_second_release = threading.Event()
+        rec_push_seen: list[str] = []
+
+        def _pol_drift_on_second() -> Any:
+            nonlocal rec_pol_calls
+            rec_pol_calls += 1
+            if rec_pol_calls == 1:
+                return _R14PoolPolicy(pool_id="r14_reconcile_pool", watchdog_sensitivity="standard")
+            rec_second_entered.set()
+            rec_second_release.wait(timeout=3.0)
+            return _R14PoolPolicy(pool_id="r14_reconcile_pool", watchdog_sensitivity="strict")
+
+        class _FakeReadyProc:
+            pid = 424242
+            exitcode = None
+
+            def is_alive(self) -> bool:
+                return True
+
+        fake_ready_proc = _FakeReadyProc()
+
+        class _FakeCtx:
+            @staticmethod
+            def Event() -> threading.Event:
+                return threading.Event()
+
+            @staticmethod
+            def Process(*_a: Any, **_kw: Any) -> _FakeReadyProc:
+                return fake_ready_proc
+
+        import plugin.core.shared_host as sh_mod
+
+        def _instant_proc_start(_proc: Any, **_kw: Any) -> None:
+            fut = pool_rec._pending_control.get(sh_mod.WORKER_READY_REQ_ID)
+            if fut is not None and not fut.done():
+                pool_rec._owner_loop.call_soon_threadsafe(fut.set_result, {"success": True})
+
+        async def _fake_send_rec(cmd_type: str, payload: dict[str, Any], *, timeout: float = 3.0) -> dict[str, Any]:
+            del timeout
+            if cmd_type == "SET_WATCHDOG_CONFIG":
+                rec_push_seen.append(str(payload.get("severe_block_ms")))
+                raise RuntimeError("simulated transient push error")
+            return {"success": True}
+
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(pool_rec, "_pool_policy", _pol_drift_on_second)
+                mp.setattr(pool_rec, "_consume_control_uplink", AsyncMock())
+                mp.setattr(pool_rec, "_monitor_worker_process", AsyncMock())
+                mp.setattr(pool_rec, "_send_control_request", _fake_send_rec)
+                mp.setattr(sh_mod, "multiprocessing", _FakeCtx)
+                mp.setattr(sh_mod.process_creation, "start", _instant_proc_start)
+                # _ensure_worker_started_locked must complete immediately without waiting for
+                # the blocked second _pool_policy() call.
+                t_rec0 = time.monotonic()
+                async with pool_rec._get_lock():
+                    await asyncio.wait_for(
+                        pool_rec._ensure_worker_started_locked(timeout=0.5),
+                        timeout=2.0,
+                    )
+                assert (time.monotonic() - t_rec0) < 1.0
+                assert not pool_rec._get_lock().locked()
+                assert await asyncio.to_thread(rec_second_entered.wait, 2.0)
+                rec_second_release.set()
+                # Wait for background reconcile task to finish and verify retryable pending sync.
+                reconcile_tasks = [
+                    t for t in list(pool_rec._background_tasks)
+                    if "shared-policy-reconcile" in t.get_name()
+                ]
+                if reconcile_tasks:
+                    await asyncio.wait_for(asyncio.gather(*reconcile_tasks), timeout=2.0)
+                assert len(rec_push_seen) == 1
+                assert pool_rec._pending_policy_sync is True
+                assert pool_rec._pending_policy is not None
+                assert pool_rec._pending_policy[1].watchdog_sensitivity == "strict"
+        finally:
+            rec_second_release.set()
+            pool_rec._process = None
+            if pool_rec._control_transport is not None:
+                pool_rec._control_transport.close()
+                pool_rec._control_transport = None
+            await _reap_pool_bg(pool_rec)
 
         # Late completion past absolute deadline (even if loop timer has not fired yet)
         # vs in-budget completion.
