@@ -744,10 +744,20 @@ def test_preview_timeout_zero_preserves_infinite_and_managed_meta_keys_include_a
     with state.acquire_plugins_write_lock():
         state.plugins["inf_lazy"] = {
             "id": "inf_lazy",
-            "entries_preview": [{"id": "long_job", "timeout": 0}],
+            "entries_preview": [
+                {"id": "long_job", "timeout": 0},
+                {"id": "meta_job", "timeout": None, "metadata": {"timeout": 600}},
+                {"id": "extra_job", "timeout": None, "extra": {"timeout": 450}, "metadata": {"timeout": 600}},
+                {"id": "meta_inf", "metadata": {"timeout": 0}},
+                {"id": "bool_job", "timeout": True, "metadata": {"timeout": False}},
+            ],
         }
     try:
         assert trigger_service.resolve_entry_execution_timeout("inf_lazy", "long_job", 30.0) is None
+        assert trigger_service.resolve_entry_execution_timeout("inf_lazy", "meta_job", 300.0) == 600.0
+        assert trigger_service.resolve_entry_execution_timeout("inf_lazy", "extra_job", 300.0) == 450.0
+        assert trigger_service.resolve_entry_execution_timeout("inf_lazy", "meta_inf", 300.0) is None
+        assert trigger_service.resolve_entry_execution_timeout("inf_lazy", "bool_job", 300.0) == 300.0
     finally:
         with state.acquire_plugins_write_lock():
             state.plugins.pop("inf_lazy", None)
@@ -1489,9 +1499,15 @@ async def test_wake_at_transient_failure_retries_with_backoff_and_scan_truncatio
     ok_dep = PluginDependency(entry="refresh_provider:ping", untested=">=1.0.0")
     bad_ver_dep = PluginDependency(entry="refresh_provider:ping", untested=">=2.0.0")
     missing_entry_dep = PluginDependency(entry="refresh_provider:other", untested=">=1.0.0")
+    providers_override_dep = PluginDependency(
+        providers=["missing_provider"],
+        entry="refresh_provider:ping",
+        untested=">=1.0.0",
+    )
     assert service.is_dependency_satisfiable_by_standby_sync("refresh_consumer", ok_dep) is True
     assert service.is_dependency_satisfiable_by_standby_sync("refresh_consumer", bad_ver_dep) is False
     assert service.is_dependency_satisfiable_by_standby_sync("refresh_consumer", missing_entry_dep) is False
+    assert service.is_dependency_satisfiable_by_standby_sync("refresh_consumer", providers_override_dep) is False
 
     # Canceling a scheduled wake while a due wake attempt is in flight must
     # suppress transient-error retry rescheduling.

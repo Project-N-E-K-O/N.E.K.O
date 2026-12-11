@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
@@ -356,6 +357,15 @@ def _resolve_host(
     return host_obj, None
 
 
+def _preview_timeout_mapping(mapping: object) -> dict[str, object] | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    raw_timeout = mapping.get("timeout")
+    if isinstance(raw_timeout, bool):
+        return None
+    return {"timeout": raw_timeout}
+
+
 def resolve_entry_execution_timeout(
     plugin_id: str,
     entry_id: str,
@@ -392,9 +402,13 @@ def resolve_entry_execution_timeout(
                 for item in preview:
                     if not isinstance(item, Mapping) or item.get("id") != entry_id:
                         continue
-                    raw_t = item.get("timeout")
-                    if raw_t is not None and isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool):
-                        resolved_timeout = None if raw_t <= 0 else float(raw_t)
+                    raw_direct = item.get("timeout")
+                    preview_meta = SimpleNamespace(
+                        timeout=None if isinstance(raw_direct, bool) else raw_direct,
+                        extra=_preview_timeout_mapping(item.get("extra")),
+                        metadata=_preview_timeout_mapping(item.get("metadata")),
+                    )
+                    resolved_timeout = resolve_entry_timeout(preview_meta, resolved_timeout)
                     break
     except (
         RuntimeError,

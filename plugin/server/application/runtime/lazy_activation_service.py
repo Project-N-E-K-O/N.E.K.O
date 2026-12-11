@@ -1077,6 +1077,8 @@ class LazyActivationService:
         dep_obj = _coerce_plugin_dependency(dependency)
         if dep_obj is None or dep_obj.conflicts is True:
             return False
+        if dep_obj.providers or dep_obj.custom_event:
+            return False
         if not dep_obj.entry:
             return False
         entry_ref = str(dep_obj.entry).strip()
