@@ -36,13 +36,13 @@ it('accepts only the opaque editor frame and its own token/request, and releases
   expect(callbacks.onRegions).toHaveBeenLastCalledWith([{ x: 0, y: 0, width: 40, height: 20 }, { x: 190, y: 90, width: 10, height: 10 }]);
   emit(frame.contentWindow!, { type: 'event', event: 'regions', id: 3, viewport: { width: 200, height: 100 },
     rects: [{ x: 5, y: 0, width: 190, height: 100 }], documentRegion: { x: 5, y: 0, width: 190, height: 100 } });
-  expect(callbacks.onRegions).toHaveBeenLastCalledWith([{ x: 5, y: 0, width: 190, height: 100 }], { x: 5, y: 0, width: 190, height: 100 });
+  expect(callbacks.onRegions).toHaveBeenLastCalledWith([{ x: 5, y: 0, width: 190, height: 100 }], { x: 5, y: 0, width: 190, height: 100 }, 200);
   emit(frame.contentWindow!, { type: 'event', event: 'regions', id: 4, viewport: { width: 999, height: 100 },
     rects: [{ x: 0, y: 0, width: 200, height: 100 }] });
   expect(callbacks.onRegions).toHaveBeenCalledTimes(2);
   emit(frame.contentWindow!, { type: 'event', event: 'regions', id: 5, viewport: { width: 200, height: 100 },
     rects: [{ x: 5, y: 0, width: 190, height: 100 }], documentRegion: { x: 5, y: -200, width: 190, height: 900 } });
-  expect(callbacks.onRegions).toHaveBeenLastCalledWith([{ x: 5, y: 0, width: 190, height: 100 }], { x: 5, y: -200, width: 190, height: 900 });
+  expect(callbacks.onRegions).toHaveBeenLastCalledWith([{ x: 5, y: 0, width: 190, height: 100 }], { x: 5, y: -200, width: 190, height: 900 }, 200);
   const pending = session.exportDocx();
   session.destroy();
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
@@ -76,6 +76,28 @@ async function mockEditor(auto = false, onNew?: (content: { bytes: Uint8Array; n
   return { frame, callbacks, controller, session: await mounted, emit, requests, reply,
     last: () => requests()[requests().length - 1] };
 }
+
+it('discards delayed pre-resize reports and retains the fractional column on consecutive new reports', async () => {
+  const h = await mockEditor();
+  Object.defineProperty(h.frame, 'clientWidth', { value: 646 });
+  Object.defineProperty(h.frame, 'clientHeight', { value: 640 });
+  h.frame.style.width = '645px';
+  await waitFor(() => expect(h.last().command).toBe('measure'));
+  const column = { x: .474999994, y: 0, width: 644.6375122, height: 834 };
+  const viewport = { width: 645.6000366, height: 640.4 };
+  const rects = [{ ...column, height: viewport.height }];
+  const report = (id: number, layoutEpoch: number) => h.emit({ type: 'event', event: 'regions', id,
+    layoutEpoch, viewport, documentRegion: column, rects });
+  report(1, 0);
+  expect(h.callbacks.onRegions).not.toHaveBeenCalled();
+  for (const id of [2, 3, 4]) {
+    report(id, 1);
+    expect(h.callbacks.onRegions).toHaveBeenLastCalledWith(rects, column, viewport.width);
+  }
+  report(5, 0);
+  expect(h.callbacks.onRegions).toHaveBeenCalledTimes(3);
+  h.session.destroy();
+});
 
 it('serializes Word checkpoints and discards an old export when a newer user change arrives', async () => {
   const h = await mockEditor(true);

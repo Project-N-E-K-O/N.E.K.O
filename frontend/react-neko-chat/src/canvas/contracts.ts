@@ -53,7 +53,12 @@ export interface CanvasMaterial {
   lastContentWriter?: string;
   editingOwner?: string | null;
 }
+export interface CanvasView {
+  x: number; y: number; zoom: number;
+  bounds: { x: number; y: number; width: number; height: number };
+}
 export interface CanvasDeskState {
+  view?: CanvasView;
   revision: number;
   ownerRevision?: number;
   clientId?: string;

@@ -6,7 +6,7 @@ export function sampleMaterial(patch: Partial<CanvasMaterial> = {}): CanvasMater
   return { id: 'one-material', name: 'note.txt', mime: 'text/plain', kind: 'text', bytes: textBytes('original'),
     position: { x: 80, y: 72 }, width: 520, height: 400, contentRevision: 0, layoutRevision: 0, dirty: false, ...patch };
 }
-export function fakeNativeDesk(initial = [sampleMaterial()]) {
+export function fakeNativeDesk(initial = [sampleMaterial()], view?: CanvasDeskState['view']) {
   let revision = 0, ownerRevision = 0, sequence = 0;
   let materials = initial;
   const clients = new Map<string, { listeners: Set<(state: CanvasDeskState) => void>; checkpoint?: (request: { id?: string; reason?: string }) => Promise<void> }>();
@@ -14,7 +14,7 @@ export function fakeNativeDesk(initial = [sampleMaterial()]) {
   const clone = (material: CanvasMaterial) => ({ ...material, bytes: material.bytes.slice(0), position: { ...material.position },
     editorState: material.editorState === undefined ? undefined : JSON.parse(JSON.stringify(material.editorState)),
     editingOwner: owners.get(material.id)?.client || null });
-  const state = (clientId = 'inspect'): CanvasDeskState => ({ revision, ownerRevision, clientId, materials: materials.map(clone) });
+  const state = (clientId = 'inspect'): CanvasDeskState => ({ revision, ownerRevision, clientId, ...(view ? { view } : {}), materials: materials.map(clone) });
   const publish = () => { for (const [id, client] of clients) for (const fn of client.listeners) fn(state(id)); };
   const add = (material: CanvasMaterial) => { materials = [...materials, material]; revision++; publish(); };
   function api(clientId: string): CanvasDesk {

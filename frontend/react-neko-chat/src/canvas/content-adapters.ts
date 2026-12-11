@@ -50,6 +50,7 @@ export function loadCodeEditor(): Promise<void> {
 const wordFrameBridge = String.raw`
 (() => {
   let token = '', editor, disposed = false, sequence = 0, regionFrame = 0, resizeObserver, mutationObserver, viewport;
+  let layoutEpoch = 0;
   let restoring = false, lastSession = '';
   const channel = 'neko-canvas-word';
   const emit = (event, extra = {}, transfer = []) => {
@@ -59,6 +60,7 @@ const wordFrameBridge = String.raw`
     if (regionFrame) clearTimeout(regionFrame);
     regionFrame = 0;
     if (!editor || disposed) return;
+    const extent = document.getElementById('word').getBoundingClientRect();
     const pages = editor.pages().map(page => page.getBoundingClientRect());
     const column = pages.length ? { x: Math.min(...pages.map(page => page.left)), y: Math.min(...pages.map(page => page.top)),
       right: Math.max(...pages.map(page => page.right)), bottom: Math.max(...pages.map(page => page.bottom)) } : null;
@@ -68,7 +70,7 @@ const wordFrameBridge = String.raw`
       '.dve-titlebar,.dve-ribbon,[data-quick-access-row],.dve-status,[popover]:popover-open,dialog[open],[role="dialog"],[role="menu"],[role="listbox"]')];
     const rects = [];
     if (documentRegion) {
-      const x = Math.max(0, column.x), y = Math.max(0, column.y), right = Math.min(innerWidth, column.right), bottom = Math.min(innerHeight, column.bottom);
+      const x = Math.max(0, column.x), y = Math.max(0, column.y), right = Math.min(extent.width, column.right), bottom = Math.min(extent.height, column.bottom);
       if (right > x && bottom > y) rects.push({ x, y, width: right - x, height: bottom - y });
     }
     for (const element of elements) {
@@ -76,10 +78,10 @@ const wordFrameBridge = String.raw`
       const style = getComputedStyle(element), rect = element.getBoundingClientRect();
       if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0 || rect.width <= 0 || rect.height <= 0) continue;
       const x = Math.max(0, rect.left), y = Math.max(0, rect.top);
-      const right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
+      const right = Math.min(extent.width, rect.right), bottom = Math.min(extent.height, rect.bottom);
       if (right > x && bottom > y) rects.push({ x, y, width: right - x, height: bottom - y });
     }
-    emit('regions', { rects, documentRegion, viewport: { width: innerWidth, height: innerHeight } });
+    emit('regions', { rects, documentRegion, layoutEpoch, viewport: { width: extent.width, height: extent.height } });
     reportSession();
   };
   // A fully clipped frame can suspend rAF before its first hit regions exist.
@@ -90,6 +92,17 @@ const wordFrameBridge = String.raw`
     const session = editor.getSession(), signature = JSON.stringify(session);
     if (signature !== lastSession) { lastSession = signature; emit('session', { session }); }
   };
+  const selectPrintParagraph = event => {
+    if (event.detail !== 3 || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
+      || !event.target.closest?.('.dve-print-text')) return;
+    // The print renderer has already mapped the hit to a ProseMirror position.
+    // A textblock spans all its printed lines and inline runs, even across pages.
+    const view = editor.element.core?.view;
+    const selection = view?.state.selection;
+    if (!view?.hasFocus() || !selection?.empty || !selection.$head.parent.isTextblock) return;
+    editor.element.focusText({ from: selection.$head.start(), to: selection.$head.end() });
+    reportSession();
+  };
   const onScroll = () => { scheduleRegions(); reportSession(); };
   const stopRegions = () => {
     if (regionFrame) clearTimeout(regionFrame);
@@ -99,6 +112,7 @@ const wordFrameBridge = String.raw`
     document.removeEventListener('selectionchange', reportSession);
     document.removeEventListener('keyup', reportSession, true);
     document.removeEventListener('pointerup', reportSession, true);
+    editor?.element.shadowRoot?.removeEventListener('click', selectPrintParagraph);
     editor?.element.shadowRoot?.removeEventListener('toggle', scheduleRegions, true);
     window.removeEventListener('resize', scheduleRegions);
   };
@@ -119,6 +133,11 @@ const wordFrameBridge = String.raw`
     if (event.source !== parent || !message || message.channel !== channel || !Number.isSafeInteger(message.id)) return;
     if (!token && message.command === 'init' && typeof message.token === 'string') token = message.token;
     if (!token || token !== message.token || disposed) return;
+    if (message.command === 'measure') {
+      layoutEpoch = message.layoutEpoch;
+      scheduleRegions();
+      return;
+    }
     const reply = (data, error, transfer = []) => parent.postMessage({ channel, token, type: 'result', id: message.id, data, error }, '*', transfer);
     try {
       if (message.command === 'init') {
@@ -140,6 +159,7 @@ const wordFrameBridge = String.raw`
         document.addEventListener('selectionchange', reportSession);
         document.addEventListener('keyup', reportSession, true);
         document.addEventListener('pointerup', reportSession, true);
+        editor.element.shadowRoot?.addEventListener('click', selectPrintParagraph);
         editor.element.shadowRoot?.addEventListener('toggle', scheduleRegions, true);
         window.addEventListener('resize', scheduleRegions);
         resizeObserver = new ResizeObserver(scheduleRegions);
@@ -186,7 +206,7 @@ function wordViewState(value: unknown): WordViewState {
 
 export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, name: string,
   callbacks: { onChange(): void; onError(error: Error): void; onSave(command: 'save' | 'saveAs'): void; onOpen(): void;
-    onGesture(active: boolean): void; onRegions(regions: WordRegion[], documentRegion?: WordRegion): void;
+    onGesture(active: boolean): void; onRegions(regions: WordRegion[], documentRegion?: WordRegion, measuredWidth?: number): void;
     onCheckpoint?(checkpoint: WordCheckpoint): void | Promise<void>;
     onSessionChange?(session: WordViewState): void;
     onNew?(content: CanvasContent): void | Promise<unknown> },
@@ -215,6 +235,13 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
   let sequence = 0, lastEvent = 0, disposed = false, initialized = false, revision = 0;
   let latest: WordCheckpoint | undefined, draining: Promise<WordCheckpoint> | null = null;
   let cancelLoad: ((error: Error) => void) | undefined;
+  let layoutEpoch = 0, requestedSize = '';
+  const size = () => frame.style.width + '/' + frame.style.height;
+  const layoutObserver = new MutationObserver(() => {
+    if (requestedSize === size()) return;
+    requestedSize = size();
+    frame.contentWindow?.postMessage({ channel, token, command: 'measure', id: ++sequence, layoutEpoch: ++layoutEpoch }, '*');
+  });
   const navigation = () => fail(new Error('Word editor navigated'));
   const frameError = () => fail(new Error('Word editor frame failed'));
   const navigationObserver = new MutationObserver(() => navigation());
@@ -258,6 +285,7 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
         pending.clear(); callbacks.onGesture(false); callbacks.onError(error);
       }
       else if (message.event === 'regions' && Array.isArray(message.rects)) {
+        if (message.layoutEpoch !== layoutEpoch || requestedSize !== size()) return;
         const viewport = message.viewport;
         const width = frame.clientWidth, height = frame.clientHeight;
         if (!viewport || !Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)
@@ -266,14 +294,14 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
           if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(value => typeof value === 'number' && Number.isFinite(value))
             || rect.width <= 0 || rect.height <= 0) return;
           const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
-          const right = Math.min(width, rect.x + rect.width), bottom = Math.min(height, rect.y + rect.height);
+          const right = Math.min(viewport.width, rect.x + rect.width), bottom = Math.min(viewport.height, rect.y + rect.height);
           if (right > x && bottom > y) return { x, y, width: right - x, height: bottom - y };
         };
         const regions = message.rects.slice(0, 128).map(clip).filter((rect: WordRegion | undefined): rect is WordRegion => !!rect);
         const column = clip(message.documentRegion);
         const first = regions[0], documentRegion = column && first && first.x === column.x && first.y === column.y
           && first.width === column.width && first.height === column.height ? message.documentRegion as WordRegion : undefined;
-        if (documentRegion) callbacks.onRegions(regions, documentRegion); else callbacks.onRegions(regions);
+        if (documentRegion) callbacks.onRegions(regions, documentRegion, viewport.width); else callbacks.onRegions(regions);
       }
     }
   }
@@ -317,6 +345,7 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
     frame.removeEventListener('load', navigation);
     frame.removeEventListener('error', frameError);
     navigationObserver.disconnect();
+    layoutObserver.disconnect();
     signal.removeEventListener('abort', destroy);
     for (const waiting of pending.values()) { clearTimeout(waiting.timer); waiting.reject(error); }
     pending.clear();
@@ -344,7 +373,9 @@ export async function mountWord(frame: HTMLIFrameElement, bytes: Uint8Array, nam
     frame.addEventListener('load', navigation);
     navigationObserver.observe(frame, { attributes: true, attributeFilter: ['src', 'srcdoc'] });
     const copy = bytes.slice().buffer;
-    const ready = request('init', { bytes: copy, name, locale: document.documentElement.lang || 'en' }, [copy]);
+    requestedSize = size();
+    layoutObserver.observe(frame, { attributes: true, attributeFilter: ['style'] });
+    const ready = request('init', { layoutEpoch, bytes: copy, name, locale: document.documentElement.lang || 'en' }, [copy]);
     await ready;
     initialized = true;
     if (revision && callbacks.onCheckpoint) void checkpoint().catch(error => { if (!disposed) callbacks.onError(error); });
