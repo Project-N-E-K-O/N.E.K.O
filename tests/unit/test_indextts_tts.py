@@ -872,3 +872,44 @@ def test_browser_wait_budget_covers_the_worker_gap():
     from main_logic.tts_client._registry_meta import TTS_PROVIDER_REGISTRY
     budget = TTS_PROVIDER_REGISTRY["indextts"].end_timeout_seconds
     assert budget >= indextts_module._RECONNECT_WAIT_S + indextts_module._READ_TIMEOUT_S
+
+
+
+def test_interrupt_while_waiting_never_flushes_buffered_old_audio():
+    """Sentence 1 still synthesizing, sentence 2 already buffered, then end / new turn / interrupt."""
+    from main_logic.tts_client._infra import _run_sentence_tts_worker
+
+    gate, started = threading.Event(), threading.Event()
+
+    async def setup(queue_proxy):
+        async def synthesize(text, _speech_id):
+            if text.startswith("第一句"):
+                started.set()
+                while not gate.is_set():
+                    await asyncio.sleep(0.01)
+            queue_proxy.put(b"audio-" + text.encode())
+
+        return synthesize, None
+
+    req_q, resp_q = queue.Queue(), queue.Queue()
+    t = threading.Thread(target=_run_sentence_tts_worker, args=(req_q, resp_q, setup),
+                         kwargs={"label": "Mock", "max_concurrent": 2, "min_sentence_chars": 1,
+                                 "first_sentence_min_chars": 1}, daemon=True)
+    t.start()
+    assert resp_q.get(timeout=5) == ("__ready__", True)
+    req_q.put(("s1", "第一句话说完了。"))
+    req_q.put(("s1", "第二句话也说完了。"))
+    req_q.put((None, None))
+    assert started.wait(5)
+    time.sleep(0.1)                          # sentence 2 is synthesized and buffered behind sentence 1
+    req_q.put(("s2", "新的一轮开始了。"))
+    time.sleep(0.1)
+    req_q.put(("__interrupt__", None))
+    time.sleep(0.3)
+    gate.set()
+    items = _collect(resp_q, 0.8)
+    req_q.put((TTS_SHUTDOWN_SENTINEL, None))
+    t.join(timeout=5)
+    audio = [i for i in items if isinstance(i, (bytes, bytearray))]
+    assert not any("第一句".encode() in a or "第二句".encode() in a for a in audio), audio
+    assert not any(isinstance(i, tuple) and i and i[0] == "__audio_done__" and i[1] == "s1" for i in items)

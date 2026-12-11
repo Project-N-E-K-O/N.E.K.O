@@ -790,11 +790,15 @@ async def _non_bistream_tts_main_loop(
             if item[0] == "__interrupt__":
                 _held.clear()
                 _held.append(item)
-                task.cancel()
+                # Invalidate the old generation before yielding to the cancellation:
+                # cancelling the drain wakes the slot drainer, which must not flush
+                # already-buffered PCM of the interrupted turn. _cancel_all bumps
+                # _generation_id first, then cancels _finish_task and the rest.
+                audio_done.begin_interrupt()
                 try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
+                    await _cancel_all()
+                finally:
+                    audio_done.end_interrupt()
                 return True
             _held.append(item)
         if task is not None:
