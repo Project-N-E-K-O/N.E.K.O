@@ -645,11 +645,12 @@ class ServerLifecycleService:
         from plugin.core.shared_host import get_shared_host_manager
 
         # Evict any already-drained retiring pools without blocking startup on stubborn
-        # workers, and reopen the shared host manager BEFORE lifting the plugin-operation
-        # gate (with no intervening await) so manual starts during restart keep returning
-        # retryable 409 instead of 500.
+        # workers, schedule tracked background retries for exited pools whose control
+        # transport has not closed yet, and reopen the shared host manager BEFORE
+        # lifting the plugin-operation gate (with no intervening await) so manual
+        # starts during restart keep returning retryable 409 instead of 500.
         shared_mgr = get_shared_host_manager()
-        shared_mgr.settle_retiring_pools()
+        shared_mgr.settle_retiring_pools(schedule_retry=True)
         shared_mgr.reopen()
         # Reset the plugin-operation gate too: the gate set during shutdown makes start_plugin reject launches,
         # so it must be released after restart or every plugin startup returns 409.

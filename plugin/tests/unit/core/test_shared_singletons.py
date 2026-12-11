@@ -9618,9 +9618,10 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         fp_entered = threading.Event()
         fp_release = threading.Event()
 
-        def _paused_record_fp(_fp: str) -> None:
+        def _paused_record_fp(_fp: str, *_args: Any, **_kwargs: Any) -> bool:
             fp_entered.set()
             fp_release.wait(timeout=3.0)
+            return True
 
         fp_start_task: asyncio.Task[Any] | None = None
         try:
@@ -9661,7 +9662,8 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 await asyncio.gather(fp_start_task, return_exceptions=True)
             host_fp.transport.close()
 
-        # (a2) Fingerprint wait exceeding startup deadline times out and fences late lock commit.
+        # (a2) Fingerprint wait exceeding startup deadline times out and fences late lock commit;
+        #      synchronize deterministically on the real recorder thread enter/exit.
         mgr_fp_to = SharedHostManager(policy_store=store)
         host_fp_to = SharedPluginHost(
             "r14_fp_timeout_plug",
@@ -9672,14 +9674,25 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         )
         fp_lock_held = threading.Event()
         fp_lock_release = threading.Event()
+        fp_rec_entered = threading.Event()
+        fp_rec_exited = threading.Event()
+        orig_fp_rec = host_fp_to._record_startup_config_fingerprint_sync
 
         def _hold_fp_update_lock() -> None:
             with get_plugin_update_lock("r14_fp_timeout_plug"):
                 fp_lock_held.set()
                 fp_lock_release.wait(timeout=3.0)
 
+        def _wrapped_fp_rec(fp_val: str, **kwargs: Any) -> bool:
+            fp_rec_entered.set()
+            try:
+                return orig_fp_rec(fp_val, **kwargs)
+            finally:
+                fp_rec_exited.set()
+
         fp_lock_thread = threading.Thread(target=_hold_fp_update_lock, daemon=True)
         fp_lock_thread_started = False
+        fp_to_start_task: asyncio.Task[Any] | None = None
         try:
             fp_lock_thread.start()
             fp_lock_thread_started = True
@@ -9696,21 +9709,124 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 )
                 mp.setattr(host_fp_to, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp-stale"))
                 mp.setattr(host_fp_to, "_tenant_is_alive", lambda: not host_fp_to._stopped)
+                mp.setattr(host_fp_to, "_record_startup_config_fingerprint_sync", _wrapped_fp_rec)
                 mp.setattr(pool_fp_to, "load_tenant", AsyncMock(return_value={"success": True}))
+                fp_to_start_task = asyncio.create_task(
+                    host_fp_to.start(startup_timeout=0.15),
+                    name="r14-fp-timeout-start",
+                )
+                assert await asyncio.to_thread(fp_rec_entered.wait, 2.0)
                 with pytest.raises(PluginLifecycleError, match="timed out"):
-                    await asyncio.wait_for(host_fp_to.start(startup_timeout=0.15), timeout=2.0)
+                    await asyncio.wait_for(fp_to_start_task, timeout=2.0)
             fp_lock_release.set()
             await asyncio.to_thread(fp_lock_thread.join, 2.0)
             assert not fp_lock_thread.is_alive()
-            # Give the released executor thread a chance to run through the fenced guard.
-            await asyncio.sleep(0.05)
+            assert await asyncio.to_thread(fp_rec_exited.wait, 2.0)
             assert host_fp_to.applied_config_fingerprint is None
             assert host_fp_to.last_startup_ms is None
         finally:
             fp_lock_release.set()
+            if fp_to_start_task is not None and not fp_to_start_task.done():
+                fp_to_start_task.cancel()
+                await asyncio.gather(fp_to_start_task, return_exceptions=True)
             if fp_lock_thread_started and fp_lock_thread.is_alive():
                 fp_lock_thread.join(timeout=2.0)
             host_fp_to.transport.close()
+
+        # (a2b) Fence check & fingerprint write are serialized under _startup_fingerprint_lock:
+        #       even if a late abort fences right as the worker commits inside the lock, the
+        #       aborted host ends with applied_config_fingerprint is None.
+        host_fp_race = SharedPluginHost(
+            "r14_fp_race_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_to,
+        )
+        try:
+            race_fence = threading.Event()
+            race_entered_lock = threading.Event()
+            race_release_lock = threading.Event()
+            race_abort_started = threading.Event()
+            race_abort_done = threading.Event()
+            orig_fp_lock = host_fp_race._startup_fingerprint_lock
+
+            class _PausingFpLock:
+                def __enter__(self) -> None:
+                    orig_fp_lock.acquire()
+                    if not race_entered_lock.is_set():
+                        race_entered_lock.set()
+                        race_release_lock.wait(timeout=2.0)
+
+                def __exit__(self, *_exc: Any) -> None:
+                    orig_fp_lock.release()
+
+            host_fp_race._config_rev = 1
+            host_fp_race._arm_startup_fingerprint_fence(
+                race_fence,
+                deadline=time.monotonic() + 5.0,
+            )
+            host_fp_race._startup_fingerprint_lock = _PausingFpLock()  # type: ignore[assignment]
+
+            def _run_abort_fence() -> None:
+                race_abort_started.set()
+                host_fp_race._abort_startup_fingerprint_fence(race_fence, mark_aborted=True)
+                race_abort_done.set()
+
+            fp_worker_fut = asyncio.to_thread(
+                host_fp_race._record_startup_config_fingerprint_sync,
+                "fp-raced",
+                fence=race_fence,
+                deadline=time.monotonic() + 5.0,
+            )
+            fp_worker_task = asyncio.create_task(fp_worker_fut, name="r14-fp-lock-race-worker")
+            assert await asyncio.to_thread(race_entered_lock.wait, 2.0)
+            abort_thread = threading.Thread(target=_run_abort_fence, daemon=True)
+            abort_thread.start()
+            assert await asyncio.to_thread(race_abort_started.wait, 2.0)
+            # While worker holds _startup_fingerprint_lock, abort blocks (mutual exclusion).
+            assert not race_abort_done.wait(timeout=0.05)
+            race_release_lock.set()
+            await asyncio.wait_for(fp_worker_task, timeout=2.0)
+            await asyncio.to_thread(abort_thread.join, 2.0)
+            assert race_abort_done.is_set()
+            assert host_fp_race.applied_config_fingerprint is None
+            assert host_fp_race.applied_config_loaded_at is None
+        finally:
+            race_release_lock.set()
+            host_fp_race.transport.close()
+
+        # (a3a) Tenant exiting BEFORE the first _tenant_is_alive() check (after emitting ready)
+        #       must still raise PluginLifecycleError and trigger rollback instead of returning ready.
+        mgr_fp_dead0 = SharedHostManager(policy_store=store)
+        host_fp_dead0 = SharedPluginHost(
+            "r14_fp_dead0_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_dead0,
+        )
+        try:
+            pool_fp_dead0 = mgr_fp_dead0.get_or_create_pool("r14_fp_abort_pool")
+            with monkeypatch.context() as mp:
+                mp.setattr(host_fp_dead0.comm_manager, "start", AsyncMock())
+                mp.setattr(host_fp_dead0.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_fp_dead0.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(
+                    host_fp_dead0.comm_manager,
+                    "wait_for_startup",
+                    AsyncMock(return_value={"status": "ready", "config_fingerprint": "fp-dead0"}),
+                )
+                mp.setattr(host_fp_dead0, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp-dead0"))
+                mp.setattr(host_fp_dead0, "_tenant_is_alive", lambda: False)
+                mp.setattr(pool_fp_dead0, "load_tenant", AsyncMock(return_value={"success": True}))
+                with pytest.raises(PluginLifecycleError, match="exited before startup completed"):
+                    await asyncio.wait_for(host_fp_dead0.start(startup_timeout=2.0), timeout=2.0)
+                assert host_fp_dead0.applied_config_fingerprint is None
+                assert host_fp_dead0.last_startup_ms is None
+                assert host_fp_dead0._local_resources_cleaned is True
+        finally:
+            host_fp_dead0.transport.close()
 
         # (a3) Tenant exiting during fingerprint recording (without manager shutdown) aborts
         #      instead of returning stale ready.
@@ -9724,8 +9840,9 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         )
         fp_dead_alive = [True]
 
-        def _kill_tenant_during_fp(_fp: str) -> None:
+        def _kill_tenant_during_fp(_fp: str, *_args: Any, **_kwargs: Any) -> bool:
             fp_dead_alive[0] = False
+            return True
 
         try:
             pool_fp_dead = mgr_fp_dead.get_or_create_pool("r14_fp_abort_pool")
@@ -9752,6 +9869,139 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 assert host_fp_dead._local_resources_cleaned is True
         finally:
             host_fp_dead.transport.close()
+
+        # (a4) Caller cancel racing with fingerprint thread completion is never swallowed into
+        #      ready; late fingerprint completion past absolute deadline fails timeout without
+        #      writing fingerprint/last_startup_ms; in-budget completion keeps fingerprint.
+        mgr_fp_can = SharedHostManager(policy_store=store)
+        host_fp_can = SharedPluginHost(
+            "r14_fp_cancel_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_can,
+        )
+        can_entered = threading.Event()
+        can_release = threading.Event()
+        can_finished = threading.Event()
+        orig_can_fp = host_fp_can._record_startup_config_fingerprint_sync
+
+        def _paused_can_fp(fp_val: str, **kwargs: Any) -> bool:
+            can_entered.set()
+            can_release.wait(timeout=3.0)
+            try:
+                return orig_can_fp(fp_val, **kwargs)
+            finally:
+                can_finished.set()
+
+        can_start_task: asyncio.Task[Any] | None = None
+        try:
+            pool_fp_can = mgr_fp_can.get_or_create_pool("r14_fp_abort_pool")
+            with monkeypatch.context() as mp:
+                mp.setattr(host_fp_can.comm_manager, "start", AsyncMock())
+                mp.setattr(host_fp_can.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_fp_can.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(
+                    host_fp_can.comm_manager,
+                    "wait_for_startup",
+                    AsyncMock(return_value={"status": "ready", "config_fingerprint": "fp-can"}),
+                )
+                mp.setattr(host_fp_can, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp-can"))
+                mp.setattr(host_fp_can, "_tenant_is_alive", lambda: not host_fp_can._stopped)
+                mp.setattr(host_fp_can, "_record_startup_config_fingerprint_sync", _paused_can_fp)
+                mp.setattr(pool_fp_can, "load_tenant", AsyncMock(return_value={"success": True}))
+                can_start_task = asyncio.create_task(
+                    host_fp_can.start(startup_timeout=5.0),
+                    name="r14-fp-cancel-race",
+                )
+                assert await asyncio.to_thread(can_entered.wait, 2.0)
+                can_release.set()
+                assert can_finished.wait(timeout=2.0)
+                # Run one loop turn so the executor completion resolves the inner
+                # future while can_start_task.__step is still queued, then cancel.
+                await asyncio.sleep(0)
+                assert can_start_task.cancel() is True
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(can_start_task, timeout=2.0)
+                assert host_fp_can.applied_config_fingerprint is None
+                assert host_fp_can.last_startup_ms is None
+                assert host_fp_can._local_resources_cleaned is True
+        finally:
+            can_release.set()
+            if can_start_task is not None and not can_start_task.done():
+                can_start_task.cancel()
+                await asyncio.gather(can_start_task, return_exceptions=True)
+            host_fp_can.transport.close()
+
+        # Late completion past absolute deadline (even if loop timer has not fired yet)
+        # vs in-budget completion.
+        host_fp_late = SharedPluginHost(
+            "r14_fp_late_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_can,
+        )
+        host_fp_ok = SharedPluginHost(
+            "r14_fp_ok_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_can,
+        )
+        orig_late_fp = host_fp_late._record_startup_config_fingerprint_sync
+
+        def _late_past_deadline_fp(fp_val: str, **kwargs: Any) -> bool:
+            dl = kwargs.get("deadline")
+            if isinstance(dl, (int, float)):
+                while time.monotonic() < dl + 0.015:
+                    time.sleep(0.005)
+            return orig_late_fp(fp_val, **kwargs)
+
+        try:
+            pool_fp_late = mgr_fp_can.get_or_create_pool("r14_fp_abort_pool")
+            with monkeypatch.context() as mp:
+                mp.setattr(host_fp_late.comm_manager, "start", AsyncMock())
+                mp.setattr(host_fp_late.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_fp_late.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(
+                    host_fp_late.comm_manager,
+                    "wait_for_startup",
+                    AsyncMock(return_value={"status": "ready", "config_fingerprint": "fp-late"}),
+                )
+                mp.setattr(host_fp_late, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp-late"))
+                mp.setattr(host_fp_late, "_tenant_is_alive", lambda: not host_fp_late._stopped)
+                mp.setattr(host_fp_late, "_record_startup_config_fingerprint_sync", _late_past_deadline_fp)
+                mp.setattr(pool_fp_late, "load_tenant", AsyncMock(return_value={"success": True}))
+                # Simulate event-loop timer firing slightly late by pushing timeout_at out while
+                # absolute deadline remains 0.08s: both worker commit check and post-await check reject.
+                orig_timeout_at = asyncio.timeout_at
+                mp.setattr(asyncio, "timeout_at", lambda when: orig_timeout_at(when + 2.0))
+                with pytest.raises(PluginLifecycleError, match="timed out"):
+                    await asyncio.wait_for(host_fp_late.start(startup_timeout=0.08), timeout=2.0)
+                assert host_fp_late.applied_config_fingerprint is None
+                assert host_fp_late.last_startup_ms is None
+                assert host_fp_late._local_resources_cleaned is True
+
+            with monkeypatch.context() as mp:
+                mp.setattr(host_fp_ok.comm_manager, "start", AsyncMock())
+                mp.setattr(host_fp_ok.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_fp_ok.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(
+                    host_fp_ok.comm_manager,
+                    "wait_for_startup",
+                    AsyncMock(return_value={"status": "ready", "config_fingerprint": "fp-ok"}),
+                )
+                mp.setattr(host_fp_ok, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp-ok"))
+                mp.setattr(host_fp_ok, "_tenant_is_alive", lambda: not host_fp_ok._stopped)
+                mp.setattr(pool_fp_late, "load_tenant", AsyncMock(return_value={"success": True}))
+                res_ok = await asyncio.wait_for(host_fp_ok.start(startup_timeout=2.0), timeout=2.0)
+                assert isinstance(res_ok, dict) and res_ok.get("status") == "ready"
+                assert host_fp_ok.applied_config_fingerprint == "fp-ok"
+                assert host_fp_ok.last_startup_ms is not None
+        finally:
+            host_fp_late.transport.close()
+            host_fp_ok.transport.close()
 
         # (b) Pool shutdown cancelling admit_task -> PluginLifecycleError (while policy read
         #     remains blocked); real caller cancel -> CancelledError.
@@ -9886,6 +10136,88 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             await asyncio.gather(rc_td, rb_td, return_exceptions=True)
             await _reap_pool_bg(pool_rc)
             await _reap_pool_bg(pool_rb)
+
+        # (c2) Restart settle_retiring_pools(schedule_retry=True) stays non-blocking while
+        #      scheduling a manager-tracked background retry to close a previously failed
+        #      control transport; no same-name pool is created until the old transport closes.
+        mgr_tr_retry = SharedHostManager(policy_store=store)
+        store.create_pool(pool_id="r14_reopen_tr_pool", max_plugins=4)
+        pool_tr_r = mgr_tr_retry.get_or_create_pool("r14_reopen_tr_pool")
+        proc_tr_r = _GenProc(alive=False)
+        ctrl_tr_r = HostTransport()
+        orig_tr_dl_close = ctrl_tr_r._dl_sock.close
+        tr_close_calls = 0
+        retry_tr_entered = asyncio.Event()
+        retry_tr_release = asyncio.Event()
+
+        def _flaky_reopen_dl_close(linger: Any = None) -> None:
+            nonlocal tr_close_calls
+            tr_close_calls += 1
+            if tr_close_calls == 1:
+                raise RuntimeError("transient control socket close failure on shutdown")
+            orig_tr_dl_close(linger=linger)
+
+        orig_tr_shutdown = pool_tr_r._shutdown_on_owner_loop
+
+        async def _gated_retry_shutdown(*, timeout: float = 5.0, retire: bool = False) -> bool:
+            if tr_close_calls >= 1:
+                retry_tr_entered.set()
+                await asyncio.wait_for(retry_tr_release.wait(), timeout=2.0)
+            return await orig_tr_shutdown(timeout=timeout, retire=retire)
+
+        pool_tr_r._worker_gen = 1
+        pool_tr_r._process = proc_tr_r
+        pool_tr_r._control_transport = ctrl_tr_r
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(ctrl_tr_r._dl_sock, "close", _flaky_reopen_dl_close)
+                mp.setattr(pool_tr_r, "_shutdown_on_owner_loop", _gated_retry_shutdown)
+                # First shutdown_all() fails closing ctrl_tr_r and retains pool_tr_r.
+                assert await mgr_tr_retry.shutdown_all(timeout=0.2) is False
+                assert tr_close_calls == 1
+                assert pool_tr_r._retiring is True and pool_tr_r._retired is False
+                assert pool_tr_r._control_transport is ctrl_tr_r
+                assert mgr_tr_retry.get_pool("r14_reopen_tr_pool") is pool_tr_r
+
+                # Restart: settle_retiring_pools(schedule_retry=True) returns immediately (sync),
+                # schedules a single tracked background retry, and reopen() lifts the gate.
+                assert mgr_tr_retry.settle_retiring_pools(schedule_retry=True) is False
+                retry_task = mgr_tr_retry._retiring_pool_retry_tasks.get(pool_tr_r)
+                assert retry_task is not None and not retry_task.done()
+                assert retry_task in mgr_tr_retry._host_teardown_tasks
+                mgr_tr_retry.reopen()
+
+                # While the background retry is still closing ctrl_tr_r, get_or_create_pool()
+                # must retain pool_tr_r (never creating a same-name pool prematurely) and
+                # must NOT spawn duplicate retry tasks.
+                await asyncio.wait_for(retry_tr_entered.wait(), timeout=2.0)
+                assert mgr_tr_retry.get_or_create_pool("r14_reopen_tr_pool") is pool_tr_r
+                assert mgr_tr_retry._retiring_pool_retry_tasks.get(pool_tr_r) is retry_task
+
+                # Release the retry: second close() succeeds, pool_tr_r retires & evicts,
+                # and subsequent get_or_create_pool() creates a fresh active pool.
+                retry_tr_release.set()
+                assert await asyncio.wait_for(retry_task, timeout=2.0) is True
+                assert tr_close_calls == 2
+                assert pool_tr_r._retired is True
+                assert pool_tr_r._control_transport is None
+                assert ctrl_tr_r._resources_closed is True
+                assert mgr_tr_retry.get_pool("r14_reopen_tr_pool") is None
+                assert pool_tr_r not in mgr_tr_retry._retiring_pool_retry_tasks
+                fresh_tr = mgr_tr_retry.get_or_create_pool("r14_reopen_tr_pool")
+                assert fresh_tr is not pool_tr_r
+                assert fresh_tr._retiring is False
+        finally:
+            retry_tr_release.set()
+            pending_retry = mgr_tr_retry._retiring_pool_retry_tasks.get(pool_tr_r)
+            if pending_retry is not None and not pending_retry.done():
+                pending_retry.cancel()
+                await asyncio.gather(pending_retry, return_exceptions=True)
+            ctrl_tr_r._dl_sock.close = orig_tr_dl_close
+            pool_tr_r._process = None
+            pool_tr_r._control_transport = None
+            ctrl_tr_r.close()
+            await _reap_pool_bg(pool_tr_r)
     finally:
         pool_gp._tenants.clear()
         pool_gp._pending_admissions.clear()

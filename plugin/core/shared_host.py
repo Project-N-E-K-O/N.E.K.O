@@ -557,7 +557,7 @@ class SharedPluginHost(PluginHostBase):
                 return None
 
             fp_cancel = threading.Event()
-            self._startup_fingerprint_fence = fp_cancel
+            self._arm_startup_fingerprint_fence(fp_cancel, deadline=deadline)
             try:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -567,56 +567,63 @@ class SharedPluginHost(PluginHostBase):
                     allow_startup_error=startup_failure_policy != "fail",
                 )
                 if self._startup_aborted or self._pool_manager.is_shutting_down():
-                    fp_cancel.set()
+                    self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
                     raise PluginLifecycleError(
                         self.plugin_id,
                         "startup",
                         "SharedHostManager is shutting down; shared plugin startup aborted",
                     )
-                if (
-                    isinstance(startup_result, dict)
-                    and (
-                        startup_result.get("status") == "ready"
-                        or (
-                            startup_failure_policy != "fail"
-                            and startup_result.get("status") == "failed"
-                            and startup_result.get("startup_error")
-                        )
+                if isinstance(startup_result, dict) and (
+                    startup_result.get("status") == "ready"
+                    or (
+                        startup_failure_policy != "fail"
+                        and startup_result.get("status") == "failed"
+                        and startup_result.get("startup_error")
                     )
-                    and self._tenant_is_alive()
                 ):
+                    if not self._tenant_is_alive():
+                        self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
+                        raise PluginLifecycleError(
+                            self.plugin_id,
+                            "startup",
+                            f"Shared plugin '{self.plugin_id}' exited before startup completed",
+                        )
                     fingerprint = startup_result.get("config_fingerprint")
                     if isinstance(fingerprint, str) and fingerprint:
                         fp_remaining = deadline - time.monotonic()
                         if fp_remaining <= 0:
-                            fp_cancel.set()
-                            self._startup_aborted = True
+                            self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
                             raise TimeoutError(
                                 "startup deadline expired before recording config fingerprint"
                             )
+                        loop_deadline = asyncio.get_running_loop().time() + fp_remaining
                         try:
-                            await asyncio.wait_for(
-                                asyncio.to_thread(
+                            async with asyncio.timeout_at(loop_deadline):
+                                await asyncio.to_thread(
                                     self._record_startup_config_fingerprint_sync,
                                     fingerprint,
-                                ),
-                                timeout=fp_remaining,
-                            )
+                                    fence=fp_cancel,
+                                    deadline=deadline,
+                                )
                         except (asyncio.TimeoutError, TimeoutError):
-                            fp_cancel.set()
-                            self._startup_aborted = True
+                            self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
                             raise TimeoutError(
                                 "startup deadline expired while recording config fingerprint"
                             ) from None
+                        if time.monotonic() >= deadline:
+                            self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
+                            raise TimeoutError(
+                                "startup deadline expired while recording config fingerprint"
+                            )
                     if self._startup_aborted or self._pool_manager.is_shutting_down():
-                        fp_cancel.set()
+                        self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
                         raise PluginLifecycleError(
                             self.plugin_id,
                             "startup",
                             "SharedHostManager is shutting down; shared plugin startup aborted",
                         )
                     if not self._tenant_is_alive():
-                        fp_cancel.set()
+                        self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
                         raise PluginLifecycleError(
                             self.plugin_id,
                             "startup",
@@ -625,13 +632,11 @@ class SharedPluginHost(PluginHostBase):
                     self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
                 return startup_result
             except asyncio.CancelledError:
-                fp_cancel.set()
-                self._startup_aborted = True
+                self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
                 await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
                 raise
             except TimeoutError as exc:
-                fp_cancel.set()
-                self._startup_aborted = True
+                self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
                 await self._abort_startup_after_failure(
                     timeout=min(
                         float(startup_timeout or PLUGIN_SHUTDOWN_TIMEOUT),
@@ -644,7 +649,7 @@ class SharedPluginHost(PluginHostBase):
                     f"startup timed out after {startup_timeout}s",
                 ) from exc
             except Exception as exc:
-                fp_cancel.set()
+                self._abort_startup_fingerprint_fence(fp_cancel, mark_aborted=True)
                 await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
                 if isinstance(exc, PluginLifecycleError):
                     raise
@@ -4623,6 +4628,7 @@ class SharedHostManager:
         self._active_startups: set[_ActiveStartupHandle] = set()
         self._recovery_tasks: set[asyncio.Task[Any]] = set()
         self._host_teardown_tasks: set[asyncio.Task[Any]] = set()
+        self._retiring_pool_retry_tasks: dict[SharedWorkerPool, asyncio.Task[Any]] = {}
         self._pending_cleanup_hosts: set[SharedPluginHost] = set()
 
     def is_shutting_down(self) -> bool:
@@ -4863,6 +4869,8 @@ class SharedHostManager:
             # Re-check drained retiring pools OUTSIDE self._lock so lock ordering never
             # nests manager._lock -> pool._tenants_lock; evict only if fully drained.
             if not self._try_retire_drained_pool_sync(pool):
+                if self._needs_control_transport_retry(pool):
+                    self._schedule_retiring_pool_retry(pid, pool)
                 return pool
             self._evict_if_same(pid, pool)
 
@@ -5036,8 +5044,99 @@ class SharedHostManager:
                     pass
         return True
 
-    def settle_retiring_pools(self) -> bool:
-        """Non-blockingly retire and evict any retained retiring pools that have finished draining."""
+    @staticmethod
+    def _needs_control_transport_retry(pool: SharedWorkerPool) -> bool:
+        """Return True when a retiring pool's worker has exited but its control transport is still open."""
+        if not getattr(pool, "_retiring", False) or getattr(pool, "_retired", False):
+            return False
+        tenants_lock = getattr(pool, "_tenants_lock", None)
+        if tenants_lock is not None:
+            with tenants_lock:
+                if (
+                    getattr(pool, "_tenants", None)
+                    or getattr(pool, "_pending_admissions", None)
+                    or int(getattr(pool, "_shutdown_in_progress", 0) or 0) > 0
+                ):
+                    return False
+        if (
+            int(getattr(pool, "_active_unloads", 0) or 0) != 0
+            or int(getattr(pool, "_active_unload_ops", 0) or 0) != 0
+            or getattr(pool, "_starting_worker", False)
+            or getattr(pool, "_control_transport", None) is None
+        ):
+            return False
+        return SharedWorkerPool._is_process_exited(getattr(pool, "_process", None))
+
+    def _schedule_retiring_pool_retry(
+        self,
+        pool_id: str,
+        pool: SharedWorkerPool,
+        *,
+        allow_while_shutting_down: bool = False,
+    ) -> asyncio.Task[Any] | None:
+        """Schedule a deduplicated, manager-tracked background task to retry closing a retiring pool."""
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        if running_loop.is_closed():
+            return None
+        with self._lock:
+            if self._shutting_down and not allow_while_shutting_down:
+                return None
+            if self._pools.get(pool_id) is not pool:
+                return None
+            existing = self._retiring_pool_retry_tasks.get(pool)
+            if existing is not None and not existing.done():
+                return existing
+
+            async def _retry_retiring_pool() -> bool:
+                try:
+                    exited = await pool.shutdown(
+                        timeout=min(PLUGIN_SHUTDOWN_TIMEOUT, 0.5),
+                        retire=True,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Background retry closing retiring shared pool '{}' failed: {}",
+                        pool_id,
+                        exc,
+                    )
+                    return False
+                if exited:
+                    self._evict_if_same(pool_id, pool)
+                return exited
+
+            task = running_loop.create_task(
+                _retry_retiring_pool(),
+                name=f"shared-pool-retry-close:{pool_id}",
+                context=contextvars.Context(),
+            )
+            self._retiring_pool_retry_tasks[pool] = task
+            self._host_teardown_tasks.add(task)
+
+            def _cleanup_done(done_task: asyncio.Task[Any]) -> None:
+                with self._lock:
+                    if self._retiring_pool_retry_tasks.get(pool) is done_task:
+                        self._retiring_pool_retry_tasks.pop(pool, None)
+                    self._host_teardown_tasks.discard(done_task)
+                if not done_task.cancelled():
+                    try:
+                        exc = done_task.exception()
+                        if exc is not None:
+                            logger.warning(
+                                "Retiring shared pool retry task '{}' failed: {}",
+                                pool_id,
+                                exc,
+                            )
+                    except Exception:
+                        pass
+
+            task.add_done_callback(_cleanup_done)
+            return task
+
+    def settle_retiring_pools(self, *, schedule_retry: bool = True) -> bool:
+        """Non-blockingly retire and evict drained retiring pools, optionally scheduling transport retries."""
         with self._lock:
             retiring_items = [
                 (pid, pool)
@@ -5052,6 +5151,12 @@ class SharedHostManager:
                 self._evict_if_same(pid, pool)
             else:
                 all_settled = False
+                if schedule_retry and self._needs_control_transport_retry(pool):
+                    self._schedule_retiring_pool_retry(
+                        pid,
+                        pool,
+                        allow_while_shutting_down=True,
+                    )
         return all_settled
 
     async def shutdown_all(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> bool:
@@ -5204,7 +5309,7 @@ class SharedHostManager:
                         continue
             break
         if unsettled_pools:
-            self.settle_retiring_pools()
+            self.settle_retiring_pools(schedule_retry=False)
             with self._lock:
                 if any(
                     not getattr(pool, "_retired", False) or self._pools.get(pid) is pool
@@ -5260,6 +5365,7 @@ class SharedHostManager:
         self._active_startups.clear()
         self._recovery_tasks.clear()
         self._host_teardown_tasks.clear()
+        self._retiring_pool_retry_tasks.clear()
         self._pending_cleanup_hosts.clear()
         self._migration_handler = None
         for pool in pools:

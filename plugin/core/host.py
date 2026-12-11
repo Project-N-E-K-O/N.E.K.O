@@ -531,6 +531,9 @@ class PluginHostBase:
     applied_config_loaded_at: str | None
     _config_rev: int
     _live_config: dict[str, Any] | None
+    _startup_fingerprint_lock: threading.Lock
+    _startup_fingerprint_fence: threading.Event | None
+    _startup_fingerprint_deadline: float | None
     logger: Any
     transport: HostTransport
     comm_manager: PluginCommunicationResourceManager
@@ -564,6 +567,9 @@ class PluginHostBase:
         self.applied_config_loaded_at = None
         self._config_rev = 0
         self._live_config = None
+        self._startup_fingerprint_lock = threading.Lock()
+        self._startup_fingerprint_fence = None
+        self._startup_fingerprint_deadline = None
         self.logger = host_logger
         self.transport = HostTransport()
         self._startup_options = {"startup_failure": "warn"}
@@ -693,20 +699,81 @@ class PluginHostBase:
             )
             return None
 
-    def _record_startup_config_fingerprint_sync(self, fingerprint: str) -> None:
+    def _arm_startup_fingerprint_fence(
+        self,
+        fence: threading.Event,
+        *,
+        deadline: float | None = None,
+    ) -> None:
+        fp_lock = getattr(self, "_startup_fingerprint_lock", None)
+        if fp_lock is None:
+            self._startup_fingerprint_fence = fence
+            self._startup_fingerprint_deadline = deadline
+            return
+        with fp_lock:
+            self._startup_fingerprint_fence = fence
+            self._startup_fingerprint_deadline = deadline
+
+    def _abort_startup_fingerprint_fence(
+        self,
+        fence: threading.Event,
+        *,
+        mark_aborted: bool = False,
+    ) -> None:
+        fp_lock = getattr(self, "_startup_fingerprint_lock", None)
+        if fp_lock is None:
+            fence.set()
+            if mark_aborted:
+                self._startup_aborted = True
+            return
+        with fp_lock:
+            fence.set()
+            if mark_aborted:
+                self._startup_aborted = True
+            if (
+                getattr(self, "_startup_fingerprint_fence", None) is fence
+                and int(getattr(self, "_config_rev", 0) or 0) <= 1
+            ):
+                self.applied_config_fingerprint = None
+                self.applied_config_loaded_at = None
+
+    def _record_startup_config_fingerprint_sync(
+        self,
+        fingerprint: str,
+        *,
+        fence: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> bool:
         from plugin.core.config_locking import get_plugin_update_lock
 
-        fence = getattr(self, "_startup_fingerprint_fence", None)
-        with get_plugin_update_lock(self.plugin_id):
+        active_fence = (
+            fence if fence is not None else getattr(self, "_startup_fingerprint_fence", None)
+        )
+        active_deadline = (
+            deadline
+            if deadline is not None
+            else getattr(self, "_startup_fingerprint_deadline", None)
+        )
+        fp_lock = getattr(self, "_startup_fingerprint_lock", None)
+
+        def _commit_if_valid() -> bool:
             if (
-                (fence is not None and fence.is_set())
+                (active_fence is not None and active_fence.is_set())
+                or (active_deadline is not None and time.monotonic() >= active_deadline)
                 or getattr(self, "_startup_aborted", False)
                 or getattr(self, "_stopped", False)
                 or int(getattr(self, "_config_rev", 0) or 0) > 1
             ):
-                return
+                return False
             self.applied_config_fingerprint = fingerprint
             self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+            return True
+
+        with get_plugin_update_lock(self.plugin_id):
+            if fp_lock is not None:
+                with fp_lock:
+                    return _commit_if_valid()
+            return _commit_if_valid()
 
     async def cancel_run(self, run_id: str) -> None:
         """Propagate a run cancellation to the plugin runtime."""
