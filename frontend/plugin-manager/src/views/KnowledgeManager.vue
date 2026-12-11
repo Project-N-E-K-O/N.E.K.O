@@ -147,7 +147,7 @@ const selectedPack = computed(() => packs.value.find(row => row.pack_id === sele
 provideKnowledgeExports({
   jobs: () => packJobs.value,
   packName: (packId) => packs.value.find(row => row.pack_id === packId)?.source?.name,
-  updated: () => sourceCommitted(),
+  updated: () => { if (!disposed) refreshAfterMutation() },
 })
 
 const overviewGate = createOverviewRequestGate()
