@@ -555,6 +555,7 @@ async def _non_bistream_tts_main_loop(
     _sem = asyncio.Semaphore(max_concurrent)
     _drain_seq: int = 0                                 # Sequence number currently being drained
     _drain_task: asyncio.Task | None = None
+    _finish_task: asyncio.Task | None = None            # End-of-turn drain + audio_done, off the main loop
     _generation_id: int = 0                             # Increment on every cancel
     # Current audio-stream-closed signal. Must use the real queue: drain has already sent all chunks to real_queue,
     # and routing through the proxy would put them into a slot buffer that has already been released.
@@ -739,10 +740,46 @@ async def _non_bistream_tts_main_loop(
             await asyncio.sleep(0.01)
         return not _slot_buffers
 
+    async def _finish_turn(finished_speech_id, gen_id: int) -> None:
+        """Drain the finished turn and close its audio stream, off the main loop.
+
+        Running this as a task keeps the main loop reading ``request_queue`` while
+        the last sentences are still being synthesized, so an ``__interrupt__``
+        lands at once and ``_cancel_all`` cancels this task with the rest.
+        """
+        drained = await _drain_remaining()
+        if gen_id != _generation_id:
+            return
+        if drained:
+            audio_done.emit(finished_speech_id)
+        else:
+            # If draining hits the 2-second hard limit, audio may not be fully produced yet; sending audio_done now would be premature.
+            # Prefer a missed event (the frontend give-up timer is a fallback) over letting the frontend finalize early.
+            logger.warning(
+                "%s 抽干超时，跳过 audio_done speech_id=%s", label, finished_speech_id
+            )
+
+    async def _await_finish() -> None:
+        """Let a finished turn play out (a new turn or shutdown, not an interrupt)."""
+        task = _finish_task
+        if task is not None and not task.done():
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
     async def _cancel_all() -> None:
-        nonlocal _drain_task, _next_seq, _drain_seq, _generation_id
+        nonlocal _drain_task, _finish_task, _next_seq, _drain_seq, _generation_id
         _generation_id += 1  # Immediately invalidate all in-flight synth and drain tasks
         audio_done.reset()  # New turn / interruption: reset the audio_done deduplication marker
+
+        if _finish_task is not None and not _finish_task.done():
+            _finish_task.cancel()
+            try:
+                await _finish_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        _finish_task = None
 
         for task in list(_tasks.values()):
             if not task.done():
@@ -783,6 +820,7 @@ async def _non_bistream_tts_main_loop(
             break
 
         if sid == TTS_SHUTDOWN_SENTINEL:
+            await _await_finish()
             break
 
         if sid == "__interrupt__":
@@ -796,6 +834,8 @@ async def _non_bistream_tts_main_loop(
             continue
 
         if current_speech_id != sid and sid is not None:
+            # A new turn without an interrupt still waits for the previous one to finish playing.
+            await _await_finish()
             await _cancel_all()
             current_speech_id = sid
             sentence_buf.clear()
@@ -804,17 +844,10 @@ async def _non_bistream_tts_main_loop(
             remaining = sentence_buf.flush()
             if remaining and current_speech_id is not None:
                 _enqueue_sentence(remaining, current_speech_id)
-            # Capture this turn's sid first: _drain_remaining yields control, so do not rely on the loop variable during it.
+            # Capture this turn's sid first: the drain runs in the background, so do not rely on the loop variable.
             finished_speech_id = current_speech_id
-            drained = await _drain_remaining()
-            if drained:
-                audio_done.emit(finished_speech_id)
-            else:
-                # If draining hits the 2-second hard limit, audio may not be fully produced yet; sending audio_done now would be premature.
-                # Prefer a missed event (the frontend give-up timer is a fallback) over letting the frontend finalize early.
-                logger.warning(
-                    "%s 抽干超时，跳过 audio_done speech_id=%s", label, finished_speech_id
-                )
+            await _await_finish()
+            _finish_task = asyncio.create_task(_finish_turn(finished_speech_id, _generation_id))
             current_speech_id = None
             continue
 

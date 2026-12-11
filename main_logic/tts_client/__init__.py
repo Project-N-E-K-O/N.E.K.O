@@ -593,6 +593,8 @@ _tts_providers.register(_tts_providers.TTSProvider(
     # Like custom / vllm_omni: an explicit IndexTTS choice also speaks for
     # audio-input (realtime) sessions.
     realtime_output_override=True,
+    # A user-entered local endpoint never receives another slot's key.
+    allows_default_key_fallback=False,
 ))
 
 

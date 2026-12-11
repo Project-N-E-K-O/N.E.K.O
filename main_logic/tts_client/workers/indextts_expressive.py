@@ -93,6 +93,8 @@ def heart_state() -> dict | None:
 
 
 _HEART_TIMEOUT_S = 0.6
+# 读本机插件不走系统 / 环境变量代理：开了代理的用户访问 127.0.0.1 可能失败，心境会悄悄失效
+_HEART_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _HEART_MAX_BYTES = 256 * 1024
 
 
@@ -101,11 +103,13 @@ def _read_heart(url: str) -> bytes:
     # 所以按总截止时间分块读，超时就放弃（按没有心境处理）。
     deadline = time.monotonic() + _HEART_TIMEOUT_S
     chunks, size = [], 0
-    with urllib.request.urlopen(url, timeout=_HEART_TIMEOUT_S) as r:
+    with _HEART_OPENER.open(url, timeout=_HEART_TIMEOUT_S) as r:
         while True:
             if time.monotonic() > deadline:
                 raise TimeoutError("her_heart voice state read exceeded its time budget")
-            chunk = r.read(8192)
+            # read1 returns what has arrived (one underlying read) instead of waiting to
+            # fill the buffer, so a trickling response cannot hold us past the deadline.
+            chunk = r.read1(8192) if hasattr(r, "read1") else r.read(8192)
             if not chunk:
                 break
             size += len(chunk)

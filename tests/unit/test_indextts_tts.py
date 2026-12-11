@@ -249,31 +249,6 @@ def test_breathy_styles_pause_at_commas_without_changing_words():
     assert indextts_module._shape_text_for_style("你好，我在。", "happy") == "你好，我在。"
 
 
-def test_prosody_differs_by_emotion_and_sentence():
-    sad = indextts_module._prosody_for("对不起，是我不好，你别难过了。")
-    happy = indextts_module._prosody_for("太好了！好耶！我们终于可以一起去了！")
-    crying = indextts_module._prosody_for("呜……你是不是不要我了，我好想哭……")
-    assert sad["pitch_st"] < 0 < happy["pitch_st"]
-    assert sad["speed"] < 1 < happy["speed"]
-    assert sad.get("end_drop_st", 0) > 0 and happy.get("end_rise_st", 0) > 0
-    assert crying.get("tremor", 0) >= 0.4
-    assert indextts_module._prosody_for("今天早点休息吧。") is None
-    q = indextts_module._prosody_for("你吃饭了吗？")
-    assert q and q["end_rise_st"] > 0
-    a = indextts_module._prosody_for("对不起，是我不好，你别难过了。", 0)
-    b = indextts_module._prosody_for("对不起，是我不好，你别难过了。", 1)
-    assert a != b
-
-
-def test_prosody_stays_within_timbre_safe_limits():
-    for t in ["太好了！好耶！超开心！激动！", "呜呜呜想哭，眼泪……", "嘘，小声，晚安，睡吧，乖，",
-              "哇！竟然！没想到！", "气死我了！闭嘴！滚！"]:
-        p = indextts_module._prosody_for(t)
-        assert abs(p["pitch_st"]) <= 1.3
-        assert 0.8 <= p["range"] <= 1.4
-        assert 0.8 <= p["speed"] <= 1.15
-
-
 def test_scene_detection_and_interjection_rewrites():
     cases = {
         "啊啊啊！！！小心！！！快跑！": ("danger", "啊，小心，快跑！"),
@@ -296,8 +271,7 @@ def test_scene_overrides_prosody_and_adds_emotion():
     assert pros["speed"] > 1 and pros["pitch_st"] > 0
     dims = indextts_module._EMO_DIMS
     assert vec[dims.index("surprised")] > 0
-    sad_pros = indextts_module._prosody_for("对不起，我好难过。")
-    _, merged, _, scene = indextts_module._apply_scene("唉，对不起，我好难过。", sad_pros, None)
+    _, merged, _, scene = indextts_module._apply_scene("唉，对不起，我好难过。", {"end_rise_st": 1.0}, None)
     assert scene == "sighing" and merged.get("end_drop_st", 0) > 0 and "end_rise_st" not in merged
 
 
@@ -519,11 +493,15 @@ def test_heart_read_has_a_total_time_budget(monkeypatch):
         def __exit__(self, *exc):
             return False
 
-        def read(self, n=-1):
+        def read1(self, n=-1):
             time.sleep(0.2)
             return b" "
 
-    monkeypatch.setattr(xp.urllib.request, "urlopen", lambda *a, **k: Drip())
+    class Opener:
+        def open(self, *a, **k):
+            return Drip()
+
+    monkeypatch.setattr(xp, "_HEART_OPENER", Opener())
     started = time.monotonic()
     with pytest.raises(TimeoutError):
         xp._read_heart("http://127.0.0.1:1/voice_state.json")
@@ -571,3 +549,209 @@ def test_explicit_indextts_choice_speaks_for_realtime_sessions():
 
     core = {"ENABLE_CUSTOM_API": True, "ttsModelProvider": "indextts"}
     assert tts_client.selected_realtime_output_tts_provider_key(core, Cm(), "") == "indextts"
+
+
+# ── review follow-ups, round 2 (#4765) ──────────────────────────────────
+
+
+def _start_worker(monkeypatch, handler):
+    import httpx
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):
+        kwargs.pop("trust_env", None)
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(indextts_module.httpx, "AsyncClient", fake_client)
+    req_q, resp_q = queue.Queue(), queue.Queue()
+    t = threading.Thread(target=indextts_module.indextts_tts_worker, args=(req_q, resp_q, "", ""), daemon=True)
+    t.start()
+    assert resp_q.get(timeout=5) == ("__ready__", True)
+    return req_q, resp_q, t
+
+
+def _collect(resp_q, seconds):
+    items, end = [], time.time() + seconds
+    while time.time() < end:
+        try:
+            items.append(resp_q.get(timeout=0.05))
+        except queue.Empty:
+            pass
+    return items
+
+
+def _is_audio(item):
+    return isinstance(item, (bytes, bytearray)) or (hasattr(item, "dtype") and len(item))
+
+
+def test_interrupt_after_end_of_turn_drops_the_unfinished_segment(monkeypatch):
+    async def handler(request):
+        await asyncio.sleep(1.0)            # still synthesizing when the user interrupts
+        return _pcm_response()
+
+    req_q, resp_q, t = _start_worker(monkeypatch, handler)
+    req_q.put(("s1", "你好呀，今天过得怎么样？"))
+    req_q.put((None, None))                 # end of turn: the whole reply is in the final flush
+    time.sleep(0.2)
+    req_q.put(("__interrupt__", None))
+    items = _collect(resp_q, 2.0)
+    req_q.put((TTS_SHUTDOWN_SENTINEL, None))
+    t.join(timeout=5)
+    assert not any(_is_audio(i) for i in items)
+    assert not any(isinstance(i, tuple) and i and i[0] == "__audio_done__" for i in items)
+
+
+def test_next_turn_without_interrupt_lets_the_previous_turn_finish(monkeypatch):
+    import json as _json
+    order = []
+
+    async def handler(request):
+        order.append(_json.loads(request.content)["input"])
+        await asyncio.sleep(0.2)
+        return _pcm_response()
+
+    req_q, resp_q, t = _start_worker(monkeypatch, handler)
+    req_q.put(("s1", "第一轮的话，说完了。"))
+    req_q.put((None, None))
+    req_q.put(("s2", "第二轮的话，也说完了。"))
+    req_q.put((None, None))
+    items = _collect(resp_q, 2.0)
+    req_q.put((TTS_SHUTDOWN_SENTINEL, None))
+    t.join(timeout=5)
+    done = [i[1] for i in items if isinstance(i, tuple) and i and i[0] == "__audio_done__"]
+    assert done == ["s1", "s2"]
+    assert len(order) == 2
+
+
+def test_shutdown_right_after_end_of_turn_still_delivers_audio(monkeypatch):
+    async def handler(request):
+        await asyncio.sleep(0.2)
+        return _pcm_response()
+
+    req_q, resp_q, t = _start_worker(monkeypatch, handler)
+    req_q.put(("s1", "你好呀，今天过得怎么样？"))
+    req_q.put((None, None))
+    req_q.put((TTS_SHUTDOWN_SENTINEL, None))
+    t.join(timeout=5)
+    items = _collect(resp_q, 0.3)
+    assert any(_is_audio(i) for i in items)
+    assert any(isinstance(i, tuple) and i and i[0] == "__audio_done__" for i in items)
+
+
+def test_caring_phrases_are_not_danger():
+    for text in ("出门要小心，别着凉了。", "小心着凉。", "路上小心哦", "这样很危险哦，下次别这样了。"):
+        assert indextts_module._detect_scene(text) != "danger", text
+    assert indextts_module._detect_scene("小心！") == "danger"
+    assert indextts_module._detect_scene("快跑") == "danger"
+    body = indextts_module.build_request("出门要小心，别着凉了。今天好开心呀！我们明天再聊吧？", 0, None)
+    assert body["input"].endswith("我们明天再聊吧？")
+
+
+def test_danger_does_not_append_an_exclamation_after_a_question():
+    out, _, _, scene = indextts_module._apply_scene("救命，这是怎么回事？", None, None)
+    assert scene == "danger" and out == "救命，这是怎么回事？"
+
+
+def test_plain_statements_with_generic_words_stay_neutral():
+    text = "我今天一个人去超市买了好多零食，晚上我们一起看电影吧。"
+    assert indextts_module._infer_emotion_style(text)[0] != "lonely"
+    assert "，" in indextts_module.build_request(text, 0, None)["input"]
+    assert indextts_module._infer_emotion_style("只剩我一个人了")[0] == "lonely"
+
+
+def test_overlapping_keywords_count_once():
+    assert indextts_module._infer_emotion_style("呜呜")[1] == 1
+    assert indextts_module._infer_emotion_style("眼泪掉下来了")[1] == 1
+
+
+def test_breathy_punctuation_only_in_the_sentences_that_express_it():
+    text = "今天好开心呀，我们去吃蛋糕吧。好想你，你什么时候回来呀。"
+    spoken = indextts_module.build_request(text, 0, None)["input"]
+    assert spoken.startswith("今天好开心呀，我们去吃蛋糕吧。")
+    assert "好想你……你什么时候回来呀" in spoken
+
+
+def test_later_segments_fail_fast_once_the_service_is_known_down(monkeypatch):
+    import httpx
+    import json as _json
+    attempts = {}
+
+    async def handler(request):
+        key = _json.loads(request.content)["input"][:4]
+        attempts[key] = attempts.get(key, 0) + 1
+        raise httpx.ConnectError("refused", request=request)
+
+    monkeypatch.setattr(indextts_module, "_CONNECT_WAIT_S", 0.3)
+    monkeypatch.setattr(indextts_module, "_CONNECT_RETRY_S", 0.1)
+    first = "今天天气特别好，我们一起去公园散步吧，顺便看看湖边新开的那些花，听说开得特别漂亮，还有好多小鸟在树上唱歌呢。"
+    second = "等我们走累了就去旁边那家小店坐一会儿，点两杯热乎乎的奶茶，再慢慢聊聊最近发生的事情，好不好呀，我真的很想和你一起去。"
+    _run_worker(monkeypatch, handler, first + second, wait=4)
+    assert attempts[first[:4]] >= 2
+    assert attempts[second[:4]] == 1
+
+
+def test_stereo_big_endian_pcm_is_downmixed(monkeypatch):
+    import httpx
+    frames = 2400
+    stereo = np.zeros((frames, 2), dtype=">i2").tobytes()
+
+    async def handler(request):
+        return httpx.Response(200, headers={"content-type": "audio/L16; rate=24000; channels=2"}, content=stereo)
+
+    items = _run_worker(monkeypatch, handler, "你好呀，今天过得怎么样？")
+    total = sum(len(i) // (2 if isinstance(i, (bytes, bytearray)) else 1) for i in items if _is_audio(i))
+    assert abs(total - frames * 2) <= frames * 0.1        # mono at 48 kHz: 2x the 24 kHz frame count
+
+
+def test_indextts_never_inherits_another_slots_key():
+    assert tts_client.resolve_tts_api_key("indextts", None, {"api_key": "other-slot-key"}) == ""
+
+
+def test_heart_read_bypasses_proxies():
+    import urllib.request
+    from main_logic.tts_client.workers import indextts_expressive as xp
+    # An empty ProxyHandler replaces the default one (which reads system / env proxies);
+    # build_opener then leaves no proxy handler at all.
+    assert not any(isinstance(h, urllib.request.ProxyHandler) and h.proxies for h in xp._HEART_OPENER.handlers)
+    assert any(isinstance(h, urllib.request.ProxyHandler) for h in urllib.request.build_opener().handlers)
+
+
+
+def test_heart_read_deadline_holds_against_a_real_trickling_server():
+    import http.server
+    import pytest
+    import socketserver
+    from main_logic.tts_client.workers import indextts_expressive as xp
+
+    class Trickle(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "4000")
+            self.end_headers()
+            try:
+                for _ in range(250):
+                    self.wfile.write(b" " * 16)
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Trickle)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            xp._read_heart(f"http://127.0.0.1:{srv.server_address[1]}/voice_state.json")
+        assert time.monotonic() - started < 1.2
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_prosody_scale_knob_is_gone():
+    # The knob only scaled a prosody dict that is never sent, so it was removed.
+    assert not hasattr(indextts_module, "_prosody_scale")

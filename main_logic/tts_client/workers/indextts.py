@@ -108,14 +108,19 @@ _EMOTION_STYLES = {
 }
 # 关键词（简繁都收）。顺序有意义：更具体的风格排前面，同分时先命中的赢。
 _EMOTION_HINTS = (
+    # 单字「泪」会和「眼泪」重复计分，也会命中「泪目」「笑出泪」这类说法，不收
     ("crying", ("想哭", "要哭", "哭了", "在哭", "哭出来", "呜呜", "嗚嗚", "呜", "嗚", "哽咽",
-                "眼泪", "眼淚", "泪", "淚", "不要我了", "别丢下", "別丟下", "抽泣")),
+                "眼泪", "眼淚", "流泪", "流淚", "不要我了", "别丢下", "別丟下", "抽泣")),
     # 「乖」单独出现太常见（「乖乖认错」），只收「乖，」这种哄人的用法
-    ("whisper", ("嘘", "噓", "小声", "小聲", "悄悄", "轻轻", "輕輕", "晚安", "睡吧", "乖，",
+    # 「轻轻」多是描述动作（「轻轻放下」），不收；「晚安」保留：道晚安本来就该放轻
+    ("whisper", ("嘘", "噓", "小声", "小聲", "悄悄", "晚安", "睡吧", "乖，",
                  "乖乖睡", "别吵", "別吵", "耳边", "耳邊", "闭上眼", "閉上眼", "眼睛闭上",
                  "眼睛閉上", "放心睡", "歇会儿", "歇會兒", "声音调小", "聲音調小")),
-    ("lonely", ("寂寞", "孤单", "孤單", "孤独", "孤獨", "好想你", "想你了", "一个人", "一個人",
-                "没人", "沒人", "空荡荡", "空蕩蕩")),
+    # 「一个人」「没人」单独出现多是陈述（「我今天一个人去超市」），只收表达孤单的搭配
+    ("lonely", ("寂寞", "孤单", "孤單", "孤独", "孤獨", "好想你", "想你了",
+                "只剩我一个", "只剩我一個", "就剩我一个", "就剩我一個", "留我一个人", "留我一個人",
+                "丢下我一个", "丟下我一個", "没人陪", "沒人陪", "没人理", "沒人理",
+                "空荡荡", "空蕩蕩")),
     # 嘴硬（「我才没哭」「谁要你管」）其实是委屈，按赌气处理：带一点难过，不当成没情绪
     ("sulky", ("哼", "才不", "才没", "才沒", "不理你", "坏蛋", "壞蛋", "笨蛋", "讨厌啦", "討厭啦",
                "人家", "谁要", "誰要", "逼我", "得意")),
@@ -142,23 +147,25 @@ _ABOUT_OTHER = re.compile(
     r"(别|不要|不用|不许|何必|就|你|他|她|还说|说要|说你|不还|才不会|怕你|以为)[^，。！？…\n]{0,3}$")
 
 
-def _hits(text: str, word: str) -> int:
-    n, start = 0, 0
-    while True:
-        i = text.find(word, start)
-        if i < 0:
-            return n
-        if not _ABOUT_OTHER.search(text[max(0, i - 6):i]):
-            n += 1
-        start = i + len(word)
+def _style_pattern(words: tuple[str, ...]) -> re.Pattern:
+    # 长词优先、匹配不重叠：「呜呜」只算一次，不再同时算「呜呜」+ 两个「呜」
+    return re.compile("|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True)))
+
+
+_HINT_PATTERNS = tuple((style, _style_pattern(words)) for style, words in _EMOTION_HINTS)
+
+
+def _style_hits(text: str, pattern: re.Pattern) -> int:
+    return sum(1 for m in pattern.finditer(text)
+               if not _ABOUT_OTHER.search(text[max(0, m.start() - 6):m.start()]))
 
 
 def _infer_emotion_style(text: str) -> tuple[str, int]:
     """Guess the speaking style from keywords; return ``(style, hits)``, or ``("neutral", 0)``."""
     t = text or ""
     best, best_score = "neutral", 0
-    for style, words in _EMOTION_HINTS:
-        score = sum(_hits(t, w) for w in words)
+    for style, pattern in _HINT_PATTERNS:
+        score = _style_hits(t, pattern)
         if score > best_score:
             best, best_score = style, score
     return best, best_score
@@ -204,36 +211,19 @@ def _shape_text_for_style(text: str, style: str) -> str:
     return shaped
 
 
-# 逐句语调：音高高低、起伏大小、语速、哭腔颤抖、尾音上扬/下沉。
-# 大厂情感合成（Azure SSML 的 prosody pitch/rate + style、阿里/讯飞的情感音色）都是
-# 「情感风格 + 音高 + 音高范围 + 语速」这几个维度一起调。IndexTTS 只负责音色和
-# 情感风格；剩下这几项由插件在合成后用 Praat 调（不动共振峰，不换嗓子）。
-# 每项 = (基础值, 满强度值)，跟情绪向量一样按强度插值。
-_PROSODY_STYLES = {
-    # 音高升降超过约 ±1 半音、起伏放大超过约 1.35 倍，和她原声的相似度就明显往下掉
-    # （实测 +2.5 半音只剩 0.70）；起伏压到 0.7 单项就掉到 0.925。所以音高只轻推、
-    # 起伏不压到 0.8 以下，主要靠语速 / 尾音 / 颤抖出情绪。
-    #            pitch_st       range         speed          tremor      tail（负数=下沉，正数=上扬）
-    "happy":     ((0.4, 0.8),   (1.1, 1.2),   (1.03, 1.06), (0, 0),     (0.8, 1.5)),
-    "excited":   ((0.6, 1.0),   (1.2, 1.3),   (1.06, 1.12), (0, 0),     (1.0, 1.8)),
-    "shy":       ((0.3, 0.5),   (0.95, 1.05), (0.95, 0.92), (0, 0.15),  (0.8, 1.2)),
-    "sad":       ((-0.6, -1.0), (0.88, 0.82), (0.93, 0.88), (0, 0.2),   (-1.0, -1.8)),
-    "crying":    ((0.0, 0.3),   (1.1, 1.2),   (0.9, 0.86),  (0.4, 0.6), (-0.8, -1.5)),
-    "lonely":    ((-0.6, -1.0), (0.85, 0.8),  (0.92, 0.88), (0, 0.15),  (-1.2, -1.8)),
-    "whisper":   ((-0.5, -0.8), (0.85, 0.8),  (0.92, 0.88), (0, 0),     (-0.8, -1.2)),
-    "angry":     ((0.3, 0.6),   (1.15, 1.3),  (1.05, 1.1),  (0, 0),     (-0.5, -1.0)),
-    "sulky":     ((0.2, 0.4),   (1.05, 1.15), (0.97, 0.95), (0, 0),     (0.8, 1.2)),
-    "afraid":    ((0.3, 0.5),   (0.9, 0.85),  (1.04, 1.08), (0.25, 0.4), (0.5, 1.0)),
-    "surprised": ((0.6, 1.0),   (1.2, 1.3),   (1.03, 1.06), (0, 0),     (1.5, 2.2)),
-}
+_SENTENCE_RE = re.compile(r"[^。！？!?]*[。！？!?]+|[^。！？!?]+$")
 
 
-def _prosody_scale() -> float:
-    raw = os.environ.get("NEKO_INDEXTTS_PROSODY_SCALE", "").strip()
-    try:
-        return max(0.0, min(1.5, float(raw))) if raw else 1.0
-    except ValueError:
-        return 1.0
+def _shape_sentences(text: str) -> str:
+    """Apply breathy punctuation sentence by sentence, each by its own style.
+
+    A merged segment can hold a cheerful sentence next to a lonely one; only the
+    sentences that express a breathy style get their commas turned into pauses.
+    """
+    parts = _SENTENCE_RE.findall(text)
+    if not parts or "".join(parts) != text:
+        return _shape_text_for_style(text, _infer_emotion_style(text)[0])
+    return "".join(_shape_text_for_style(p, _infer_emotion_style(p)[0]) for p in parts)
 
 
 def _emotion_strength(text: str, style: str, hits: int) -> float:
@@ -258,7 +248,9 @@ def _emotion_strength(text: str, style: str, hits: int) -> float:
 
 _SCENE_RULES = (
     # (场景, 触发正则)；顺序 = 优先级
-    ("danger", re.compile(r"小心|危险|快跑|快躲|快闪|救命|当心|躲开|别过来|着火|快走|出事了|不好了|停下|快停")),
+    # 「小心 / 当心 / 危险 / 停下 / 不好了 / 快走」在关怀话里很常见（「路上小心」「小心着凉。」），
+    # 只有紧跟感叹号（喊出来）才算危险；「快跑 / 救命 / 别过来」这类本身就是喊的，照常算。
+    ("danger", re.compile(r"(小心|当心|危险|停下|不好了|快走)[！!]|快跑|快躲|快闪|救命|躲开|别过来|着火|出事了|快停")),
     ("singing", re.compile(r"[♪♫🎵🎶]|啦啦|lalala|唱(首|个|歌|给你)|哼(着|一段|歌)")),
     ("laughing", re.compile(r"哈哈|嘿嘿嘿|嘻嘻嘻|笑死|噗|hhh")),
     ("cheering", re.compile(r"加油|冲鸭|冲啊|干杯|万岁|赢了|我们赢|好耶|耶！")),
@@ -372,21 +364,15 @@ def _apply_scene(text: str, pros: dict | None, vec: list[float] | None):
     """
     scene = _detect_scene(text)
     fixed = _fix_interjections(text)
-    if scene == "danger":
-        # 连喊的短句（「啊！小心！快跑！」）中间用逗号连起来更清楚（实测念对 6/8 → 7/8），只留句末感叹号
-        body = fixed.rstrip("！!")
+    if scene == "danger" and fixed.rstrip().endswith(("！", "!")):
+        # 连喊的短句（「啊！小心！快跑！」）中间用逗号连起来更清楚（实测念对 6/8 → 7/8），只留句末感叹号。
+        # 原文不是以感叹号结尾时不动标点，也不补感叹号（不在「？」「。」后面追加）。
+        body = fixed.rstrip().rstrip("！!")
         fixed = re.sub(r"[！!]", "，", body) + "！"
     if scene is None:
         return fixed, pros, vec, None
     merged = dict(pros or {})
     sp = dict(_SCENE_PROSODY.get(scene, {}))
-    g = _prosody_scale()
-    for k in ("pitch_st", "end_rise_st", "end_drop_st", "tremor"):
-        if k in sp:
-            sp[k] = sp[k] * g
-    for k in ("range", "speed"):
-        if k in sp:
-            sp[k] = 1 + (sp[k] - 1) * g
     if "end_rise_st" in sp:
         merged.pop("end_drop_st", None)
     if "end_drop_st" in sp:
@@ -403,49 +389,6 @@ def _apply_scene(text: str, pros: dict | None, vec: list[float] | None):
             mix = [m * _EMO_SUM_CAP / total for m in mix]
         vec = [round(m, 4) for m in mix]
     return fixed, merged or None, vec, scene
-
-
-def _prosody_for(text: str, seq: int = 0) -> dict | None:
-    """Prosody parameters for one sentence; ``None`` for neutral (sent unchanged).
-
-    Sentences within one emotion still differ: questions rise at the end,
-    exclamations swing wider, and pitch / rate are offset slightly by sentence
-    index so a whole reply does not sit on one tone.
-    """
-    style, hits = _infer_emotion_style(text)
-    t = text.strip()
-    question = t.endswith(("？", "?")) or t.endswith(("吗", "呢", "吧"))
-    exclaim = t.endswith(("！", "!"))
-    if style == "neutral":
-        if not (question or exclaim):
-            return None
-        pros = {"range": 1.1 if exclaim else 1.0}
-        if question:
-            pros["end_rise_st"] = 1.2
-        return pros
-    k = _emotion_strength(text, style, hits)
-    lerp = (lambda pair: pair[0] * (1 - k) + pair[1] * k)
-    p, r, s, tr, tail = (lerp(x) for x in _PROSODY_STYLES[style])
-    # 整体力度：1 = 默认；调小更像原声、调大情绪更外放（音色会更偏离）
-    g = _prosody_scale()
-    p, tr, tail = p * g, tr * g, tail * g
-    r, s = 1 + (r - 1) * g, 1 + (s - 1) * g
-    # 句序轻微错开：±0.3 半音、±2% 语速，按固定序列走，不随机
-    wobble = ((0.0, 0.0), (0.3, 0.02), (-0.2, -0.01), (0.2, -0.02), (-0.3, 0.01))[seq % 5]
-    pros = {"pitch_st": round(p + wobble[0], 2), "range": round(r, 2),
-            "speed": round(s + wobble[1], 3)}
-    if tr > 0.01:
-        pros["tremor"] = round(tr, 2)
-        pros["tremor_hz"] = 6.0
-    if question:
-        tail = max(tail, 1.2)
-    if exclaim:
-        pros["range"] = round(min(1.4, pros["range"] * 1.05), 2)
-    if tail > 0:
-        pros["end_rise_st"] = round(tail, 2)
-    elif tail < 0:
-        pros["end_drop_st"] = round(-tail, 2)
-    return pros
 
 
 # 采样更保守：温度 0.8 → 0.6、top_p 0.8 → 0.7、top_k 30 → 15。实测（16 句 × 2 次，听写比对）
@@ -479,7 +422,7 @@ def build_request(text: str, seq: int = 0, heart: dict | None = None) -> dict:
     tone = scene if scene and scene != "singing" else style
     if scene == "singing":
         tone = "singing"
-    spoken = _shape_text_for_style(spoken, text_style)
+    spoken = _shape_sentences(spoken) if text_style in _BREATHY_STYLES else spoken
     # 借来的心境语气只走「免费」的维度（情绪向量、整句语速、音量）：
     # 主程序实测，心境低落时给每句平常话都加气声和颤抖，音色相似度 0.90 → 0.77、字准 1.00 → 0.80
     plan_tone = "neutral" if borrowed else tone
@@ -521,6 +464,14 @@ def _first_sentence_chars() -> int:
     )
 
 
+def _pcm_to_mono(pcm: bytes, channels: int, *, big_endian: bool = False) -> np.ndarray:
+    """Decode whole int16 frames (little- or big-endian) and downmix them to mono."""
+    audio = np.frombuffer(pcm, dtype=">i2" if big_endian else "<i2")
+    if channels <= 1:
+        return audio.astype(np.int16, copy=False)
+    return np.round(audio.reshape(-1, channels).astype(np.int32).mean(axis=1)).astype(np.int16)
+
+
 def _declared_sample_rate(content_type: str) -> int:
     """Sample rate from ``audio/pcm; rate=<n>`` (quoted or not); falls back to 24 kHz."""
     return openai_tts_pcm_format(content_type).sample_rate or INDEXTTS_DEFAULT_SAMPLE_RATE
@@ -557,6 +508,9 @@ def indextts_tts_worker(
         # 每轮回复里的第几句（用来错开语调）；换一轮回复从 0 重新数
         seq_counter = [0]
         last_speech = [None]
+        # 某一段已经等满 _CONNECT_WAIT_S 还连不上：后面的段只试一次就失败，让回退尽快接管，
+        # 不再每段各等 90 秒（一轮 3 段就是约 270 秒没声音）。连上一次就清掉。
+        service_down = [False]
 
         async def synthesize(text: str, speech_id: str) -> None:
             if speech_id != last_speech[0]:
@@ -576,20 +530,23 @@ def indextts_tts_worker(
             # 只限制「等服务起来」这一段：每次重试前都按剩余时间判断，睡眠也不超过剩余时间；
             # 连上以后的合成读取用 client 自己的超时，不受这个截止时间约束。
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + _CONNECT_WAIT_S
+            deadline = loop.time() + (0.0 if service_down[0] else _CONNECT_WAIT_S)
             while True:
                 try:
                     async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
+                        service_down[0] = False
                         await _consume(response, text)
                     return
                 except (httpx.ConnectError, httpx.ConnectTimeout):
                     remaining = deadline - loop.time()
                     if remaining <= 0:
+                        service_down[0] = True
                         raise
                     wait = min(_CONNECT_RETRY_S, remaining)
                     logger.info("IndexTTS 服务还没起来，%.1f 秒后重试", wait)
                     await asyncio.sleep(wait)
                     if loop.time() >= deadline:
+                        service_down[0] = True
                         raise
 
         async def _consume(response, text: str) -> None:
@@ -597,7 +554,9 @@ def indextts_tts_worker(
                 # 不等错误正文读完：外层 async with 会关闭响应，串行 worker 立刻能报失败
                 raise RuntimeError(f"IndexTTS HTTP {response.status_code}")
             _record_tts_telemetry(effective_model, len(text))
-            src_rate = _declared_sample_rate(response.headers.get("content-type", ""))
+            fmt = openai_tts_pcm_format(response.headers.get("content-type", ""))
+            src_rate = fmt.sample_rate or INDEXTTS_DEFAULT_SAMPLE_RATE
+            frame = 2 * fmt.channels
             resampler = None
             if src_rate != _OUTPUT_RATE:
                 resampler = soxr.ResampleStream(src_rate, _OUTPUT_RATE, 1, dtype="float32")
@@ -607,13 +566,13 @@ def indextts_tts_worker(
                 if not chunk:
                     continue
                 pcm = pending + chunk
-                even_length = len(pcm) - (len(pcm) % 2)
-                pending = pcm[even_length:]
-                if not even_length:
+                whole = len(pcm) - (len(pcm) % frame)
+                pending = pcm[whole:]
+                if not whole:
                     continue
                 received_samples = True
                 out = _resample_audio(
-                    np.frombuffer(pcm[:even_length], dtype="<i2"),
+                    _pcm_to_mono(pcm[:whole], fmt.channels, big_endian=fmt.big_endian),
                     src_rate, _OUTPUT_RATE, resampler,
                 )
                 if len(out):
