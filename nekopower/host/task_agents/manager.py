@@ -1912,7 +1912,11 @@ class TaskAgentManager(
                     except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                         logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
-        if room_to_work is not None and not self._closed and not await room_to_work(commission):
+        # (Not asked about what is no longer wanted: that is said of it below, and no disk is the reason.)
+        if (
+            room_to_work is not None and not self._closed and (still_wanted is None or still_wanted())
+            and not await room_to_work(commission)
+        ):
             self._candidates.pop(commission.id, None)
             self._excerpts.pop(commission.id, None)
             self._session_of.pop(commission.id, None)

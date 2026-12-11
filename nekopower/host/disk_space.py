@@ -162,7 +162,7 @@ class DiskGate:
         ``project`` is the project the work is for, where that is known, and
         ``directories`` where else it works.
         """
-        from config.nekopower_settings import DISK_BLOCK_FREE_BYTES
+        from config.nekopower_settings import DISK_BLOCK_FREE_BYTES, DISK_LOW_FREE_BYTES
 
         wanted = {str(item) for item in directories if item}
         if project and self._workdir_of is not None:
@@ -182,9 +182,11 @@ class DiskGate:
             if room is None:
                 continue
             disk, free = room
-            if free >= DISK_BLOCK_FREE_BYTES:
-                # It has room again: the next time it runs out, the user is told anew.
+            if free >= DISK_LOW_FREE_BYTES:
+                # It has room to spare again, and not just a little over the
+                # limit and back: the next time it runs out, the user is told anew.
                 self._told.pop(disk, None)
+            if free >= DISK_BLOCK_FREE_BYTES:
                 continue
             short = DiskShortage(disk, free, DISK_BLOCK_FREE_BYTES, disk == data_disk)
             if shortest is None or (not short.data, short.free) < (not shortest.data, shortest.free):

@@ -547,7 +547,12 @@ class TaskBrain:
         """
         if self._disk_gate is None:
             return True
-        session = await self._ledger.get_session(commission.session_id) if commission.session_id else None
+        session = None
+        if commission.session_id:
+            try:
+                session = await self._ledger.get_session(commission.session_id)
+            except Exception:  # noqa: BLE001 - where it works cannot be told: that holds nothing up
+                logger.warning("the session of commission %s could not be read", commission.id, exc_info=True)
         short = await self._disk_gate.refuse(
             commission.lanlan_name,
             project=commission.project or (session.project if session is not None else None),
@@ -2489,6 +2494,8 @@ class TaskBrain:
             request.dispatch_text, request.user_text = task, user_text
             # Local matching only, as a query does: no second model call.
             probe_res = await self._decision.probe(request, ask_model=False)
+            no_room = probe_res.kind == "new" and await self._disk_shortage() is not None
+            # After everything waited for: what is said now must hold now.
             if not TURN_CHECK_ENABLED or not self._is_enabled():
                 result.skipped = "disabled"
                 return result
@@ -2501,7 +2508,7 @@ class TaskBrain:
             ):
                 result.skipped = "expired"
                 return result
-            if probe_res.kind == "new" and await self._disk_shortage() is not None:
+            if no_room:
                 # She said it cannot be done, and it cannot: a dispatch would be refused.
                 result.skipped = "low_disk"
             elif probe_res.kind == "new":

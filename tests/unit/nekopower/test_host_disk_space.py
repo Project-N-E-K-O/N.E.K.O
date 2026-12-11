@@ -237,6 +237,23 @@ async def test_she_is_not_told_it_can_be_done(hosts, tmp_path, disks):
     assert "1.0 GB" in answer.text
 
 
+async def test_a_task_no_longer_wanted_is_not_asked_about_room(hosts, tmp_path, disks):
+    host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([_report()]))
+    asked: list[str] = []
+
+    async def room(commission: Any) -> bool:
+        asked.append(commission.id)
+        return False
+
+    commission, _created = await host.ledger.create(
+        lanlan_name="Lan", title="look", dispatch_text="look", source="dispatch", lang="zh",
+    )
+    assert await host.task_agents.submit(commission, still_wanted=lambda: False, room_to_work=room) is False
+    assert asked == []
+    assert await host.task_agents.submit(commission, still_wanted=lambda: True, room_to_work=room) is False
+    assert asked == [commission.id]
+
+
 # -- the project's own disk --------------------------------------------------------
 
 
@@ -341,6 +358,13 @@ async def test_the_user_is_told_on_the_hud_once_until_there_is_room_again(hosts,
     (part,) = note.payload["ui_notice"]["parts"]
     assert part["key"] == "agent.hudNotice.lowDisk"
     assert part["params"] == {"disk": "C:", "free": "2.5 GB", "needed": "3 GB"}
+
+    # A little over the limit and back is not having room again.
+    disks.data = int(3.2 * GIB)
+    assert await host.disk_gate.shortage() is None
+    disks.data = int(2.5 * GIB)
+    assert (await _dispatch(host, "唱一首歌")).reason == "low_disk"
+    assert len(await outbox(host, "receipt")) == 1
 
     disks.data = 100 * GIB
     assert await host.disk_gate.shortage() is None
