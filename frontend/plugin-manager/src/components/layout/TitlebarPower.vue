@@ -65,7 +65,8 @@ const note = computed(() => warning.value || (off.value ? t('power.home.off') : 
 const noteIs = computed(() => (flipError.value || error.value ? 'power-error' : warning.value ? 'power-reason' : 'power-off'))
 /** The whole of it on hover: in a narrow window the titlebar has no room for it. */
 const hint = computed(() => note.value || (switches.value ? t('power.home.on') : ''))
-const word = computed(() => (error.value ? t('console.powerUnread') : switches.value ? t(off.value ? 'console.powerOff' : 'console.powerOn') : ''))
+/** Where it stood when last read, as the switch shows it too, though a read since then failed; never read yet, that. */
+const word = computed(() => (switches.value ? t(off.value ? 'console.powerOff' : 'console.powerOn') : error.value ? t('console.powerUnread') : ''))
 // The pill is as wide as the longer of its two words: the switch does not move from under the pointer that flips it.
 const other = computed(() => t(off.value ? 'console.powerOn' : 'console.powerOff'))
 
@@ -169,6 +170,7 @@ onBeforeUnmount(() => {
 .titlebar-power__stretch { flex: 1 1 0; width: 0; min-width: 0; overflow: clip; overflow-clip-margin: 6px; }
 .titlebar-power__line { display: flex; align-items: center; gap: 12px; width: max-content; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); white-space: nowrap; }
 .titlebar-power__line--out { visibility: hidden; }
+.titlebar-power__line--out .titlebar-power__on { -webkit-app-region: initial; }
 /* A warning may be cut short (all of it is on the pill, on hover). */
 .titlebar-power--warn .titlebar-power__line { max-width: 100%; min-width: 11em; color: var(--nk-warn); }
 .titlebar-power__note { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

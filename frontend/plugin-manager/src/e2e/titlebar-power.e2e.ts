@@ -36,17 +36,20 @@ const layout = (page: Page) => page.evaluate(() => {
   }
 })
 
-for (const locale of ['en-US', 'es', 'zh-CN']) {
-  test(`stays whole and can be pressed in a window of any width (${locale})`, async ({ page }) => {
+// Off, with the line that says so; and never read, with the longest word there is in the pill.
+for (const [locale, read] of [['en-US', true], ['es', true], ['es', false], ['zh-CN', true]] as const) {
+  test(`stays whole and can be pressed in a window of any width (${locale}${read ? '' : ', not read'})`, async ({ page }) => {
     await isolateAppearanceApis(page)
-    await serveSwitch(page, false)
+    if (read) await serveSwitch(page, false)
+    else await page.route('**/console/switches', (route) => route.fulfill({ status: 502, json: {} }))
     await page.addInitScript((language) => {
       localStorage.setItem('locale', language)
       // Every window button there can be: the titlebar at its fullest.
       ;(window as any).nekoWindowControl = { getPinState: async () => ({ ok: true, available: true, pinned: false }) }
     }, locale)
     await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-    await expect(page.getByTestId('power-switch')).toBeEnabled()
+    await expect(page.getByTestId('power-switch')).toBeEnabled({ enabled: read })
+    await expect(page.getByTestId(read ? 'power-off' : 'power-error')).toBeVisible()
     await expect(page.locator('.titlebar-control--pin')).toBeVisible()
     for (const width of [1280, 1000, 800, 641, 600, 521, 480, 401, 400, 320]) {
       await page.setViewportSize({ width, height: 700 })
@@ -66,7 +69,8 @@ for (const locale of ['en-US', 'es', 'zh-CN']) {
       // What off comes to: all of it, or none of it.
       if (at.line) expect(at.line.right, where).toBeLessThanOrEqual(at.actions.left)
       if (width === 1280) expect(at.lineShown, where).toBe(true)
-      if (width <= 600) expect(at.lineShown, where).toBe(false)
+      // (A warning may be cut short instead of going.)
+      if (read && width <= 600) expect(at.lineShown, where).toBe(false)
       expect(at.drags, where).toEqual(['drag', 'no-drag'])
     }
   })

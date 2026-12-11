@@ -218,4 +218,18 @@ describe('the switch for all of it, in the titlebar', () => {
     expect(byTest('power-turn-on')).toBeNull()
     expect(powerEnabled.value).toBeNull()
   })
+
+  it('shows where it stood when it cannot be read again, in all of it alike, and lets it be pressed', async () => {
+    vi.useFakeTimers()
+    api.getSwitches.mockResolvedValueOnce(switches(false))
+    api.getSwitches.mockRejectedValue(Object.assign(new Error('x'), { response: { status: 502 } }))
+    await mount()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(byTest('power-error')?.textContent).toBe(power.errors.agent_unreachable)
+    expect(byTest('power-state')?.textContent).toBe(en.console.powerOff)
+    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
+    expect((byTest('power-switch') as HTMLButtonElement).disabled).toBe(false)
+    expect(byTest('power-turn-on')).not.toBeNull()
+  })
 })
