@@ -278,7 +278,7 @@
     }
 
     function setActiveTab(tabName) {
-        if (tabName !== 'imprint' && tabName !== 'profile' && tabName !== 'recent') {
+        if (tabName !== 'imprint' && tabName !== 'profile' && tabName !== 'recent' && tabName !== 'history') {
             tabName = 'imprint';
         }
         const tabChanged = activeTab !== tabName;
@@ -291,6 +291,7 @@
             imprint: document.getElementById('memory-panel-imprint'),
             profile: document.getElementById('memory-panel-profile'),
             recent: document.getElementById('memory-panel-recent'),
+            history: document.getElementById('memory-panel-history'),
         };
         Object.keys(panels).forEach(function (key) {
             if (panels[key]) {
@@ -306,6 +307,9 @@
             }
         }
         if (tabChanged) renderActiveToastIntoHost();
+        window.dispatchEvent(new CustomEvent('neko:memory-tab-changed', {
+            detail: { tab: tabName, changed: tabChanged },
+        }));
     }
 
     async function fetchOverview(characterName) {
@@ -2813,12 +2817,17 @@
 
     function init() {
         initSideWindow();
-        // Determine initial tab (default: 'imprint', allow ?tab=recent|profile|imprint override)
+        // Determine initial tab (default: 'imprint', allow ?tab=recent|profile|imprint|history override)
         let initialTab = 'imprint';
         try {
             const params = new URLSearchParams(window.location.search || '');
             const requested = params.get('tab');
-            if (requested === 'imprint' || requested === 'profile' || requested === 'recent') {
+            if (
+                requested === 'imprint'
+                || requested === 'profile'
+                || requested === 'recent'
+                || requested === 'history'
+            ) {
                 initialTab = requested;
             }
         } catch (_e) {
