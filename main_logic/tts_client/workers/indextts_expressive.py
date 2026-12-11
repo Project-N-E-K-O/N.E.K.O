@@ -106,10 +106,14 @@ async def _read_heart(url: str) -> bytes:
     being left running in a thread. Proxies are not used for this local URL.
     """
     import httpx
+    from utils.http.internal_client import internal_service_event_hooks
 
     async def fetch() -> bytes:
         chunks, size = [], 0
-        async with httpx.AsyncClient(timeout=_HEART_TIMEOUT_S, trust_env=False) as client:
+        # The her_heart plugin is an internal loopback service: sign the request like
+        # every other internal httpx client (the hook skips non-internal ports).
+        async with httpx.AsyncClient(timeout=_HEART_TIMEOUT_S, trust_env=False,
+                                     event_hooks=internal_service_event_hooks()) as client:
             async with client.stream("GET", url) as r:
                 r.raise_for_status()
                 async for chunk in r.aiter_bytes():
