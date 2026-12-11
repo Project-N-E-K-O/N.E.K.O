@@ -57,6 +57,15 @@ app.use(i18n)
 
 function mountApp() {
   app.mount('#app')
+  // Floating scrollbars, the same code as static/neko-ui.js. Native scrollbars are hidden from
+  // the first paint (index.html marks <html data-nk-scrollbar="float">, the rules come with
+  // the core styles); this draws the thin thumbs, after mount to keep the bootstrap small.
+  // If that chunk never arrives, give the page its native scrollbars back: the float scope
+  // would otherwise keep them hidden with nothing drawn in their place.
+  void import('virtual:neko-floatbar.js').catch(error => {
+    console.warn('Could not load the floating scrollbars', error)
+    document.documentElement.setAttribute('data-nk-scrollbar', 'native')
+  })
   // Former language switching reloaded the whole page. Refresh localized
   // plugin metadata on a committed locale only, without resetting user work.
   let initialLocalePending = Boolean(localeStartup)

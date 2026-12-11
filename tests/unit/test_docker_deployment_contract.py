@@ -486,3 +486,39 @@ def test_credential_wait_fails_when_the_server_exits_without_reading_its_file(tm
                  'wait_for_tool_registration_credential main "$gone"; echo "rc=$?"')
     assert "rc=1" in exited.stdout
     assert not token_dir.exists()
+
+
+def test_backup_covers_plugin_host_state_and_slim_excludes_vendor_layouts():
+    """backup.sh must back up plugin_host_state.json (and scoped variants) and exclude all vendor layouts under --slim."""
+    script = (ROOT / "docker" / "backup.sh").read_text(encoding="utf-8")
+    block = script.split('MUST_LIST="', 1)[1].split('"', 1)[0]
+    listed = {line.strip() for line in block.splitlines() if line.strip()}
+
+    assert "plugin_host_state.json" in listed
+    assert "plugins.lock.json" in listed
+    assert script.count('"$state"/plugin_host_state.*.json') >= 2
+    assert script.count('"$state"/plugins.*.lock.json') >= 2
+
+    for exclude in (
+        "--exclude=*/.neko-plugin-installations/plugins/.v",
+        "--exclude=*/.neko-plugin-installations/plugins/*/vendor",
+        "--exclude=*/.neko-plugin-installations/plugins/.g/*/*/vendor",
+    ):
+        assert exclude in script, f"docker/backup.sh --slim missing {exclude}"
+
+
+def test_entrypoint_warns_when_plugin_host_state_or_install_lock_is_outside_mount():
+    """warn_plugin_roots_outside_mount must inspect NEKO_PLUGIN_HOST_STATE_PATH and NEKO_PLUGIN_INSTALL_LOCK_PATH (not regenerable NEKO_BLOB_STORE_DIR)."""
+    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    fn_start = script.index("warn_plugin_roots_outside_mount()")
+    fn_body = script[fn_start:script.index("\n}\n", fn_start)]
+
+    for var in (
+        "PLUGIN_CONFIG_ROOT",
+        "PLUGIN_PACKAGES_ROOT",
+        "PACKAGE_PROFILES_ROOT",
+        "NEKO_PLUGIN_HOST_STATE_PATH",
+        "NEKO_PLUGIN_INSTALL_LOCK_PATH",
+    ):
+        assert var in fn_body, f"warn_plugin_roots_outside_mount missing {var}"
+    assert "NEKO_BLOB_STORE_DIR" not in fn_body

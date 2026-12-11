@@ -16,7 +16,7 @@ export const platformAdapterRoutes: RouteRecordRaw[] = platformSetupPages.map((e
   path: `adapters/${entry.id}`,
   name: entry.name,
   component: entry.component,
-  meta: { titleKey: entry.titleKey },
+  meta: { section: 'developer', titleKey: entry.titleKey },
 }))
 
 export const platformPresentation = (id: string) =>

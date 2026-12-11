@@ -206,6 +206,7 @@
         const top = openUp
             ? Math.max(8, rect.top - menuHeight - 6)
             : rect.bottom + 6;
+        entry.menu.dataset.nkPlacement = openUp ? 'up' : 'down';
         entry.menu.style.top = top + 'px';
     }
 

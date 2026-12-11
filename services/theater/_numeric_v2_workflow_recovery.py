@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import replace
 import re
 from typing import Mapping
-from .numeric_v2_action_projection import normalize_player_action_projection, performed_player_handoff
+from .numeric_v2_action_projection import normalize_player_action_projection
 from .numeric_v2_cast import NumericV2CastProjection
 from .numeric_v2_context import (
     current_scene_records,
@@ -741,6 +741,10 @@ def _can_combine_ordinary_turn(runtime: NumericV2Runtime, current: NumericV2Stor
                                          include_withdrawn=True) is not None):
         return False
     source = runtime.engine.nodes[current.session.current_node_id]
+    if runtime.engine.pending_player_handoffs(current.session):
+        # Guarded player-handoff scenes must run the Evaluator before drafting
+        # so structured handoff authorization settles prior to Actor generation.
+        return False
     scene_prefix = f"scene:{source['id']}:"
     pending = _wf._pending_completion_facts(runtime.engine, current.session)
     if runtime.engine.node_has_completion_advance(source):
@@ -749,7 +753,6 @@ def _can_combine_ordinary_turn(runtime: NumericV2Runtime, current: NumericV2Stor
         if (requirement is None or requirement.get("equals") is not True
                 or not options.get("review_contract") or len(routes) != 1
                 or not turn.message.strip() or is_explicit_transition_deferral(turn.message)
-                or _wf.project_player_action_result(turn.message).get("player_left_current_scene")
                 or required_pending(source, current.session, condition_triggers_enabled=False)
                 or len(pending) != 1 or pending[0]["key"] != requirement["key"]
                 or pending[0]["value"] is not True):
@@ -952,15 +955,17 @@ async def _generate_actor_turn_with_output_retry(
             raise _wf.NumericV2ActorError("numeric_v2_actor_timeout")
         try:
             retry_kwargs = dict(kwargs)
+            outcome = kwargs.get("outcome")
+            ledger_event = getattr(outcome, "ledger_event", {})
+            route_changed = (
+                isinstance(ledger_event, Mapping)
+                and str(ledger_event.get("from_node_id") or "")
+                != str(ledger_event.get("to_node_id") or "")
+            )
+            if blocked_player_handoffs:
+                retry_kwargs["blocked_player_handoffs"] = blocked_player_handoffs
             if attempt:
                 # Retry carries rewrite requirements corresponding to current rejection.
-                outcome = kwargs.get("outcome")
-                ledger_event = getattr(outcome, "ledger_event", {})
-                route_changed = (
-                    isinstance(ledger_event, Mapping)
-                    and str(ledger_event.get("from_node_id") or "")
-                    != str(ledger_event.get("to_node_id") or "")
-                )
                 output_retry_hint = _wf._output_retry_hint(
                     last_error_code=last_error_code,
                     retry_number=attempt,
@@ -976,11 +981,6 @@ async def _generate_actor_turn_with_output_retry(
             _wf.trace_event("actor.attempt", attempt=attempt + 1, retry_hint=retry_kwargs.get("retry_hint", ""))
             generated = await actor.generate_turn(**retry_kwargs)
             _wf.trace_event("actor.candidate", attempt=attempt + 1, performance=generated)
-            if blocked_player_handoffs:
-                text = "\n".join(block["text"] for block in _wf.performance_content_blocks(generated)
-                                 if block["type"] != "dialogue")
-                if any(performed_player_handoff(text, names) for names in blocked_player_handoffs.values()):
-                    raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
             return generated
         except _wf.NumericV2ActorOutputError as exc:
             repetition_guard = str(getattr(exc, "repetition_guard", "") or "").strip()

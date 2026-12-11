@@ -1,6 +1,6 @@
 <template>
   <div class="familiar-space">
-    <header class="page-heading">
+    <header v-if="!embedded" class="page-heading">
       <h1 class="page-heading__title">
         <span class="nk-capbox">{{ t('power.space.title') }}</span>
       </h1>
@@ -199,6 +199,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import { useRoute, useRouter } from 'vue-router'
 import { listProjects, listStrayTopics, pickDirectory, setProjectPRDelivery, setProjectWorkdir } from '@/api/console'
 import type { ProjectPRDelivery as PRDelivery, SpaceProject, SpaceScope, SpaceStrayTopic } from '@/api/console'
@@ -212,6 +213,8 @@ import RulesPane from '@/components/power/space/RulesPane.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
 
 const { t, te } = useI18n()
+// Under its entry's head in the console (a tab of it), the page's own heading is left out.
+const embedded = useConsoleEmbedded()
 const route = useRoute()
 const router = useRouter()
 const projects = ref<SpaceProject[]>([])
@@ -694,7 +697,6 @@ onMounted(() => void load())
     min-height: 0;
     max-height: 184px;
     overflow-y: auto;
-    scrollbar-width: thin;
     padding: var(--nk-s-2) var(--nk-s-3);
   }
 

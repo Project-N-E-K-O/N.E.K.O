@@ -1040,8 +1040,22 @@ async def _build_market_override_confirmation(
         )
 
     policy = _mb.PluginCliPathPolicy.from_settings()
+    mgr = _mb.get_install_source_manager()
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    host_store = getattr(mgr, "host_state_store", None) if mgr is not None else None
+    catalog = PluginCodeCatalog(
+        user_exec_root=policy.user_plugins_root,
+        builtin_root=policy.builtin_plugins_root,
+        host_state_store=host_store if isinstance(host_store, HostStateStore) else None,
+    )
     target_dir = policy.user_plugins_root / plugin_id
-    if target_dir.exists() or target_dir.is_symlink():
+    has_active_user = any(
+        candidate.root_id == "user"
+        for candidate in catalog.resolve_all_candidates(plugin_id, include_projects=False)
+    )
+    if target_dir.exists() or target_dir.is_symlink() or has_active_user:
         raise HTTPException(
             status_code=409,
             detail={
@@ -1050,7 +1064,8 @@ async def _build_market_override_confirmation(
             },
         )
 
-    builtin_manifest = policy.builtin_plugins_root / plugin_id / "plugin.toml"
+    builtin_dir = catalog.resolve_builtin_dir(plugin_id) or (policy.builtin_plugins_root / plugin_id)
+    builtin_manifest = builtin_dir / "plugin.toml"
     try:
         manifest_bytes = builtin_manifest.read_bytes()
         manifest_data = tomllib.loads(manifest_bytes.decode("utf-8"))
@@ -1147,7 +1162,25 @@ async def _build_market_manual_takeover_confirmation(
         )
     assert entry is not None
     policy = _mb.PluginCliPathPolicy.from_settings()
-    target_dir = (policy.user_plugins_root / entry.directory_name).resolve()
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    host_store = getattr(manager, "host_state_store", None)
+    catalog = PluginCodeCatalog(
+        user_exec_root=policy.user_plugins_root,
+        builtin_root=policy.builtin_plugins_root,
+        host_state_store=host_store if isinstance(host_store, HostStateStore) else None,
+    )
+    try:
+        target_dir = catalog.resolve_rel_code_path(entry.directory_name, root_id="user")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "manual_takeover_source_changed",
+                "message": "manual plugin path is outside managed user root",
+            },
+        ) from exc
     if _mb.PluginDirectoryScanner._load_plugin_id(target_dir) != entry.plugin_id:
         raise HTTPException(
             status_code=409,

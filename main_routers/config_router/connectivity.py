@@ -93,7 +93,7 @@ class ConnectivityTestResponse(BaseModel):
 
 
 async def _test_openai_compatible(
-    url: str, api_key: str, model: str = "gpt-3.5-turbo", is_free: bool = False, dialect: str = "",
+    url: str, api_key: str, model: str = "gpt-6-luna", is_free: bool = False, dialect: str = "",
 ) -> dict:
     """Test an OpenAI-compatible REST API endpoint.
 
@@ -1254,7 +1254,7 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
         # The same dialect the slot's real requests use (Kimi Code's endpoint included).
         probe_dialect = custom_slot_dialect(req.api_protocol, url_stripped)
         provider_type = _normalize_provider_type({"provider_type": req.provider_type}, probe_dialect)
-        model = (req.model or ("" if provider_type == "chatgpt" else "gpt-3.5-turbo")).strip()
+        model = (req.model or ("" if provider_type == "chatgpt" else "gpt-6-luna")).strip()
         is_free = bool(req.is_free)
         _source_label = _identify_provider_label(url_stripped, is_free, probe_dialect)
 

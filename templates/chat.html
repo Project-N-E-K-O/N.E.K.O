@@ -1,5 +1,6 @@
 <!DOCTYPE html>
-<html lang="en">
+<!-- data-nk-scrollbar="native"：聊天窗自己画滑块；桌面端的紧凑聊天窗只认它上报的点击范围，样式库的浮动滚动条不在其中，整页不用 -->
+<html lang="en" data-nk-scrollbar="native">
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -10,6 +11,10 @@
     <script>window.VRM_DEFAULT_LIGHTING=Object.freeze({{ vrm_defaults | tojson }});</script>
     <!-- 诊断观测：必须最早加载（与 index.html 同序）。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
+    <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
+         未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
+    <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
     <!-- 与 index.html 相同的基础 CSS/JS -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
@@ -27,6 +32,7 @@
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
     <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
     <link rel="stylesheet" href="/static/css/minimized-chat-message.css?v={{ react_chat_asset_version }}">
+    <link rel="stylesheet" href="/static/css/chat-yarn-ball.css?v={{ react_chat_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/libs/APlayer.min.css?v={{ static_asset_version }}">
     <script src="/static/libs/APlayer.min.js?v={{ static_asset_version }}"></script>
@@ -729,11 +735,14 @@
          在 app-react-chat-window 之前加载，与 index.html 同序。 -->
     <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
+    <!-- 毛线球的线头曲线：聊天条（React）和收起后的小球共用一份 -->
+    <script src="/static/app/app-react-chat-window/yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/bootstrap-state-and-geometry.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/geometry-and-messages.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimize-and-idle-dock.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/minimized-yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
@@ -768,7 +777,9 @@
         var wrap = document.getElementById('chat-content-wrapper');
         var tia = document.getElementById('text-input-area');
         var rh  = document.getElementById('neko-resize-handle');
-        if (!box) return;
+        var hasVisibleLegacyBox = !!(
+            box && (typeof window.getComputedStyle !== 'function' || window.getComputedStyle(box).display !== 'none')
+        );
 
         // BALL: 折叠态毛线球窗口总尺寸（CSS .minimized 51px 内容 + 32px Electron 窗口边框/透明余量）
         var BALL = 83;
@@ -856,11 +867,11 @@
             return wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 60;
         }
         function scrollToBottom(instant) {
-            if (!wrap || !wasNearBottom) return;
+            if (!hasVisibleLegacyBox || !wrap || !wasNearBottom) return;
             wrap.scrollTo({ top: wrap.scrollHeight, behavior: instant ? 'instant' : 'smooth' });
             wasNearBottom = true;
         }
-        if (wrap) {
+        if (hasVisibleLegacyBox && wrap) {
             wrap.addEventListener('scroll', function() {
                 wasNearBottom = isNearBottom();
             });
@@ -1006,18 +1017,20 @@
         var _ballSX = 0, _ballSY = 0;
         var CLICK_THRESH = 5;
 
-        box.addEventListener('mousedown', function(e) {
-            if (!collapsed || animating) return;
-            e.preventDefault();
-            _ballDragging = true;
-            _ballMoved = false;
-            _ballSX = e.screenX;
-            _ballSY = e.screenY;
-            // 拖拽期间禁用呼吸动画等昂贵效果，大幅减少透明窗口 setBounds 的重绘开销
-            box.classList.add('dragging');
-            // 将 mousedown 时刻的精确 screen 坐标传给主进程，消除 IPC 延迟偏差
-            W.dragStart(e.screenX, e.screenY);
-        });
+        if (box) {
+            box.addEventListener('mousedown', function(e) {
+                if (!collapsed || animating) return;
+                e.preventDefault();
+                _ballDragging = true;
+                _ballMoved = false;
+                _ballSX = e.screenX;
+                _ballSY = e.screenY;
+                // 拖拽期间禁用呼吸动画等昂贵效果，大幅减少透明窗口 setBounds 的重绘开销
+                box.classList.add('dragging');
+                // 将 mousedown 时刻的精确 screen 坐标传给主进程，消除 IPC 延迟偏差
+                W.dragStart(e.screenX, e.screenY);
+            });
+        }
 
         document.addEventListener('mousemove', function(e) {
             if (!_ballDragging) return;
@@ -1033,7 +1046,7 @@
         document.addEventListener('mouseup', function() {
             if (!_ballDragging) return;
             _ballDragging = false;
-            box.classList.remove('dragging');
+            if (box) box.classList.remove('dragging');
             W.dragStop();
             if (!_ballMoved && collapsed && !animating) {
                 expandChat();
@@ -1048,6 +1061,11 @@
             W.getBounds().then(function(b) {
                 if (!b) { animating = false; return; }
                 savedWH = { w: b.width, h: b.height };
+
+                if (!box) {
+                    doCollapse(b);
+                    return;
+                }
 
                 // 启动缩小 + 淡出动画
                 box.classList.add('neko-collapsing');
@@ -1073,8 +1091,8 @@
             collapsed = true;
 
             // 隐藏内容区
-            hdr.style.display = 'none';
-            wrap.style.display = 'none';
+            if (hdr) hdr.style.display = 'none';
+            if (wrap) wrap.style.display = 'none';
             if (tia) tia.style.display = 'none';
             if (rh) rh.style.display = 'none';
 
@@ -1094,8 +1112,10 @@
                     if (shown) return;
                     shown = true;
                     window.removeEventListener('resize', showBall);
-                    box.classList.remove('neko-collapsing');
-                    box.classList.add('minimized');
+                    if (box) {
+                        box.classList.remove('neko-collapsing');
+                        box.classList.add('minimized');
+                    }
                     animating = false;
                 };
                 window.addEventListener('resize', showBall);
@@ -1134,13 +1154,19 @@
 
                         collapsed = false;
 
+                        if (hdr) hdr.style.display = '';
+                        if (wrap) wrap.style.display = '';
+                        if (tia) tia.style.display = '';
+                        if (rh) rh.style.display = '';
+
+                        if (!box) {
+                            finishExpand();
+                            return;
+                        }
+
                         // 移除 minimized，设置展开起始态（缩小 + 透明）
                         box.classList.remove('minimized');
                         box.classList.add('neko-expand-start');
-                        hdr.style.display = '';
-                        wrap.style.display = '';
-                        if (tia) tia.style.display = '';
-                        if (rh) rh.style.display = '';
 
                         // 强制 reflow 提交起始态，再切换到展开动画
                         void box.offsetHeight;
@@ -1166,7 +1192,7 @@
         }
 
         function finishExpand() {
-            box.classList.remove('neko-expanding');
+            if (box) box.classList.remove('neko-expanding');
             animating = false;
             scrollToBottom(false);
         }

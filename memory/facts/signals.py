@@ -29,6 +29,7 @@ from utils.language_utils import detect_prompt_language_with_ascii_fallback
 
 from memory import facts as _facts_facade
 from ._shared import (
+    awaiting_arbitration,
     FactExtractionFailed,
     safe_importance,
 )
@@ -85,6 +86,33 @@ class SignalsMixin:
         Returns list of {id, text, entity, evidence_score} — id is already
         in the `{target_type}.{entity}.{suffix}` shape the prompt expects.
         """
+        from memory.evidence import recorded_fact_votes, fact_vote_covered, legacy_single_chat_votes, vote_message_ids
+        from memory.scopes import is_legacy_private_entry
+
+        legacy = None
+
+        async def covered_facts(target):
+            nonlocal legacy
+            if not new_facts:
+                return []
+            votes = recorded_fact_votes(target)
+            meta = target.get('_sync_metadata') or {}
+            missing = set(meta.get('signalFactIds', ())).difference(fid for _, fid in votes[0])
+            if missing and 'signalVotes' not in meta:
+                # An upgraded installation may judge before its next snapshot import. Read the
+                # original imported metadata, never the fact's subsequently extended native chats.
+                if legacy is None:
+                    originals = await self.aload_facts_full(lanlan_name, include_cold_stubs=True)
+                    legacy = legacy_single_chat_votes(
+                        (f['id'], f.get('entity'), f.get('_sync_metadata') or {}) for f in originals
+                        if isinstance(f, dict) and f.get('id') and is_legacy_private_entry(f))
+                for fid in missing.intersection(legacy):
+                    vote = legacy[fid]
+                    votes[0].add((vote['subject'], fid))
+                    votes[1].update(vote_message_ids(vote['sourceMessageIds']))
+            return [f['id'] for f in new_facts if f.get('id') and
+                    fact_vote_covered(votes, f.get('entity'), f['id'], f.get('source_message_ids'))]
+
         now = datetime.now()
         pool: list[dict] = []
 
@@ -110,6 +138,7 @@ class SignalsMixin:
                 pool.append({
                     'id': f"reflection.{r.get('id', '')}",
                     'raw_id': r.get('id', ''),
+                    'covered_fact_ids': await covered_facts(r),
                     'target_type': 'reflection',
                     'text': r.get('text', ''),
                     'entity': r.get('entity', 'relationship'),
@@ -150,6 +179,7 @@ class SignalsMixin:
                     pool.append({
                         'id': f"persona.{entity_key}.{entry.get('id', '')}",
                         'raw_id': entry.get('id', ''),
+                        'covered_fact_ids': await covered_facts(entry),
                         'target_type': 'persona',
                         'entity_key': entity_key,
                         'text': entry.get('text', ''),
@@ -203,6 +233,10 @@ class SignalsMixin:
         # path didn't apply `_hard_filter` (CodeRabbit PR-956 Major).
         # Behaviour now stays stable across the warmup window.
         if new_facts:
+            fresh = [row for row in pool if len(row['covered_fact_ids']) < len(new_facts)]
+            if not fresh:
+                return pool  # Distinguish fully covered targets from a cold start.
+            pool = fresh
             try:
                 from memory.recall import MemoryRecallReranker
                 reranker = MemoryRecallReranker()
@@ -394,6 +428,8 @@ class SignalsMixin:
                 continue
             seen_signals.add(dedup_key)
             obs = id_to_obs[candidate_full]
+            if sid in obs.get('covered_fact_ids', ()):
+                continue
             if obs['target_type'] != ttype:
                 # LLM target_type differs from actual → correct to actual.
                 # Do not log inside loop; summarize after completion.
@@ -547,7 +583,7 @@ class SignalsMixin:
         unprocessed = [
             f for f in all_facts
             if not f.get('signal_processed', True)
-            and not f.get('_near_dup_pending')
+            and not awaiting_arbitration(f)
             and f.get('source', self._SOURCE_DEFAULT) != 'ai_disclosure'
         ]
 
@@ -618,12 +654,22 @@ class SignalsMixin:
             # Leave unmarked and retry next round (same semantics as before scope).
             return [], []
 
+        # Snapshot the sources shown to the judge; extraction can corroborate a fact while the model answers.
+        sources = {row['id']: (row.get('entity'), list(row.get('source_message_ids') or []))
+                   for row in batch if row.get('id')}
+        fresh = [f for f in batch if any(f.get('id') not in o.get('covered_fact_ids', ()) for o in existing_observations)]
+        if not fresh:
+            return [], list(sources)
         signals = await self._allm_detect_signals(
-            lanlan_name, batch, existing_observations,
+            lanlan_name, fresh, existing_observations,
         )
         if signals is None:
             # Stage-2 LLM failure: return no IDs; caller leaves unmarked and retries same batch next round.
             return [], []
+
+        for signal in signals:
+            if signal.get('source_fact_id') in sources:
+                signal['source_fact_subject'], signal['source_message_ids'] = sources[signal['source_fact_id']]
 
         # Caller still marks only after every returned signal dispatch succeeds.
         return signals, [

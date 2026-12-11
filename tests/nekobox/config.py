@@ -321,7 +321,6 @@ class Ports:
         return {
             "main": start + 11,
             "memory": start + 12,
-            "monitor": start + 13,
             "commenter": start + 14,
             "tool": start + 15,
             "user_plugin": start + 16,

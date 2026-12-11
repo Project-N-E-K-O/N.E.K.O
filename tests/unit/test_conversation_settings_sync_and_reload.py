@@ -802,9 +802,14 @@ async def test_websocket_drops_start_session_during_reload_pending_and_allows_re
     class _QueueWebSocket:
         client = ("127.0.0.1", 22222)
 
-        def __init__(self) -> None:
+        def __init__(self, pid: str) -> None:
             self.inbox: asyncio.Queue[dict] = asyncio.Queue()
             self.closed = False
+            # A reloaded page keeps its terminal id (sessionStorage) and gets a
+            # new page id; with both sockets open, that is what tells the
+            # server the reconnect is the same tab taking over, not a second
+            # terminal (which would be read-only).
+            self.query_params = {"tid": "tab-1", "pid": pid}
 
         async def accept(self) -> None:
             return None
@@ -829,7 +834,7 @@ async def test_websocket_drops_start_session_during_reload_pending_and_allows_re
     )
 
     # 1. Old socket is open; persona reload installs new_mgr with _reload_pending=True and websocket=None.
-    old_ws = _QueueWebSocket()
+    old_ws = _QueueWebSocket("page-before-reload")
     old_task = asyncio.create_task(ws_router.websocket_endpoint(old_ws, "LanStart"))
     await asyncio.sleep(0.02)
     assert old_mgr.websocket is old_ws
@@ -843,7 +848,7 @@ async def test_websocket_drops_start_session_during_reload_pending_and_allows_re
     new_mgr.start_session.assert_not_awaited()
 
     # 2. Reloaded page reconnects -> clears _reload_pending, binds new_mgr.websocket, and start_session succeeds.
-    new_ws = _QueueWebSocket()
+    new_ws = _QueueWebSocket("page-after-reload")
     new_task = asyncio.create_task(ws_router.websocket_endpoint(new_ws, "LanStart"))
     await asyncio.sleep(0.02)
     assert new_mgr.websocket is new_ws

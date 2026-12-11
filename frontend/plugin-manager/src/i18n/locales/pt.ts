@@ -65,29 +65,37 @@ export default {
     qqOfficial: 'QQ Official',
     collapseSidebar: 'Recolher barra lateral',
     expandSidebar: 'Expandir barra lateral',
-    moreGroup: 'Mais',
-    expandSubmenu: 'Expandir submenu de {name}',
-    collapseSubmenu: 'Recolher submenu de {name}',
-    customizeSidebar: 'Personalizar',
-    customizeDone: 'Concluir',
-    customizeReset: 'Redefinir',
-    customizeMoreGroup: 'Em «Mais»',
-    customizeMoveToMore: 'Mover {name} para «Mais»',
-    customizeMoveToMain: 'Voltar {name} para o menu principal',
-    customizeMinOneHint: 'Mantenha ao menos um módulo principal',
-    customizeLoadFailed: 'Não foi possível carregar o painel de personalização',
-    dashboard: 'Painel',
+    familiars: 'Familiares',
+    pluginsSection: 'Plugins',
+    settings: 'Configurações',
+    developer: 'Central do desenvolvedor',
     plugins: 'Plugins',
     privacy: 'Privacidade',
-    metrics: 'Métricas',
-    logs: 'Registros',
     runs: 'Execuções',
     serverLogs: 'Registros do servidor',
-    adapters: 'Adaptadores',
     adapterUI: 'UI do adaptador',
     packageManager: 'Empacotamento de plugins',
     market: 'Mercado de plugins',
     knowledge: "Base de conhecimento",
+  },
+  console: {
+    now: 'Agora',
+    rules: 'Regras e experiência',
+    installed: 'Instalados',
+    marketTab: 'Mercado',
+    privacyTab: 'Visão geral das permissões',
+    diagnoseTitle: 'Diagnóstico do plugin',
+    familiarsStatus: 'Fazem as coisas por você e perguntam quando têm dúvida',
+    familiarsStatusOff: 'Todos estão dormindo',
+    powerWake: 'Acordar todos',
+    pluginsStatus: '{count} instalados, {running} em execução',
+    pluginsStatusFailed: '{count} instalados, {running} em execução, {failed} parados por um erro',
+    pluginsHaveUpdates: 'há atualizações',
+    knowledgeStatus: 'O que ela pode consultar enquanto conversa com você',
+    settingsCommon: 'Comuns',
+    settingsAdvanced: 'Avançadas',
+    settingsStatus: 'Como os familiares e os plugins trabalham',
+    developerStatus: 'Páginas para criar plugins e investigar problemas',
   },
   knowledge: {
     title: "Base de conhecimento",
@@ -546,7 +554,7 @@ export default {
     updateAll: 'Atualizar tudo',
     updateAllProgress: 'Atualizando {done}/{total}',
     updateSucceeded: 'Atualizado: {name}',
-    manualRequired: 'Atualize este plugin na página do mercado',
+    manualRequired: 'Atualize este plugin na aba “Mercado”',
     bundleUpgradeUnavailable: 'O mercado só pode atualizar no mesmo local pacotes com um único plugin.',
     previewTitle: 'Prévia da atualização',
     previewVersions: 'Versão {from} → {to}',
@@ -565,7 +573,7 @@ export default {
     previewPythonMismatch: 'A nova versão declara Python {required}. Neste dispositivo, o N.E.K.O usa {current}.',
     previewLockPythonUnknown: 'Não foi possível verificar o requisito do Python no arquivo de bloqueio de dependências.',
     previewConfirm: 'Confirmar atualização',
-    previewUnavailable: 'A prévia desta atualização está indisponível. Consulte a versão na página do mercado.',
+    previewUnavailable: 'A prévia desta atualização está indisponível. Consulte a versão na aba “Mercado”.',
     previewExpired: 'A prévia expirou. Inicie a atualização de novo para revisá-la.',
     previewConfirmFailed: 'Não foi possível confirmar a atualização. Verifique o estado e tente novamente.',
   },
@@ -621,15 +629,11 @@ export default {
     quickOpenLogs: 'Ver logs do servidor'
   },
   mirrorSource: {
-    title: 'Fonte espelho',
-    description: 'Escolha como baixar pacotes, ferramentas e dependências de plugins',
-    close: 'Fechar fonte espelho',
     sourceMode: 'Origem do download',
     direct: 'GitHub direto',
     modeDirect: 'Direto das fontes oficiais (GitHub / PyPI)',
     auto: 'Fontes automáticas e download paralelo',
     specified: 'Escolher espelhos',
-    source: 'Fonte',
     autoPending: 'As rotas são escolhidas por pacote e ajustadas durante o download',
     githubSource: 'Proxy do GitHub',
     pypiSource: 'Espelho do PyPI (dependências de plugins)',
@@ -763,10 +767,6 @@ export default {
     disabled: 'Desabilitado',
     autoStart: 'Início automático',
     manualStart: 'Início manual',
-    autoStartHint: 'Iniciar automaticamente quando o N.E.K.O abrir. Iniciar ou parar manualmente não altera esta opção.',
-    autoStartDisabledHint: 'Este plugin está desativado. Ativar o início automático também o habilitará para a próxima abertura, sem iniciá-lo agora.',
-    autoStartBlockedHint: 'A opção está ativada, mas o plugin está desativado ou aguardando aprovação e não iniciará ao abrir o N.E.K.O. Desative e ative novamente para habilitar e aprovar o início automático.',
-    autoStartUnsupportedProject: 'Projetos da bancada nunca iniciam automaticamente. Inicie-os manualmente.',
     fetchFailed: 'Falha ao obter os plugins',
     pluginType: 'Tipo',
     pluginTypeNormal: 'Plugin',
@@ -899,8 +899,15 @@ export default {
       unsafeTargetBlocked: 'Endereço de destino inseguro bloqueado'
     },
     hostedUi: {
-      pluginNotRunning: 'O plugin não está em execução. Inicie o plugin antes de usar esta ação.'
-    }
+      pluginNotRunning: 'O plugin não está em execução. Inicie o plugin antes de usar esta ação.',
+      renderFailed: 'Falha ao renderizar a interface do plugin',
+      rerender: 'Renderizar novamente',
+      copyError: 'Copiar erro',
+      openLogs: 'Ver logs'
+    },
+    argsJson: 'Argumentos (JSON)',
+    invalidJsonArgs: 'Os argumentos devem estar em formato JSON válido',
+    loadFailed: 'Falha ao carregar o plugin'
   },
   package: {
     install: {
@@ -1124,7 +1131,9 @@ export default {
     memoryPercent: '% de memória',
     pendingRequests: 'Solicitações pendentes',
     totalExecutions: 'Execuções totais',
-    noData: 'Sem dados'
+    noData: 'Sem dados',
+    memoryMb: 'Memória (MB)',
+    updatedAt: 'Atualizado em'
   },
   logs: {
     title: 'Registros',
@@ -1281,8 +1290,6 @@ export default {
     pluginDeletedPermissionsNotCleared: 'O plugin {plugin} foi excluído, mas o arquivo de registros de permissões está danificado ou é de uma versão mais nova, então as permissões que ele possa ter não foram removidas. Se o arquivo voltar a ser legível, elas podem continuar valendo.',
     pluginsDeletedPermissionsNotCleared: 'Os plugins {plugins} foram excluídos, mas o arquivo de registros de permissões está danificado ou é de uma versão mais nova, então as permissões que eles possam ter não foram removidas. Se o arquivo voltar a ser legível, elas podem continuar valendo.',
     startFailed: 'Falha ao iniciar',
-    autoStartEnabled: 'Início automático ativado',
-    autoStartDisabled: 'Início automático desativado',
     autoStartUpdateFailed: 'Falha ao atualizar o início automático',
     stopFailed: 'Falha ao parar',
     reloadFailed: 'Falha ao recarregar',
@@ -1396,28 +1403,24 @@ export default {
         body: 'Aqui você vê a versão do SDK, a contagem de plugins e a hora da atualização para confirmar que o serviço está saudável.'
       },
       plugins: {
-        title: 'Lista de plugins',
-        body: 'Entre em Plugins à esquerda para iniciar, parar, configurar plugins ou verificar logs.'
+        title: 'Plugins',
+        body: 'Entre em “Plugins” à esquerda para iniciar, parar ou configurar plugins, ou para verificar os logs deles.'
       },
       pluginWorkbench: {
-        title: 'Área de plugins',
-        body: 'Aqui ficam plugins e adaptadores para a gestão do dia a dia.'
+        title: 'Plugins instalados',
+        body: 'Um cartão por plugin: o interruptor decide se ele é usado, e o cartão abre os detalhes.'
       },
       pluginFilters: {
         title: 'Busca e filtros',
-        body: 'Filtre por nome, estado, tipo ou regras avançadas quando a lista ficar grande.'
-      },
-      pluginLayout: {
-        title: 'Layout da visualização',
-        body: 'Alterne entre lista, uma coluna, duas colunas e modo compacto conforme sua tela.'
+        body: 'Busque plugins pelo nome e, logo ao lado, filtre por estado quando a lista ficar grande.'
       },
       pluginContextMenu: {
-        title: 'Ações com clique direito',
-        body: 'Clique com o botão direito em um plugin para abrir detalhes, configuração, logs ou ações comuns.'
+        title: 'Mais ações',
+        body: 'O botão “Mais” de um cartão (ou um clique direito nele) abre detalhes, configuração e logs, e permite iniciar, parar ou recarregar o plugin.'
       },
       packageManager: {
-        title: 'Empacotamento de plugins',
-        body: 'Reutiliza filtros e seleção atuais para construir, inspecionar, verificar ou instalar.'
+        title: 'Empacotamento',
+        body: 'Escolha plugins aqui para construir, inspecionar, verificar e instalar pacotes de plugins.'
       },
       packageOperations: {
         title: 'Operações de empacotamento',
@@ -1425,11 +1428,11 @@ export default {
       },
       pluginDetail: {
         title: 'Detalhes do plugin',
-        body: 'A página de detalhes mostra metadados, entradas, métricas, configuração e logs.'
+        body: 'Se o plugin tem painel e está em execução, abre nele; apresentação, configurações e permissões ficam em Detalhes.'
       },
       pluginDetailActions: {
         title: 'Ações dos detalhes',
-        body: 'As ações no canto superior direito se aplicam ao plugin atual.'
+        body: 'Toque no estado ao lado do nome para ativar ou desativar o plugin; Ampliar e Mais ficam no canto superior direito. Tudo é deste plugin.'
       },
       runs: {
         title: 'Execuções',

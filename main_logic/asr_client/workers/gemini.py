@@ -44,7 +44,7 @@ from ._shared import (
 )
 
 
-_GEMINI_MODEL = "gemini-3.1-flash-lite"
+_GEMINI_MODEL = "gemini-3.5-flash-lite"
 _GEMINI_TRANSCRIPTION_PROMPT = (
     "Transcribe the human speech in the audio verbatim.\n"
     "Preserve the original spoken language; do not answer questions, explain, "
@@ -183,8 +183,8 @@ _GEMINI_3_LOW_FLASH = re.compile(r"^(gemini-3\.[78]-flash)(?!-lite)(?:-|$)")
 def _thinking_config(model: str) -> dict[str, Any]:
     """The lowest thinking setting the selected model accepts.
 
-    Gemini 3.x takes ``thinking_level`` and cannot go below its vendor floor
-    (``minimal`` for most, ``low`` for 3.x Pro and 3.7 / 3.8 Flash). Older
+    Gemini 3.x and 4 take ``thinking_level`` and cannot go below their vendor floor
+    (``minimal`` for most, ``low`` for 3.x Pro, 3.7 / 3.8 Flash and Gemini 4). Older
     models do not understand ``thinking_level`` at all, so they keep their
     default instead of getting a rejected request. The slot may list any
     model id the vendor serves, so every variant of those models gets their
@@ -192,7 +192,7 @@ def _thinking_config(model: str) -> dict[str, Any]:
     """
 
     upstream = (model or "").rsplit("/", 1)[-1].split(":", 1)[0].strip().lower()
-    if not upstream.startswith("gemini-3"):
+    if not upstream.startswith(("gemini-3", "gemini-4")):
         return {}
     level = clamp_reasoning_effort(upstream, "minimal")
     if _GEMINI_3_PRO.match(upstream):

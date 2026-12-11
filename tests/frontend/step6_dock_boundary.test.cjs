@@ -27,6 +27,9 @@ function runtime({ minimized = true, avatarGate = false, recording = false } = {
   const shell = {
     style: { left: '100px', top: '200px', removeProperty(name) { delete this[name]; } },
     classList: classes(),
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; },
     querySelector: selector => (selector.includes('audio-message-composer') ? (recording ? {} : null) : icon),
     getBoundingClientRect() {
       return { left: parseFloat(this.style.left), top: parseFloat(this.style.top), width: 51, height: 51 };

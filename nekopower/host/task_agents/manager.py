@@ -413,6 +413,9 @@ class TaskAgentManager(
         # can include a short speech-recognition tolerance note without altering
         # the HUD instruction or plugin user_text.
         self._voice_dispatched: set[str] = set()
+        # Small-model split verdict and verbatim turn utterance for commissions
+        # dispatched via ``also_new`` alongside a permission reply.
+        self._also_new_context: dict[str, Any] = {}
         # Sessions whose record a runtime is making from another's right
         # now (``fork_session``), each with what waits for the runtime's word.
         self._forks: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -1832,6 +1835,7 @@ class TaskAgentManager(
         queued_still_ready: Callable[[], bool] | None = None,
         on_handoff: Callable[[], None] | None = None,
         on_launch_result: Callable[[bool, bool], Awaitable[None]] | None = None,
+        room_to_work: Callable[[Commission], Awaitable[bool]] | None = None,
     ) -> bool:
         """Hand a commission to a task agent: now if a place is free, else when one is.
 
@@ -1844,6 +1848,11 @@ class TaskAgentManager(
         any more (NekoPower was switched off meanwhile) is neither
         started nor queued, and is left as it is for whoever handed
         it over to say what became of it.
+
+        ``room_to_work`` is asked just before, once it is known which
+        project the commission is for and where it is worked on: whether
+        the disks have room for it. A commission without room is neither
+        started nor queued; who is asked has said what became of it.
         """
         self._candidates[commission.id] = tuple(str(item) for item in candidate_plugin_ids)
         # How often everything was stopped before it is given a session, which waits for a
@@ -1893,7 +1902,7 @@ class TaskAgentManager(
                         again={
                             "wait": wait, "queued_still_wanted": queued_still_wanted,
                             "queued_still_ready": queued_still_ready, "on_handoff": on_handoff,
-                            "on_launch_result": on_launch_result,
+                            "on_launch_result": on_launch_result, "room_to_work": room_to_work,
                         },
                     )
                 )
@@ -1912,6 +1921,15 @@ class TaskAgentManager(
                     except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                         logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
+        # (Not asked about what is no longer wanted: that is said of it below, and no disk is the reason.)
+        if (
+            room_to_work is not None and not self._closed and (still_wanted is None or still_wanted())
+            and not await room_to_work(commission)
+        ):
+            self._candidates.pop(commission.id, None)
+            self._excerpts.pop(commission.id, None)
+            self._session_of.pop(commission.id, None)
+            return False
         # Before the looks below, which nothing awaited may come between.
         await self._read_limit()
         if self._closed:
@@ -7417,8 +7435,10 @@ class TaskAgentManager(
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
-        also_new: str = "",
+        has_note: bool = False,
         user_text: str | None = None,
+        split_reason: str = "",
+        also_new: str = "",
     ) -> bool:
         """Give the user's answer to a commission that waits for it.
 
@@ -7466,10 +7486,14 @@ class TaskAgentManager(
                 "choice": choice,
                 "selected": selected,
                 "replied_in_chat": replied_in_chat,
-                "also_new": also_new,
+                "has_note": bool(has_note),
             }
             if user_text is not None:
                 answer_payload["user_text"] = user_text
+            if split_reason:
+                answer_payload["split_reason"] = split_reason
+            if also_new:
+                answer_payload["also_new"] = also_new
             session.question.set_result(answer_payload)
             return True
         if session.awaiting_prompt and self._runtime_of(session) is not None:
@@ -8599,6 +8623,7 @@ class TaskAgentManager(
             settling.add(self._spawn(correct_reads()))
         self._held_by.clear()
         self._voice_dispatched.clear()
+        self._also_new_context.clear()
         desk = getattr(self, "plugin_desk", None)
         if desk is not None:
             desk.forget_all()

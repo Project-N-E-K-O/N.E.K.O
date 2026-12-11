@@ -607,6 +607,7 @@
                 && !element.classList.contains('neko-idle-cat1-compact-mirror')
                 && !element.classList.contains('modal-dialog-theater')
                 && !element.classList.contains('visit-dialog')
+                && !element.classList.contains('neko-terminal-queue-card')
             ) return items;
             if (!shouldIncludeCompactGeometryElement(element)) return items;
             var compactGeometryItem = element.getAttribute('data-compact-geometry-item');
@@ -701,6 +702,11 @@
     }
 
     I.syncCompactInteractionGeometry = function syncCompactInteractionGeometry() {
+        var activeFoldShell = document.querySelector(
+            '.compact-chat-surface-shell[data-compact-yarn-phase], '
+            + '.compact-chat-surface-shell[data-compact-yarn-handoff]'
+        );
+        if (activeFoldShell) return;
         var snapshot = getCompactInteractionGeometrySnapshot();
         var serialized = snapshot ? JSON.stringify(snapshot) : '';
         if (serialized === I.compactInteractionGeometrySnapshot) return;
@@ -1488,6 +1494,8 @@
             onVisitBarAction: I.handleVisitBarAction,
             onCompactChatStateChange: I.handleCompactChatStateChange,
             onCompactMinimizeRequest: I.handleCompactMinimizeRequest,
+            compactUnfoldFrom: I.compactUnfoldFrom || null,
+            onCompactUnfoldPainted: I.handleCompactUnfoldPainted,
             avatarToolMenuOpenRequest: I.state.viewProps.avatarToolMenuOpenRequest || null,
             compactToolFanOpenRequest: I.state.viewProps.compactToolFanOpenRequest || null,
             compactToolWheelRotateRequest: I.state.viewProps.compactToolWheelRotateRequest || null,

@@ -1,28 +1,29 @@
 <template>
-  <section v-loading="loading && !loaded" class="panel" data-testid="settings-tab">
-    <div class="head">
-      <div>
-        <h2>{{ t('power.settings.history.title') }}</h2>
-        <p class="muted">{{ t('power.settings.history.hint') }}</p>
-      </div>
-      <div class="head-actions">
-        <el-select
-          v-model="statusFilter"
-          size="small"
-          class="status-filter"
-          :aria-label="t('power.settings.history.columns.status')"
-          data-testid="settings-status-filter"
-          @change="load"
-        >
-          <el-option value="" :label="t('power.settings.history.filters.all')" />
-          <el-option value="applied" :label="t('power.settings.status.applied')" />
-          <el-option value="reverted" :label="t('power.settings.status.reverted')" />
-        </el-select>
-        <el-button size="small" :loading="loading" data-testid="settings-refresh" @click="load">
-          {{ t('power.settings.history.refresh') }}
-        </el-button>
-      </div>
-    </div>
+  <SettingCard
+    :id="cardElementId('changes')"
+    v-loading="loading && !loaded"
+    :title="w('cards.changes')"
+    :hint="w('changes.hint')"
+    data-testid="settings-tab"
+  >
+    <template #aside>
+      <el-select
+        v-model="statusFilter"
+        :empty-values="[null, undefined]"
+        size="small"
+        class="status-filter"
+        :aria-label="t('power.settings.history.columns.status')"
+        data-testid="settings-status-filter"
+        @change="load"
+      >
+        <el-option value="" :label="t('power.settings.history.filters.all')" />
+        <el-option value="applied" :label="t('power.settings.status.applied')" />
+        <el-option value="reverted" :label="t('power.settings.status.reverted')" />
+      </el-select>
+      <el-button size="small" :loading="loading" data-testid="settings-refresh" @click="load">
+        {{ t('power.settings.history.refresh') }}
+      </el-button>
+    </template>
 
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon class="block" data-testid="settings-error" />
     <el-alert
@@ -35,13 +36,11 @@
       data-testid="settings-rollback-error"
       @close="rollbackError = ''"
     />
-    <p v-if="note" class="muted status-note" role="status" data-testid="settings-note">{{ note }}</p>
+    <p v-if="note" class="status-note" role="status" data-testid="settings-note">{{ note }}</p>
 
-    <section v-if="pendingQuestions.length || questionsError" class="pending-asks" data-testid="settings-pending-asks">
-      <div class="pending-head">
-        <h3>{{ t('power.settings.pending.title', { count: pendingQuestions.length }) }}</h3>
-        <p class="muted">{{ t('power.settings.pending.hint') }}</p>
-      </div>
+    <!-- What waits for an answer: a line beside it, not a box. -->
+    <div v-if="pendingQuestions.length || questionsError" class="pending" data-testid="settings-pending-asks">
+      <p class="pending__head"><StateDot kind="wait" :text="w('changes.pending', { count: pendingQuestions.length })" /></p>
       <el-alert
         v-if="questionsError"
         :title="questionsError"
@@ -54,10 +53,10 @@
       <div
         v-for="item in pendingQuestions"
         :key="`${item.task_id}:${item.question?.id ?? ''}`"
-        class="pending-card"
+        class="pending__item"
         :data-pending-task="item.task_id"
       >
-        <p v-if="failedOf({ id: item.task_id })" class="pending-error" role="alert" data-testid="settings-pending-error">
+        <p v-if="failedOf({ id: item.task_id })" class="pending__error" role="alert" data-testid="settings-pending-error">
           {{ failedOf({ id: item.task_id }) }}
         </p>
         <AskBox
@@ -68,80 +67,55 @@
           @answer="answerPending({ id: item.task_id, ask: item.question }, $event)"
         />
       </div>
-    </section>
+    </div>
 
-    <el-empty v-if="loaded && !changes.length" :description="t('power.settings.history.empty')" data-testid="settings-empty" />
+    <p v-if="loaded && !changes.length && !loadError" class="empty" data-testid="settings-empty">{{ t('power.settings.history.empty') }}</p>
 
-    <table v-else-if="changes.length" class="rows" data-testid="settings-table">
-      <thead>
-        <tr>
-          <th>{{ t('power.settings.history.columns.time') }}</th>
-          <th>{{ t('power.settings.history.columns.character') }}</th>
-          <th>{{ t('power.settings.history.columns.setting') }}</th>
-          <th>{{ t('power.settings.history.columns.change') }}</th>
-          <th>{{ t('power.settings.history.columns.status') }}</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="item in changes" :key="item.change_id" :data-change-id="item.change_id">
-          <td class="muted small time-col">{{ formatTime(item.created_at) }}</td>
-          <td class="char-col">
-            <div class="char-name">{{ characterLabel(item) }}</div>
-            <div v-if="scopeHint(item)" class="muted small">{{ scopeHint(item) }}</div>
-          </td>
-          <td>
-            <div class="title">{{ settingKeyLabel(item.setting_key, t, te) }}</div>
-            <div class="tags">
-              <el-tag size="small" effect="plain" :type="riskTagType(item.risk)" data-testid="setting-risk-badge">
-                {{ riskLabel(item.risk) }}
-              </el-tag>
-              <el-tag size="small" effect="plain" type="info" data-testid="setting-via-badge">
-                {{ viaLabel(item.via) }}
-              </el-tag>
-              <el-tag v-if="item.restarts_session" size="small" effect="plain" type="warning">
-                {{ t('power.settings.badges.restartsSession') }}
-              </el-tag>
-              <el-tag v-if="item.clears_recent_history" size="small" effect="plain" type="danger">
-                {{ t('power.settings.badges.clearsRecentHistory') }}
-              </el-tag>
-            </div>
-          </td>
-          <td class="diff-col">
-            <div class="diff-preview" data-testid="setting-diff-preview">
-              <span class="val-old">{{ formatValuePreview(item.old_value, item.setting_key) }}</span>
-              <span class="arrow" aria-hidden="true">→</span>
-              <span class="val-new">{{ formatValuePreview(item.new_value, item.setting_key) }}</span>
-            </div>
-          </td>
-          <td>
-            <el-tag
-              size="small"
-              effect="plain"
-              :type="item.status === 'applied' ? 'success' : 'info'"
-              data-testid="setting-status-badge"
-            >
-              {{ statusLabel(item.status) }}
-            </el-tag>
-          </td>
-          <td class="act">
-            <el-button
-              v-if="item.status === 'applied'"
-              size="small"
-              type="primary"
-              plain
-              :loading="busy === item.change_id"
-              :disabled="busy !== ''"
-              :data-setting-restore="item.change_id"
-              @click="onClickRestore(item)"
-            >
-              {{ t('power.settings.history.restore') }}
-            </el-button>
-            <span v-else class="muted small">{{ t('power.settings.status.reverted') }}</span>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <div v-else-if="changes.length" class="history" data-testid="settings-table">
+      <div v-for="item in shown" :key="item.change_id" class="change" :data-change-id="item.change_id">
+        <div class="change__main">
+          <p class="change__name">{{ settingKeyLabel(item.setting_key, t, te) }}</p>
+          <p class="change__diff" :class="{ 'change__diff--cut': isLong(item) && !whole.has(item.change_id) }" data-testid="setting-diff-preview">
+            <span class="val-old">{{ formatValuePreview(item.old_value, item.setting_key) }}</span>
+            <span class="arrow" aria-hidden="true">→</span>
+            <span class="val-new">{{ formatValuePreview(item.new_value, item.setting_key) }}</span>
+          </p>
+          <button v-if="isLong(item)" type="button" class="older" :aria-expanded="whole.has(item.change_id)" :data-setting-whole="item.change_id" @click="showWhole(item)">
+            {{ whole.has(item.change_id) ? w('changes.fewer') : w('changes.whole') }}
+          </button>
+          <p class="change__meta">
+            <span>{{ characterLabel(item) }}</span>
+            <span v-if="scopeHint(item)">{{ scopeHint(item) }}</span>
+            <span>{{ formatTime(item.created_at) }}</span>
+            <span data-testid="setting-via-badge">{{ viaLabel(item.via) }}</span>
+            <span :class="{ warn: item.risk === 'persona' || item.risk === 'medium' }" data-testid="setting-risk-badge">{{ riskLabel(item.risk) }}</span>
+            <span v-if="item.restarts_session" class="warn">{{ t('power.settings.badges.restartsSession') }}</span>
+            <span v-if="item.clears_recent_history" class="warn">{{ t('power.settings.badges.clearsRecentHistory') }}</span>
+          </p>
+        </div>
+        <div class="change__end">
+          <StateDot
+            v-if="item.status !== 'applied'"
+            kind="off"
+            :text="statusLabel(item.status)"
+            data-testid="setting-status-badge"
+          />
+          <el-button
+            v-if="item.status === 'applied'"
+            size="small"
+            :loading="busy === item.change_id"
+            :disabled="busy !== ''"
+            :data-setting-restore="item.change_id"
+            @click="onClickRestore(item)"
+          >
+            {{ t('power.settings.history.restore') }}
+          </el-button>
+        </div>
+      </div>
+      <button v-if="changes.length > FIRST_SHOWN" type="button" class="older" :aria-expanded="allShown" data-testid="settings-older" @click="allShown = !allShown">
+        {{ allShown ? w('changes.fewer') : w('changes.older', { count: changes.length - FIRST_SHOWN }) }}
+      </button>
+    </div>
 
     <!-- Pre-rollback confirmation when restoring restarts the session or clears recent conversation history. -->
     <el-dialog
@@ -262,17 +236,21 @@
         </el-button>
       </template>
     </el-dialog>
-  </section>
+  </SettingCard>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   extractSettingDrift, isSelfSettingsTaskId, listConsoleQuestions, listSettingChanges, rollbackSettingChange,
   selfSettingsErrorCode,
 } from '@/api/selfSettings'
 import type { ConsoleQuestionRow, SettingChange } from '@/api/selfSettings'
+import SettingCard from '@/components/console/SettingCard.vue'
+import StateDot from '@/components/console/StateDot.vue'
+import { cardElementId } from '@/components/settings/cards'
+import { useSettingsWords } from '@/components/settings/words'
 import AskBox from './AskBox.vue'
 import { formatSettingValue, rememberAsks, settingKeyLabel } from './ask'
 import { describeConsoleError } from './powerFormat'
@@ -285,10 +263,15 @@ interface DriftDialogState {
 }
 
 const DEFAULT_LIMIT = 50
+/** How many changes the card shows before the rest is asked for. */
+const FIRST_SHOWN = 5
 
 const { t, te, locale } = useI18n()
+const { w } = useSettingsWords()
 const changes = ref<SettingChange[]>([])
 const pendingQuestions = ref<ConsoleQuestionRow[]>([])
+const allShown = ref(false)
+const shown = computed(() => (allShown.value ? changes.value : changes.value.slice(0, FIRST_SHOWN)))
 const statusFilter = ref('')
 const loaded = ref(false)
 const loading = ref(false)
@@ -306,12 +289,6 @@ rememberAsks()
 const { busyOf, failedOf, answer: answerPending } = useAskAnswers(async () => {
   await load()
 })
-
-function riskTagType(risk: string): 'danger' | 'warning' | 'info' {
-  if (risk === 'persona') return 'danger'
-  if (risk === 'medium') return 'warning'
-  return 'info'
-}
 
 function riskLabel(risk: string): string {
   const key = `power.settings.risk.${risk}`
@@ -367,6 +344,18 @@ function formatTime(raw: string | number | null | undefined): string {
 
 function formatValuePreview(value: unknown, settingKey?: string): string {
   return formatSettingValue(value, t, te, settingKey ? { field: settingKey } : undefined)
+}
+
+/** Values too long for the few lines a change takes in the list: cut there, and shown whole when asked for. */
+const whole = reactive(new Set<string>())
+function isLong(item: SettingChange): boolean {
+  return [item.old_value, item.new_value].some((value) => {
+    const text = formatValuePreview(value, item.setting_key)
+    return text.length > 90 || text.split('\n').length > 3
+  })
+}
+function showWhole(item: SettingChange) {
+  if (!whole.delete(item.change_id)) whole.add(item.change_id)
 }
 
 function describeError(failure: unknown): string {
@@ -500,33 +489,33 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.head h2 { margin: 0 0 4px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.status-filter { width: 140px; }
-.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
-.small { font-size: var(--nk-fs-xs); }
-.block { margin-bottom: 12px; }
-.status-note { margin-bottom: 10px; color: var(--nk-primary-ink); }
-.pending-asks { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; padding: 12px 14px; border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-warn); background: var(--nk-card); }
-.pending-head h3 { margin: 0 0 2px; font-size: var(--nk-fs-sm); font-weight: 500; }
-.pending-card { display: flex; flex-direction: column; gap: 6px; }
-.pending-error { margin: 0; color: var(--nk-danger); font-size: var(--nk-fs-sm); }
-.rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
-.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
-.time-col { white-space: nowrap; }
-.char-col { white-space: nowrap; }
-.char-name { font-weight: 500; }
-.title { font-weight: 500; overflow-wrap: anywhere; }
-.tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.diff-col { max-width: 300px; }
-.diff-preview { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: var(--nk-fs-xs); line-height: 1.5; overflow-wrap: anywhere; }
-.val-old { color: var(--nk-ink-2); text-decoration: line-through; background: var(--nk-surface-sunken); padding: 1px 6px; border-radius: var(--nk-r-mark); white-space: pre-wrap; }
-.arrow { color: var(--nk-ink-2); }
-.val-new { color: var(--nk-primary-ink); font-weight: 500; background: var(--nk-primary-soft); padding: 1px 6px; border-radius: var(--nk-r-mark); white-space: pre-wrap; }
-.act { text-align: right; white-space: nowrap; }
+.status-filter { width: 128px; }
+.block { margin: 8px 0; }
+.status-note { margin: 4px 0; color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.empty { margin: 0; padding: var(--nk-s-3) 0 4px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.pending { margin: var(--nk-s-2) 0 var(--nk-s-4); padding: 4px 0 4px var(--nk-s-4); box-shadow: inset 2px 0 0 var(--nk-primary); }
+.pending__head { margin: 0 0 var(--nk-s-2); }
+.pending__item { display: flex; flex-direction: column; gap: 6px; }
+.pending__item + .pending__item { margin-top: var(--nk-s-3); }
+/* The question sits in the card as it is: the line beside it marks it off, no box in a box. */
+.pending__item :deep(.ask) { margin: 0; padding: 0; border: 0; background: none; }
+.pending__item :deep(.setting-change) { padding: 0; border: 0; background: none; }
+.pending__error { margin: 0; color: var(--nk-danger); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.change { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2) var(--nk-s-5); padding: 14px 0; border-top: 1px solid var(--nk-line); }
+.change__main { flex: 1 1 260px; min-width: 0; }
+.change__name { margin: 0; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
+.change__diff { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 3px 0 0; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
+.val-old, .val-new { white-space: pre-wrap; }
+.change__diff--cut > :is(.val-old, .val-new) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.val-old, .arrow { color: var(--nk-ink-2); }
+.val-new { color: var(--nk-ink); font-weight: 500; }
+.change__meta { display: flex; flex-wrap: wrap; margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.change__meta > span:not(:last-child)::after { content: "·"; margin: 0 8px; color: var(--nk-ink-3); }
+.warn { color: var(--nk-warn); }
+.change__end { flex: none; display: flex; align-items: center; gap: var(--nk-s-4); margin-inline-start: auto; }
+.older { margin: var(--nk-s-2) 0 0; padding: 4px 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); border-radius: var(--nk-r-mark); }
+.older:hover { text-decoration: underline; text-underline-offset: 3px; }
+.older:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
 .dialog-lead { margin: 0 0 12px; line-height: 1.6; }
 .compare-list { margin: 0; padding: 10px 12px; border-radius: var(--nk-r-row); background: var(--nk-surface-sunken); display: flex; flex-direction: column; gap: 8px; font-size: var(--nk-fs-sm); }
 .compare-list div { display: flex; gap: 10px; align-items: baseline; }

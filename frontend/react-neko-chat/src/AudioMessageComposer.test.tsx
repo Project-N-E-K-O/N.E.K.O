@@ -153,7 +153,8 @@ describe('recording draft submission', () => {
     const microphone = screen.getByRole('button', { name: 'Record a voice message' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Collapse into a ball' }));
-    expect(view.container.querySelector('.compact-chat-surface-shell')).toHaveClass('neko-compact-collapsing');
+    // 条正往小球里收：字和小麦克风藏起来（淡掉、不接鼠标），但还在原来的位置上
+    expect(view.container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-yarn-folded');
     expect(screen.getByRole('button', { name: 'Record a voice message' })).toBe(microphone);
 
     view.rerender(<App {...props} chatSurfaceMode="minimized" />);
@@ -174,10 +175,13 @@ describe('recording draft submission', () => {
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Record a voice message' })); });
       expect(screen.getByRole('button', { name: 'Stop and send' })).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Collapse into a ball' }));
+      // 条收成小球（拉线头）播完才请宿主换成小球
+      expect(onCompactMinimizeRequest).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
       expect(onCompactMinimizeRequest).toHaveBeenCalledOnce();
       view.rerender(<App {...props} chatSurfaceMode="minimized" />);
       expect(screen.queryByRole('button', { name: 'Stop and send' })).toBeNull();
-      await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
       expect(stop).not.toHaveBeenCalled();
       expect(cancel).not.toHaveBeenCalled();
       view.rerender(<App {...props} chatSurfaceMode="compact" />);

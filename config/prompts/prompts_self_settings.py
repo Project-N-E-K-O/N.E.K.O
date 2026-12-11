@@ -66,34 +66,34 @@ SELF_SETTINGS_SOURCE_NAME = {
 # Verified real UI menu labels mapped by ui_location_id (LLM guidance only).
 UI_LOCATION_LABELS = {
     "permissions": {
-        "zh": "控制台「使魔运行时 → 权限」（总开关在设置弹窗「喵能力」）",
-        "zh-TW": "主控台「使魔執行環境 → 權限」（總開關在設定視窗「喵能力」）",
-        "en": "Console -> Runtime -> Permissions (main switch in Settings -> NekoPower)",
-        "ja": "コンソール「ランタイム → 権限」（総スイッチは設定画面「にゃんパワー」）",
-        "ko": "콘솔「런타임 → 권한」(총 스위치는 설정 창「냥파워」)",
-        "ru": "Консоль -> Среда выполнения -> Права (главный тумблер в Настройках -> NekoPower)",
-        "es": "Consola -> Entorno -> Permisos (interruptor general en Ajustes -> NekoPower)",
-        "pt": "Console -> Execução -> Permissões (chave geral em Configurações -> NekoPower)",
+        "zh": "控制台「设置 → 常用 → 权限」（总开关在设置弹窗「喵能力」）",
+        "zh-TW": "主控台「設定 → 常用 → 權限」（總開關在設定視窗「喵能力」）",
+        "en": "Console -> Settings -> Common -> Permissions (main switch in Settings -> NekoPower)",
+        "ja": "コンソール「設定 → よく使う設定 → 権限」（総スイッチは設定画面「にゃんパワー」）",
+        "ko": "콘솔「설정 → 기본 → 권한」(총 스위치는 설정 창「냥파워」)",
+        "ru": "Консоль -> Настройки -> Основные -> Разрешения (главный тумблер в Настройках -> NekoPower)",
+        "es": "Consola -> Ajustes -> Habituales -> Permisos (interruptor general en Ajustes -> NekoPower)",
+        "pt": "Console -> Configurações -> Comuns -> Permissões (chave geral em Configurações -> NekoPower)",
     },
     "usage_limit": {
-        "zh": "控制台「使魔运行时 → 上下文与压缩 → 用量上限」",
-        "zh-TW": "主控台「使魔執行環境 → 上下文與壓縮 → 用量上限」",
-        "en": "Console -> Runtime -> Context & Compaction -> Usage Limit",
-        "ja": "コンソール「ランタイム → コンテキストと圧縮 → 使用量上限」",
-        "ko": "콘솔「런타임 → 컨텍스트 및 압축 → 사용량 한도」",
-        "ru": "Консоль -> Среда выполнения -> Контекст и сжатие -> Лимит использования",
-        "es": "Consola -> Entorno -> Contexto y compresión -> Límite de uso",
-        "pt": "Console -> Execução -> Contexto e compactação -> Limite de uso",
+        "zh": "控制台「设置 → 常用 → 用量」",
+        "zh-TW": "主控台「設定 → 常用 → 用量」",
+        "en": "Console -> Settings -> Common -> Usage",
+        "ja": "コンソール「設定 → よく使う設定 → 使用量」",
+        "ko": "콘솔「설정 → 기본 → 사용량」",
+        "ru": "Консоль -> Настройки -> Основные -> Расход",
+        "es": "Consola -> Ajustes -> Habituales -> Uso",
+        "pt": "Console -> Configurações -> Comuns -> Uso",
     },
     "landing_settings": {
-        "zh": "控制台「使魔运行时 → 权限 → 合回」",
-        "zh-TW": "主控台「使魔執行環境 → 權限 → 合回」",
-        "en": "Console -> Runtime -> Permissions -> Landing",
-        "ja": "コンソール「ランタイム → 権限 → 取り込み」",
-        "ko": "콘솔「런타임 → 권한 → 반영 설정」",
-        "ru": "Консоль -> Среда выполнения -> Права -> Применение изменений",
-        "es": "Consola -> Entorno -> Permisos -> Integración",
-        "pt": "Console -> Execução -> Permissões -> Integração",
+        "zh": "控制台「设置 → 进阶 → 代码项目」",
+        "zh-TW": "主控台「設定 → 進階 → 程式專案」",
+        "en": "Console -> Settings -> Advanced -> Code projects",
+        "ja": "コンソール「設定 → 詳細設定 → コードのプロジェクト」",
+        "ko": "콘솔「설정 → 고급 → 코드 프로젝트」",
+        "ru": "Консоль -> Настройки -> Дополнительно -> Проекты с кодом",
+        "es": "Consola -> Ajustes -> Avanzados -> Proyectos de código",
+        "pt": "Console -> Configurações -> Avançadas -> Projetos de código",
     },
     "api_settings": {
         "zh": "「API密钥」（API Key 设置）",
@@ -849,12 +849,17 @@ CARD_REPORT_RUNTIME_SYNC_WARNING = {
 SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT = (
     "You extract a single structured self-settings intent for N.E.K.O and judge whether the "
     "user's current-turn utterance actually requested this specific setting change. "
-    "Return ONLY valid compact JSON with keys: action, key, value, user_requested_this_change, confidence. "
+    "Return ONLY valid compact JSON with keys: action, key, value, user_requested_this_change, confidence, "
+    "and (when Action hint is get) operation_kind. "
     "Rules:\n"
     "- action is one of: list, get, set, undo. Respect Action hint; never turn get into set or undo. "
     "When Action hint is get, STILL extract the exact matching setting key even if the request uses "
     "change wording (turn on/off, enable, change, grant, open) or targets a guided/denied key; "
-    "never return key=null just because Action hint is get or the key is restricted.\n"
+    "never return key=null just because Action hint is get or the key is restricted. "
+    "Also set operation_kind to: 'undo' (explicitly reverting/rolling back a prior setting change, "
+    "including undoing a prior reset-to-default), 'restore_default' (resetting/clearing a setting back "
+    "to its built-in or system default, NOT changing away from an old default value), or 'set' "
+    "(ordinary forward change or lookup).\n"
     "- Pay close attention to negation (e.g. 'don't turn off subtitles' means do NOT set subtitleEnabled=false).\n"
     "- Convert time intervals (minutes/hours) into integer seconds within 1-3600; reject invalid units with value=null.\n"
     "- user_requested_this_change MUST be boolean true ONLY when User utterance from this turn "
@@ -921,6 +926,7 @@ SELF_SETTINGS_EXTRACTOR_USER_TEMPLATE = (
     "Action hint: {action}\n"
     "Request: {request_text}\n"
     "User utterance: {user_text}\n"
+    "{reply_section}"
     "Available voices: {voices_hint}\n"
     "Available persona presets: {presets_hint}\n"
     "======以上为请求内容======\n"

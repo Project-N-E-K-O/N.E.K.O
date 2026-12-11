@@ -49,11 +49,10 @@ const api = vi.hoisted(() => ({
 vi.mock('@/api/console', () => api)
 
 import AskBox from './AskBox.vue'
-import AskBubble from './colony/AskBubble.vue'
+import ColonyAsk from './colony/ColonyAsk.vue'
+import { elSelect } from '@/components/console/elSelectTesting'
 import BuiltinTab from './BuiltinTab.vue'
 import FamiliarFigure from './colony/figure/FamiliarFigure.vue'
-import ColonyTerritory from './colony/ColonyTerritory.vue'
-import FamiliarColony from './colony/FamiliarColony.vue'
 import CronTab from './CronTab.vue'
 import RoleModelsTab from './RoleModelsTab.vue'
 import NotesPane from './space/NotesPane.vue'
@@ -236,10 +235,7 @@ describe('NekoPower console gaps UI', () => {
     })
     const root = mountComp(RoleModelsTab)
     await flush()
-    const scopeSelect = root.querySelector('[data-testid="roles-project-scope"]') as HTMLSelectElement
-    expect(scopeSelect).toBeTruthy()
-    scopeSelect.value = 'Demo'
-    scopeSelect.dispatchEvent(new Event('change'))
+    elSelect('[data-testid="roles-project-scope"]', root).choose('Demo')
     await flush()
     expect(api.getRoleModels).toHaveBeenCalledWith('Demo')
   })
@@ -273,6 +269,12 @@ describe('NekoPower console gaps UI', () => {
     runBtn.click()
     await flush()
     expect(root.querySelector('[data-testid="cron-note"]')?.textContent).toContain('Skipped')
+
+    await flush()
+    api.runCronJobNow.mockResolvedValue({ success: true, status: 'low_disk', commission_id: null })
+    runBtn.click()
+    await flush()
+    expect(root.querySelector('[data-testid="cron-note"]')?.textContent).toContain('the disk is nearly full')
   })
 
   it('TreeActions shows pending_delivery warning instead of branch success', async () => {
@@ -328,155 +330,6 @@ describe('NekoPower console gaps UI', () => {
     const segs = Array.from(root.querySelectorAll('.ctx-seg')) as HTMLElement[]
     const sumPct = segs.reduce((acc, el) => acc + parseFloat(el.style.width || '0'), 0)
     expect(sumPct).toBeLessThanOrEqual(100.01)
-  })
-
-  it('FamiliarColony blocks PUT when initial GET fails, merges pre-load edits, flushes on unmount, and retries failed save on online', async () => {
-    const { createMemoryHistory, createRouter } = await import('vue-router')
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
-    })
-    await router.push('/')
-    await router.isReady()
-
-    const mountColony = () => {
-      host = document.createElement('div')
-      document.body.appendChild(host)
-      mounted = createApp(FamiliarColony)
-      mounted.use(ElementPlus).use(i18n).use(router).mount(host)
-      return host
-    }
-
-    vi.useFakeTimers()
-    try {
-      const boardFixture = {
-        projects: [{
-          name: 'Demo', description: '', description_by: '', workdir: '/tmp', archived: false, done_today: 0,
-          members: [
-            {
-              id: 's1', name: 'Momo', kind: 'line', preset: 'general', avatar: 'general', label: '', description: '',
-              title: '', title_by: '', duty: '', duty_by: '', summary: '', summary_by: '', doing: '', state: 'idle',
-              leader: false, parent: null, team: null, model: null, model_fallback: null, model_set: null,
-              usage: { requests: 0, tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
-              context_tokens: 0, last_active_at: 0, tree: null, commission: null,
-            },
-            {
-              id: 's2', name: 'Nana', kind: 'line', preset: 'worker', avatar: 'worker', label: '', description: '',
-              title: '', title_by: '', duty: '', duty_by: '', summary: '', summary_by: '', doing: '', state: 'idle',
-              leader: false, parent: null, team: null, model: null, model_fallback: null, model_set: null,
-              usage: { requests: 0, tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
-              context_tokens: 0, last_active_at: 0, tree: null, commission: null,
-            },
-          ],
-        }],
-        loose: [],
-        revision: 'r1',
-      }
-      api.getBoard.mockResolvedValue(boardFixture)
-      api.getWaits.mockResolvedValue({ waits: [] })
-      api.listAllActivities.mockResolvedValue({ entries: [] })
-
-      // 1. Initial GET fails -> local drag must NOT overwrite server with PUT.
-      api.getColonyLayout.mockRejectedValueOnce(new Error('offline'))
-      api.saveColonyLayout.mockResolvedValue({ success: true, positions: {} })
-      const root1 = mountColony()
-      await flush()
-      const fig1 = root1.querySelector('[data-cat="s1"]') as HTMLElement
-      expect(fig1).toBeTruthy()
-      fig1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
-      await vi.advanceTimersByTimeAsync(500)
-      await flush()
-      expect(api.saveColonyLayout).not.toHaveBeenCalled()
-      mounted?.unmount()
-      host?.remove()
-      mounted = null
-      host = null
-
-      // 2. Pre-load edit merges with server positions, save failure marks dirty & retries on online, and unmount flushes.
-      let resolveLayout!: (v: unknown) => void
-      api.getColonyLayout.mockImplementationOnce(() => new Promise(resolve => { resolveLayout = resolve }))
-      api.saveColonyLayout
-        .mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: 'layout_not_saved' } } } })
-        .mockResolvedValue({ success: true, positions: {} })
-      const root2 = mountColony()
-      await flush()
-      const fig2 = root2.querySelector('[data-cat="s1"]') as HTMLElement
-      expect(fig2).toBeTruthy()
-      fig2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
-      await flush()
-      // Server returns another member's saved spot alongside s1; delta merge sends only edited s1 so s2 is never overwritten.
-      resolveLayout({ positions: { s1: { x: 10, y: 10 }, s2: { x: 80, y: 70 } } })
-      await flush()
-      await vi.advanceTimersByTimeAsync(450)
-      await flush()
-      expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
-      const [firstPayload, firstOpts] = api.saveColonyLayout.mock.calls[0]
-      expect(firstOpts).toEqual({ merge: true })
-      expect(firstPayload.s2).toBeUndefined()
-      expect(firstPayload.s1).toBeTruthy()
-      expect(firstPayload.s1).not.toEqual({ x: 10, y: 10 })
-
-      // Triggering online retries the dirty layout save.
-      window.dispatchEvent(new Event('online'))
-      await vi.advanceTimersByTimeAsync(450)
-      await flush()
-      expect(api.saveColonyLayout).toHaveBeenCalledTimes(2)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('ColonyTerritory merges untouched members host positions even while another member is held', async () => {
-    const territory = {
-      key: 'Demo',
-      name: 'Demo',
-      members: [
-        { id: 'a', name: 'A', avatar: 'general', look: 'idle', leader: false, doing: '', state: 'idle' },
-        { id: 'b', name: 'B', avatar: 'worker', look: 'idle', leader: false, doing: '', state: 'idle' },
-      ],
-    }
-    const emissions: Array<{ spots: Record<string, { x: number; y: number }>; present: string[] }> = []
-    const hostPositions = { value: {} as Record<string, { x: number; y: number }> }
-    host = document.createElement('div')
-    document.body.appendChild(host)
-    const { reactive } = await import('vue')
-    const reactiveHost = reactive(hostPositions)
-    mounted = createApp({
-      components: { ColonyTerritory },
-      setup() {
-        return {
-          territory,
-          hostPositions: reactiveHost,
-          onLayoutChanged: (_k: string, spots: Record<string, { x: number; y: number }>, present: string[]) => {
-            emissions.push({ spots, present })
-          },
-        }
-      },
-      template: '<ColonyTerritory :territory="territory" :host-positions="hostPositions.value" @layout-changed="onLayoutChanged" />',
-    })
-    mounted.use(ElementPlus).use(i18n).mount(host)
-    await flush()
-
-    // Start holding member 'a' (pointerdown), then hostPositions arrives with 'b' saved.
-    const catA = host.querySelector('[data-cat="a"]') as HTMLElement
-    const catB = host.querySelector('[data-cat="b"]') as HTMLElement
-    expect(catA).toBeTruthy()
-    expect(catB).toBeTruthy()
-    const down = new MouseEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 50, button: 0 })
-    Object.defineProperty(down, 'pointerId', { value: 1 })
-    catA.dispatchEvent(down)
-    await flush()
-
-    reactiveHost.value = { a: { x: 0.2, y: 0.2 }, b: { x: 0.75, y: 0.65 } }
-    await flush()
-
-    // Nudge 'a' via keyboard; 'b' must keep its merged host position {0.75, 0.65}.
-    catA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
-    await flush()
-    expect(emissions.length).toBeGreaterThan(0)
-    const last = emissions[emissions.length - 1]
-    expect(last.spots.b.x).toBeCloseTo(0.75, 2)
-    expect(last.spots.b.y).toBeCloseTo(0.65, 2)
   })
 
   it('BuiltinTab polls browser status and reveals close button when a browser opens later', async () => {
@@ -551,112 +404,6 @@ describe('NekoPower console gaps UI', () => {
     }
   })
 
-  it('ColonyTerritory reconciles removed host positions on authoritative empty layout while keeping local edits', async () => {
-    localStorage.setItem('neko-power-colony-spots', JSON.stringify({
-      Demo: { a: { x: 0.25, y: 0.25 }, b: { x: 0.75, y: 0.75 } },
-    }))
-    const territory = {
-      key: 'Demo',
-      name: 'Demo',
-      members: [
-        { id: 'a', name: 'A', avatar: 'general', look: 'idle', leader: false, doing: '', state: 'idle' },
-        { id: 'b', name: 'B', avatar: 'worker', look: 'idle', leader: false, doing: '', state: 'idle' },
-      ],
-    }
-    const emissions: Array<{ spots: Record<string, { x: number; y: number }>; changedIds: string[] }> = []
-    const { reactive } = await import('vue')
-    const reactiveHost = reactive<{ value: Record<string, { x: number; y: number }> | undefined }>({ value: undefined })
-    host = document.createElement('div')
-    document.body.appendChild(host)
-    mounted = createApp({
-      components: { ColonyTerritory },
-      setup() {
-        return {
-          territory,
-          hostPositions: reactiveHost,
-          onLayoutChanged: (_k: string, spots: Record<string, { x: number; y: number }>, _p: string[], _c: boolean, changedIds: string[]) => {
-            emissions.push({ spots, changedIds })
-          },
-        }
-      },
-      template: '<ColonyTerritory :territory="territory" :host-positions="hostPositions.value" @layout-changed="onLayoutChanged" />',
-    })
-    mounted.use(ElementPlus).use(i18n).mount(host)
-    await flush()
-
-    // Authoritative empty host response (tidied on another device) clears cached positions for untouched members.
-    reactiveHost.value = {}
-    await flush()
-
-    const catA = host.querySelector('[data-cat="a"]') as HTMLElement
-    catA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
-    await flush()
-    expect(emissions.length).toBe(1)
-    expect(emissions[0].changedIds).toEqual(['a'])
-    expect(emissions[0].spots.b).toBeUndefined()
-  })
-
-  it('FamiliarColony persists pre-GET layout edits across unmount and submits them on next GET', async () => {
-    vi.useFakeTimers()
-    try {
-      const { createMemoryHistory, createRouter } = await import('vue-router')
-      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
-      const board = {
-        projects: [{
-          name: 'Demo',
-          archived: false,
-          members: [
-            { id: 's1', name: 'Cat1', avatar: 'general', leader: true, parent: null, state: 'idle' },
-            { id: 's2', name: 'Cat2', avatar: 'worker', leader: false, parent: null, state: 'idle' },
-          ],
-        }],
-        loose: [],
-        revision: 'r1',
-      }
-      api.getBoard.mockResolvedValue(board)
-      api.getWaits.mockResolvedValue({ waits: [] })
-      api.listAllActivities.mockResolvedValue({ entries: [], whole: true, dropped: 0, base: [] })
-      api.saveColonyLayout.mockResolvedValue({ success: true, positions: {} })
-
-      const mountColony = () => {
-        host = document.createElement('div')
-        document.body.appendChild(host)
-        mounted = createApp(FamiliarColony)
-        mounted.use(ElementPlus).use(i18n).use(router)
-        mounted.mount(host)
-        return host
-      }
-
-      // Mount 1: GET fails, user moves s1, then leaves page before GET succeeds.
-      api.getColonyLayout.mockRejectedValueOnce(new Error('offline'))
-      const root1 = mountColony()
-      await flush()
-      const fig1 = root1.querySelector('[data-cat="s1"]') as HTMLElement
-      fig1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
-      await flush()
-      expect(api.saveColonyLayout).not.toHaveBeenCalled()
-      mounted?.unmount()
-      host?.remove()
-      mounted = null
-      host = null
-
-      // Mount 2: GET succeeds with stale server positions; persisted delta edit on s1 is merged without touching s2.
-      api.getColonyLayout.mockResolvedValueOnce({ positions: { s1: { x: 10, y: 10 }, s2: { x: 80, y: 70 } } })
-      mountColony()
-      await flush()
-      await vi.advanceTimersByTimeAsync(450)
-      await flush()
-      expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
-      const [payload, opts] = api.saveColonyLayout.mock.calls[0]
-      expect(opts).toEqual({ merge: true })
-      expect(payload.s2).toBeUndefined()
-      expect(payload.s1).toBeTruthy()
-      expect(payload.s1).not.toEqual({ x: 10, y: 10 })
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('ProjectTrees preserves clickable PR link after worktree is removed on PR delivery', async () => {
     const gitTree = {
       id: 't-pr-1',
@@ -700,8 +447,8 @@ describe('NekoPower console gaps UI', () => {
     expect(prLink?.getAttribute('href')).toBe('https://github.com/org/repo/pull/99')
   })
 
-  it('AskBubble hides quick approval buttons on plan approvals so users open the full plan', async () => {
-    const root = mountComp(AskBubble, {
+  it('the bubble leaves plan approvals to the whole question so users open the full plan', async () => {
+    const root = mountComp(ColonyAsk, {
       ask: {
         id: 'q-plan-bubble',
         kind: 'questions',
@@ -716,11 +463,11 @@ describe('NekoPower console gaps UI', () => {
     })
     await flush()
     expect(root.querySelector('[data-option="Approve"]')).toBeNull()
-    expect(root.querySelector('[data-testid="bubble-say"]')).toBeNull()
-    expect(root.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
+    expect(root.querySelector('[data-choice]')).toBeNull()
+    expect(root.querySelector('[data-testid="bubble-answer"]')).toBeTruthy()
   })
 
-  it('AskBubble hides once approval on cron_schedule and AskBox disables once if cron payload is missing', async () => {
+  it('the bubble hides once approval on cron_schedule and AskBox disables once if cron payload is missing', async () => {
     const cronAsk = {
       id: 'q-cron-bubble',
       kind: 'permission',
@@ -728,11 +475,10 @@ describe('NekoPower console gaps UI', () => {
       options: ['once', 'deny'],
       detail: { tool: 'cron', title: 'create "Daily"', command: 'action: create\nprompt: Full cron spec' },
     }
-    const root1 = mountComp(AskBubble, { ask: cronAsk, name: 'Worker', busy: '', error: '' })
+    const root1 = mountComp(ColonyAsk, { ask: cronAsk, name: 'Worker', busy: '', error: '' })
     await flush()
     expect(root1.querySelector('[data-choice="once"]')).toBeNull()
-    expect(root1.querySelector('[data-choice="deny"]')).toBeTruthy()
-    expect(root1.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
+    expect(root1.querySelector('[data-testid="bubble-answer"]')).toBeTruthy()
     mounted?.unmount()
     host?.remove()
     mounted = null
@@ -778,197 +524,4 @@ describe('NekoPower console gaps UI', () => {
     expect('recurring' in patch).toBe(false)
   })
 
-  it('FamiliarColony skips obsolete recovered tokens already saved by another tab during delayed GET', async () => {
-    vi.useFakeTimers()
-    try {
-      const { writePendingHostEdits } = await import('./colony/layout')
-      const { createMemoryHistory, createRouter } = await import('vue-router')
-      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
-      const board = {
-        projects: [{
-          name: 'Demo',
-          archived: false,
-          members: [{ id: 's1', name: 'Cat1', avatar: 'general', leader: true, parent: null, state: 'idle' }],
-        }],
-        loose: [],
-        revision: 'r1',
-      }
-      api.getBoard.mockResolvedValue(board)
-      api.getWaits.mockResolvedValue({ waits: [] })
-      api.listAllActivities.mockResolvedValue({ entries: [], whole: true, dropped: 0, base: [] })
-      api.saveColonyLayout.mockResolvedValue({ success: true, positions: {} })
-
-      // Tab A had an unsaved edit in localStorage when Tab B opened.
-      writePendingHostEdits({ s1: { spot: { x: 0.25, y: 0.25 }, token: 'tok-from-tab-a' } })
-      let resolveGet!: (v: unknown) => void
-      api.getColonyLayout
-        .mockImplementationOnce(() => new Promise(resolve => { resolveGet = resolve }))
-        .mockResolvedValueOnce({ positions: { s1: { x: 70, y: 70 } } })
-
-      host = document.createElement('div')
-      document.body.appendChild(host)
-      mounted = createApp(FamiliarColony)
-      mounted.use(ElementPlus).use(i18n).use(router)
-      mounted.mount(host)
-      await flush()
-
-      // Before Tab B's GET finishes, Tab A saves tok-from-tab-a (clearing storage) and saves newer position (70, 70).
-      writePendingHostEdits({})
-      resolveGet({ positions: { s1: { x: 10, y: 10 } } })
-      await flush()
-      await vi.advanceTimersByTimeAsync(500)
-      await flush()
-
-      // Tab B refreshes once for the confirmed server layout and must NOT replay the superseded edit.
-      expect(api.getColonyLayout).toHaveBeenCalledTimes(2)
-      expect(api.saveColonyLayout).not.toHaveBeenCalled()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('FamiliarColony skips already-confirmed edits from queued follow-up PUTs', async () => {
-    vi.useFakeTimers()
-    try {
-      const { createMemoryHistory, createRouter } = await import('vue-router')
-      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
-      const board = {
-        projects: [{
-          name: 'Demo',
-          archived: false,
-          members: [
-            { id: 's1', name: 'Cat1', avatar: 'general', leader: true, parent: null, state: 'idle' },
-            { id: 's2', name: 'Cat2', avatar: 'worker', leader: false, parent: null, state: 'idle' },
-          ],
-        }],
-        loose: [],
-        revision: 'r1',
-      }
-      api.getBoard.mockResolvedValue(board)
-      api.getWaits.mockResolvedValue({ waits: [] })
-      api.listAllActivities.mockResolvedValue({ entries: [], whole: true, dropped: 0, base: [] })
-      api.getColonyLayout.mockResolvedValue({ positions: { s1: { x: 40, y: 40 }, s2: { x: 60, y: 60 } } })
-
-      const pendingSaves: Array<{ payload: Record<string, unknown>; resolve: (v: unknown) => void }> = []
-      api.saveColonyLayout.mockImplementation((payload: Record<string, unknown>) => new Promise(resolve => {
-        pendingSaves.push({ payload, resolve })
-      }))
-
-      host = document.createElement('div')
-      document.body.appendChild(host)
-      mounted = createApp(FamiliarColony)
-      mounted.use(ElementPlus).use(i18n).use(router)
-      mounted.mount(host)
-      await flush()
-
-      // Move s1 -> PUT1 starts and stays in flight.
-      const fig1 = host.querySelector('[data-cat="s1"]') as HTMLElement
-      fig1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
-      await flush()
-      await vi.advanceTimersByTimeAsync(450)
-      await flush()
-      expect(pendingSaves.length).toBe(1)
-      expect(Object.keys(pendingSaves[0].payload)).toEqual(['s1'])
-
-      // While PUT1 is still in flight, move s2 -> PUT2 queues behind PUT1.
-      const fig2 = host.querySelector('[data-cat="s2"]') as HTMLElement
-      fig2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-      await flush()
-      await vi.advanceTimersByTimeAsync(450)
-      await flush()
-      expect(pendingSaves.length).toBe(1)
-
-      // Complete PUT1 -> PUT2 must send ONLY s2 and NOT re-send already-confirmed s1.
-      pendingSaves[0].resolve({ success: true, positions: pendingSaves[0].payload })
-      await flush()
-      await flush()
-      expect(pendingSaves.length).toBe(2)
-      expect(Object.keys(pendingSaves[1].payload)).toEqual(['s2'])
-      pendingSaves[1].resolve({ success: true, positions: pendingSaves[1].payload })
-      await flush()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('FamiliarColony shares save queue across remounts and skips superseded unmounted PUTs', async () => {
-    vi.useFakeTimers()
-    try {
-      const { createMemoryHistory, createRouter } = await import('vue-router')
-      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
-      const board = {
-        projects: [{
-          name: 'Demo',
-          archived: false,
-          members: [{ id: 's1', name: 'Cat1', avatar: 'general', leader: true, parent: null, state: 'idle' }],
-        }],
-        loose: [],
-        revision: 'r1',
-      }
-      api.getBoard.mockResolvedValue(board)
-      api.getWaits.mockResolvedValue({ waits: [] })
-      api.listAllActivities.mockResolvedValue({ entries: [], whole: true, dropped: 0, base: [] })
-      api.getColonyLayout.mockResolvedValue({ positions: { s1: { x: 50, y: 50 } } })
-
-      const pendingSaves: Array<{ payload: Record<string, unknown>; resolve: (v: unknown) => void }> = []
-      api.saveColonyLayout.mockImplementation((payload: Record<string, unknown>) => new Promise(resolve => {
-        pendingSaves.push({ payload, resolve })
-      }))
-
-      const mountColony = () => {
-        host = document.createElement('div')
-        document.body.appendChild(host)
-        mounted = createApp(FamiliarColony)
-        mounted.use(ElementPlus).use(i18n).use(router)
-        mounted.mount(host)
-        return host
-      }
-
-      // Mount A sends PUT1 (in flight), then drags again and unmounts (queuing PUT2 behind PUT1).
-      const rootA = mountColony()
-      await flush()
-      const figA = rootA.querySelector('[data-cat="s1"]') as HTMLElement
-      figA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
-      await flush()
-      await vi.advanceTimersByTimeAsync(450)
-      await flush()
-      expect(pendingSaves.length).toBe(1)
-
-      figA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-      await flush()
-      mounted?.unmount()
-      host?.remove()
-      mounted = null
-      host = null
-
-      // Mount B opens in the same tab and moves s1 to a newer position while PUT1 is still in flight.
-      const rootB = mountColony()
-      await flush()
-      const figB = rootB.querySelector('[data-cat="s1"]') as HTMLElement
-      figB.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
-      await flush()
-      await vi.advanceTimersByTimeAsync(450)
-      await flush()
-
-      // Still only PUT1 in flight because Mount B shares the tab-wide save queue!
-      expect(pendingSaves.length).toBe(1)
-
-      // Complete PUT1: superseded PUT2 from unmounted A is skipped, and Mount B's newer drag runs next.
-      pendingSaves[0].resolve({ success: true, positions: pendingSaves[0].payload })
-      await flush()
-      await flush()
-      expect(pendingSaves.length).toBe(2)
-      const put1Spot = pendingSaves[0].payload.s1 as { x: number; y: number }
-      const putBSpot = pendingSaves[1].payload.s1 as { x: number; y: number }
-      // Mount B moved left from A's ArrowRight+ArrowDown position, so its x is smaller than PUT1's x.
-      expect(putBSpot.x).toBeLessThan(put1Spot.x)
-      pendingSaves[1].resolve({ success: true, positions: pendingSaves[1].payload })
-      await flush()
-      await flush()
-      // Verify no stale third PUT ran after B's newer drag.
-      expect(pendingSaves.length).toBe(2)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
 })

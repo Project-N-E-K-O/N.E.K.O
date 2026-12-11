@@ -558,8 +558,8 @@ class CallTracker:
             "path": parts.path,
             "loopback": loopback,
             # Calls between the two servers of this stack are work in flight;
-            # other loopback targets (a monitor nobody runs, the dead port the
-            # social base is pointed at) are not.
+            # other loopback targets (a user_plugin service nobody runs, the
+            # dead port the social base is pointed at) are not.
             "counts_as_busy": (not loopback) or port in self._own_ports,
         }
 

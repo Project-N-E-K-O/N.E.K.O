@@ -257,36 +257,41 @@ async def test_refresh_registry_applies_user_auto_start_override(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "load_overrides",
-    [
-        lambda: (_ for _ in ()).throw(
-            runtime_overrides.RuntimeOverrideReadError("invalid json")
-        ),
-        lambda: runtime_overrides._coerce_overrides(
-            {
-                "manifest_plugin": {
-                    "enabled": False,
-                    "auto_start": "yes",
-                }
-            }
-        ),
-    ],
-    ids=("unreadable-file", "invalid-plugin-entry"),
+    "case",
+    ["unreadable-file", "invalid-plugin-entry"],
 )
 async def test_refresh_registry_uses_manifest_defaults_when_overrides_are_invalid(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    load_overrides,
+    case: str,
 ) -> None:
+    import json
+
+    from plugin.server.infrastructure.host_state_store import (
+        make_default_permissions_entry,
+        make_empty_host_state,
+    )
+
     root = _write_plugin_fixture(tmp_path, "manifest_plugin")
     plugins_backup = copy.deepcopy(module.state.plugins)
     cache_backup = copy.deepcopy(module.state._snapshot_cache)
 
-    monkeypatch.setattr(
-        runtime_overrides,
-        "_load_from_disk",
-        load_overrides,
-    )
+    host_state_path = tmp_path / "plugin_host_state.json"
+    if case == "unreadable-file":
+        host_state_path.write_text("{not json", encoding="utf-8")
+    else:
+        doc = make_empty_host_state()
+        doc["plugins"]["manifest_plugin"] = {
+            "runtime": {
+                "enabled": False,
+                "auto_start": "yes",
+                "autostart_gate": "none",
+            },
+            "permissions": make_default_permissions_entry(),
+        }
+        host_state_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_state_path))
     runtime_overrides.reset_cache_for_testing()
     monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
 
@@ -1134,6 +1139,148 @@ async def test_override_refresh_preserves_only_running_config_path_alias(
             assert alias_meta["runtime_source_missing"] is True
         else:
             assert alias_id not in fresh_snapshot
+    finally:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+            module.state.plugins.update(plugins_backup)
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+            module.state.plugin_hosts.update(hosts_backup)
+        with module.state._snapshot_cache_lock:
+            module.state._snapshot_cache = cache_backup
+
+
+@pytest.mark.asyncio
+async def test_generation_switch_replaces_in_place_never_renames_and_clears_pending_gc(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    user_exec_root = tmp_path / "exec"
+    gen1_dir = user_exec_root / ".g" / "11111111" / "demo"
+    gen2_dir = user_exec_root / ".g" / "22222222" / "demo"
+    for target_dir, version in ((gen1_dir, "1.0.0"), (gen2_dir, "2.0.0")):
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / "__init__.py").write_text("class DemoPlugin:\n    pass\n", encoding="utf-8")
+        (target_dir / "plugin.toml").write_text(
+            "\n".join(
+                [
+                    "[plugin]",
+                    'id = "demo"',
+                    'name = "demo"',
+                    'type = "plugin"',
+                    'entry = "plugins.demo:DemoPlugin"',
+                    f'version = "{version}"',
+                    "",
+                    "[plugin_runtime]",
+                    "enabled = true",
+                    "auto_start = false",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        _write_packaged_metadata_fixture(target_dir, entry_ids=["ping"])
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    gen1_key = make_install_key("user", ".g/11111111/demo")
+    gen2_key = make_install_key("user", ".g/22222222/demo")
+
+    def _activate_gen1(doc: dict) -> None:
+        doc.setdefault("installs", {})[gen1_key] = {
+            "root_id": "user",
+            "rel_code_path": ".g/11111111/demo",
+            "plugin_id": "demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "vendor_key": None,
+            "removed": False,
+        }
+
+    store.mutate(_activate_gen1)
+    monkeypatch.setattr(
+        "plugin.server.infrastructure.host_state_store.get_host_state_store",
+        lambda: store,
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.code_catalog.get_host_state_store",
+        lambda: store,
+    )
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (user_exec_root,))
+
+    plugins_backup = copy.deepcopy(module.state.plugins)
+    hosts_backup = dict(module.state.plugin_hosts)
+    cache_backup = copy.deepcopy(module.state._snapshot_cache)
+    try:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+
+        service = module.PluginRegistryService()
+        first = await service.refresh_registry()
+        assert first["success"] is True
+        assert first["added"] == ["demo"]
+        with module.state.acquire_plugins_read_lock():
+            assert Path(module.state.plugins["demo"]["config_path"]).resolve() == (gen1_dir / "plugin.toml").resolve()
+            assert "demo_1" not in module.state.plugins
+
+        # Switch HostStateStore to gen2 while gen1 still lingers on disk in pending_gc.
+        def _switch_to_gen2(doc: dict) -> None:
+            doc["installs"][gen1_key]["removed"] = True
+            doc["installs"][gen1_key]["removed_at"] = "2026-01-01T00:00:00Z"
+            doc["installs"][gen2_key] = {
+                "root_id": "user",
+                "rel_code_path": ".g/22222222/demo",
+                "plugin_id": "demo",
+                "channel": "market",
+                "reason": "user_requested",
+                "vendor_key": None,
+                "removed": False,
+            }
+            doc["pending_gc"] = [
+                {
+                    "kind": "code",
+                    "rel_path": ".g/11111111/demo",
+                    "plugin_id": "demo",
+                    "enqueued_at": "2026-01-01T00:00:00Z",
+                }
+            ]
+
+        store.mutate(_switch_to_gen2)
+
+        upgraded = await service.refresh_registry()
+        assert upgraded["success"] is True
+        with module.state.acquire_plugins_read_lock():
+            assert set(module.state.plugins.keys()) == {"demo"}
+            assert "demo_1" not in module.state.plugins
+            assert Path(module.state.plugins["demo"]["config_path"]).resolve() == (gen2_dir / "plugin.toml").resolve()
+            assert module.state.plugins["demo"]["version"] == "2.0.0"
+
+        # Uninstall gen2 into pending_gc while gen2/plugin.toml still sits briefly on disk.
+        def _uninstall_gen2(doc: dict) -> None:
+            doc["installs"][gen2_key]["removed"] = True
+            doc["installs"][gen2_key]["removed_at"] = "2026-01-02T00:00:00Z"
+            doc["pending_gc"].append(
+                {
+                    "kind": "code",
+                    "rel_path": ".g/22222222/demo",
+                    "plugin_id": "demo",
+                    "enqueued_at": "2026-01-02T00:00:00Z",
+                }
+            )
+
+        store.mutate(_uninstall_gen2)
+
+        removed = await service.refresh_registry()
+        assert removed["success"] is True
+        assert removed["removed"] == ["demo"]
+        with module.state.acquire_plugins_read_lock():
+            assert "demo" not in module.state.plugins
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()

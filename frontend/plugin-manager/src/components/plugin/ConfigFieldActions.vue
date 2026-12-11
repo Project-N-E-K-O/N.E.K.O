@@ -7,6 +7,7 @@
       <el-button
         v-if="canUndo"
         size="small"
+        text
         :title="t('plugins.configUi.undoField')"
         :aria-label="t('plugins.configUi.undoField')"
         @click="emit('command', 'undo')"
@@ -15,6 +16,7 @@
       <el-button
         v-if="canRestore"
         size="small"
+        text
         :title="restoreLabel"
         :aria-label="restoreLabel"
         @click="emit('command', 'reset')"
@@ -23,6 +25,7 @@
       <el-button
         v-if="canDelete"
         size="small"
+        text
         type="danger"
         @click="emit('command', 'delete')"
         >{{ t('common.delete') }}</el-button
@@ -31,6 +34,7 @@
     <el-dropdown
       class="more-actions"
       trigger="click"
+      :persistent="false"
       @command="(command: string) => emit('command', command)"
     >
       <el-button

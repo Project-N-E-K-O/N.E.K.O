@@ -207,6 +207,7 @@ from .browser_proxy import (  # noqa: F401
     list_memory_snapshots,
     create_memory_snapshot,
     restore_memory_snapshot,
+    delete_memory_snapshot,
     export_memory_archive,
     get_memory_lineage_graph,
     run_memory_deep_conflict_check,

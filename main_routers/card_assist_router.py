@@ -552,8 +552,8 @@ async def clarify(request: Request):
     try:
         parsed = json.loads(_strip_json_fence(content))
     except json.JSONDecodeError as exc:
-        logger.warning("card-assist/clarify: bad JSON from LLM: %s; raw[:200]=%s",
-                       exc, content[:200])
+        logger.warning("card-assist/clarify: bad JSON from LLM: %s; raw_len=%d",
+                       exc, len(content or ""))
         return JSONResponse({"success": False, "error": "llm_bad_json",
                              "raw": content[:500]}, status_code=502)
 
@@ -645,8 +645,8 @@ async def generate(request: Request):
     try:
         parsed = json.loads(_strip_json_fence(content))
     except json.JSONDecodeError as exc:
-        logger.warning("card-assist/generate: bad JSON from LLM: %s; raw[:200]=%s",
-                       exc, content[:200])
+        logger.warning("card-assist/generate: bad JSON from LLM: %s; raw_len=%d",
+                       exc, len(content or ""))
         return JSONResponse({"success": False, "error": "llm_bad_json",
                              "raw": content[:500]}, status_code=502)
 
@@ -2069,8 +2069,8 @@ async def chat(request: Request):
             # The LLM sometimes forgets JSON mode and returns bare text. Do not fail the entire
             # request: return it unchanged as reply; if the user requested field edits,
             # provider-agnostic action recovery below attempts to supply actions.
-            logger.warning("card-assist/chat: bad JSON from LLM: %s; raw[:200]=%s",
-                           exc, (content or "")[:200])
+            logger.warning("card-assist/chat: bad JSON from LLM: %s; raw_len=%d",
+                           exc, len(content or ""))
             parsed = None
             warning = "llm_bad_json"
 

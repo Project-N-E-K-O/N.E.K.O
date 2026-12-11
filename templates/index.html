@@ -35,6 +35,10 @@
          timer，业务代码之后加载就抓不到早期注册的那些。默认关，靠
          localStorage.NEKO_DEBUG_HEALTH=1 + 刷新启用。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
+    <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
+         未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
+    <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
          即保持原行为。详见 static/frame-pacing.js。 -->
@@ -44,24 +48,28 @@
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/index.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/music_ui.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/storage-location.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/subtitle.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/social-embed.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/social-hub.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/visit-cat-scene.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/visit-cat-world.css?v={{ static_asset_version }}">
     <style>/* React chat adapter: hide old chat */
     #chat-container { display: none !important; visibility: hidden !important; }</style>
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
     <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
     <link rel="stylesheet" href="/static/css/minimized-chat-message.css?v={{ react_chat_asset_version }}">
-    <link rel="stylesheet" href="/static/css/avatar-reaction-bubble.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/chat-yarn-ball.css?v={{ react_chat_asset_version }}">
     <!-- 暗色模式样式 -->
     <link rel="stylesheet" href="/static/css/agent-plugin-views.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
     <!-- 「星辉」界面样式：设计变量和通用组件，再加她身边的菜单（圆钮、快捷面板、设置窗口）。要排在 dark-mode.css 后面 -->
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-avatar-menu.css?v={{ static_asset_version }}">
+    <!-- 存储位置引导与迁移完成卡（晴窗与星辉）：排在 dark-mode.css 与 neko-ui.css 后面 -->
+    <link rel="stylesheet" href="/static/css/storage-location.css?v={{ static_asset_version }}">
+    <!-- 首页页内浮层与弹窗（晴窗与星辉）：排在 dark-mode.css 与 neko-ui.css 后面 -->
+    <link rel="stylesheet" href="/static/css/survey-modal.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/avatar-reaction-bubble.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/visit-cat-scene.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/social-embed.css?v={{ static_asset_version }}">
     <!-- 任务悬浮窗：要排在样式库后面（它在样式库的控件上改几处） -->
     <link rel="stylesheet" href="/static/css/agent-task-hud.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-avatar-menu-app.css?v={{ static_asset_version }}">
@@ -232,7 +240,8 @@
             </div>
         </div>
     </div>
-    <div id="react-chat-window-overlay" hidden>
+    <!-- 聊天窗自己画滑块（消息列表、历史），不用样式库的浮动滚动条：保持它原来的样子 -->
+    <div id="react-chat-window-overlay" data-nk-scrollbar="native" hidden>
         <div id="react-chat-window-backdrop"></div>
         <div id="react-chat-window-shell" role="dialog" aria-modal="true" aria-labelledby="react-chat-window-title">
             <div id="react-chat-window-drag-handle" aria-hidden="true"></div>
@@ -534,11 +543,14 @@
     <script src="/static/js/character_personality_onboarding.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app.js?v={{ static_asset_version }}"></script>
     <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
+    <!-- 毛线球的线头曲线：聊天条（React）和收起后的小球共用一份 -->
+    <script src="/static/app/app-react-chat-window/yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/bootstrap-state-and-geometry.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/geometry-and-messages.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimize-and-idle-dock.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/minimized-yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>

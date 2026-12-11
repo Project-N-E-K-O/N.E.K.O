@@ -65,29 +65,37 @@ export default {
     qqOfficial: 'QQ Official',
     collapseSidebar: '사이드바 접기',
     expandSidebar: '사이드바 펼치기',
-    moreGroup: '더보기',
-    expandSubmenu: '{name} 하위 메뉴 펼치기',
-    collapseSubmenu: '{name} 하위 메뉴 접기',
-    customizeSidebar: '사용자 지정',
-    customizeDone: '완료',
-    customizeReset: '초기화',
-    customizeMoreGroup: '「더보기」에 보관됨',
-    customizeMoveToMore: '{name} 항목을 더보기로 이동',
-    customizeMoveToMain: '{name} 항목을 기본 메뉴로 복원',
-    customizeMinOneHint: '기본 모듈을 최소 1개 유지하세요',
-    customizeLoadFailed: '사용자 지정 패널을 불러오지 못했습니다',
-    dashboard: '대시보드',
+    familiars: '사역마',
+    pluginsSection: '플러그인',
+    settings: '설정',
+    developer: '개발자 센터',
     plugins: '플러그인 관리',
     privacy: '개인정보',
-    metrics: '성능 지표',
-    logs: '로그',
     runs: '실행 기록',
     serverLogs: '서버 로그',
-    adapters: '어댑터',
     adapterUI: '어댑터 UI',
     packageManager: '플러그인 패키징',
     market: '플러그인 마켓',
     knowledge: "지식 베이스",
+  },
+  console: {
+    now: '지금',
+    rules: '수칙과 경험',
+    installed: '설치됨',
+    marketTab: '마켓',
+    privacyTab: '권한 한눈에 보기',
+    diagnoseTitle: '플러그인 진단',
+    familiarsStatus: '대신 일을 처리하고, 헷갈리면 물어보러 와요',
+    familiarsStatusOff: '모두 자고 있어요',
+    powerWake: '모두 깨우기',
+    pluginsStatus: '{count}개 설치됨, {running}개 실행 중',
+    pluginsStatusFailed: '{count}개 설치됨, {running}개 실행 중, {failed}개 오류로 멈춤',
+    pluginsHaveUpdates: '업데이트 있음',
+    knowledgeStatus: '대화하면서 그녀가 찾아볼 수 있는 자료',
+    settingsCommon: '기본',
+    settingsAdvanced: '고급',
+    settingsStatus: '사역마와 플러그인이 일하는 방식',
+    developerStatus: '플러그인을 만들고 문제를 살펴보는 페이지',
   },
   knowledge: {
     title: "지식 베이스",
@@ -546,7 +554,7 @@ export default {
     updateAll: '모두 업데이트',
     updateAllProgress: '업데이트 중 {done}/{total}',
     updateSucceeded: '업데이트 완료: {name}',
-    manualRequired: '이 플러그인은 마켓 페이지에서 업데이트하세요',
+    manualRequired: '이 플러그인은 ‘마켓’ 탭에서 업데이트하세요',
     bundleUpgradeUnavailable: '마켓에서는 단일 플러그인 패키지만 덮어써서 업데이트할 수 있습니다.',
     previewTitle: '업그레이드 미리보기',
     previewVersions: '버전 {from} → {to}',
@@ -565,7 +573,7 @@ export default {
     previewPythonMismatch: '새 버전의 Python 요구 사항은 {required}입니다. 이 기기의 N.E.K.O는 {current}을 사용합니다.',
     previewLockPythonUnknown: '의존성 잠금 파일에서 Python 요구 사항을 확인할 수 없습니다.',
     previewConfirm: '업그레이드 확인',
-    previewUnavailable: '이 업그레이드를 미리 볼 수 없습니다. 마켓 페이지에서 릴리스를 확인하세요.',
+    previewUnavailable: '이 업그레이드를 미리 볼 수 없습니다. ‘마켓’ 탭에서 릴리스를 확인하세요.',
     previewExpired: '미리보기 시간이 만료되었습니다. 업데이트를 다시 시작하세요.',
     previewConfirmFailed: '업그레이드를 확인할 수 없습니다. 상태를 확인한 뒤 다시 시도하세요.',
   },
@@ -621,15 +629,11 @@ export default {
     quickOpenLogs: '서버 로그 보기'
   },
   mirrorSource: {
-    title: '미러 소스',
-    description: '플러그인 패키지, 도구, 종속성의 다운로드 연결 방식 선택',
-    close: '미러 소스 닫기',
     sourceMode: '다운로드 소스',
     direct: 'GitHub 직접 연결',
     modeDirect: '공식 소스에 직접 연결 (GitHub / PyPI)',
     auto: '자동 경로 선택 및 병렬 다운로드',
     specified: '미러 지정',
-    source: '미러 소스',
     autoPending: '설치 시 실제 패키지에 맞춰 경로를 선택하며 다운로드 중 조정됩니다',
     githubSource: 'GitHub 프록시',
     pypiSource: 'PyPI 미러(플러그인 종속성)',
@@ -763,10 +767,6 @@ export default {
     disabled: '비활성화됨',
     autoStart: '자동 시작',
     manualStart: '수동 시작',
-    autoStartHint: 'N.E.K.O 실행 시 이 플러그인을 자동으로 시작합니다. 수동으로 시작하거나 중지해도 이 설정은 바뀌지 않습니다.',
-    autoStartDisabledHint: '이 플러그인은 비활성화되어 있습니다. 자동 시작을 켜면 다음 실행을 위해 플러그인도 활성화되지만 지금 시작되지는 않습니다.',
-    autoStartBlockedHint: '설정은 켜져 있지만 플러그인이 비활성화되었거나 승인 대기 중이므로 다음 실행 시 자동 시작되지 않습니다. 껐다가 다시 켜면 활성화 및 자동 시작이 승인됩니다.',
-    autoStartUnsupportedProject: '워크벤치 프로젝트는 자동으로 시작되지 않습니다. 수동으로 시작하세요.',
     fetchFailed: '플러그인 목록을 불러오지 못했습니다',
     pluginType: '유형',
     pluginTypeNormal: '플러그인',
@@ -899,8 +899,15 @@ export default {
       unsafeTargetBlocked: '안전하지 않은 대상 URL이 차단되었습니다'
     },
     hostedUi: {
-      pluginNotRunning: '플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.'
-    }
+      pluginNotRunning: '플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.',
+      renderFailed: '플러그인 UI 렌더링에 실패했습니다',
+      rerender: '다시 렌더링',
+      copyError: '오류 복사',
+      openLogs: '로그 보기'
+    },
+    argsJson: '인수 (JSON)',
+    invalidJsonArgs: '인수는 올바른 JSON 형식이어야 합니다',
+    loadFailed: '플러그인을 불러오지 못했습니다'
   },
   package: {
     install: {
@@ -1124,7 +1131,9 @@ export default {
     memoryPercent: '메모리 비율',
     pendingRequests: '대기 중인 요청',
     totalExecutions: '총 실행 횟수',
-    noData: '데이터 없음'
+    noData: '데이터 없음',
+    memoryMb: '메모리 사용량 (MB)',
+    updatedAt: '업데이트 시각'
   },
   logs: {
     title: '로그',
@@ -1281,8 +1290,6 @@ export default {
     pluginDeletedPermissionsNotCleared: '플러그인 {plugin}은(는) 삭제되었지만 권한 기록 파일이 손상되었거나 더 새로운 버전의 파일이라 남아 있을 수 있는 권한 허용을 지우지 못했습니다. 파일을 다시 읽을 수 있게 되면 해당 허용이 계속 적용될 수 있습니다.',
     pluginsDeletedPermissionsNotCleared: '플러그인 {plugins}이(가) 삭제되었지만 권한 기록 파일이 손상되었거나 더 새로운 버전의 파일이라 남아 있을 수 있는 권한 허용을 지우지 못했습니다. 파일을 다시 읽을 수 있게 되면 해당 허용이 계속 적용될 수 있습니다.',
     startFailed: '시작에 실패했습니다',
-    autoStartEnabled: '자동 시작을 켰습니다',
-    autoStartDisabled: '자동 시작을 껐습니다',
     autoStartUpdateFailed: '자동 시작 설정을 업데이트하지 못했습니다',
     stopFailed: '정지에 실패했습니다',
     reloadFailed: '리로드에 실패했습니다',
@@ -1396,28 +1403,24 @@ export default {
         body: 'SDK 버전, 플러그인 수, 업데이트 시간을 확인해서 서비스 상태를 볼 수 있어.'
       },
       plugins: {
-        title: '플러그인 목록',
-        body: '플러그인 시작, 정지, 설정, 로그 확인은 왼쪽의 플러그인 관리에서 하면 된다냥.'
+        title: '플러그인',
+        body: '플러그인 시작, 정지, 설정, 로그 확인은 왼쪽의 ‘플러그인’에서 하면 된다냥.'
       },
       pluginWorkbench: {
-        title: '플러그인 관리 작업대',
-        body: '여기에서 플러그인과 어댑터를 한곳에서 관리할 수 있어.'
+        title: '설치된 플러그인',
+        body: '플러그인마다 카드가 하나씩 있어. 스위치로 쓸지 말지 정하고, 카드를 누르면 상세가 열려.'
       },
       pluginFilters: {
         title: '검색과 필터',
-        body: '이름, 상태, 유형, 고급 규칙으로 플러그인을 빠르게 찾을 수 있어.'
-      },
-      pluginLayout: {
-        title: '보기 레이아웃',
-        body: '목록, 한 줄, 두 줄, 콤팩트 표시를 화면에 맞게 바꿀 수 있어.'
+        body: '이름으로 플러그인을 검색하고, 옆에서 상태별로 골라 볼 수 있어. 플러그인이 많을 때 특히 편해.'
       },
       pluginContextMenu: {
-        title: '우클릭 작업',
-        body: '플러그인을 우클릭하면 상세, 설정, 로그를 열거나 시작, 정지, 리로드를 실행할 수 있어.'
+        title: '작업 더 보기',
+        body: '카드의 ‘더 보기’ 버튼(또는 카드 우클릭)으로 상세, 설정, 로그를 열고 시작, 정지, 리로드도 할 수 있어.'
       },
       packageManager: {
-        title: '플러그인 패키징',
-        body: '플러그인 패키징은 현재 필터와 선택을 재사용해서 빌드, 검사, 검증, 설치를 할 수 있어.'
+        title: '패키징',
+        body: '여기서 플러그인을 골라 플러그인 패키지를 빌드, 검사, 검증, 설치할 수 있어.'
       },
       packageOperations: {
         title: '패키징 작업',
@@ -1425,11 +1428,11 @@ export default {
       },
       pluginDetail: {
         title: '플러그인 상세',
-        body: '상세 페이지에서는 메타 정보, 엔트리, 성능, 설정, 로그를 확인할 수 있어.'
+        body: '패널이 있는 플러그인은 실행 중이면 패널부터 보여. 소개, 설정, 권한은 "상세"에 있어.'
       },
       pluginDetailActions: {
         title: '상세 페이지 작업',
-        body: '오른쪽 위 작업은 현재 플러그인에 대한 빠른 작업이야.'
+        body: '플러그인 이름 옆의 상태를 누르면 켜고 끌 수 있어. 크게 보기와 "더 보기"는 오른쪽 위에 있어. 모두 이 플러그인 거야.'
       },
       runs: {
         title: '실행 기록',

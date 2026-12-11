@@ -158,7 +158,9 @@
 
     function placePreview() {
         const gap = 8;
-        const ball = handle.getBoundingClientRect();
+        const ball = typeof I.getMinimizedBallAnchorRect === 'function'
+            ? I.getMinimizedBallAnchorRect(handle)
+            : handle.getBoundingClientRect();
         const viewport = window.visualViewport;
         const left = viewport?.offsetLeft ?? 0;
         const topEdge = viewport?.offsetTop ?? 0;

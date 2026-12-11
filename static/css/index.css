@@ -970,9 +970,15 @@ body.neko-game-active [id$="-lock-icon"] {
     object-position: center bottom;
 }
 
+/* 猫玩毛线：猫的动画里自带一颗球，我们的球藏起来。毛线球皮藏之前先滚进猫怀里（minimized-yarn-ball.js 写 --neko-yarn-roll-in，
+   滚完才藏；减少动效时是 0，立刻藏）；别的皮（旧 full 形态的呼吸灯球）不滚，立刻藏 */
 #react-chat-window-shell.is-minimized[data-neko-cat1-play-hidden="true"] {
     visibility: hidden !important;
     pointer-events: none !important;
+}
+
+#react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"][data-neko-cat1-play-hidden="true"] {
+    transition: visibility 0s linear var(--neko-yarn-roll-in, 0ms);
 }
 
 .neko-idle-return-btn[data-neko-idle-tier="cat2"] .neko-idle-return-art,
@@ -1760,58 +1766,64 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized .react-chat-minimiz
     image-rendering: auto !important;
 }
 
-/* 最小化小球的 14px 4 色单字符角标（决策 2A/2B）：
-   严守 14x14px 轮廓，1px 白色内描边（box-sizing: border-box），无外溢光晕与旋转环；
-   挂在拖拽手柄（小球的点击区）里，压在毛线球右上沿，不接指针事件，点击和拖动照旧落在小球上。 */
+/* 最小化小球头顶的记号：和任务悬浮窗定稿的头顶记号同一套（static/css/agent-task-hud.css 的 .nkh-mark）。
+   等你回话 = 点亮的问号，出错 = 淡红圈里的感叹号，办完 = 点亮的圆里一个猫爪；在办的使魔不挂记号。
+   浮在球的右上方，不接指针事件，点击和拖动照旧落在小球上。记号的图形由 minimize-and-idle-dock.js 写进去（data-kind）。 */
 body.subtitle-web-host #react-chat-window-shell .react-chat-minimized-ask-badge {
     display: none;
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge,
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="waiting"] .react-chat-minimized-ask-badge,
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="failed"] .react-chat-minimized-ask-badge,
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="running"] .react-chat-minimized-ask-badge,
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge {
-    display: block;
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""]) {
+    --neko-ball-mark-ring: color-mix(in srgb, var(--nk-sky-a) 55%, var(--nk-sky-b));
+    display: grid;
+    place-items: center;
     position: absolute;
-    top: 2px;
-    right: 9px;
-    width: 14px;
-    height: 14px;
-    box-sizing: border-box;
-    border: 1px solid #fff;
+    left: 27px;
+    top: -8px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
-    background: #E8962A;
-    color: #fff;
-    font-size: 9px;
-    font-weight: 700;
-    line-height: 12px;
-    text-align: center;
-    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
-    overflow: hidden;
+    box-shadow: 0 0 0 2px var(--neko-ball-mark-ring);
+    overflow: visible;
     user-select: none;
     pointer-events: none;
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="waiting"] .react-chat-minimized-ask-badge {
-    background: #E8962A;
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge > svg {
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="failed"] .react-chat-minimized-ask-badge {
-    background: #DC3545;
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="ask"] {
+    background: var(--nk-lit) border-box;
+    color: var(--nk-on-lit);
+    box-shadow: 0 0 0 2px var(--neko-ball-mark-ring), var(--nk-lit-glow);
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="running"] .react-chat-minimized-ask-badge {
-    background: #2A7BC4;
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="done"] {
+    background: var(--nk-lit) border-box;
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge {
-    background: #1FA866;
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="done"]::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    background: var(--nk-on-lit-mark);
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
 }
 
-/* 入场/弹回动画期间隐藏角标，避免缩放形变（选择器优先级高于 (1,4,1) 显示规则）。 */
-body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-nekopower-ask-waiting] .react-chat-minimized-ask-badge,
-body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-nekopower-ask-waiting] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="failed"] {
+    color: var(--nk-danger);
+    background: linear-gradient(var(--nk-danger-soft), var(--nk-danger-soft)), var(--neko-ball-mark-ring);
+}
+
+/* 入场/弹回动画期间隐藏记号，避免缩放形变。 */
 body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
 body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
 body.subtitle-web-host #react-chat-window-shell.is-collapsing .react-chat-minimized-ask-badge,
@@ -1819,14 +1831,16 @@ body.subtitle-web-host #react-chat-window-shell.is-expanding .react-chat-minimiz
     display: none;
 }
 
-/* 旧版 full 形态的呼吸灯球是撑满 51px 的整圆：角标贴右上角。 */
-body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge,
-body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge {
-    top: 0;
-    right: 0;
+/* 旧版 full 形态的呼吸灯球是撑满 51px 的整圆：记号贴右上角（kind 条件和上面显示记号那条一样，选择器才压得过它的定位）。 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""]) {
+    left: auto;
+    right: -2px;
+    top: -2px;
 }
 
-#react-chat-window-shell.is-minimized[data-minimized-message-unread] .react-chat-minimized-icon {
+/* 新回复的光：毛线球（data-neko-yarn-skin="yarn"）有自己的那一下（拽线头、一圈光、未读小星，见 chat-yarn-ball.css），
+   这里的青光只留给游乐场里的球和旧 full 形态的呼吸灯球。 */
+#react-chat-window-shell.is-minimized[data-minimized-message-unread]:not([data-neko-yarn-skin="yarn"]) .react-chat-minimized-icon {
     filter: saturate(1.18) brightness(1.05) drop-shadow(0 0 2px rgba(54, 169, 232, 0.58));
 }
 
@@ -1837,7 +1851,7 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball
 }
 
 @media (prefers-reduced-motion: no-preference) {
-    #react-chat-window-shell.is-minimized[data-minimized-message-unread] .react-chat-minimized-icon {
+    #react-chat-window-shell.is-minimized[data-minimized-message-unread]:not([data-neko-yarn-skin="yarn"]) .react-chat-minimized-icon {
         animation: neko-minimized-message-glow 1.25s ease-in-out 2;
     }
 }
@@ -1871,73 +1885,6 @@ body.subtitle-web-host #react-chat-window-shell.is-expanding {
 
 body.subtitle-web-host #react-chat-window-shell.is-dragging {
     box-shadow: 0 36px 110px rgba(12, 20, 34, 0.36);
-}
-
-/* compact 输入框左侧毛绒球「按下挤压回弹」动画：使用 2x 预缩放纹理承载 squash/stretch，降低运行时采样锯齿。 */
-@keyframes neko-compact-minimize-press-frame {
-    from { background-position: 0 0; }
-    to { background-position: -1058px 0; }
-}
-@keyframes neko-compact-minimize-press-move {
-    0%   { transform: translateY(0); opacity: 1; }
-    30%  { transform: translateY(3px); opacity: 1; }
-    58%  { transform: translateY(-1px); opacity: 1; }
-    80%  { transform: translateY(0); opacity: 1; }
-    100% { transform: translateY(0); opacity: 1; }
-}
-.compact-chat-minimize-ball-icon.neko-minimize-ball-pressing {
-    transform-origin: center bottom;
-    animation: neko-compact-minimize-press-frame 420ms steps(23, end) both, neko-compact-minimize-press-move 420ms cubic-bezier(0.3, 0.8, 0.4, 1) both;
-}
-
-/* compact 对话条折叠/展开的「方向性渐变擦除」：折叠＝从右往左收（右先消失），展开＝反向从左往右展。
-   作用在 .compact-chat-surface-shell（position:fixed 的胶囊本体）上 —— 不能擦 #react-chat-window-root，
-   因为 fixed 子元素可能在 root 盒子外、mask 盖不到。用 mask 渐变 + 动 mask-position（gradient 本身
-   不可 tween，但 mask-position 可以）实现软边扫过。
-   安全：展开用 forwards 让保留态 = mask-position 0%（全可见），即使清理失败也不隐身；折叠类由宿主
-   setChatSurfaceMode 顶部无条件复位兜底（频繁点击也不会卡在「擦没了」）。 */
-@keyframes neko-compact-collapse-wipe {
-    from { -webkit-mask-position: 0% 0;   mask-position: 0% 0; }
-    to   { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-}
-@keyframes neko-compact-expand-wipe {
-    from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-    to   { -webkit-mask-position: 0% 0;   mask-position: 0% 0; }
-}
-.compact-chat-surface-shell.neko-compact-collapsing,
-.compact-chat-surface-shell.neko-compact-expanding {
-    /* mask 300% 宽 + 渐变软边落在中间三分之一：mask-position 0% 时胶囊只看到纯黑（全可见），
-       100% 时只看到全透明（全隐），软边在 0%↔100% 之间从右向左/左向右扫过。 */
-    -webkit-mask-image: linear-gradient(to right, #000 33%, transparent 50%);
-    mask-image: linear-gradient(to right, #000 33%, transparent 50%);
-    -webkit-mask-size: 300% 100%; mask-size: 300% 100%;
-    -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
-}
-.compact-chat-surface-shell.neko-compact-collapsing > .compact-chat-surface-frame,
-.compact-chat-surface-shell.neko-compact-expanding > .compact-chat-surface-frame {
-    /* 遮罩动画期间按输入框当前的边框与圆角裁剪。 */
-    -webkit-clip-path: border-box;
-    clip-path: border-box;
-}
-.compact-chat-surface-shell.neko-compact-collapsing {
-    animation: neko-compact-collapse-wipe 280ms ease forwards;
-}
-.compact-chat-surface-shell.neko-compact-expanding {
-    animation: neko-compact-expand-wipe 300ms ease forwards;
-}
-
-/* 减少动态效果偏好下，禁用毛绒球按压挤压与折叠/展开方向性擦除动画，给动画敏感用户
-   即时的折叠/展开（CodeRabbit 无障碍 nitpick）。仅影响开启该系统设置的用户。
-   必须放在上面动画规则之后：同特异性（两类选择器）下 CSS 后定义者胜，media query 不加
-   特异性，若放在文件靠前的 @media 块里会被这些动画规则覆盖、override 不生效（Codex P2）。 */
-@media (prefers-reduced-motion: reduce) {
-    .compact-chat-minimize-ball-icon.neko-minimize-ball-pressing {
-        animation: none;
-    }
-    .compact-chat-surface-shell.neko-compact-collapsing,
-    .compact-chat-surface-shell.neko-compact-expanding {
-        animation: none;
-    }
 }
 
 /* GalGame 模式：撑高聊天框最小高度，避免移动/桌面下选项被裁切 */

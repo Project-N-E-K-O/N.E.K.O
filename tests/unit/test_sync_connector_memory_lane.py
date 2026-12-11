@@ -74,7 +74,7 @@ def connector(monkeypatch):
         monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", turn_check)
         queue = asyncio.Queue()
         task = asyncio.create_task(cross_server.run_sync_connector(
-            queue, "Lan", config={"monitor": False, "bullet": False},
+            queue, "Lan", config={"bullet": False},
             status_callback=status_callback,
         ))
         started.append(task)
@@ -220,7 +220,7 @@ async def test_stopping_connector_sends_queued_settlement(monkeypatch):
     monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
     queue = asyncio.Queue()
     task = asyncio.create_task(cross_server.run_sync_connector(
-        queue, "Lan", config={"monitor": False, "bullet": False},
+        queue, "Lan", config={"bullet": False},
     ))
     queue.put_nowait(_user("u1"))
     queue.put_nowait({"type": "system", "data": "renew session"})
@@ -267,7 +267,7 @@ async def test_drain_timeout_reports_the_write_in_flight(monkeypatch):
     monkeypatch.setattr(cross_server, "_post_memory_server", memory)
     queue = asyncio.Queue()
     task = asyncio.create_task(cross_server.run_sync_connector(
-        queue, "Lan", config={"monitor": False, "bullet": False},
+        queue, "Lan", config={"bullet": False},
     ))
     queue.put_nowait(_user("u1"))
     queue.put_nowait({"type": "system", "data": "renew session"})

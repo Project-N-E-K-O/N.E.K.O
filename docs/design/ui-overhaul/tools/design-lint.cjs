@@ -5,6 +5,8 @@
 //        离得远的就是「自己调出来的新颜色」，要报。确实需要时在那一行写注释「色板外：理由」，写了理由的不报。
 //      - 新界面的脚本里不许写死颜色。
 //      - 幽灵按钮（nk-btn--ghost）只许出现在窗口标题栏（.nk-page-header / .nk-titlebar）或取消/关闭/收起等退出动作上，正文里的入口与工具不得用它（见 4.2）。
+//      - 新界面的样式表（PAGE_CSS）里不写自带滚动条的样式：::-webkit-scrollbar*、scrollbar-color、scrollbar-width（none 除外）、scrollbar-gutter。
+//        滚动条由样式库的浮动滚动条统一画；例外登记在 SCROLLBAR_EXCEPTIONS。
 //   2. 查真页面（要起后端，加 --page）：能显示全的面板有没有出滚动提示、面板有没有被压矮、亮起状态的图标和底色对比够不够；
 //      再把每个面板里所有元素的颜色扫一遍：夜间是星辉，主色是金，界面里出现天蓝就是有地方没跟着主题换；
 //      日间是品牌蓝，不用金色，出现金色或黄色就报。豁免圆钮亮起时角上的那颗星，
@@ -29,9 +31,36 @@ const PAGE_CSS = [
   'static/css/cloudsave_manager.css',
   'static/css/voice_identity.css',
   'static/css/voice_clone.css',
+  'static/css/avatar_tool_editor.css',
   'static/css/agent-task-hud.css',
   'static/css/agent-plugin-views.css',
   'static/css/minimized-chat-message.css',
+  'static/css/visit_persona_window.css',
+  'static/css/card_maker.css',
+  'static/css/cookies_login.css',
+  'static/css/cookies_guide.css',
+  'static/css/feedback_devices.css',
+  'static/css/storage-location.css',
+  'static/css/music_ui.css',
+  'static/css/jukebox_window.css',
+  'static/css/jukebox_manager.css',
+  'static/css/survey-modal.css',
+  'static/css/touch-config.css',
+  'static/css/avatar-reaction-bubble.css',
+  'static/css/visit-cat-scene.css',
+  'static/css/social-embed.css',
+  'static/css/emote_maker.css',
+  'static/css/model_manager.css',
+  'static/css/model-profiler.css',
+  'static/css/subtitle.css',
+  'static/css/toast_window.css',
+  'static/css/emotion_manager_shared.css',
+  'static/css/live2d_emotion_manager.css',
+  'static/css/vrm_emotion_manager.css',
+  'static/css/mmd_emotion_manager.css',
+  'static/css/live2d_parameter_editor.css',
+  'static/css/character_card_manager.css',
+  'static/css/character_personality_onboarding.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
 const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
@@ -39,6 +68,52 @@ const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/app/app-settings-win
 // 原来美术画的图标上的颜色（static/icons/*_on.png、locked_icon.png），也算色板
 const BRAND_ART = ['#4bd4ff', '#3fc0ff', '#48b6fd'];
 const NEAR = 14;      // 和色板里最近的颜色差多少以内算「在色板里」（CIE76 色差）
+// 滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效），新界面的样式表不再写自己的。
+// 铺开期间只报数；铺开完了（控制台那个 PR）改成 true，算错。
+const SCROLLBAR_RULE_STRICT = true;
+// 例外登记在这里并写明原因：{ file: 'static/css/xxx.css', match: 声明里的子串、/正则/，或几个这样的列表, count: 几处, why: '为什么' }。
+// 选择器按整条选择器的原文比（'#x::-webkit-scrollbar' 也认得 -thumb、-track），属性按「名: 值」比。
+// count 是这份文件里登记的处数：命中的前 count 处不报，在「留意」里列一行带上理由；多出来的照样报错，
+// 所以在登记过的文件里新写一处也拦得住。删掉旧的以后处数变少，「留意」里会提醒把 count 改小（到 0 就去掉这一条）。
+// 拦不住的只有一种：同一份文件里删一处旧的、同时加一处新的，处数不变。这个靠评审看改动。
+const SCROLLBAR_IN_NATIVE_CHAT = '聊天窗 chat.html 整页标了 data-nk-scrollbar="native"（桌面壳的紧凑聊天窗只认上报的几何，浮动滑块画不进去），'
+  + '这份样式在那里也加载，自带滚动条的样子在那里仍然生效';
+// 存量：统一滚动条铺开时这些页面已经有别的改动在做，没有去改。它们只在加载了样式库的页面上用，在那里这些声明已经不起作用
+// （样式库藏自带滚动条的规则带 !important；藏掉以后 scrollbar-gutter、thin 也不占宽度，Chrome 158 实测 0px）。
+// 改到这一页时顺手删掉，并把这一条从名单里去掉。名单只减不加：新写的照样报错。
+const SCROLLBAR_LEFTOVER = '存量，在浮动滚动条范围里已经不起作用；改这一页时顺手删掉、从名单去掉';
+const SCROLLBAR_EXCEPTIONS = [
+  { file: 'static/css/subtitle.css', count: 8, why: SCROLLBAR_IN_NATIVE_CHAT,
+    match: ['#subtitle-scroll::-webkit-scrollbar', 'scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent', 'scrollbar-color: transparent transparent', 'scrollbar-gutter: auto'] },
+  { file: 'static/css/minimized-chat-message.css', count: 1, why: `${SCROLLBAR_IN_NATIVE_CHAT}；和 scrollbar-width: none 配对的 webkit 藏法`,
+    match: '.neko-minimized-message-copy::-webkit-scrollbar' },
+  { file: 'static/css/agent-plugin-views.css', count: 4, why: SCROLLBAR_IN_NATIVE_CHAT,
+    match: ['#agent-content-tabs.nk-tabs::-webkit-scrollbar', 'scrollbar-width: thin', 'scrollbar-color: var(--nk-line) transparent'] },
+  { file: 'static/css/agent-task-hud.css', count: 1, why: `${SCROLLBAR_IN_NATIVE_CHAT}；和 scrollbar-width: none 配对的 webkit 藏法`,
+    match: '.nkh-list::-webkit-scrollbar' },
+  { file: 'static/css/card_maker.css', count: 2, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
+  { file: 'static/css/cookies_login.css', count: 1, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
+  { file: 'static/css/emotion_manager_shared.css', count: 1, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
+  { file: 'static/css/feedback_devices.css', count: 1, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
+  { file: 'static/css/voice_clone.css', count: 2, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
+  { file: 'static/css/voice_identity.css', count: 2, why: SCROLLBAR_LEFTOVER, match: 'scrollbar-gutter: stable' },
+  { file: 'static/css/live2d_parameter_editor.css', count: 2, why: SCROLLBAR_LEFTOVER,
+    match: ['scrollbar-gutter: stable', '.l2d-category-tabs::-webkit-scrollbar'] },
+  { file: 'static/css/jukebox_window.css', count: 5, why: SCROLLBAR_LEFTOVER,
+    match: ['.jukebox-table-scroll::-webkit-scrollbar', 'scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent'] },
+  { file: 'static/css/model_manager.css', count: 7, why: SCROLLBAR_LEFTOVER,
+    match: ['.touch-config-content::-webkit-scrollbar', '.multiselect-options::-webkit-scrollbar', 'scrollbar-color: var(--nk-line-strong) transparent'] },
+  { file: 'static/css/neko-page.css', count: 5, why: SCROLLBAR_LEFTOVER,
+    match: ['body.nk-standalone-page ::-webkit-scrollbar', 'scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent'] },
+  { file: 'static/css/survey-modal.css', count: 2, why: SCROLLBAR_LEFTOVER,
+    match: ['scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent'] },
+  { file: 'static/css/toast_window.css', count: 7, why: SCROLLBAR_LEFTOVER,
+    match: ['.prominent-notice-body::-webkit-scrollbar', 'scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent', 'scrollbar-gutter: stable'] },
+  { file: 'static/css/touch-config.css', count: 4, why: SCROLLBAR_LEFTOVER,
+    match: ['scrollbar-width: thin', 'scrollbar-color: var(--tc-line-strong) transparent'] },
+  { file: 'static/css/visit_persona_window.css', count: 7, why: SCROLLBAR_LEFTOVER,
+    match: ['#visit-persona-window-root::-webkit-scrollbar', 'scrollbar-width: thin', 'scrollbar-color: var(--nk-line-strong) transparent', 'scrollbar-gutter: stable'] },
+];
 const problems = [];
 const notes = [];
 const report = (where, what) => problems.push(`${where}  ${what}`);
@@ -82,8 +157,30 @@ function declarations(file) {
   let comments = '';
   let startLine = 1;
   let line = 1;
+  let quote = '';   // 正在一段引号里时是那个引号：引号里的 /*、;、{、} 都只是字（content: "/*"）
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
+    if (quote) {
+      if (ch === '\n') line += 1;
+      buffer += ch;
+      if (ch === '\\' && i + 1 < text.length) { i += 1; buffer += text[i]; if (text[i] === '\n') line += 1; }
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    // 引号外面的转义（选择器里的 .icon\"mark）：反斜杠连同后面那个字一起收下，那个引号不开字符串
+    if (ch === '\\' && i + 1 < text.length) {
+      if (!buffer.trim()) startLine = line;
+      buffer += ch + text[i + 1];
+      if (text[i + 1] === '\n') line += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (!buffer.trim()) startLine = line;
+      quote = ch;
+      buffer += ch;
+      continue;
+    }
     if (ch === '/' && text[i + 1] === '*') {
       const end = text.indexOf('*/', i + 2);
       const body = text.slice(i + 2, end < 0 ? text.length : end);
@@ -95,7 +192,8 @@ function declarations(file) {
     if (ch === '\n') line += 1;
     if (ch === ';' || ch === '{' || ch === '}') {
       const decl = buffer.trim();
-      if (decl) out.push({ file, line: startLine, text: decl, comments });
+      // selector：这一段以 { 结尾，是选择器（或 @ 规则的开头），不是一条属性声明
+      if (decl) out.push({ file, line: startLine, text: decl, comments, selector: ch === '{' });
       buffer = '';
       comments = '';
       startLine = line;
@@ -150,6 +248,69 @@ function lintSources() {
         report(`${rel(file)}:${index + 1}`, `脚本里写死了颜色 ${raw}，改用 var(--nk-*)。`);
       });
     });
+  }
+}
+
+// 新界面的样式表里不写自带滚动条的样式：滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效）。
+// 报：选择器里的 ::-webkit-scrollbar（含 -thumb、-track 这些）；scrollbar-color；scrollbar-width 除 none 以外的取值；
+// scrollbar-gutter（浮动滚动条不占宽度，留槽只会留下一条空白）。藏掉自带的写 scrollbar-width: none，不报。
+let scrollbarLeft = 0;
+// 去掉一段 CSS 里的字符串，只留引号：和 declarations() 一样逐个字扫，引号外面的转义（.icon\"mark）原样留下、不开字符串，
+// 引号里面的转义（"a\"b"）不结束字符串
+function withoutStrings(text) {
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) { out += ch; quote = ''; }
+      continue;
+    }
+    if (ch === '\\') { out += ch + (text[i + 1] || ''); i += 1; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    out += ch;
+  }
+  return out;
+}
+function lintScrollbars() {
+  const SCROLLBAR_FIX = '滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效），页面不再写自己的；这一块不要滚动条的写 scrollbar-width: none（浮动滑块也不画）。';
+  for (const file of PAGE_CSS) {
+    for (const decl of declarations(file)) {
+      const text = decl.text;
+      let what = '';
+      // 只看选择器：属性值里写着同样的字（content: "::-webkit-scrollbar"）不算
+      if (decl.selector) {
+        // 选择器里的字符串（[data-label="::-webkit-scrollbar"]）只是字，先去掉再认
+        const bare = withoutStrings(text);
+        if (!bare.startsWith('@') && /::-webkit-scrollbar/i.test(bare)) what = '选择器里有 ::-webkit-scrollbar';
+      } else if (/^scrollbar-color\s*:/i.test(text)) what = 'scrollbar-color';
+      else if (/^scrollbar-gutter\s*:/i.test(text)) what = 'scrollbar-gutter';
+      else {
+        const width = /^scrollbar-width\s*:\s*(.*)$/is.exec(text);
+        if (width && width[1].replace(/!important/i, '').trim().toLowerCase() !== 'none') what = `scrollbar-width: ${width[1].trim()}`;
+      }
+      if (!what) continue;
+      const where = `${rel(file)}:${decl.line}`;
+      const excused = SCROLLBAR_EXCEPTIONS.find((entry) => entry.file === rel(file)
+        && [].concat(entry.match).some((match) => (match instanceof RegExp ? match.test(text) : text.includes(match))));
+      let over = '';
+      if (excused) {
+        excused.used = (excused.used || 0) + 1;
+        if (excused.used <= excused.count) {
+          notes.push(`${where}  自带滚动条的样式（已登记例外：${excused.why}）`);
+          continue;
+        }
+        over = `这份文件登记的例外只有 ${excused.count} 处，这是多出来的；`;
+      }
+      const message = `自带滚动条的样式（${what}）：${over}${SCROLLBAR_FIX}｜${text.replace(/\s+/g, ' ').slice(0, 70)}`;
+      if (SCROLLBAR_RULE_STRICT) report(where, message);
+      else { notes.push(`${where}  ${message}`); scrollbarLeft += 1; }
+    }
+  }
+  for (const entry of SCROLLBAR_EXCEPTIONS) {
+    const used = Math.min(entry.used || 0, entry.count);
+    if (used < entry.count) notes.push(`${entry.file}  滚动条例外登记了 ${entry.count} 处，现在只有 ${used} 处：把 count 改成 ${used}${used ? '' : '（就是去掉这一条）'}`);
   }
 }
 
@@ -610,6 +771,7 @@ function lintGhostButtons() {
 
 (async () => {
   lintSources();
+  lintScrollbars();
   lintGhostButtons();
   lintCopy();
   if (process.argv.includes('--page')) {
@@ -619,6 +781,7 @@ function lintGhostButtons() {
     }
   }
   if (notes.length) { console.log('留意（不算错）：'); notes.forEach((n) => console.log('  · ' + n)); }
+  if (scrollbarLeft) console.log(`\n自带滚动条样式还剩 ${scrollbarLeft} 处（只报数，不算错）`);
   if (problems.length) { console.log(`\n有问题 ${problems.length} 处：`); problems.forEach((p) => console.log('  ✗ ' + p)); process.exit(1); }
   console.log('\n没有查出问题。');
 })();

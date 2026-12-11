@@ -1116,10 +1116,6 @@ onBeforeUnmount(() => {
   scrollbar-width: none;
 }
 
-.views::-webkit-scrollbar {
-  display: none;
-}
-
 .view {
   position: relative;
   flex: none;

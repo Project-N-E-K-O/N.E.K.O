@@ -30,7 +30,6 @@ import { hasNewerVersion } from '@/utils/version'
 import type { PluginInstallSourceDetailMarket, PluginMeta } from '@/types/api'
 
 const LOG_PREFIX = '[plugin-updates]'
-const POPUP_FLAG_KEY = 'neko_plugin_update_popup_shown'
 
 export interface MarketUpdateCandidate {
   /** Local plugin.toml id — what the backend lock matches on. */
@@ -78,25 +77,6 @@ const updateLog = {
   info: (...args: unknown[]) => console.info(LOG_PREFIX, ...args),
   warn: (...args: unknown[]) => console.warn(LOG_PREFIX, ...args),
   error: (...args: unknown[]) => console.error(LOG_PREFIX, ...args),
-}
-
-/** Only consulted when sessionStorage itself is unavailable (privacy mode). */
-let popupShownFallback = false
-
-function isPopupAlreadyShown(): boolean {
-  try {
-    return sessionStorage.getItem(POPUP_FLAG_KEY) === '1'
-  } catch {
-    return popupShownFallback
-  }
-}
-
-function markPopupShown(): void {
-  try {
-    sessionStorage.setItem(POPUP_FLAG_KEY, '1')
-  } catch {
-    popupShownFallback = true
-  }
 }
 
 /**
@@ -155,8 +135,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
    *  installed-version snapshot instead of offering the same upgrade again. */
   const completedUpgrades = ref(0)
   let forceCheckQueued = false
-  /** Bumped whenever the user opens or closes the popup themselves. */
-  let popupInteractions = 0
+  /** Bumped whenever the user closes the list: a batch update in flight stops there. */
   let popupClosures = 0
   /** pluginId → the version an upgrade from this popup replaced and the one it
    *  installed. The registry sync that follows can fail before the plugin list
@@ -635,48 +614,29 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
   // ─── popup plumbing ──────────────────────────────────────────────────────
 
   function closePopup(): void {
-    popupInteractions += 1
     popupClosures += 1
     popupOpen.value = false
   }
 
   /** Toolbar button: always gives feedback, even when there is nothing to show. */
   async function openFromButton(): Promise<void> {
-    popupInteractions += 1
     popupOpen.value = true
     if (busy.value) return
     await check({ force: true })
   }
 
   /**
-   * Once per panel window. The dashboard window is opened with
-   * `window.open(..., 'neko_plugin_dashboard')`, so every open is a fresh
-   * browsing context with an empty sessionStorage — while an in-window reload
-   * keeps the flag and does not pop again.
+   * Once per panel window load, a short while after the first screen. Opens nothing: what it
+   * finds shows as a dot on the sidebar's plugins entry and a line on the Installed tab, and the
+   * list opens only when asked for there.
    */
   async function checkOnBoot(): Promise<void> {
-    if (isPopupAlreadyShown()) {
-      updateLog.info('boot check skipped: already shown in this window')
-      return
-    }
-    markPopupShown()
-    const interactionsBefore = popupInteractions
     await check()
-    // The user opened or closed the popup while the check ran: that choice
-    // stands — reopening it after a slow response would override a close.
-    if (popupInteractions !== interactionsBefore) {
-      updateLog.info('boot check leaves the popup as the user set it')
-      return
-    }
-    if (candidates.value.length > 0) {
-      popupOpen.value = true
-      updateLog.info('boot check opened the popup', { count: candidates.value.length })
-    } else {
-      updateLog.info('boot check stays hidden', {
-        unresolved: unresolved.value,
-        failed: checkFailed.value,
-      })
-    }
+    updateLog.info('boot check done', {
+      count: candidates.value.length,
+      unresolved: unresolved.value,
+      failed: checkFailed.value,
+    })
   }
 
   return {

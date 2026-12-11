@@ -464,7 +464,11 @@ export const chatWindowPropsSchema = z.object({
   compactMinimizeCancelSeq: z.number().int().nonnegative().optional(),
   compactChatState: compactChatStateSchema.optional(),
   onCompactChatStateChange: hostCallback([compactChatStateSchema]).optional(),
-  onCompactMinimizeRequest: hostCallback([]).optional(),
+  onCompactMinimizeRequest: hostCallback([], z.union([z.boolean(), z.void()])).optional(),
+  // 小球换回条时，宿主把小球钉在原地（视口里的中心 x / y）；条从这颗球开始放线，画好第一帧后回调宿主拿掉它。
+  // seq 每次展开递增：同一处位置再展开一次也认得出是新的一次。
+  compactUnfoldFrom: z.object({ x: z.number(), y: z.number(), seq: z.number() }).nullable().optional(),
+  onCompactUnfoldPainted: hostCallback([]).optional(),
   translateEnabled: z.boolean().optional(),
   translateButtonLabel: z.string().optional(),
   translateButtonAriaLabel: z.string().optional(),

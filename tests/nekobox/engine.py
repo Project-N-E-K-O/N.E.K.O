@@ -164,7 +164,7 @@ _LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1", "localhost"})
 #: The port of the address the community base URL is pointed at, and the services the sandbox starts.
 _DEAD_PORT = int(stack_process.DEAD_LOOPBACK_URL.rsplit(":", 1)[1])
 _SERVICES_STARTED = frozenset({"main", "memory", "control"})
-#: The real application's port block (main, memory, monitor, commenter, tool, user plugin).
+#: The real application's port block (main, memory, commenter, tool, user plugin).
 _REAL_APPLICATION_PORTS = frozenset(range(48911, 48917))
 
 _PROMPT_NOW = re.compile(r"现在时间是[^。\\\"]{0,80}")

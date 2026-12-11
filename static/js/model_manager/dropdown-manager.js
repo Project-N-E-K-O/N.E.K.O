@@ -1,12 +1,27 @@
 
 // ===== 全局错误捕获：在页面状态栏显示错误信息 =====
+const _markGlobalStatusErrorDot = () => {
+    window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
+    const statusDiv = document.getElementById('status');
+    if (statusDiv) {
+        statusDiv.dataset.tone = 'error';
+    }
+    const dot = document.querySelector('#status .nk-status-dot');
+    if (!dot) return;
+    dot.classList.remove('nk-status-dot--ok', 'nk-status-dot--warn', 'nk-status-dot--primary');
+    dot.classList.add('nk-status-dot--error');
+};
 window.addEventListener('error', (event) => {
     // 忽略浏览器扩展/Electron IPC 的已知无害错误
     const msg = event.message || '';
     if (msg.includes('message channel closed') || msg.includes('Extension context invalidated')) return;
     console.error('[model_manager] 全局错误:', event.error || msg);
     const statusSpan = document.getElementById('status-text');
-    if (statusSpan) statusSpan.textContent = `初始化错误: ${msg}`;
+    if (statusSpan) {
+        statusSpan.textContent = `初始化错误: ${msg}`;
+        statusSpan.title = statusSpan.textContent;
+    }
+    _markGlobalStatusErrorDot();
 });
 window.addEventListener('unhandledrejection', (event) => {
     const reason = event.reason?.message || String(event.reason || '');
@@ -14,7 +29,11 @@ window.addEventListener('unhandledrejection', (event) => {
     if (reason.includes('message channel closed') || reason.includes('Extension context invalidated')) return;
     console.error('[model_manager] 未处理的 Promise 拒绝:', event.reason);
     const statusSpan = document.getElementById('status-text');
-    if (statusSpan) statusSpan.textContent = `异步错误: ${reason}`;
+    if (statusSpan) {
+        statusSpan.textContent = `异步错误: ${reason}`;
+        statusSpan.title = statusSpan.textContent;
+    }
+    _markGlobalStatusErrorDot();
 });
 
 // ===== 选项条统一管理器 =====
@@ -149,7 +168,6 @@ class DropdownManager {
             iconElement.src = this.config.iconSrc;
             iconElement.alt = iconAlt;
             iconElement.className = this.config.iconClass;
-            iconElement.style.cssText = 'height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;';
 
             const textElement = document.createElement('span');
             textElement.className = 'round-stroke-text';
@@ -227,6 +245,27 @@ class DropdownManager {
         }
     }
 
+    getOptionItems() {
+        if (!this.dropdown) return [];
+        return Array.from(this.dropdown.querySelectorAll('.dropdown-item[role="option"]'));
+    }
+
+    focusOptionAt(items, index) {
+        if (!Array.isArray(items) || items.length === 0) return null;
+        const normalized = ((index % items.length) + items.length) % items.length;
+        items.forEach((el, i) => {
+            el.tabIndex = i === normalized ? 0 : -1;
+        });
+        const target = items[normalized];
+        if (target && typeof target.focus === 'function') {
+            target.focus({ preventScroll: true });
+            if (typeof target.scrollIntoView === 'function') {
+                target.scrollIntoView({ block: 'nearest' });
+            }
+        }
+        return target;
+    }
+
     updateDropdown() {
         if (!this.dropdown || !this.select) return;
         this.dropdown.innerHTML = '';
@@ -251,12 +290,21 @@ class DropdownManager {
             return text;
         };
 
-        Array.from(this.select.options).forEach(option => {
+        const selectedOption = this.select.options[this.select.selectedIndex] || null;
+        let hasFocusableOption = false;
+
+        Array.from(this.select.options).forEach((option, optionIndex) => {
             if (this.config.shouldSkipOption(option)) return;
 
+            const isSelected = option === selectedOption;
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.dataset.optionIndex = String(optionIndex);
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            item.tabIndex = isSelected ? 0 : -1;
+            if (isSelected) hasFocusableOption = true;
             if (option.dataset.itemId) {
                 item.dataset.itemId = option.dataset.itemId;
             }
@@ -295,44 +343,87 @@ class DropdownManager {
 
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                this.selectItem(option.value);
+                this.selectItem(option.value, optionIndex, { restoreFocus: true });
             });
             this.dropdown.appendChild(item);
         });
+
+        if (!hasFocusableOption) {
+            const firstItem = this.dropdown.querySelector('.dropdown-item[role="option"]');
+            if (firstItem) firstItem.tabIndex = 0;
+        }
     }
 
-    selectItem(value) {
+    selectItem(value, optionIndex = -1, options = {}) {
         if (!this.select) return;
-        this.select.value = value;
+        if (Number.isInteger(optionIndex) && optionIndex >= 0 && optionIndex < this.select.options.length) {
+            this.select.selectedIndex = optionIndex;
+        } else {
+            this.select.value = value;
+        }
         this.select.dispatchEvent(new Event('change', { bubbles: true }));
         this.updateButtonText();
-        this.hideDropdown();
+        this.hideDropdown({ restoreFocus: options?.restoreFocus === true });
         if (this.config.onChange) {
             this.config.onChange(value, this.select.options[this.select.selectedIndex]);
         }
     }
 
+    static _externalHiders = [];
+
+    static registerExternalHide(fn) {
+        if (typeof fn === 'function' && !DropdownManager._externalHiders.includes(fn)) {
+            DropdownManager._externalHiders.push(fn);
+        }
+    }
+
     static hideAll() {
         DropdownManager.instances.forEach(instance => { instance.hideDropdown(); });
+        DropdownManager._externalHiders.forEach(fn => {
+            try { fn(); } catch (_) { /* ignore */ }
+        });
     }
 
     static updateAllButtonText() {
         DropdownManager.instances.forEach(instance => { instance.updateButtonText(); });
     }
 
-    async showDropdown() {
+    async showDropdown(options = {}) {
         if (!this.dropdown || this.config.disabled) return;
 
-        // 在显示当前下拉菜单前，先隐藏所有其他的下拉菜单
+        // 在显示当前下拉菜单前，先隐藏并作废所有其他下拉菜单尚未完成的打开请求
         DropdownManager.hideAll();
+        const openRequestSeq = (this._openRequestSeq || 0) + 1;
+        this._openRequestSeq = openRequestSeq;
 
-        // 如果有 onBeforeShow 回调，先执行它
+        // 如果有 onBeforeShow 回调，先执行它；等待期间若被关闭或被更新请求取代则放弃展开与聚焦
         if (typeof this.config.onBeforeShow === 'function') {
             await this.config.onBeforeShow();
+            if (openRequestSeq !== this._openRequestSeq || !this.dropdown || this.config.disabled) {
+                return;
+            }
         }
 
         this.updateDropdown();
         this.dropdown.style.display = 'block';
+        this.button?.parentElement?.classList.add('is-open');
+        this.button?.setAttribute('aria-expanded', 'true');
+
+        const isLegacyHidden = Boolean(this.button?.closest?.('.mm-legacy-type-bridge'));
+        if (options?.focus !== false && !isLegacyHidden) {
+            const items = this.getOptionItems();
+            if (items.length > 0) {
+                const focusTarget = options?.focusTarget || 'selected';
+                let targetIndex = 0;
+                if (focusTarget === 'last') {
+                    targetIndex = items.length - 1;
+                } else if (focusTarget === 'selected') {
+                    const selectedIdx = items.findIndex((el) => el.getAttribute('aria-selected') === 'true');
+                    targetIndex = selectedIdx >= 0 ? selectedIdx : 0;
+                }
+                this.focusOptionAt(items, targetIndex);
+            }
+        }
 
         // 检测是否显示滚动条
         this._scrollbarRafId = requestAnimationFrame(() => {
@@ -346,14 +437,27 @@ class DropdownManager {
         });
     }
 
-    hideDropdown() {
+    hideDropdown(options = {}) {
+        this._openRequestSeq = (this._openRequestSeq || 0) + 1;
         if (this._scrollbarRafId) {
             cancelAnimationFrame(this._scrollbarRafId);
             this._scrollbarRafId = null;
         }
+        const wasOpen = Boolean(this.dropdown && this.dropdown.style.display === 'block');
         if (this.dropdown) {
             this.dropdown.style.display = 'none';
             this.dropdown.classList.remove('has-scrollbar');
+        }
+        this.button?.parentElement?.classList.remove('is-open');
+        this.button?.setAttribute('aria-expanded', 'false');
+        if (
+            options?.restoreFocus === true
+            && wasOpen
+            && this.button
+            && !this.button.disabled
+            && typeof this.button.focus === 'function'
+        ) {
+            this.button.focus({ preventScroll: true });
         }
     }
 
@@ -361,7 +465,7 @@ class DropdownManager {
         if (this.config.disabled) return;
         const isVisible = this.dropdown && this.dropdown.style.display === 'block';
         if (isVisible) {
-            this.hideDropdown();
+            this.hideDropdown({ restoreFocus: true });
         } else {
             await this.showDropdown();
         }
@@ -369,6 +473,16 @@ class DropdownManager {
 
     initDropdown() {
         if (!this.button || !this.dropdown) return;
+        this.button.setAttribute('aria-haspopup', 'listbox');
+        this.button.setAttribute('aria-expanded', 'false');
+        if (this.dropdown.id) {
+            this.button.setAttribute('aria-controls', this.dropdown.id);
+        }
+        this.dropdown.setAttribute('role', 'listbox');
+        if (this.button.id) {
+            this.dropdown.setAttribute('aria-labelledby', this.button.id);
+        }
+
         this.button.addEventListener('click', (e) => {
             e.stopPropagation();
             if (this.button.disabled) {
@@ -376,6 +490,72 @@ class DropdownManager {
             }
             this.toggleDropdown().catch(err => console.error('[DropdownManager] toggle failed:', err));
         });
+
+        this.button.addEventListener('keydown', (e) => {
+            if (this.button.disabled) return;
+            const isVisible = this.dropdown && this.dropdown.style.display === 'block';
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                if (isVisible) {
+                    const items = this.getOptionItems();
+                    this.focusOptionAt(items, e.key === 'ArrowUp' ? items.length - 1 : 0);
+                } else {
+                    this.showDropdown({ focusTarget: e.key === 'ArrowUp' ? 'last' : 'selected' })
+                        .catch(err => console.error('[DropdownManager] keyboard open failed:', err));
+                }
+            } else if (e.key === 'Escape' && isVisible) {
+                e.preventDefault();
+                e.stopPropagation();
+                this.hideDropdown({ restoreFocus: true });
+            }
+        });
+
+        this.dropdown.addEventListener('keydown', (e) => {
+            const items = this.getOptionItems();
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                this.hideDropdown({ restoreFocus: true });
+                return;
+            }
+            if (e.key === 'Tab') {
+                this.hideDropdown({ restoreFocus: false });
+                return;
+            }
+            if (!items.length) return;
+            const activeIndex = items.indexOf(document.activeElement);
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                e.stopPropagation();
+                this.focusOptionAt(items, activeIndex >= 0 ? activeIndex + 1 : 0);
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                e.stopPropagation();
+                this.focusOptionAt(items, activeIndex >= 0 ? activeIndex - 1 : items.length - 1);
+            } else if (e.key === 'Home') {
+                e.preventDefault();
+                e.stopPropagation();
+                this.focusOptionAt(items, 0);
+            } else if (e.key === 'End') {
+                e.preventDefault();
+                e.stopPropagation();
+                this.focusOptionAt(items, items.length - 1);
+            } else if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                const target = activeIndex >= 0 ? items[activeIndex] : items.find((el) => el.tabIndex === 0) || items[0];
+                if (target) {
+                    const parsedIdx = Number(target.dataset.optionIndex);
+                    this.selectItem(
+                        target.dataset.value,
+                        Number.isInteger(parsedIdx) ? parsedIdx : -1,
+                        { restoreFocus: true }
+                    );
+                }
+            }
+        });
+
         document.addEventListener('click', (e) => {
             if (!this.button.contains(e.target) && !this.dropdown.contains(e.target)) {
                 this.hideDropdown();

@@ -1347,7 +1347,6 @@ class StreamingMixin:
                             image_message = {
                                 "input_type": input_type,
                                 "data": image_data,
-                                "has_image": True,
                                 "mime_type": "image/jpeg",
                             }
                             message_source = str(message.get("source") or "").strip()

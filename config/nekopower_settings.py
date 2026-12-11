@@ -316,11 +316,22 @@ request for approval chose (``LexicalDecisionModel._read_choice``). The small mo
 task brain; the decision model may take it over (its answer is a few labels
 and numbers)."""
 
-UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 256
-"""What that model may write: one line of JSON (what the sentence does, the
-numbers of the items, a choice, and an optional short ``also_new`` unrelated
-task tacked onto an answer), with headroom for a code fence, a longer CJK
-``also_new`` phrase, or a stop of a dozen items."""
+UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 128
+"""What that model may write for ``read_under_way``: one line of closed-set JSON
+(what the sentence does, the numbers of the items, and an optional boolean
+``also_new`` flag), with headroom for a code fence or a stop across all
+``UNDER_WAY_READ_ROWS`` items."""
+
+ANSWER_CHOICE_OUTPUT_MAX_TOKENS = 256
+"""What that model may write for ``_read_choice``: one line of JSON carrying
+``answers``, ``relation`` (``bare`` / ``condition_for_waiting`` /
+``independent_new_task``), ``choice``, ``has_note``, a short ``split_reason``,
+and an optional ``also_new_task`` clause, with headroom for CJK text and a
+code fence."""
+
+ANSWER_SPLIT_REASON_MAX_TOKENS = 80
+"""Cap on the small-model ``split_reason`` forwarded to the waiting task agent
+and to downstream Target 2 verification prompts."""
 
 UNDER_WAY_READ_SECONDS = 6.0
 """How long it is read for. A reading that does not come by then, like one
@@ -1905,6 +1916,22 @@ and ``reap_worktrees``). Runs off the request path so large folders such as
 STORAGE_MAX_ITEMS = 200
 """Most items returned per cleanable section (worktrees, working directories) in
 ``GET /console/storage``; additional items are counted in ``more``."""
+
+DISK_LOW_FREE_BYTES = 5 * 1024**3
+"""The console says that a disk is low when less than this is free on the one
+NekoPower's data is on, or on one a project works on."""
+
+DISK_BLOCK_FREE_BYTES = 3 * 1024**3
+"""Nothing new is begun when less than this is free on either
+(``nekopower/host/disk_space.py``). Above ``WORKTREE_MIN_FREE_BYTES``, so new
+work is held up before it would lose the working copy it is kept apart in."""
+
+DISK_READ_SECONDS = 2.0
+"""How long reading the free space of a disk may take (a network drive that
+does not answer); past it the disk counts as unreadable and holds nothing up."""
+
+DISK_NOTICE_INTERVAL_SECONDS = 24 * 3600.0
+"""While a disk stays full, the user is told on the HUD no more often than this."""
 
 SPACE_UPKEEP_INTERVAL_SECONDS = 6 * 3600.0
 """Least time between two rounds of tidying the space (archiving idle

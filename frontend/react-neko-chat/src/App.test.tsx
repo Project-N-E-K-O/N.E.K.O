@@ -14,6 +14,20 @@ import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from '.
 import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
 import compactChatStyles from './styles.css?raw';
 
+// 收放的动画在「减少动效」下直接到位：只关心点了球以后请没请宿主收起的用例用它，不等动画
+function foldInstantly() {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+}
+
 // 受控的紧凑条：宿主收到「换状态」就真的换过去，测试看到的是换过去以后的界面
 function ControlledCompactApp({ onCompactChatStateChange }: { onCompactChatStateChange: (next: CompactChatState) => void }) {
   const [compactChatState, setCompactChatState] = useState<CompactChatState>('input');
@@ -30,6 +44,7 @@ function ControlledCompactApp({ onCompactChatStateChange }: { onCompactChatState
 }
 
 describe('App', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
   const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExportHistoryOpen';
   const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
   const COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY = 'neko.reactChatWindow.compactInputToolWheelIndex';
@@ -341,6 +356,7 @@ describe('App', () => {
   );
 
   it('keeps compact cat chat text-only and in input state after submit', () => {
+    foldInstantly();
     const onComposerSubmit = vi.fn();
     const onCompactMinimizeRequest = vi.fn();
     const { container } = renderInputApp({
@@ -6819,10 +6835,17 @@ describe('App', () => {
     expect(compactChatStyles).not.toContain('.compact-chat-refraction');
   });
 
-  it('clips the backdrop to the current frame corners while compact reveal masks are active', () => {
+  it('folds the glass by clipping its layers, never the frame that holds the ball and the round button', () => {
+    // 收放时玻璃的形状只裁它的几层底（::before、::after、斜光）；外框自己不裁，不然球和圆钮会被一起裁掉
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-shell\.neko-compact-collapsing > \.compact-chat-surface-frame,\s*\.compact-chat-surface-shell\.neko-compact-expanding > \.compact-chat-surface-frame\s*\{[\s\S]*?-webkit-clip-path: border-box;[\s\S]*?clip-path: border-box;/,
+      /\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame::before,\s*\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame::after,\s*\.compact-chat-surface-shell\[data-compact-yarn-rolling\] \.compact-chat-fold-sheen\s*\{\s*clip-path: var\(--compact-fold-clip, none\);/,
     );
+    const frameRule = compactChatStyles.match(/\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(frameRule).toContain('border-color: transparent;');
+    expect(frameRule).not.toContain('clip-path');
+    // 原来那套左右擦除和按下挤压的序列帧都不用了
+    expect(compactChatStyles).not.toContain('neko-compact-collapse-wipe');
+    expect(compactChatStyles).not.toContain('compact-press');
   });
 
   it('keeps the compact surface free of per-theme selectors (two themes only swap variables)', () => {
@@ -7150,6 +7173,7 @@ describe('App', () => {
   });
 
   it('exposes a yarn-ball minimize entry in compact input and capsule states', () => {
+    foldInstantly();
     const onCompactMinimizeRequest = vi.fn();
     const { container, rerender } = render(
       <App chatSurfaceMode="compact" compactChatState="input" onCompactMinimizeRequest={onCompactMinimizeRequest} />,
@@ -7183,6 +7207,7 @@ describe('App', () => {
       expect(queryAvatarToolVisualOverlay()).not.toBeNull();
     });
 
+    foldInstantly();
     fireEvent.click(container.querySelector('.compact-chat-minimize-ball') as HTMLButtonElement);
 
     expect(onCompactMinimizeRequest).toHaveBeenCalledTimes(1);
@@ -10173,12 +10198,12 @@ describe('compact composer behaviors kept from the design review', () => {
     fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
     rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
     await advance(100);
-    expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
 
     // 过了几帧才浮到鼠标底下：这时也要挡上，鼠标没动之前点不到
     rects['composer-galgame-option'] = { left: 60, top: 170, width: 300, height: 36 };
     await advance(50);
-    expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).not.toBeNull();
   });
 
   it('shields a mini-game invite that pops up under the still mouse too', async () => {
@@ -10204,7 +10229,7 @@ describe('compact composer behaviors kept from the design review', () => {
       />,
     );
     await advance(200);
-    expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).not.toBeNull();
   });
 
   it('does not shield the bar when choices appear somewhere the still mouse is not', async () => {
@@ -10225,7 +10250,7 @@ describe('compact composer behaviors kept from the design review', () => {
     fireEvent.pointerMove(document.body, { clientX: 120, clientY: 127, pointerType: 'mouse' });
     rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
     await advance(1200);
-    expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
   });
 
   it.each([
@@ -10250,12 +10275,12 @@ describe('compact composer behaviors kept from the design review', () => {
     );
     fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
     await advance(1200);
-    expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
 
     // 录完、加载完，选项变成能点的：鼠标没动之前点不到
     rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
     await advance(200);
-    expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).not.toBeNull();
   });
 
   it('shields real options that replace the loading placeholders under a still mouse', async () => {
@@ -10277,13 +10302,13 @@ describe('compact composer behaviors kept from the design review', () => {
     fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
     await advance(1200);
     expect(document.body.querySelector('.compact-chat-choice-anchor .is-placeholder')).not.toBeNull();
-    expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
 
     // 过了好一会儿真选项才回来，换到同一个位置：鼠标没动之前点不到
     const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
     rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
     await advance(200);
-    expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
+    expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).not.toBeNull();
   });
 
   it('shields an in-place second click after a one-shot tool closes the drawer, until the mouse really moves', async () => {
@@ -10310,14 +10335,15 @@ describe('compact composer behaviors kept from the design review', () => {
 
     expect(onComposerScreenshot).toHaveBeenCalledTimes(1);
     expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
-    const shield = document.body.querySelector('.compact-pointer-shield') as HTMLElement;
-    expect(shield).toHaveClass('is-on');
     expect(container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-guarded', 'true');
+    // 不盖整页的挡板（挡板会连手指的那一下也截走）
+    expect(document.body.querySelector('.compact-pointer-shield')).toBeNull();
 
-    // 鼠标没动，原地再点：落在挡板上被吞掉，而且不算点在条外面（输入态不收回）
+    // 鼠标没动，原地再点：抽屉收走以后鼠标底下多半已经是页面本身了。这一下被吞掉，
+    // 也不算点在条外面（输入态不收回）
     onCompactChatStateChange.mockClear();
-    fireEvent.pointerDown(shield, { button: 0, buttons: 1, pointerType: 'mouse' });
-    expect(fireEvent.click(shield)).toBe(false);
+    expect(fireEvent.pointerDown(document.body, { button: 0, buttons: 1, pointerType: 'mouse' })).toBe(false);
+    expect(fireEvent.click(screenshot)).toBe(false);
     expect(onComposerScreenshot).toHaveBeenCalledTimes(1);
     await act(async () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -10325,9 +10351,37 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
 
     now += 300;
-    fireEvent.pointerMove(shield, { clientX: 60, clientY: 180, pointerType: 'mouse' });
-    expect(shield).not.toHaveClass('is-on');
+    fireEvent.pointerMove(document.body, { clientX: 60, clientY: 180, pointerType: 'mouse' });
     expect(container.querySelector('.compact-chat-surface-shell')).not.toHaveAttribute('data-compact-guarded');
+  });
+
+  it('lets a finger through after the mouse put the guard up: the first tap lands, the mouse in place still does not', () => {
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 122 },
+    });
+    const onComposerScreenshot = vi.fn();
+    const { container } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" onComposerScreenshot={onComposerScreenshot} />,
+    );
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const screenshot = getDrawer().querySelector('.compact-input-tool-item-screenshot') as HTMLButtonElement;
+    fireEvent.pointerMove(screenshot, { clientX: 40, clientY: 180, pointerType: 'mouse' });
+    fireEvent.click(screenshot);
+    expect(shell).toHaveAttribute('data-compact-guarded', 'true');
+
+    // 鼠标原地再点：照旧吞掉
+    expect(fireEvent.click(screen.getByRole('button', { name: '更多工具' }))).toBe(false);
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+    // 换成手指点圆钮：第一下就打开抽屉（按下、抬起、点击都落到圆钮上）
+    const orb = screen.getByRole('button', { name: '更多工具' });
+    expect(fireEvent.pointerDown(orb, { button: 0, buttons: 1, pointerType: 'touch' })).toBe(true);
+    expect(shell).not.toHaveAttribute('data-compact-guarded');
+    expect(fireEvent.pointerUp(orb, { button: 0, pointerType: 'touch' })).toBe(true);
+    expect(fireEvent.click(orb)).toBe(true);
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
   describe('her full line on hover', () => {
@@ -10439,11 +10493,11 @@ describe('compact composer behaviors kept from the design review', () => {
       await advance(300);
       expect(speech).toHaveAttribute('data-speech-expanded', 'true');
 
-      // 鼠标自己走到圆钮上停下：全文收回（软挡，不盖挡板）
+      // 鼠标自己走到圆钮上停下：全文收回（软挡，不是硬挡）
       fireEvent.pointerMove(orb, { clientX: 403, clientY: 127, movementX: 4, movementY: 0, pointerType: 'mouse' });
       await advance(400);
       expect(speech).not.toHaveAttribute('data-speech-expanded');
-      expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+      expect(document.body.querySelector('.compact-chat-surface-shell[data-compact-guarded="true"]')).toBeNull();
 
       // 换上来的别的东西（这里是收成小球的钮）在鼠标动之前不收点击
       const ball = container.querySelector('.compact-chat-minimize-ball') as HTMLElement;

@@ -1,28 +1,33 @@
 <template>
-  <section class="panel" data-testid="usage-limit">
-    <h2>{{ t('power.limit.title') }}</h2>
-    <p class="muted">{{ t('power.limit.hint') }}</p>
+  <SettingCard :id="cardElementId('usage')" :title="w('cards.usage')" data-testid="usage-limit">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="limit-error" />
-    <div v-if="view" class="line">
-      <input
-        v-model="amount" type="number" class="amount" :min="view.min / unit" :max="view.max / unit" step="any"
-        :aria-label="t('power.limit.title')" data-testid="limit-amount" @keydown="enterKey.down" @keyup.enter="enterKey.up(() => save(false))"
-      >
-      <span>{{ t('power.limit.unit') }}</span>
-      <el-button type="primary" plain :loading="saving" :disabled="!changed" data-testid="limit-save" @click="save(false)">{{ t('power.limit.save') }}</el-button>
-      <el-button :disabled="saving || view.set === null" data-testid="limit-default" @click="save(true)">{{ t('power.limit.useDefault') }}</el-button>
-      <span v-if="note" class="muted" role="status" data-testid="limit-note">{{ note }}</span>
-    </div>
-    <p v-if="view" class="muted">
-      {{ t('power.limit.range', { min: shown(view.min), max: shown(view.max), default: view.default ? shown(view.default) : '—' }) }}
-    </p>
-    <p class="muted">{{ t('power.limit.notes') }}</p>
-  </section>
+    <SettingRow :name="w('usage.limit')" :hint="w('usage.limitHint')" :more="`${t('power.limit.hint')} ${t('power.limit.notes')}`" :more-label="w('more')">
+      <template v-if="view" #below>
+        <p class="range">{{ t('power.limit.range', { min: shown(view.min), max: shown(view.max), default: view.default ? shown(view.default) : '—' }) }}</p>
+        <div v-if="changed || saving || view.set !== null || note" class="line">
+          <el-button v-if="changed || saving" type="primary" plain size="small" :loading="saving" :disabled="!changed" data-testid="limit-save" @click="save(false)">{{ t('power.limit.save') }}</el-button>
+          <el-button v-if="view.set !== null" size="small" :disabled="saving" data-testid="limit-default" @click="save(true)">{{ t('power.limit.useDefault') }}</el-button>
+          <span v-if="note" class="range" role="status" data-testid="limit-note">{{ note }}</span>
+        </div>
+      </template>
+      <template v-if="view" #default>
+        <input
+          v-model="amount" type="number" class="amount" :min="view.min / unit" :max="view.max / unit" step="any"
+          :aria-label="w('usage.limit')" data-testid="limit-amount" @keydown="enterKey.down" @keyup.enter="enterKey.up(() => save(false))"
+        >
+        <span class="unit">{{ t('power.limit.unit') }}</span>
+      </template>
+    </SettingRow>
+  </SettingCard>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import SettingCard from '@/components/console/SettingCard.vue'
+import SettingRow from '@/components/console/SettingRow.vue'
+import { cardElementId } from '@/components/settings/cards'
+import { useSettingsWords } from '@/components/settings/words'
 import { getUsageLimit, setUsageLimit } from '@/api/console'
 import type { UsageLimit } from '@/api/console'
 import { useEnterKey } from '@/utils/enterKey'
@@ -30,6 +35,7 @@ import { describeConsoleError } from './powerFormat'
 
 /** How many tokens the work on one commission may use before it stops to ask the user. */
 const { t, te } = useI18n()
+const { w } = useSettingsWords()
 const view = ref<UsageLimit | null>(null)
 const amount = ref('')
 // Enter that picks a word of an input method is not Enter that saves.
@@ -89,11 +95,12 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.panel { margin-top: 16px; background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-h2 { margin: 0 0 6px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.muted { margin: 6px 0 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
 .block { margin: 8px 0; }
-.line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
-.amount { width: 110px; font-family: var(--nk-font-num); font-size: var(--nk-fs-sm); padding: 4px 10px; color: var(--nk-ink); background: var(--nk-surface-solid); border: var(--nk-stroke) solid var(--nk-edge); border-radius: var(--nk-r-ctl); transition: border-color var(--nk-t-base), box-shadow var(--nk-t-base); }
+.range { margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nk-s-2); margin-top: 10px; }
+.line .range { margin: 0; }
+.line .el-button + .el-button { margin: 0; }
+.unit { color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
+.amount { width: 96px; height: 34px; box-sizing: border-box; padding: 0 12px; color: var(--nk-ink); background: var(--nk-surface-solid); border: var(--nk-stroke) solid var(--nk-edge); border-radius: var(--nk-r-ctl); font: var(--nk-type-value); font-variant-numeric: tabular-nums; transition: border-color var(--nk-t-base), box-shadow var(--nk-t-base); }
 .amount:hover, .amount:focus-visible { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); outline: none; }
 </style>

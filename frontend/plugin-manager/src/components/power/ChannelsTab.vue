@@ -1,79 +1,151 @@
 <template>
-  <section v-loading="loading && !loaded" class="panel" data-testid="channels-tab">
-    <div class="head">
-      <div>
-        <h2>{{ t('power.channels.title') }}</h2>
-        <p class="muted">{{ t('power.channels.hint') }}</p>
-      </div>
-      <div class="head-actions">
-        <el-button size="small" :loading="loading" :disabled="busy !== ''" data-testid="channels-refresh" @click="load">
-          {{ t('power.channels.refresh') }}
-        </el-button>
+  <SettingCard
+    :id="cardElementId('channels')"
+    v-loading="loading && !loaded"
+    :title="w('cards.channels')"
+    :hint="w('channels.hint')"
+    data-testid="channels-tab"
+  >
+    <template #aside>
+      <el-button size="small" :loading="loading" :disabled="busy !== ''" data-testid="channels-refresh" @click="load">
+        {{ t('power.channels.refresh') }}
+      </el-button>
+    </template>
+
+    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="channels-error" />
+    <p v-if="note" class="status-note" role="status" data-testid="channels-note">{{ note }}</p>
+
+    <!-- What waits for an answer comes first: requests (Q<id>) to go ahead or to go over a limit. -->
+    <div
+      v-if="overview?.approvals_unavailable || overview?.pending_approvals?.length"
+      class="pending"
+      data-testid="channels-approvals-section"
+    >
+      <p class="pending__head"><StateDot kind="wait" :text="t('power.channels.approvals.title')" /></p>
+      <el-alert
+        v-if="overview?.approvals_unavailable"
+        :title="t('power.channels.approvals.unavailable')"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="block"
+        data-testid="approvals-unavailable"
+      />
+      <div v-else data-testid="approvals-table">
+        <div v-for="req in overview.pending_approvals" :key="req.id" class="entry" :data-approval-id="req.id">
+          <div class="entry__main">
+            <p class="entry__name">
+              <span class="mono">{{ req.action_kind || req.kind }}</span>
+              <el-tag v-if="req.ultra_high_risk_category" size="small" type="danger" effect="plain">{{ req.ultra_high_risk_category }}</el-tag>
+              <el-tag v-if="req.desktop_only" size="small" type="warning" effect="plain">{{ t('power.channels.approvals.desktopOnly') }}</el-tag>
+            </p>
+            <p v-if="approvalChangeDetail(req)" class="entry__sub mono" :data-testid="`approval-detail-${req.id}`">{{ approvalChangeDetail(req) }}</p>
+            <p v-if="req.reason" class="entry__sub">{{ req.reason }}</p>
+            <p class="entry__sub mono">{{ req.id }} · {{ req.target_scope }}</p>
+          </div>
+          <div class="entry__end">
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :loading="busy === `approval:${req.id}:once`"
+              :disabled="busy !== ''"
+              :data-testid="`approval-approve-${req.id}`"
+              @click="decideApproval(req.id, 'once')"
+            >
+              {{ t('power.channels.approvals.approve') }}
+            </el-button>
+            <el-button
+              size="small"
+              :loading="busy === `approval:${req.id}:deny`"
+              :disabled="busy !== ''"
+              :data-testid="`approval-deny-${req.id}`"
+              @click="decideApproval(req.id, 'deny')"
+            >
+              {{ t('power.channels.approvals.deny') }}
+            </el-button>
+          </div>
+        </div>
       </div>
     </div>
 
-    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="channels-error" />
-    <p v-if="note" class="muted status-note" role="status" data-testid="channels-note">{{ note }}</p>
-
-    <!-- 1. Primary account identity & pairing -->
-    <div class="card" data-testid="channels-owner-section">
-      <div class="subhead">
-        <div>
-          <h3>{{ t('power.channels.owner.title') }}</h3>
-          <p class="muted small">{{ t('power.channels.owner.hint') }}</p>
+    <!-- The channels that are connected, one row each; the rest is folded below. -->
+    <div v-if="overview?.plugin_bindings.length" class="connected" data-testid="bindings-table">
+      <div v-for="b in overview.plugin_bindings" :key="b.plugin_id" class="entry entry--channel" :data-binding-plugin="b.plugin_id">
+        <div class="entry__main">
+          <p class="entry__name">{{ b.platform }}</p>
+          <p class="entry__sub">{{ w('channels.through', { plugin: b.plugin_id }) }}</p>
         </div>
-        <el-button
-          size="small"
-          type="primary"
-          :loading="busy === 'pairing:start'"
-          :disabled="busy !== ''"
-          data-testid="pairing-start"
-          @click="startPairing"
-        >
-          {{ t('power.channels.owner.startPairing') }}
-        </el-button>
-      </div>
-
-      <div v-if="overview?.owner.accounts.length" class="chip-list" data-testid="owner-accounts">
-        <div v-for="acc in overview.owner.accounts" :key="acc.account_id" class="chip-row">
-          <div class="pairing-info">
-            <span class="mono">{{ acc.account_id }}</span>
-            <el-tag v-if="acc.is_owner_dm && !acc.is_owner" size="small" type="success" effect="plain">
-              {{ t('power.channels.owner.dmOwner') }}
-            </el-tag>
-            <el-tag size="small" :type="acc.is_owner ? 'success' : 'warning'" effect="plain">
-              {{ labelFor('actorScope', acc.actor_scope) }}
-            </el-tag>
-          </div>
+        <div class="entry__end">
+          <StateDot :kind="b.enabled === false ? 'off' : 'on'" :text="w(b.enabled === false ? 'channels.off' : 'channels.on')" />
           <el-button
             size="small"
-            :loading="busy === `unbind-owner:${acc.account_id}`"
+            :loading="busy === `binding:del:${b.plugin_id}`"
             :disabled="busy !== ''"
-            :data-testid="`owner-unbind-${acc.account_id}`"
-            @click="unbindOwner(acc.account_id)"
+            :data-testid="`binding-remove-${b.plugin_id}`"
+            @click="removeBinding(b.plugin_id)"
           >
-            {{ t('power.channels.owner.unbind') }}
+            {{ t('power.channels.bindings.unbind') }}
           </el-button>
         </div>
       </div>
-      <p v-else class="muted small" data-testid="owner-empty">{{ t('power.channels.owner.empty') }}</p>
+    </div>
+    <p v-else-if="overview" class="none" data-testid="channels-none">
+      {{ w('channels.none') }}
+      <router-link class="link" to="/market">{{ w('channels.find') }}</router-link>
+    </p>
 
-      <div v-if="overview?.pairing_codes.length" class="pairing-list" data-testid="pairing-codes">
-        <div v-for="item in overview.pairing_codes" :key="item.code" class="pairing-row" :data-pairing-code="item.code">
-          <div class="pairing-info">
-            <el-tag size="small" :type="item.status === 'claimed' ? 'warning' : 'info'" effect="plain">
-              {{ item.status === 'claimed' ? t('power.channels.owner.statusClaimed') : t('power.channels.owner.statusOpen') }}
-            </el-tag>
-            <strong class="mono code-badge">{{ item.code }}</strong>
-            <span v-if="item.status === 'claimed'" class="muted small">
-              {{ item.platform }}:{{ item.sender_id }}
-              <template v-if="item.sender_name"> ({{ item.sender_name }})</template>
-            </span>
-            <span v-else class="muted small">
-              {{ t('power.channels.owner.openHint') }}
-            </span>
+    <!-- 1. Primary account identity & pairing -->
+    <ConsoleFold
+      :title="t('power.channels.owner.title')"
+      :hint="ownerHint"
+      :start-open="pairingWaits"
+      data-testid="channels-owner-section"
+    >
+      <p class="say">{{ t('power.channels.owner.hint') }}</p>
+      <div v-if="overview?.owner.accounts.length" data-testid="owner-accounts">
+        <div v-for="acc in overview.owner.accounts" :key="acc.account_id" class="entry">
+          <div class="entry__main">
+            <p class="entry__name">
+              <span class="mono">{{ acc.account_id }}</span>
+              <StateDot v-if="acc.is_owner_dm && !acc.is_owner" kind="on" :text="t('power.channels.owner.dmOwner')" />
+            </p>
+            <p class="entry__sub">{{ labelFor('actorScope', acc.actor_scope) }}</p>
           </div>
-          <div class="act">
+          <div class="entry__end">
+            <el-button
+              size="small"
+              :loading="busy === `unbind-owner:${acc.account_id}`"
+              :disabled="busy !== ''"
+              :data-testid="`owner-unbind-${acc.account_id}`"
+              @click="unbindOwner(acc.account_id)"
+            >
+              {{ t('power.channels.owner.unbind') }}
+            </el-button>
+          </div>
+        </div>
+      </div>
+      <p v-else class="say" data-testid="owner-empty">{{ t('power.channels.owner.empty') }}</p>
+
+      <div v-if="overview?.pairing_codes.length" data-testid="pairing-codes">
+        <div v-for="item in overview.pairing_codes" :key="item.code" class="entry" :data-pairing-code="item.code">
+          <div class="entry__main">
+            <p class="entry__name">
+              <strong class="mono code">{{ item.code }}</strong>
+              <StateDot
+                :kind="item.status === 'claimed' ? 'wait' : 'off'"
+                :text="item.status === 'claimed' ? t('power.channels.owner.statusClaimed') : t('power.channels.owner.statusOpen')"
+              />
+            </p>
+            <p class="entry__sub">
+              <template v-if="item.status === 'claimed'">
+                {{ item.platform }}:{{ item.sender_id }}
+                <template v-if="item.sender_name"> ({{ item.sender_name }})</template>
+              </template>
+              <template v-else>{{ t('power.channels.owner.openHint') }}</template>
+            </p>
+          </div>
+          <div class="entry__end">
             <el-button
               v-if="item.status === 'claimed'"
               size="small"
@@ -98,23 +170,33 @@
           </div>
         </div>
       </div>
-    </div>
+      <el-button
+        size="small"
+        class="after"
+        :loading="busy === 'pairing:start'"
+        :disabled="busy !== ''"
+        data-testid="pairing-start"
+        @click="startPairing"
+      >
+        {{ t('power.channels.owner.startPairing') }}
+      </el-button>
+    </ConsoleFold>
 
-    <!-- 2. 1:1 Plugin <-> Platform bindings -->
-    <div class="card" data-testid="channels-bindings-section">
-      <h3>{{ t('power.channels.bindings.title') }}</h3>
-      <p class="muted small">{{ t('power.channels.bindings.hint') }}</p>
-      <div class="inline-form">
+    <!-- 2. 1:1 Plugin <-> Platform bindings (the bound ones are the rows above) -->
+    <ConsoleFold :title="t('power.channels.bindings.title')" :hint="w('channels.bindingsHint')" data-testid="channels-bindings-section">
+      <div class="form">
         <el-input
           v-model="bindingForm.plugin_id"
           size="small"
           :placeholder="t('power.channels.bindings.pluginPlaceholder')"
+          :aria-label="t('power.channels.bindings.plugin')"
           data-testid="binding-plugin-input"
         />
         <el-input
           v-model="bindingForm.platform"
           size="small"
           :placeholder="t('power.channels.bindings.platformPlaceholder')"
+          :aria-label="t('power.channels.bindings.platform')"
           data-testid="binding-platform-input"
         />
         <el-button
@@ -129,50 +211,79 @@
           {{ t('power.channels.bindings.bind') }}
         </el-button>
       </div>
-      <table v-if="overview?.plugin_bindings.length" class="rows" data-testid="bindings-table">
-        <thead>
-          <tr>
-            <th>{{ t('power.channels.bindings.plugin') }}</th>
-            <th>{{ t('power.channels.bindings.platform') }}</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="b in overview.plugin_bindings" :key="b.plugin_id" :data-binding-plugin="b.plugin_id">
-            <td class="mono">{{ b.plugin_id }}</td>
-            <td class="mono">{{ b.platform }}</td>
-            <td class="act">
-              <el-button
-                size="small"
-                :loading="busy === `binding:del:${b.plugin_id}`"
-                :disabled="busy !== ''"
-                :data-testid="`binding-remove-${b.plugin_id}`"
-                @click="removeBinding(b.plugin_id)"
-              >
-                {{ t('power.channels.bindings.unbind') }}
-              </el-button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="muted small">{{ t('power.channels.bindings.empty') }}</p>
-    </div>
+    </ConsoleFold>
 
-    <!-- 3. Authorized channels & quarantined groups -->
-    <div class="card" data-testid="channels-policies-section">
-      <h3>{{ t('power.channels.policies.title') }}</h3>
-      <p class="muted small">{{ t('power.channels.policies.hint') }}</p>
-      <div class="inline-form wrap">
+    <!-- 3. Authorized channels -->
+    <ConsoleFold
+      :title="t('power.channels.policies.title')"
+      :hint="countHint(overview?.channels)"
+      data-testid="channels-policies-section"
+    >
+      <p class="say">{{ t('power.channels.policies.hint') }}</p>
+      <div v-if="overview?.channels.length" data-testid="policies-table">
+        <div v-for="ch in overview.channels" :key="`${ch.platform}:${ch.external_chat_id}`" class="entry">
+          <div class="entry__main">
+            <p class="entry__name">
+              <span class="mono">{{ ch.platform }}:{{ ch.external_chat_id }}</span>
+            </p>
+            <p class="entry__sub">
+              {{ ch.chat_type === 'dm' ? t('power.channels.policies.types.dm') : t('power.channels.policies.types.group') }}
+              <template v-if="ch.lanlan_name"> · {{ ch.lanlan_name }}</template>
+            </p>
+          </div>
+          <div class="entry__end">
+            <label v-if="ch.chat_type === 'group'" class="switch">
+              <span>{{ t('power.channels.policies.expandCrossGroup') }}</span>
+              <el-switch
+                size="small"
+                :model-value="Boolean(ch.expand_cross_group)"
+                :disabled="busy !== ''"
+                :aria-label="t('power.channels.policies.expandCrossGroup')"
+                :data-testid="`channel-expand-${ch.platform}-${ch.external_chat_id}`"
+                @change="(val: string | number | boolean) => updateChannel(ch, { expand_cross_group: val === true })"
+              />
+            </label>
+            <label class="switch">
+              <span>{{ t('power.channels.policies.authorized') }}</span>
+              <el-switch
+                size="small"
+                :model-value="ch.authorized"
+                :disabled="busy !== ''"
+                :aria-label="t('power.channels.policies.authorized')"
+                @change="(val: string | number | boolean) => updateChannel(ch, { authorized: val === true })"
+              />
+            </label>
+            <el-select
+              :model-value="ch.respond_mode"
+              size="small"
+              class="medium"
+              :disabled="busy !== ''"
+              :aria-label="t('power.channels.policies.respondMode')"
+              @change="(mode: MessengerRespondMode) => updateChannel(ch, { respond_mode: mode })"
+            >
+              <el-option value="mention_only" :label="t('power.channels.policies.modes.mention_only')" />
+              <el-option value="prefilter" :label="t('power.channels.policies.modes.prefilter')" />
+              <el-option value="always" :label="t('power.channels.policies.modes.always')" />
+            </el-select>
+            <el-button size="small" type="danger" :disabled="busy !== ''" @click="removePolicy(ch)">
+              {{ t('power.channels.policies.remove') }}
+            </el-button>
+          </div>
+        </div>
+      </div>
+      <div class="form">
         <el-input
           v-model="policyForm.platform"
           size="small"
           :placeholder="t('power.channels.policies.platform')"
+          :aria-label="t('power.channels.policies.platform')"
           data-testid="policy-platform-input"
         />
         <el-input
           v-model="policyForm.external_chat_id"
           size="small"
           :placeholder="t('power.channels.policies.chatId')"
+          :aria-label="t('power.channels.policies.chatId')"
           data-testid="policy-chat-input"
         />
         <el-select v-model="policyForm.chat_type" size="small" class="narrow" data-testid="policy-type-select">
@@ -188,6 +299,7 @@
           v-model="policyForm.lanlan_name"
           size="small"
           :placeholder="t('power.channels.policies.character')"
+          :aria-label="t('power.channels.policies.character')"
           data-testid="policy-character-input"
         />
         <el-button
@@ -202,126 +314,82 @@
           {{ t('power.channels.policies.save') }}
         </el-button>
       </div>
-      <p v-if="matchingDisabledChannel" class="muted small warn-hint" data-testid="policy-disabled-hint">
+      <p v-if="matchingDisabledChannel" class="say say--warn" data-testid="policy-disabled-hint">
         {{ t('power.channels.policies.disabledHint') }}
       </p>
+    </ConsoleFold>
 
-      <table v-if="overview?.channels.length" class="rows" data-testid="policies-table">
-        <thead>
-          <tr>
-            <th>{{ t('power.channels.policies.channel') }}</th>
-            <th>{{ t('power.channels.policies.character') }}</th>
-            <th>{{ t('power.channels.policies.respondMode') }}</th>
-            <th>{{ t('power.channels.policies.expandCrossGroup') }}</th>
-            <th>{{ t('power.channels.policies.authorized') }}</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="ch in overview.channels" :key="`${ch.platform}:${ch.external_chat_id}`">
-            <td>
-              <span class="mono">{{ ch.platform }}:{{ ch.external_chat_id }}</span>
-              <el-tag size="small" effect="plain" class="ml">
-                {{ ch.chat_type === 'dm' ? t('power.channels.policies.types.dm') : t('power.channels.policies.types.group') }}
-              </el-tag>
-            </td>
-            <td>{{ ch.lanlan_name }}</td>
-            <td>
-              <el-select
-                :model-value="ch.respond_mode"
-                size="small"
-                class="medium"
-                :disabled="busy !== ''"
-                @change="(mode: MessengerRespondMode) => updateChannel(ch, { respond_mode: mode })"
-              >
-                <el-option value="mention_only" :label="t('power.channels.policies.modes.mention_only')" />
-                <el-option value="prefilter" :label="t('power.channels.policies.modes.prefilter')" />
-                <el-option value="always" :label="t('power.channels.policies.modes.always')" />
-              </el-select>
-            </td>
-            <td>
-              <el-switch
-                v-if="ch.chat_type === 'group'"
-                :model-value="Boolean(ch.expand_cross_group)"
-                :disabled="busy !== ''"
-                :data-testid="`channel-expand-${ch.platform}-${ch.external_chat_id}`"
-                @change="(val: string | number | boolean) => updateChannel(ch, { expand_cross_group: val === true })"
-              />
-              <span v-else class="muted small">-</span>
-            </td>
-            <td>
-              <el-switch
-                :model-value="ch.authorized"
-                :disabled="busy !== ''"
-                @change="(val: string | number | boolean) => updateChannel(ch, { authorized: val === true })"
-              />
-            </td>
-            <td class="act">
+    <!-- 4. Groups that were kept out -->
+    <ConsoleFold
+      :title="t('power.channels.quarantine.title')"
+      :hint="countHint(overview?.rejections)"
+      data-testid="channels-quarantine-section"
+    >
+      <template v-if="overview?.rejections.length">
+        <p class="say">{{ t('power.channels.quarantine.hint') }}</p>
+        <div data-testid="channels-rejections-section">
+          <div v-for="rej in overview.rejections" :key="rej.id" class="entry" :data-rejection-id="rej.id">
+            <div class="entry__main">
+              <p class="entry__name"><span class="mono">{{ rej.platform }}:{{ rej.external_chat_id }}</span></p>
+              <p class="entry__sub">{{ rej.sender_name || rej.sender_id }} · {{ labelFor('rejection', rej.reason) }}</p>
+            </div>
+            <div class="entry__end">
               <el-button
                 size="small"
-                type="danger"
+                type="primary"
+                plain
+                :loading="busy === `auth:${rej.platform}:${rej.external_chat_id}`"
                 :disabled="busy !== ''"
-                @click="removePolicy(ch)"
+                :data-testid="`authorize-rejection-${rej.id}`"
+                @click="authorizeRejection(rej)"
               >
-                {{ t('power.channels.policies.remove') }}
+                {{ t('power.channels.quarantine.authorize') }}
               </el-button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="muted small">{{ t('power.channels.policies.empty') }}</p>
+            </div>
+          </div>
+        </div>
+      </template>
+      <p v-else class="say">{{ t('power.channels.policies.hint') }}</p>
+    </ConsoleFold>
 
-      <div v-if="overview?.rejections.length" class="sub-block" data-testid="channels-rejections-section">
-        <h4>{{ t('power.channels.quarantine.title') }}</h4>
-        <p class="muted small">{{ t('power.channels.quarantine.hint') }}</p>
-        <table class="rows">
-          <thead>
-            <tr>
-              <th>{{ t('power.channels.policies.channel') }}</th>
-              <th>{{ t('power.channels.quarantine.sender') }}</th>
-              <th>{{ t('power.channels.quarantine.reason') }}</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="rej in overview.rejections" :key="rej.id" :data-rejection-id="rej.id">
-              <td class="mono">{{ rej.platform }}:{{ rej.external_chat_id }}</td>
-              <td>{{ rej.sender_name || rej.sender_id }}</td>
-              <td class="muted small">{{ labelFor('rejection', rej.reason) }}</td>
-              <td class="act">
-                <el-button
-                  size="small"
-                  type="primary"
-                  plain
-                  :loading="busy === `auth:${rej.platform}:${rej.external_chat_id}`"
-                  :disabled="busy !== ''"
-                  :data-testid="`authorize-rejection-${rej.id}`"
-                  @click="authorizeRejection(rej)"
-                >
-                  {{ t('power.channels.quarantine.authorize') }}
-                </el-button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+    <!-- 5. Cross-group share:no privacy blocklist -->
+    <ConsoleFold
+      :title="t('power.channels.privacy.title')"
+      :hint="countHint(overview?.share_no)"
+      data-testid="channels-privacy-section"
+    >
+      <p class="say">{{ t('power.channels.privacy.hint') }}</p>
+      <div v-if="overview?.share_no.length" data-testid="share-no-list">
+        <div v-for="entry in overview.share_no" :key="entry.entity_key" class="entry">
+          <div class="entry__main">
+            <p class="entry__name"><span class="mono">{{ entry.entity_key }}</span></p>
+            <p v-if="entry.reason" class="entry__sub">{{ entry.reason }}</p>
+          </div>
+          <div class="entry__end">
+            <el-button
+              size="small"
+              :disabled="busy !== ''"
+              :data-testid="`share-no-remove-${entry.entity_key}`"
+              @click="removeShareNo(entry.entity_key)"
+            >
+              {{ t('power.channels.privacy.allow') }}
+            </el-button>
+          </div>
+        </div>
       </div>
-    </div>
-
-    <!-- 4. Cross-group share:no privacy blocklist & outbox summary -->
-    <div class="card" data-testid="channels-privacy-section">
-      <h3>{{ t('power.channels.privacy.title') }}</h3>
-      <p class="muted small">{{ t('power.channels.privacy.hint') }}</p>
-      <div class="inline-form">
+      <div class="form">
         <el-input
           v-model="shareNoForm.entity_key"
           size="small"
           :placeholder="t('power.channels.privacy.entityPlaceholder')"
+          :aria-label="t('power.channels.privacy.entityPlaceholder')"
           data-testid="share-no-input"
         />
         <el-input
           v-model="shareNoForm.reason"
           size="small"
           :placeholder="t('power.channels.privacy.reasonPlaceholder')"
+          :aria-label="t('power.channels.privacy.reasonPlaceholder')"
           data-testid="share-no-reason-input"
         />
         <el-button
@@ -336,111 +404,16 @@
           {{ t('power.channels.privacy.block') }}
         </el-button>
       </div>
-      <div v-if="overview?.share_no.length" class="chip-list" data-testid="share-no-list">
-        <div v-for="entry in overview.share_no" :key="entry.entity_key" class="chip-row">
-          <span class="mono">{{ entry.entity_key }}</span>
-          <span v-if="entry.reason" class="muted small">{{ entry.reason }}</span>
-          <el-button
-            size="small"
-            :disabled="busy !== ''"
-            :data-testid="`share-no-remove-${entry.entity_key}`"
-            @click="removeShareNo(entry.entity_key)"
-          >
-            {{ t('power.channels.privacy.allow') }}
-          </el-button>
-        </div>
-      </div>
-      <p v-else class="muted small">{{ t('power.channels.privacy.empty') }}</p>
+    </ConsoleFold>
 
-      <div v-if="overview?.outbox" class="outbox-bar" data-testid="channels-outbox-stats">
-        <span class="muted small">{{ t('power.channels.outbox.label') }}</span>
-        <el-tag size="small" effect="plain" type="info">
-          {{ t('power.channels.outbox.pending', { n: overview.outbox.pending }) }}
-        </el-tag>
-        <el-tag size="small" effect="plain" type="success">
-          {{ t('power.channels.outbox.delivered', { n: overview.outbox.delivered }) }}
-        </el-tag>
-        <el-tag size="small" effect="plain" type="warning">
-          {{ t('power.channels.outbox.unknown', { n: overview.outbox.unknown_delivery }) }}
-        </el-tag>
-        <el-tag size="small" effect="plain" type="danger">
-          {{ t('power.channels.outbox.failed', { n: overview.outbox.failed }) }}
-        </el-tag>
-      </div>
-    </div>
-    <!-- 5. Pending governance & limit-raise approvals (Q<id>) -->
-    <div
-      v-if="overview?.approvals_unavailable || overview?.pending_approvals?.length"
-      class="card"
-      data-testid="channels-approvals-section"
-    >
-      <h3>{{ t('power.channels.approvals.title') }}</h3>
-      <p class="muted small">{{ t('power.channels.approvals.hint') }}</p>
-      <el-alert
-        v-if="overview?.approvals_unavailable"
-        :title="t('power.channels.approvals.unavailable')"
-        type="warning"
-        :closable="false"
-        show-icon
-        class="block"
-        data-testid="approvals-unavailable"
-      />
-      <table v-else class="rows" data-testid="approvals-table">
-        <thead>
-          <tr>
-            <th>{{ t('power.channels.approvals.id') }}</th>
-            <th>{{ t('power.channels.approvals.action') }}</th>
-            <th>{{ t('power.channels.approvals.scope') }}</th>
-            <th>{{ t('power.channels.approvals.reason') }}</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="req in overview.pending_approvals" :key="req.id" :data-approval-id="req.id">
-            <td class="mono">{{ req.id }}</td>
-            <td>
-              <span class="mono">{{ req.action_kind || req.kind }}</span>
-              <el-tag v-if="req.ultra_high_risk_category" size="small" type="danger" effect="plain" class="ml">
-                {{ req.ultra_high_risk_category }}
-              </el-tag>
-              <el-tag v-if="req.desktop_only" size="small" type="warning" effect="plain" class="ml">
-                {{ t('power.channels.approvals.desktopOnly') }}
-              </el-tag>
-            </td>
-            <td class="mono small">{{ req.target_scope }}</td>
-            <td class="small">
-              <div v-if="approvalChangeDetail(req)" class="mono" :data-testid="`approval-detail-${req.id}`">
-                {{ approvalChangeDetail(req) }}
-              </div>
-              <div>{{ req.reason }}</div>
-            </td>
-            <td class="act">
-              <el-button
-                size="small"
-                type="primary"
-                plain
-                :loading="busy === `approval:${req.id}:once`"
-                :disabled="busy !== ''"
-                :data-testid="`approval-approve-${req.id}`"
-                @click="decideApproval(req.id, 'once')"
-              >
-                {{ t('power.channels.approvals.approve') }}
-              </el-button>
-              <el-button
-                size="small"
-                :loading="busy === `approval:${req.id}:deny`"
-                :disabled="busy !== ''"
-                :data-testid="`approval-deny-${req.id}`"
-                @click="decideApproval(req.id, 'deny')"
-              >
-                {{ t('power.channels.approvals.deny') }}
-              </el-button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
+    <p v-if="overview?.outbox" class="outbox" data-testid="channels-outbox-stats">
+      <span>{{ t('power.channels.outbox.label') }}</span>
+      <span>{{ t('power.channels.outbox.pending', { n: overview.outbox.pending }) }}</span>
+      <span>{{ t('power.channels.outbox.delivered', { n: overview.outbox.delivered }) }}</span>
+      <span>{{ t('power.channels.outbox.unknown', { n: overview.outbox.unknown_delivery }) }}</span>
+      <span :class="{ bad: overview.outbox.failed > 0 }">{{ t('power.channels.outbox.failed', { n: overview.outbox.failed }) }}</span>
+    </p>
+  </SettingCard>
 </template>
 
 <script setup lang="ts">
@@ -467,9 +440,15 @@ import type {
   MessengerRejectionRow,
   MessengerRespondMode,
 } from '@/api/messenger'
+import ConsoleFold from '@/components/console/ConsoleFold.vue'
+import SettingCard from '@/components/console/SettingCard.vue'
+import StateDot from '@/components/console/StateDot.vue'
+import { cardElementId } from '@/components/settings/cards'
+import { useSettingsWords } from '@/components/settings/words'
 import { describeConsoleError } from './powerFormat'
 
 const { t, te } = useI18n()
+const { w } = useSettingsWords()
 const overview = ref<MessengerOverview | null>(null)
 const loaded = ref(false)
 const loading = ref(false)
@@ -505,6 +484,18 @@ const matchingDisabledChannel = computed(() => {
     (c) => c.platform.toLowerCase() === plat && c.external_chat_id === chatId && !c.authorized,
   ) ?? null
 })
+
+/** A code somebody sent from a chat waits to be confirmed here: the fold opens for it. */
+const pairingWaits = computed(() => !!overview.value?.pairing_codes.some((item) => item.status === 'claimed'))
+const ownerHint = computed(() => {
+  if (pairingWaits.value) return t('power.channels.owner.statusClaimed')
+  return countHint(overview.value?.owner.accounts)
+})
+/** How many a fold holds, once that is known. */
+function countHint(list: readonly unknown[] | undefined): string {
+  if (!list) return ''
+  return list.length ? w('channels.count', { count: list.length }) : w('channels.nothing')
+}
 
 async function load() {
   const reqSeq = ++overviewRequestSeq
@@ -728,34 +719,32 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.panel { display: flex; flex-direction: column; gap: 16px; }
-.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.head h2 { margin: 0 0 4px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.head-actions { display: flex; gap: 8px; }
-.card { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
-.card h3 { margin: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
-.card h4 { margin: 8px 0 2px; font-size: var(--nk-fs-sm); font-weight: 500; }
-.subhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.muted { color: var(--nk-ink-2); margin: 0; }
-.small { font-size: var(--nk-fs-xs); }
-.mono { font-family: var(--nk-font-mono); letter-spacing: 0; }
-.block { margin: 4px 0; }
-.status-note { font-size: var(--nk-fs-sm); }
-.inline-form { display: flex; align-items: center; gap: 8px; }
-.inline-form.wrap { flex-wrap: wrap; }
-.inline-form .el-input { flex: 1; min-width: 140px; }
-.narrow { width: 110px; }
-.medium { width: 150px; }
-.chip-list, .pairing-list { display: flex; flex-direction: column; gap: 8px; }
-.chip-row, .pairing-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; background: var(--nk-surface-2); border-radius: var(--nk-r-row); }
-.pairing-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.code-badge { font-size: var(--nk-fs-md); letter-spacing: calc(var(--nk-ls, 1) * .16em); }
-.rows { width: 100%; border-collapse: collapse; font-size: var(--nk-fs-sm); }
-.rows th, .rows td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--nk-card-edge); }
-.rows th { color: var(--nk-ink-2); font-weight: 500; }
-.act { text-align: right; white-space: nowrap; display: flex; gap: 6px; justify-content: flex-end; }
-.ml { margin-left: 6px; }
-.sub-block { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--nk-line); }
-.warn-hint { color: var(--nk-warn); }
-.outbox-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--nk-card-edge); }
+.block { margin: 8px 0; }
+.status-note { margin: 4px 0; color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.mono { font-family: var(--nk-font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
+.code { font-size: var(--nk-fs-lg); letter-spacing: .16em; }
+.say { margin: 0 0 var(--nk-s-2); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.say--warn { margin-top: var(--nk-s-2); color: var(--nk-warn); }
+.none { margin: 0; padding: var(--nk-s-2) 0 var(--nk-s-4); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.link { color: var(--nk-primary-ink); text-underline-offset: 3px; }
+.pending { margin: var(--nk-s-2) 0 var(--nk-s-4); padding: 4px 0 4px var(--nk-s-4); box-shadow: inset 2px 0 0 var(--nk-primary); }
+.pending__head { margin: 0 0 4px; }
+/* One entry of a list inside a fold: what it is, a line under it, its buttons. */
+.entry { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2) var(--nk-s-5); padding: 10px 0; }
+.entry + .entry { border-top: 1px solid var(--nk-line); }
+.entry--channel { padding: 14px 0; }
+.entry__main { flex: 1 1 200px; min-width: 0; }
+.entry__name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.entry:not(.entry--channel) .entry__name { font-weight: 400; }
+.entry__sub { margin: 3px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
+.entry__end { flex: 0 1 auto; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--nk-s-2) var(--nk-s-3); margin-inline-start: auto; }
+.entry__end .el-button + .el-button { margin: 0; }
+.switch { display: inline-flex; align-items: center; gap: var(--nk-s-2); color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
+.form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2); padding-top: var(--nk-s-2); }
+.form .el-input { flex: 1 1 150px; width: auto; }
+.narrow { width: 96px; }
+.medium { width: 132px; }
+.after { margin-top: var(--nk-s-2); }
+.outbox { display: flex; flex-wrap: wrap; gap: 4px var(--nk-s-4); margin: 0; padding: var(--nk-s-4) 0 4px; border-top: 1px solid var(--nk-line); color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); font-variant-numeric: tabular-nums; }
+.bad { color: var(--nk-danger); }
 </style>

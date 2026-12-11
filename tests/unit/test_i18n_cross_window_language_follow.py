@@ -50,7 +50,10 @@ def test_storage_language_follow_is_registered_through_the_scoped_handler():
     editor_template = (PROJECT_ROOT / "templates" / "avatar_tool_editor.html").read_text(
         encoding="utf-8"
     )
-    assert '<body class="avatar-tool-editor-page">' in editor_template
+    body_start = editor_template.find('<body ')
+    assert body_start >= 0
+    body_open = editor_template[body_start : editor_template.find('>', body_start) + 1]
+    assert 'avatar-tool-editor-page' in body_open.split('class="', 1)[1].split('"', 1)[0].split()
 
 
 @pytest.mark.unit

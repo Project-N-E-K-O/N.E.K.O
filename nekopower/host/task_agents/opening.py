@@ -154,12 +154,51 @@ class OpeningMixin:
         if tracked is not None:
             tracked.add(commission_id)
 
+    def note_also_new_context(self, commission_id: str, context: Any) -> None:
+        """Store small-model split verdict and verbatim turn reference for an ``also_new`` commission."""
+        tracked = getattr(self, "_also_new_context", None)
+        if tracked is not None:
+            tracked[commission_id] = context
+
+    async def _load_also_new_context(self, commission_id: str) -> Any:
+        """Return ``SplitTaskContext`` from memory, falling back to the ledger event after a restart."""
+        tracked = getattr(self, "_also_new_context", None)
+        if tracked is not None and commission_id in tracked:
+            return tracked[commission_id]
+        events_fn = getattr(getattr(self, "_ledger", None), "events", None)
+        if not callable(events_fn):
+            return None
+        try:
+            events = await events_fn(commission_id, limit=10)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort recovery
+            logger.warning("reading split_context event for commission %s failed", commission_id, exc_info=True)
+            return None
+        for event in events:
+            if getattr(event, "type", None) == "also_new_split" and isinstance(getattr(event, "payload", None), dict):
+                from nekopower.host.decision import SplitTaskContext
+
+                payload = event.payload
+                restored = SplitTaskContext(
+                    split_reason=str(payload.get("split_reason") or ""),
+                    original_user_text=str(payload.get("original_user_text") or ""),
+                    permission_choice=str(payload.get("permission_choice") or ""),
+                )
+                if tracked is not None:
+                    tracked[commission_id] = restored
+                return restored
+        return None
+
     def drop_excerpt(self, commission_id: str) -> None:
         """Drop what ``note_filed`` kept for a commission that no task agent takes."""
         self._excerpts.pop(commission_id, None)
         tracked = getattr(self, "_voice_dispatched", None)
         if tracked is not None:
             tracked.discard(commission_id)
+        split_ctx = getattr(self, "_also_new_context", None)
+        if split_ctx is not None:
+            split_ctx.pop(commission_id, None)
 
     def _keep_excerpt(self, commission: Commission, *, upto: float | None = None) -> None:
         """Keep what she and the user said just before a commission, until its session is opened.
@@ -628,6 +667,29 @@ class OpeningMixin:
             parts.append(f"{texts.TASK_AGENT_BRIEF_PREFERENCES_HEADER}\n{preferences}")
         capped = truncate_to_tokens("\n\n".join(parts), TASK_AGENT_BRIEF_MAX_TOKENS) if parts else ""
         opening = "\n\n".join(part for part in (whole, capped) if part)
+        split_ctx = (
+            await self._load_also_new_context(commission.id)
+            if commission.parent_id is None and commission.source not in ("ask", "session")
+            else None
+        )
+        if split_ctx is not None:
+            from config.nekopower_settings import (
+                ANSWER_SPLIT_REASON_MAX_TOKENS,
+                DISPATCH_USER_TEXT_MAX_TOKENS,
+            )
+
+            also_note = texts.TASK_AGENT_ALSO_NEW_CONTEXT_TEMPLATE.format(
+                permission_choice=str(getattr(split_ctx, "permission_choice", "") or "once"),
+                split_reason=truncate_to_tokens(
+                    str(getattr(split_ctx, "split_reason", "") or "separated from a permission reply"),
+                    ANSWER_SPLIT_REASON_MAX_TOKENS,
+                ),
+                original_user_text=truncate_to_tokens(
+                    str(getattr(split_ctx, "original_user_text", "") or ""),
+                    DISPATCH_USER_TEXT_MAX_TOKENS,
+                ),
+            )
+            opening = f"{opening}\n\n{also_note}" if opening else also_note
         if commission.pr_delivery_requested:
             opening = f"{texts.TASK_AGENT_COMMISSION_PR_DELIVERY}\n\n{opening}"
         if pr_available:
