@@ -141,17 +141,16 @@ appearanceTest('a card’s "more" and a right click open one menu, with what the
   await mail.getByTestId('plugin-tile-more').click()
   const menu = visibleMenu(page)
   const items = () => menu.locator('.el-dropdown-menu__item').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))
-  await expect(menu.locator('.el-dropdown-menu__item')).toHaveCount(9)
+  await expect(menu.locator('.el-dropdown-menu__item')).toHaveCount(8)
   const fromButton = await items()
-  // Where to go, the process, what the plugin offers, then where it came from (here for now),
-  // packing and removing it (removing last).
-  expect(fromButton).toEqual(['open_detail', 'open_config', 'open_logs', 'start', 'reload', 'quiz_now', '__source', 'build', 'delete'])
+  // Where to go, the process, what the plugin offers, then packing and removing it (removing last).
+  expect(fromButton).toEqual(['open_detail', 'open_config', 'open_logs', 'start', 'reload', 'quiz_now', 'build', 'delete'])
   await expect(menu.locator('[data-action="delete"]')).toHaveClass(/action-menu__item--danger/)
   await clickAway(page)
   await expect(menu).toBeHidden()
 
   await mail.click({ button: 'right', position: { x: 60, y: 30 } })
-  await expect(menu.locator('.el-dropdown-menu__item')).toHaveCount(9)
+  await expect(menu.locator('.el-dropdown-menu__item')).toHaveCount(8)
   expect(await items()).toEqual(fromButton)
   // Removing asks for a held press, as before.
   await menu.locator('[data-action="delete"]').click()
@@ -179,7 +178,7 @@ appearanceTest('what needs a look: a dot on the sidebar and one line, never a li
   await expect(line).toContainText('1 plugin stopped by an error')
   // A plugin stopped by an error says only that, with a way to look into it.
   await expect(card(page, 'peek').locator('.state-dot')).toHaveText('Stopped')
-  await expect(card(page, 'peek').getByTestId('plugin-tile-diagnose')).toHaveAttribute('href', '/ui/plugins/peek?tab=logs')
+  await expect(card(page, 'peek').getByTestId('plugin-tile-diagnose')).toHaveAttribute('href', '/ui/dev/plugin/peek')
   // An adapter is a card like the others, with a small tag.
   await expect(card(page, 'bridge').getByTestId('plugin-tile-adapter')).toHaveText('Adapter')
 
@@ -208,11 +207,8 @@ appearanceTest('nothing to look at: no dot, no line', async ({ page }) => {
   await expect(page.getByTestId('installed-attention')).toHaveCount(0)
 })
 
-appearanceTest('the head’s "more" keeps checking for updates, importing, the mirrors and packaging reachable', async ({ page }) => {
+appearanceTest('the head’s "more" keeps checking for updates, importing and packaging reachable', async ({ page }) => {
   await installedFixture(page)
-  await page.route('**/market/download-preferences', (route) =>
-    route.fulfill({ json: DOWNLOAD_PREFERENCES })
-  )
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
   const more = page.getByTestId('plugin-list-more-actions')
@@ -222,14 +218,6 @@ appearanceTest('the head’s "more" keeps checking for updates, importing, the m
   await visibleMenu(page).locator('[data-action="checkUpdates"]').click()
   await expect(page.getByTestId('plugin-update-drawer')).toBeVisible()
   await page.locator('[data-drawer-close]:visible').click()
-
-  // The mirrors stay here until the settings take them: a drawer with the old panel.
-  await more.click()
-  await expect(visibleMenu(page).locator('[data-action="mirror"]')).toContainText('Temporary')
-  await visibleMenu(page).locator('[data-action="mirror"]').click()
-  await expect(page.locator('.mirror-source-panel')).toBeVisible()
-  await page.locator('.mirror-source-panel').getByRole('button', { name: 'Close' }).first().click()
-  await expect(page.locator('.mirror-source-panel')).toBeHidden()
 
   // Packaging is the developer center's page; the menu leads there.
   await more.click()

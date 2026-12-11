@@ -22,6 +22,8 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: vi.fn(), push, resolve: (to: unknown) => ({ href: typeof to === 'string' ? to : JSON.stringify(to) }) }),
 }))
 vi.mock('@/api/plugins', () => ({ getPlugin: vi.fn(), getPlugins: vi.fn(), getPluginSummaries: vi.fn(), getPluginStatus: vi.fn(), refreshPluginsRegistry: vi.fn(), startPlugin: vi.fn(), stopPlugin: vi.fn(), reloadPlugin: vi.fn(), reloadAllPlugins: vi.fn(), setPluginAutoStart: vi.fn(), deletePlugin: vi.fn() }))
+const pendingPermissions = vi.hoisted(() => vi.fn())
+vi.mock('@/api/pluginPermissions', async (original) => ({ ...await original<typeof import('@/api/pluginPermissions')>(), getPendingPermissions: pendingPermissions }))
 const updates = reactive({ checking: false, busy: false, candidates: [] as Array<{ pluginId: string }>, openFromButton: vi.fn() })
 vi.mock('@/stores/pluginUpdates', () => ({ usePluginUpdatesStore: () => updates }))
 vi.mock('@/composables/usePluginStartGate', () => ({ usePluginStartGate: () => ({ startWithReview: vi.fn(async () => true) }) }))
@@ -212,7 +214,7 @@ describe('the Installed tab through its real store and search', () => {
   it('puts importing in the head’s "more" menu and disables it while an import runs', async () => {
     const { root } = await mount()
     expect([...root.querySelectorAll('[data-testid="installed-head-actions"] [data-command]')].map((item) => item.getAttribute('data-command')))
-      .toEqual(['checkUpdates', 'import', 'refresh', 'reloadAll', 'mirror', 'packages'])
+      .toEqual(['checkUpdates', 'import', 'refresh', 'reloadAll', 'packages'])
     const importItem = menuItem(root, 'import')
     expect(importItem.disabled).toBe(false)
     const importDialog = root.querySelector('[data-testid="import-dialog"]')!
@@ -314,24 +316,68 @@ describe('the Installed tab through its real store and search', () => {
     expect(items).toEqual(['open_detail', 'open_config', 'open_logs', 'stop', 'reload', 'build', 'delete'])
   })
 
-  it('says in the source drawer whether the plugin starts by itself, as its switch shows it', async () => {
-    const market = { source: 'market' }
-    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [
-      { ...demo, install_source: market, runtime_auto_start: true },
-      { ...helper, type: 'plugin', install_source: market, runtime_auto_start: true, autostart_pending: true },
-      { ...broken, id: 'off', name: 'Off', status: 'stopped', install_source: market, runtime_auto_start: true, runtime_enabled: false },
-    ], message: '' } as never)
-    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' }, helper: { status: 'stopped' }, off: { status: 'stopped' } } } as never)
+  it('says how many plugins have a permission to decide, and leads to where it is decided', async () => {
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo, { ...broken, status: 'stopped' }], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' }, broken: { status: 'stopped' } } } as never)
+    pendingPermissions.mockResolvedValue({
+      to_confirm: [{ plugin_id: 'demo', items: ['a'] }],
+      upgraded: [],
+      // Asked about before a start only, and a plugin that is not installed: neither is counted.
+      inferred_high: [{ plugin_id: 'broken', items: ['a'] }],
+      first_use: [{ plugin_id: 'gone', permission: 'a', at: '', count: 1, count_is_lower_bound: false }],
+      incomplete: [],
+    })
+    const one = await mount()
+    const line = () => document.querySelector('[data-testid="installed-attention"]')!
+    expect(line().textContent).toContain('installed.attention.undecided {"count":1}')
+    const link = () => document.querySelector('[data-testid="installed-attention-undecided"]')!.getAttribute('href')
+    expect(link()).toBe(JSON.stringify({ path: '/plugins/demo', query: { tab: 'permissions' } }))
+    cleanup()
+    one.root.remove()
+
+    pendingPermissions.mockResolvedValue({
+      to_confirm: [{ plugin_id: 'demo', items: ['a'] }], upgraded: [{ plugin_id: 'broken', items: ['b'] }],
+      first_use: [{ plugin_id: 'broken', permission: 'b', at: '', count: 1, count_is_lower_bound: false }], incomplete: [],
+    })
+    await mount()
+    expect(line().textContent).toContain('installed.attention.undecided {"count":2}')
+    expect(link()).toBe('/plugins/_privacy')
+  })
+
+  it('asks about permissions to decide once the plugins were read, and again after a refresh from the head', async () => {
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' } } } as never)
+    pendingPermissions.mockResolvedValue({ to_confirm: [], upgraded: [], first_use: [], incomplete: [] })
+    let known!: (value: never) => void
+    vi.mocked(refreshPluginsRegistry).mockReturnValueOnce(new Promise((resolve) => { known = resolve }))
     const { root } = await mount()
-    const startsBy = async (id: string) => {
-      ;(root.querySelector(`[data-plugin-id="${id}"] [data-action="__source"]`) as HTMLButtonElement).click()
-      await flush()
-      return root.querySelector('[data-testid="installed-source"]')?.textContent ?? ''
-    }
-    expect(await startsBy('demo')).toContain('plugins.autoStart')
-    // Set to start, but held back (approval awaited, turned off): it does not start by itself.
-    expect(await startsBy('helper')).toContain('plugins.manualStart')
-    expect(await startsBy('off')).toContain('plugins.manualStart')
+    // A plugin new on the disk is not known to the server yet.
+    expect(pendingPermissions).not.toHaveBeenCalled()
+    known({ success: true, failed: [] } as never)
+    await flush()
+    expect(pendingPermissions).toHaveBeenCalledTimes(1)
+    pendingPermissions.mockResolvedValue({ to_confirm: [{ plugin_id: 'demo', items: ['a'] }], upgraded: [], first_use: [], incomplete: [] })
+    menuItem(root, 'refresh').click()
+    await flush()
+    expect(pendingPermissions).toHaveBeenCalledTimes(2)
+    expect(document.querySelector('[data-testid="installed-attention-undecided"]')).not.toBeNull()
+  })
+
+  it('keeps the later answer about permissions to decide when an earlier one comes back late', async () => {
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' } } } as never)
+    let late: (value: unknown) => void = () => {}
+    pendingPermissions.mockImplementationOnce(() => new Promise((resolve) => { late = resolve }))
+    const { root } = await mount()
+    expect(pendingPermissions).toHaveBeenCalledTimes(1)
+    pendingPermissions.mockResolvedValue({ to_confirm: [{ plugin_id: 'demo', items: ['a'] }], upgraded: [], first_use: [], incomplete: [] })
+    ;(root.querySelector('[data-testid="installation-completed"]') as HTMLButtonElement).click()
+    await flush()
+    const line = () => document.querySelector('[data-testid="installed-attention-undecided"]')
+    expect(line()).not.toBeNull()
+    late({ to_confirm: [], upgraded: [], first_use: [], incomplete: [] })
+    await flush()
+    expect(line()).not.toBeNull()
   })
 
   it('does not keep importing refused after the page went away mid-upload', async () => {

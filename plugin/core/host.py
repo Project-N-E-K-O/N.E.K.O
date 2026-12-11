@@ -430,7 +430,7 @@ def apply_host_live_config_state(
     config_rev: int | None = None,
 ) -> tuple[int, dict[str, Any] | None]:
     """Update ``host._live_config`` and ``host._config_rev``; return ``(rev, prev_live)``."""
-    if isinstance(host, PluginHost):
+    if isinstance(host, PluginHostBase):
         return host.apply_live_config_state(
             mode=mode,
             full_snapshot=full_snapshot,
@@ -452,7 +452,7 @@ def restore_host_live_config_sync(
     prev_live_config: dict[str, Any] | None,
 ) -> None:
     """Restore ``host._live_config`` under plugin lock if ``_config_rev`` still matches."""
-    if isinstance(host, PluginHost):
+    if isinstance(host, PluginHostBase):
         host.restore_live_config_sync(
             expected_rev=expected_rev,
             prev_live_config=prev_live_config,
@@ -476,7 +476,7 @@ def commit_host_applied_config_sync(
     expected_start_rev: int | None = None,
 ) -> None:
     """Record applied config fingerprint/timestamp under lock if revision matches."""
-    if isinstance(host, PluginHost):
+    if isinstance(host, PluginHostBase):
         host.commit_applied_config_sync(
             effective_config=effective_config,
             snapshot_fingerprint=snapshot_fingerprint,
@@ -499,7 +499,7 @@ def commit_host_persisted_config_revision_locked(
     fingerprint: str,
 ) -> int:
     """Clear live overlay, bump ``_config_rev``, and record ``fingerprint`` under caller lock."""
-    if isinstance(host, PluginHost):
+    if isinstance(host, PluginHostBase):
         return host.commit_persisted_config_revision_locked(fingerprint)
     return _commit_persisted_config_revision_on_target_locked(host, fingerprint)
 
@@ -508,12 +508,567 @@ def read_host_live_config_locked(
     host: HostConfigState,
 ) -> tuple[int, dict[str, Any] | None]:
     """Return ``(host._config_rev, host._live_config copy)`` under caller lock."""
-    if isinstance(host, PluginHost):
+    if isinstance(host, PluginHostBase):
         return host.read_live_config_locked()
     return _read_live_config_on_target_locked(host)
 
 
-class PluginHost:
+class PluginHostBase:
+    """Shared host-side base for both dedicated (``PluginHost``) and shared (``SharedPluginHost``) hosts.
+
+    Unifies credential issuance/revocation, Host-SSoT startup config snapshot
+    resolution, live config revision synchronization (``send_config_update``),
+    common RPC proxies, liveness gating, and ``health_check()`` reporting.
+    """
+
+    plugin_id: str
+    entry_point: str
+    config_path: Path
+    isolation_mode: str
+    pool_id: str | None
+    last_startup_ms: float | None
+    applied_config_fingerprint: str | None
+    applied_config_loaded_at: str | None
+    _config_rev: int
+    _live_config: dict[str, Any] | None
+    _startup_fingerprint_lock: threading.Lock
+    _startup_fingerprint_fence: threading.Event | None
+    _startup_fingerprint_deadline: float | None
+    logger: Any
+    transport: HostTransport
+    comm_manager: PluginCommunicationResourceManager
+    _startup_options: dict[str, Any]
+    _model_gateway_token: str
+    _model_gateway_starting: bool
+    _model_gateway_options: dict[str, str]
+    _service_enabled: bool
+    _service_websocket: bool
+    _service_token: str
+    _service_starting: bool
+    _service_options: dict[str, Any]
+
+    def _init_common_host_state(
+        self,
+        plugin_id: str,
+        entry_point: str,
+        config_path: Path,
+        *,
+        isolation_mode: str,
+        pool_id: str | None,
+        host_logger: Any,
+    ) -> None:
+        self.plugin_id = plugin_id
+        self.entry_point = entry_point
+        self.config_path = Path(config_path)
+        self.isolation_mode = isolation_mode
+        self.pool_id = pool_id
+        self.last_startup_ms = None
+        self.applied_config_fingerprint = None
+        self.applied_config_loaded_at = None
+        self._config_rev = 0
+        self._live_config = None
+        self._startup_fingerprint_lock = threading.Lock()
+        self._startup_fingerprint_fence = None
+        self._startup_fingerprint_deadline = None
+        self.logger = host_logger
+        self.transport = HostTransport()
+        self._startup_options = {"startup_failure": "warn"}
+        self._model_gateway_token = ""
+        self._model_gateway_starting = False
+        self._model_gateway_options = {}
+        self._service_enabled = False
+        self._service_websocket = False
+        self._service_token = ""
+        self._service_starting = False
+        self._service_options = {}
+
+    def _runtime_is_alive(self) -> bool:
+        raise NotImplementedError
+
+    def _health_process_info(self) -> tuple[bool, int | None, int | None]:
+        raise NotImplementedError
+
+    def set_service_config(self, *, enabled: bool, websocket: bool = False) -> None:
+        """Configure whether this plugin exposes a local reverse-proxied HTTP/WS service."""
+        self._service_enabled = bool(enabled)
+        self._service_websocket = bool(enabled and websocket)
+
+    def set_initial_permissions(self, snapshot: Dict[str, Any]) -> None:
+        """Permission snapshot handed to the child with its launch options,
+        so ``ctx.permissions`` is filled before plugin code runs."""
+        self._startup_options["permissions"] = snapshot
+
+    def set_manifest_entry_ids(self, entry_ids: list[str]) -> None:
+        """Entry ids the effective manifest's ``entries`` table declares,
+        handed to the child with its launch options (see ``EntryExecutor``)."""
+        self._startup_options["manifest_entry_ids"] = [str(eid) for eid in entry_ids]
+
+    def clear_inherited_credentials(self, *, keep_launch_options: bool = False) -> None:
+        """Erase copied host secrets while optionally retaining this child's launch arguments."""
+        self._model_gateway_token = ""
+        self._service_token = ""
+        options = getattr(self, "_model_gateway_options", None)
+        if not keep_launch_options and options is not None:
+            options.clear()
+        svc_options = getattr(self, "_service_options", None)
+        if not keep_launch_options and svc_options is not None:
+            svc_options.clear()
+
+    def _issue_launch_credentials(self) -> None:
+        """Issue ephemeral model-gateway and optional service-proxy tokens before launch."""
+        from config.network import resolve_user_plugin_base
+
+        self._model_gateway_starting = True
+        self._model_gateway_token = model_gateway_access.issue(
+            self.plugin_id,
+            self._model_gateway_is_alive,
+        )
+        self._model_gateway_options.update(
+            {
+                "base_url": f"{resolve_user_plugin_base()}/api/models/v1",
+                "token": self._model_gateway_token,
+            }
+        )
+        if self._service_enabled:
+            from plugin.core.capability_policy import (
+                checks_disabled as _permission_checks_disabled,
+            )
+
+            self._service_starting = True
+            self._service_token = plugin_service_registry.issue(
+                self.plugin_id,
+                self._service_is_alive,
+                websocket_enabled=self._service_websocket,
+            )
+            self._service_options.clear()
+            self._service_options.update(
+                {
+                    "enabled": True,
+                    "websocket": self._service_websocket,
+                    "token": self._service_token,
+                    "host_base_url": resolve_user_plugin_base(),
+                    "public_path": f"/plugin/{quote(self.plugin_id, safe='')}/service/",
+                    "permission_checks_disabled": bool(_permission_checks_disabled()),
+                }
+            )
+
+    def _clear_launch_options(self) -> None:
+        """Scrub ephemeral launch credentials and startup config snapshots after handoff."""
+        self._model_gateway_starting = False
+        self._service_starting = False
+        self._model_gateway_options.clear()
+        self._service_options.clear()
+        self._startup_options.pop("initial_config", None)
+        self._startup_options.pop("initial_config_rev", None)
+        self._startup_options.pop("initial_config_fingerprint", None)
+
+    def _prepare_startup_config_snapshot_core(
+        self,
+        *,
+        fail_closed: bool,
+        commit_state: bool = True,
+        initialize_runtime_config: bool = True,
+    ) -> tuple[dict[str, Any], int, str | None] | None:
+        """Resolve the initial Host-SSoT effective config snapshot under the per-plugin lock."""
+        from plugin.core.config_locking import get_plugin_update_lock
+        from plugin.server.infrastructure.config_resolver import (
+            read_plugin_config_from_path,
+            resolve_plugin_config_from_path,
+        )
+
+        resolver_fn = (
+            resolve_plugin_config_from_path
+            if initialize_runtime_config
+            else read_plugin_config_from_path
+        )
+        try:
+            with get_plugin_update_lock(self.plugin_id):
+                resolved = resolver_fn(
+                    self.plugin_id,
+                    config_path=Path(self.config_path),
+                    include_effective_config=True,
+                    validate_schema=False,
+                    strict_profile_read=fail_closed,
+                )
+                effective = resolved.get("effective_config")
+                if not isinstance(effective, dict):
+                    raise TypeError("Startup effective config must be a mapping")
+                fp_obj = resolved.get("config_fingerprint")
+                fingerprint = fp_obj if isinstance(fp_obj, str) and fp_obj else None
+                if commit_state:
+                    self._config_rev = 1
+                    self._live_config = None
+                return copy.deepcopy(effective), 1, fingerprint
+        except Exception as exc:
+            if fail_closed:
+                raise
+            self.logger.debug(
+                "Plugin {} could not precompute startup config snapshot: err_type={}, err={}",
+                self.plugin_id,
+                type(exc).__name__,
+                str(exc),
+            )
+            return None
+
+    def _arm_startup_fingerprint_fence(
+        self,
+        fence: threading.Event,
+        *,
+        deadline: float | None = None,
+    ) -> None:
+        fp_lock = getattr(self, "_startup_fingerprint_lock", None)
+        if fp_lock is None:
+            self._startup_fingerprint_fence = fence
+            self._startup_fingerprint_deadline = deadline
+            return
+        with fp_lock:
+            self._startup_fingerprint_fence = fence
+            self._startup_fingerprint_deadline = deadline
+
+    def _abort_startup_fingerprint_fence(
+        self,
+        fence: threading.Event,
+        *,
+        mark_aborted: bool = False,
+    ) -> None:
+        fp_lock = getattr(self, "_startup_fingerprint_lock", None)
+        if fp_lock is None:
+            fence.set()
+            if mark_aborted:
+                self._startup_aborted = True
+            return
+        with fp_lock:
+            fence.set()
+            if mark_aborted:
+                self._startup_aborted = True
+            if (
+                getattr(self, "_startup_fingerprint_fence", None) is fence
+                and int(getattr(self, "_config_rev", 0) or 0) <= 1
+            ):
+                self.applied_config_fingerprint = None
+                self.applied_config_loaded_at = None
+
+    def _record_startup_config_fingerprint_sync(
+        self,
+        fingerprint: str,
+        *,
+        fence: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> bool:
+        from plugin.core.config_locking import get_plugin_update_lock
+
+        active_fence = (
+            fence if fence is not None else getattr(self, "_startup_fingerprint_fence", None)
+        )
+        active_deadline = (
+            deadline
+            if deadline is not None
+            else getattr(self, "_startup_fingerprint_deadline", None)
+        )
+        fp_lock = getattr(self, "_startup_fingerprint_lock", None)
+
+        def _commit_if_valid() -> bool:
+            if (
+                (active_fence is not None and active_fence.is_set())
+                or (active_deadline is not None and time.monotonic() >= active_deadline)
+                or getattr(self, "_startup_aborted", False)
+                or getattr(self, "_stopped", False)
+                or int(getattr(self, "_config_rev", 0) or 0) > 1
+            ):
+                return False
+            self.applied_config_fingerprint = fingerprint
+            self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+            return True
+
+        with get_plugin_update_lock(self.plugin_id):
+            if fp_lock is not None:
+                with fp_lock:
+                    return _commit_if_valid()
+            return _commit_if_valid()
+
+    async def cancel_run(self, run_id: str) -> None:
+        """Propagate a run cancellation to the plugin runtime."""
+        await self.comm_manager.send_cancel_run(run_id)
+
+    async def push_bus_change(
+        self,
+        *,
+        sub_id: str,
+        bus: str,
+        op: str,
+        delta: Dict[str, Any] | None = None,
+    ) -> None:
+        await self.comm_manager.push_bus_change(sub_id=sub_id, bus=bus, op=op, delta=delta)
+
+    async def push_permissions(self, snapshot: Dict[str, Any]) -> None:
+        """Send a newer permission snapshot to the running plugin."""
+        await self.comm_manager.push_permissions(snapshot)
+
+    async def get_ui_context(self, context_id: str = "main", timeout: float = 5.0) -> Any:
+        return await self.comm_manager.get_ui_context(context_id=context_id, timeout=timeout)
+
+    def apply_live_config_state(
+        self,
+        *,
+        mode: str,
+        full_snapshot: Mapping[str, Any],
+        config_rev: int | None = None,
+    ) -> tuple[int, dict[str, Any] | None]:
+        """Update ``self._live_config`` and ``self._config_rev``; return ``(rev, prev_live)``."""
+        return _apply_live_config_state_on_target(
+            self,
+            mode=mode,
+            full_snapshot=full_snapshot,
+            config_rev=config_rev,
+        )
+
+    def restore_live_config_sync(
+        self,
+        *,
+        expected_rev: int,
+        prev_live_config: dict[str, Any] | None,
+    ) -> None:
+        """Restore ``self._live_config`` under plugin lock if ``_config_rev`` still matches."""
+        _restore_live_config_on_target_sync(
+            plugin_id=self.plugin_id,
+            target=self,
+            expected_rev=expected_rev,
+            prev_live_config=prev_live_config,
+        )
+
+    def commit_applied_config_sync(
+        self,
+        *,
+        effective_config: Mapping[str, Any] | None = None,
+        snapshot_fingerprint: str | None = None,
+        effective_rev: int | None = None,
+        expected_start_rev: int | None = None,
+    ) -> None:
+        """Record applied config fingerprint/timestamp under lock if revision matches."""
+        _commit_applied_config_on_target_sync(
+            plugin_id=self.plugin_id,
+            target=self,
+            effective_config=effective_config,
+            snapshot_fingerprint=snapshot_fingerprint,
+            effective_rev=effective_rev,
+            expected_start_rev=expected_start_rev,
+        )
+
+    def commit_persisted_config_revision_locked(self, fingerprint: str) -> int:
+        """Clear live overlay, bump ``_config_rev``, and record ``fingerprint`` under caller lock."""
+        return _commit_persisted_config_revision_on_target_locked(self, fingerprint)
+
+    def read_live_config_locked(self) -> tuple[int, dict[str, Any] | None]:
+        """Return ``(_config_rev, _live_config copy)`` under caller lock, normalizing rev >= 1."""
+        return _read_live_config_on_target_locked(self)
+
+    def _prepare_direct_config_update_sync(
+        self,
+        updates: Mapping[str, Any],
+        *,
+        mode: str,
+        config_rev: int | None,
+    ) -> tuple[dict[str, Any], int, dict[str, Any] | None]:
+        """Merge a partial direct update onto the host's effective config under lock."""
+        from plugin.core.config_locking import get_plugin_update_lock
+        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+
+        with get_plugin_update_lock(self.plugin_id):
+            if isinstance(self._live_config, dict):
+                base_snapshot: Mapping[str, Any] = self._live_config
+            else:
+                base_snapshot = {}
+                try:
+                    resolved = resolve_plugin_config_from_path(
+                        self.plugin_id,
+                        config_path=Path(self.config_path),
+                        include_effective_config=True,
+                        validate_schema=False,
+                    )
+                    eff = resolved.get("effective_config")
+                    if isinstance(eff, Mapping):
+                        base_snapshot = eff
+                except Exception as exc:
+                    if self.isolation_mode == "shared":
+                        raise
+                    self.logger.debug(
+                        "Plugin {} direct send_config_update could not resolve base config: err_type={}, err={}",
+                        self.plugin_id,
+                        type(exc).__name__,
+                        str(exc),
+                    )
+            full_snapshot = merge_live_config_overlay(base_snapshot, updates)
+            next_rev, prev_live = self.apply_live_config_state(
+                mode=mode,
+                full_snapshot=full_snapshot,
+                config_rev=config_rev,
+            )
+            return full_snapshot, next_rev, prev_live
+
+    def _read_config_rev_sync(self) -> int:
+        from plugin.core.config_locking import get_plugin_update_lock
+
+        with get_plugin_update_lock(self.plugin_id):
+            return int(getattr(self, "_config_rev", 0) or 0)
+
+    async def send_config_update(
+        self,
+        config: Dict[str, Any],
+        mode: str = "temporary",
+        profile: str | None = None,
+        timeout: float = 10.0,
+        replace: bool = False,
+        config_rev: int | None = None,
+    ) -> Dict[str, Any]:
+        """Deliver a Host-SSoT ``CONFIG_UPDATE`` (always ``replace=True``) to the plugin."""
+        effective_config: Dict[str, Any] = config
+        effective_rev = (
+            config_rev
+            if isinstance(config_rev, int) and not isinstance(config_rev, bool)
+            else None
+        )
+        merged_temporarily = False
+        prev_live: dict[str, Any] | None = None
+        start_rev: int | None = None
+        if not replace:
+            effective_config, effective_rev, prev_live = await asyncio.to_thread(
+                self._prepare_direct_config_update_sync,
+                config,
+                mode=mode,
+                config_rev=effective_rev,
+            )
+            merged_temporarily = mode == "temporary"
+        elif effective_rev is None:
+            start_rev = await asyncio.to_thread(self._read_config_rev_sync)
+
+        req_id = str(uuid.uuid4())
+        cmd: Dict[str, Any] = {
+            "type": "CONFIG_UPDATE",
+            "req_id": req_id,
+            "config": effective_config,
+            "mode": mode,
+            "profile": profile,
+            "replace": True,
+        }
+        if effective_rev is not None:
+            cmd["config_rev"] = effective_rev
+        if (
+            isinstance(timeout, (int, float))
+            and not isinstance(timeout, bool)
+            and math.isfinite(timeout)
+        ):
+            cmd["timeout"] = float(timeout)
+        try:
+            result = await self.comm_manager._send_command_and_wait(
+                req_id, cmd, timeout, "CONFIG_UPDATE"
+            )
+        except TimeoutError:
+            raise
+        except Exception:
+            if merged_temporarily and effective_rev is not None:
+                await asyncio.to_thread(
+                    self.restore_live_config_sync,
+                    expected_rev=effective_rev,
+                    prev_live_config=prev_live,
+                )
+            raise
+        if (
+            merged_temporarily
+            and effective_rev is not None
+            and isinstance(result, Mapping)
+            and result.get("success") is False
+        ):
+            await asyncio.to_thread(
+                self.restore_live_config_sync,
+                expected_rev=effective_rev,
+                prev_live_config=prev_live,
+            )
+        is_failed = isinstance(result, Mapping) and result.get("success") is False
+        is_stale = isinstance(result, Mapping) and (
+            result.get("stale") is True
+            or (isinstance(result.get("data"), Mapping) and result["data"].get("stale") is True)
+        )
+        config_not_applied = isinstance(result, Mapping) and (
+            result.get("config_applied") is False
+            or (
+                isinstance(result.get("data"), Mapping)
+                and result["data"].get("config_applied") is False
+            )
+        )
+        handler_called = isinstance(result, Mapping) and (
+            result.get("handler_called") is True
+            or (
+                isinstance(result.get("data"), Mapping)
+                and result["data"].get("handler_called") is True
+            )
+        )
+        sync_without_handler = mode == "sync" and not handler_called
+        if not is_failed and not is_stale and not config_not_applied and not sync_without_handler:
+            await asyncio.to_thread(
+                self.commit_applied_config_sync,
+                effective_config=effective_config,
+                effective_rev=effective_rev,
+                expected_start_rev=start_rev,
+            )
+        return result
+
+    def is_alive(self) -> bool:
+        """Check runtime liveness and revoke stale credentials if stopped/exited."""
+        alive = self._runtime_is_alive()
+        if not alive and not getattr(self, "_model_gateway_starting", False):
+            self._revoke_model_gateway_access()
+        if not alive and not getattr(self, "_service_starting", False):
+            self._revoke_service_access()
+        return alive
+
+    def _model_gateway_is_alive(self) -> bool:
+        return self._model_gateway_starting or self._runtime_is_alive()
+
+    def _revoke_model_gateway_access(self) -> None:
+        token = getattr(self, "_model_gateway_token", "")
+        self._model_gateway_token = ""
+        if token:
+            model_gateway_access.revoke(token)
+
+    def _service_is_alive(self) -> bool:
+        return self._service_starting or self._runtime_is_alive()
+
+    def _revoke_service_access(self) -> None:
+        token = getattr(self, "_service_token", "")
+        self._service_token = ""
+        if token:
+            plugin_service_registry.revoke(token)
+
+    def health_check(self) -> HealthCheckResponse:
+        """Perform health checks and return detailed status."""
+        from plugin._types.models import HealthCheckResponse
+
+        alive, exitcode, pid = self._health_process_info()
+        if alive:
+            status = "running"
+        elif exitcode is None:
+            status = "not_started"
+        elif exitcode == 0:
+            status = "stopped"
+        else:
+            status = "crashed"
+
+        return HealthCheckResponse(
+            alive=alive,
+            exitcode=exitcode,
+            pid=pid,
+            status=status,
+            communication={
+                "pending_requests": self.comm_manager.get_pending_requests_count(),
+                "consumer_running": (
+                    self.comm_manager._uplink_consumer_task is not None
+                    and not self.comm_manager._uplink_consumer_task.done()
+                ),
+            },
+        )
+
+
+class PluginHost(PluginHostBase):
     """
     Plugin-process host.
     
@@ -524,25 +1079,16 @@ class PluginHost:
 
     def __init__(self, plugin_id: str, entry_point: str, config_path: Path, *, source_only: bool = False):
         _PLUGIN_HOSTS.add(self)
-        self.plugin_id = plugin_id
-        self.entry_point = entry_point
+        self._init_common_host_state(
+            plugin_id,
+            entry_point,
+            config_path,
+            isolation_mode="dedicated",
+            pool_id=None,
+            host_logger=logger.bind(plugin_id=plugin_id, host=True),
+        )
+        # Preserve original config_path type if passed directly by callers.
         self.config_path = config_path
-        self.isolation_mode: str = "dedicated"
-        self.pool_id: str | None = None
-        self.last_startup_ms: float | None = None
-        # Set only after the child reports a successful startup handshake and
-        # the parent confirms that the process is still alive.  Keeping this
-        # on the host makes the applied identity belong to the process owner,
-        # rather than to a caller's best-effort reload result.
-        self.applied_config_fingerprint: str | None = None
-        self.applied_config_loaded_at: str | None = None
-        self._config_rev: int = 0
-        self._live_config: dict[str, Any] | None = None
-        self.logger = logger.bind(plugin_id=plugin_id, host=True)
-
-        # ZMQ transport: 4 PUSH/PULL socket channels replace 5 mp.Queues.
-        # Only the three child->host uplinks carry tokens; downlinks carry no credentials.
-        self.transport = HostTransport()
 
         context = multiprocessing
         if sys.platform == "darwin" and multiprocessing.get_start_method() == "fork":
@@ -550,16 +1096,6 @@ class PluginHost:
             # can crash in a forked child of the multithreaded macOS host.
             context = multiprocessing.get_context("spawn")
         self._process_stop_event: Any = context.Event()
-        self._startup_options: dict[str, object] = {"startup_failure": "warn"}
-        self._model_gateway_token = ""
-        self._model_gateway_starting = False
-        # Mutated only for launch; no credentials enter environment/config/logs.
-        self._model_gateway_options: dict[str, str] = {}
-        self._service_enabled = False
-        self._service_websocket = False
-        self._service_token = ""
-        self._service_starting = False
-        self._service_options: dict[str, Any] = {}
         if source_only:
             self._startup_options["source_only"] = True
 
@@ -598,55 +1134,22 @@ class PluginHost:
             on_process_exit=self._on_process_exit,
         )
 
+    def _runtime_is_alive(self) -> bool:
+        return self.process.is_alive() and self.process.exitcode is None
+
+    def _health_process_info(self) -> tuple[bool, int | None, int | None]:
+        alive = self.is_alive()
+        exitcode = self.process.exitcode
+        pid = self.process.pid if self.process.is_alive() else None
+        return alive, exitcode, pid
+
     def _on_process_exit(self) -> None:
         self._revoke_model_gateway_access()
         self._revoke_service_access()
 
-    def set_service_config(self, *, enabled: bool, websocket: bool = False) -> None:
-        """Configure whether this plugin exposes a local reverse-proxied HTTP/WS service."""
-        self._service_enabled = bool(enabled)
-        self._service_websocket = bool(enabled and websocket)
-
-    def clear_inherited_credentials(self, *, keep_launch_options: bool = False) -> None:
-        """Erase copied host secrets while retaining this child's launch arguments."""
-        self._model_gateway_token = ""
-        self._service_token = ""
-        options = getattr(self, "_model_gateway_options", None)
-        if not keep_launch_options and options is not None:
-            options.clear()
-        svc_options = getattr(self, "_service_options", None)
-        if not keep_launch_options and svc_options is not None:
-            svc_options.clear()
-
     def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None] | None:
         """Resolve the initial effective config under the per-plugin lock before spawn."""
-        from plugin.core.config_locking import get_plugin_update_lock
-        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
-
-        try:
-            with get_plugin_update_lock(self.plugin_id):
-                resolved = resolve_plugin_config_from_path(
-                    self.plugin_id,
-                    config_path=Path(self.config_path),
-                    include_effective_config=True,
-                    validate_schema=False,
-                )
-                effective = resolved.get("effective_config")
-                if not isinstance(effective, dict):
-                    raise TypeError("Startup effective config must be a mapping")
-                fp_obj = resolved.get("config_fingerprint")
-                fingerprint = fp_obj if isinstance(fp_obj, str) and fp_obj else None
-                self._config_rev = 1
-                self._live_config = None
-                return copy.deepcopy(effective), 1, fingerprint
-        except Exception as exc:
-            self.logger.debug(
-                "Plugin {} could not precompute startup config snapshot: err_type={}, err={}",
-                self.plugin_id,
-                type(exc).__name__,
-                str(exc),
-            )
-            return None
+        return self._prepare_startup_config_snapshot_core(fail_closed=False)
 
     def _start_process(
         self, *, deadline: float | None = None, cancel_event: threading.Event | None = None,
@@ -691,34 +1194,7 @@ class PluginHost:
         creation_cancelled = threading.Event()
         creation_deadline: float | None = None
         try:
-            from config.network import resolve_user_plugin_base
-
-            self._model_gateway_starting = True
-            self._model_gateway_token = model_gateway_access.issue(
-                self.plugin_id, self._model_gateway_is_alive,
-            )
-            self._model_gateway_options.update({
-                "base_url": f"{resolve_user_plugin_base()}/api/models/v1",
-                "token": self._model_gateway_token,
-            })
-            if self._service_enabled:
-                from plugin.core.capability_policy import checks_disabled as _permission_checks_disabled
-
-                self._service_starting = True
-                self._service_token = plugin_service_registry.issue(
-                    self.plugin_id,
-                    self._service_is_alive,
-                    websocket_enabled=self._service_websocket,
-                )
-                self._service_options.clear()
-                self._service_options.update({
-                    "enabled": True,
-                    "websocket": self._service_websocket,
-                    "token": self._service_token,
-                    "host_base_url": resolve_user_plugin_base(),
-                    "public_path": f"/plugin/{quote(self.plugin_id, safe='')}/service/",
-                    "permission_checks_disabled": bool(_permission_checks_disabled()),
-                })
+            self._issue_launch_credentials()
             _refresh_child_storage_layout_env(self.logger)
             startup_snapshot = await asyncio.to_thread(self._prepare_startup_config_snapshot)
             if startup_snapshot is not None:
@@ -768,15 +1244,7 @@ class PluginHost:
                 ) from exc
             raise
         finally:
-            self._model_gateway_starting = False
-            self._service_starting = False
-            # multiprocessing has copied these arguments into the child. Do not
-            # leave launch credentials or stale startup snapshots for future forks.
-            self._model_gateway_options.clear()
-            self._service_options.clear()
-            self._startup_options.pop("initial_config", None)
-            self._startup_options.pop("initial_config_rev", None)
-            self._startup_options.pop("initial_config_fingerprint", None)
+            self._clear_launch_options()
         self.logger.info("Plugin {} process started (pid: {})", self.plugin_id, self.process.pid)
 
         # Validate process state.
@@ -844,14 +1312,7 @@ class PluginHost:
                 ):
                     fingerprint = startup_result.get("config_fingerprint")
                     if isinstance(fingerprint, str) and fingerprint:
-                        from plugin.core.config_locking import (
-                            get_plugin_update_lock,
-                        )
-
-                        with get_plugin_update_lock(self.plugin_id):
-                            if int(getattr(self, "_config_rev", 0) or 0) <= 1:
-                                self.applied_config_fingerprint = fingerprint
-                                self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+                        self._record_startup_config_fingerprint_sync(fingerprint)
                     service_port = startup_result.get("service_port")
                     if (
                         self._service_enabled
@@ -1022,15 +1483,6 @@ class PluginHost:
         # Delegate to the communication-resource manager.
         return await self.comm_manager.trigger(entry_id, args, timeout)
 
-    async def cancel_run(self, run_id: str) -> None:
-        """Propagate a run cancellation to the child process.
-
-        Fire-and-forget: the child process will set the cancel_event for
-        the given *run_id*, causing the running entry to be cancelled if it
-        supports cancellation (async entries).
-        """
-        await self.comm_manager.send_cancel_run(run_id)
-    
     async def trigger_custom_event(
         self,
         event_type: str,
@@ -1061,314 +1513,6 @@ class PluginHost:
         )
         return await self.comm_manager.trigger_custom_event(event_type, event_id, args, timeout)
 
-    async def push_bus_change(self, *, sub_id: str, bus: str, op: str, delta: Dict[str, Any] | None = None) -> None:
-        await self.comm_manager.push_bus_change(sub_id=sub_id, bus=bus, op=op, delta=delta)
-
-    def set_initial_permissions(self, snapshot: Dict[str, Any]) -> None:
-        """Permission snapshot handed to the child with its launch options,
-        so ``ctx.permissions`` is filled before plugin code runs."""
-        self._startup_options["permissions"] = snapshot
-
-    def set_manifest_entry_ids(self, entry_ids: list[str]) -> None:
-        """Entry ids the effective manifest's ``entries`` table declares,
-        handed to the child with its launch options (see ``EntryExecutor``)."""
-        self._startup_options["manifest_entry_ids"] = [str(eid) for eid in entry_ids]
-
-    async def push_permissions(self, snapshot: Dict[str, Any]) -> None:
-        """Send a newer permission snapshot to the running child."""
-        await self.comm_manager.push_permissions(snapshot)
-
-    def apply_live_config_state(
-        self,
-        *,
-        mode: str,
-        full_snapshot: Mapping[str, Any],
-        config_rev: int | None = None,
-    ) -> tuple[int, dict[str, Any] | None]:
-        """Update ``self._live_config`` and ``self._config_rev``; return ``(rev, prev_live)``."""
-        return _apply_live_config_state_on_target(
-            self,
-            mode=mode,
-            full_snapshot=full_snapshot,
-            config_rev=config_rev,
-        )
-
-    def restore_live_config_sync(
-        self,
-        *,
-        expected_rev: int,
-        prev_live_config: dict[str, Any] | None,
-    ) -> None:
-        """Restore ``self._live_config`` under plugin lock if ``_config_rev`` still matches."""
-        _restore_live_config_on_target_sync(
-            plugin_id=self.plugin_id,
-            target=self,
-            expected_rev=expected_rev,
-            prev_live_config=prev_live_config,
-        )
-
-    def commit_applied_config_sync(
-        self,
-        *,
-        effective_config: Mapping[str, Any] | None = None,
-        snapshot_fingerprint: str | None = None,
-        effective_rev: int | None = None,
-        expected_start_rev: int | None = None,
-    ) -> None:
-        """Record applied config fingerprint/timestamp under lock if revision matches."""
-        _commit_applied_config_on_target_sync(
-            plugin_id=self.plugin_id,
-            target=self,
-            effective_config=effective_config,
-            snapshot_fingerprint=snapshot_fingerprint,
-            effective_rev=effective_rev,
-            expected_start_rev=expected_start_rev,
-        )
-
-    def commit_persisted_config_revision_locked(self, fingerprint: str) -> int:
-        """Clear live overlay, bump ``_config_rev``, and record ``fingerprint`` under caller lock."""
-        return _commit_persisted_config_revision_on_target_locked(self, fingerprint)
-
-    def read_live_config_locked(self) -> tuple[int, dict[str, Any] | None]:
-        """Return ``(_config_rev, _live_config copy)`` under caller lock, normalizing rev >= 1."""
-        return _read_live_config_on_target_locked(self)
-
-    def _prepare_direct_config_update_sync(
-        self,
-        updates: Mapping[str, Any],
-        *,
-        mode: str,
-        config_rev: int | None,
-    ) -> tuple[dict[str, Any], int, dict[str, Any] | None]:
-        """Merge a partial direct update onto the host's effective config under lock."""
-        from plugin.core.config_locking import get_plugin_update_lock
-        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
-
-        with get_plugin_update_lock(self.plugin_id):
-            if isinstance(self._live_config, dict):
-                base_snapshot: Mapping[str, Any] = self._live_config
-            else:
-                base_snapshot = {}
-                try:
-                    resolved = resolve_plugin_config_from_path(
-                        self.plugin_id,
-                        config_path=Path(self.config_path),
-                        include_effective_config=True,
-                        validate_schema=False,
-                    )
-                    eff = resolved.get("effective_config")
-                    if isinstance(eff, Mapping):
-                        base_snapshot = eff
-                except Exception as exc:
-                    self.logger.debug(
-                        "Plugin {} direct send_config_update could not resolve base config: err_type={}, err={}",
-                        self.plugin_id,
-                        type(exc).__name__,
-                        str(exc),
-                    )
-            full_snapshot = merge_live_config_overlay(base_snapshot, updates)
-            next_rev, prev_live = self.apply_live_config_state(
-                mode=mode,
-                full_snapshot=full_snapshot,
-                config_rev=config_rev,
-            )
-            return full_snapshot, next_rev, prev_live
-
-    def _read_config_rev_sync(self) -> int:
-        from plugin.core.config_locking import get_plugin_update_lock
-
-        with get_plugin_update_lock(self.plugin_id):
-            return int(getattr(self, "_config_rev", 0) or 0)
-
-    async def send_config_update(
-        self,
-        config: Dict[str, Any],
-        mode: str = "temporary",
-        profile: str | None = None,
-        timeout: float = 10.0,
-        replace: bool = False,
-        config_rev: int | None = None,
-    ) -> Dict[str, Any]:
-        """
-        Send CONFIG_UPDATE to children for hot updates.
-        
-        Args:
-            config: Complete effective configuration snapshot when ``replace=True``,
-                or a partial update dict to merge into the host's current effective
-                configuration when ``replace=False``.
-            mode: "temporary" | "permanent" | "sync"
-            profile: Profile name in permanent mode.
-            timeout: Timeout.
-            replace: If ``False`` (default for direct callers), merges ``config``
-                into the host's effective configuration before sending a full
-                Host-SSoT snapshot (``replace=True``) to the child.
-            config_rev: Monotonic host configuration revision for this snapshot.
-        
-        Returns:
-            {
-                "success": bool,
-                "config_applied": bool,
-                "handler_called": bool,
-            }
-        """
-        effective_config: Dict[str, Any] = config
-        effective_rev = (
-            config_rev
-            if isinstance(config_rev, int) and not isinstance(config_rev, bool)
-            else None
-        )
-        merged_temporarily = False
-        prev_live: dict[str, Any] | None = None
-        start_rev: int | None = None
-        if not replace:
-            effective_config, effective_rev, prev_live = await asyncio.to_thread(
-                self._prepare_direct_config_update_sync,
-                config,
-                mode=mode,
-                config_rev=effective_rev,
-            )
-            merged_temporarily = mode == "temporary"
-        elif effective_rev is None:
-            start_rev = await asyncio.to_thread(self._read_config_rev_sync)
-
-        req_id = str(uuid.uuid4())
-        cmd: Dict[str, Any] = {
-            "type": "CONFIG_UPDATE",
-            "req_id": req_id,
-            "config": effective_config,
-            "mode": mode,
-            "profile": profile,
-            "replace": True,
-        }
-        if effective_rev is not None:
-            cmd["config_rev"] = effective_rev
-        if (
-            isinstance(timeout, (int, float))
-            and not isinstance(timeout, bool)
-            and math.isfinite(timeout)
-        ):
-            cmd["timeout"] = float(timeout)
-        try:
-            result = await self.comm_manager._send_command_and_wait(req_id, cmd, timeout, "CONFIG_UPDATE")
-        except TimeoutError:
-            # Child may still apply or already have applied the update; keep _live_config intact
-            # and leave applied_config_fingerprint unchanged without confirmed child ACK.
-            raise
-        except Exception:
-            if merged_temporarily and effective_rev is not None:
-                await asyncio.to_thread(
-                    self.restore_live_config_sync,
-                    expected_rev=effective_rev,
-                    prev_live_config=prev_live,
-                )
-            raise
-        if (
-            merged_temporarily
-            and effective_rev is not None
-            and isinstance(result, Mapping)
-            and result.get("success") is False
-        ):
-            await asyncio.to_thread(
-                self.restore_live_config_sync,
-                expected_rev=effective_rev,
-                prev_live_config=prev_live,
-            )
-        is_failed = isinstance(result, Mapping) and result.get("success") is False
-        is_stale = isinstance(result, Mapping) and (
-            result.get("stale") is True
-            or (isinstance(result.get("data"), Mapping) and result["data"].get("stale") is True)
-        )
-        config_not_applied = isinstance(result, Mapping) and (
-            result.get("config_applied") is False
-            or (
-                isinstance(result.get("data"), Mapping)
-                and result["data"].get("config_applied") is False
-            )
-        )
-        handler_called = isinstance(result, Mapping) and (
-            result.get("handler_called") is True
-            or (
-                isinstance(result.get("data"), Mapping)
-                and result["data"].get("handler_called") is True
-            )
-        )
-        sync_without_handler = mode == "sync" and not handler_called
-        if not is_failed and not is_stale and not config_not_applied and not sync_without_handler:
-            await asyncio.to_thread(
-                self.commit_applied_config_sync,
-                effective_config=effective_config,
-                effective_rev=effective_rev,
-                expected_start_rev=start_rev,
-            )
-        return result
-
-    async def get_ui_context(self, context_id: str = "main", timeout: float = 5.0) -> Any:
-        return await self.comm_manager.get_ui_context(context_id=context_id, timeout=timeout)
-
-    def is_alive(self) -> bool:
-        """Check process liveness."""
-        alive = self.process.is_alive() and self.process.exitcode is None
-        if not alive and not getattr(self, "_model_gateway_starting", False):
-            self._revoke_model_gateway_access()
-        if not alive and not getattr(self, "_service_starting", False):
-            self._revoke_service_access()
-        return alive
-
-    def _model_gateway_is_alive(self) -> bool:
-        # A spawned child can make its startup request just before start()
-        # returns and multiprocessing publishes the parent-side process handle.
-        return self._model_gateway_starting or (
-            self.process.is_alive() and self.process.exitcode is None
-        )
-
-    def _revoke_model_gateway_access(self) -> None:
-        token = getattr(self, "_model_gateway_token", "")
-        self._model_gateway_token = ""
-        if token:
-            model_gateway_access.revoke(token)
-
-    def _service_is_alive(self) -> bool:
-        return self._service_starting or (
-            self.process.is_alive() and self.process.exitcode is None
-        )
-
-    def _revoke_service_access(self) -> None:
-        token = getattr(self, "_service_token", "")
-        self._service_token = ""
-        if token:
-            plugin_service_registry.revoke(token)
-    
-    def health_check(self) -> HealthCheckResponse:
-        """Perform health checks and return detailed status."""
-        from plugin._types.models import HealthCheckResponse
-
-        alive = self.is_alive()
-        exitcode = self.process.exitcode
-        pid = self.process.pid if self.process.is_alive() else None
-        
-        if alive:
-            status = "running"
-        elif exitcode is None:
-            status = "not_started"
-        elif exitcode == 0:
-            status = "stopped"
-        else:
-            status = "crashed"
-        
-        return HealthCheckResponse(
-            alive=alive,
-            exitcode=exitcode,
-            pid=pid,
-            status=status,
-            communication={
-                "pending_requests": self.comm_manager.get_pending_requests_count(),
-                "consumer_running": (
-                    self.comm_manager._uplink_consumer_task is not None
-                    and not self.comm_manager._uplink_consumer_task.done()
-                ),
-            },
-        )
-    
     async def freeze(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> Dict[str, Any]:
         """
         Freeze plugins by saving state, then stopping processes.

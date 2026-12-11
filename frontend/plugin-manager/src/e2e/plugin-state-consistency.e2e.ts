@@ -89,16 +89,11 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
   await expect(card.getByRole('switch')).toBeChecked()
   await opener.click()
   await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins/${plugin.id}`)
-  await expect(page.locator('.plugin-detail .status-running')).toBeVisible()
-  await expect(
-    page.locator('.plugin-actions').getByRole('button', { name: 'Stop', exact: true })
-  ).toBeVisible()
-  await expect(
-    page.locator('.plugin-actions').getByRole('button', { name: 'Start', exact: true })
-  ).toHaveCount(0)
+  const detailState = page.getByTestId('detail-state')
+  await expect(detailState).toHaveAttribute('data-state', 'on')
+  await expect(page.locator('.plugin-detail .plugin-bar').getByRole('switch')).toBeChecked()
 
-  // The titlebar's refresh is gone and the detail page has none of its own yet: it reads its plugin's
-  // state each time it opens, so the state is read again by opening it again.
+  // The page reads its plugin's state each time it opens.
   const reopenDetail = async () => {
     await page.locator('[data-yui-guide-id="plugin-detail-back"]').click()
     await opener.click()
@@ -106,24 +101,30 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
   }
   runtimeStatus = 'stopped'
   await reopenDetail()
-  await expect(page.locator('.plugin-detail .status-stopped')).toBeVisible()
-  await expect(
-    page.locator('.plugin-actions').getByRole('button', { name: 'Start', exact: true })
-  ).toBeVisible()
-  await expect(
-    page.locator('.plugin-actions').getByRole('button', { name: 'Stop', exact: true })
-  ).toHaveCount(0)
+  await expect(detailState).toHaveAttribute('data-state', 'off')
   // A stopped process may leave a cached business report behind. It must not
-  // restore Stop/require-running controls or publish arbitrary badge values.
+  // say the plugin runs, nor show the report's own words.
   for (const reported of ['running', 'idle']) {
     runtimeSource = 'child_process'
     runtimeStatus = reported
     const statusRead = page.waitForResponse((response) => new URL(response.url()).pathname.startsWith('/plugin/status'))
     await reopenDetail()
     await statusRead
-    await expect(page.locator('.plugin-detail .status-stopped')).toBeVisible()
-    await expect(page.locator('.plugin-actions').getByRole('button', { name: 'Start', exact: true })).toBeVisible()
+    await expect(detailState).toHaveAttribute('data-state', 'off')
+    await expect(detailState).toHaveText('Stopped')
   }
+  // The same on its diagnosis page, whose buttons start and stop it as they are.
+  runtimeSource = 'main_process_synthetic'
+  runtimeStatus = 'running'
+  await page.goto(`${PREVIEW_ORIGIN}/ui/dev/plugin/${plugin.id}`)
+  const raw = page.locator('.diagnose .plugin-actions')
+  await expect(raw.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  await expect(raw.getByRole('button', { name: 'Start', exact: true })).toHaveCount(0)
+  runtimeSource = 'child_process'
+  await page.reload()
+  await expect(raw.getByRole('button', { name: 'Start', exact: true })).toBeVisible()
+  await expect(raw.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${plugin.id}`)
   await page.locator('[data-yui-guide-id="plugin-detail-back"]').click()
   // The stale report does not make the card say it runs. Its switch says "in use": the plugin is set
   // to start with N.E.K.O (runtime_auto_start), so it is stopped now, not off.

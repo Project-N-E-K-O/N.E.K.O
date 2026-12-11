@@ -45,7 +45,17 @@ def configure_sdk_default_logger(level: str = "INFO") -> None:
 
 
 def get_plugin_logger(plugin_id: str, suffix: str | None = None) -> LoggerLike:
-    return get_logger(build_component_name(PLUGIN_COMPONENT_ROOT, plugin_id, suffix))
+    from plugin.logging_layout import plugin_log_service_name
+
+    service_name = (
+        plugin_log_service_name(plugin_id)
+        if isinstance(plugin_id, str) and plugin_id.strip()
+        else None
+    )
+    return get_logger(
+        build_component_name(PLUGIN_COMPONENT_ROOT, plugin_id, suffix),
+        service_name=service_name,
+    )
 
 
 def get_adapter_logger(adapter_id: str, suffix: str | None = None) -> LoggerLike:

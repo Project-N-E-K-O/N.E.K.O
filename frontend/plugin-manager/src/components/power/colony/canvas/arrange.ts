@@ -352,14 +352,38 @@ export function squeeze(a: Cluster, b: Cluster): { worst: number; nx: number; ny
   return { worst, nx: ex / ed, ny: ey / ed }
 }
 
+/** Side bounds that keep groups from jamming wider than the canvas while relaxing. */
+interface SideWall { half: number; span: Map<Cluster, readonly [number, number]> }
+
+function makeSideWall(clusters: Cluster[], half: number): SideWall {
+  return {
+    half,
+    span: new Map(clusters.map(c => { const b = clusterBox(c, true); return [c, [b.x0, b.x1]] as const })),
+  }
+}
+
+/** Clamp a group horizontally inside `[-wall.half, wall.half]`, returning how far it was held back. */
+function clampX(c: Cluster, wall: SideWall): number {
+  const [x0, x1] = wall.span.get(c)!
+  const lo = -wall.half - x0
+  const hi = wall.half - x1
+  const next = lo > hi ? (lo + hi) / 2 : clamp(c.o.x, lo, hi)
+  const blocked = Math.abs(next - c.o.x)
+  c.o.x = next
+  return blocked
+}
+
 /**
  * Lay the groups out against each other: each pulled to the anchor of its rank (harder up and
  * down than sideways, so the colony comes out as wide as the canvas), then the most crowded pair
- * of each two pushed apart; at the end only pushed, until none crowds another.
+ * of each two pushed apart; at the end only pushed, until none crowds another. Where `maxHalfX` is
+ * given, horizontal pushes that would carry groups past the canvas's sides turn into vertical
+ * slides so narrow canvases stack instead of jamming side by side.
  */
-export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
+export function relax(clusters: Cluster[], aspect: number, memory: Memory, maxHalfX?: number) {
   const ITER = 420
   const stretch = Math.min(aspect * aspect, 4)
+  const wall = maxHalfX !== undefined ? makeSideWall(clusters, maxHalfX) : undefined
   // Where they start: by rank (those waiting first, then by key) along a sunflower spiral squashed
   // to the canvas; the i-th √i from the middle. One laid out before starts where it was.
   const order = clusters.slice().sort((a, b) => a.rank - b.rank || hash(a.key) - hash(b.key))
@@ -371,6 +395,7 @@ export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
     const ang = i * 2.39996 + rnd() * 0.5
     const far = (1.1 + mean) * Math.sqrt(i + 0.3) * (memory.posKnown ? 1.6 : 1)
     c.o = { x: Math.cos(ang) * far * Math.sqrt(aspect) - c.cen.x, y: Math.sin(ang) * far / Math.sqrt(aspect) - c.cen.y }
+    if (wall) clampX(c, wall)
   })
   // Pulled into place by the familiars, tags and bubble alone; the pads' bridges count in the pushing at the end.
   const full = clusters.map(c => c.pts)
@@ -382,11 +407,12 @@ export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
       const g = RANK[c.rank]!
       c.o.x += (g.ax - (c.o.x + c.cen.x)) * g.k * cool
       c.o.y += (g.ay - (c.o.y + c.cen.y)) * g.k * cool * stretch
+      if (wall) clampX(c, wall)
     }
-    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) push(clusters[i]!, clusters[j]!)
+    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) push(clusters[i]!, clusters[j]!, wall)
   }
   clusters.forEach((c, i) => { c.pts = full[i]! })
-  pushApart(clusters)
+  pushApart(clusters, 0, wall)
 }
 
 const NONE: ReadonlySet<string> = new Set()
@@ -394,7 +420,7 @@ const NONE: ReadonlySet<string> = new Set()
  * Push the most crowded pair of points of two groups apart, the lighter group further. How much they crowded each
  * other. One in the user's hand (`pinned`) stays; two of them wait to be parted until one is let go.
  */
-function push(a: Cluster, b: Cluster, pinned = NONE) {
+function push(a: Cluster, b: Cluster, wall?: SideWall, pinned = NONE) {
   const holdA = pinned.has(a.key), holdB = pinned.has(b.key)
   const hit = holdA && holdB ? null : squeeze(a, b)
   if (!hit) return 0
@@ -402,13 +428,23 @@ function push(a: Cluster, b: Cluster, pinned = NONE) {
   const wb = 1 - wa
   a.o.x -= hit.nx * hit.worst * wa; a.o.y -= hit.ny * hit.worst * wa
   b.o.x += hit.nx * hit.worst * wb; b.o.y += hit.ny * hit.worst * wb
+  if (wall) {
+    const ba = clampX(a, wall)
+    const bb = clampX(b, wall)
+    if (ba + bb > 1e-4) {
+      const sy = (b.o.y + b.cen.y) - (a.o.y + a.cen.y)
+      const dir = Math.abs(sy) > 1e-3 ? (sy > 0 ? 1 : -1) : (a.rank !== b.rank ? (b.rank > a.rank ? 1 : -1) : (hash(b.key) >= hash(a.key) ? 1 : -1))
+      a.o.y -= ba * dir
+      b.o.y += bb * dir
+    }
+  }
   return hit.worst
 }
 /** Push the groups apart until none crowds another (by more than `slack`). */
-function pushApart(clusters: Cluster[], slack = 0, pinned = NONE) {
+function pushApart(clusters: Cluster[], slack = 0, wall?: SideWall, pinned = NONE) {
   for (let it = 0; it < 800; it += 1) {
     let most = 0
-    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) most = Math.max(most, push(clusters[i]!, clusters[j]!, pinned))
+    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) most = Math.max(most, push(clusters[i]!, clusters[j]!, wall, pinned))
     if (most <= slack) break
   }
 }
@@ -441,7 +477,7 @@ function makeRoom(clusters: Cluster[], aspect: number, mid: Pt, half: number, me
     placed.push(c)
   }
   // Less than that is rounding, not crowding.
-  pushApart(clusters, 5e-4, pinned)
+  pushApart(clusters, 5e-4, undefined, pinned)
 }
 
 /**
@@ -637,7 +673,8 @@ export function arrange(input: ArrangeInput, memory: Memory): Layout {
     clusters = []
     for (let pass = 0; pass < 3; pass += 1) {
       clusters = buildClusters(groups, placed, s, ask)
-      relax(clusters, aspect, memory)
+      const wallHalf = W < H ? (0.48 * W) / Math.min(s, MIN_PX) : (0.48 * W) / FLOOR_PX
+      relax(clusters, aspect, memory, wallHalf)
       box = colonyBox(clusters)
       const next = scaleFor(box, W, H)
       const settled = Math.abs(next - s) / s < 0.06
@@ -709,9 +746,10 @@ export function workOut({ groups, W, room, ask, pinned = NONE }: Pick<ArrangeInp
     L = arrange({ groups, W, H, ask }, memory)
     for (let pass = 0; pass < 4 && L.s < MIN_PX - 0.5 && H < room * 4; pass += 1) {
       H = higher(H, room, L.s)
-      L = arrange({ groups, W, H, ask }, memory)
+      // Lay out afresh for the taller aspect instead of reusing positions or stale sEst from the shorter canvas.
+      Object.assign(memory, { pos: {}, posKnown: false, sEst })
+      L = arrange({ groups, W, H, ask, shrinkTo: room }, memory)
     }
-    if (H > room) L = arrange({ groups, W, H, ask, shrinkTo: room }, memory)
     // As it would stand next time: what that still moves a little is moved now, before it is shown.
     L = carryOn(groups, W, room, ask, { s: L.s, mx: L.mx, my: L.my, H: L.H, room }, memory, pinned)
     memory.base = { W, room, s: L.s }

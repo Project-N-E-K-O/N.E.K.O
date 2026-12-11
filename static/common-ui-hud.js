@@ -124,7 +124,7 @@ function setAgentTaskHudVisiblePreferenceEnabled(enabled) {
     } catch (_) {}
 }
 
-// 悬浮窗显不显示由 agent 进程记着（喵能力界面「使魔运行时 → 内置能力」里改，app/agent_task_hud.py），
+// 悬浮窗显不显示由 agent 进程记着（喵能力界面「设置 → 内置能力」里改，app/agent_task_hud.py），
 // 跟着状态快照的 task_hud_visible 过来；本地存储只是它的镜像，让同步读偏好的老代码照旧工作。
 // options.ifUnset：后端还没存过值时才写（补交本页以前的设置用），不会盖掉用户在这期间做的选择。
 window.AgentHUD.saveTaskHudPreference = function (visible, options) {

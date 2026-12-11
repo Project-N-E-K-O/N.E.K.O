@@ -82,6 +82,7 @@ export default {
     installed: 'Instalados',
     marketTab: 'Mercado',
     privacyTab: 'Visão geral das permissões',
+    diagnoseTitle: 'Diagnóstico do plugin',
     powerOn: 'Ativado',
     powerOff: 'Desativado',
     powerUnread: 'Sem resposta',
@@ -92,6 +93,8 @@ export default {
     pluginsStatusFailed: '{count} instalados, {running} em execução, {failed} parados por um erro',
     pluginsHaveUpdates: 'há atualizações',
     knowledgeStatus: 'O que ela pode consultar enquanto conversa com você',
+    settingsCommon: 'Comuns',
+    settingsAdvanced: 'Avançadas',
     settingsStatus: 'Como os familiares e os plugins trabalham',
     developerStatus: 'Páginas para criar plugins e investigar problemas',
   },
@@ -627,15 +630,11 @@ export default {
     quickOpenLogs: 'Ver logs do servidor'
   },
   mirrorSource: {
-    title: 'Fonte espelho',
-    description: 'Escolha como baixar pacotes, ferramentas e dependências de plugins',
-    close: 'Fechar fonte espelho',
     sourceMode: 'Origem do download',
     direct: 'GitHub direto',
     modeDirect: 'Direto das fontes oficiais (GitHub / PyPI)',
     auto: 'Fontes automáticas e download paralelo',
     specified: 'Escolher espelhos',
-    source: 'Fonte',
     autoPending: 'As rotas são escolhidas por pacote e ajustadas durante o download',
     githubSource: 'Proxy do GitHub',
     pypiSource: 'Espelho do PyPI (dependências de plugins)',
@@ -769,10 +768,6 @@ export default {
     disabled: 'Desabilitado',
     autoStart: 'Início automático',
     manualStart: 'Início manual',
-    autoStartHint: 'Iniciar automaticamente quando o N.E.K.O abrir. Iniciar ou parar manualmente não altera esta opção.',
-    autoStartDisabledHint: 'Este plugin está desativado. Ativar o início automático também o habilitará para a próxima abertura, sem iniciá-lo agora.',
-    autoStartBlockedHint: 'A opção está ativada, mas o plugin está desativado ou aguardando aprovação e não iniciará ao abrir o N.E.K.O. Desative e ative novamente para habilitar e aprovar o início automático.',
-    autoStartUnsupportedProject: 'Projetos da bancada nunca iniciam automaticamente. Inicie-os manualmente.',
     fetchFailed: 'Falha ao obter os plugins',
     pluginType: 'Tipo',
     pluginTypeNormal: 'Plugin',
@@ -1296,8 +1291,6 @@ export default {
     pluginDeletedPermissionsNotCleared: 'O plugin {plugin} foi excluído, mas o arquivo de registros de permissões está danificado ou é de uma versão mais nova, então as permissões que ele possa ter não foram removidas. Se o arquivo voltar a ser legível, elas podem continuar valendo.',
     pluginsDeletedPermissionsNotCleared: 'Os plugins {plugins} foram excluídos, mas o arquivo de registros de permissões está danificado ou é de uma versão mais nova, então as permissões que eles possam ter não foram removidas. Se o arquivo voltar a ser legível, elas podem continuar valendo.',
     startFailed: 'Falha ao iniciar',
-    autoStartEnabled: 'Início automático ativado',
-    autoStartDisabled: 'Início automático desativado',
     autoStartUpdateFailed: 'Falha ao atualizar o início automático',
     stopFailed: 'Falha ao parar',
     reloadFailed: 'Falha ao recarregar',
@@ -1436,11 +1429,11 @@ export default {
       },
       pluginDetail: {
         title: 'Detalhes do plugin',
-        body: 'A página de detalhes mostra metadados, entradas, métricas, configuração e logs.'
+        body: 'Se o plugin tem painel e está em execução, abre nele; apresentação, configurações e permissões ficam em Detalhes.'
       },
       pluginDetailActions: {
         title: 'Ações dos detalhes',
-        body: 'As ações no canto superior direito se aplicam ao plugin atual.'
+        body: 'No canto superior direito: Ampliar, o interruptor e Mais, para este plugin.'
       },
       runs: {
         title: 'Execuções',

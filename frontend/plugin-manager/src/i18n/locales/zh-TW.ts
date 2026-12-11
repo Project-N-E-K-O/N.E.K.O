@@ -82,6 +82,7 @@ export default {
     installed: '已安裝',
     marketTab: '市集',
     privacyTab: '權限總覽',
+    diagnoseTitle: '外掛診斷',
     powerOn: '開著',
     powerOff: '關著',
     powerUnread: '沒連上',
@@ -92,6 +93,8 @@ export default {
     pluginsStatusFailed: '已安裝 {count} 個，{running} 個執行中，{failed} 個出錯停下了',
     pluginsHaveUpdates: '有外掛可以更新',
     knowledgeStatus: '她聊天時能翻的資料',
+    settingsCommon: '常用',
+    settingsAdvanced: '進階',
     settingsStatus: '使魔和外掛怎麼做事',
     developerStatus: '面向外掛開發與問題診斷',
   },
@@ -627,15 +630,11 @@ export default {
     quickOpenLogs: '檢視伺服器日誌'
   },
   mirrorSource: {
-    title: '鏡像來源',
-    description: '選擇外掛市集、外掛工具與相依套件下載時使用的連線方式',
-    close: '關閉鏡像來源',
     sourceMode: '下載來源',
     direct: 'GitHub 直連',
     modeDirect: '直連官方來源（GitHub / PyPI）',
     auto: '自動選源與並行下載',
     specified: '指定鏡像',
-    source: '鏡像來源',
     autoPending: '安裝時依實際外掛套件選路，下載中自動調整',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 鏡像（外掛相依套件）',
@@ -769,10 +768,6 @@ export default {
     disabled: '已停用',
     autoStart: '自動啟動',
     manualStart: '手動啟動',
-    autoStartHint: 'N.E.K.O 啟動時自動啟動此外掛。手動啟動或停止不會改變此設定。',
-    autoStartDisabledHint: '此外掛目前已停用。開啟自動啟動會同時啟用它，讓它下次啟動時執行，但不會立即啟動。',
-    autoStartBlockedHint: '偏好已開啟，但外掛被停用或仍待核准，下次不會自動啟動。關閉再開啟可啟用並核准自動啟動。',
-    autoStartUnsupportedProject: '工作台專案不會自動啟動，請手動啟動。',
     fetchFailed: '取得外掛列表失敗',
     pluginType: '類型',
     pluginTypeNormal: '外掛',
@@ -1296,8 +1291,6 @@ export default {
     pluginDeletedPermissionsNotCleared: '外掛 {plugin} 已刪除，但權限記錄檔已損壞或版本不相容，未能清除它可能留有的授權；記錄檔恢復可讀後，這些授權可能仍然有效。',
     pluginsDeletedPermissionsNotCleared: '外掛 {plugins} 已刪除，但權限記錄檔已損壞或版本不相容，未能清除它們可能留有的授權；記錄檔恢復可讀後，這些授權可能仍然有效。',
     startFailed: '啟動失敗',
-    autoStartEnabled: '已開啟自動啟動',
-    autoStartDisabled: '已關閉自動啟動',
     autoStartUpdateFailed: '更新自動啟動設定失敗',
     stopFailed: '停止失敗',
     reloadFailed: '重新載入失敗',
@@ -1436,11 +1429,11 @@ export default {
       },
       pluginDetail: {
         title: '外掛詳情頁',
-        body: '進入詳情頁後可以查看外掛元資訊、入口點、效能、配置和日誌。'
+        body: '有面板的外掛，執行時先看到的就是它的面板；介紹、設定、權限在「詳情」裡。'
       },
       pluginDetailActions: {
         title: '詳情頁操作',
-        body: '右上角保留了針對目前外掛的快捷操作，適合在確認詳情後再啟動、停止或重載。'
+        body: '右上角是放大檢視、開關和「更多」，都只管目前這個外掛。'
       },
       runs: {
         title: '運行記錄',

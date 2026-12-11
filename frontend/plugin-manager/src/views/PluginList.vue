@@ -2,8 +2,9 @@
   <!-- Plugins · Installed: one card per plugin, three to a row on the stage. The head above
        (search, filter by state, "more") is InstalledHeadActions; both read installedView. -->
   <div class="installed" data-yui-guide-id="plugin-list-workbench">
-    <!-- Something to look at: updates waiting, plugins stopped by an error. One line of words, not a banner. -->
-    <p v-if="attention.updates || attention.errors" class="installed__attention" role="status" data-testid="installed-attention">
+    <!-- Something to look at: updates waiting, plugins stopped by an error, permissions not decided yet.
+         One line of words, not a banner. -->
+    <p v-if="attention.updates || attention.errors || attention.undecided" class="installed__attention" role="status" data-testid="installed-attention">
       <i class="installed__attention-dot" aria-hidden="true" />
       <span class="installed__attention-lead">{{ w('installed.attention.lead') }}</span>
       <template v-if="attention.updates">
@@ -18,6 +19,13 @@
         <button type="button" class="installed__link" data-testid="installed-attention-errors" @click="installedView.filter = 'error'">
           {{ w('installed.attention.errorsGo') }}
         </button>
+      </template>
+      <span v-if="attention.undecided && (attention.updates || attention.errors)" class="installed__attention-sep" aria-hidden="true">·</span>
+      <template v-if="attention.undecided">
+        <span>{{ w('installed.attention.undecided', { count: attention.undecided }, attention.undecided) }}</span>
+        <router-link class="installed__link" :to="undecidedTo" data-testid="installed-attention-undecided">
+          {{ w('installed.attention.undecidedGo') }}
+        </router-link>
       </template>
     </p>
 
@@ -51,43 +59,8 @@
         :show-id="sameName.has(plugin.id)"
         @toggle="useSwitch.flip(plugin, $event)"
         @action="runAction($event, plugin)"
-        @source="sourceId = plugin.id"
       />
     </div>
-
-    <!-- Where a plugin came from (the old list's source tag and details): here until its own page shows it. -->
-    <ConsoleDrawer
-      :model-value="!!sourceOf"
-      :title="w('installed.source')"
-      :close-label="t('common.close')"
-      size="min(440px, calc(100vw - 48px))"
-      @update:model-value="!$event && (sourceId = null)"
-    >
-      <template #sub>{{ sourceOf?.displayName || sourceOf?.name }}</template>
-      <div v-if="sourceOf" class="installed__source" data-testid="installed-source">
-        <p class="installed__source-line">
-          <SourceTag :source="sourceOf.install_source?.source" :registry-source="sourceOf.source" />
-          <span class="installed__source-sep" aria-hidden="true">·</span>
-          <span class="installed__source-num">v{{ sourceOf.version }}</span>
-          <span class="installed__source-sep" aria-hidden="true">·</span>
-          <span>{{ startsWithNeko(sourceOf) ? t('plugins.autoStart') : t('plugins.manualStart') }}</span>
-        </p>
-        <SourceDetailRow :install-source="sourceOf.install_source" />
-      </div>
-    </ConsoleDrawer>
-
-    <!-- The mirrors: here until the settings' advanced page takes them. -->
-    <el-drawer
-      :model-value="installedView.drawer === 'mirror'"
-      :with-header="false"
-      size="min(480px, calc(100vw - 48px))"
-      append-to-body
-      class="installed-panel-drawer"
-      data-testid="installed-mirror-drawer"
-      @update:model-value="!$event && (installedView.drawer = null)"
-    >
-      <GithubMirrorSourcePanel v-if="mirrorEverOpened" @close="installedView.drawer = null" />
-    </el-drawer>
 
     <PluginDangerConfirmDialog
       :visible="danger.visible"
@@ -118,7 +91,7 @@
  * The plugins that are installed. What each card offers: open it (the whole card), use it or not
  * (the switch, usePluginUseSwitch), and everything the old right-click menu had (its "more" button;
  * a right click opens the same menu). The head's "more" has checking for updates, importing,
- * refreshing and reloading everything, and two entries kept here for now (mirrors, packaging).
+ * refreshing and reloading everything, and one entry kept here for now (packaging).
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -128,25 +101,22 @@ import { usePluginStore } from '@/stores/plugin'
 import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
 import { usePluginWorkbench, type PluginWorkbenchItem } from '@/composables/usePluginWorkbench'
 import { usePluginListContextActions, type ResolvedPluginListAction } from '@/composables/usePluginListContextActions'
-import { deferredPanel } from '@/components/common/deferredPanel'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
-import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
-import SourceTag from '@/components/plugin/SourceTag.vue'
-import SourceDetailRow from '@/components/plugin/SourceDetailRow.vue'
 import { findDuplicatePluginDisplayNameIds } from '@/utils/pluginDisplay'
 import PluginDangerConfirmDialog from '@/components/plugin/PluginDangerConfirmDialog.vue'
 import PluginImportDialog from '@/components/plugin/PluginImportDialog.vue'
 import PluginTile from '@/components/plugin/console/PluginTile.vue'
 import { claimInstalledView, ERROR_STATUSES, installedView, refreshInstalled, releaseInstalledView, type RefreshMode } from '@/components/plugin/console/installedView'
-import { startsWithNeko, usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
+import { usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { isRequestTimeout } from '@/utils/request'
+import { getPendingPermissions } from '@/api/pluginPermissions'
 import { resolveLocalizedText } from '@/utils/i18nLabel'
+import { validPending } from '@/utils/permissionTab'
+import { pendingPlugins } from '@/utils/privacyPage'
 import { openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
-
-const GithubMirrorSourcePanel = deferredPanel(() => import('@/components/plugin/GithubMirrorSourcePanel.vue'))
 
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -167,14 +137,6 @@ watch(() => installedView.query, (query) => { filterText.value = query }, { imme
 // Read once (even if empty): from then on an empty grid is a real "nothing installed".
 // Plugins that share a shown name carry their id on the card.
 const sameName = computed(() => new Set(findDuplicatePluginDisplayNameIds(rawPlugins.value, locale.value)))
-// Read from the list each time, so a change made while the drawer is open (its switch) shows in it.
-const sourceId = ref<string | null>(null)
-const sourceOf = computed(() => {
-  const plugin = rawPlugins.value.find((entry) => entry.id === sourceId.value)
-  if (!plugin) return null
-  return { ...plugin, displayName: shown.value.find((entry) => entry.id === plugin.id)?.displayName || plugin.name }
-})
-
 const hasData = computed(() => pluginStore.pluginSummarySnapshotLoaded || rawPlugins.value.length > 0)
 const updatable = computed(() => new Set(updates.candidates.map((candidate) => candidate.pluginId)))
 
@@ -201,7 +163,28 @@ const shown = computed(() => {
 const attention = computed(() => ({
   updates: updates.candidates.length,
   errors: rawPlugins.value.filter((plugin) => ERROR_STATUSES.has(plugin.status || '')).length,
+  undecided: undecided.value.length,
 }))
+
+// Plugins with a permission the user has not decided on yet (the permission overview's "needs you").
+const pendingIds = ref<string[]>([])
+const undecided = computed(() => pendingIds.value.filter((id) => rawPlugins.value.some((plugin) => plugin.id === id)))
+const undecidedTo = computed(() => (undecided.value.length === 1
+  ? { path: `/plugins/${encodeURIComponent(undecided.value[0]!)}`, query: { tab: 'permissions' } }
+  : '/plugins/_privacy'))
+let pendingRead = 0
+async function readPending() {
+  const read = ++pendingRead
+  let answer: unknown = null
+  try {
+    answer = await getPendingPermissions()
+  } catch {
+    // Said on the permission overview; here the line just leaves it out.
+  }
+  // A later read wins over an answer that comes back late.
+  if (read !== pendingRead) return
+  pendingIds.value = validPending(answer) ? pendingPlugins(answer) : []
+}
 
 function openUpdates() {
   void updates.openFromButton()
@@ -211,6 +194,9 @@ function clearFilters() {
   installedView.query = ''
   installedView.filter = 'all'
 }
+
+// Read each time the plugins were (here, or from the page's head): the server knows a new plugin only then.
+watch(() => installedView.pending, (pending) => { if (pending === 0) void readPending() }, { flush: 'sync' })
 
 function refresh(mode: RefreshMode) {
   return refreshInstalled(mode, t)
@@ -294,16 +280,11 @@ async function confirmDanger() {
   }
 }
 
-// The mirrors' panel is loaded the first time it is opened, then kept.
-const mirrorEverOpened = ref(false)
+// Packaging is its own page (in the developer center); the menu entry and old links lead there.
 watch(() => installedView.drawer, (drawer) => {
-  if (drawer === 'mirror') {
-    mirrorEverOpened.value = true
-  } else if (drawer === 'packages') {
-    // Packaging is its own page (in the developer center); the menu entry and old links lead there.
-    installedView.drawer = null
-    void router.push('/packages')
-  }
+  if (drawer !== 'packages') return
+  installedView.drawer = null
+  void router.push('/packages')
 })
 
 // ── The tutorial of the overview page drives this page through events.
@@ -337,7 +318,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener(TUTORIAL_ACTION_EVENT, handleTutorialAction)
   closeDanger()
-  sourceId.value = null
   releaseInstalledView()
 })
 </script>
@@ -365,14 +345,4 @@ onBeforeUnmount(() => {
 }
 .installed__link:hover { text-decoration-color: currentColor; }
 .installed__link:disabled { cursor: default; opacity: .5; }
-.installed__source { display: flex; flex-direction: column; gap: var(--nk-s-4); }
-.installed__source-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.installed__source-sep { color: var(--nk-ink-3); }
-.installed__source-num { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; letter-spacing: 0; }
-</style>
-
-<style>
-/* A panel kept here for now sits on the drawer itself, not as a card on it. */
-.el-drawer.installed-panel-drawer .el-drawer__body { padding: 0; }
-.el-drawer.installed-panel-drawer .el-drawer__body > .nk-card { min-height: 100%; border-radius: 0; background: transparent; box-shadow: none; }
 </style>

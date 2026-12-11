@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import concurrent.futures
 import math
 import json
 import os
@@ -364,6 +365,7 @@ _DOWNLINK_GLOBAL_ITEMS = 1024
 _DOWNLINK_TREE_NODES = 250_000
 _DOWNLINK_TREE_DEPTH = 32
 _downlink_credit_lock = threading.Lock()
+_downlink_state_init_lock = threading.Lock()
 _downlink_global_bytes = 0
 _downlink_global_items = 0
 
@@ -429,6 +431,16 @@ class HostTransport:
     event loop.
     """
 
+    # Class-level defaults keep unit tests that build HostTransport via
+    # ``__new__`` (populating only the fields they exercise) compatible with
+    # lifecycle/state guards added in ``__init__``.
+    _closed: bool = False
+    _sockets_closed: bool = False
+    _pending_closing: bool = False
+    _pending_closed: bool = False
+    _downlink_state_lock: threading.Lock | None = None
+    _pending_close_future: concurrent.futures.Future[None] | None = None
+
     def __init__(self) -> None:
         _HOST_TRANSPORTS.add(self)
         self._ctx = zmq.asyncio.Context()
@@ -488,6 +500,11 @@ class HostTransport:
         self.image_uplink_endpoint: str = self._img_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
 
         self._closed = False
+        self._sockets_closed = False
+        self._pending_closing = False
+        self._pending_closed = False
+        self._downlink_state_lock = threading.Lock()
+        self._pending_close_future: concurrent.futures.Future[None] | None = None
         self._downlink_priority = deque()
         self._downlink_bulk = deque()
         self._downlink_bytes = 0
@@ -513,13 +530,29 @@ class HostTransport:
     async def send_response(self, msg: dict, *, bounded: bool = False) -> None:
         await self._enqueue_downlink(CH_RESP, msg, bounded=bounded)
 
+    @property
+    def _resources_closed(self) -> bool:
+        return self._sockets_closed and self._pending_closed
+
+    def _get_downlink_state_lock(self) -> threading.Lock:
+        lock = self._downlink_state_lock
+        if lock is None:
+            with _downlink_state_init_lock:
+                lock = self._downlink_state_lock
+                if lock is None:
+                    lock = threading.Lock()
+                    self._downlink_state_lock = lock
+        return lock
+
     def _release_downlink(self, item) -> None:
         global _downlink_global_bytes, _downlink_global_items
-        if not item['bounded'] or item['released']:
+        if not item['bounded']:
             return
-        item['released'] = True
         size = len(item['frame'])
         with _downlink_credit_lock:
+            if item['released']:
+                return
+            item['released'] = True
             self._downlink_bytes -= size
             self._downlink_items -= 1
             _downlink_global_bytes -= size
@@ -574,9 +607,13 @@ class HostTransport:
                 if not old['future'].done():
                     old['future'].set_exception(DownlinkCapacityError("Observation evicted"))
         queue = self._downlink_bulk if bounded else self._downlink_priority
-        queue.append(item)
-        if self._downlink_drain_task is None or self._downlink_drain_task.done():
-            self._downlink_drain_task = asyncio.create_task(self._drain_downlink())
+        with self._get_downlink_state_lock():
+            if self._closed:
+                self._release_downlink(item)
+                raise RuntimeError("Downlink is closed")
+            queue.append(item)
+            if self._downlink_drain_task is None or self._downlink_drain_task.done():
+                self._downlink_drain_task = asyncio.create_task(self._drain_downlink())
         try:
             await future
         finally:
@@ -683,43 +720,141 @@ class HostTransport:
     # ── lifecycle ────────────────────────────────────────────────
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        def close_pending():
-            task = self._downlink_drain_task
-            if task is not None and not task.done():
-                task.cancel()
-            for item in list(self._downlink_priority) + list(self._downlink_bulk):
-                self._release_downlink(item)
-                if not item['future'].done():
-                    item['future'].set_exception(RuntimeError("Downlink is closed"))
-            self._downlink_priority.clear()
-            self._downlink_bulk.clear()
+        state_lock = self._get_downlink_state_lock()
+        with state_lock:
+            self._closed = True
+            if self._sockets_closed and self._pending_closed:
+                return
+            drain_task = self._downlink_drain_task
+            has_pending = bool(
+                self._downlink_priority
+                or self._downlink_bulk
+                or (drain_task is not None and not drain_task.done())
+            )
+            if not has_pending and not self._pending_closing:
+                self._pending_closed = True
+                if self._pending_close_future is not None and not self._pending_close_future.done():
+                    self._pending_close_future.set_result(None)
+            elif self._pending_closing and (
+                self._pending_close_future is None or self._pending_close_future.done()
+            ):
+                self._pending_close_future = concurrent.futures.Future()
+
+        def close_pending() -> None:
+            with state_lock:
+                if self._pending_closed or self._pending_closing:
+                    return
+                self._pending_closing = True
+                task = self._downlink_drain_task
+                items = list(self._downlink_priority) + list(self._downlink_bulk)
+                self._downlink_priority.clear()
+                self._downlink_bulk.clear()
+                pending_fut = self._pending_close_future
+            completed = False
+            idx = 0
+            try:
+                if task is not None and not task.done():
+                    try:
+                        task.cancel()
+                    except RuntimeError:
+                        pass
+                for idx, item in enumerate(items):
+                    self._release_downlink(item)
+                    if not item['future'].done():
+                        try:
+                            item['future'].set_exception(RuntimeError("Downlink is closed"))
+                        except RuntimeError:
+                            pass
+                completed = True
+            finally:
+                with state_lock:
+                    self._pending_closing = False
+                    if completed:
+                        self._pending_closed = True
+                    else:
+                        for leftover in items[idx:]:
+                            if not leftover.get("released") or not leftover["future"].done():
+                                target_q = (
+                                    self._downlink_bulk
+                                    if leftover.get("bounded")
+                                    else self._downlink_priority
+                                )
+                                target_q.append(leftover)
+                    pending_fut = self._pending_close_future or pending_fut
+                if completed and pending_fut is not None and not pending_fut.done():
+                    pending_fut.set_result(None)
 
         owner = self._downlink_owner_loop
         try:
             current = asyncio.get_running_loop()
         except RuntimeError:
             current = None
-        if owner is not None and owner is not current and owner.is_running():
-            owner.call_soon_threadsafe(close_pending)
-        else:
-            close_pending()
-        for sock in (
-            self._dl_sock,
-            self._ul_sock,
-            self._msg_sock,
-            self._img_sock,
-        ):
-            try:
-                sock.close(linger=0)
-            except Exception:
-                pass
+        scheduled_on_owner = False
+        pending_cf: concurrent.futures.Future[None] | None = None
         try:
-            self._ctx.term()
-        except Exception:
-            pass
+            if not self._pending_closed:
+                if owner is not None and owner is not current and owner.is_running():
+                    with state_lock:
+                        if not self._pending_closed:
+                            if self._pending_close_future is None or self._pending_close_future.done():
+                                self._pending_close_future = concurrent.futures.Future()
+                            pending_cf = self._pending_close_future
+                    if pending_cf is not None:
+                        try:
+                            owner.call_soon_threadsafe(close_pending)
+                            scheduled_on_owner = True
+                        except RuntimeError:
+                            close_pending()
+                else:
+                    close_pending()
+        finally:
+            if not self._sockets_closed:
+                sockets_closed = True
+                for sock in (
+                    getattr(self, "_dl_sock", None),
+                    getattr(self, "_ul_sock", None),
+                    getattr(self, "_msg_sock", None),
+                    getattr(self, "_img_sock", None),
+                ):
+                    if sock is None or getattr(sock, "closed", False):
+                        continue
+                    try:
+                        sock.close(linger=0)
+                    except Exception:
+                        sockets_closed = False
+                ctx = getattr(self, "_ctx", None)
+                if sockets_closed and ctx is not None and not getattr(ctx, "closed", False):
+                    try:
+                        ctx.term()
+                    except Exception:
+                        sockets_closed = False
+                if sockets_closed:
+                    self._sockets_closed = True
+            if scheduled_on_owner and not self._pending_closed:
+                if current is None and pending_cf is not None:
+                    try:
+                        pending_cf.result(timeout=0.05)
+                    except Exception:
+                        pass
+                if not self._pending_closed and (owner is None or not owner.is_running()):
+                    close_pending()
+
+    async def _await_pending_close(self, *, timeout: float = 1.0) -> None:
+        """Await cross-loop downlink cleanup without blocking the caller event loop."""
+        if self._pending_closed:
+            return
+        pending_cf = self._pending_close_future
+        owner = self._downlink_owner_loop
+        if pending_cf is not None and not pending_cf.done():
+            try:
+                await asyncio.wait_for(
+                    asyncio.wrap_future(pending_cf),
+                    timeout=max(0.05, float(timeout)),
+                )
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+        if not self._pending_closed and (owner is None or not owner.is_running()):
+            self.close()
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -744,9 +879,12 @@ class ChildTransport:
         *,
         message_uplink_endpoint: str,
         image_uplink_endpoint: str | None = None,
+        sync_ctx: zmq.Context | None = None,
+        async_ctx: zmq.asyncio.Context | None = None,
     ) -> None:
         # Sync context — used for the uplink PUSH socket (thread-safe via lock)
-        self._sync_ctx = zmq.Context()
+        self._owns_sync_ctx = sync_ctx is None
+        self._sync_ctx = sync_ctx if sync_ctx is not None else zmq.Context()
 
         self._ul_sock = self._sync_ctx.socket(zmq.PUSH)
         self._ul_sock.setsockopt(zmq.LINGER, _LINGER_MS)
@@ -763,7 +901,8 @@ class ChildTransport:
         self._message_batcher_init_lock = threading.Lock()
 
         # Async context — used for the downlink PULL socket (event-loop only)
-        self._async_ctx = zmq.asyncio.Context()
+        self._owns_async_ctx = async_ctx is None
+        self._async_ctx = async_ctx if async_ctx is not None else zmq.asyncio.Context()
         self._dl_sock = self._async_ctx.socket(zmq.PULL)
         self._dl_sock.setsockopt(zmq.LINGER, 0)
         self._dl_sock.connect(downlink_endpoint)
@@ -1088,11 +1227,22 @@ class ChildTransport:
         # inside it, so a sender that finished first read a stale False and
         # nobody terminated the context -- and the designated hand-off thread
         # is a daemon the process never joins.
-        for ctx in (self._async_ctx, self._sync_ctx):
-            try:
-                ctx.term()
-            except Exception:
-                pass
+        if getattr(self, "_owns_async_ctx", True):
+            async_ctx = getattr(self, "_async_ctx", None)
+            if async_ctx is not None:
+                try:
+                    async_ctx.term()
+                except Exception:
+                    # Best-effort ZMQ context teardown during shutdown.
+                    pass
+        if getattr(self, "_owns_sync_ctx", True):
+            sync_ctx = getattr(self, "_sync_ctx", None)
+            if sync_ctx is not None:
+                try:
+                    sync_ctx.term()
+                except Exception:
+                    # Best-effort ZMQ context teardown during shutdown.
+                    pass
 
 
 # ═══════════════════════════════════════════════════════════════════

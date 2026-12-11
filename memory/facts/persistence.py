@@ -455,7 +455,7 @@ class PersistenceMixin:
                     # may lack ID (f['id'] raises KeyError) or use list/dict IDs
                     # (sets raise TypeError: unhashable).
                     absorbed_ids = {
-                        _readable_fact_id(f) for f in disk_facts
+                        (_fact_scoped_identity(f), str(f.get('entity') or '')) for f in disk_facts
                         if isinstance(f, dict) and f.get('absorbed')
                         and _readable_fact_id(f) is not None
                     }
@@ -488,7 +488,7 @@ class PersistenceMixin:
                             fid = _readable_fact_id(f)
                             if fid is None:
                                 continue
-                            if fid in absorbed_ids:
+                            if (_fact_scoped_identity(f), str(f.get('entity') or '')) in absorbed_ids:
                                 f['absorbed'] = True
                             unsealed = (
                                 fid in just_unsealed_ids

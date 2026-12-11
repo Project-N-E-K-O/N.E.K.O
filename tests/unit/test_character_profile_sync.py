@@ -95,12 +95,22 @@ class ProfileService(SyntheticService):
         return await super().request(request)
 
 
+def assert_only_first_sharing_receipt_saved(config, before):
+    expected = copy.deepcopy(before)
+    expected["猫娘"]["Synthetic"]["_reserved"]["profile_sharing_receipt"] = {"awaitingFirstRead": True}
+    assert config.saves == [expected]
+
+
 async def bound(tmp_path, config):
     """Use production binding/scheduler admission with an injected raw-config adapter."""
     runtime, service, session = setup_runtime(tmp_path, ProfileService())
     runtime.profiles.adapter = DesktopProfileAdapter(config)
     await runtime.configure("https://sync.test")
+    before = copy.deepcopy(config.data)
     await runtime.enable(UID, "Synthetic")
+    assert_only_first_sharing_receipt_saved(config, before)
+    # Subsequent assertions count writes made after binding.
+    config.saves.clear()
     return runtime, service, session
 
 
@@ -814,6 +824,7 @@ async def test_saved_initial_profile_finishes_off_selection_without_consuming_hi
 
     runtime, service, _, adapter = recent_card_runtime(tmp_path, config, monkeypatch, ("human", "chat before the choice"))
     try:
+        before = copy.deepcopy(config.data)
         # A new-only choice pins the chats that existed when the card was saved.
         await runtime.request_new_role_sync(UID, "Synthetic", include_history=False)
         saved = runtime.state.new_role(UID)
@@ -836,7 +847,7 @@ async def test_saved_initial_profile_finishes_off_selection_without_consuming_hi
         assert retained["recentExcludedIds"] == existing
         assert runtime.recent_memory.state(DOMAIN.key())["excluded"] == []
         assert [request.method for request in service.profile_requests] == ["PUT"]
-        assert config.saves == []
+        assert_only_first_sharing_receipt_saved(config, before)
 
         # Returning to the role applies its original history cutoff, without republishing.
         selected[0] = UID
@@ -846,6 +857,7 @@ async def test_saved_initial_profile_finishes_off_selection_without_consuming_hi
         assert runtime.state.new_role(UID) is None
         assert runtime.recent_memory.state(DOMAIN.key())["excluded"] == existing
         assert [request.method for request in service.profile_requests] == ["PUT"]
+        assert_only_first_sharing_receipt_saved(config, before)
     finally:
         await runtime.close()
 
@@ -1345,8 +1357,10 @@ async def test_changed_new_role_profile_blocks_retry_until_explicit_save(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path, config):
+@pytest.mark.parametrize("sharing_supported", [True, False])
+async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path, config, sharing_supported):
     """A service without any character policy route still enables and syncs profiles."""
+    from memory.user_profile import is_character_profile_shared
     from tests.unit.test_chat_sync_runtime import finish_automatic_flights
 
     class NoPolicyService(ProfileService):
@@ -1355,8 +1369,16 @@ async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path,
         def __init__(self):
             super().__init__()
             self.policy_requests = []
+            self.sharing_reads = 0
 
         async def request(self, request):
+            if request.url.path.endswith(f'/{UID}/profile-sharing'):
+                assert request.method == 'GET'
+                self.sharing_reads += 1
+                if sharing_supported:
+                    return httpx.Response(200, json={'ownerId': OWNER, 'characterSyncId': UID,
+                                                     'revision': 0, 'enabled': True})
+                return httpx.Response(404, json={'detail': 'Not Found'})
             if 'character-policy' in request.url.path:
                 self.policy_requests.append(request)
                 return httpx.Response(404, json={'detail': 'Not Found'})
@@ -1364,6 +1386,7 @@ async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path,
 
     runtime, service, _ = setup_runtime(tmp_path, NoPolicyService())
     runtime.profiles.adapter = DesktopProfileAdapter(config)
+    runtime.recent_character_name = AsyncMock(return_value="Synthetic")
     try:
         await runtime.configure('https://sync.test')
         await runtime.save_character_sync_choice(UID, 'Synthetic', True)
@@ -1385,7 +1408,12 @@ async def test_sync_never_depends_on_an_account_character_policy_route(tmp_path,
         assert service.head['profile']['systemPrompt'] == 'updated raw setting'
 
         status = await runtime.status()
-        assert status['bindings'][0]['enabled'] and status['bindings'][0]['lastSyncError'] is None
+        binding = status['bindings'][0]
+        assert binding['enabled'] and service.sharing_reads > 0
+        assert is_character_profile_shared(config.data, 'Synthetic') is sharing_supported
+        sharing_error = None if sharing_supported else 'chat_sync_service_rejected'
+        assert binding['lastSyncError'] == sharing_error
+        assert binding['channelStatus']['profile']['lastError'] is None
         assert 'characterPolicy' not in status and 'cloudPolicyError' not in status['bindings'][0]
         assert service.policy_requests == []
     finally:

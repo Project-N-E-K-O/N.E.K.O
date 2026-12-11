@@ -202,8 +202,8 @@ describe('the console page', () => {
     expect(root.querySelector('.console-head')).toBeNull()
     expect(embeddedSeen.value).toBe(false)
     expect(root.querySelector('.old-page h1')?.textContent).toBe('own heading')
-    // Bound to the window's height, like the plugin's page always was.
-    expect(root.querySelector('.console-page--fill')).not.toBeNull()
+    // One sheet that scrolls with the window's main area, not bound to its height.
+    expect(root.querySelector('.console-page--fill')).toBeNull()
   })
 
   it('leaves the developer center’s pages as they were too', async () => {
@@ -212,5 +212,7 @@ describe('the console page', () => {
     expect(root.querySelector('.console-page--staged')).toBeNull()
     expect(embeddedSeen.value).toBe(false)
     expect(root.querySelector('.console-page')?.getAttribute('data-section')).toBe('developer')
+    // The runs' two columns scroll on their own: bound to the window's height.
+    expect(root.querySelector('.console-page--fill')).not.toBeNull()
   })
 })

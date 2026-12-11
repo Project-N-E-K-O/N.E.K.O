@@ -82,6 +82,7 @@ export default {
     installed: '已安装',
     marketTab: '市场',
     privacyTab: '权限总览',
+    diagnoseTitle: '插件诊断',
     powerOn: '开着',
     powerOff: '关着',
     powerUnread: '没连上',
@@ -92,6 +93,8 @@ export default {
     pluginsStatusFailed: '已安装 {count} 个，{running} 个运行中，{failed} 个出错停下了',
     pluginsHaveUpdates: '有插件可以更新',
     knowledgeStatus: '她聊天时能翻的资料',
+    settingsCommon: '常用',
+    settingsAdvanced: '进阶',
     settingsStatus: '使魔和插件怎么干活',
     developerStatus: '面向插件开发与问题诊断',
   },
@@ -627,15 +630,11 @@ export default {
     quickOpenLogs: '查看服务器日志'
   },
   mirrorSource: {
-    title: '镜像源',
-    description: '选择插件市场、插件工具与依赖下载时使用的连接方式',
-    close: '关闭镜像源',
     sourceMode: '下载来源',
     direct: 'GitHub 直连',
     modeDirect: '直连官方源（GitHub / PyPI）',
     auto: '自动选源与并发下载',
     specified: '指定镜像',
-    source: '镜像源',
     autoPending: '安装时按实际插件包选路，下载中自动调整',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 镜像（插件依赖）',
@@ -769,10 +768,6 @@ export default {
     disabled: '已禁用',
     autoStart: '自动启动',
     manualStart: '手动启动',
-    autoStartHint: 'N.E.K.O 启动时自动启动此插件。手动启动或停止不会改变此设置。',
-    autoStartDisabledHint: '该插件当前已禁用。开启自动启动会同时启用它，使其下次启动时运行，但不会立即启动。',
-    autoStartBlockedHint: '偏好已开启，但插件被禁用或仍待批准，下次不会自启。关闭再开启可启用并批准自启。',
-    autoStartUnsupportedProject: '工作台项目不会自动启动，请手动启动。',
     fetchFailed: '获取插件列表失败',
     pluginType: '类型',
     pluginTypeNormal: '插件',
@@ -1296,8 +1291,6 @@ export default {
     pluginDeletedPermissionsNotCleared: '插件 {plugin} 已删除，但权限记录文件已损坏或版本不兼容，未能清除它可能留有的授权；记录文件恢复可读后，这些授权可能仍然有效。',
     pluginsDeletedPermissionsNotCleared: '插件 {plugins} 已删除，但权限记录文件已损坏或版本不兼容，未能清除它们可能留有的授权；记录文件恢复可读后，这些授权可能仍然有效。',
     startFailed: '启动失败',
-    autoStartEnabled: '已开启自动启动',
-    autoStartDisabled: '已关闭自动启动',
     autoStartUpdateFailed: '更新自动启动设置失败',
     stopFailed: '停止失败',
     reloadFailed: '重载失败',
@@ -1436,11 +1429,11 @@ export default {
       },
       pluginDetail: {
         title: '插件详情页',
-        body: '进入详情页后可以查看插件元信息、入口点、性能、配置和日志。'
+        body: '有面板的插件，运行时先看到的就是它的面板；介绍、设置、权限在「详情」里。'
       },
       pluginDetailActions: {
         title: '详情页操作',
-        body: '右上角保留了针对当前插件的快捷操作，适合在确认详情后再启动、停止或重载。'
+        body: '右上角是放大查看、开关和「更多」，都只管当前这个插件。'
       },
       runs: {
         title: '运行记录',

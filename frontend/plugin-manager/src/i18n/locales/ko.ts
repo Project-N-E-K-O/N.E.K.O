@@ -82,6 +82,7 @@ export default {
     installed: '설치됨',
     marketTab: '마켓',
     privacyTab: '권한 한눈에 보기',
+    diagnoseTitle: '플러그인 진단',
     powerOn: '켜짐',
     powerOff: '꺼짐',
     powerUnread: '응답 없음',
@@ -92,6 +93,8 @@ export default {
     pluginsStatusFailed: '{count}개 설치됨, {running}개 실행 중, {failed}개 오류로 멈춤',
     pluginsHaveUpdates: '업데이트 있음',
     knowledgeStatus: '대화하면서 그녀가 찾아볼 수 있는 자료',
+    settingsCommon: '기본',
+    settingsAdvanced: '고급',
     settingsStatus: '사역마와 플러그인이 일하는 방식',
     developerStatus: '플러그인을 만들고 문제를 살펴보는 페이지',
   },
@@ -627,15 +630,11 @@ export default {
     quickOpenLogs: '서버 로그 보기'
   },
   mirrorSource: {
-    title: '미러 소스',
-    description: '플러그인 패키지, 도구, 종속성의 다운로드 연결 방식 선택',
-    close: '미러 소스 닫기',
     sourceMode: '다운로드 소스',
     direct: 'GitHub 직접 연결',
     modeDirect: '공식 소스에 직접 연결 (GitHub / PyPI)',
     auto: '자동 경로 선택 및 병렬 다운로드',
     specified: '미러 지정',
-    source: '미러 소스',
     autoPending: '설치 시 실제 패키지에 맞춰 경로를 선택하며 다운로드 중 조정됩니다',
     githubSource: 'GitHub 프록시',
     pypiSource: 'PyPI 미러(플러그인 종속성)',
@@ -769,10 +768,6 @@ export default {
     disabled: '비활성화됨',
     autoStart: '자동 시작',
     manualStart: '수동 시작',
-    autoStartHint: 'N.E.K.O 실행 시 이 플러그인을 자동으로 시작합니다. 수동으로 시작하거나 중지해도 이 설정은 바뀌지 않습니다.',
-    autoStartDisabledHint: '이 플러그인은 비활성화되어 있습니다. 자동 시작을 켜면 다음 실행을 위해 플러그인도 활성화되지만 지금 시작되지는 않습니다.',
-    autoStartBlockedHint: '설정은 켜져 있지만 플러그인이 비활성화되었거나 승인 대기 중이므로 다음 실행 시 자동 시작되지 않습니다. 껐다가 다시 켜면 활성화 및 자동 시작이 승인됩니다.',
-    autoStartUnsupportedProject: '워크벤치 프로젝트는 자동으로 시작되지 않습니다. 수동으로 시작하세요.',
     fetchFailed: '플러그인 목록을 불러오지 못했습니다',
     pluginType: '유형',
     pluginTypeNormal: '플러그인',
@@ -1296,8 +1291,6 @@ export default {
     pluginDeletedPermissionsNotCleared: '플러그인 {plugin}은(는) 삭제되었지만 권한 기록 파일이 손상되었거나 더 새로운 버전의 파일이라 남아 있을 수 있는 권한 허용을 지우지 못했습니다. 파일을 다시 읽을 수 있게 되면 해당 허용이 계속 적용될 수 있습니다.',
     pluginsDeletedPermissionsNotCleared: '플러그인 {plugins}이(가) 삭제되었지만 권한 기록 파일이 손상되었거나 더 새로운 버전의 파일이라 남아 있을 수 있는 권한 허용을 지우지 못했습니다. 파일을 다시 읽을 수 있게 되면 해당 허용이 계속 적용될 수 있습니다.',
     startFailed: '시작에 실패했습니다',
-    autoStartEnabled: '자동 시작을 켰습니다',
-    autoStartDisabled: '자동 시작을 껐습니다',
     autoStartUpdateFailed: '자동 시작 설정을 업데이트하지 못했습니다',
     stopFailed: '정지에 실패했습니다',
     reloadFailed: '리로드에 실패했습니다',
@@ -1436,11 +1429,11 @@ export default {
       },
       pluginDetail: {
         title: '플러그인 상세',
-        body: '상세 페이지에서는 메타 정보, 엔트리, 성능, 설정, 로그를 확인할 수 있어.'
+        body: '패널이 있는 플러그인은 실행 중이면 패널부터 보여. 소개, 설정, 권한은 "상세"에 있어.'
       },
       pluginDetailActions: {
         title: '상세 페이지 작업',
-        body: '오른쪽 위 작업은 현재 플러그인에 대한 빠른 작업이야.'
+        body: '오른쪽 위의 크게 보기, 스위치, "더 보기"는 모두 이 플러그인 거야.'
       },
       runs: {
         title: '실행 기록',

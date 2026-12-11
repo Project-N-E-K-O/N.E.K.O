@@ -1168,3 +1168,117 @@ def test_get_legacy_import_metadata_returns_detached_copy_without_full_doc_deepc
     info["plugins"] = 999
     _, info2 = store.get_legacy_import_metadata()
     assert info2 == {"status": "imported", "plugins": 2, "skipped": 0}
+
+
+def test_runtime_policy_path_override_treats_explicit_default_exec_root_as_default_scope(
+    monkeypatch, tmp_path: Path
+):
+    """Explicit default PLUGIN_CONFIG_ROOT under NEKO_PLUGIN_RUNTIME_POLICY_PATH matches omitted scope."""
+    from utils.plugin_host_state import (
+        DEFAULT_EXEC_ROOT_SCOPE,
+        compute_exec_root_scope,
+        resolve_env_host_state_override,
+        resolve_host_state_location_for_root,
+    )
+
+    data_root = tmp_path / "data"
+    state_root = data_root / "state"
+    default_exec_root = data_root / ".neko-plugin-installations" / "plugins"
+    custom_exec_root = tmp_path / "custom_plugins_root"
+    policy_override = tmp_path / "override_runtime_policy.json"
+
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(data_root))
+    monkeypatch.setenv("NEKO_PLUGIN_RUNTIME_POLICY_PATH", str(policy_override))
+    monkeypatch.delenv("NEKO_PLUGIN_HOST_STATE_PATH", raising=False)
+    monkeypatch.delenv("NEKO_PLUGIN_INSTALL_LOCK_PATH", raising=False)
+
+    # 1. Omitted PLUGIN_CONFIG_ROOT -> default scope.
+    monkeypatch.delenv("PLUGIN_CONFIG_ROOT", raising=False)
+    loc_omitted = resolve_host_state_location_for_root(data_root, honor_env_overrides=True)
+    path_omitted, scope_omitted = hss.resolve_host_state_location(state_root=state_root)
+    assert loc_omitted.exec_root_scope == DEFAULT_EXEC_ROOT_SCOPE
+    assert scope_omitted == DEFAULT_EXEC_ROOT_SCOPE
+    assert path_omitted == policy_override.resolve()
+
+    # 2. Explicit PLUGIN_CONFIG_ROOT pointing at the default exec root -> STILL default scope!
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(default_exec_root))
+    loc_explicit_default = resolve_host_state_location_for_root(data_root, honor_env_overrides=True)
+    path_explicit_default, scope_explicit_default = hss.resolve_host_state_location(
+        state_root=state_root
+    )
+    direct_override = resolve_env_host_state_override()
+    assert loc_explicit_default.exec_root_scope == DEFAULT_EXEC_ROOT_SCOPE
+    assert scope_explicit_default == DEFAULT_EXEC_ROOT_SCOPE
+    assert path_explicit_default == policy_override.resolve()
+    assert direct_override is not None
+    assert direct_override[1] == DEFAULT_EXEC_ROOT_SCOPE
+
+    # 3. Genuine custom PLUGIN_CONFIG_ROOT -> retains hashed custom scope!
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(custom_exec_root))
+    expected_custom_scope = compute_exec_root_scope(custom_exec_root)
+    loc_custom = resolve_host_state_location_for_root(data_root, honor_env_overrides=True)
+    _, scope_custom = hss.resolve_host_state_location(state_root=state_root)
+    assert loc_custom.exec_root_scope == expected_custom_scope
+    assert scope_custom == expected_custom_scope
+
+    # 4. Broken SDK plugins dir (e.g. symlink loop raising RuntimeError from get_plugin_state_root)
+    #    must not block explicit NEKO_PLUGIN_HOST_STATE_PATH + PLUGIN_CONFIG_ROOT resolution.
+    import plugin.settings as plugin_settings_mod
+
+    monkeypatch.setattr(
+        plugin_settings_mod,
+        "get_plugin_state_root",
+        lambda: (_ for _ in ()).throw(RuntimeError("Symlink loop")),
+    )
+    explicit_state = tmp_path / "explicit_host_state.json"
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(explicit_state))
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(default_exec_root))
+    p_sym, s_sym = hss.resolve_host_state_location()
+    assert p_sym == explicit_state.resolve()
+    assert s_sym == DEFAULT_EXEC_ROOT_SCOPE
+
+    # 5. Dynamic storage_policy.json switch invalidates cached scope on HostStateStore even
+    #    when NEKO_PLUGIN_HOST_STATE_PATH is fixed and NEKO_STORAGE_SELECTED_ROOT is unset.
+    anchor_root = tmp_path / "anchor"
+    root_a = tmp_path / "data_a"
+    root_b = tmp_path / "data_b"
+    policy_file = anchor_root / "state" / "storage_policy.json"
+    policy_file.parent.mkdir(parents=True, exist_ok=True)
+    policy_file.write_text(json.dumps({"selected_root": str(root_a)}), encoding="utf-8")
+
+    monkeypatch.delenv("NEKO_STORAGE_SELECTED_ROOT", raising=False)
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(anchor_root))
+    exec_a = root_a / ".neko-plugin-installations" / "plugins"
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_a))
+
+    store_dyn = HostStateStore()
+    assert store_dyn.path == explicit_state.resolve()
+    assert store_dyn.exec_root_scope == DEFAULT_EXEC_ROOT_SCOPE
+
+    # Switch storage_policy.json to root_b (with distinct file length/mtime) -> exec_a is now custom!
+    policy_file.write_text(
+        json.dumps({"selected_root": str(root_b), "switched": True}),
+        encoding="utf-8",
+    )
+    assert store_dyn.exec_root_scope == compute_exec_root_scope(exec_a)
+
+    # 6. Unresolvable explicit state_root (e.g. symlink loop raising RuntimeError) must not
+    #    block explicit NEKO_PLUGIN_HOST_STATE_PATH + PLUGIN_CONFIG_ROOT resolution.
+    resolve_hits = {"n": 0}
+    orig_path_resolve = Path.resolve
+    target_state_str = str(state_root)
+
+    def _failing_state_root_resolve(self: Path, strict: bool = False) -> Path:
+        if str(self) == target_state_str:
+            resolve_hits["n"] += 1
+            raise RuntimeError("Symlink loop in explicit state_root")
+        return orig_path_resolve(self, strict=strict)
+
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(data_root))
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(default_exec_root))
+    with monkeypatch.context() as mp_res:
+        mp_res.setattr(Path, "resolve", _failing_state_root_resolve)
+        p_broken, s_broken = hss.resolve_host_state_location(state_root=state_root)
+    assert resolve_hits["n"] >= 1
+    assert p_broken == explicit_state.resolve()
+    assert s_broken == DEFAULT_EXEC_ROOT_SCOPE

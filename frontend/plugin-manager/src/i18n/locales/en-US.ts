@@ -82,6 +82,7 @@ export default {
     installed: 'Installed',
     marketTab: 'Market',
     privacyTab: 'Permissions overview',
+    diagnoseTitle: 'Plugin diagnosis',
     powerOn: 'On',
     powerOff: 'Off',
     powerUnread: 'No answer',
@@ -92,6 +93,8 @@ export default {
     pluginsStatusFailed: '{count} installed, {running} running, {failed} stopped by an error',
     pluginsHaveUpdates: 'updates available',
     knowledgeStatus: 'What she can look things up in while you chat',
+    settingsCommon: 'Common',
+    settingsAdvanced: 'Advanced',
     settingsStatus: 'How familiars and plugins go about their work',
     developerStatus: 'Pages for writing plugins and tracking down problems',
   },
@@ -627,15 +630,11 @@ export default {
     quickOpenLogs: 'View server logs'
   },
   mirrorSource: {
-    title: 'Mirror Source',
-    description: 'Choose how plugin packages, tools, and dependencies are downloaded',
-    close: 'Close mirror source',
     sourceMode: 'Download source',
     direct: 'GitHub Direct',
     modeDirect: 'Direct to official sources (GitHub / PyPI)',
     auto: 'Automatic sources and parallel download',
     specified: 'Choose mirrors',
-    source: 'Source',
     autoPending: 'Routes are selected per package and adjusted during download',
     githubSource: 'GitHub proxy',
     pypiSource: 'PyPI mirror (plugin dependencies)',
@@ -769,10 +768,6 @@ export default {
     disabled: 'Disabled',
     autoStart: 'Auto Start',
     manualStart: 'Manual Start',
-    autoStartHint: 'Start automatically when N.E.K.O launches. Starting or stopping manually does not change this.',
-    autoStartDisabledHint: 'This plugin is disabled. Turning on auto-start will also enable it for the next launch, without starting it now.',
-    autoStartBlockedHint: 'The preference is on, but this plugin is disabled or awaiting approval and will not start at launch. Turn off and on again to enable and approve auto-start.',
-    autoStartUnsupportedProject: 'Workbench projects never start automatically. Start them manually.',
     fetchFailed: 'Failed to fetch plugins',
     pluginType: 'Type',
     pluginTypeNormal: 'Plugin',
@@ -1296,8 +1291,6 @@ export default {
     pluginDeletedPermissionsNotCleared: 'Plugin {plugin} was deleted, but the permission records file is damaged or from a newer version, so any permission grants it had could not be cleared. If the file becomes readable again, they may still apply.',
     pluginsDeletedPermissionsNotCleared: 'Plugins {plugins} were deleted, but the permission records file is damaged or from a newer version, so any permission grants they had could not be cleared. If the file becomes readable again, they may still apply.',
     startFailed: 'Failed to start',
-    autoStartEnabled: 'Auto start enabled',
-    autoStartDisabled: 'Auto start disabled',
     autoStartUpdateFailed: 'Failed to update auto start',
     stopFailed: 'Failed to stop',
     reloadFailed: 'Failed to reload',
@@ -1436,11 +1429,11 @@ export default {
       },
       pluginDetail: {
         title: 'Plugin Details',
-        body: 'The detail page contains metadata, entries, metrics, configuration, and logs for one plugin.'
+        body: 'A running plugin with a panel opens on it; its introduction, settings and permissions are under Details.'
       },
       pluginDetailActions: {
         title: 'Detail Actions',
-        body: 'The top-right actions apply to the current plugin after you have checked its details.'
+        body: 'Top right: Enlarge, the switch and More, all for this plugin.'
       },
       runs: {
         title: 'Runs',

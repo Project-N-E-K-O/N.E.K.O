@@ -66,6 +66,10 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-11-chara-card-stellar-overhaul",
+        "2026-11-29-memory-browser",
+        "2026-12-11-console-settings-places",
+        "2026-12-11-memory-browser-takeover",
         "2026-12-10-live2d-params-emotion-mgrs-merge",
         "2026-12-10-live2d-params-main-merge",
         "2026-12-10-stellar-emotion-mgrs-main-merge",
@@ -855,7 +859,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "626a85fcb7db5096f17c680032b0c06489d88476551513afbf4d5896db3e9f87"
+LOCALE_KEY_SIGNATURE = "79ede282c076576a996b1b7e758bbe3f4970b69ccf3b6b74f2dfae66630ffbd9"
 
 
 _BUMP_INSTRUCTIONS = (

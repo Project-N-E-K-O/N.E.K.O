@@ -37,6 +37,9 @@ export const ICONS = {
   build: ['M14.5 5.5 18.5 9.5M13 7l4 4-8.5 8.5H4.5v-4L13 7Z'],
   action: ['M13 3.5 5.5 13.5H12l-1 7 7.5-10H12l1-7Z'],
   filter: ['M4.5 6h15M7.5 12h9M10.5 18h3'],
+  power: ['M12 4v8', 'M7.2 6.8a7.5 7.5 0 1 0 9.6 0'],
+  export: ['M12 4v10.5M7.5 8.5 12 4l4.5 4.5', 'M4.5 14v3A2.5 2.5 0 0 0 7 19.5h10a2.5 2.5 0 0 0 2.5-2.5v-3'],
+  expand: ['M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5 13.5 10.5M4.5 19.5l6-6'],
 } as const
 
 export type ConsoleIconName = keyof typeof ICONS

@@ -49,7 +49,7 @@ describe('the Installed tab’s shared state', () => {
 
   it('starts each visit clean, also when the last page is still fading out', () => {
     claimInstalledView()
-    Object.assign(installedView, { query: 'mail', filter: 'error', drawer: 'mirror', importOpen: true, failed: true, warning: 'partly' })
+    Object.assign(installedView, { query: 'mail', filter: 'error', drawer: 'packages', importOpen: true, failed: true, warning: 'partly' })
     // Back on the tab before the last page went: a second page comes while the first fades out.
     claimInstalledView()
     expect(installedView).toMatchObject({ query: '', filter: 'all', drawer: null, importOpen: false, failed: false, warning: '' })

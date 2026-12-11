@@ -82,6 +82,7 @@ export default {
     installed: 'インストール済み',
     marketTab: 'マーケット',
     privacyTab: '権限の一覧',
+    diagnoseTitle: 'プラグイン診断',
     powerOn: 'オン',
     powerOff: 'オフ',
     powerUnread: '応答なし',
@@ -92,6 +93,8 @@ export default {
     pluginsStatusFailed: '{count} 個インストール済み、{running} 個が実行中、{failed} 個がエラーで停止',
     pluginsHaveUpdates: '更新があります',
     knowledgeStatus: '会話中に彼女が調べられる資料',
+    settingsCommon: 'よく使う設定',
+    settingsAdvanced: '詳細設定',
     settingsStatus: '使い魔とプラグインの働き方',
     developerStatus: 'プラグイン作りと問題の調査に使うページ',
   },
@@ -627,15 +630,11 @@ export default {
     quickOpenLogs: 'サーバーログを見る'
   },
   mirrorSource: {
-    title: 'ミラーソース',
-    description: 'プラグインやツール、依存関係のダウンロード経路を選択',
-    close: 'ミラーソースを閉じる',
     sourceMode: 'ダウンロード元',
     direct: 'GitHub 直結',
     modeDirect: '公式に直結（GitHub / PyPI）',
     auto: '自動選択と並列ダウンロード',
     specified: 'ミラーを指定',
-    source: 'ミラーソース',
     autoPending: 'インストール時に最適な経路を選び、ダウンロード中も調整します',
     githubSource: 'GitHub プロキシ',
     pypiSource: 'PyPI ミラー（プラグインの依存関係）',
@@ -769,10 +768,6 @@ export default {
     disabled: '無効',
     autoStart: '自動起動',
     manualStart: '手動起動',
-    autoStartHint: 'N.E.K.O の起動時にこのプラグインを自動で起動します。手動で起動・停止してもこの設定は変わりません。',
-    autoStartDisabledHint: 'このプラグインは無効です。自動起動をオンにすると次回起動時に実行できるよう有効化されますが、今すぐ起動することはありません。',
-    autoStartBlockedHint: '設定はオンですが、プラグインが無効または承認待ちのため、次回は自動起動しません。オフにしてからオンにすると、有効化と自動起動の承認が行われます。',
-    autoStartUnsupportedProject: 'ワークベンチのプロジェクトは自動起動されません。手動で起動してください。',
     fetchFailed: 'プラグイン一覧の取得に失敗しました',
     pluginType: 'タイプ',
     pluginTypeNormal: 'プラグイン',
@@ -1296,8 +1291,6 @@ export default {
     pluginDeletedPermissionsNotCleared: 'プラグイン {plugin} は削除されましたが、権限記録ファイルが破損しているか新しいバージョンのものであるため、残っている可能性のある許可を消去できませんでした。ファイルが再び読み取れるようになると、それらの許可が有効なままになる可能性があります。',
     pluginsDeletedPermissionsNotCleared: 'プラグイン {plugins} は削除されましたが、権限記録ファイルが破損しているか新しいバージョンのものであるため、残っている可能性のある許可を消去できませんでした。ファイルが再び読み取れるようになると、それらの許可が有効なままになる可能性があります。',
     startFailed: '起動に失敗しました',
-    autoStartEnabled: '自動起動を有効にしました',
-    autoStartDisabled: '自動起動を無効にしました',
     autoStartUpdateFailed: '自動起動の設定を更新できませんでした',
     stopFailed: '停止に失敗しました',
     reloadFailed: 'リロードに失敗しました',
@@ -1436,11 +1429,11 @@ export default {
       },
       pluginDetail: {
         title: 'プラグイン詳細',
-        body: '詳細ページではメタ情報、エントリー、性能、設定、ログを確認できるよ。'
+        body: 'パネルのあるプラグインは、動いていればまずパネルが開くよ。紹介、設定、権限は「詳細」にあるよ。'
       },
       pluginDetailActions: {
         title: '詳細ページの操作',
-        body: '右上の操作は現在のプラグインに対するショートカットだよ。'
+        body: '右上は拡大表示、オン・オフ、「その他」。どれもこのプラグイン用だよ。'
       },
       runs: {
         title: '実行記録',

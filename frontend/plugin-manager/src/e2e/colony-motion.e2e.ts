@@ -2,7 +2,8 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { join } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
-import { bodyPoint, colonyReady } from './colony-review-helpers'
+import { bodyPoint, colonyReady, quietColony } from './colony-review-helpers'
+import { installSettingsFixture } from './settings-fixture'
 
 const roles = ['boss', 'worker', 'scout', 'inspector', 'planner', 'general', 'messenger']
 const names = ['猫老大', '猫小弟', '侦察猫', '监工猫', '军师猫', '打工猫', '信使猫']
@@ -245,13 +246,16 @@ test('real pointer drags restore every profession and shadow, including an updat
     data.state = 'resolving'
     await page.goto(`${PREVIEW_ORIGIN}/ui/`)
     await colonyReady(page)
+    await quietColony(page)
     await expect(page.locator('.sprite')).toHaveCount(14)
     for (const role of roles)
       for (const clone of [false, true]) {
         const id = role + (clone ? '-shadow' : '')
         const cat = page.locator(`[data-cat="${id}"]`),
           f = cat.locator('.sprite')
-        await cat.scrollIntoViewIfNeeded()
+        // Scroll directly without waiting for Playwright's stability check, which would otherwise
+        // stall ~5s per leader familiar while the previous drop's heavy regroup spring settles.
+        await cat.evaluate((el) => el.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
         const { x, y } = await bodyPoint(page, id)
         await page.mouse.move(x, y)
         await page.mouse.down()
@@ -268,7 +272,7 @@ test('real pointer drags restore every profession and shadow, including an updat
   }
   const cat = page.locator('[data-cat="planner-shadow"]'),
     f = cat.locator('.sprite')
-  await cat.scrollIntoViewIfNeeded()
+  await cat.evaluate((el) => el.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
   const at = await bodyPoint(page, 'planner-shadow')
   await page.mouse.move(at.x, at.y)
   await page.mouse.down()
@@ -564,6 +568,8 @@ test('pending list cards, space member cards and role settings share the formal 
       },
     })
   )
+  // The role models are one of the cards of the settings now: the others beside it are answered too.
+  await installSettingsFixture(page)
   await page.route('**/console/role-models*', (route) =>
     route.fulfill({
       json: {

@@ -139,9 +139,8 @@ describe('RemoteUnlockCard', () => {
       await vi.advanceTimersByTimeAsync(1500)
       await flush()
       expect(api.getMessengerRemoteUnlocks).toHaveBeenCalledTimes(2)
-      expect(root.querySelector('[data-testid="remote-unlock-status-package_management"]')?.textContent).toContain(
-        words.remoteUnlock.statusDesktopOnly,
-      )
+      // Shut again (this computer only), like all the others: nothing more is said of it.
+      expect(root.querySelector('[data-testid="remote-unlock-status-package_management"]')).toBeNull()
     } finally {
       vi.useRealTimers()
     }

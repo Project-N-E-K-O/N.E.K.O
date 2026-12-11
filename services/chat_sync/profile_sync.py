@@ -103,7 +103,7 @@ def export_profile(name: str, raw: dict) -> dict:
             result.append({"key": key, "value": _field_text(payload[key])})
         return result
 
-    ordinary = {key: value for key, value in raw.items() if key != "昵称"}
+    ordinary = {key: value for key, value in raw.items() if key not in ("昵称", "share_user_profile")}
     order = get_reserved(raw, "field_order", default=[])
     override = get_reserved(raw, "persona_override", default=None)
     persona = None
@@ -440,10 +440,12 @@ class DesktopProfileAdapter:
             previous_raw = raw
             raw = copy.deepcopy(raw)
             for key in list(raw):
-                if not key.startswith("_") and key not in RESERVED_PROFILE_FIELD_KEYS and key != "档案名":
+                if not key.startswith("_") and key not in RESERVED_PROFILE_FIELD_KEYS and key not in ("档案名", "share_user_profile"):
                     raw.pop(key)
             for field in target["fields"]:
                 key, value = field["key"], field["value"]
+                if key == "share_user_profile":
+                    continue
                 # Preserve existing legacy scalar types when their canonical
                 # spelling already matches, avoiding unrelated local rewrites.
                 previous = previous_raw.get(key)
@@ -539,7 +541,9 @@ class DesktopProfileAdapter:
             for key in list(raw):
                 if not key.startswith("_"):
                     raw.pop(key)
-            raw.update({field["key"]: field["value"] for field in profile["fields"]})
+            raw.update({field["key"]: field["value"] for field in profile["fields"] if field["key"] != "share_user_profile"})
+            # Block sharing for an imported role until its own server receipt arrives.
+            set_reserved(raw, "profile_sharing_receipt", {"awaitingFirstRead": True})
             raw["昵称"] = profile["nickname"]
             set_reserved(raw, "character_uid", uid)
             ensure_catgirl_character_id(raw)
@@ -550,7 +554,7 @@ class DesktopProfileAdapter:
                 set_reserved(raw, "persona_prompt_version", detected_base_version)
             else:
                 delete_reserved(raw, "persona_prompt_version")
-            set_reserved(raw, "field_order", [field["key"] for field in profile["fields"]] + ["昵称"])
+            set_reserved(raw, "field_order", [field["key"] for field in profile["fields"] if field["key"] != "share_user_profile"] + ["昵称"])
             if profile["persona"] is not None:
                 persona = profile["persona"]
                 set_reserved(raw, "persona_override", {
