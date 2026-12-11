@@ -305,7 +305,7 @@ class TestRequestyResolution:
             'summary': 'google/gemini-3.5-flash-lite',
             'emotion': 'google/gemini-3.5-flash-lite',
             'vision': 'google/gemini-3.5-flash-lite',
-            'agent': 'google/gemini-3.8-flash',
+            'agent': 'google/gemini-4-hydrogen',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == requesty_key, task
@@ -386,7 +386,7 @@ class TestOpperResolution:
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == opper_key, task
             assert resolved['base_url'] == 'https://api.opper.ai/v3/compat', task
-            assert resolved['model'] == 'gpt-5.4-mini', task
+            assert resolved['model'] == ('gpt-6.1-terra' if task == 'agent' else 'gpt-6-luna'), task
             assert resolved['provider_type'] == 'openai_compatible', task
 
     @pytest.mark.unit
@@ -476,11 +476,11 @@ class TestAtlasCloudResolution:
         )
         assert cfg['AGENT_MODEL_API_KEY'] == atlascloud_key
         for task, model in {
-            'conversation': 'google/gemini-3.1-flash-lite',
+            'conversation': 'google/gemini-3.5-flash-lite',
             'summary': 'deepseek-ai/deepseek-v4-flash',
             'emotion': 'google/gemini-3.5-flash-lite',
-            'vision': 'google/gemini-3.1-flash-lite',
-            'agent': 'google/gemini-3-flash-preview',
+            'vision': 'google/gemini-3.5-flash-lite',
+            'agent': 'google/gemini-4-hydrogen',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == atlascloud_key, task
@@ -537,12 +537,12 @@ class TestCheaperInferenceResolution:
         assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
         assert cfg['AGENT_MODEL_API_KEY'] == ci_key
         for task, model in {
-            'conversation': 'gpt-5.6-luna',
-            'memory': 'gpt-5.6-luna',
-            'recognition': 'gpt-5.6-luna',
-            'decision': 'gpt-5.6-luna',
-            'vision': 'gpt-5.6-luna',
-            'agent': 'gpt-5.6-terra',
+            'conversation': 'gpt-6-luna',
+            'memory': 'gpt-6-luna',
+            'recognition': 'gpt-6-luna',
+            'decision': 'gpt-6-luna',
+            'vision': 'gpt-6-luna',
+            'agent': 'gpt-6.1-terra',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == ci_key, task
@@ -573,11 +573,11 @@ class TestMartLLMResolution:
         assert cfg['AGENT_MODEL_API_KEY'] == martllm_key
         for task, model in {
             'conversation': 'google/gemini-3.1-flash-lite',
-            'memory': 'deepseek/deepseek-v4-flash',
+            'memory': 'deepseek/deepseek-v4.1-flash',
             'recognition': 'google/gemini-3.5-flash-lite',
-            'decision': 'deepseek/deepseek-v4-flash',
+            'decision': 'deepseek/deepseek-v4.1-flash',
             'vision': 'google/gemini-3.1-flash-lite',
-            'agent': 'google/gemini-3-flash-preview',
+            'agent': 'google/gemini-4-hydrogen',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == martllm_key, task
@@ -607,12 +607,12 @@ class TestWorldRouterResolution:
         assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
         assert cfg['AGENT_MODEL_API_KEY'] == wr_key
         for task, model in {
-            'conversation': 'claude-sonnet-4-6:value-lite',
+            'conversation': 'claude-sonnet-5-5:value-lite',
             'memory': 'deepseek-v4-flash',
             'recognition': 'deepseek-v4-flash',
             'decision': 'deepseek-v4-flash',
-            'vision': 'claude-sonnet-4-6:value-lite',
-            'agent': 'claude-sonnet-4-6:value-lite',
+            'vision': 'claude-sonnet-5-5:value-lite',
+            'agent': 'claude-sonnet-5-5:value-lite',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == wr_key, task

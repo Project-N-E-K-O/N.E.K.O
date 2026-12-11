@@ -390,7 +390,7 @@ ASR_PROVIDER_REGISTRY: dict[str, AsrProviderMeta] = {
             mode="request",
             max_segment_ms=27_000,
             request_timeout_ms=35_000,
-            model="gemini-3.1-flash-lite",
+            model="gemini-3.5-flash-lite",
         ),
     ),
     "soniox": AsrProviderMeta(

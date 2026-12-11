@@ -1711,7 +1711,7 @@
         "pleaseEnterApiKey": "APIキーを入力してください",
         "coreApiKeyPlaceholder": "APIキーを入力",
         "baseUrlExamplePlaceholder": "例: https://api.openai.com/v1",
-        "modelExamplePlaceholder": "例: gpt-3.5-turbo, qwen-turbo",
+        "modelExamplePlaceholder": "例: gpt-6-luna, qwen3.8-flash",
         "conversationApiKeyPlaceholder": "任意、ローカルプロバイダーは空欄可",
         "realtimeWsUrlExamplePlaceholder": "例: wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "例: qwen-realtime-plus",

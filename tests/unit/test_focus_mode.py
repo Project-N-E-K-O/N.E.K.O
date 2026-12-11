@@ -550,6 +550,12 @@ def test_focus_extra_body_provider_dialects():
     # Opus 5.5 / Fable 5.1 accept only adaptive; explicit thinking produces 400, so neither register nor send it
     assert get_extra_body("claude-opus-5-5") == {}
     assert get_extra_body("claude-fable-5-1") == {}
+    # OpenAI takes tools on Chat Completions only with effort none, and Focus turns carry tools
+    for model in ("gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-luna", "gpt-5.6-terra"):
+        assert get_extra_body(model) == {"reasoning_effort": "none"}
+        assert focus_extra_body(model) == {"reasoning_effort": "none"}
+    # Gemini 4 rejects minimal and none
+    assert get_extra_body("gemini-4-hydrogen")["extra_body"]["google"]["thinking_config"]["thinking_level"] == "low"
     # MiniMax reasoning_split is not an on/off knob → preserved, not flipped
     assert focus_extra_body("MiniMax-M2.5") == EXTRA_BODY_MINIMAX
     # non-thinking provider extra (step web_search) preserved on a focus turn
@@ -579,6 +585,7 @@ def test_step_reasoning_effort_stays_low():
     )
 
     for model in (
+        "step-5",
         "step-5-preview",
         "step-3.7-flash",
         "step-3.5-flash",
