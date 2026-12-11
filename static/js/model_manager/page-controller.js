@@ -7389,11 +7389,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }));
             }
 
-            // Expressions: Overwrite with all available expression files for preview purposes.
-            modelConfig.FileReferences.Expressions = currentModelFiles.expression_files.map(file => ({
-                Name: file.split('/').pop().replace('.exp3.json', ''),  // 从路径中提取文件名作为名称
-                File: file  // 直接使用API返回的完整路径
+            // Keep the preview button's filename-based SDK bindings alongside the author's Workshop names.
+            const workshop = Live2DManager.workshopModelFilesUrl(modelJsonUrl);
+            const declared = modelConfig.FileReferences.Expressions;
+            const previews = currentModelFiles.expression_files.map(file => ({
+                Name: file.split('/').pop().replace('.exp3.json', ''),
+                File: workshop ? Live2DManager.workshopExpressionFile(file) : file
             }));
+            modelConfig.FileReferences.Expressions = workshop && Array.isArray(declared) ? previews.concat(declared) : previews;
 
             // 5. Load preferences
             const preferences = await window.live2dManager.loadUserPreferences();

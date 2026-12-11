@@ -687,6 +687,92 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
                 const manager = window.live2dManager.getCurrentModel().internalModel.motionManager.expressionManager;
                 return Boolean(await manager.loadExpression(manager.getExpressionIndex('happy_happy')));
             }""")
+            mapping['expressions']['常驻'] = ['EXP_01.EXP3.JSON']
+            assert page.request.post(mapping_url, params={'entry': entry}, data=mapping).ok
+            page.evaluate('window.live2dManager.syncEmotionMappingWithServer()')
+            page.evaluate('window.live2dManager.setupPersistentExpressions()')
+            resident = json.loads(((item / entry).parent / 'expressions/exp_01.exp3.json').read_text())['Parameters']
+            assert resident in page.evaluate('Object.values(window.live2dManager.persistentExpressionParamsByName)')
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('scenario', ['home-touch', 'manager-touch', 'native'])
+def test_workshop_expression_bindings_on_first_load(full_manager_app, tmp_path, monkeypatch, scenario):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    model_dir = item / 'Nested'
+    shutil.copytree(ROOT / 'static/mao_pro', model_dir)
+    entry = 'Nested/mao_pro.model3.json'
+    config = json.loads((item / entry).read_text())
+    config.pop('EmotionMapping', None)
+    direct_ref = 'unused/%2e%2e/../Shared/mixed.exp3.json'
+    expression = {'Type': 'Live2D Expression', 'Parameters': [{'Id': 'ParamCheek', 'Value': 0.73, 'Blend': 'Add'}]}
+    for file in ['../Shared/mixed.exp3.json', 'expressions/loose.exp3.json', 'expressions/开心.exp3.json']:
+        path = model_dir / file
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(expression))
+    # Both URLs succeed, so a wrong native selection would silently display different parameters.
+    native_file = model_dir / 'unused/Shared/mixed.exp3.json'
+    native_file.parent.mkdir(parents=True)
+    shutil.copyfile(model_dir / 'expressions/exp_02.exp3.json', native_file)
+    config['FileReferences']['Expressions'] += [
+        {'Name': 'happy_custom', 'File': direct_ref},
+        {'Name': 'loose', 'File': 'expressions/exp_02.exp3.json'},
+        {'Name': 'joy', 'File': 'expressions/开心.exp3.json'},
+        {'Name': 'joy_开心', 'File': 'expressions/开心.exp3.json'},
+    ]
+    (item / entry).write_text(json.dumps(config))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='steam_workshop', asset_source_id='200')
+    reserved['avatar']['live2d']['model_path'] = entry
+    reserved['touch_set'] = {'Nested': {'default': {'motions': [], 'expressions': ['开心']}}}
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            route = '/model_manager' if scenario == 'manager-touch' else '/workshop-host'
+            page.goto(url + route + '?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+            if scenario.endswith('-touch'):
+                skip = page.locator('#neko-page-tutorial-skip-btn')
+                if skip.is_visible():
+                    skip.click()
+                page.evaluate('touchPage_open()')
+                select = page.locator('.touch-config-overlay [data-hit-area-id="default"][data-type="expression"]')
+                legacy = select.locator('input[value="开心"]')
+                assert legacy.count() == 1 and legacy.is_checked()
+                assert select.locator('input[value="loose"]').count() == 1
+                select.locator('.multiselect-header').click()
+                legacy.uncheck()
+                select.locator('input[value="joy_开心"]').check()
+                assert page.evaluate('saveTouchSetToServer()')
+                assert cfg.load_characters()['猫娘'][NAME]['_reserved']['touch_set']['Nested']['default']['expressions'] == ['joy_开心']
+                assert page.evaluate("window.live2dManager._playTouchSetAnimation('default')")
+                assert page.evaluate("""() => {
+                    const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                    return sdk.currentExpression === sdk.expressions[sdk.getExpressionIndex('joy_开心')];
+                }""")
+            else:
+                for file in [direct_ref, 'expressions/loose.exp3.json']:
+                    assert page.evaluate("file => window.live2dManager.playExpression('happy', file)", file)
+                    assert page.evaluate("window.live2dManager._manualExpressionParams") == expression['Parameters']
+                assert page.evaluate("window.live2dManager.emotionMapping.expressions.joy") == ['expressions/开心.exp3.json']
+                assert page.evaluate("window.live2dManager.playExpression('joy')")
+                assert page.evaluate("""() => {
+                    const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                    return sdk.currentExpression === sdk.expressions[sdk.getExpressionIndex('joy_开心')];
+                }""")
         finally:
             browser.close()
 

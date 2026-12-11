@@ -2477,12 +2477,15 @@ function workshopEntryApiUrl(modelPath, resource) {
 }
 
 // The listing returns local files as filesystem names and shared files as relative URLs.
-function workshopExpressionIndex(files, declared, modelUrl, groups) {
+Live2DManager.workshopExpressionFile = file =>
+    file.startsWith('../') ? file : file.split('/').map(encodeURIComponent).join('/');
+
+function workshopExpressionIndex(files, settings, modelUrl, groups) {
     const base = new URL(modelUrl, window.location.href);
-    const keyFor = file => {
+    const keyFor = (file, native = false) => {
         if (typeof file !== 'string' || !file) return null;
         try {
-            const url = new URL(file, base);
+            const url = native ? new URL(settings.resolveURL(file), document.baseURI) : new URL(file, base);
             if (url.origin !== base.origin || url.search || url.hash) return null;
             return decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25')).replace(/\/{2,}/g, '/');
         } catch { return null; }
@@ -2494,7 +2497,7 @@ function workshopExpressionIndex(files, declared, modelUrl, groups) {
     const rememberLegacy = (key, resource) => legacyPaths.set(key, legacyPaths.has(key) ? null : resource);
     const previews = [];
     for (const file of files) {
-        const path = file.startsWith('../') ? file : file.split('/').map(encodeURIComponent).join('/');
+        const path = Live2DManager.workshopExpressionFile(file);
         const key = keyFor(path);
         if (key === null || byPath.has(key)) continue;
         const basename = key.split('/').pop();
@@ -2506,11 +2509,25 @@ function workshopExpressionIndex(files, declared, modelUrl, groups) {
         rememberLegacy(basename.toLowerCase(), resource);
     }
     const groupNames = Object.keys(groups || {}).sort((a, b) => b.length - a.length);
-    for (const record of Array.isArray(declared) ? declared : []) {
+    const displayNames = new Set(previews.map(record => record.Name));
+    const nativeNames = new Set();
+    for (const record of Array.isArray(settings.expressions) ? settings.expressions : []) {
         if (typeof record?.Name !== 'string' || !record.Name) continue;
-        const resource = byPath.get(keyFor(record.File));
-        if (resource) resource.declared.push({
-            name: record.Name, file: record.File, group: groupNames.find(group => record.Name.startsWith(group + '_'))
+        // Cubism selects the first native definition with a given name.
+        const first = !nativeNames.has(record.Name);
+        nativeNames.add(record.Name);
+        const key = keyFor(record.File);
+        const resource = byPath.get(key);
+        if (!resource) continue;
+        if (!displayNames.has(record.Name)) {
+            previews.push({ Name: record.Name, File: resource.preview.File });
+            displayNames.add(record.Name);
+        }
+        // PIXI resolves literal parents before Chromium handles encoded dot segments.
+        // A declaration can point at a different existing file through the native loader.
+        resource.declared.push({
+            name: record.Name, file: record.File, native: first && keyFor(record.File, true) === key,
+            group: groupNames.find(group => record.Name.startsWith(group + '_')) ?? (record.Name.includes('_') ? record.Name.split('_')[0] : 'neutral')
         });
     }
     function resourceFor(file) {
@@ -2522,14 +2539,14 @@ function workshopExpressionIndex(files, declared, modelUrl, groups) {
     return {
         previews,
         has: file => !!resourceFor(file),
-        lookup(file, emotion) {
+        lookup(file, emotion, preferredName) {
             const resource = resourceFor(file);
             if (!resource) return null;
             const records = resource.declared;
             const group = emotion ? records.filter(r => r.group === emotion) : [];
             const candidates = group.length ? group : records;
-            const record = candidates.find(r => r.file === file) || candidates[0];
-            return { name: record?.name || resource.preview.Name, file: resource.preview.File };
+            const record = records.find(r => r.name === preferredName) || candidates.find(r => r.file === file) || candidates[0];
+            return { name: record?.native ? record.name : null, file: resource.preview.File };
         }
     };
 }
@@ -2738,9 +2755,10 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
                             if (!this.fileReferences) this.fileReferences = {};
                             if (workshopApiUrl) {
                                 this._workshopExpressionIndex = workshopExpressionIndex(
-                                    filesData.expression_files, this.fileReferences.Expressions, modelUrl, settings.EmotionMapping?.expressions
+                                    filesData.expression_files, model.internalModel.settings, modelUrl, settings.EmotionMapping?.expressions
                                 );
-                                this.fileReferences = { ...this.fileReferences, Expressions: this._workshopExpressionIndex.previews };
+                                // Touch setup, touch playback and theater all consume this same list.
+                                this.fileReferences.Expressions = this._workshopExpressionIndex.previews;
                             } else {
                                 this.fileReferences.Expressions = filesData.expression_files.map(file => ({
                                     Name: file.split('/').pop().replace('.exp3.json', ''),
@@ -2767,7 +2785,10 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             if (settings.EmotionMapping && (settings.EmotionMapping.expressions || settings.EmotionMapping.motions)) {
                 this.emotionMapping = settings.EmotionMapping;
             } else {
-                this.emotionMapping = this.deriveEmotionMappingFromFileRefs(this.fileReferences || {});
+                const declared = model.internalModel.settings.expressions;
+                const refs = this._workshopExpressionIndex && declared?.length
+                    ? { ...this.fileReferences, Expressions: declared } : this.fileReferences;
+                this.emotionMapping = this.deriveEmotionMappingFromFileRefs(refs || {});
             }
 
             // 用服务器验证过的表情文件集过滤 emotionMapping，剔除磁盘上不存在的条目
