@@ -2122,21 +2122,27 @@ class ExternalChannelAdapter:
         self._inflight_inbound += 1
         self._inbound_idle.clear()
         rate_reservation: list[tuple[deque[float], float]] = []
+        refund_rate = False
         try:
-            return await self._handle_inbound_inner(
+            result = await self._handle_inbound_inner(
                 from_plugin, payload, native_group_admission=native_group_admission,
                 rate_reservation=rate_reservation,
             )
+            refund_rate = not result.get("accepted") and result.get("reason") == "trust_store_unavailable"
+            return result
         except sqlite3.OperationalError:
-            # A transient ledger failure is not a completed ingress. Refund only
-            # this attempt's slot so retries cannot exhaust the channel quota.
-            for window, stamp in rate_reservation:
-                try:
-                    window.remove(stamp)
-                except ValueError:
-                    pass  # Another arrival may already have expired this slot.
+            refund_rate = True
             raise
         finally:
+            # Neither transient trust failure nor ledger failure completes ingress.
+            # Refund only this attempt; successful ingress and definitive denials
+            # still spend quota, including new arrivals during a retry.
+            if refund_rate:
+                for window, stamp in rate_reservation:
+                    try:
+                        window.remove(stamp)
+                    except ValueError:
+                        pass  # Another arrival may already have expired this slot.
             self._inflight_inbound -= 1
             if self._inflight_inbound <= 0:
                 self._inflight_inbound = 0

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from time import monotonic
 import sqlite3
 import logging
 from typing import Any, Callable
@@ -92,6 +93,8 @@ def normalize_message(message: dict[str, Any]) -> PlatformMessage | None:
 # newest on overload: never evict an accepted event or reorder a conversation.
 INBOUND_PENDING_LIMIT = 256
 INBOUND_CHAT_LIMIT = 32
+# Admission budget includes time queued behind another trust-blocked message.
+INBOUND_TRUST_RETRY_SECONDS = 180.0
 
 
 class BuiltinQQ:
@@ -331,12 +334,25 @@ class BuiltinQQ:
     async def _receive(self, connection: Any) -> None:
         conversations: dict[tuple[str, str], deque] = {}
         workers: set[asyncio.Task] = set()
+        expired = 0
 
         async def ingest(key, queue):
+            nonlocal expired
             delay = 1.0
             try:
                 while queue and self.enabled():
-                    payload = queue[0]
+                    payload, received_at = queue[0]
+                    remaining = INBOUND_TRUST_RETRY_SECONDS - (monotonic() - received_at)
+                    if remaining <= 0:
+                        self.last_inbound = "trust_retry_expired"
+                        self.invalid_fields = []
+                        expired += 1
+                        if expired == 1 or expired % 100 == 0:
+                            logger.warning("Built-in QQ trust retry expired; discarding stale event (count=%s)", expired)
+                        queue.popleft()
+                        self.inbound_pending -= 1
+                        delay = 1.0
+                        continue
                     try:
                         answer = await self._bridge_retry(self.bridge.handle_platform_inbound, QQ_SOURCE, payload)
                         self.last_inbound = str(answer.get("reason") or ("accepted" if answer.get("accepted") else "rejected"))
@@ -345,7 +361,8 @@ class BuiltinQQ:
                         if not answer.get("accepted") and answer.get("reason") == "trust_store_unavailable":
                             # No ledger admission yet: retain this head item and
                             # retry only this chat, without relying on QQ redelivery.
-                            await asyncio.sleep(delay)
+                            remaining = INBOUND_TRUST_RETRY_SECONDS - (monotonic() - received_at)
+                            await asyncio.sleep(max(0.0, min(delay, remaining)))
                             delay = min(30.0, delay * 2)
                             continue
                     except asyncio.CancelledError:
@@ -396,7 +413,7 @@ class BuiltinQQ:
                         worker = asyncio.create_task(ingest(key, queue))
                         workers.add(worker)
                         worker.add_done_callback(workers.discard)
-                    queue.append(payload)
+                    queue.append((payload, monotonic()))
                     self.inbound_pending += 1
                     self.received += 1
                 except asyncio.CancelledError:

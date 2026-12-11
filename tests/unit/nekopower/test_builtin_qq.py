@@ -1772,3 +1772,173 @@ async def test_real_trust_outage_retries_before_storage_and_replies_once(tmp_pat
             await asyncio.gather(worker, return_exceptions=True)
             assert service.inbound_pending == 0
             await service.close()
+
+
+@pytest.mark.parametrize("used_slots", [58, 59])
+async def test_real_trust_retry_refunds_only_uncommitted_rate_slots(
+    tmp_path, monkeypatch, qq_trust_pauses, used_slots,
+):
+    from config import nekopower_settings as settings
+    from tests.unit.nekopower.test_platform_owner_memory import setup
+
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        await adapter.delete_channel_policy(PLATFORM, "owner")
+        monkeypatch.setattr(settings, "MESSENGER_RATE_LIMIT_PER_MIN", 60)
+        monkeypatch.setattr(adapter, "_retry_base_delay", 0)
+        monkeypatch.setattr(adapter, "_clock", lambda: 1000.0)
+        kick = Mock()
+        monkeypatch.setattr(adapter, "_kick_channel", kick)
+        core = AsyncMock()
+        adapter._owner_core_turn = core
+        window = adapter._rate_windows[f"{PLATFORM}:owner"]
+        window.extend([990.0] * used_slots)
+        memory.loaded = False
+        service = BuiltinQQ(lambda: tmp_path, adapter, factory=Connection)
+        connection = Connection()
+        incoming = {"message_type": "private", "user_id": "owner", "message_id": "retry", "content": "hello"}
+        await connection.messages.put(incoming)
+        worker = asyncio.create_task(service._receive(connection))
+        try:
+            for expected in (1, 2, 4):
+                delay, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+                assert delay == expected
+                assert list(window) == [990.0] * used_slots
+                assert service.inbound_pending == 1
+                assert await host.ledger.run(lambda c: c.execute("SELECT count(*) FROM channel_messages").fetchone()[0]) == 0
+                if expected == 4:
+                    memory.loaded = True
+                resume.set()
+            await until(lambda: service.inbound_pending == 0)
+            assert service.last_inbound == "accepted"
+            assert list(window) == [990.0] * used_slots + [1000.0]
+            kick.assert_called_once()
+            for index in range(60 - used_slots):
+                await connection.messages.put({**incoming, "message_id": f"new-{index}"})
+                await until(lambda: service.received == index + 2 and service.inbound_pending == 0)
+                assert service.last_inbound == ("rate_limited" if index == 59 - used_slots else "accepted")
+            assert len(window) == 60
+            rows = await host.ledger.run(lambda c: c.execute(
+                "SELECT external_message_id FROM channel_messages WHERE direction='in' ORDER BY id").fetchall())
+            assert [r[0] for r in rows] == ["retry"] + (["new-0"] if used_slots == 58 else [])
+            assert kick.call_count == 60 - used_slots
+            assert adapter._inflight_inbound == 0 and adapter._inbound_idle.is_set()
+            core.assert_not_awaited()  # Admission only; no retry may run Core early.
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await service.close()
+
+
+@pytest.mark.parametrize("restored", [False, True])
+async def test_trust_retry_expires_queued_messages_and_releases_global_capacity(
+    tmp_path, monkeypatch, qq_trust_pauses, caplog, restored,
+):
+    from nekopower.host import builtin_qq
+    from tests.unit.nekopower.test_platform_owner_memory import setup
+
+    now = [1000.0]
+    monkeypatch.setattr(builtin_qq, "monotonic", lambda: now[0], raising=False)
+    monkeypatch.setattr(builtin_qq, "INBOUND_PENDING_LIMIT", 2)
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        await adapter.delete_channel_policy(PLATFORM, "owner")
+        monkeypatch.setattr(adapter, "_retry_base_delay", 0)
+        kick = Mock()
+        monkeypatch.setattr(adapter, "_kick_channel", kick)
+        profiles = AsyncMock(wraps=memory.get_trust_profile)
+        monkeypatch.setattr(memory, "get_trust_profile", profiles)
+        core = AsyncMock()
+        adapter._owner_core_turn = core
+        memory.loaded = False
+        service = BuiltinQQ(lambda: tmp_path, adapter, factory=Connection)
+        connection = Connection()
+        for mid in ("first-private-id", "queued-private-id"):
+            await connection.messages.put({"message_type": "private", "user_id": "owner",
+                                           "message_id": mid, "content": "private text"})
+        worker = asyncio.create_task(service._receive(connection))
+        try:
+            _, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+            await until(lambda: service.received == 2)
+            assert service.inbound_pending == 2
+            now[0] += 180.0
+            memory.loaded = restored
+            resume.set()
+            await until(lambda: service.inbound_pending == 0)
+            assert service.last_inbound == "trust_retry_expired"
+            # Neither the expired head nor its equally old queued successor is dispatched,
+            # even if trust recovered just before the deadline check.
+            assert profiles.await_count == 4
+            kick.assert_not_called()
+            core.assert_not_awaited()
+            assert qq_trust_pauses.empty()
+            for table in ("channel_messages", "channel_inbound_rejections", "channel_outbox"):
+                assert await host.ledger.run(lambda c, t=table: c.execute("SELECT count(*) FROM " + t).fetchone()[0]) == 0
+            assert "trust retry expired" in caplog.text
+            assert "private text" not in caplog.text and "private-id" not in caplog.text
+            # A fresh official group does not need owner trust and can use freed slots.
+            await connection.messages.put({"message_type": "group", "group_id": "group", "user_id": "member",
+                                           "message_id": "group-after-expiry", "content": "hello", "is_at_bot": True})
+            await until(lambda: service.received == 3 and service.inbound_pending == 0)
+            assert service.last_inbound == "accepted" and service.inbound_overloaded == 0
+            kick.assert_called_once()
+            rows = await host.ledger.run(lambda c: c.execute("SELECT external_message_id FROM channel_messages").fetchall())
+            assert [r[0] for r in rows] == ["group-after-expiry"]
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            assert service.inbound_pending == 0
+            await service.close()
+
+
+async def test_trust_retry_caps_final_sleep_to_remaining_admission_budget(tmp_path, monkeypatch, qq_trust_pauses):
+    from nekopower.host import builtin_qq
+
+    now = [1000.0]
+    monkeypatch.setattr(builtin_qq, "monotonic", lambda: now[0], raising=False)
+    service = await configured(tmp_path)
+    connection = Connection()
+    service.bridge.handle_platform_inbound.return_value = {"accepted": False, "reason": "trust_store_unavailable"}
+    await connection.messages.put({"message_type": "private", "user_id": "owner", "message_id": "expire", "content": "hello"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        delays = []
+        while now[0] < 1180.0:
+            delay, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+            delays.append(delay)
+            now[0] += delay
+            resume.set()
+        await until(lambda: service.inbound_pending == 0)
+        assert delays == [1, 2, 4, 8, 16, 30, 30, 30, 30, 29]
+        assert service.bridge.handle_platform_inbound.await_count == len(delays)
+        assert service.last_inbound == "trust_retry_expired"
+        assert qq_trust_pauses.empty()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+async def test_trust_retry_can_recover_just_before_deadline(tmp_path, monkeypatch, qq_trust_pauses):
+    from nekopower.host import builtin_qq
+
+    now = [1000.0]
+    monkeypatch.setattr(builtin_qq, "monotonic", lambda: now[0], raising=False)
+    service = await configured(tmp_path)
+    connection = Connection()
+    service.bridge.handle_platform_inbound.side_effect = [
+        {"accepted": False, "reason": "trust_store_unavailable"}, {"accepted": True}]
+    await connection.messages.put({"message_type": "private", "user_id": "owner", "message_id": "recover", "content": "hello"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        _, resume = await asyncio.wait_for(qq_trust_pauses.get(), 2)
+        now[0] += 179.99
+        resume.set()
+        await until(lambda: service.inbound_pending == 0)
+        assert service.last_inbound == "accepted"
+        assert service.bridge.handle_platform_inbound.await_count == 2
+        assert qq_trust_pauses.empty()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
