@@ -124,12 +124,12 @@ const brokenPacks = computed(() => {
   return [...new Set([...(props.status?.broken_packs ?? []), ...fromPacks])].map((id) => names.get(id) ?? id)
 })
 
-interface Figure { id: string; value: number; label: string; note: string; title?: string }
+interface Figure { id: string; value: number | string; label: string; note: string; title?: string }
 const numbers = computed<Figure[]>(() => {
   const entries = props.status?.entries ?? 0
   // A pack removed but for its documents is listed (to get them back), not counted.
   const installed = props.packs.filter((pack) => !pack.retained)
-  const packs = Math.max(0, (props.status?.packs ?? 0) - (props.packs.length - installed.length))
+  const packs = installed.length
   const disabled = props.status?.disabled_entries ?? 0
   // Both kinds there: how many of each, with their entries when pointed at.
   const kinds = [false, true].map((corpus) => {
@@ -142,10 +142,10 @@ const numbers = computed<Figure[]>(() => {
   const split = kinds.every((kind) => kind.packs > 0)
   return [
     { id: 'entries', value: entries, label: w('overview.entries', entries), note: disabled > 0 ? w('overview.entriesOff', { count: disabled }) : '' },
-    { id: 'packs', value: packs, label: w('overview.packs', packs),
+    { id: 'packs', value: props.packsLoaded ? packs : '—', label: w('overview.packs', packs),
       note: split ? kinds.map((kind) => `${kind.name} ${kind.packs}`).join(' · ') : '',
       title: split ? kinds.map((kind) => `${kind.name}: ${t('knowledge.splitMeta', { packs: kind.packs, entries: kind.entries })}`).join(', ') : undefined },
-    { id: 'off', value: installed.filter((pack) => pack.enabled === false).length, label: w('overview.off'), note: '' },
+    { id: 'off', value: props.packsLoaded ? installed.filter((pack) => pack.enabled === false).length : '—', label: w('overview.off'), note: '' },
   ]
 })
 

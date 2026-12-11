@@ -237,6 +237,9 @@ async function loadPacks(options: { silent?: boolean } = {}) {
     if (!isCurrent('packs', ticket)) return
     packs.value = response.packs ?? []
     packsLoaded.value = true
+    // Its pack gone (removed here, or in another window): nothing left to show. Not while the list
+    // could not be read, where it comes back.
+    if (!selectedPack.value) packDrawerOpen.value = false
   } catch (error) {
     if (!isCurrent('packs', ticket)) return
     if (QUIET_LOAD_REASONS.has(knowledgeFailureReason(error))) packs.value = []
@@ -441,11 +444,13 @@ async function importSelectedPack(file: File) {
 
 async function cancelJob(job: KnowledgePackJob) {
   if (pendingJobs.has(job.job_id)) return
+  const name = job.pack_id || job.job_id
+  const exporting = job.kind === 'pack_export'
   try {
     await ElMessageBox.confirm(
-      t('knowledge.cancelJobConfirm', { name: job.pack_id || job.job_id }),
+      exporting ? w('packs.cancelExportConfirm', { name }) : t('knowledge.cancelJobConfirm', { name }),
       t('common.warning'),
-      { type: 'warning', confirmButtonText: t('knowledge.cancelJob'), cancelButtonText: t('common.cancel') },
+      { type: 'warning', confirmButtonText: exporting ? w('packs.cancelExport') : t('knowledge.cancelJob'), cancelButtonText: t('common.cancel') },
     )
   } catch {
     return
@@ -522,9 +527,6 @@ function openPack(row: KnowledgePack) {
   selectedPackId.value = row.pack_id
   packDrawerOpen.value = true
 }
-
-// Its pack gone (removed here, or in another window): nothing left to show.
-watch(selectedPack, (row) => { if (!row) packDrawerOpen.value = false })
 
 function setPackEnabled(row: KnowledgePack, enabled: boolean) {
   // Consent belongs to the body shown when the user opens the confirmation,

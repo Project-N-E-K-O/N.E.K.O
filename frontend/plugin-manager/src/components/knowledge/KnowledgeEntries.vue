@@ -157,16 +157,19 @@ const pages = computed(() => props.totalEntries === null
   : Math.max(page.value, Math.ceil(props.totalEntries / ENTRIES_PAGE_SIZE)))
 
 /** Turned a page: its first rows are looked at first. */
-let turned = false
+let turnedFrom: number | null = null
 function turn(to: number) {
   if (props.entriesLoading) return
-  turned = true
+  turnedFrom = props.offset
   if (to > page.value) emit('next')
   else emit('previous')
 }
-watch(() => props.offset, () => {
-  if (!turned) return
-  turned = false
+watch(() => props.entriesLoading, (loading) => {
+  if (loading || turnedFrom === null) return
+  const stayed = props.offset === turnedFrom
+  turnedFrom = null
+  // The page could not be read: still the one that was looked at.
+  if (stayed) return
   const main = top.value?.closest<HTMLElement>('.app-main')
   if (!main || !top.value) return
   const above = top.value.getBoundingClientRect().top - main.getBoundingClientRect().top

@@ -496,6 +496,20 @@ describe('KnowledgeManager overview', () => {
     expect([api.packs.mock.calls.length, api.packJobs.mock.calls.length]).toEqual(calls)
   })
 
+  it.each([['pack_import', enUS.knowledge.cancelJob, 'Cancel importing fixture-pack?'], ['pack_export', words.packs.cancelExport, 'Cancel exporting fixture-pack?']] as const)(
+    'asks about what is being cancelled in its own words (%s)', async (kind, label, question) => {
+    api.packJobs.mockResolvedValue({ ok: true, jobs: [{ ...job('building'), kind }] })
+    api.cancelPackJob.mockResolvedValue({ ok: true })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const container = await mount('packs')
+    const cancel = container.querySelector<HTMLButtonElement>('[data-job-id="job-1"] button')!
+    expect(cancel.textContent?.trim()).toBe(label)
+    cancel.click()
+    await flush()
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(question, enUS.common.warning, expect.objectContaining({ confirmButtonText: label }))
+    expect(api.cancelPackJob).toHaveBeenCalledWith({ job_id: 'job-1' })
+  })
+
   it('offers frozen retry only for failed or cancelled jobs, never a waiting job', async () => {
     api.packJobs.mockResolvedValue({ ok: true, jobs: [
       { ...job('failed'), reason: 'process_interrupted' },
@@ -945,6 +959,55 @@ describe('KnowledgeManager under the console’s head', () => {
     expect(container.textContent).toContain(words.packs.empty)
     await openTab('overview')
     expect(container.querySelector('[data-testid="knowledge-empty"]')).toBeTruthy()
+  })
+
+  it('closes a pack’s drawer once the pack is gone, not while the list cannot be read', async () => {
+    api.packs.mockResolvedValue({ ok: true, packs: [pack(true)] })
+    await mount('packs')
+    await openPack()
+    const open = () => document.querySelector('.knowledge-pack-drawer')!.classList.contains('open')
+    expect(open()).toBe(true)
+    api.packs.mockRejectedValueOnce(new KnowledgeApiError('knowledge_starting'))
+    await refresh()
+    expect(open()).toBe(true)
+    await refresh()
+    expect(document.querySelector('.knowledge-pack-drawer .console-drawer__title')?.textContent).toBe('My notes')
+    api.packs.mockResolvedValue({ ok: true, packs: [] })
+    await refresh()
+    expect(open()).toBe(false)
+  })
+
+  it('counts no packs before they were read', async () => {
+    api.status.mockResolvedValue({ ...readyStatus(), status: { ...readyStatus().status, packs: 4 } })
+    let finish!: (value: object) => void
+    api.packs.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const container = await mount()
+    const value = (id: string) => container.querySelector(`[data-number="${id}"] .knowledge-numbers__value`)?.textContent
+    expect([value('packs'), value('off')]).toEqual(['—', '—'])
+    finish({ ok: true, packs: [pack(false)] })
+    await flush()
+    expect([value('packs'), value('off')]).toEqual(['1', '1'])
+  })
+
+  it('goes to the top of a page turned to, not after one that could not be read', async () => {
+    const row = { pack_id: 'imp.test', title: 'Row', disabled: false, material_type: 'knowledge' }
+    const page = (offset: number) => ({ ok: true, total: 41, offset, has_more: true, items: [{ ...row, title: `Row ${offset}` }] })
+    api.entries.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(20))
+      .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error')).mockResolvedValueOnce(page(0))
+    const container = await mount('entries')
+    container.classList.add('app-main')
+    const scrollTo = vi.fn()
+    Object.assign(container, { scrollTo })
+    container.querySelector<HTMLElement>('.knowledge-entries__tools')!.getBoundingClientRect = () => ({ top: -500 }) as DOMRect
+    const next = async () => { container.querySelector<HTMLButtonElement>('[data-pager="next"]')!.click(); await flush() }
+    await next()
+    expect(container.textContent).toContain('Row 20')
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    await next()
+    pressEnter(container)
+    await flush()
+    expect(container.textContent).toContain('Row 0')
+    expect(scrollTo).toHaveBeenCalledTimes(1)
   })
 
   it('says how many packs of each kind there are once there are both', async () => {
