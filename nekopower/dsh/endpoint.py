@@ -423,7 +423,11 @@ class LocalEndpoint:
             # Its dsh ended while the body came in.
             await respond_json(send, 401, {"error": "unknown or missing pass"})
             return
-        work = asyncio.ensure_future(self._plugin_command(*parse_request(body)))
+        asked = parse_request(body)
+        if asked is None:
+            await respond_json(send, 400, {"error": "the directory or an argument holds a line break"})
+            return
+        work = asyncio.ensure_future(self._plugin_command(*asked))
         gone = asyncio.ensure_future(_wait_disconnect(receive))
         try:
             await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)

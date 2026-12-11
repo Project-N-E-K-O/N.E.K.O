@@ -132,7 +132,7 @@ def render_powershell() -> str:
             "  $request.Proxy = $null",
             "  $request.Timeout = -1",
             "  $request.ReadWriteTimeout = -1",
-            "  $lines = @((Get-Location -PSProvider FileSystem).ProviderPath) + @($args)",
+            "  $lines = @([string]$args.Count, (Get-Location -PSProvider FileSystem).ProviderPath) + @($args)",
             "  $body = (New-Object Text.UTF8Encoding $false).GetBytes($lines -join \"`n\")",
             "  $stream = $request.GetRequestStream()",
             "  $stream.Write($body, 0, $body.Length)",
@@ -178,7 +178,7 @@ def render_sh() -> str:
             f"  say '{_OUTSIDE.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'",
             "  exit 1",
             "fi",
-            "body=$(pwd; [ \"$#\" = 0 ] || printf '%s\\n' \"$@\")",
+            "body=$(echo \"$#\"; pwd; [ \"$#\" = 0 ] || printf '%s\\n' \"$@\")",
             # The address is this computer's own: no proxy is asked, and fetching a plugin may take its time.
             "ask() {",
             "  if command -v curl >/dev/null 2>&1; then",
@@ -236,15 +236,17 @@ def write_command(root: Path, *, windows: bool | None = None) -> Path:
     return directory
 
 
-def parse_request(body: bytes) -> tuple[str, list[str]]:
+def parse_request(body: bytes) -> tuple[str, list[str]] | None:
     """Return where the command ran and its arguments, from what the script sent.
 
-    One to a line, the directory first. That an argument holds a line break
-    cannot be told from two arguments, which is why what adds a plugin is
-    held against the words the user was shown, one by one.
+    One to a line, behind the number of arguments and the directory. None
+    when there are more lines or fewer than that: a line break in the name
+    of the directory or in an argument, and where one ends is anybody's guess.
     """
-    directory, *arguments = body.decode("utf-8", errors="replace").rstrip("\n").split("\n")
-    return directory, arguments
+    count, *lines = body.decode("utf-8", errors="replace").rstrip("\n").split("\n")
+    if not count.isdecimal() or len(lines) != int(count) + 1:
+        return None
+    return lines[0], lines[1:]
 
 
 def render_answer(code: int, text: str) -> bytes:

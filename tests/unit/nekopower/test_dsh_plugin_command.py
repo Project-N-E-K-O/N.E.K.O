@@ -137,20 +137,20 @@ async def test_ending_the_script_tells_the_host_that_it_was_given_up(tmp_path: P
     script = await asyncio.to_thread(
         subprocess.Popen, [_command(directory), "add", "x"], env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
-    await wait_until(lambda: bool(host.asked), what="the host being asked")
-    if WINDOWS:
-        # As a shell whose command is given up ends it with all it started.
-        ended = await asyncio.to_thread(
-            subprocess.run, ["taskkill", "/PID", str(script.pid), "/T", "/F"], capture_output=True, timeout=30
-        )
-        assert ended.returncode == 0, ended.stderr
-    else:
-        script.send_signal(signal.SIGTERM)
     try:
+        await wait_until(lambda: bool(host.asked), what="the host being asked")
+        if WINDOWS:
+            # As a shell whose command is given up ends it with all it started.
+            ended = await asyncio.to_thread(
+                subprocess.run, ["taskkill", "/PID", str(script.pid), "/T", "/F"], capture_output=True, timeout=30
+            )
+            assert ended.returncode == 0, ended.stderr
+        else:
+            script.send_signal(signal.SIGTERM)
         await asyncio.to_thread(script.communicate, timeout=30)
         await wait_until(lambda: host.given_up == 1, what="the host being told")
     finally:
-        # Still there when ending it failed: then the test fails, and does not hang.
+        # Answered, whatever of it is still there ends by itself: the test fails then, and does not hang.
         host.hold.set()
         script.kill()
 
@@ -164,7 +164,7 @@ async def test_the_pass_of_the_commands_is_good_for_nothing_else(host: Host) -> 
     async with httpx.AsyncClient(trust_env=False) as client:
         async def asked(path: str, key: str, **headers: str) -> int:
             return (await client.post(
-                base + path, content=b"/here\nlist", headers={"Authorization": f"Bearer {key}", **headers}
+                base + path, content=b"1\n/here\nlist", headers={"Authorization": f"Bearer {key}", **headers}
             )).status_code
 
         assert await asked(PLUGINS_PATH, given) == 200
@@ -177,7 +177,7 @@ async def test_the_pass_of_the_commands_is_good_for_nothing_else(host: Host) -> 
 
 async def test_a_command_whose_dsh_ends_while_it_asks_is_not_carried_out(host: Host) -> None:
     variables = await host.start()
-    parts = iter([b"/here\n", b"remove\nx"])
+    parts = iter([b"2\n/here\n", b"remove\nx"])
     answered: list[int] = []
 
     async def receive() -> dict[str, Any]:
@@ -194,6 +194,19 @@ async def test_a_command_whose_dsh_ends_while_it_asks_is_not_carried_out(host: H
     scope = {"type": "http", "method": "POST", "path": PLUGINS_PATH, "headers": [(b"authorization", key)]}
     await host.endpoint._asgi(scope, receive, send)
     assert answered[0] == 401 and host.asked == []
+
+
+@pytest.mark.parametrize("body", [
+    # Run without arguments in a directory called so; an argument with a line break; nothing of the kind.
+    b"0\n/work\nremove\ngood", b"1\n/here\nadd\nx", b"2\n/here\nadd", b"/here\nlist", b"", b"-1\n/here",
+])
+async def test_what_cannot_be_told_apart_is_not_guessed_at(host: Host, body: bytes) -> None:
+    variables = await host.start()
+    async with httpx.AsyncClient(trust_env=False) as client:
+        answer = await client.post(
+            variables[PLUGINS_URL_VARIABLE], content=body, headers={"Authorization": f"Bearer {variables[PLUGINS_PASS_VARIABLE]}"}
+        )
+    assert answer.status_code == 400 and host.asked == []
 
 
 async def test_without_a_host_that_does_it_the_command_is_told_nothing() -> None:
