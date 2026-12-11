@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-_STAGED_DELETE_NAME = re.compile(r"\.deleting-export-([0-9a-f]{32})-([0-9a-f]{64}\.neko-knowledge\.zip)")
+_STAGED_DELETE_NAME = re.compile(r"\.deleting-export-([0-9a-f]{32})-([0-9a-f]{64})\.neko-knowledge\.zip")
 
 
 class ExportManager:
@@ -164,9 +164,29 @@ class ExportManager:
         return await self._runtime._thread(read)
 
     @staticmethod
-    def _restore_staged_archive(staged: Path, artifact: Path) -> None:
-        if staged.is_file() and not staged.is_symlink() and not (artifact.exists() or artifact.is_symlink()):
+    def _restore_staged_archive(staged: Path, artifact: Path, artifact_id: str) -> None:
+        """Recover a pending export or discard its verified duplicate."""
+        if staged.is_symlink() or not staged.is_file():
+            return
+        if artifact.is_symlink():
+            raise KnowledgePackError("invalid_request")
+        if not artifact.exists():
             staged.replace(artifact)
+            return
+        if not artifact.is_file():
+            raise KnowledgePackError("invalid_request")
+
+        # An import can recreate the canonical file even if admission is
+        # later refused. Only discard the staged copy if both are that ZIP.
+        from utils.knowledge_package import DEFAULT_LIMITS, PackageError, hash_file
+
+        try:
+            for candidate in (artifact, staged):
+                if hash_file(candidate, DEFAULT_LIMITS.max_archive_bytes)[0] != artifact_id:
+                    raise KnowledgePackError("artifact_hash_mismatch")
+        except PackageError as exc:
+            raise KnowledgePackError(exc.reason) from exc
+        staged.unlink(missing_ok=True)
 
     def recover_export_deletions_blocking(self) -> None:
         """Resolve interrupted export deletions before exposing retained jobs."""
@@ -174,8 +194,9 @@ class ExportManager:
             match = _STAGED_DELETE_NAME.fullmatch(staged.name)
             if match is None:
                 continue
-            job_id, artifact_name = match.groups()
+            job_id, artifact_id = match.groups()
             record = self._runtime.root / "jobs" / (job_id + ".json")
+            artifact = staged.with_name(artifact_id + ".neko-knowledge.zip")
             try:
                 if staged.is_symlink() or not staged.is_file():
                     continue
@@ -184,8 +205,8 @@ class ExportManager:
                 except FileNotFoundError:
                     staged.unlink(missing_ok=True)
                 else:
-                    self._restore_staged_archive(staged, staged.with_name(artifact_name))
-            except OSError:
+                    self._restore_staged_archive(staged, artifact, artifact_id)
+            except (OSError, KnowledgePackError):
                 logger.warning("[Knowledge] could not recover staged export deletion job=%s", job_id, exc_info=True)
 
     async def delete_export(self, job_id: str) -> dict[str, Any]:
@@ -214,12 +235,13 @@ class ExportManager:
                         raise KnowledgePackError("invalid_request")
                     if protected:
                         # A retry after a failed rollback can acquire a shared reference.
-                        self._restore_staged_archive(staged, path)
+                        self._restore_staged_archive(staged, path, artifact_id)
                     elif path.is_symlink():
                         raise KnowledgePackError("invalid_request")
                     elif path.exists():
-                        if not path.is_file() or staged.exists():
+                        if not path.is_file():
                             raise KnowledgePackError("invalid_request")
+                        self._restore_staged_archive(staged, path, artifact_id)
                         path.replace(staged)
                     try:
                         # The row's removal commits deletion. Keep the ZIP
@@ -227,8 +249,8 @@ class ExportManager:
                         record.unlink(missing_ok=True)
                     except OSError:
                         try:
-                            self._restore_staged_archive(staged, path)
-                        except OSError:
+                            self._restore_staged_archive(staged, path, artifact_id)
+                        except (OSError, KnowledgePackError):
                             logger.warning("[Knowledge] could not restore staged export job=%s", job_id, exc_info=True)
                         raise
                     try:
