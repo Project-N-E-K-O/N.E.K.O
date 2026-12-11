@@ -217,6 +217,9 @@
     };
     api.floatingSteps = function () {
         const close = () => manager()?.closeAllPopups?.();
+        const returnButton = () => find('.neko-idle-return-btn');
+        const returnRequiresClick = () => !returnButton()?.closest('.is-cat1-edge-peek-passthrough');
+        const returnReady = () => !!avatar('btn-settings')();
         let wentHome = false;
         return [
             optional('floatingOverview', () => {
@@ -247,22 +250,32 @@
             optional('goodbye', avatar('btn-goodbye'), {
                 async enter(signal, { backward } = {}) {
                     close();
-                    if (backward && find('.neko-idle-return-btn')) {
-                        find('.neko-idle-return-btn').click();
+                    const button = returnButton();
+                    if (backward && button) {
+                        button.click();
                         await api.waitUntil(() => !!avatar('btn-goodbye')(), signal);
                     }
                 },
-                advanceOnClick: true, ready: () => !!find('.neko-idle-return-btn'),
+                advanceOnClick: true, ready: () => !!returnButton(),
                 onAdvance({ by }) { wentHome = by === 'target'; }
             }),
-            step('return', '.neko-idle-return-btn', {
-                when: () => wentHome && !!find('.neko-idle-return-btn'),
-                advanceOnClick: true, ready: () => !!avatar('btn-settings')(),
+            step('return', returnButton, {
+                when: () => wentHome && !!returnButton(),
+                body: () => t(returnRequiresClick() ? 'return.body' : 'unavailable'),
+                advanceOnClick: true, ready: returnReady,
                 requireClick: true,
+                cursorVisible: returnRequiresClick,
+                acceptTargetClick: returnRequiresClick,
+                async onAdvance({ by, signal }) {
+                    if (by === 'next' && !returnRequiresClick()) {
+                        returnButton()?.click();
+                        await api.waitUntil(returnReady, signal);
+                    }
+                },
                 async enter(signal, { backward } = {}) {
-                    if (backward && !find('.neko-idle-return-btn')) {
+                    if (backward && !returnButton()) {
                         avatar('btn-goodbye')()?.click();
-                        await api.waitUntil(() => !!find('.neko-idle-return-btn'), signal);
+                        await api.waitUntil(returnButton, signal);
                     }
                 }
             }),

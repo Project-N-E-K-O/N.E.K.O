@@ -944,6 +944,49 @@ test('floating tour covers main buttons once and recalls only after actual goodb
     dom.window.close();
 });
 
+test('the recall lesson allows Next when the cat enters edge peek during the step', async t => {
+    const { dom, api, doc, target } = setup();
+    t.after(() => dom.window.close());
+    dom.window.t = key => key;
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/avatar/avatar-ui-buttons/edge-peek-controller.js'), 'utf8'));
+    dom.window.edgePeekLockEnabled = true;
+
+    const container = doc.createElement('div');
+    target.className = 'neko-idle-return-btn';
+    container.append(target);
+    doc.body.append(container);
+    let recalls = 0;
+    target.onclick = () => {
+        recalls++;
+        const settings = doc.querySelector('#outside');
+        settings.id = 'live2d-btn-settings';
+        settings.getBoundingClientRect = target.getBoundingClientRect;
+    };
+    const steps = api.floatingSteps();
+    steps.find(step => step.id === 'goodbye').onAdvance({ by: 'target' });
+    const guide = api.createRunner({
+        labels, steps: [steps.find(step => step.id === 'return'), { title: 'Continue' }]
+    });
+    await guide.start();
+    const next = doc.querySelector('.click-guide-next');
+    assert.equal(next.disabled, true);
+    assert.equal(doc.querySelector('.click-guide-card p').textContent, 'clickGuide.return.body');
+
+    const edgePeek = dom.window.NekoEdgePeekController;
+    edgePeek.begin({ button: target, container, phase: 'peeking' });
+    const signal = new dom.window.AbortController().signal;
+    await api.waitUntil(() => !next.disabled, signal, 1000);
+    assert.equal(doc.querySelector('.click-guide-card p').textContent, 'clickGuide.unavailable');
+    assert.equal(recalls, 0);
+    assert.equal(container.classList.contains('is-cat1-edge-peek-passthrough'), true);
+
+    next.click();
+    await api.waitUntil(() => guide.index === 1, signal, 1000);
+    assert.equal(recalls, 1);
+    await guide.stop();
+});
+
 test('floating overview bounds include the first and last actual buttons', () => {
     const { dom, api, doc } = setup();
     dom.window.t = key => key;

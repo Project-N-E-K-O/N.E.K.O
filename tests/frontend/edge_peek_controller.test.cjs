@@ -22,7 +22,13 @@ function harness() {
         toggle: (name, enabled) => enabled ? set.add(name) : set.delete(name),
     });
     const art = { getBoundingClientRect: () => ({ left: 0, right: 20, top: 0, bottom: 20 }) };
-    const button = { isConnected: true, classList: classList(new Set()) };
+    const buttonAttributes = new Map();
+    const button = {
+        isConnected: true, classList: classList(new Set()),
+        setAttribute: (key, value) => buttonAttributes.set(key, value),
+        removeAttribute: key => buttonAttributes.delete(key),
+        getAttribute: key => buttonAttributes.get(key) ?? null,
+    };
     const container = {
         isConnected: true, style: { cursor: 'grab' }, classList: classList(classes),
         querySelector: () => art, contains: node => node === button,
@@ -168,6 +174,8 @@ test('the breathing-ball appearance keeps its return click', () => {
     h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
     assert.equal(h.controller.isLocked(h.button), true);
     assert.equal(h.passthrough, false);
+    assert.equal(h.button.getAttribute('tabindex'), null);
+    assert.equal(h.button.getAttribute('aria-disabled'), null);
     for (const [type, pointerType, prevented, stopped] of [
         ['pointerdown', 'mouse', true, true], ['mousedown', 'mouse', true, true],
         ['pointerdown', 'touch', false, true], ['touchstart', 'touch', false, true],
@@ -182,6 +190,46 @@ test('the breathing-ball appearance keeps its return click', () => {
         assert.equal(effects.includes('prevented'), prevented, type);
         assert.equal(effects.includes('stopped'), stopped, type);
     }
+});
+
+test('a locked cat returns to its previous keyboard and accessibility state when released', () => {
+    const h = harness();
+    h.button.setAttribute('tabindex', '2');
+    h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+    assert.equal(h.button.getAttribute('tabindex'), '-1');
+    assert.equal(h.button.getAttribute('aria-disabled'), 'true');
+
+    h.controller.applyLock(h.button, false);
+    assert.equal(h.button.getAttribute('tabindex'), '2');
+    assert.equal(h.button.getAttribute('aria-disabled'), null);
+});
+
+test('an occasional desktop sample does not expire a fade controlled by the page', () => {
+    const h = harness();
+    const nearCat = { clientX: 10, clientY: 10 };
+    h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+    h.emit('mousemove', nearCat);
+    h.fireTimers();
+    h.emit('neko:edge-peek-cursor-move', { detail: nearCat });
+    assert.equal(h.timers.size, 0);
+    h.advanceClock(500);
+    h.fireTimers();
+    assert.equal(h.faded, true);
+});
+
+test('page movement cancels the expiry when it takes over a desktop fade', () => {
+    const h = harness();
+    const nearCat = { clientX: 10, clientY: 10 };
+    h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+    h.emit('neko:edge-peek-cursor-move', { detail: nearCat });
+    h.fireTimers();
+    assert.equal(h.timers.size, 1);
+
+    h.emit('mousemove', nearCat);
+    assert.equal(h.timers.size, 0);
+    h.advanceClock(500);
+    h.fireTimers();
+    assert.equal(h.faded, true);
 });
 
 test('a fade started after native handoff expires when desktop samples stop', () => {

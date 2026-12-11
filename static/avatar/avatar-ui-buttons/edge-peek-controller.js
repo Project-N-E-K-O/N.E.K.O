@@ -49,6 +49,18 @@
     function syncPassthrough(state) {
         const passthrough = isStateLocked(state) && state.container.getAttribute('data-neko-goodbye-idle-appearance') !== 'ball';
         if (state.container.classList.contains(PASSTHROUGH_CLASS) !== passthrough) {
+            const button = state.button;
+            if (passthrough) {
+                state.buttonAttributes = ['tabindex', 'aria-disabled'].map(name => [name, button.getAttribute(name)]);
+                button.setAttribute('tabindex', '-1');
+                button.setAttribute('aria-disabled', 'true');
+            } else if (state.buttonAttributes) {
+                for (const [name, value] of state.buttonAttributes) {
+                    if (value === null) button.removeAttribute(name);
+                    else button.setAttribute(name, value);
+                }
+                state.buttonAttributes = null;
+            }
             state.container.classList.toggle(PASSTHROUGH_CLASS, passthrough);
             global.dispatchEvent(new global.CustomEvent('neko:edge-peek-passthrough-changed', {
                 detail: { active: passthrough }
@@ -66,15 +78,18 @@
         state.fadeActive = active;
         state.container.classList.toggle(FADE_CLASS, active);
     }
+    function clearDesktopCursorExpiry(state) {
+        if (state.cursorExpiryTimer) {
+            clearTimeout(state.cursorExpiryTimer);
+            state.cursorExpiryTimer = 0;
+        }
+    }
     function clearFade(state) {
         if (state.fadeTimer) {
             clearTimeout(state.fadeTimer);
             state.fadeTimer = 0;
         }
-        if (state.cursorExpiryTimer) {
-            clearTimeout(state.cursorExpiryTimer);
-            state.cursorExpiryTimer = 0;
-        }
+        clearDesktopCursorExpiry(state);
         state.fadeUsesDesktopCursor = false;
         setFade(state, false);
     }
@@ -159,12 +174,14 @@
     }
     function scheduleFade(state, fromDesktop) {
         if (global.lockedHoverFadeEnabled === false || !state.container) return;
-        if (state.fadeActive) {
-            if (fromDesktop && !state.cursorExpiryTimer) clearFadeWhenDesktopCursorExpires(state);
+        if (state.fadeActive || state.fadeTimer) {
+            if (!fromDesktop && state.fadeUsesDesktopCursor) {
+                state.fadeUsesDesktopCursor = false;
+                clearDesktopCursorExpiry(state);
+            }
             return;
         }
         state.fadeUsesDesktopCursor = fromDesktop;
-        if (state.fadeTimer) return;
         state.fadeTimer = setTimeout(function () {
             state.fadeTimer = 0;
             if (state.button.isConnected === false || state.container.isConnected === false ||
@@ -223,8 +240,10 @@
         // cursor. Let the shell drive an active fade until its samples expire.
         for (const button of active) {
             const state = states.get(button);
-            if (state.fadeActive) clearFadeWhenDesktopCursorExpires(state);
-            else clearFade(state);
+            if (state.fadeActive) {
+                state.fadeUsesDesktopCursor = true;
+                clearFadeWhenDesktopCursorExpires(state);
+            } else clearFade(state);
         }
     }
     // Keep the locked cat inert for earlier presses and keyboard activation.
