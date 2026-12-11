@@ -54,11 +54,16 @@ async def test_card_export_builds_archive_off_the_event_loop(tmp_path, endpoint)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["plain", "portrait"])
-async def test_cancelled_export_keeps_temp_dir_until_archive_thread_finishes(tmp_path, endpoint):
+@pytest.mark.parametrize("cancel_mode", ["request", "loop_shutdown"])
+async def test_cancelled_export_keeps_temp_dir_until_archive_thread_finishes(
+    tmp_path, endpoint, cancel_mode,
+):
     """Cancelling the request mid-archive must not clean up under the running thread.
 
-    The task is cancelled twice: a second cancellation (e.g. shutdown escalating)
-    must not cut the wait short either.
+    ``request``: the request task is cancelled twice; a second cancellation must
+    not cut the wait short. ``loop_shutdown``: like ``asyncio.run`` at exit,
+    every other task is cancelled too, including the inner ``to_thread`` task,
+    which then reports done while the thread is still writing.
     """
     import asyncio
 
@@ -91,7 +96,12 @@ async def test_cancelled_export_keeps_temp_dir_until_archive_thread_finishes(tmp
         archive_dir = archive_dirs[0]
 
         for _ in range(2):
-            task.cancel()
+            if cancel_mode == "loop_shutdown":
+                for other in asyncio.all_tasks():
+                    if other is not asyncio.current_task():
+                        other.cancel()
+            else:
+                task.cancel()
             await asyncio.sleep(0.05)
         assert not task.done()
         assert archive_dir.exists()

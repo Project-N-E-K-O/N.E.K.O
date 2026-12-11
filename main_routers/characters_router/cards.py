@@ -47,6 +47,7 @@ from .pngtuber_assets import (
 from .notify import notify_memory_server_reload
 
 import json
+import threading
 import io
 import os
 import shutil
@@ -270,23 +271,34 @@ async def _to_thread_until_done(func, *args):
     ``asyncio.to_thread`` returns as soon as the awaiting task is cancelled
     while the thread keeps running. The card endpoints clean up their temporary
     directory right after, and a thread still writing the archive there would
-    keep files open (Windows cannot delete them). So this waits until the
-    thread has finished, even through repeated cancellation, and only then
-    re-raises the cancellation.
+    keep files open (Windows cannot delete them). So on cancellation this waits
+    until the worker function itself has returned, then re-raises.
+
+    The wait follows a flag set by the worker, not the ``to_thread`` task: at
+    shutdown ``asyncio.run`` cancels every remaining task, including that one,
+    which then reports done while the thread is still running. Repeated
+    cancellation is ignored until the worker has finished.
     """
-    task = asyncio.ensure_future(asyncio.to_thread(func, *args))
+    finished = threading.Event()
+
+    def run():
+        try:
+            return func(*args)
+        finally:
+            finished.set()
+
+    task = asyncio.ensure_future(asyncio.to_thread(run))
+    # Retrieve the outcome even if nobody awaits it, so a failure after a
+    # cancellation is not reported as an unhandled task exception.
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        while not task.done():
+        while not finished.is_set():
             try:
-                await asyncio.wait({task})
+                await asyncio.sleep(0.05)
             except asyncio.CancelledError:
                 pass
-        if not task.cancelled():
-            # Retrieve the thread's outcome so it is not reported as unhandled;
-            # the request was cancelled, and that is what propagates.
-            task.exception()
         raise
 
 
