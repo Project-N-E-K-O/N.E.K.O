@@ -68,6 +68,8 @@ from ._registry_meta import TTSProviderMeta, TTS_PROVIDER_REGISTRY
 # ── per-provider workers + their selection/resolution adapters ──────────────
 from .workers.step import (
     step_realtime_tts_worker,
+    _STEP_REALTIME_TTS_MODEL,
+    _STEP_REALTIME_TTS_URL,
 )
 from .workers.free import (
     free_realtime_tts_worker,
@@ -186,6 +188,7 @@ __all__ = [
     "local_cosyvoice_worker", "dummy_tts_worker",
     # provider constants
     "VLLM_OMNI_DEFAULT_BASE_URL", "VLLM_OMNI_DEFAULT_MODEL",
+    "_STEP_REALTIME_TTS_MODEL", "_STEP_REALTIME_TTS_URL",
     "_QWEN_REALTIME_TTS_MODEL", "_DASHSCOPE_DEFAULT_REALTIME_WS_URL",
     "_XAI_TTS_DELTA_CAP", "_ELEVENLABS_WS_CHUNK_SCHEDULE", "_GSV_ALLOWED_PUNCT",
     # custom-voice fetch (used by characters_router)
