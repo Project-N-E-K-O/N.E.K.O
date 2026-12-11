@@ -412,6 +412,9 @@ class TaskAgentManager(
         # can include a short speech-recognition tolerance note without altering
         # the HUD instruction or plugin user_text.
         self._voice_dispatched: set[str] = set()
+        # Small-model split verdict and verbatim turn utterance for commissions
+        # dispatched via ``also_new`` alongside a permission reply.
+        self._also_new_context: dict[str, Any] = {}
         # Sessions whose record a runtime is making from another's right
         # now (``fork_session``), each with what waits for the runtime's word.
         self._forks: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -7408,8 +7411,10 @@ class TaskAgentManager(
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
-        also_new: str = "",
+        has_note: bool = False,
         user_text: str | None = None,
+        split_reason: str = "",
+        also_new: str = "",
     ) -> bool:
         """Give the user's answer to a commission that waits for it.
 
@@ -7457,10 +7462,14 @@ class TaskAgentManager(
                 "choice": choice,
                 "selected": selected,
                 "replied_in_chat": replied_in_chat,
-                "also_new": also_new,
+                "has_note": bool(has_note),
             }
             if user_text is not None:
                 answer_payload["user_text"] = user_text
+            if split_reason:
+                answer_payload["split_reason"] = split_reason
+            if also_new:
+                answer_payload["also_new"] = also_new
             session.question.set_result(answer_payload)
             return True
         if session.awaiting_prompt and self._runtime_of(session) is not None:
@@ -8590,6 +8599,7 @@ class TaskAgentManager(
             settling.add(self._spawn(correct_reads()))
         self._held_by.clear()
         self._voice_dispatched.clear()
+        self._also_new_context.clear()
         desk = getattr(self, "plugin_desk", None)
         if desk is not None:
             desk.forget_all()
