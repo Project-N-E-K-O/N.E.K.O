@@ -410,6 +410,7 @@ class KnowledgeService(
 
     def _open_blocking(self) -> None:
         (self.root / PACKS_DIR).mkdir(parents=True, exist_ok=True)
+        self._exports.recover_export_deletions_blocking()
         registry = load_registry(self.root)
         try:
             self._store.initialize()

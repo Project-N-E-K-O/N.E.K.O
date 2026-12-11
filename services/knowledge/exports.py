@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -38,6 +40,10 @@ from .registry import PACKS_DIR, utc_now
 
 if TYPE_CHECKING:
     from .service import KnowledgeService
+
+
+logger = logging.getLogger(__name__)
+_STAGED_DELETE_NAME = re.compile(r"\.deleting-export-([0-9a-f]{32})-([0-9a-f]{64}\.neko-knowledge\.zip)")
 
 
 class ExportManager:
@@ -131,8 +137,6 @@ class ExportManager:
 
     def artifact_path(self, artifact_id: str) -> Path:
         """Resolve only retained SHA identities; never accept an arbitrary path."""
-        import re
-
         if not isinstance(artifact_id, str) or not re.fullmatch(r"[0-9a-f]{64}", artifact_id):
             raise KnowledgePackError("invalid_request")
         folder = self._runtime.root / "artifacts"
@@ -159,10 +163,33 @@ class ExportManager:
 
         return await self._runtime._thread(read)
 
+    @staticmethod
+    def _restore_staged_archive(staged: Path, artifact: Path) -> None:
+        if staged.is_file() and not staged.is_symlink() and not (artifact.exists() or artifact.is_symlink()):
+            staged.replace(artifact)
+
+    def recover_export_deletions_blocking(self) -> None:
+        """Resolve interrupted export deletions before exposing retained jobs."""
+        for staged in (self._runtime.root / "artifacts").glob(".deleting-export-*"):
+            match = _STAGED_DELETE_NAME.fullmatch(staged.name)
+            if match is None:
+                continue
+            job_id, artifact_name = match.groups()
+            record = self._runtime.root / "jobs" / (job_id + ".json")
+            try:
+                if staged.is_symlink() or not staged.is_file():
+                    continue
+                try:
+                    record.lstat()
+                except FileNotFoundError:
+                    staged.unlink(missing_ok=True)
+                else:
+                    self._restore_staged_archive(staged, staged.with_name(artifact_name))
+            except OSError:
+                logger.warning("[Knowledge] could not recover staged export deletion job=%s", job_id, exc_info=True)
+
     async def delete_export(self, job_id: str) -> dict[str, Any]:
         """Remove one completed local export, retaining any shared recovery ZIP."""
-        import re
-
         if not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
             raise KnowledgePackError("invalid_request")
 
@@ -181,14 +208,35 @@ class ExportManager:
                 def remove():
                     protected = self._runtime._archive_referenced_blocking(artifact_id, records, exclude_job_id=job_id)
                     path = self._runtime.root / "artifacts" / (artifact_id + ".neko-knowledge.zip")
-                    if not protected:
-                        if path.is_symlink():
+                    staged = path.with_name(f".deleting-export-{job_id}-{path.name}")
+                    record = self._runtime.root / "jobs" / (job_id + ".json")
+                    if staged.is_symlink() or (staged.exists() and not staged.is_file()):
+                        raise KnowledgePackError("invalid_request")
+                    if protected:
+                        # A retry after a failed rollback can acquire a shared reference.
+                        self._restore_staged_archive(staged, path)
+                    elif path.is_symlink():
+                        raise KnowledgePackError("invalid_request")
+                    elif path.exists():
+                        if not path.is_file() or staged.exists():
                             raise KnowledgePackError("invalid_request")
-                        # Missing files are already cleaned. If the later task
-                        # unlink fails, preserve the card and allow a retry to
-                        # finish rather than report success before persistence.
-                        path.unlink(missing_ok=True)
-                    (self._runtime.root / "jobs" / (job_id + ".json")).unlink(missing_ok=True)
+                        path.replace(staged)
+                    try:
+                        # The row's removal commits deletion. Keep the ZIP
+                        # available for rollback until the record is gone.
+                        record.unlink(missing_ok=True)
+                    except OSError:
+                        try:
+                            self._restore_staged_archive(staged, path)
+                        except OSError:
+                            logger.warning("[Knowledge] could not restore staged export job=%s", job_id, exc_info=True)
+                        raise
+                    try:
+                        staged.unlink(missing_ok=True)
+                    except OSError:
+                        # The record is already gone. Startup can retry the
+                        # remaining file removal without reviving the export.
+                        logger.warning("[Knowledge] could not clean deleted export job=%s", job_id, exc_info=True)
                     return protected
 
                 retained = await self._runtime._thread(remove)

@@ -89,7 +89,7 @@ async def test_delete_export_keeps_zip_referenced_by_library_or_retained_tasks(t
 
 @pytest.mark.parametrize("failed_part", ["artifact", "record"])
 async def test_failed_export_delete_stays_visible_and_can_be_retried(tmp_path, monkeypatch, failed_part):
-    """No I/O failure may be reported as successful durable deletion."""
+    """A failure before deleting the record leaves the export usable."""
     service = KnowledgeService(tmp_path)
     await service.start()
     try:
@@ -97,25 +97,70 @@ async def test_failed_export_delete_stays_visible_and_can_be_retried(tmp_path, m
         _prepare_export_vectors(service, "demo-memes")
         exported = await _finished(service, await service.export_pack("demo-memes"))
         artifact = service.artifact_path(exported["result"]["artifact_id"])
+        archive_bytes = artifact.read_bytes()
         record = tmp_path / "jobs" / (exported["job_id"] + ".json")
-        failed = artifact if failed_part == "artifact" else record
         unlink = Path.unlink
+        replace = Path.replace
 
-        def refuse(path, *args, **kwargs):
-            if path == failed:
+        def refuse_record_unlink(path, *args, **kwargs):
+            if path == record:
                 raise OSError("synthetic deletion failure")
             return unlink(path, *args, **kwargs)
 
+        def refuse_archive_staging(path, destination):
+            if path == artifact:
+                raise OSError("synthetic deletion failure")
+            return replace(path, destination)
+
         with monkeypatch.context() as patch:
-            patch.setattr(Path, "unlink", refuse)
+            if failed_part == "artifact":
+                patch.setattr(Path, "replace", refuse_archive_staging)
+            else:
+                patch.setattr(Path, "unlink", refuse_record_unlink)
             with pytest.raises(OSError, match="synthetic deletion failure"):
                 await service.delete_export(exported["job_id"])
         assert any(job["job_id"] == exported["job_id"] for job in service.list_jobs()) and record.exists()
-        assert artifact.exists() is (failed_part == "artifact")
+        assert service.artifact_path(exported["result"]["artifact_id"]).read_bytes() == archive_bytes
         assert (await service.delete_export(exported["job_id"]))["ok"]
         assert not artifact.exists() and not record.exists()
     finally:
         await service.stop()
+
+
+@pytest.mark.parametrize("record_removed", [False, True], ids=["before-commit", "after-commit"])
+async def test_export_deletion_recovers_after_interrupted_staging(tmp_path, record_removed):
+    """Restart restores an uncommitted ZIP or finishes committed cleanup."""
+    service = KnowledgeService(tmp_path)
+    await service.start()
+    try:
+        await _import(service, _pack())
+        _prepare_export_vectors(service, "demo-memes")
+        exported = await _finished(service, await service.export_pack("demo-memes"))
+        artifact = service.artifact_path(exported["result"]["artifact_id"])
+        archive_bytes = artifact.read_bytes()
+    finally:
+        await service.stop()
+
+    job_id = exported["job_id"]
+    record = tmp_path / "jobs" / (job_id + ".json")
+    staged = artifact.with_name(f".deleting-export-{job_id}-{artifact.name}")
+    assert record.is_file()
+    artifact.replace(staged)
+    if record_removed:
+        record.unlink()
+
+    reopened = KnowledgeService(tmp_path)
+    await reopened.start()
+    try:
+        assert reopened.availability()["ready"]
+        assert not staged.exists()
+        jobs = {job["job_id"] for job in reopened.list_jobs()}
+        if record_removed:
+            assert job_id not in jobs and not artifact.exists()
+        else:
+            assert job_id in jobs and artifact.read_bytes() == archive_bytes
+    finally:
+        await reopened.stop()
 
 
 async def test_export_delete_cannot_be_revived_by_a_late_worker_flush(tmp_path, monkeypatch):
