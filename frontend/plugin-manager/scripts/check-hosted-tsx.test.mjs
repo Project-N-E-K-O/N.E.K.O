@@ -250,6 +250,38 @@ test('rejects relative dynamic imports in hosted TSX', () => {
   })
 })
 
+test('accepts default exports written as export lists', () => {
+  withFixture((root) => {
+    const localDir = join(root, 'default-export-list')
+    writePluginToml(localDir, 'main.tsx')
+    writeFixtureFile(
+      join(localDir, 'main.tsx'),
+      `function Panel() {
+  return <Page title="ok" />
+}
+export { Panel as default }
+`,
+    )
+    const local = runCheck(localDir)
+    assert.doesNotMatch(local.stderr, /must export a default function component/)
+    assert.equal(local.status, 0, local.stderr)
+
+    const reexportDir = join(root, 'default-reexport')
+    writePluginToml(reexportDir, 'main.tsx')
+    writeFixtureFile(join(reexportDir, 'main.tsx'), "export { default } from './view'\n")
+    writeFixtureFile(
+      join(reexportDir, 'view.tsx'),
+      `export default function Panel() {
+  return <Page title="ok" />
+}
+`,
+    )
+    const reexport = runCheck(reexportDir)
+    assert.doesNotMatch(reexport.stderr, /must export a default function component/)
+    assert.equal(reexport.status, 0, reexport.stderr)
+  })
+})
+
 test('parses type-only imported .tsx files with JSX enabled', () => {
   withFixture((root) => {
     const pluginDir = join(root, 'type-only-tsx')

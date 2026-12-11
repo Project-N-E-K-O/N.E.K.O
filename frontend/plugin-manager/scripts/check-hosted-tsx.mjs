@@ -478,6 +478,18 @@ function hasDefaultExport(sourcePath, source) {
     if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
       return true
     }
+    // `export { Panel as default }` and `export { default } from './view'`:
+    // the runtime links both as the entry's default export.
+    if (
+      ts.isExportDeclaration(statement)
+      && !statement.isTypeOnly
+      && statement.exportClause
+      && ts.isNamedExports(statement.exportClause)
+    ) {
+      return statement.exportClause.elements.some(
+        (element) => !element.isTypeOnly && element.name.text === 'default',
+      )
+    }
     const modifierKinds = new Set((statement.modifiers || []).map((modifier) => modifier.kind))
     return modifierKinds.has(ts.SyntaxKind.ExportKeyword) && modifierKinds.has(ts.SyntaxKind.DefaultKeyword)
   })

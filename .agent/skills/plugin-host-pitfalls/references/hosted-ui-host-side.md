@@ -42,6 +42,7 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 | 写法 | 改成 |
 |---|---|
 | `import` / `from` 与路径字符串之间夹 U+FEFF 等非常规空白；`require` 与 `(` 之间夹注释 | 正常空格，`require('./x')` |
+| 用 U+2028 / U+2029 结束 `//` 行注释（后端只认 LF 作为行注释结尾） | 普通换行 |
 | 路径里含引号或反斜杠转义（`import "./it's.ts"`、`'./a\'b'`） | 文件名不用引号和反斜杠 |
 | 用 `\u` 转义拼出 `require` / `exports` / `module` 作为顶层名字（`const m\u006fdule`） | 不要用这三个名字 |
 | 模块顶层块里用 `var` 声明这三个名字（`if (x) { var require = 0 }`、`for (var module of …)`） | 换别的名字，或改用 `let` / `const` |
