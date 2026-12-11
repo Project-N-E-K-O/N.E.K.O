@@ -238,5 +238,6 @@ test('character card manager renders v2/v1 switch wired to persona-prompt-versio
     assert.ok(src.includes('natural_chat: true'));
     assert.ok(src.includes('caring_assistant: true'));
     assert.ok(src.includes('currentPersonality.hasVersionMeta'));
+    assert.ok(src.includes("if (result.selection?.mode === 'override' && window.nekoCharacterProfileSync)"));
     assert.ok(css.includes('.character-personality-card.character-personality-card-featured'));
 });

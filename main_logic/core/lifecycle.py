@@ -1559,8 +1559,15 @@ class LifecycleMixin:
             logger.warning(f"⚠️ start_session 绑定默认 YUI 音色失败，继续启动会话: {e}")
 
         # Reread character configuration for latest voice_id, supporting voice hot updates after character switching.
-        _, _, _, self.lanlan_basic_config, _, _, _, _, _ = await self._config_manager.aget_character_data()
+        master, _, _, self.lanlan_basic_config, _, prompts, _, _, _ = await self._config_manager.aget_character_data()
         self._check_start_operation()
+        # Snapshot the selected role rules at session start, including any authored prompt.
+        from utils.config_manager import get_reserved
+        name = self.lanlan_name
+        # Prewarming refreshes lanlan_basic_config, but this choice belongs to the entire call.
+        self._session_prompt_version = get_reserved(self.lanlan_basic_config.get(name, {}), "default_prompt_version")
+        if name in (prompts or {}) and self._session_prompt_version in ("v1", "v2"):
+            self.lanlan_prompt = prompts[name].replace("{LANLAN_NAME}", name).replace("{MASTER_NAME}", master)
         old_voice_id = self.voice_id
         self._apply_voice_id_for_route()
 

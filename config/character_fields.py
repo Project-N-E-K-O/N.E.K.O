@@ -106,6 +106,8 @@ RESERVED_FIELD_SCHEMA = {
     "voice_id": (str, dict),
     "system_prompt": str,
     "persona_prompt_version": str,
+    "default_prompt_version": str,
+    "default_prompt_version_pending": bool,
     "field_order": list,
     # Stable character ID (32 lowercase hex): generated on creation/import, survives rename; backfill_character_uids fills existing IDs at startup.
     "character_uid": str,
