@@ -17,14 +17,14 @@ from plugin.server.application.runtime.scheduler_service import runtime_schedule
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.auth import require_admin
 from plugin.server.infrastructure.error_mapping import raise_http_from_domain
-from plugin.server.infrastructure.mutation_auth import PluginMutationGuardedRoute
+from plugin.server.infrastructure.mutation_auth import PluginTokenMutationGuardedRoute
 from plugin.server.infrastructure.tenant_policy import UNSET_FIELD
 
 logger = get_logger("server.routes.runtime_scheduler")
 _OPERATION_WAIT_BUDGET_SECONDS = env_seconds("NEKO_PLUGIN_OPERATION_WAIT_BUDGET", 20.0)
 
 router = APIRouter(prefix="/plugin/runtime", dependencies=[require_admin])
-mutation_router = APIRouter(route_class=PluginMutationGuardedRoute)
+mutation_router = APIRouter(route_class=PluginTokenMutationGuardedRoute)
 
 
 def _busy_response() -> HTTPException:

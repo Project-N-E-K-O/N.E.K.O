@@ -575,6 +575,14 @@ def test_runtime_advisory_routes_http_contract(
     assert body["summary"]["user_active"] >= 1
 
     aid = "user:USER_CONSOLIDATE_TO_SHARED:idle_ded"
+    r_originless = client.post(
+        f"/plugin/runtime/advisories/{aid}/apply",
+        json={"action_id": "assign_shared"},
+    )
+    assert r_originless.status_code == 403
+    assert r_originless.headers.get("X-Error-Code") == "csrf_validation_failed"
+    assert r_originless.headers.get("X-CSRF-Failure") == "token"
+
     r_dismiss = client.post(f"/plugin/runtime/advisories/{aid}/dismiss", headers=headers)
     assert r_dismiss.status_code == 200
     assert r_dismiss.json()["dismissed"] is True
@@ -1222,6 +1230,38 @@ async def test_advisor_round3_signal_accuracy_and_status_standby_overlay(
             '        return {"ok": True}\n'
         ),
     )
+    pdir_self_loop_task = _write_plugin(
+        tmp_path,
+        "self_loop_task_plugin",
+        py_body=(
+            "import asyncio\n"
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            "    def startup(self):\n"
+            "        self.loop = asyncio.get_running_loop()\n"
+            "    def trigger(self):\n"
+            "        self.loop.create_task(self.ping())\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        return {"ok": True}\n'
+        ),
+    )
+    pdir_shadowed_task = _write_plugin(
+        tmp_path,
+        "shadowed_create_task_plugin",
+        py_body=(
+            "from asyncio import create_task\n"
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            "        def create_task(title: str) -> dict[str, str]:\n"
+            '            return {"title": title}\n'
+            '        return create_task("demo")\n'
+        ),
+    )
     pdir_local_helper = _write_plugin(
         tmp_path,
         "local_create_task_helper",
@@ -1237,16 +1277,24 @@ async def test_advisor_round3_signal_accuracy_and_status_standby_overlay(
         ),
     )
 
-    # Static scanner detects timer_interval, asyncio/loop create_task & ensure_future,
-    # while ignoring unrelated local create_task helper functions, and excludes service/adapter.
-    for bg_dir in (pdir_timer, pdir_task, pdir_future, pdir_from_import_task, pdir_loop_task):
+    # Static scanner detects timer_interval, asyncio/loop/self.loop create_task & ensure_future,
+    # while ignoring unrelated or locally shadowed create_task helpers, and excludes service/adapter.
+    for bg_dir in (
+        pdir_timer,
+        pdir_task,
+        pdir_future,
+        pdir_from_import_task,
+        pdir_loop_task,
+        pdir_self_loop_task,
+    ):
         codes = {a["code"] for a in analyze_plugin_dir_runtime_advisories(bg_dir)}
         assert "DEV_CANDIDATE_ON_DEMAND" not in codes
         assert "DEV_IDLE_WAKEUP_HINT" in codes
 
-    local_helper_codes = {a["code"] for a in analyze_plugin_dir_runtime_advisories(pdir_local_helper)}
-    assert "DEV_CANDIDATE_ON_DEMAND" in local_helper_codes
-    assert "DEV_IDLE_WAKEUP_HINT" not in local_helper_codes
+    for clean_dir in (pdir_local_helper, pdir_shadowed_task):
+        clean_codes = {a["code"] for a in analyze_plugin_dir_runtime_advisories(clean_dir)}
+        assert "DEV_CANDIDATE_ON_DEMAND" in clean_codes
+        assert "DEV_IDLE_WAKEUP_HINT" not in clean_codes
 
     assert "DEV_CANDIDATE_ON_DEMAND" not in {
         a["code"] for a in analyze_plugin_dir_runtime_advisories(pdir_service)

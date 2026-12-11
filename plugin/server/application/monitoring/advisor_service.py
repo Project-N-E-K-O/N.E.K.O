@@ -268,57 +268,184 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
         lifecycle_aliases: set[str] = {"lifecycle"}
         entry_aliases: set[str] = {"plugin_entry"}
         timer_aliases: set[str] = {"timer_interval"}
-        asyncio_module_aliases: set[str] = set()
-        asyncio_task_aliases: set[str] = set()
-        loop_var_names: set[str] = set()
-        loop_getter_aliases: set[str] = set()
-        nodes = list(ast.walk(tree))
-        for node in nodes:
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == "asyncio":
-                        asyncio_module_aliases.add(alias.asname or alias.name)
-            elif isinstance(node, ast.ImportFrom):
-                mod = str(node.module or "")
-                if mod.startswith("plugin.sdk") or mod == "plugin":
-                    for alias in node.names:
-                        local = alias.asname or alias.name
-                        if alias.name == "lifecycle":
-                            lifecycle_aliases.add(local)
-                        elif alias.name == "plugin_entry":
-                            entry_aliases.add(local)
-                        elif alias.name == "timer_interval":
-                            timer_aliases.add(local)
-                elif mod == "asyncio":
-                    for alias in node.names:
-                        local = alias.asname or alias.name
-                        if alias.name in {"create_task", "ensure_future"}:
-                            asyncio_task_aliases.add(local)
-                        elif alias.name in {"get_running_loop", "get_event_loop", "new_event_loop"}:
-                            loop_getter_aliases.add(local)
+        module_asyncio_aliases: set[str] = set()
+        module_task_aliases: set[str] = set()
+        module_loop_getters: set[str] = set()
+        module_loop_vars: set[str] = set()
+        self_loop_attrs: set[str] = set()
 
-        def _is_loop_getter_call(expr: ast.AST) -> bool:
+        def _is_loop_getter_call(
+            expr: ast.AST,
+            asyncio_mods: set[str],
+            loop_getters: set[str],
+            shadowed: set[str],
+        ) -> bool:
             if not isinstance(expr, ast.Call):
                 return False
             if isinstance(expr.func, ast.Name):
-                return expr.func.id in loop_getter_aliases
+                return expr.func.id in loop_getters and expr.func.id not in shadowed
             if isinstance(expr.func, ast.Attribute) and isinstance(expr.func.value, ast.Name):
                 return (
-                    expr.func.value.id in asyncio_module_aliases
+                    expr.func.value.id in asyncio_mods
+                    and expr.func.value.id not in shadowed
                     and expr.func.attr in {"get_running_loop", "get_event_loop", "new_event_loop"}
                 )
             return False
 
-        for node in nodes:
-            if isinstance(node, ast.Assign) and _is_loop_getter_call(node.value):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        loop_var_names.add(target.id)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None and _is_loop_getter_call(node.value):
-                if isinstance(node.target, ast.Name):
-                    loop_var_names.add(node.target.id)
+        def _iter_assigned_names(target: ast.AST) -> list[str]:
+            if isinstance(target, ast.Name):
+                return [target.id]
+            if isinstance(target, (ast.Tuple, ast.List)):
+                out: list[str] = []
+                for elt in target.elts:
+                    out.extend(_iter_assigned_names(elt))
+                return out
+            if isinstance(target, ast.Starred):
+                return _iter_assigned_names(target.value)
+            return []
 
-        for node in nodes:
+        def _collect_local_scope_bindings(
+            body: list[ast.stmt],
+            params: set[str],
+            parent_asyncio: set[str],
+            parent_tasks: set[str],
+            parent_getters: set[str],
+            parent_loops: set[str],
+            parent_shadowed: set[str],
+        ) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
+            asyncio_mods = set(parent_asyncio)
+            task_aliases = set(parent_tasks)
+            loop_getters = set(parent_getters)
+            loop_vars = set(parent_loops)
+            shadowed = set(parent_shadowed) | set(params)
+            for p in params:
+                task_aliases.discard(p)
+                asyncio_mods.discard(p)
+                loop_getters.discard(p)
+                loop_vars.discard(p)
+
+            def _scan_stmts_for_bindings(stmts: list[ast.stmt]) -> None:
+                for stmt in stmts:
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        shadowed.add(stmt.name)
+                        task_aliases.discard(stmt.name)
+                        asyncio_mods.discard(stmt.name)
+                        loop_getters.discard(stmt.name)
+                        loop_vars.discard(stmt.name)
+                        continue
+                    if isinstance(stmt, ast.Import):
+                        for alias in stmt.names:
+                            local = alias.asname or alias.name.split(".", 1)[0]
+                            if alias.name == "asyncio":
+                                asyncio_mods.add(local)
+                                shadowed.discard(local)
+                            else:
+                                shadowed.add(local)
+                                task_aliases.discard(local)
+                                loop_vars.discard(local)
+                    elif isinstance(stmt, ast.ImportFrom):
+                        mod = str(stmt.module or "")
+                        for alias in stmt.names:
+                            local = alias.asname or alias.name
+                            if mod.startswith("plugin.sdk") or mod == "plugin":
+                                if alias.name == "lifecycle":
+                                    lifecycle_aliases.add(local)
+                                elif alias.name == "plugin_entry":
+                                    entry_aliases.add(local)
+                                elif alias.name == "timer_interval":
+                                    timer_aliases.add(local)
+                            elif mod == "asyncio":
+                                if alias.name in {"create_task", "ensure_future"}:
+                                    task_aliases.add(local)
+                                    shadowed.discard(local)
+                                elif alias.name in {"get_running_loop", "get_event_loop", "new_event_loop"}:
+                                    loop_getters.add(local)
+                                    shadowed.discard(local)
+                            else:
+                                shadowed.add(local)
+                                task_aliases.discard(local)
+                                loop_vars.discard(local)
+                    elif isinstance(stmt, ast.Assign):
+                        is_loop = _is_loop_getter_call(stmt.value, asyncio_mods, loop_getters, shadowed)
+                        for target in stmt.targets:
+                            if is_loop and isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
+                                self_loop_attrs.add(target.attr)
+                            for name in _iter_assigned_names(target):
+                                if is_loop:
+                                    loop_vars.add(name)
+                                    shadowed.discard(name)
+                                else:
+                                    shadowed.add(name)
+                                    task_aliases.discard(name)
+                                    loop_vars.discard(name)
+                    elif isinstance(stmt, ast.AnnAssign):
+                        is_loop = stmt.value is not None and _is_loop_getter_call(stmt.value, asyncio_mods, loop_getters, shadowed)
+                        if is_loop and isinstance(stmt.target, ast.Attribute) and isinstance(stmt.target.value, ast.Name) and stmt.target.value.id == "self":
+                            self_loop_attrs.add(stmt.target.attr)
+                        for name in _iter_assigned_names(stmt.target):
+                            if is_loop:
+                                loop_vars.add(name)
+                                shadowed.discard(name)
+                            elif stmt.value is not None:
+                                shadowed.add(name)
+                                task_aliases.discard(name)
+                                loop_vars.discard(name)
+                    elif isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
+                        for sub in (
+                            getattr(stmt, "body", ()),
+                            getattr(stmt, "orelse", ()),
+                        ):
+                            if isinstance(sub, list):
+                                _scan_stmts_for_bindings(sub)
+                    elif isinstance(stmt, ast.Try):
+                        _scan_stmts_for_bindings(stmt.body)
+                        _scan_stmts_for_bindings(stmt.orelse)
+                        _scan_stmts_for_bindings(stmt.finalbody)
+                        for handler in stmt.handlers:
+                            _scan_stmts_for_bindings(handler.body)
+
+            _scan_stmts_for_bindings(body)
+            return asyncio_mods, task_aliases, loop_getters, loop_vars, shadowed
+
+        # Pass 1: collect module-level imports/bindings and any `self.<attr> = <loop_getter>()` across classes.
+        (
+            module_asyncio_aliases,
+            module_task_aliases,
+            module_loop_getters,
+            module_loop_vars,
+            module_shadowed,
+        ) = _collect_local_scope_bindings(
+            list(tree.body),
+            set(),
+            set(),
+            set(),
+            set(),
+            set(),
+            set(),
+        )
+        for cls_node in ast.walk(tree):
+            if isinstance(cls_node, ast.ClassDef):
+                for item in cls_node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        _collect_local_scope_bindings(
+                            list(item.body),
+                            {a.arg for a in (*item.args.posonlyargs, *item.args.args, *item.args.kwonlyargs)},
+                            module_asyncio_aliases,
+                            module_task_aliases,
+                            module_loop_getters,
+                            module_loop_vars,
+                            module_shadowed,
+                        )
+
+        def _visit_expr_or_stmt(
+            node: ast.AST,
+            asyncio_mods: set[str],
+            task_aliases: set[str],
+            loop_getters: set[str],
+            loop_vars: set[str],
+            shadowed: set[str],
+        ) -> None:
+            nonlocal has_entry, has_can_freeze, has_bg_loop
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in node.decorator_list:
                     dname = _decorator_name(dec)
@@ -329,7 +456,50 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
                     elif dname in lifecycle_aliases and isinstance(dec, ast.Call):
                         if _decorator_id_arg(dec) == "can_freeze":
                             has_can_freeze = True
-            elif isinstance(node, ast.Call):
+                    _visit_expr_or_stmt(dec, asyncio_mods, task_aliases, loop_getters, loop_vars, shadowed)
+                fn_params = {
+                    a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+                }
+                if node.args.vararg:
+                    fn_params.add(node.args.vararg.arg)
+                if node.args.kwarg:
+                    fn_params.add(node.args.kwarg.arg)
+                sub_a, sub_t, sub_g, sub_l, sub_s = _collect_local_scope_bindings(
+                    list(node.body),
+                    fn_params,
+                    asyncio_mods,
+                    task_aliases,
+                    loop_getters,
+                    loop_vars,
+                    shadowed,
+                )
+                for stmt in node.body:
+                    _visit_expr_or_stmt(stmt, sub_a, sub_t, sub_g, sub_l, sub_s)
+                return
+            if isinstance(node, ast.ClassDef):
+                for dec in node.decorator_list:
+                    _visit_expr_or_stmt(dec, asyncio_mods, task_aliases, loop_getters, loop_vars, shadowed)
+                for stmt in node.body:
+                    _visit_expr_or_stmt(stmt, asyncio_mods, task_aliases, loop_getters, loop_vars, shadowed)
+                return
+            if isinstance(node, ast.Lambda):
+                lam_params = {
+                    a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+                }
+                if node.args.vararg:
+                    lam_params.add(node.args.vararg.arg)
+                if node.args.kwarg:
+                    lam_params.add(node.args.kwarg.arg)
+                _visit_expr_or_stmt(
+                    node.body,
+                    asyncio_mods - lam_params,
+                    task_aliases - lam_params,
+                    loop_getters - lam_params,
+                    loop_vars - lam_params,
+                    shadowed | lam_params,
+                )
+                return
+            if isinstance(node, ast.Call):
                 cname = _decorator_name(node)
                 if cname in {
                     "Thread",
@@ -338,7 +508,7 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
                     "create_server",
                 } or cname in timer_aliases:
                     has_bg_loop = True
-                elif isinstance(node.func, ast.Name) and node.func.id in asyncio_task_aliases:
+                elif isinstance(node.func, ast.Name) and node.func.id in task_aliases and node.func.id not in shadowed:
                     has_bg_loop = True
                 elif isinstance(node.func, ast.Attribute):
                     if node.func.attr in {"watch", "subscribe", "on_bus_change"}:
@@ -346,10 +516,32 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
                     elif node.func.attr in {"create_task", "ensure_future"}:
                         recv = node.func.value
                         if (
-                            (isinstance(recv, ast.Name) and (recv.id in asyncio_module_aliases or recv.id in loop_var_names))
-                            or _is_loop_getter_call(recv)
+                            (
+                                isinstance(recv, ast.Name)
+                                and recv.id not in shadowed
+                                and (recv.id in asyncio_mods or recv.id in loop_vars)
+                            )
+                            or (
+                                isinstance(recv, ast.Attribute)
+                                and isinstance(recv.value, ast.Name)
+                                and recv.value.id == "self"
+                                and recv.attr in self_loop_attrs
+                            )
+                            or _is_loop_getter_call(recv, asyncio_mods, loop_getters, shadowed)
                         ):
                             has_bg_loop = True
+            for child in ast.iter_child_nodes(node):
+                _visit_expr_or_stmt(child, asyncio_mods, task_aliases, loop_getters, loop_vars, shadowed)
+
+        for top_stmt in tree.body:
+            _visit_expr_or_stmt(
+                top_stmt,
+                module_asyncio_aliases,
+                module_task_aliases,
+                module_loop_getters,
+                module_loop_vars,
+                module_shadowed,
+            )
 
     return _StaticPluginHints(
         has_plugin_entry=has_entry,

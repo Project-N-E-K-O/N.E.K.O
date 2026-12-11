@@ -39,8 +39,12 @@ function plugin(overrides: Partial<PluginMeta> = {}): PluginMeta {
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((complete) => { resolve = complete })
-  return { promise, resolve }
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((complete, fail) => {
+    resolve = complete
+    reject = fail
+  })
+  return { promise, resolve, reject }
 }
 
 function runtime(status: string): PluginStatusData {
@@ -627,8 +631,9 @@ describe('plugin state ownership and registry cache invalidation', () => {
     await store.stop('demo')
     expectVisibleStatus(store, 'stopped')
 
-    // If a newer start begins while an older stop is still in flight, the older stop
-    // must not clobber the newer start's resulting state.
+    // If a newer start succeeds (updating runtime to running while its summary
+    // refresh fails, leaving metadata at standby), an older in-flight stop
+    // resolving later must NOT overwrite metadata and hide the running state.
     vi.mocked(getPluginSummaries).mockResolvedValueOnce({ plugins: [plugin({ status: 'standby' })], message: '' })
     await store.fetchPluginSummaries(true)
     expectVisibleStatus(store, 'standby')
@@ -637,12 +642,43 @@ describe('plugin state ownership and registry cache invalidation', () => {
     vi.mocked(stopPlugin).mockReturnValueOnce(slowStop.promise)
     vi.mocked(startPlugin).mockResolvedValueOnce({ success: true } as any)
     vi.mocked(getPluginStatus).mockResolvedValueOnce(runtime('running'))
-    vi.mocked(getPluginSummaries).mockResolvedValueOnce({ plugins: [plugin({ status: 'running' })], message: '' })
+    vi.mocked(getPluginSummaries).mockRejectedValueOnce(new Error('summary refresh failed after start'))
 
     const stopPromise = store.stop('demo', { refresh: false })
     await store.start('demo')
+    expectVisibleStatus(store, 'running')
     slowStop.resolve({ success: true })
     await stopPromise
     expectVisibleStatus(store, 'running')
+
+    // Conversely, if a newer start FAILS, it must NOT block an earlier confirmed
+    // stop from invalidating stale standby metadata (both finish orders).
+    vi.mocked(getPluginSummaries).mockResolvedValueOnce({ plugins: [plugin({ status: 'standby' })], message: '' })
+    await store.fetchPluginSummaries(true)
+    expectVisibleStatus(store, 'standby')
+
+    const stopBeforeFailedStart = deferred<any>()
+    vi.mocked(stopPlugin).mockReturnValueOnce(stopBeforeFailedStart.promise)
+    vi.mocked(startPlugin).mockRejectedValueOnce(new Error('start failed'))
+    const stopA = store.stop('demo', { refresh: false })
+    await expect(store.start('demo', { refresh: false })).rejects.toThrow('start failed')
+    stopBeforeFailedStart.resolve({ success: true })
+    await stopA
+    expectVisibleStatus(store, 'stopped')
+
+    // Order B: stop resolves while newer start is in flight, then newer start fails.
+    vi.mocked(getPluginSummaries).mockResolvedValueOnce({ plugins: [plugin({ status: 'standby' })], message: '' })
+    await store.fetchPluginSummaries(true)
+    expectVisibleStatus(store, 'standby')
+
+    const slowFailingStart = deferred<any>()
+    vi.mocked(stopPlugin).mockResolvedValueOnce({ success: true } as any)
+    vi.mocked(startPlugin).mockReturnValueOnce(slowFailingStart.promise)
+    const stopB = store.stop('demo', { refresh: false })
+    const startB = store.start('demo', { refresh: false })
+    await stopB
+    slowFailingStart.reject(new Error('start failed later'))
+    await expect(startB).rejects.toThrow('start failed later')
+    expectVisibleStatus(store, 'stopped')
   })
 })

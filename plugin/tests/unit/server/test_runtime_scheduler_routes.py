@@ -58,8 +58,8 @@ def test_all_runtime_mutation_routes_use_pre_body_guard_and_no_trailing_slash() 
     assert mutation_routes
     for method, path, route in mutation_routes:
         assert isinstance(
-            route, mutation_auth.PluginMutationGuardedRoute
-        ), f"{method} {path} must use PluginMutationGuardedRoute"
+            route, mutation_auth.PluginTokenMutationGuardedRoute
+        ), f"{method} {path} must use PluginTokenMutationGuardedRoute"
         assert not path.endswith("/"), f"{method} {path} must not have a trailing slash"
     for route in routes:
         assert not route.path.endswith("/"), f"{route.path} must not have a trailing slash"
@@ -245,6 +245,9 @@ async def test_runtime_routes_pool_crud_assignments_and_1b_rejection(runtime_app
         ("POST", "/plugin/runtime/demotions/clean_manual/clear", {"apply_now": False}),
         ("PUT", "/plugin/runtime/fault-reporting", {"enabled": True}),
         ("PUT", "/plugin/runtime/settings", {"shared_host_enabled": False}),
+        ("POST", "/plugin/runtime/advisories/user:USER_CONSOLIDATE_TO_SHARED:clean_manual/apply", {}),
+        ("POST", "/plugin/runtime/advisories/user:USER_CONSOLIDATE_TO_SHARED:clean_manual/dismiss", {}),
+        ("DELETE", "/plugin/runtime/advisories/user:USER_CONSOLIDATE_TO_SHARED:clean_manual/dismiss", None),
     ],
 )
 async def test_runtime_mutation_routes_reject_cross_site_and_missing_token_before_body_read(
@@ -256,6 +259,17 @@ async def test_runtime_mutation_routes_reject_cross_site_and_missing_token_befor
     app, store, _ = runtime_app
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48912") as client:
+        app.body_reads = 0
+        resp_originless_no_tok = await client.request(
+            method,
+            path,
+            json=payload,
+        )
+        assert resp_originless_no_tok.status_code == 403
+        assert resp_originless_no_tok.headers.get("X-Error-Code") == "csrf_validation_failed"
+        assert resp_originless_no_tok.headers.get("X-CSRF-Failure") == "token"
+        assert app.body_reads == 0
+
         app.body_reads = 0
         resp_evil = await client.request(
             method,
