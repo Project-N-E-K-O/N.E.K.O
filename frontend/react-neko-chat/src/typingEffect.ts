@@ -1,0 +1,1240 @@
+import { useEffect } from 'react';
+import type { RefObject } from 'react';
+import { i18n } from './i18n';
+
+// 聊天栏「打字特效」。
+//
+// 开关和样式在对话设置里（chatTypingEffectEnabled / chatTypingEffectStyle），由设置窗口「外观」分区
+// （static/avatar/avatar-ui-menu.js appendTypingEffectRows）经读写层写入，和别的设置一起存到服务端。
+// 宿主页的 static/app/app-state.js 把它们挂成 window 上的同名全局；static/app/app-settings.js 在本页保存、
+// 别的窗口同步过来、服务端合并（桌面端独立的完整聊天窗在另一个存储分区里，只能靠这条）之后发
+// TYPING_EFFECT_CHANGED_EVENT。React 不持有这份状态，也不因它重渲染：每次输入时直接读全局的当前值。
+//
+// 动效按设计语言（docs/design/ui-overhaul/00-design-language.md「三、动效」）分日夜：
+// 晴窗是「漫」（铺过去、慢慢淡），星辉是「点」（一下点亮、余辉慢慢收）。两边的差别全在 styles.css 里按
+// [data-theme="dark"] 分开写；颜色只用样式库的变量（--nk-lit 等），换配色时自动跟着换。
+export const TYPING_EFFECT_ENABLED_SETTING = 'chatTypingEffectEnabled';
+export const TYPING_EFFECT_STYLE_SETTING = 'chatTypingEffectStyle';
+export const TYPING_EFFECT_CHANGED_EVENT = 'neko-chat-typing-effect-changed';
+// 聊天栏发出消息时在挂特效的根元素上派发（见 notifyTypingEffectSend）。
+export const TYPING_EFFECT_SEND_EVENT = 'neko-chat-typing-effect-send';
+
+// 可选的样式。加一种：在这里登记、在 EFFECTS 里给它一个工厂，再在这几处的样式名单里加上同名的一项：
+// 设置窗口（avatar-ui-menu.js 的 TYPING_EFFECT_STYLES）、读写层（app-settings-store.js）、
+// app-settings.js 的 _CHAT_TYPING_EFFECT_STYLES、后端 utils/conversation_settings_constants.py 的 CHAT_TYPING_EFFECT_STYLES。
+export const TYPING_EFFECT_STYLES = ['glow-line', 'starburst', 'combo', 'paw', 'notes'] as const;
+export type TypingEffectStyle = typeof TYPING_EFFECT_STYLES[number];
+export const DEFAULT_TYPING_EFFECT_STYLE: TypingEffectStyle = 'glow-line';
+
+export const TYPING_EFFECT_LAYER_CLASS = 'neko-typing-effect-layer';
+export const TYPING_EFFECT_ITEM_CLASS = 'neko-typing-fx';
+
+// 同一时刻最多存活的特效元素数：连按或长粘贴时不再继续叠加。
+export const TYPING_EFFECT_MAX_ITEMS = 40;
+// 动画结束后移除；动画被禁用（不触发 animationend）时用这个兜底。要比最长的动画（字光的词尾星约 1.5s）长。
+const ITEM_FALLBACK_REMOVE_MS = 2200;
+// 淡出（加 --leaving）的元素：同理的兜底。
+const ITEM_LEAVE_FALLBACK_MS = 700;
+export const TYPING_EFFECT_LEAVING_CLASS = `${TYPING_EFFECT_ITEM_CLASS}--leaving`;
+
+const INPUT_SELECTOR = 'textarea.composer-input';
+// 打完一个词：空白或常见的标点，八种语言的都算上（中日的全角标点、俄语/西语/葡语的 » 、各种收尾的引号括号）。
+// 输入法上屏一般也算一个词，例外见 isWordEndInsert。
+const WORD_END_PATTERN = /[\s,.!?;:~，。！？、；：～…）)\]}」』】》〉”’»]$/u;
+// 中文、日文的输入法一次上屏的是词或句，上屏就算打完一个词。
+const CJK_WORD_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+// 韩文的输入法一个音节上屏一次，词靠空格分开：上屏的音节还在词中间。
+const HANGUL_END_PATTERN = /\p{Script=Hangul}$/u;
+// 打完一句，打出来就算：全角句末标点、省略号、波浪号。
+const SENTENCE_END_PATTERN = /[。！？…~～]$/u;
+// 半角的 . ! ? 后面还可能接字（3.14、e.g.、...、?!），要等后面打了空白才算一句。
+const SENTENCE_END_HALFWIDTH_PATTERN = /[.!?]$/;
+const SENTENCE_BREAK_PATTERN = /[.!?。！？…~～\n]/u;
+// 句末标点后面可以跟的收尾符号（引号、括号），判断「这里是不是一句的结尾」时一并跳过。
+const SENTENCE_TAIL_PATTERN = /[\s"'”’）)\]」』】》〉»]+$/u;
+
+/** 这段文字是不是停在一句的结尾（末尾的空白、引号、括号不算）。 */
+export function endsSentence(text: string): boolean {
+  const trimmed = text.replace(SENTENCE_TAIL_PATTERN, '');
+  return SENTENCE_END_PATTERN.test(trimmed) || SENTENCE_END_HALFWIDTH_PATTERN.test(trimmed);
+}
+
+/**
+ * 这次插入是不是打完了一个词。committed 是输入法上屏（含死键拼字，见下）。
+ * 空白、标点结尾都算；中文、日文上屏算（一次上屏的是词）。
+ * 韩文一个音节上屏一次，西语、葡语用死键拼出来的 á、ã、ê 这类单个字母也走组字上屏：
+ * 这两种都还在词中间，要等空格、标点（和打英文一样）。输入法里直接回车上屏的一串字母算一个词。
+ */
+export function isWordEndInsert(data: string, committed: boolean): boolean {
+  if (WORD_END_PATTERN.test(data)) return true;
+  if (!committed || data.length === 0) return false;
+  if (HANGUL_END_PATTERN.test(data)) return false;
+  return CJK_WORD_PATTERN.test(data) || Array.from(data).length > 1;
+}
+
+/**
+ * 这次插入是不是打完了一句。before 是插入前光标左边的文字。
+ * 全角句末标点打出来就算；半角的 . ! ? 要等接着打了空白才算（「Hello. 」）。
+ */
+export function isSentenceEndInsert(data: string, before: string): boolean {
+  if (SENTENCE_END_PATTERN.test(data)) return true;
+  if (data.length === 0 || data.trim() !== '') return false;
+  return SENTENCE_END_HALFWIDTH_PATTERN.test(before.replace(SENTENCE_TAIL_PATTERN, ''));
+}
+
+function readSetting(key: string): unknown {
+  return (window as unknown as Record<string, unknown>)[key];
+}
+
+export function readTypingEffectEnabled(): boolean {
+  // 默认关闭：只有设置里明确是 true 才开启（宿主页还没加载设置时也算关）。
+  return readSetting(TYPING_EFFECT_ENABLED_SETTING) === true;
+}
+
+export function readTypingEffectStyle(): TypingEffectStyle {
+  const stored = readSetting(TYPING_EFFECT_STYLE_SETTING);
+  return typeof stored === 'string' && (TYPING_EFFECT_STYLES as readonly string[]).includes(stored)
+    ? stored as TypingEffectStyle
+    : DEFAULT_TYPING_EFFECT_STYLE;
+}
+
+// 镜像 div 需要复制的排版属性，保证换行位置与 textarea 一致。
+const MIRROR_PROPERTIES = [
+  'boxSizing', 'width', 'height', 'overflowX', 'overflowY',
+  'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle',
+  'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+  'fontStyle', 'fontVariant', 'fontWeight', 'fontStretch', 'fontSize', 'lineHeight', 'fontFamily',
+  'textAlign', 'textTransform', 'textIndent', 'letterSpacing', 'wordSpacing', 'tabSize',
+  'wordBreak', 'overflowWrap',
+] as const;
+
+export interface CaretBox {
+  /** 光标的横坐标（视口坐标）。 */
+  x: number;
+  /** 光标所在行的上沿。 */
+  top: number;
+  /** 行高。 */
+  lineHeight: number;
+}
+
+/** 文本里第 position 个字符前的光标位置（视口坐标）。输入框不可见时返回 null。 */
+export function getCaretBox(textarea: HTMLTextAreaElement, position: number): CaretBox | null {
+  const doc = textarea.ownerDocument;
+  const view = doc.defaultView;
+  if (!doc.body || !view) return null;
+  const rect = textarea.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+
+  const computed = view.getComputedStyle(textarea);
+  const mirror = doc.createElement('div');
+  const mirrorStyle = mirror.style as unknown as Record<string, string>;
+  const sourceStyle = computed as unknown as Record<string, string>;
+  MIRROR_PROPERTIES.forEach((property) => {
+    mirrorStyle[property] = sourceStyle[property];
+  });
+  Object.assign(mirror.style, {
+    position: 'absolute',
+    visibility: 'hidden',
+    top: '0',
+    left: '-9999px',
+    whiteSpace: 'pre-wrap',
+    overflow: 'hidden',
+  });
+
+  mirror.textContent = textarea.value.slice(0, position);
+  const marker = doc.createElement('span');
+  // 标记后面跟上剩余文本，换行位置才和真实输入框一致。
+  marker.textContent = textarea.value.slice(position) || '.';
+  mirror.appendChild(marker);
+  doc.body.appendChild(mirror);
+  const markerLeft = marker.offsetLeft;
+  const markerTop = marker.offsetTop;
+  mirror.remove();
+
+  const fontSize = parseFloat(computed.fontSize) || 14;
+  const lineHeight = parseFloat(computed.lineHeight) || fontSize * 1.34;
+  return {
+    x: Math.min(Math.max(rect.left + markerLeft - textarea.scrollLeft, rect.left), rect.right),
+    top: rect.top + markerTop - textarea.scrollTop,
+    lineHeight,
+  };
+}
+
+/** 光标所在的那一行还在输入框的可见范围里（输入框滚动后，滚出去的行上不放特效）。 */
+export function isCaretVisible(textarea: HTMLTextAreaElement, caret: CaretBox): boolean {
+  const rect = textarea.getBoundingClientRect();
+  const middle = caret.top + caret.lineHeight / 2;
+  return middle >= rect.top && middle <= rect.bottom;
+}
+
+/** 光标位置，只在那一行看得见时给。 */
+function getVisibleCaretBox(textarea: HTMLTextAreaElement, position: number): CaretBox | null {
+  const caret = getCaretBox(textarea, position);
+  return caret && isCaretVisible(textarea, caret) ? caret : null;
+}
+
+function ensureLayer(doc: Document): HTMLElement | null {
+  if (!doc.body) return null;
+  const existing = doc.body.querySelector<HTMLElement>(`:scope > .${TYPING_EFFECT_LAYER_CLASS}`);
+  if (existing) return existing;
+  const layer = doc.createElement('div');
+  layer.className = TYPING_EFFECT_LAYER_CLASS;
+  layer.setAttribute('aria-hidden', 'true');
+  doc.body.appendChild(layer);
+  return layer;
+}
+
+function removeItem(item: HTMLElement): void {
+  const layer = item.parentElement;
+  item.remove();
+  // 最后一个消失后把图层也撤掉，不常驻 DOM。
+  if (layer && layer.childElementCount === 0) layer.remove();
+}
+
+/** 让元素淡出后再移除（样式见 styles.css 的 --leaving），不在屏幕上一下没了。 */
+function fadeOutItem(item: HTMLElement, fallbackMs = ITEM_LEAVE_FALLBACK_MS): void {
+  if (!item.isConnected) return;
+  item.classList.add(TYPING_EFFECT_LEAVING_CLASS);
+  const fallback = window.setTimeout(() => removeItem(item), fallbackMs);
+  item.addEventListener('animationend', (event) => {
+    if (!isOwnAnimationEnd(event, item)) return;
+    window.clearTimeout(fallback);
+    removeItem(item);
+  });
+}
+
+/**
+ * 是不是元素自己的动画播完了：子元素冒上来的不算，元素的 ::before / ::after 播完的也不算
+ * （伪元素的 animationend 也派发在元素自己身上，只是带着 pseudoElement）。
+ */
+function isOwnAnimationEnd(event: Event, item: HTMLElement): boolean {
+  return event.target === item && !(event as AnimationEvent).pseudoElement;
+}
+
+function createItem(doc: Document, variant: string, x: number, y: number, vars: Record<string, string>): HTMLElement {
+  const item = doc.createElement('span');
+  item.className = `${TYPING_EFFECT_ITEM_CLASS} ${TYPING_EFFECT_ITEM_CLASS}--${variant}`;
+  item.style.setProperty('--fx-x', `${x.toFixed(1)}px`);
+  item.style.setProperty('--fx-y', `${y.toFixed(1)}px`);
+  Object.entries(vars).forEach(([name, value]) => item.style.setProperty(name, value));
+  return item;
+}
+
+/** 往特效层里放一个播完就走的元素，位置和其余参数写成 CSS 变量。层满了返回 null。 */
+function placeItem(doc: Document, variant: string, x: number, y: number, vars: Record<string, string> = {}): HTMLElement | null {
+  const layer = ensureLayer(doc);
+  if (!layer) return null;
+  if (layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) return null;
+  const item = createItem(doc, variant, x, y, vars);
+  const fallback = window.setTimeout(() => removeItem(item), ITEM_FALLBACK_REMOVE_MS);
+  item.addEventListener('animationend', (event) => {
+    if (!isOwnAnimationEnd(event, item)) return;
+    window.clearTimeout(fallback);
+    removeItem(item);
+  });
+  layer.appendChild(item);
+  return item;
+}
+
+export interface TypingInsert {
+  /** 这次插入了几个字符。 */
+  length: number;
+  /** 这次插入是不是打完了一个词（结尾是空白、标点，或输入法上屏）。 */
+  wordEnd: boolean;
+  /** 这次插入是不是打完了一句（结尾是句末标点）。 */
+  sentenceEnd: boolean;
+  /** 这次插入是不是输入法上屏（不是粘贴、拖放这类一下塞进来的）。 */
+  committed?: boolean;
+  /** 插入的文字（同一帧里连着的几次拼起来）。 */
+  text?: string;
+}
+
+export interface TypingEffectInstance {
+  onInsert(textarea: HTMLTextAreaElement, insert: TypingInsert): void;
+  /** 删了字（退格、Delete、剪切）。 */
+  onDelete?(textarea: HTMLTextAreaElement): void;
+  /** 输入法开始组字：先别因为「停顿」放特效（组字中的字还没上屏）。 */
+  onCompositionStart?(): void;
+  /** 输入法组字中又按了键：人还在打字，不算停顿。 */
+  onCompositionUpdate?(textarea: HTMLTextAreaElement): void;
+  /** 组字取消了（没有上屏任何字）：组字前攒的那一段照常按停顿收尾。 */
+  onCompositionCancel?(): void;
+  /** 消息发出去了（回车或点发送）。 */
+  onSend?(): void;
+  /** 收掉还挂在屏幕上的常驻元素和计时器（关掉开关、换样式、卸载时）。 */
+  dispose(): void;
+}
+
+// ── 字光 ─────────────────────────────────────────────────────────
+// 打字时光标前拖着一道光，整条只有一个元素。（以前是每个字下面一段、各自亮起各自淡，
+// 连起来是一排明暗不一的碎光，在正看着的字底下一直闪，看久了晃眼。）
+// 光头跟着光标走（有过渡，不跳），尾巴最长 GLOW_TRAIL_MAX_PX、往左渐隐；停下来 GLOW_TRAIL_IDLE_MS 后尾巴往光头收、淡掉。
+// 换了行、光标跳到光尾前面、换了输入框：旧的那道收掉，从新位置重新拖。删字时光头跟着退。
+// 打完一个词，光头落一颗小四芒星。
+export const GLOW_TRAIL_MAX_PX = 140;
+export const GLOW_TRAIL_IDLE_MS = 700;
+// 输入法组字中光不收（字还没上屏）；但组字停太久（人走开了）也收掉。
+const GLOW_TRAIL_COMPOSING_MS = 4000;
+// 两颗词尾星至少隔这么久：长按空格、连打标点时不一串星叠在一起。
+export const GLOW_TIP_MIN_GAP_MS = 180;
+
+export function createGlowLineEffect(): TypingEffectInstance {
+  let trail: HTMLElement | null = null;
+  let target: HTMLTextAreaElement | null = null;
+  // 光尾、光头的横坐标，光所在那一行的上沿。
+  let tail = 0;
+  let headX = 0;
+  let lineTop = 0;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastTipAt = -Infinity;
+
+  const clearIdle = () => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  // 收掉这道光（尾巴往光头收、淡掉）。
+  const retire = () => {
+    clearIdle();
+    if (trail) fadeOutItem(trail);
+    trail = null;
+  };
+
+  const armIdle = (ms: number) => {
+    clearIdle();
+    idleTimer = setTimeout(retire, ms);
+  };
+
+  const onTrailLine = (textarea: HTMLTextAreaElement, caret: CaretBox) => (
+    !!trail && trail.isConnected && target === textarea && Math.abs(lineTop - caret.top) < 1
+  );
+
+  const setShape = (head: CaretBox) => {
+    headX = head.x;
+    if (!trail) return;
+    trail.style.setProperty('--fx-x', `${tail.toFixed(1)}px`);
+    trail.style.setProperty('--fx-w', `${Math.max(4, head.x - tail).toFixed(1)}px`);
+  };
+
+  return {
+    onInsert: (textarea, insert) => {
+      const endPosition = textarea.selectionEnd ?? textarea.value.length;
+      const head = getVisibleCaretBox(textarea, endPosition);
+      if (!head) {
+        retire();
+        return;
+      }
+      const baseline = head.top + head.lineHeight - 1;
+      const doc = textarea.ownerDocument;
+      // 这次插入的第一个字在哪。正好接在光头上（同一行、同一位置）才接着拖；
+      // 光标被点到别处再打字，就重新起一道，不把中间的字也拖上。
+      const from = getCaretBox(textarea, Math.max(0, endPosition - Math.max(1, insert.length)));
+      const continues = !!from && onTrailLine(textarea, from) && onTrailLine(textarea, head)
+        && Math.abs(from.x - headX) < 2 && head.x > headX;
+      if (continues) {
+        tail = Math.max(tail, head.x - GLOW_TRAIL_MAX_PX);
+        setShape(head);
+      } else {
+        retire();
+        const layer = ensureLayer(doc);
+        // 从这次插入的第一个字起头；插入跨了行（自动换行、粘贴多行）就从光标前一小段起头。
+        const startX = from && Math.abs(from.top - head.top) < 1 ? Math.min(from.x, head.x - 4) : head.x - 10;
+        tail = Math.max(startX, head.x - GLOW_TRAIL_MAX_PX, textarea.getBoundingClientRect().left);
+        lineTop = head.top;
+        target = textarea;
+        // 和播完就走的元素共用同一个上限。
+        if (layer && layer.childElementCount < TYPING_EFFECT_MAX_ITEMS) {
+          trail = createItem(doc, 'trail', tail, baseline, {});
+          setShape(head);
+          layer.appendChild(trail);
+        }
+      }
+      const now = Date.now();
+      if (insert.wordEnd && now - lastTipAt >= GLOW_TIP_MIN_GAP_MS) {
+        lastTipAt = now;
+        placeItem(doc, 'tip', head.x + 4, baseline - 1);
+      }
+      armIdle(GLOW_TRAIL_IDLE_MS);
+    },
+    onDelete: (textarea) => {
+      if (!trail || target !== textarea) return;
+      const head = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+      // 退到光尾前面、退回上一行了：这道光收掉。
+      if (!head || !onTrailLine(textarea, head) || head.x > headX || head.x - tail < 4) {
+        retire();
+        return;
+      }
+      setShape(head);
+      armIdle(GLOW_TRAIL_IDLE_MS);
+    },
+    onCompositionStart: () => {
+      if (trail) armIdle(GLOW_TRAIL_COMPOSING_MS);
+    },
+    onCompositionUpdate: () => {
+      if (trail) armIdle(GLOW_TRAIL_COMPOSING_MS);
+    },
+    onCompositionCancel: () => {
+      if (trail) armIdle(GLOW_TRAIL_IDLE_MS);
+    },
+    dispose: () => {
+      clearIdle();
+      if (trail) removeItem(trail);
+      trail = null;
+      target = null;
+    },
+  };
+}
+
+// ── 星芒 ─────────────────────────────────────────────────────────
+// 不是每个字冒一颗星：打字时光标右上方挂着一颗小星，打得越多、越快，它攒得越大越亮（charge 0..1）；
+// 停下来（STARBURST_IDLE_MS 没有新输入）或打完一句时，它迸开：星辉是过曝、星芒伸长、散出小星点，
+// 晴窗是轻轻转四分之一圈、身后一团柔光漫开。打完一句时还有一道流光从句首扫到句尾。删字时星跟着光标退、攒的掉一些，停下来只悄悄收起。
+export const STARBURST_IDLE_MS = 650;
+// 每打一个字攒多少；两次按键（输入法组字中的按键也算）间隔越久，之前攒的掉得越多，隔太久就从头攒。
+const STARBURST_CHARGE_PER_CHAR = 0.1;
+const STARBURST_CHARGE_KEEP_MS = 1400;
+
+/** 当前这一句从哪个字符开始：往回找到上一个句末标点或换行。 */
+export function findSentenceStart(value: string, end: number): number {
+  // 跳过刚打的句末标点本身。
+  let index = end - 1;
+  while (index >= 0 && SENTENCE_BREAK_PATTERN.test(value[index] ?? '')) index -= 1;
+  for (; index >= 0; index -= 1) {
+    if (SENTENCE_BREAK_PATTERN.test(value[index] ?? '')) return index + 1;
+  }
+  return 0;
+}
+
+export function createStarburstEffect(): TypingEffectInstance {
+  let charge = 0;
+  let lastActivityAt = 0;
+  let star: HTMLElement | null = null;
+  let target: HTMLTextAreaElement | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  // 最后一下是删字：停下来时星悄悄收起，不迸开（删字不是「打完了」）。
+  let settleQuietly = false;
+
+  const clearIdle = () => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const dropStar = () => {
+    if (star) removeItem(star);
+    star = null;
+  };
+
+  // 不迸开，让攒着的星淡出。
+  const settleStar = () => {
+    clearIdle();
+    charge = 0;
+    settleQuietly = false;
+    if (star) fadeOutItem(star);
+    star = null;
+  };
+
+  const caretOf = (textarea: HTMLTextAreaElement) => getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+
+  // 挂在光标右上方那颗攒着的星。位置、大小、亮度都跟着 charge 变（CSS 里有过渡）。
+  const updateStar = (textarea: HTMLTextAreaElement, caret: CaretBox) => {
+    const doc = textarea.ownerDocument;
+    const layer = ensureLayer(doc);
+    if (!layer) return;
+    const x = caret.x + 6;
+    const y = caret.top + 2;
+    if (!star || !star.isConnected) {
+      // 和播完就走的元素共用同一个上限：层满了就先不挂，下一次输入再试。
+      if (layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) {
+        star = null;
+        return;
+      }
+      star = createItem(doc, 'charge', x, y, {});
+      layer.appendChild(star);
+    } else {
+      star.style.setProperty('--fx-x', `${x.toFixed(1)}px`);
+      star.style.setProperty('--fx-y', `${y.toFixed(1)}px`);
+    }
+    star.style.setProperty('--fx-c', charge.toFixed(3));
+  };
+
+  // 一道流光从句首扫到句末标点（不含后面跟着的空白、引号、括号）。句子跨了行就只扫当前这一行。
+  const placeStreak = (textarea: HTMLTextAreaElement, before: string) => {
+    const sentenceEnd = before.replace(SENTENCE_TAIL_PATTERN, '').length;
+    const tail = getVisibleCaretBox(textarea, sentenceEnd);
+    if (!tail) return;
+    const start = getCaretBox(textarea, findSentenceStart(textarea.value, sentenceEnd));
+    const rect = textarea.getBoundingClientRect();
+    const left = start && Math.abs(start.top - tail.top) < 1
+      ? start.x
+      : rect.left + (parseFloat(getComputedStyle(textarea).paddingLeft) || 0);
+    const width = tail.x - left;
+    if (width <= 8) return;
+    placeItem(textarea.ownerDocument, 'streak', left, tail.top, {
+      '--fx-w': `${width.toFixed(1)}px`,
+      '--fx-h': `${tail.lineHeight.toFixed(1)}px`,
+    });
+  };
+
+  // 迸开。光标停在一句的结尾时（刚打完一句，或「Hello.」后停下），附带一道扫过整句的流光。
+  const release = () => {
+    clearIdle();
+    settleQuietly = false;
+    const textarea = target;
+    const power = charge;
+    charge = 0;
+    const anchor = star;
+    star = null;
+    // 发出去了（输入框已清空）或输入框不见了：攒的星淡出，不在旧位置炸开。
+    if (!textarea || !textarea.isConnected || textarea.value.length === 0) {
+      if (anchor) fadeOutItem(anchor);
+      return;
+    }
+    const endPosition = textarea.selectionEnd ?? textarea.value.length;
+    const caret = getVisibleCaretBox(textarea, endPosition);
+    if (anchor) removeItem(anchor);
+    if (!caret) return;
+    const doc = textarea.ownerDocument;
+    const x = caret.x + 6;
+    const y = caret.top + 2;
+    const level = Math.max(0.25, power);
+    const vars = { '--fx-c': level.toFixed(3) };
+    placeItem(doc, 'bloom', x, y, vars);
+    placeItem(doc, 'rays', x, y, vars);
+    placeItem(doc, 'burst', x, y, vars);
+    // 散出去的小星点：攒得越满越多（晴窗的样式里不显示，见 styles.css）。
+    const sparks = 2 + Math.round(level * 4);
+    for (let index = 0; index < sparks; index += 1) {
+      const angle = ((index / sparks) * 360 + Math.random() * 30) * (Math.PI / 180);
+      const reach = 10 + level * 14 + Math.random() * 4;
+      placeItem(doc, 'spark', x, y, {
+        '--fx-dx': `${(Math.cos(angle) * reach).toFixed(1)}px`,
+        '--fx-dy': `${(Math.sin(angle) * reach).toFixed(1)}px`,
+      });
+    }
+    const before = textarea.value.slice(0, endPosition);
+    if (endsSentence(before)) placeStreak(textarea, before);
+  };
+
+  // 停下来 STARBURST_IDLE_MS 后收尾：最后一下是打字就迸开，是删字就悄悄收起。
+  const armIdle = () => {
+    clearIdle();
+    idleTimer = setTimeout(() => (settleQuietly ? settleStar() : release()), STARBURST_IDLE_MS);
+  };
+
+  return {
+    onInsert: (textarea, insert) => {
+      const now = Date.now();
+      const elapsed = lastActivityAt ? now - lastActivityAt : Infinity;
+      lastActivityAt = now;
+      // 停了一会儿再打：之前攒的掉一些；停太久就从头攒。
+      const kept = elapsed >= STARBURST_CHARGE_KEEP_MS ? 0 : charge * (1 - elapsed / STARBURST_CHARGE_KEEP_MS / 2);
+      charge = Math.min(1, kept + STARBURST_CHARGE_PER_CHAR * Math.max(1, insert.length));
+      settleQuietly = false;
+      if (target && target !== textarea) dropStar();
+      target = textarea;
+      const caret = caretOf(textarea);
+      if (!caret) {
+        dropStar();
+        return;
+      }
+      updateStar(textarea, caret);
+      if (insert.sentenceEnd) {
+        release();
+        return;
+      }
+      armIdle();
+    },
+    onDelete: (textarea) => {
+      // 没挂着星（刚迸开过，或还没开始打）就不管。
+      if (!star || target !== textarea) return;
+      lastActivityAt = Date.now();
+      // 删一下掉一个字的量，星跟着光标退回去；删光了就收起。
+      charge = Math.max(0, charge - STARBURST_CHARGE_PER_CHAR);
+      const caret = caretOf(textarea);
+      if (charge < 0.01 || textarea.value.length === 0 || !caret) {
+        settleStar();
+        return;
+      }
+      settleQuietly = true;
+      updateStar(textarea, caret);
+      armIdle();
+    },
+    onCompositionStart: () => {
+      // 组字期间不迸开；上屏时 onInsert 会重新计时。组字的按键也算在打字，攒的不掉。
+      clearIdle();
+      lastActivityAt = Date.now();
+    },
+    onCompositionUpdate: () => {
+      lastActivityAt = Date.now();
+    },
+    onCompositionCancel: () => {
+      if (!star) return;
+      armIdle();
+    },
+    dispose: () => {
+      clearIdle();
+      dropStar();
+      charge = 0;
+      lastActivityAt = 0;
+      settleQuietly = false;
+      target = null;
+    },
+  };
+}
+
+// ── 连击 ─────────────────────────────────────────────────────────
+// 有打击感的打字：每按一下输入框震一下、计数弹一下，光标处不画东西（每下都炸一圈太花、也没意思）；
+// 连着打不停，输入框右上角外面的连击数一路往上涨，评级 C → B → A → S → SS → SSS 跟着升，
+// 每升一级「砸」一下（震得更狠、评级字放大落回、身后一圈冲击波）。连击数下面一条细条是剩下的时间，
+// 停下来 COMBO_TIMEOUT_MS 没再打，连击就断了：计数往下掉着淡出。删字不加连击，也不续时间。
+// 输入法：组字时输入框里显示的拼音字母还不是字，按键只给手感（轻震、续时间），不加连击；
+// 上屏时按上屏了几个字算。
+// 输入法一次上屏一长串（COMBO_CRIT_MIN_CHARS 字起）是「暴击」：按字数翻倍加连击，光标处炸开一圈冲击线，计数上方跳出「暴击 +N」。
+// 回车发出去就结算（见 settle）：输入框往上一顶、扫过一道光，计数定格后往上飘走，破了这一页的最高连击亮「新纪录」。
+// 都不画在字上：暴击的冲击线只在光标那一下、很快就散；计数挂在输入框外面。
+export const COMBO_TIMEOUT_MS = 2000;
+// 连击到这么多才把计数亮出来（零星打一两个字不弹东西）。
+export const COMBO_SHOW_AT = 3;
+// 一次粘贴、拖放最多算几下（一大段只算一小下，不能一下刷上去）。
+const COMBO_MAX_HITS_PER_INSERT = 3;
+// 评级门槛按一条聊天消息的长度定：平时一句十来个字到 B，一段话到 A、S，认真写一大段才上 SS、SSS。
+export const COMBO_GRADES = [
+  { min: 4, grade: 'C' },
+  { min: 8, grade: 'B' },
+  { min: 15, grade: 'A' },
+  { min: 25, grade: 'S' },
+  { min: 40, grade: 'SS' },
+  { min: 60, grade: 'SSS' },
+] as const;
+// 震动：基础幅度、每升一级加多少、最大幅度（px）。
+const COMBO_SHAKE_BASE_PX = 1.5;
+const COMBO_SHAKE_STEP_PX = 0.5;
+const COMBO_SHAKE_MAX_PX = 4;
+// 升级、暴击时震这么狠。
+const COMBO_SHAKE_HARD_PX = 5;
+// 输入法一次上屏几个字起算暴击，暴击最多算几下（不是暴击的上屏也按这个封顶）。
+export const COMBO_CRIT_MIN_CHARS = 4;
+export const COMBO_CRIT_MAX_HITS = 16;
+// 结算的计数定格再飘走，比一般的淡出长（见 styles.css 的 neko-typing-combo-sent）。
+const COMBO_SETTLE_FALLBACK_MS = 1200;
+
+/** 连击数对应第几级评级（-1 是还没到 C）。 */
+export function comboTier(combo: number): number {
+  let tier = -1;
+  COMBO_GRADES.forEach((entry, index) => {
+    if (combo >= entry.min) tier = index;
+  });
+  return tier;
+}
+
+/** 重新播一遍元素上的 CSS 动画（同一个 class 去掉再加回）。 */
+function replayClass(element: HTMLElement, className: string): void {
+  element.classList.remove(className);
+  void element.offsetWidth;
+  element.classList.add(className);
+}
+
+function shake(textarea: HTMLTextAreaElement, amplitude: number, duration: number): void {
+  // 震的是整个输入框（没有外框时只震输入框本身）。用单独的 translate 属性，不覆盖元素自己的 transform。
+  const target = textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
+  if (typeof target.animate !== 'function') return;
+  const angle = Math.random() * Math.PI * 2;
+  const dx = Math.cos(angle) * amplitude;
+  const dy = Math.sin(angle) * amplitude;
+  target.animate([
+    { translate: '0 0' },
+    { translate: `${dx.toFixed(1)}px ${dy.toFixed(1)}px` },
+    { translate: `${(-dx / 2).toFixed(1)}px ${(-dy / 2).toFixed(1)}px` },
+    { translate: '0 0' },
+  ], { duration, easing: 'ease-out' });
+}
+
+/** 全是 ASCII（英文字母、数字、半角标点）：输入法直接上屏的英文，不是选出来的字。 */
+function isPlainAscii(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) > 0x7f) return false;
+  }
+  return true;
+}
+
+/** 发送时输入框往上一顶（像把消息推出去），不是乱震。 */
+function kick(textarea: HTMLTextAreaElement): void {
+  const target = textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
+  if (typeof target.animate !== 'function') return;
+  target.animate([
+    { translate: '0 0' },
+    { translate: '0 -4px' },
+    { translate: '0 1px' },
+    { translate: '0 0' },
+  ], { duration: 220, easing: 'ease-out' });
+}
+
+export function createComboEffect(): TypingEffectInstance {
+  let combo = 0;
+  let tier = -1;
+  // 这一页里发出去的消息最高打到过多少连击（结算时破了就亮「新纪录」）。
+  let best = 0;
+  let target: HTMLTextAreaElement | null = null;
+  let counter: HTMLElement | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const reset = () => {
+    clearTimer();
+    counter = null;
+    combo = 0;
+    tier = -1;
+  };
+
+  // 停太久，连击断了：计数往下掉着淡出。
+  const breakCombo = () => {
+    if (counter) {
+      counter.classList.add(`${TYPING_EFFECT_ITEM_CLASS}--broken`);
+      fadeOutItem(counter);
+    }
+    reset();
+  };
+
+  const part = (name: string) => counter?.querySelector<HTMLElement>(`.neko-typing-combo__${name}`) ?? null;
+
+  // 计数挂在输入框外面的右上角，跟着输入框走。
+  const showCounter = (textarea: HTMLTextAreaElement, tierUp: boolean, critHits: number) => {
+    const doc = textarea.ownerDocument;
+    const box = (textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea).getBoundingClientRect();
+    if (!counter || !counter.isConnected) {
+      const layer = ensureLayer(doc);
+      if (!layer || layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) {
+        counter = null;
+        return;
+      }
+      counter = createItem(doc, 'combo', box.right - 4, box.top - 6, {
+        '--fx-t': `${COMBO_TIMEOUT_MS}ms`,
+      });
+      const make = (name: string) => {
+        const span = doc.createElement('span');
+        span.className = `neko-typing-combo__${name}`;
+        return span;
+      };
+      const label = make('label');
+      label.textContent = i18n('chat.typingCombo', 'Combo');
+      counter.append(make('grade'), make('count'), label, make('crit'), make('bar'));
+      layer.appendChild(counter);
+    } else {
+      counter.style.setProperty('--fx-x', `${(box.right - 4).toFixed(1)}px`);
+      counter.style.setProperty('--fx-y', `${(box.top - 6).toFixed(1)}px`);
+    }
+    const grade = part('grade');
+    const count = part('count');
+    const crit = part('crit');
+    const bar = part('bar');
+    if (count) {
+      count.textContent = String(combo);
+      replayClass(count, critHits > 0 ? 'is-crit' : 'is-hit');
+    }
+    if (grade) {
+      grade.textContent = tier >= 0 ? COMBO_GRADES[tier].grade : '';
+      if (tierUp) replayClass(grade, 'is-up');
+    }
+    if (crit && critHits > 0) {
+      crit.textContent = `${i18n('chat.typingCrit', 'Crit')} +${critHits}`;
+      replayClass(crit, 'is-on');
+    }
+    counter.dataset.tier = String(tier);
+    if (bar) replayClass(bar, 'is-running');
+    if (tierUp || critHits > 0) {
+      placeItem(doc, 'combo-shock', box.right - 22, box.top - 18);
+    }
+  };
+
+  // 暴击时光标处的冲击：十二道细长冲击线往外射，外加几粒碎屑（碎屑只在星辉，见 styles.css）。级别越高越大。
+  const critBurst = (textarea: HTMLTextAreaElement) => {
+    const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+    if (!caret) return;
+    const doc = textarea.ownerDocument;
+    // 圈心放在光标右边一点：冲击线落在空白处，不压刚打的字。
+    const x = caret.x + 12;
+    const y = caret.top + caret.lineHeight / 2;
+    const power = Math.max(0, tier + 1) / COMBO_GRADES.length;
+    placeItem(doc, 'crit', x, y, {
+      '--fx-c': power.toFixed(2),
+      '--fx-rot': `${Math.round(Math.random() * 45)}deg`,
+    });
+    for (let index = 0; index < 6; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const reach = 16 + power * 8 + Math.random() * 6;
+      placeItem(doc, 'chip', x, y, {
+        '--fx-dx': `${(Math.cos(angle) * reach).toFixed(1)}px`,
+        '--fx-dy': `${(Math.sin(angle) * reach).toFixed(1)}px`,
+      });
+    }
+  };
+
+  const hit = (textarea: HTMLTextAreaElement, hits: number, crit = false) => {
+    if (target && target !== textarea) breakCombo();
+    target = textarea;
+    combo += hits;
+    const nextTier = comboTier(combo);
+    const tierUp = nextTier > tier;
+    tier = nextTier;
+    if (crit) critBurst(textarea);
+    const hard = tierUp || crit;
+    shake(
+      textarea,
+      hard ? COMBO_SHAKE_HARD_PX : Math.min(COMBO_SHAKE_MAX_PX, COMBO_SHAKE_BASE_PX + Math.max(0, tier) * COMBO_SHAKE_STEP_PX),
+      hard ? 180 : 90,
+    );
+    if (combo >= COMBO_SHOW_AT) showCounter(textarea, tierUp, crit ? hits : 0);
+    clearTimer();
+    timer = setTimeout(breakCombo, COMBO_TIMEOUT_MS);
+  };
+
+  // 输入法组字时的按键：拼音还没上屏，不加连击；只给一下手感，连击亮着的话续上时间。
+  const tap = (textarea: HTMLTextAreaElement) => {
+    if (target && target !== textarea) breakCombo();
+    target = textarea;
+    shake(textarea, COMBO_SHAKE_BASE_PX, 90);
+    if (combo === 0) return;
+    const bar = part('bar');
+    if (bar) replayClass(bar, 'is-running');
+    clearTimer();
+    timer = setTimeout(breakCombo, COMBO_TIMEOUT_MS);
+  };
+
+  // 发出去了：结算。输入框往上一顶、一道光从左扫到右（字已经发走，输入框是空的，不挡什么），
+  // 计数定格、评级再砸一下，然后往上飘着淡出；破了这一页的最高连击，「连击」换成「新纪录」。
+  // 连击还没亮出来（零星几个字）就只是悄悄清零。
+  const settle = () => {
+    const textarea = target;
+    if (!textarea || !counter || !counter.isConnected || combo < COMBO_SHOW_AT) {
+      if (counter) removeItem(counter);
+      reset();
+      return;
+    }
+    const doc = textarea.ownerDocument;
+    const shell = textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
+    const box = shell.getBoundingClientRect();
+    const view = doc.defaultView;
+    placeItem(doc, 'sweep', box.left, box.top, {
+      '--fx-w': `${box.width.toFixed(1)}px`,
+      '--fx-h': `${box.height.toFixed(1)}px`,
+      '--fx-r': view ? view.getComputedStyle(shell).borderRadius || '0px' : '0px',
+    });
+    kick(textarea);
+    const record = best > 0 && combo > best;
+    best = Math.max(best, combo);
+    const label = part('label');
+    if (record && label) label.textContent = i18n('chat.typingComboRecord', 'New record');
+    const grade = part('grade');
+    if (grade && grade.textContent) replayClass(grade, 'is-up');
+    counter.classList.add(`${TYPING_EFFECT_ITEM_CLASS}--sent`);
+    if (record) counter.classList.add(`${TYPING_EFFECT_ITEM_CLASS}--record`);
+    fadeOutItem(counter, COMBO_SETTLE_FALLBACK_MS);
+    reset();
+  };
+
+  return {
+    onInsert: (textarea, insert) => {
+      if (insert.committed) {
+        // 输入法上屏：上屏了几个字算几下（组字时的拼音没算过）。
+        // 一次上屏 COMBO_CRIT_MIN_CHARS 个字以上是暴击，按字数翻倍算；组字时直接回车上屏的一串英文字母不算暴击。
+        const chars = Math.max(1, insert.length);
+        if (chars >= COMBO_CRIT_MIN_CHARS && !(insert.text !== undefined && isPlainAscii(insert.text))) {
+          hit(textarea, Math.min(COMBO_CRIT_MAX_HITS, chars * 2), true);
+          return;
+        }
+        hit(textarea, Math.min(COMBO_CRIT_MAX_HITS, chars));
+        return;
+      }
+      // 打字、粘贴、拖放：一次最多算 COMBO_MAX_HITS_PER_INSERT 下（粘贴一大段刷不上去）。
+      hit(textarea, Math.min(COMBO_MAX_HITS_PER_INSERT, Math.max(1, insert.length)));
+    },
+    onCompositionUpdate: tap,
+    onSend: settle,
+    dispose: () => {
+      clearTimer();
+      if (counter) removeItem(counter);
+      reset();
+      target = null;
+    },
+  };
+}
+
+// ── 猫爪 ─────────────────────────────────────────────────────────
+// 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），或连着打英文、数字时手停一下，在词后空隙的正下方、字脚下面落一个小爪印，
+// 落点按 PAW_STEPS 四步一轮地换（右上 → 左下 → 左上 → 右下，再回到右上）：上下交替是左右两只脚，
+// 前后再错一点，像真的猫一步步往右走，不是一高一低机械地来回跳，看久了不累眼；停一会儿再淡掉。
+// 爪尖朝右，上面那只脚微微朝上外八、下面那只朝下外八，左右对称。落下时还带一点往前（往右）的冲劲（见 styles.css）。
+// 晴窗是轻轻踩下去、软着陆不回弹；星辉是啪地按上去，按上的那一刻爪印微微一沉、过曝、一圈金光散开。
+// 落下来的量和设计语言 3.3「猫爪记号」用同一套变量（--nk-paw-drop / --nk-paw-tilt / --nk-paw-from），见 styles.css。
+// 字删掉了，那段上的爪印跟着抬起来（略放大、往上、淡出，比踩下去快，同 3.3 的取消勾选）；消息发出去了，剩下的爪印也一起抬走。
+// 删字、换行、组字中不落新的；长按空格、连打标点时至少隔 PAW_MIN_GAP_MS 才落一个。每个爪印只有一个元素，日夜都看得见。
+// 打得快、词很短（「a 」「I 」、一两个字的上屏、「cat, 」里逗号和空格各算一次）时，新爪印离同一行上还在的爪印
+// 不到 PAW_MIN_SPACING_PX 就不落（这一步留给下一个词）：猫不会在同一个地方踩两下，脚印也不叠在一起。
+// 连着打英文字母、数字时一直算同一个词，等不到词尾：手停下 PAW_PAUSE_MS 没再打，就在光标前面落一只，
+// 像猫走一走、停一下。停下之前光标挪了、换了行、删了字、开始组字或发出去了，这一只就不落。
+export const PAW_MIN_GAP_MS = 160;
+export const PAW_MIN_SPACING_PX = 14;
+export const PAW_PAUSE_MS = 500;
+// 爪印的基准点在行的下沿再往下 PAW_DROP_PX：整只落在字脚下面，不压字（字的底边大约在行下沿往上四五像素，
+// 爪印 13px，PAW_STEPS 里偏上的那一步顶上也要在这下面）。
+const PAW_DROP_PX = 4;
+// 一轮里的每一步：相对基准点往右（dx）、往下（dy）挪多少 px，歪多少度（负的是爪尖往上偏）。要调走路的样子只改这几个数：
+// PAW_STRIDE_PX 是前后错多少（拉大了左边那两步会偏到上一个字底下），PAW_GAIT_UP_PX / PAW_GAIT_DOWN_PX 是两只脚上下分开多少
+// （上面那只再往上会压到字），PAW_TOE_OUT_DEG 是外八多少。
+const PAW_STRIDE_PX = 1.5;
+const PAW_GAIT_UP_PX = 1.5;
+const PAW_GAIT_DOWN_PX = 2.5;
+const PAW_TOE_OUT_DEG = 8;
+export const PAW_STEPS = [
+  { name: 'upper-right', dx: PAW_STRIDE_PX, dy: -PAW_GAIT_UP_PX, tilt: -PAW_TOE_OUT_DEG },
+  { name: 'lower-left', dx: -PAW_STRIDE_PX, dy: PAW_GAIT_DOWN_PX, tilt: PAW_TOE_OUT_DEG },
+  { name: 'upper-left', dx: -PAW_STRIDE_PX, dy: -PAW_GAIT_UP_PX, tilt: -PAW_TOE_OUT_DEG },
+  { name: 'lower-right', dx: PAW_STRIDE_PX, dy: PAW_GAIT_DOWN_PX, tilt: PAW_TOE_OUT_DEG },
+] as const;
+// 基准点的横坐标：打的是空白，就在这段空白的正中（词后空隙的正下方）；
+// 打的是标点、输入法上屏这类后面没有空白的，就在词尾往前 PAW_AHEAD_PX。
+const PAW_AHEAD_PX = 2;
+// 停了这么久再打，或换了一行，从第一步（右上）重新迈起。
+const PAW_RESTART_MS = 1500;
+
+interface PawPrint {
+  element: HTMLElement;
+  textarea: HTMLTextAreaElement;
+  /** 落在第几个字符后面（落下时光标的位置）。 */
+  position: number;
+  /** 爪印中心的横坐标、所在那一行的上沿（判断离得近不近）。 */
+  x: number;
+  lineTop: number;
+}
+
+/** 词后空隙的正中：这次插入末尾的空白从哪到哪，取中间；没有空白（标点、输入法上屏）就在词尾往前一点。 */
+function gapCenter(textarea: HTMLTextAreaElement, position: number, caret: CaretBox, text: string | undefined): number {
+  const trailing = /\s+$/u.exec(text ?? '')?.[0].length ?? 0;
+  if (trailing === 0) return caret.x + PAW_AHEAD_PX;
+  const start = getCaretBox(textarea, Math.max(0, position - trailing));
+  // 空白跨了行（自动换行把它挤到了下一行）：就在光标前一点。
+  if (!start || Math.abs(start.top - caret.top) >= 1 || start.x > caret.x) return caret.x - PAW_AHEAD_PX;
+  return (start.x + caret.x) / 2;
+}
+
+export function createPawEffect(): TypingEffectInstance {
+  let lastAt = -Infinity;
+  let step = 0;
+  let lastLineTop: number | null = null;
+  let prints: PawPrint[] = [];
+
+  const live = () => {
+    prints = prints.filter((print) => print.element.isConnected);
+    return prints;
+  };
+
+  let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const lift = (print: PawPrint) => {
+    if (!print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)) fadeOutItem(print.element);
+  };
+
+  const cancelPause = () => {
+    if (pauseTimer !== null) clearTimeout(pauseTimer);
+    pauseTimer = null;
+  };
+
+  const drop = (textarea: HTMLTextAreaElement, text: string | undefined) => {
+    const now = Date.now();
+    if (now - lastAt < PAW_MIN_GAP_MS) return;
+    const position = textarea.selectionEnd ?? textarea.value.length;
+    const caret = getVisibleCaretBox(textarea, position);
+    if (!caret) return;
+    if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
+      step = 0;
+    }
+    const { dx, dy, tilt } = PAW_STEPS[step];
+    const x = gapCenter(textarea, position, caret, text) + dx;
+    // 离同一行上还没抬走的爪印太近：这次不落，也不换步。
+    const crowded = live().some((print) => (
+      print.textarea === textarea
+      && Math.abs(print.lineTop - caret.top) < 1
+      && Math.abs(print.x - x) < PAW_MIN_SPACING_PX
+      && !print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)
+    ));
+    if (crowded) return;
+    lastAt = now;
+    lastLineTop = caret.top;
+    const element = placeItem(
+      textarea.ownerDocument,
+      'paw',
+      x,
+      caret.top + caret.lineHeight + PAW_DROP_PX + dy,
+      { '--fx-tilt': `${tilt}deg` },
+    );
+    // 层满了没落下去：下一个还落这一步。
+    if (!element) return;
+    step = (step + 1) % PAW_STEPS.length;
+    live().push({ element, textarea, position, x, lineTop: caret.top });
+  };
+
+  return {
+    onInsert: (textarea, insert) => {
+      cancelPause();
+      if (insert.wordEnd) {
+        drop(textarea, insert.text);
+        return;
+      }
+      // 还在词中间（字母、数字）：等手停下来再落。
+      const armedValue = textarea.value;
+      const armedPosition = textarea.selectionEnd;
+      pauseTimer = setTimeout(() => {
+        pauseTimer = null;
+        if (!textarea.isConnected || textarea.value !== armedValue || textarea.selectionEnd !== armedPosition) return;
+        drop(textarea, '');
+      }, PAW_PAUSE_MS);
+    },
+    onCompositionStart: cancelPause,
+    onDelete: (textarea) => {
+      cancelPause();
+      // 落在光标后面的爪印，它脚下的字已经没了（或被挪走了）：抬起来。
+      const position = textarea.selectionEnd ?? textarea.value.length;
+      live().forEach((print) => {
+        if (print.textarea === textarea && print.position > position) lift(print);
+      });
+      lastLineTop = null;
+    },
+    onSend: () => {
+      cancelPause();
+      live().forEach(lift);
+      prints = [];
+      lastLineTop = null;
+    },
+    dispose: () => {
+      cancelPause();
+      lastAt = -Infinity;
+      step = 0;
+      lastLineTop = null;
+      prints = [];
+    },
+  };
+}
+
+// ── 音符 ─────────────────────────────────────────────────────────
+// 只有画面、不出声：每输入一次，光标上方飘起一个音符，左右轻轻晃着淡掉。
+// 哪种音符（NOTE_GLYPHS 里的十一种）、飘多高、往哪边晃都是随机的；相邻两个不会是同一种，看着是在「换音」。
+// 一次进来很多字（输入法上屏一句、粘贴）也只飘一个：一下子冒一串反而乱。打完一句也不另外加。
+// 晴窗：蓝到粉的音符慢慢漫上去；星辉：金色的音符一下点亮（过曝）再飘起、余辉收掉。
+// 连着很快地打时至少隔 NOTES_MIN_GAP_MS 才飘一个，不挤成一团。组字中、删字、换行不飘。
+export const NOTES_MIN_GAP_MS = 80;
+// 音符的种类：和 styles.css 里的 --fx-note-<名字> 一一对应（四分、八分、十六分、附点八分、二分、全音符，
+// 连着的两个八分、两个十六分，升号、降号、高音谱号）。
+export const NOTE_GLYPHS = [
+  'quarter', 'eighth', 'sixteenth', 'dotted', 'half', 'whole', 'beamed', 'beamed16', 'sharp', 'flat', 'clef',
+] as const;
+export type NoteGlyph = typeof NOTE_GLYPHS[number];
+// 音符飘多高（px）、最多往左右晃多远（px）。
+const NOTES_RISE_MIN_PX = 16;
+const NOTES_RISE_MAX_PX = 30;
+const NOTES_SWAY_PX = 7;
+
+export function createNotesEffect(): TypingEffectInstance {
+  let lastAt = -Infinity;
+  let lastGlyph: NoteGlyph | null = null;
+
+  // 随机挑一种，和上一个不同。
+  const pickGlyph = (): NoteGlyph => {
+    const choices = NOTE_GLYPHS.filter((glyph) => glyph !== lastGlyph);
+    const glyph = choices[Math.min(choices.length - 1, Math.floor(Math.random() * choices.length))];
+    lastGlyph = glyph;
+    return glyph;
+  };
+
+  return {
+    onInsert: (textarea) => {
+      const now = Date.now();
+      if (now - lastAt < NOTES_MIN_GAP_MS) return;
+      const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+      if (!caret) return;
+      lastAt = now;
+      const rise = NOTES_RISE_MIN_PX + Math.random() * (NOTES_RISE_MAX_PX - NOTES_RISE_MIN_PX);
+      const sway = (Math.random() * 2 - 1) * NOTES_SWAY_PX;
+      placeItem(textarea.ownerDocument, 'note', caret.x + 4, caret.top + 2, {
+        '--fx-glyph': `var(--fx-note-${pickGlyph()})`,
+        '--fx-rise': `${rise.toFixed(1)}px`,
+        '--fx-dx': `${sway.toFixed(1)}px`,
+      });
+    },
+    dispose: () => {
+      lastAt = -Infinity;
+      lastGlyph = null;
+    },
+  };
+}
+
+const EFFECTS: Record<TypingEffectStyle, () => TypingEffectInstance> = {
+  'glow-line': createGlowLineEffect,
+  starburst: createStarburstEffect,
+  combo: createComboEffect,
+  paw: createPawEffect,
+  notes: createNotesEffect,
+};
+
+export function createTypingEffect(style: TypingEffectStyle): TypingEffectInstance {
+  return EFFECTS[style]();
+}
+
+/** 聊天栏发出了一条消息：告诉挂在 root 上的打字特效（连击拿它来结算）。 */
+export function notifyTypingEffectSend(root: HTMLElement | null): void {
+  root?.dispatchEvent(new Event(TYPING_EFFECT_SEND_EVENT));
+}
+
+/**
+ * 给 rootRef 下的聊天输入框（textarea.composer-input）挂上打字特效。
+ * 只在设置打开、且系统未要求减少动态效果时出现；输入法组字过程中不放，上屏时放一次。换行不放；删除不放新特效（星芒里挂着的星会跟着退）。
+ */
+export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+    let enabled = readTypingEffectEnabled();
+    let style = readTypingEffectStyle();
+    let effect = createTypingEffect(style);
+    const reducedMotion = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+
+    const targetInput = (target: EventTarget | null): HTMLTextAreaElement | null => (
+      target instanceof HTMLTextAreaElement && target.matches(INPUT_SELECTOR) ? target : null
+    );
+    const refresh = () => {
+      enabled = readTypingEffectEnabled();
+      const nextStyle = readTypingEffectStyle();
+      if (nextStyle !== style || !enabled) {
+        effect.dispose();
+        style = nextStyle;
+        effect = createTypingEffect(style);
+      }
+    };
+    // 事件是为了关掉、换样式时及时收掉常驻的星；放特效前再对一次当前值兜底（万一哪条同步路没发事件）。
+    const canPlay = () => {
+      if (enabled !== readTypingEffectEnabled() || style !== readTypingEffectStyle()) refresh();
+      return enabled && !reducedMotion?.matches;
+    };
+    // 特效等到下一帧再放：这一下输入框可能要变高、滚动（React 在事件之后才重新排版），
+    // 等它排好再量光标，特效才落在字上，不会先出现在旧位置。按事件的先后依次放。
+    // 同一帧里连着的几次插入并成一次：到下一帧时光标已经在最后，分开放的话每次都量在同一个位置上。
+    type Pending =
+      | { kind: 'insert'; textarea: HTMLTextAreaElement; insert: TypingInsert }
+      | { kind: 'call'; run: (fx: TypingEffectInstance) => void };
+    let queue: Pending[] = [];
+    let frame: number | null = null;
+    const flush = () => {
+      frame = null;
+      const pending = queue;
+      queue = [];
+      if (!canPlay()) return;
+      pending.forEach((item) => {
+        if (item.kind === 'insert') effect.onInsert(item.textarea, item.insert);
+        else item.run(effect);
+      });
+    };
+    const schedule = () => {
+      if (frame === null) frame = window.requestAnimationFrame(flush);
+    };
+    const defer = (run: (fx: TypingEffectInstance) => void) => {
+      queue.push({ kind: 'call', run });
+      schedule();
+    };
+    const deferInsert = (textarea: HTMLTextAreaElement, insert: TypingInsert) => {
+      const last = queue[queue.length - 1];
+      if (last?.kind === 'insert' && last.textarea === textarea) {
+        last.insert = {
+          length: last.insert.length + insert.length,
+          wordEnd: last.insert.wordEnd || insert.wordEnd,
+          sentenceEnd: last.insert.sentenceEnd || insert.sentenceEnd,
+          // 并起来的几次都是输入法上屏才算上屏（混进了粘贴、按键就不算）。
+          committed: Boolean(last.insert.committed && insert.committed),
+          text: (last.insert.text ?? '') + (insert.text ?? ''),
+        };
+      } else {
+        queue.push({ kind: 'insert', textarea, insert });
+      }
+      schedule();
+    };
+    const play = (textarea: HTMLTextAreaElement, data: string, committed: boolean) => {
+      // 插入前光标左边是什么，要在事件当下就取（下一帧之前可能又打了字）。
+      const end = textarea.selectionEnd ?? textarea.value.length;
+      const before = textarea.value.slice(0, Math.max(0, end - data.length));
+      const insert: TypingInsert = {
+        length: Math.max(1, data.length),
+        wordEnd: isWordEndInsert(data, committed),
+        sentenceEnd: isSentenceEndInsert(data, before),
+        committed,
+        text: data,
+      };
+      deferInsert(textarea, insert);
+    };
+
+    const handleInput = (event: Event) => {
+      if (!canPlay()) return;
+      const textarea = targetInput(event.target);
+      if (!textarea) return;
+      const inputEvent = event as InputEvent;
+      const inputType = inputEvent.inputType || '';
+      if (inputEvent.isComposing || inputType === 'insertCompositionText') return;
+      if (inputType.startsWith('delete')) {
+        defer((fx) => fx.onDelete?.(textarea));
+        return;
+      }
+      if (!inputType.startsWith('insert') || inputType === 'insertLineBreak' || inputType === 'insertParagraph') return;
+      play(textarea, inputEvent.data ?? '', false);
+    };
+    const handleCompositionStart = (event: CompositionEvent) => {
+      if (!targetInput(event.target)) return;
+      defer((fx) => fx.onCompositionStart?.());
+    };
+    const handleCompositionUpdate = (event: CompositionEvent) => {
+      const textarea = targetInput(event.target);
+      if (!textarea) return;
+      defer((fx) => fx.onCompositionUpdate?.(textarea));
+    };
+    const handleCompositionEnd = (event: CompositionEvent) => {
+      const textarea = targetInput(event.target);
+      if (!textarea) return;
+      if (!event.data) {
+        defer((fx) => fx.onCompositionCancel?.());
+        return;
+      }
+      if (!canPlay()) return;
+      play(textarea, event.data, true);
+    };
+
+    const handleSend = () => {
+      defer((fx) => fx.onSend?.());
+    };
+
+    root.addEventListener('input', handleInput);
+    root.addEventListener('compositionstart', handleCompositionStart);
+    root.addEventListener('compositionupdate', handleCompositionUpdate);
+    root.addEventListener('compositionend', handleCompositionEnd);
+    root.addEventListener(TYPING_EFFECT_SEND_EVENT, handleSend);
+    window.addEventListener(TYPING_EFFECT_CHANGED_EVENT, refresh);
+    return () => {
+      root.removeEventListener('input', handleInput);
+      root.removeEventListener('compositionstart', handleCompositionStart);
+      root.removeEventListener('compositionupdate', handleCompositionUpdate);
+      root.removeEventListener('compositionend', handleCompositionEnd);
+      root.removeEventListener(TYPING_EFFECT_SEND_EVENT, handleSend);
+      window.removeEventListener(TYPING_EFFECT_CHANGED_EVENT, refresh);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      queue = [];
+      effect.dispose();
+    };
+  }, [rootRef]);
+}

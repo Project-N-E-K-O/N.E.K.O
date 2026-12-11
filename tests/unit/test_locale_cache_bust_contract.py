@@ -66,7 +66,15 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-11-chat-typing-effect-history-merge",
+        # Both sides of the second 2026-12-11 chat-typing-effect main merge.
+        "2026-12-11-chat-typing-effect-main-merge",
+        "2026-12-11-memory-browser-chat-history",
+        # Both sides of the 2026-12-11 chat-typing-effect main merge.
+        "2026-12-09-chat-typing-combo",
         "2026-12-11-console-settings-memory-merge",
+        "2026-12-08-chat-typing-effect",
+        "2026-12-08-peek-power-save",
         "2026-12-11-chara-card-stellar-overhaul",
         "2026-11-29-memory-browser",
         "2026-12-11-console-settings-places",
@@ -101,7 +109,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-08-standalone-ui-polish-main-merge",
         "2026-12-08-standalone-ui-copy-polish",
         "2026-12-08-terminal-control-child-window-refused",
-        "2026-12-08-peek-power-save",
         "2026-12-07-terminal-control-pet-click-again",
         "2026-12-07-terminal-control-persona-v2-merge",
         "2026-12-07-terminal-control-locked-hint",
@@ -860,7 +867,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "221e23ebd8818aba600f70fc834efa0bb4aad2e280b8aec5cd941181d54d0b4c"
+LOCALE_KEY_SIGNATURE = "bd04c2479640de52f345cdccfe87ad449c7b43c520400bbb4c755555d90329b6"
 
 
 _BUMP_INSTRUCTIONS = (

@@ -621,8 +621,44 @@
         'renderQuality',
         'targetFrameRate',
         'forgeDropEffectsEnabled',
-        'modelClickShakeEnabled'
+        'modelClickShakeEnabled',
+        'chatTypingEffectEnabled',
+        'chatTypingEffectStyle'
     ];
+
+    // 聊天栏打字特效（frontend/react-neko-chat/src/typingEffect.ts）。走对话设置而不是各窗口自己的 localStorage：
+    // 桌面端的完整聊天窗在独立的存储分区里，只有这条（服务端 + WebSocket 广播）够得着它。
+    // 样式名单与 typingEffect.ts 的 TYPING_EFFECT_STYLES、utils/conversation_settings_constants.py 的
+    // CHAT_TYPING_EFFECT_STYLES 一致，第一项是默认。
+    const _CHAT_TYPING_EFFECT_STYLES = ['glow-line', 'starburst', 'combo', 'paw', 'notes'];
+    const _CHAT_TYPING_EFFECT_CHANGED_EVENT = 'neko-chat-typing-effect-changed';
+    // 只影响画面、不该让主动搭话重新排时间的共享键
+    const _NON_SCHEDULING_SHARED_KEYS = [
+        'activityContextPromptEnabled',
+        'chatTypingEffectEnabled',
+        'chatTypingEffectStyle'
+    ];
+
+    function _normalizeChatTypingEffectStyle(value) {
+        return _CHAT_TYPING_EFFECT_STYLES.indexOf(value) !== -1
+            ? value
+            : _CHAT_TYPING_EFFECT_STYLES[0];
+    }
+
+    // 打字特效的两项变了就告诉聊天窗（本页保存、别的窗口同步过来、服务端合并，三条路最后都经过这里）。
+    // 第一次只记下当前值：聊天窗挂上时自己会读，放特效前也会再读一次，不需要「从无到有」的那一次通知
+    let _lastChatTypingEffectSignature = null;
+    function _notifyChatTypingEffectIfChanged() {
+        const signature = (S.chatTypingEffectEnabled === true ? '1' : '0')
+            + '|' + _normalizeChatTypingEffectStyle(S.chatTypingEffectStyle);
+        if (signature === _lastChatTypingEffectSignature) return;
+        const isFirstObservation = _lastChatTypingEffectSignature === null;
+        _lastChatTypingEffectSignature = signature;
+        if (isFirstObservation) return;
+        try {
+            window.dispatchEvent(new CustomEvent(_CHAT_TYPING_EFFECT_CHANGED_EVENT));
+        } catch (_) {}
+    }
 
     function _normalizeIndependentAsrProviderPreference(value) {
         // Accepted values mirror INDEPENDENT_ASR_PROVIDER_PREFERENCES in
@@ -668,7 +704,9 @@
                 : 10,
             subtitleEnabled: false,
             userLanguage: null,
-            textGuardMaxLength: 300
+            textGuardMaxLength: 300,
+            chatTypingEffectEnabled: false,
+            chatTypingEffectStyle: _CHAT_TYPING_EFFECT_STYLES[0]
         };
     }
 
@@ -732,7 +770,9 @@
             proactiveChatInterval: S.proactiveChatInterval,
             proactiveVisionInterval: S.proactiveVisionInterval,
             subtitleEnabled: S.subtitleEnabled,
-            textGuardMaxLength: S.textGuardMaxLength
+            textGuardMaxLength: S.textGuardMaxLength,
+            chatTypingEffectEnabled: S.chatTypingEffectEnabled === true,
+            chatTypingEffectStyle: _normalizeChatTypingEffectStyle(S.chatTypingEffectStyle)
         };
         // 只有在 S 上存在 userLanguage 属性时才包含（含 null，支持显式清除语义）
         if ('userLanguage' in S) {
@@ -1229,7 +1269,7 @@
     // Preserve existing scheduling behavior except for the dialog-only preference.
     function hasSharedSchedulingChanges(settings) {
         return !!settings && _SHARED_SETTINGS_KEYS.some((key) =>
-            key !== 'activityContextPromptEnabled'
+            _NON_SCHEDULING_SHARED_KEYS.indexOf(key) === -1
             && Object.prototype.hasOwnProperty.call(settings, key)
             && S[key] !== settings[key]);
     }
@@ -1269,6 +1309,7 @@
             window.cursorFollowPerformanceLevel = U.mapRenderQualityToFollowPerf(S.renderQuality);
         }
         syncActivityContextPromptSetting();
+        _notifyChatTypingEffectIfChanged();
         return changed;
     }
 
@@ -2119,6 +2160,8 @@
         const currentModelClickShake = typeof window.modelClickShakeEnabled !== 'undefined'
             ? window.modelClickShakeEnabled
             : true;
+        const currentChatTypingEffect = S.chatTypingEffectEnabled === true;
+        const currentChatTypingEffectStyle = _normalizeChatTypingEffectStyle(S.chatTypingEffectStyle);
 
         // 读取字幕设置（统一走 subtitle-shared store，避免多处直接写 localStorage）
         const subtitleStore = window.nekoSubtitleShared;
@@ -2169,6 +2212,8 @@
             lockedHoverFadeEnabled: currentLockedHoverFade,
             forgeDropEffectsEnabled: currentForgeDropEffects,
             modelClickShakeEnabled: currentModelClickShake,
+            chatTypingEffectEnabled: currentChatTypingEffect,
+            chatTypingEffectStyle: currentChatTypingEffectStyle,
             subtitleEnabled: currentSubtitleEnabled,
             userLanguage: currentUserLanguage
         };
@@ -2216,6 +2261,9 @@
         S.textGuardMaxLength = currentTextGuardMaxLength;
         S.renderQuality = currentRenderQuality;
         S.targetFrameRate = currentTargetFrameRate;
+        S.chatTypingEffectEnabled = currentChatTypingEffect;
+        S.chatTypingEffectStyle = currentChatTypingEffectStyle;
+        _notifyChatTypingEffectIfChanged();
         stopVisionAfterPrivacyEnabled();
         syncSpeechVisionWithSwitches();
         // 同步字幕设置到共享状态
@@ -2406,6 +2454,8 @@
                 S.captureSelfUiMaskEnabled = settings.captureSelfUiMaskEnabled ?? true;
                 S.visitEnabled = settings.visitEnabled ?? false;
                 S.visitVoiceEnabled = settings.visitVoiceEnabled ?? true;
+                S.chatTypingEffectEnabled = settings.chatTypingEffectEnabled === true;
+                S.chatTypingEffectStyle = _normalizeChatTypingEffectStyle(settings.chatTypingEffectStyle);
                 S.proactiveChatInterval = settings.proactiveChatInterval ?? C.DEFAULT_PROACTIVE_CHAT_INTERVAL;
                 S.proactiveVisionInterval = settings.proactiveVisionInterval ?? C.DEFAULT_PROACTIVE_VISION_INTERVAL;
                 // 回复 token 上限（默认 300 tiktoken tokens；0 = 无限制）
@@ -2558,6 +2608,7 @@
         window.captureSelfUiMaskEnabled = S.captureSelfUiMaskEnabled;
         window.visitEnabled = S.visitEnabled;
         window.visitVoiceEnabled = S.visitVoiceEnabled;
+        _notifyChatTypingEffectIfChanged();
 
         // 加载字幕设置（统一从 subtitle-shared store 读取）
         const subtitleStore = window.nekoSubtitleShared;

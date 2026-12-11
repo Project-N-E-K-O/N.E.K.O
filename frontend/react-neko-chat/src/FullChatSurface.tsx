@@ -31,6 +31,7 @@ import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from '.
 import { i18n } from './i18n';
 import { NekoIcon } from './NekoIcon';
 import { useFocusGlow } from './useFocusGlow';
+import { notifyTypingEffectSend, useTypingEffect } from './typingEffect';
 import AvatarToolItemManager, {
   type AvatarToolEditorResultMessage,
   type AvatarToolManagerAnchorRect,
@@ -1305,6 +1306,7 @@ export default function FullChatSurface({
 
   // Focus 凝神 edge glow: charge-driven, scaled on the app-shell via CSS vars.
   useFocusGlow(appShellRef);
+  useTypingEffect(appShellRef);
 
   useEffect(() => {
     const textNode = compactPreviewTextRef.current;
@@ -2315,6 +2317,7 @@ export default function FullChatSurface({
     submittingRef.current = true;
     try {
       onComposerSubmit?.({ text, submitMethod });
+      notifyTypingEffectSend(appShellRef.current);
       if (catLocalTextOnly) {
         setCatDraft('');
       } else {

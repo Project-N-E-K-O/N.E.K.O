@@ -317,6 +317,9 @@
         // visitVoiceEnabled 默认开（她在邻居家说话、你在自家听见）
         visitEnabled: false,
         visitVoiceEnabled: true,
+        // 聊天栏打字特效（frontend/react-neko-chat/src/typingEffect.ts）：默认关；样式第一项是默认
+        chatTypingEffectEnabled: false,
+        chatTypingEffectStyle: 'glow-line',
         renderQuality: DEFAULT_RENDER_QUALITY,
         targetFrameRate: 60,
         screenshotCounter: 0,
@@ -633,6 +636,7 @@
         'mergeMessagesEnabled', 'focusModeEnabled', 'focusCognitionEnabled', 'autoMemoryRecallEnabled',
         'proactiveChatInterval', 'proactiveVisionInterval', 'avatarReactionBubbleEnabled',
         'slopFilterEnabled', 'captureSelfUiMaskEnabled', 'visitEnabled', 'visitVoiceEnabled',
+        'chatTypingEffectEnabled', 'chatTypingEffectStyle',
         'renderQuality', 'targetFrameRate', 'isRecording',
     ];
 

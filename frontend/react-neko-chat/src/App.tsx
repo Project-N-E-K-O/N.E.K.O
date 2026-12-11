@@ -53,6 +53,7 @@ import {
   type CompactSpeechPosition,
 } from './compactSurfaceLayout';
 import { useFocusGlow } from './useFocusGlow';
+import { notifyTypingEffectSend, useTypingEffect } from './typingEffect';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
 import CompactExportHistoryPanel, {
@@ -2177,6 +2178,7 @@ function CompactChatApp({
 
   // Focus 凝神 edge glow: charge-driven, scaled on the app-shell via CSS vars.
   useFocusGlow(appShellRef);
+  useTypingEffect(appShellRef);
 
   useEffect(() => {
     if (compactMessagePreview?.isAssistant && compactMessagePreview.isStreaming) {
@@ -4068,6 +4070,7 @@ function CompactChatApp({
       } else {
         hostResult = onComposerSubmit?.({ text, submitMethod });
       }
+      notifyTypingEffectSend(appShellRef.current);
       if (theaterActive) {
         setTheaterDraft('');
       } else if (catLocalTextOnly) {

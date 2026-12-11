@@ -1817,6 +1817,36 @@
         }
     }
 
+    // 聊天栏「打字特效」：开关和样式在对话设置里（读写层的 chatTypingEffectEnabled / chatTypingEffectStyle），
+    // 和别的设置一起存到服务端；桌面端独立的完整聊天窗在另一个存储分区里，也是靠这条拿到的。
+    // 样式名单与 frontend/react-neko-chat/src/typingEffect.ts 的 TYPING_EFFECT_STYLES 一一对应，第一项是默认。
+    // 只有一种时不显示「特效样式」这一行（一档的档位线没有可选的）
+    const TYPING_EFFECT_STYLES = [
+        { value: 'glow-line', labelKey: 'avatarMenu.settings.appearance.typingEffectGlowLine', label: '字光' },
+        { value: 'starburst', labelKey: 'avatarMenu.settings.appearance.typingEffectStarburst', label: '星芒' },
+        { value: 'combo', labelKey: 'avatarMenu.settings.appearance.typingEffectCombo', label: '连击' },
+        { value: 'paw', labelKey: 'avatarMenu.settings.appearance.typingEffectPaw', label: '猫爪' },
+        { value: 'notes', labelKey: 'avatarMenu.settings.appearance.typingEffectNotes', label: '音符' }
+    ];
+
+    // 一行开关；样式不止一种时，下面再跟一行「特效样式」，开关关着时变淡、选不了。
+    // 两行都跟着读写层走：别的窗口、服务端改了，这里也重画
+    function appendTypingEffectRows(card) {
+        if (!savailable('chatTypingEffectEnabled')) return;
+        card.appendChild(switchRow({
+            key: 'chatTypingEffectEnabled',
+            titleKey: 'avatarMenu.settings.appearance.typingEffect', title: '打字特效',
+            hintKey: 'avatarMenu.settings.appearance.typingEffectHint', hint: '打字时，输入框里跟着亮起一点光'
+        }));
+        if (TYPING_EFFECT_STYLES.length < 2 || !savailable('chatTypingEffectStyle')) return;
+        card.appendChild(trackRow({
+            key: 'chatTypingEffectStyle', watch: ['chatTypingEffectEnabled'], ordered: false,
+            titleKey: 'avatarMenu.settings.appearance.typingEffectStyle', title: '特效样式',
+            options: TYPING_EFFECT_STYLES,
+            isDisabled: () => sget('chatTypingEffectEnabled') !== true
+        }));
+    }
+
     // 她的页面够不着时（见 herSection），「外观」里还能改的是存在壳里的这几项
     function buildAppearanceSectionAway(manager, prefix, pane) {
         const followsSystem = savailable('appearanceMode');
@@ -1847,6 +1877,7 @@
             }));
         }
         appendAppearanceDesktopRows(card);
+        appendTypingEffectRows(card);
         if (document.getElementById('neko-theme-package')) {
             card.appendChild(linkRow({
                 titleKey: 'themePackages.title', title: '主题包',
