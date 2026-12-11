@@ -3,7 +3,7 @@
  * does not need them): they come with these pages, all eight languages together, and are
  * translated in a scope of their own that follows the console's language.
  */
-import { useI18n } from 'vue-i18n'
+import { usePageWords } from '@/i18n/pageWords'
 import enUS from '@/i18n/plugin-console/en-US'
 import es from '@/i18n/plugin-console/es'
 import ja from '@/i18n/plugin-console/ja'
@@ -17,9 +17,5 @@ export const PLUGIN_CONSOLE_MESSAGES = { 'zh-CN': zhCN, 'zh-TW': zhTW, 'en-US': 
 
 /** `w(key, values)` for these pages' own words; call it in a component's setup. */
 export function usePluginConsoleWords() {
-  const { t } = useI18n({
-    useScope: 'local', inheritLocale: true, fallbackLocale: 'zh-CN', missingWarn: false, fallbackWarn: false,
-    messages: PLUGIN_CONSOLE_MESSAGES,
-  })
-  return { w: t }
+  return { w: usePageWords(PLUGIN_CONSOLE_MESSAGES) }
 }

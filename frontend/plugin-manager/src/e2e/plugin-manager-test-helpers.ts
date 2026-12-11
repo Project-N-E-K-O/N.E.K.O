@@ -201,6 +201,13 @@ export function collectVueResolutionWarnings(page: Page) {
 
 export async function stubCorePluginManagerApis(page: Page) {
   await page.route('**/plugin-consent/notices*', (route) => route.fulfill({ json: [] }))
+  // No plugin was ever refused as a whole, and none has a permission waiting for an answer.
+  await page.route('**/plugin-consent/plugins/*', (route) =>
+    route.fulfill({ json: { plugin_id: new URL(route.request().url()).pathname.split('/').pop(), decision: null, state: 'clear' } })
+  )
+  await page.route('**/plugin-permissions/pending', (route) =>
+    route.fulfill({ json: { to_confirm: [], upgraded: [], inferred_high: [], inferred: [], first_use: [], incomplete: [] } })
+  )
   await page.route('**/security/csrf-token', (route) =>
     route.fulfill({ json: { csrf_token: 'e2e-csrf-token' } })
   )
@@ -246,6 +253,33 @@ export async function stubCorePluginManagerApis(page: Page) {
         },
       },
     })
+  )
+}
+
+/**
+ * What a plugin's own page reads besides the plugin and its pages: one setting, no permissions, no
+ * models. The page reads all of it at once, so a test about one part answers for the others too.
+ */
+export async function stubPluginPageApis(page: Page, id: string, config: Record<string, unknown> = { greeting: 'hello' }) {
+  const answers: Record<string, unknown> = {
+    [`/plugin/${id}/config`]: { plugin_id: id, config: { plugin: { id }, ...config }, last_modified: '2026-01-01T00:00:00Z' },
+    [`/plugin/${id}/config/base/effective`]: { plugin_id: id, config: { plugin: { id }, ...config } },
+    [`/plugin/${id}/config/profiles`]: { plugin_id: id, profiles_path: 'profiles', profiles_exists: false, config_profiles: null },
+    [`/plugin/${id}/config/application-state`]: { plugin_id: id, config_state: 'matched' },
+    [`/plugin-permissions/plugins/${id}/panel`]: {
+      plugin_id: id, version: '1.0.0', source: { channel: 'local', fingerprint8: null, confirmed: true }, grants_reset: null,
+      checks_disabled: false, manifest: 'read',
+      analysis: { status: 'completed', analyzer_version: '1', analyzed_at: '2026-01-01T00:00:00Z', declarations: 'declared' },
+      counts: { total: 0, granted: 0, denied: 0, undecided: 0, undeclared_found: 0 }, rows: [], tiers: [],
+      blind_spots: { files: [], counted: 0, not_analyzed_files: 0 },
+      developer: { findings: {}, blind_spots: [], not_analyzed: [], manifest_permissions: null },
+    },
+    [`/api/model-config/plugins/${id}/bindings`]: { plugin_id: id, requirements: {}, bindings: {}, ready: true },
+    '/api/model-config/slots': { schema_version: 1, slots: [] },
+    [`/plugin/metrics/${id}`]: { plugin_id: id, history: [] },
+  }
+  await page.route((url) => url.pathname in answers, (route) =>
+    route.fulfill({ json: answers[new URL(route.request().url()).pathname] }),
   )
 }
 

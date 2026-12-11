@@ -38,6 +38,7 @@ describe('where each page of the console sits', () => {
       '/familiars/runtime': ['developer', null],
       '/familiars/runtime?tab=plugins': ['developer', null],
       '/dev': ['developer', 'developer'],
+      '/dev/plugin/demo?tab=logs': ['developer', null],
       '/plugins/_overview': ['developer', null],
       '/plugins/_forge': ['developer', null],
       '/runs': ['developer', null],

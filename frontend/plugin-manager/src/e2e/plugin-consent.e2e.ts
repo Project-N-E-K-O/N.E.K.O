@@ -238,10 +238,17 @@ async function fixture(page: Page, options: Options = {}) {
   return calls
 }
 
-const startButton = (page: Page) =>
-  page
-    .locator('[data-yui-guide-id="plugin-detail-actions"]')
-    .getByRole('button', { name: 'Start', exact: true })
+/** The plugin page's switch: turning it on starts the plugin, with the review before it. */
+const startSwitch = (page: Page) =>
+  page.locator('[data-yui-guide-id="plugin-detail-actions"] .el-switch')
+/** The permission answered for one item: what is chosen in its row. */
+async function answer(page: Page, permission: string, choice: 'Allow' | "Don't allow" | 'Not decided yet') {
+  const select = page.locator(`.perm-tab [data-test="state-${permission}"]`)
+  await select.click()
+  // This select's own list: the one of the select before it may still be fading out.
+  const list = await select.getByRole('combobox').getAttribute('aria-controls')
+  await page.locator(`[id="${list}"]`).getByRole('option', { name: choice, exact: true }).click()
+}
 
 const NET = 'system.network:connect'
 const ENV = 'system.env:read'
@@ -263,7 +270,7 @@ test('a plugin with nothing waiting starts without a dialog', async ({ page }) =
   await expect(permissions.locator('[data-test="summary"]')).toHaveCount(0)
   await expect(permissions.locator('.perm-head')).toHaveCount(0)
   await expect(permissions.getByRole('button', { name: 'Decide item by item' })).toHaveCount(0)
-  await startButton(page).click()
+  await startSwitch(page).click()
   await expect.poll(() => calls.started).toBe(1)
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })
@@ -301,7 +308,7 @@ test('before the first start: answers are saved one by one and Start is always t
 }, testInfo) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'to_confirm' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startButton(page).click()
+  await startSwitch(page).click()
   const dialog = page.getByRole('dialog', { name: 'Before starting “Conversation reminder”' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('Connect to the internet')
@@ -330,7 +337,7 @@ test('a plugin that declares nothing is asked about the high-risk items the scan
     waiting: 'inferred_high',
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startButton(page).click()
+  await startSwitch(page).click()
   const dialog = page.getByRole('dialog', { name: 'Before starting “Conversation reminder”' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('This plugin has no usable permission declaration.')
@@ -356,7 +363,7 @@ test('a plugin that declares nothing, with only medium and low items found, star
     waiting: 'inferred_high',
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startButton(page).click()
+  await startSwitch(page).click()
   await expect.poll(() => calls.started).toBe(1)
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })
@@ -382,10 +389,7 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
       await expect(html).not.toHaveClass(/\bdark\b/)
       await expect(html).not.toHaveAttribute('data-theme', 'dark')
     }
-    await page
-      .locator('[data-yui-guide-id="plugin-detail-actions"]')
-      .getByRole('button', { name: '启动', exact: true })
-      .click()
+    await startSwitch(page).click()
 
     const content = '[data-test="permission-dialog"][data-kind="inferred"]'
     const dialog = page.getByRole('dialog').filter({ has: page.locator(content) })
@@ -414,7 +418,7 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
       waiting: 'to_confirm',
     })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-    await startButton(page).click()
+    await startSwitch(page).click()
 
     const dialog = '[data-test="permission-dialog"][data-kind="first"]'
     await expect(page.locator(dialog)).toBeVisible()
@@ -439,28 +443,23 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo?tab=permissions`)
     const summary = '[data-test="summary"]'
     await expect(page.locator(summary)).toBeVisible()
-    expect.soft(await contrastFailures(page, [`${summary} strong`, `${summary} .perm-summary__count`])).toEqual([])
+    const row = `[data-test="row-${ENV}"]`
+    expect.soft(await contrastFailures(page, [
+      summary, `${summary} .perm-summary__count`, `${summary} [data-test="decide-items"]`,
+      '.perm-tier[data-tier="high"]', `${row} .perm-line__name`, `${row} .perm-cell__line`,
+    ])).toEqual([])
 
-    // #5 & #6 anti-mutation: PluginDetail keeps >=16px left breathing room from sidebar,
-    // and .perm-summary text (.nk-capbox) visual midline aligns within <=2px of the action button midline.
-    const detailPermGeometry = await page.evaluate(() => {
+    // The sheet keeps clear of the sidebar's shadow.
+    const leftGap = await page.evaluate(() => {
       const sidebar = document.querySelector('.app-sidebar')!.getBoundingClientRect()
       const card = document.querySelector('[data-yui-guide-id="plugin-detail-card"]')!.getBoundingClientRect()
-      const strong = document.querySelector('[data-test="summary"] strong')!
-      const text = strong.getBoundingClientRect()
-      const btn = document.querySelector('[data-test="summary"] [data-test="decide-items"]')!.getBoundingClientRect()
-      const mid = (r: DOMRect) => r.top + r.height / 2
-      return {
-        leftGap: card.left - sidebar.right,
-        midDiff: Math.abs(mid(text) - mid(btn)),
-        hasCapbox: strong.classList.contains('nk-capbox'),
-      }
+      return card.left - sidebar.right
     })
-    expect(detailPermGeometry.leftGap, 'PluginDetail card clipped by sidebar shadow').toBeGreaterThanOrEqual(16)
-    expect(detailPermGeometry.hasCapbox, '.perm-summary lost .nk-capbox optical alignment').toBe(true)
-    expect(detailPermGeometry.midDiff, '.perm-summary text midline off from action button').toBeLessThanOrEqual(2)
+    expect(leftGap, 'PluginDetail card clipped by sidebar shadow').toBeGreaterThanOrEqual(16)
 
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/_privacy`)
+    // Each kind of data opens on the plugins that can use it.
+    await page.locator('[data-test="fold-memory"] summary').click()
     const suggestion = '[data-test="suggest-off"]'
     await expect(page.locator(suggestion)).toBeVisible()
     expect(await contrastFailures(page, [suggestion])).toEqual([])
@@ -476,7 +475,7 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
 test('"Don\'t start" sends no start', async ({ page }) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'to_confirm' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startButton(page).click()
+  await startSwitch(page).click()
   await page.getByRole('button', { name: 'Don\'t start', exact: true }).click()
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
   expect(calls.started).toBe(0)
@@ -486,12 +485,12 @@ test('"Don\'t start" sends no start', async ({ page }) => {
 test('items still to decide after earlier decisions: only those items, then start', async ({ page }) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'upgraded' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startButton(page).click()
+  await startSwitch(page).click()
   const dialog = page.getByRole('dialog', { name: '“Conversation reminder” has permissions not decided yet' })
   await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: 'Not now', exact: true }).click()
   expect(calls.started).toBe(0)
-  await startButton(page).click()
+  await startSwitch(page).click()
   await dialog.getByRole('button', { name: /^Start/ }).click()
   await expect.poll(() => calls.started).toBe(1)
 })
@@ -499,12 +498,12 @@ test('items still to decide after earlier decisions: only those items, then star
 test('a pending list that cannot be read starts the plugin', async ({ page }) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'to_confirm', pendingFails: true })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
-  await startButton(page).click()
+  await startSwitch(page).click()
   await expect.poll(() => calls.started).toBe(1)
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })
 
-test('"Decide item by item" on the Permissions tab opens the dialog without starting', async ({
+test('"Decide item by item" in the permissions part opens the dialog without starting', async ({
   page,
 }, testInfo) => {
   const calls = await fixture(page, { permissions: WAITING, waiting: 'to_confirm' })
@@ -520,7 +519,7 @@ test('"Decide item by item" on the Permissions tab opens the dialog without star
   expect(calls.started).toBe(0)
 })
 
-test('an earlier plugin-wide denial can be withdrawn on the Permissions tab', async ({ page }) => {
+test('an earlier plugin-wide denial can be withdrawn in the permissions part', async ({ page }) => {
   const calls = await fixture(page, { denied: true })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo?tab=permissions`)
   const line = page.locator('[data-test="legacy-consent"]')
@@ -530,7 +529,7 @@ test('an earlier plugin-wide denial can be withdrawn on the Permissions tab', as
   await expect(line).toHaveCount(0)
 })
 
-test('allowing, refusing and undoing on the permission tab moves nothing on the page', async ({ page }) => {
+test('allowing, refusing and undoing in the permissions part moves nothing on the page', async ({ page }) => {
   const PUSH = 'plugin_sdk.main_agent.messages:push'
   const calls = await fixture(page, {
     permissions: {
@@ -558,26 +557,36 @@ test('allowing, refusing and undoing on the permission tab moves nothing on the 
       const box = await tab.locator(selector).boundingBox()
       return box && { y: Math.round(box.y), height: Math.round(box.height) }
     }))
-  const before = await boxes()
+  // The parts above are still coming in when the page opens here: measured once they have settled.
+  let before = await boxes()
+  await expect.poll(async () => {
+    const last = JSON.stringify(before)
+    await page.waitForTimeout(300)
+    before = await boxes()
+    return JSON.stringify(before) === last
+  }).toBe(true)
   expect(before.every(Boolean)).toBe(true)
 
   const step = async (action: () => Promise<void>, decided: number) => {
     await action()
     await expect.poll(() => calls.decided.length).toBe(decided)
     // The saved answer is shown (buttons unlocked again) before measuring.
-    await expect(tab.locator(`[data-test="row-${ENV}"] button`).first()).toBeEnabled()
+    await expect(tab.locator(`[data-test="state-${ENV}"] .el-select__wrapper`)).not.toHaveClass(/is-disabled/)
     expect(await boxes()).toEqual(before)
   }
-  await step(() => tab.locator(`[data-test="switch-${NET}"]`).click(), 1)
-  await expect(tab.locator(`[data-test="condition-select-${NET}"]`)).toBeEnabled()
-  await step(() => tab.locator(`[data-test="switch-${NET}"]`).click(), 2)
-  await expect(tab.locator(`[data-test="condition-select-${NET}"]`)).toBeDisabled()
-  await step(() => tab.locator(`[data-test="allow-${ENV}"]`).click(), 3)
-  await step(() => tab.locator(`[data-test="refuse-${ENV}"]`).click(), 4)
+  // "When it may" shows once the item is allowed; its place is kept until then.
+  await expect(tab.locator(`[data-test="condition-off-${NET}"]`)).toBeHidden()
+  await step(() => answer(page, NET, 'Allow'), 1)
+  await expect(tab.locator(`[data-test="condition-${NET}"]`)).toBeVisible()
+  await step(() => answer(page, NET, "Don't allow"), 2)
+  await expect(tab.locator(`[data-test="condition-${NET}"]`)).toHaveCount(0)
+  await step(() => answer(page, ENV, 'Allow'), 3)
+  await step(() => answer(page, ENV, "Don't allow"), 4)
   await expect(tab.locator('[data-test="decide-items"]')).toBeVisible()
-  await step(() => tab.locator(`[data-test="allow-${PUSH}"]`).click(), 5)
-  await expect(tab.locator(`[data-test="undecide-${PUSH}"]`)).toBeEnabled()
+  await step(() => answer(page, PUSH, 'Allow'), 5)
   await expect(tab.locator('[data-test="decide-items"]')).toHaveCount(0)
-  await step(() => tab.locator(`[data-test="undecide-${PUSH}"]`).click(), 6)
-  await expect(tab.locator(`[data-test="undecide-off-${PUSH}"]`)).toBeDisabled()
+  await step(() => answer(page, PUSH, 'Not decided yet'), 6)
+  expect(calls.decided.map(([permission, state]) => [permission, state])).toEqual([
+    [NET, 'granted'], [NET, 'denied'], [ENV, 'granted'], [ENV, 'denied'], [PUSH, 'granted'], [PUSH, 'undecided'],
+  ])
 })

@@ -158,12 +158,12 @@ const messages: PluginConsentMessages = {
     first: {
       title: "Antes de iniciar “{name}”",
       reviewTitle: "Permissões que “{name}” precisa",
-      intro: "Ele precisa das permissões abaixo. Decida cada uma. Você pode alterá-las a qualquer momento na aba Permissões.",
+      intro: "Ele precisa das permissões abaixo. Decida cada uma. Você pode alterá-las a qualquer momento em Permissões, nos detalhes do plugin.",
       later: "Quando ele usar estas, elas aparecerão em “Aguardando você”: {names}",
       notStart: "Não iniciar",
     },
     inferred: {
-      intro: "Este plugin não tem uma declaração de permissões utilizável. A análise indica que ele usa as permissões de alto risco abaixo. Decida cada uma. Você pode alterá-las a qualquer momento na aba Permissões.",
+      intro: "Este plugin não tem uma declaração de permissões utilizável. A análise indica que ele usa as permissões de alto risco abaixo. Decida cada uma. Você pode alterá-las a qualquer momento em Permissões, nos detalhes do plugin.",
     },
     upgrade: {
       title: "“{name}” tem permissões ainda sem decisão",
