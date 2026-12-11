@@ -53,14 +53,15 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConsoleCard from '@/components/console/ConsoleCard.vue'
-import StateDot, { type StateKind } from '@/components/console/StateDot.vue'
+import StateDot from '@/components/console/StateDot.vue'
 import ActionMenu, { type ActionMenuItem } from '@/components/console/ActionMenu.vue'
 import type { ConsoleIconName } from '@/components/console/ConsoleIcon.vue'
 import PluginCardMotif from '@/components/plugin/PluginCardMotif.vue'
 import type { ResolvedPluginListAction } from '@/composables/usePluginListContextActions'
 import type { PluginWorkbenchItem } from '@/composables/usePluginWorkbench'
 import { isPartlyUnconfirmed } from '@/utils/pluginCapabilities'
-import { ERROR_STATUSES } from './installedView'
+import { diagnoseLocation } from '@/components/plugin/detail/pluginRoutes'
+import { isStarting, pluginState } from './pluginState'
 import { inUse } from './usePluginUseSwitch'
 import { usePluginConsoleWords } from './words'
 
@@ -76,17 +77,12 @@ const props = defineProps<{
   showId?: boolean
 }>()
 
-const emit = defineEmits<{ toggle: [on: boolean]; action: [action: ResolvedPluginListAction]; source: [] }>()
+const emit = defineEmits<{ toggle: [on: boolean]; action: [action: ResolvedPluginListAction] }>()
 const { t } = useI18n()
 const { w } = usePluginConsoleWords()
 const partly = computed(() => isPartlyUnconfirmed(props.plugin.consent))
-// Where it came from: one more entry of the menu, kept here until the plugin's own page shows it.
-// The menu reports commands in two spaces, so a plugin's own action can have any id, `__source` too.
-const SOURCE_ITEM = '__source'
-const SOURCE_COMMAND = 'tile:source'
+// The menu reports commands; an action's id is the plugin's own and can be anything.
 const ACTION_COMMAND = 'action:'
-const hasSource = computed(() => props.plugin.source === 'project'
-  || (!!props.plugin.install_source?.source && props.plugin.install_source.source !== 'unknown'))
 const menu = ref<InstanceType<typeof ActionMenu> | null>(null)
 
 const name = computed(() => props.plugin.displayName || props.plugin.name || props.plugin.id)
@@ -94,28 +90,13 @@ const name = computed(() => props.plugin.displayName || props.plugin.name || pro
 const desc = computed(() => (props.plugin.displayShortDescription || props.plugin.displayDescription || '').trim())
 const encodedId = computed(() => encodeURIComponent(props.plugin.id))
 const detailTo = computed(() => `/plugins/${encodedId.value}`)
-// The diagnosis page comes with the developer center; until then its log is the place to look.
-const diagnoseTo = computed(() => ({ path: `/plugins/${encodedId.value}`, query: { tab: 'logs' } }))
+const diagnoseTo = computed(() => diagnoseLocation(props.plugin.id))
 // The switch shows whether it is in use (running, or set to start with N.E.K.O); while the host is
 // starting it, there is nothing to flip yet.
 const used = computed(() => inUse(props.plugin))
-const starting = computed(() => props.plugin.status === 'loading' || props.plugin.status === 'pending')
+const starting = computed(() => isStarting(props.plugin))
 
-const state = computed<{ kind: StateKind; text: string }>(() => {
-  const status = props.plugin.status || 'stopped'
-  if (ERROR_STATUSES.has(status)) return { kind: 'error', text: w('installed.state.stopped') }
-  if (props.hasUpdate) return { kind: 'update', text: w('installed.filter.update') }
-  if (status === 'running') return { kind: 'on', text: w('installed.state.running') }
-  // In use but not running now (stopped from its menu): it comes back with N.E.K.O, so the dot is
-  // grey like an unused one's, but its words say "stopped", not "off".
-  if (used.value && status !== 'loading' && status !== 'pending' && status !== 'dependencies_pending') {
-    return { kind: 'off', text: w('installed.state.stopped') }
-  }
-  if (status === 'loading') return { kind: 'wait', text: w('installed.state.starting') }
-  if (status === 'pending') return { kind: 'wait', text: w('installed.state.waiting') }
-  if (status === 'dependencies_pending') return { kind: 'wait', text: w('installed.state.deps') }
-  return { kind: 'off', text: w('installed.state.off') }
-})
+const state = computed(() => pluginState(props.plugin, w, { hasUpdate: props.hasUpdate }))
 
 const ICON_OF: Record<string, ConsoleIconName> = {
   open_detail: 'detail', open_config: 'sliders', open_logs: 'logs', open_panel: 'panel', open_guide: 'guide',
@@ -134,9 +115,6 @@ const menuItems = computed<ActionMenuItem[]>(() => {
   const items: ActionMenuItem[] = []
   for (const group of [nav, runtime, own, tail]) {
     group.forEach((action, index) => {
-      if (group === tail && index === 0 && hasSource.value) {
-        items.push({ id: SOURCE_ITEM, command: SOURCE_COMMAND, label: w('installed.source'), icon: 'box', note: w('installed.menu.later'), divided: true })
-      }
       items.push({
         id: action.id,
         command: `${ACTION_COMMAND}${action.id}`,
@@ -144,7 +122,7 @@ const menuItems = computed<ActionMenuItem[]>(() => {
         icon: ICON_OF[action.id] ?? 'action',
         disabled: action.disabled,
         danger: action.id === 'delete',
-        divided: index === 0 && items.length > 0 && !(group === tail && hasSource.value),
+        divided: index === 0 && items.length > 0,
       })
     })
   }
@@ -152,10 +130,6 @@ const menuItems = computed<ActionMenuItem[]>(() => {
 })
 
 function onSelect(command: string) {
-  if (command === SOURCE_COMMAND) {
-    emit('source')
-    return
-  }
   if (!command.startsWith(ACTION_COMMAND)) return
   const id = command.slice(ACTION_COMMAND.length)
   const action = props.actions.find((candidate) => candidate.id === id)

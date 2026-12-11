@@ -32,6 +32,7 @@ Core design (RFC §3.1.1 / §3.5.1):
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 from config import (
@@ -85,6 +86,7 @@ __all__ = [
 _SOURCE_USER_FACT = "user_fact"
 # check_feedback "confirmed" (EVIDENCE_SOURCE_USER_CONFIRM), same reason.
 _SOURCE_USER_CONFIRM = "user_confirm"
+MANUAL_REFLECTION_CONFIRM_POINTS = 1.5
 
 # Fact ``source`` of the AI's own statements (memory.facts.FactStore._SOURCE_VALUES).
 _FACT_SOURCE_AI = "ai_disclosure"
@@ -417,6 +419,114 @@ def derive_status(entry: dict, now: datetime) -> str:
     return "pending"
 
 
+def fact_vote_key(fact_id, subject):
+    return f"{subject or ''}:{fact_id}" if fact_id else None
+
+
+# A settings restore can precede rebuilding the mobile chat index.
+_MOBILE_VOTE_MESSAGE = re.compile(
+    r'(?:recent:|chat-sync-(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-[0-9a-f]{32}-)([0-9a-f]{32})'
+)
+
+
+def vote_message_identity(mid):
+    if isinstance(mid, str) and (match := _MOBILE_VOTE_MESSAGE.fullmatch(mid)):
+        return 'sync:' + match[1]
+    return mid
+
+
+def vote_message_ids(messages):
+    """Compare original chats without rewriting the evidence frozen in a receipt."""
+    return {vote_message_identity(mid) for mid in messages}
+
+
+def legacy_single_chat_votes(facts, cold_ids=()):
+    """Recover a vote only when a sender's fact ID names one judged private chat."""
+    votes = {}
+    seen = set(cold_ids)
+    for fid, subject, meta in facts:
+        messages = meta.get('sourceMessageIds', [])
+        if fid in seen:
+            votes.pop(fid, None)
+        elif len(vote_message_ids(messages)) == 1 and meta.get('signalJudged', True) and meta.get('source') != 'ai_disclosure':
+            votes[fid] = {'subject': subject, 'factId': fid, 'sourceMessageIds': list(messages)}
+        seen.add(fid)
+    return votes
+
+
+def recorded_fact_votes(entry):
+    """Only frozen vote receipts can establish which chats a target already judged."""
+    fact_ids, messages = set(), set()
+    for row in (entry.get('_local_fact_votes') or {}).values():
+        fact_ids.add((row.get('subject'), row['id']))
+        messages.update(row.get('sourceMessageIds') or [])
+    for row in (entry.get('_sync_metadata') or {}).get('signalVotes', []):
+        fact_ids.add((row['subject'], row['factId']))
+        messages.update(row['sourceMessageIds'])
+    return fact_ids, vote_message_ids(messages)
+
+
+def fact_vote_covered(recorded, subject, fact_id, messages):
+    ids, seen = recorded
+    return (subject, fact_id) in ids or bool(messages) and seen.issuperset(vote_message_ids(messages))
+
+
+def fact_combo_bonus(start, count):
+    before = max(0, start - USER_FACT_REINFORCE_COMBO_THRESHOLD)
+    after = max(0, start + count - USER_FACT_REINFORCE_COMBO_THRESHOLD)
+    return (after - before) * USER_FACT_REINFORCE_COMBO_BONUS
+
+
+def remember_fact_vote(entry, vote):
+    """Replay a single attributed vote alongside its evidence snapshot."""
+    if not vote:
+        return False
+    votes = entry.setdefault('_local_fact_votes', {})
+    key = fact_vote_key(vote['id'], vote.get('subject'))
+    if votes.get(key) == vote:
+        return False
+    votes[key] = vote
+    return True
+
+
+async def capture_fact_vote_sources(delta, directory):
+    """Older direct callers pass only a fact ID. Snapshot its private proof before committing the vote."""
+    import asyncio
+    import json
+    from pathlib import Path
+    from memory.scopes import is_legacy_private_entry
+
+    def read():
+        try:
+            facts = json.loads((Path(directory) / 'facts.json').read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return delta
+        matching = [row for row in facts if isinstance(row, dict) and row.get('id') == delta['source_fact_id']
+                    and row.get('entity') == delta.get('source_fact_subject') and is_legacy_private_entry(row)]
+        return {**delta, 'source_message_ids': list(matching[0].get('source_message_ids') or [])} if len(matching) == 1 else delta
+
+    return await asyncio.to_thread(read)
+
+
+def reinforcement_change(previous, current):
+    """Count changes from the writer's actual scale, including a debit after adopting the cap."""
+    return current - (min(previous, EVIDENCE_REINFORCEMENT_CAP) if current <= EVIDENCE_REINFORCEMENT_CAP else previous)
+
+
+def fact_vote_receipt(entry, snapshot, delta, now):
+    fact_id = delta.get('source_fact_id')
+    if not fact_id:
+        return None
+    field = 'reinforcement' if delta.get('reinforcement') else 'disputation'
+    votes = entry.get('_local_fact_votes') or {}
+    order = max((vote.get('order', 0) for vote in votes.values()), default=0) + 1
+    previous = float(entry.get(field) or 0)
+    amount = reinforcement_change(previous, snapshot[field]) if field == 'reinforcement' else snapshot[field] - previous
+    return {'id': fact_id, 'subject': delta.get('source_fact_subject'), 'field': field, 'at': now, 'order': order,
+            'amount': amount,
+            **({'sourceMessageIds': list(delta['source_message_ids'])} if 'source_message_ids' in delta else {})}
+
+
 def compute_evidence_snapshot(
     entry: dict, delta: dict, now_iso: str, source: str,
 ) -> dict:
@@ -468,9 +578,8 @@ def compute_evidence_snapshot(
     # "This is the N-th signal"; count > 2 begins with the third signal.
     new_count = int(entry.get("user_fact_reinforce_count", 0) or 0)
     if source == _SOURCE_USER_FACT and rein_delta > 0:
+        new_rein += fact_combo_bonus(new_count, 1)
         new_count += 1
-        if new_count > USER_FACT_REINFORCE_COMBO_THRESHOLD:
-            new_rein += USER_FACT_REINFORCE_COMBO_BONUS
     new_rein = min(new_rein, EVIDENCE_REINFORCEMENT_CAP)
 
     confirm_count = int(entry.get("user_confirm_count", 0) or 0)

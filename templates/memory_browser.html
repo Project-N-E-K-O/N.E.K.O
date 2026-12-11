@@ -502,18 +502,11 @@
                                 </button>
                             </div>
                         </div>
-                        <div class="memory-editor-header-actions">
-                            <button type="button" id="memory-visit-trigger" class="memory-editor-action" data-memory-panel-trigger="visit" aria-controls="memory-visit-panel" aria-expanded="false" disabled>
-                                <span data-i18n="memory.visit.trigger">串门记忆</span>
-                            </button>
-                            <button type="button" id="memory-import-trigger" class="memory-editor-action" data-memory-panel-trigger="import" aria-controls="memory-import-panel" aria-expanded="false" disabled>
-                                <span data-i18n="memory.openExternalImport">导入记忆</span>
-                            </button>
-                        </div>
                     </div>
                     <div id="memory-panel-imprint" class="memory-tab-panel" role="tabpanel" aria-labelledby="memory-tab-imprint"></div>
                     <div id="memory-panel-profile" class="memory-tab-panel" role="tabpanel" aria-labelledby="memory-tab-profile" hidden></div>
                     <div id="memory-panel-recent" class="memory-tab-panel memory-panel-recent-shell" role="tabpanel" aria-labelledby="memory-tab-recent" hidden>
+                        <div id="memory-recent-toast-slot"></div>
                         <div id="memory-chat-edit"></div>
                         <div class="editor-actions" id="save-row" style="display:none;">
                             <div id="save-status" role="status" aria-live="polite" aria-atomic="true" hidden>
@@ -534,6 +527,23 @@
                             </div>
                         </div>
                     </div>
+                    <aside id="memory-side" class="memory-side" aria-label="记忆管理" data-i18n-aria="memory.toolsTitle">
+                        <div class="memory-side-rail">
+                            <button type="button" id="memory-side-toggle" class="memory-side-button memory-side-toggle" aria-controls="memory-side-panel" aria-expanded="false" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"></path></svg></button>
+                            <button type="button" id="memory-vault-trigger" class="memory-side-button" aria-controls="memory-side-panel" aria-expanded="false" title="记忆保险箱" aria-label="记忆保险箱" data-i18n-title="memory.vaultPanelTitle" data-i18n-aria="memory.vaultPanelTitle" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3.5" width="18" height="16" rx="2.5"></rect><circle cx="12" cy="11.5" r="3.5"></circle><path d="M12 8V6.5M12 16.5V15M8.5 11.5H7M17 11.5h-1.5M7 19.5V21.5M17 19.5V21.5"></path></svg></button>
+                            <button type="button" id="memory-character-card-trigger" class="memory-side-button" aria-controls="memory-side-panel" aria-expanded="false" title="角色初始设定" aria-label="角色初始设定" data-i18n-title="memory.badgeCardProtected" data-i18n-aria="memory.badgeCardProtected" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"></rect><circle cx="9" cy="10.5" r="2"></circle><path d="M6 15.6c.5-1.5 1.6-2.2 3-2.2s2.5.7 3 2.2M14.8 10h3.2M14.8 13.8h3.2"></path></svg></button>
+                            <button type="button" id="memory-visit-trigger" class="memory-side-button" data-memory-panel-trigger="visit" aria-controls="memory-visit-panel" aria-expanded="false" title="串门记忆" aria-label="串门记忆" data-i18n-title="memory.visit.trigger" data-i18n-aria="memory.visit.trigger" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.2L12 4l8.5 7.2M5.5 9.8V20h13V9.8M10 20v-5.5h4V20"></path></svg></button>
+                            <button type="button" id="memory-import-trigger" class="memory-side-button" data-memory-panel-trigger="import" aria-controls="memory-import-panel" aria-expanded="false" title="导入记忆" aria-label="导入记忆" data-i18n-title="memory.openExternalImport" data-i18n-aria="memory.openExternalImport" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5V15M8 10.5l4 4 4-4M12 14.5V4"></path></svg></button>
+                        </div>
+                        <section id="memory-side-panel" class="memory-side-panel" aria-labelledby="memory-side-title" tabindex="-1" hidden>
+                            <h3 id="memory-side-title" class="memory-side-title"></h3>
+                            <div class="memory-side-body">
+                                <div id="memory-side-toast-slot"></div>
+                                <div id="memory-vault-content"></div>
+                                <div id="memory-character-card-content"></div>
+                            </div>
+                        </section>
+                    </aside>
                 </div>
             </div>
         </div>

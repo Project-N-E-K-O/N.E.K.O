@@ -1,232 +1,169 @@
 <template>
+  <!-- The settings of one plugin, laid out in the page (which scrolls): groups with a small title,
+       one row per setting. What was changed and not saved is said by a bar at the bottom of the
+       window, put where the page wants it (`barTarget`). -->
   <div
-    ref="container"
-    class="plugin-config-editor"
-    :class="{ 'page-scroll': pageScroll }"
     :id="editorId"
+    class="plugin-config-editor"
     :aria-busy="loading || saving || applying"
   >
-    <div ref="toolbar" class="config-toolbar">
-      <el-input
-        v-model="search"
-        :prefix-icon="Search"
-        :placeholder="t('plugins.configUi.search')"
-        :aria-label="t('plugins.configUi.search')"
-        clearable
-      />
-      <el-dropdown trigger="click" @command="(value: ConfigFilter) => (filter = value)">
-        <el-button
-          :type="filter !== 'all' ? 'primary' : undefined"
-          :plain="filter !== 'all'"
-          :class="{ 'filter-active': filter !== 'all' }"
-          :aria-label="t('plugins.configUi.filterFields')"
-        >
-          {{ filterOptions.find((option) => option.value === filter)?.label
-          }}<el-icon class="trailing-icon"><ArrowDown /></el-icon>
-        </el-button>
-        <template #dropdown
-          ><el-dropdown-menu>
-            <el-dropdown-item
-              v-for="option in filterOptions"
-              :key="option.value"
-              :command="option.value"
-            >
-              {{ option.label
-              }}<span v-if="option.count" class="filter-count">{{ option.count }}</span>
-            </el-dropdown-item>
-          </el-dropdown-menu></template
-        >
-      </el-dropdown>
+    <div class="config-toolbar">
+      <slot name="title" />
       <div class="toolbar-spacer" />
-      <el-button class="profile-entry" :icon="Setting" @click="profilesOpen = true">
-        {{ t('plugins.profiles') }}<span class="profile-name">{{ selected }}</span
-        ><el-icon class="trailing-icon"><ArrowDown /></el-icon>
-      </el-button>
-      <el-dropdown trigger="click" @command="toolbarCommand">
-        <el-button
-          :icon="MoreFilled"
-          :aria-label="t('plugins.configUi.configData') + ' / ' + t('common.refresh')"
-        />
-        <template #dropdown
-          ><el-dropdown-menu>
-            <el-dropdown-item command="data" :icon="Document">{{
-              t('plugins.configUi.configData')
-            }}</el-dropdown-item>
-            <el-dropdown-item
-              command="refresh"
-              :icon="Refresh"
-              :disabled="loading || saving || applying"
-              >{{ t('common.refresh') }}</el-dropdown-item
-            >
-          </el-dropdown-menu></template
+      <template v-if="showTools">
+        <el-dropdown trigger="click" @command="(value: ConfigFilter) => (filter = value)">
+          <el-button
+            :class="{ 'filter-active': filter !== 'all' }"
+            :aria-label="t('plugins.configUi.filterFields')"
+          >
+            {{ filterOptions.find((option) => option.value === filter)?.label
+            }}<ConsoleIcon name="chevronDown" class="trailing-icon" />
+          </el-button>
+          <template #dropdown
+            ><el-dropdown-menu>
+              <el-dropdown-item
+                v-for="option in filterOptions"
+                :key="option.value"
+                :command="option.value"
+              >
+                {{ option.label
+                }}<span v-if="option.count" class="filter-count">{{ option.count }}</span>
+              </el-dropdown-item>
+            </el-dropdown-menu></template
+          >
+        </el-dropdown>
+        <el-input
+          v-model="search"
+          class="config-search"
+          :placeholder="t('plugins.configUi.search')"
+          :aria-label="t('plugins.configUi.search')"
+          clearable
         >
-      </el-dropdown>
+          <template #prefix><ConsoleIcon name="search" /></template>
+        </el-input>
+      </template>
     </div>
-    <el-dialog
+    <!-- Which profile these values are: said only when there is something to mix up. -->
+    <p v-if="selected && active && selected !== active" class="config-profile-note" data-testid="config-profile-note">
+      {{ d('settings.editingProfile', { name: selected, active }) }}
+      <button type="button" class="config-link" @click="openProfiles">{{ t('plugins.profiles') }}</button>
+    </p>
+
+    <div class="config-content">
+      <el-alert
+        v-if="visibleError"
+        :title="visibleError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="config-error"
+      />
+      <el-alert
+        v-if="schemaInvalid && !loading"
+        :title="t('plugins.configSchemaInvalid')"
+        type="warning"
+        show-icon
+        :closable="false"
+        class="config-error"
+      />
+      <!-- A refresh that keeps drafts (after a save) leaves the form in place to avoid a
+           flicker. A discarding refresh (`ready` is false) and a profile creation or
+           deletion hide it: the record it shows may be dropped when they finish, so edits
+           typed meanwhile would be silently lost. -->
+      <el-skeleton
+        v-if="(loading && (!ready || !current?.loaded)) || replacing || current?.loading"
+        :rows="6"
+        animated
+      />
+      <template v-else-if="current?.loaded">
+        <p v-if="search || filter !== 'all'" class="search-scope">
+          {{ hasVisibleFields ? t('plugins.configUi.searchScope') : t('plugins.configUi.emptySearch') }}
+          <button type="button" class="config-link" @click="clearFilters">{{ t('plugins.configUi.clearFilters') }}</button>
+        </p>
+        <PluginConfigForm
+          v-show="hasVisibleFields"
+          :key="pluginId + ':' + selected"
+          :model-value="current.draft"
+          :baseline-value="base"
+          :schema="schema"
+          :search="search"
+          :filter="filter"
+          :changes="changes"
+          @update:model-value="updateDraft"
+          @undo="undoField"
+        />
+      </template>
+    </div>
+
+    <!-- The configuration profiles: which one is edited here, which one is in use. -->
+    <ConsoleDrawer
       v-model="profilesOpen"
       :title="t('plugins.profiles')"
-      class="profile-manager-dialog"
-      width="min(520px, 94vw)"
-      append-to-body
+      :close-label="t('common.close')"
+      size="min(440px, calc(100vw - 48px))"
+      drawer-class="profile-drawer"
+      testid="profile-drawer"
     >
-      <div class="profile-manager-body">
-        <label class="profile-label" for="config-profile-picker">{{
-          t('plugins.configUi.editProfile')
-        }}</label>
-        <div class="profile-picker-row">
-          <el-select
-            id="config-profile-picker"
-            data-testid="profile-select"
-            :model-value="selected"
-            :aria-label="t('plugins.configUi.editProfile')"
-            :disabled="loading || saving || applying"
-            @change="selectProfile"
-          >
-            <el-option
-              v-for="name in names"
-              :key="name"
-              :value="name"
-              :label="
-                name +
-                (dirtyCount(name)
-                  ? ' · ' + t('plugins.configUi.unsavedCount', { count: dirtyCount(name) })
-                  : '')
-              "
-            />
-          </el-select>
-          <el-button
-            :icon="Plus"
-            :disabled="!profiles || loading || saving || applying"
-            @click="addProfile"
-            >{{ t('plugins.configUi.newProfile') }}</el-button
-          >
-        </div>
-        <div v-if="selected && !virtualDefault(selected)" class="profile-current-row">
-          <span class="active-profile">{{
-            active ? t('plugins.configUi.activeProfile', { name: active }) : ''
-          }}</span>
-          <el-button
-            type="danger"
-            :icon="Delete"
-            :disabled="loading || saving || applying"
-            @click="removeProfile"
-            >{{ t('plugins.configUi.deleteProfile') }}</el-button
-          >
-        </div>
-        <p class="profile-help">{{ t('plugins.configUi.inheritHint') }}</p>
-      </div>
-      <template #footer>
-        <div class="profile-dialog-actions">
-          <el-button
-            :text="virtualDefault(selected || '') || Boolean(selected && selected !== active)"
-            @click="profilesOpen = false"
-            >{{ t('common.close') }}</el-button
-          >
-          <el-button
-            v-if="virtualDefault(selected || '')"
-            type="primary"
-            :disabled="!saveEnabled || applying"
-            :loading="saving"
-            @click="saveOnly"
-            >{{ t('plugins.configUi.saveAsProfile') }}</el-button
-          >
-          <el-button
-            v-else-if="selected && selected !== active"
-            type="primary"
-            :disabled="!canSave || dirty || applying"
-            @click="activate"
-            >{{ t('plugins.configUi.activateProfile') }}</el-button
-          >
-        </div>
-      </template>
-    </el-dialog>
-
-    <div ref="workspace" class="config-workspace">
-      <nav
-        v-if="current?.loaded && sectionNames.length"
-        ref="navigation"
-        class="config-nav"
-        :aria-label="t('plugins.configUi.jumpSection')"
-      >
-        <div class="config-nav-title">{{ t('plugins.configUi.jumpSection') }}</div>
+      <template #sub>{{ t('plugins.configUi.inheritHint') }}</template>
+      <div class="profile-list" role="radiogroup" :aria-label="t('plugins.configUi.editProfile')">
         <button
-          v-for="name in sectionNames"
+          v-for="name in names"
           :key="name"
           type="button"
-          :class="{ 'is-active': activeSection === name }"
-          :aria-current="activeSection === name ? 'location' : undefined"
-          :disabled="!visibleSections.includes(name)"
-          @click="jumpSection(name)"
+          role="radio"
+          class="profile-row"
+          :aria-checked="name === selected"
+          :disabled="loading || saving || applying"
+          :data-profile="name"
+          @click="selectProfile(name)"
         >
-          <span>{{ name }}</span>
-          <small v-if="sectionChanges(name)">{{ sectionChanges(name) }}</small>
+          <span class="profile-row__mark" aria-hidden="true" />
+          <span class="profile-row__name">{{ name }}</span>
+          <span v-if="dirtyCount(name)" class="profile-row__note">{{ t('plugins.configUi.unsavedCount', { count: dirtyCount(name) }) }}</span>
+          <StateDot v-if="name === active" kind="on" :text="d('settings.profileInUse')" />
         </button>
-      </nav>
-      <div
-        ref="contentScroll"
-        class="config-content"
-        tabindex="0"
-        :aria-label="t('plugins.configUi.configData')"
-        @scroll="updateActiveSection"
-      >
-        <el-alert
-          v-if="visibleError"
-          :title="visibleError"
-          type="error"
-          show-icon
-          :closable="false"
-          class="config-error"
-        />
-        <el-alert
-          v-if="schemaInvalid && !loading"
-          :title="t('plugins.configSchemaInvalid')"
-          type="warning"
-          show-icon
-          :closable="false"
-          class="config-error"
-        />
-        <!-- A refresh that keeps drafts (after a save) leaves the form in place to avoid a
-             flicker. A discarding refresh (`ready` is false) and a profile creation or
-             deletion hide it: the record it shows may be dropped when they finish, so edits
-             typed meanwhile would be silently lost. -->
-        <el-skeleton
-          v-if="(loading && (!ready || !current?.loaded)) || replacing || current?.loading"
-          :rows="6"
-          animated
-        />
-        <template v-else-if="current?.loaded">
-          <div v-if="search || filter !== 'all'" class="search-scope">
-            {{ t('plugins.configUi.searchScope') }}
-            <el-button size="small" @click="clearFilters">{{
-              t('plugins.configUi.clearFilters')
-            }}</el-button>
-          </div>
-          <el-empty
-            v-if="!hasVisibleFields"
-            :description="t('plugins.configUi.emptySearch')"
-            :image-size="65"
-          >
-            <el-button @click="clearFilters">{{ t('plugins.configUi.clearFilters') }}</el-button>
-          </el-empty>
-          <PluginConfigForm
-            v-show="hasVisibleFields"
-            :key="pluginId + ':' + selected"
-            :model-value="current.draft"
-            :baseline-value="base"
-            :schema="schema"
-            :search="search"
-            :filter="filter"
-            :changes="changes"
-            @update:model-value="updateDraft"
-            @undo="undoField"
-          />
-        </template>
       </div>
-    </div>
+      <p v-if="visibleError" class="profile-error" role="alert">{{ visibleError }}</p>
+      <template #footer>
+        <el-button
+          v-if="selected && !virtualDefault(selected)"
+          class="profile-delete"
+          type="danger"
+          :disabled="loading || saving || applying"
+          data-testid="profile-delete"
+          @click="removeProfile"
+          >{{ t('plugins.configUi.deleteProfile') }}</el-button
+        >
+        <el-button
+          :disabled="!profiles || loading || saving || applying"
+          data-testid="profile-add"
+          @click="addProfile"
+          >{{ t('plugins.configUi.newProfile') }}</el-button
+        >
+        <el-button
+          v-if="virtualDefault(selected || '')"
+          type="primary"
+          :disabled="!saveEnabled || applying"
+          :loading="saving"
+          data-testid="profile-save-as"
+          @click="saveOnly"
+          >{{ t('plugins.configUi.saveAsProfile') }}</el-button
+        >
+        <el-button
+          v-else-if="selected && selected !== active"
+          type="primary"
+          :disabled="!canSave || dirty || applying"
+          data-testid="profile-activate"
+          @click="activate"
+          >{{ t('plugins.configUi.activateProfile') }}</el-button
+        >
+      </template>
+    </ConsoleDrawer>
 
+    <!-- What would be saved, setting by setting. -->
     <el-dialog
       v-model="reviewOpen"
-      :title="t('plugins.configUi.unsaved') + ' · ' + changes.length"
+      :title="t('plugins.configUi.reviewChanges')"
       width="min(900px, 94vw)"
       append-to-body
     >
@@ -264,118 +201,101 @@
             }}</span>
           </div>
         </div>
+        <!-- The whole configuration with the changes in it. -->
+        <FoldRow v-if="changes.length" :title="t('plugins.configUi.previewConfig')">
+          <pre class="config-json">{{ previewJson }}</pre>
+        </FoldRow>
       </section>
-    </el-dialog>
-
-    <footer v-if="current?.loaded" ref="footer" class="config-footer">
-      <div class="footer-status" role="status" aria-live="polite">
-        <strong
-          ><span class="status-dot" :class="{ dirty }" />{{
-            dirty
-              ? t('plugins.configUi.unsavedCount', { count: changes.length })
-              : virtualDefault(selected || '')
-                ? t('plugins.configUi.usingBase')
-                : t('plugins.configUi.noChanges')
-          }}</strong
-        ><small v-if="dirty || otherDirtyCount"
-          >{{ t('plugins.configUi.saveScope', { name: selected })
-          }}<template v-if="otherDirtyCount">
-            · {{ t('plugins.configUi.otherDrafts', { count: otherDirtyCount }) }}</template
-          ></small
-        >
-        <p
-          v-if="!dirty && (applicationNotice || pendingApplication)"
-          class="apply-status"
-          :class="{ pending: pendingApplication }"
-        >
-          {{ applicationNotice || t('plugins.configUi.pendingApply') }}
-        </p>
-      </div>
-      <div class="footer-actions">
-        <el-button v-if="dirty || reviewOpen" @click="reviewOpen = !reviewOpen">{{
-          t('plugins.configUi.reviewChanges')
-        }}</el-button>
-        <el-button v-if="dirty" text :disabled="saving || applying" @click="undoAll">{{
-          t('plugins.configUi.discardChanges')
-        }}</el-button>
-        <template v-if="pendingApplication && !dirty">
-          <el-button
-            v-if="pendingForActive"
-            :disabled="loading || saving || applying"
-            @click="hotUpdate"
-            >{{ t('plugins.hotUpdate') }}</el-button
-          >
-          <el-button
-            type="primary"
-            :loading="applying"
-            :disabled="loading || saving"
-            @click="reloadSaved"
-            >{{ t('plugins.reloadPlugin') }}</el-button
-          >
-        </template>
+      <template #footer>
         <el-button
-          v-if="selected === active && dirty"
-          :disabled="!saveEnabled || applying"
+          v-if="selected === active && running"
+          :disabled="!saveEnabled || !dirty || applying"
           :loading="applying"
           @click="saveAndReload"
-          >{{ t('plugins.configUi.saveReload') }}</el-button
+          >{{ d('settings.saveReload') }}</el-button
         >
         <el-button
-          v-if="dirty || !pendingForActive"
-          :type="pendingApplication && !dirty ? undefined : 'primary'"
-          :icon="Check"
+          type="primary"
           :loading="saving"
           :disabled="!saveEnabled || !dirty || applying"
-          @click="saveOnly"
-          >{{ t('plugins.configUi.saveProfile') }}</el-button
+          @click="saveFromReview"
+          >{{ d('settings.save') }}</el-button
         >
-      </div>
-    </footer>
-
-    <el-dialog
-      v-model="dataOpen"
-      :title="t('plugins.configUi.configData')"
-      width="min(900px, 94vw)"
-      append-to-body
-    >
-      <div class="config-meta">
-        <p v-if="configPath">
-          <strong>{{ t('plugins.configPath') }}</strong
-          ><code>{{ configPath }}</code>
-        </p>
-        <p v-if="lastModified">{{ t('plugins.lastModified') }}: {{ lastModified }}</p>
-      </div>
-      <p class="data-hint">{{ t('plugins.configUi.dataHint') }}</p>
-      <el-tabs v-model="dataTab"
-        ><el-tab-pane :label="t('plugins.configUi.resolvedConfig')" name="effective" /><el-tab-pane
-          :label="t('plugins.configUi.draftOverlay')"
-          name="draft" /><el-tab-pane :label="t('plugins.configUi.previewConfig')" name="preview"
-      /></el-tabs>
-      <pre class="config-json">{{ dataJson }}</pre>
+      </template>
     </el-dialog>
+
+    <Teleport :to="barTarget" :disabled="!barTarget">
+      <Transition name="config-bar">
+        <footer v-if="barState" class="config-footer" role="region" :aria-label="d('settings.barLabel')" :data-state="barState">
+          <div class="footer-status" role="status" aria-live="polite">
+            <span class="status-dot" :class="{ dirty: barState === 'dirty', pending: barState === 'pending' }" aria-hidden="true" />
+            <template v-if="barState === 'dirty'">
+              <button type="button" class="config-link" data-testid="config-review" @click="reviewOpen = true">{{ d('settings.changed', { count: changes.length }, changes.length) }}</button>
+              <span class="footer-note">{{ d('settings.notSaved') }}</span>
+            </template>
+            <span v-else-if="barState === 'others'" class="footer-note">{{ t('plugins.configUi.otherDrafts', { count: otherDirtyCount }) }}</span>
+            <span v-else class="apply-status" :class="{ pending: barState === 'pending' }">{{ applicationNotice || d('settings.pendingApply') }}</span>
+            <!-- What went wrong, said here too: the settings' own place for it may be scrolled out. -->
+            <span v-if="visibleError" class="footer-error" data-testid="config-bar-error">{{ visibleError }}</span>
+          </div>
+          <div class="footer-actions">
+            <template v-if="barState === 'dirty'">
+              <el-button text :disabled="saving || applying" data-testid="config-undo" @click="undoAll">{{ d('settings.undo') }}</el-button>
+              <el-button
+                v-if="selected === active && running"
+                :disabled="!saveEnabled || applying"
+                :loading="applying"
+                data-testid="config-save-reload"
+                @click="saveAndReload"
+                >{{ d('settings.saveReload') }}</el-button
+              >
+              <el-button
+                type="primary"
+                :loading="saving"
+                :disabled="!saveEnabled || applying"
+                data-testid="config-save"
+                @click="saveOnly"
+                >{{ d('settings.save') }}</el-button
+              >
+            </template>
+            <template v-else-if="barState === 'pending'">
+              <el-button
+                v-if="pendingForActive"
+                text
+                :disabled="loading || saving || applying"
+                data-testid="config-hot-update"
+                @click="hotUpdate"
+                >{{ t('plugins.hotUpdate') }}</el-button
+              >
+              <el-button
+                type="primary"
+                :loading="applying"
+                :disabled="loading || saving"
+                data-testid="config-reload"
+                @click="reloadSaved"
+                >{{ d('settings.reloadNow') }}</el-button
+              >
+            </template>
+            <el-button v-else-if="barState === 'others'" @click="openProfiles">{{ t('plugins.profiles') }}</el-button>
+          </div>
+        </footer>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, toRef, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, toRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useConfigEditorI18n } from '@/composables/useConfigEditorI18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { useEventListener, useResizeObserver } from '@vueuse/core'
-import {
-  ArrowDown,
-  Check,
-  Delete,
-  Document,
-  MoreFilled,
-  Plus,
-  Refresh,
-  Search,
-  Setting,
-} from '@element-plus/icons-vue'
+import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
+import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import FoldRow from '@/components/console/FoldRow.vue'
+import StateDot from '@/components/console/StateDot.vue'
+import { usePluginDetailWords } from '@/components/plugin/detail/words'
 import { hotUpdatePluginConfig } from '@/api/config'
 import { usePluginStore } from '@/stores/plugin'
-import { useConfigEditorLayout } from '@/composables/useConfigEditorLayout'
 import { usePluginConfigDrafts } from '@/composables/usePluginConfigDrafts'
 import {
   applyProfileOverlay,
@@ -385,23 +305,35 @@ import {
   schemaField,
   schemaFieldKeys,
   configValueText,
+  isConfigObject,
   type ConfigFilter,
 } from '@/utils/configEditor'
+import type { ConfigEditorSchema } from '@/types/configSchema'
 import { isRequestTimeout } from '@/utils/request'
 import { isAxiosError } from 'axios'
 import PluginConfigForm from './PluginConfigForm.vue'
-import { redactConfigSecrets } from './configEditorSchema'
+import { redactConfigSecrets, schemaText } from './configEditorSchema'
 
-const props = defineProps<{ pluginId: string }>()
-const emit = defineEmits<{ (event: 'layout-mode-change', pageScroll: boolean): void }>()
-const { t } = useConfigEditorI18n()
+const props = withDefaults(defineProps<{
+  pluginId: string
+  /** Where the bar for changed settings goes; in place without one. */
+  barTarget?: HTMLElement | null
+}>(), { barTarget: null })
+interface ConfigSection { name: string; label: string; target: string }
+const emit = defineEmits<{
+  /** The groups shown now, for the page's own navigation. */
+  sections: [sections: ConfigSection[]]
+  /** The profile in use. */
+  profile: [name: string | null]
+}>()
+const { t, locale } = useConfigEditorI18n()
+const { d } = usePluginDetailWords()
 const pluginStore = usePluginStore()
 const drafts = usePluginConfigDrafts(toRef(props, 'pluginId'))
 const {
   base,
   schema,
   schemaInvalid,
-  effective,
   profiles,
   selected,
   active,
@@ -412,8 +344,6 @@ const {
   replacing,
   saving,
   error,
-  configPath,
-  lastModified,
   changes,
   dirty,
   anyDirty,
@@ -431,59 +361,11 @@ const filter = ref<ConfigFilter>('all')
 const reviewOpen = ref(false)
 const profilesOpen = ref(false)
 const editorId = 'plugin-config-' + useId().replace(/[^a-zA-Z0-9_-]/g, '-')
-function toolbarCommand(command: string) {
-  if (command === 'data') dataOpen.value = true
-  else if (command === 'refresh') void refresh()
-}
-const dataOpen = ref(false)
-const dataTab = ref('effective')
+const openProfiles = () => { profilesOpen.value = true }
 const applying = ref(false)
 const operationError = ref<string | null>(null)
 const applicationNotice = ref('')
 let alive = true
-const container = ref<HTMLElement | null>(null)
-const contentScroll = ref<HTMLElement | null>(null)
-const activeSection = ref('')
-const toolbar = ref<HTMLElement | null>(null)
-const workspace = ref<HTMLElement | null>(null)
-const navigation = ref<HTMLElement | null>(null)
-const footer = ref<HTMLElement | null>(null)
-const { pageScroll, scrollContainer, scrollToElement, resetScroll } = useConfigEditorLayout({
-  editor: container,
-  content: contentScroll,
-  toolbar,
-  workspace,
-  navigation,
-  footer,
-})
-// Immediate: a remounted editor must reset a parent still holding the previous mode.
-watch(pageScroll, (value) => emit('layout-mode-change', value), { flush: 'sync', immediate: true })
-function sectionRows() {
-  return [
-    ...(contentScroll.value?.querySelectorAll<HTMLElement>('.cve.is-root > .obj > .row') || []),
-  ].filter((row) => row.getClientRects().length > 0)
-}
-function updateActiveSection() {
-  const pane = scrollContainer()
-  if (!pane) return
-  const rows = sectionRows()
-  const top = pane.getBoundingClientRect().top
-  const current =
-    rows.filter((row) => row.getBoundingClientRect().top <= top + 24).at(-1) || rows[0]
-  const atBottom =
-    pane.scrollHeight > pane.clientHeight &&
-    pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2
-  activeSection.value = (atBottom ? rows.at(-1) : current)?.dataset.configPath || ''
-}
-useResizeObserver(contentScroll, updateActiveSection)
-useEventListener(
-  document,
-  'scroll',
-  () => {
-    if (pageScroll.value) updateActiveSection()
-  },
-  { capture: true, passive: true }
-)
 const configuredCount = computed(() =>
   current.value && Object.keys(current.value.draft).length
     ? configuredFieldCount(current.value.draft, true)
@@ -500,8 +382,6 @@ const sectionNames = computed(() => {
   if (names.delete('plugin_runtime')) names.add('plugin_runtime')
   return [...names]
 })
-const sectionChanges = (name: string) =>
-  changes.value.filter((change) => change.path[0] === name).length
 const visibleSections = computed(() =>
   sectionNames.value.filter((name) =>
     // Own properties only: a base-only literal `constructor` or `__proto__` section must
@@ -518,17 +398,35 @@ const visibleSections = computed(() =>
     )
   )
 )
-async function jumpSection(name: string) {
-  await nextTick()
-  const target = sectionRows().find((row) => row.dataset.configPath === name)
-  if (target) scrollToElement(target, true)
-  updateActiveSection()
+// A group is a table at the top level: its title in the form is what the page's navigation leads to.
+const isGroup = (name: string) => {
+  const own = configValueAt(current.value?.draft, [name])
+  const value = own !== undefined ? own : configValueAt(base.value, [name])
+  return isConfigObject(value) || (value === undefined && isConfigObject(schemaField(schema.value, name)?.properties))
 }
-watch([visibleSections, selected, () => props.pluginId, loading], async () => {
-  await nextTick()
-  updateActiveSection()
+const sections = computed<ConfigSection[]>(() => {
+  if (!current.value?.loaded) return []
+  return visibleSections.value.filter(isGroup).map((name) => ({
+    name,
+    label: schemaText(schemaField(schema.value, name), 'title', locale.value, name),
+    target: `.cve.is-root > .obj > .row[data-config-path="${CSS.escape(name)}"]`,
+  }))
 })
-watch([selected, () => props.pluginId], resetScroll)
+watch(() => sections.value.map((section) => `${section.name}:${section.label}`).join('\n'), () => emit('sections', sections.value), { immediate: true })
+watch(active, (name) => emit('profile', name), { immediate: true })
+/** More settings than this: a search and a filter come with them. */
+const MANY_FIELDS = 12
+function countFields(overlay: unknown, baseline: unknown, node: ConfigEditorSchema | undefined, root = false): number {
+  const value = overlay !== undefined ? overlay : baseline
+  if (!isConfigObject(value) && !(value === undefined && isConfigObject(node?.properties))) return 1
+  const own = isConfigObject(overlay) ? overlay : {}
+  const below = isConfigObject(baseline) ? baseline : {}
+  const keys = new Set([...Object.keys(own), ...Object.keys(below), ...schemaFieldKeys(node)])
+  if (root) keys.delete('plugin')
+  return [...keys].reduce((sum, key) => sum + countFields(configValueAt(own, [key]), configValueAt(below, [key]), schemaField(node, key)), 0)
+}
+const fieldCount = computed(() => countFields(current.value?.draft ?? {}, base.value, schema.value, true))
+const showTools = computed(() => fieldCount.value > MANY_FIELDS || !!search.value || filter.value !== 'all')
 const filterOptions = computed(() => [
   { value: 'all' as const, label: t('plugins.configUi.all') },
   { value: 'dirty' as const, label: t('plugins.configUi.unsaved'), count: changes.value.length },
@@ -568,20 +466,20 @@ const displayPreview = computed(() => redactConfigSecrets(preview.value, schema.
 const displayOriginalPreview = computed(() =>
   redactConfigSecrets(originalPreview.value, schema.value)
 )
-const dataJson = computed(() =>
-  JSON.stringify(
-    redactConfigSecrets(
-      dataTab.value === 'effective'
-        ? effective.value
-        : dataTab.value === 'draft'
-          ? current.value?.draft || {}
-          : preview.value,
-      schema.value
-    ),
-    null,
-    2
-  )
-)
+const previewJson = computed(() => JSON.stringify(displayPreview.value, null, 2))
+const running = computed(() => pluginStore.getPluginById(props.pluginId)?.status === 'running')
+/**
+ * What the bar at the bottom says: settings changed and not saved; saved, but the running plugin
+ * does not have them yet; how applying them went; drafts left in another profile. Nothing else
+ * shows it.
+ */
+const barState = computed<'dirty' | 'pending' | 'notice' | 'others' | null>(() => {
+  if (!current.value?.loaded) return null
+  if (dirty.value) return 'dirty'
+  if (pendingApplication.value) return 'pending'
+  if (applicationNotice.value) return 'notice'
+  return otherDirtyCount.value ? 'others' : null
+})
 const clearFilters = () => {
   search.value = ''
   filter.value = 'all'
@@ -599,11 +497,14 @@ async function confirmDiscard(): Promise<boolean> {
     return false
   }
 }
-async function refresh() {
-  if (!(await confirmDiscard())) return
+/** Reads everything again; changes not saved are asked about first. False: kept as it was. */
+async function refresh(): Promise<boolean> {
+  if (loading.value || saving.value || applying.value) return true
+  if (!(await confirmDiscard())) return false
   operationError.value = null
   applicationNotice.value = ''
   await drafts.loadAll(true)
+  return true
 }
 async function addProfile() {
   const id = props.pluginId
@@ -686,11 +587,15 @@ async function saveOnly() {
   if (name) ElMessage.success(t('plugins.configUi.configStored', { name }))
   return name
 }
+async function saveFromReview() {
+  if (await saveOnly()) reviewOpen.value = false
+}
 async function saveAndReload() {
   const id = props.pluginId
   const name = await saveOnly()
-  if (alive && id === props.pluginId && name && name === active.value && name === selected.value)
-    await reloadSaved()
+  if (!alive || id !== props.pluginId || !name) return
+  reviewOpen.value = false
+  if (name === active.value && name === selected.value) await reloadSaved()
 }
 async function reloadSaved() {
   // Reloading applies whatever the server now resolves, including the base config
@@ -759,16 +664,25 @@ watch([() => props.pluginId, selected], () => {
 watch(pendingApplication, (pending, wasPending) => {
   if (pending && !wasPending) applicationNotice.value = ''
 })
+// How it went is said for a while; a change still waiting to be applied stays.
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+watch(applicationNotice, (notice) => {
+  if (noticeTimer) clearTimeout(noticeTimer)
+  noticeTimer = notice ? setTimeout(() => { applicationNotice.value = '' }, 8000) : null
+})
 watch(
   () => props.pluginId,
   () => {
     applying.value = false
   }
 )
-onBeforeRouteLeave(() => confirmDiscard())
-onBeforeRouteUpdate((to, from) => (to.params.id === from.params.id ? true : confirmDiscard()))
+// The plugin was removed: there is nothing left to save the changes to.
+let released = false
+const release = () => { released = true }
+onBeforeRouteLeave(() => released || confirmDiscard())
+onBeforeRouteUpdate((to, from) => released || (to.params.id === from.params.id ? true : confirmDiscard()))
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (anyDirty.value) {
+  if (anyDirty.value && !released) {
     event.preventDefault()
     event.returnValue = ''
   }
@@ -776,468 +690,89 @@ function beforeUnload(event: BeforeUnloadEvent) {
 window.addEventListener('beforeunload', beforeUnload)
 onBeforeUnmount(() => {
   alive = false
+  if (noticeTimer) clearTimeout(noticeTimer)
   window.removeEventListener('beforeunload', beforeUnload)
 })
+
+defineExpose({ refresh, openProfiles, confirmDiscard, release })
 </script>
 
 <style scoped>
-.plugin-config-editor {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: var(--nk-s-1) 0 0;
-  min-width: 0;
-  container-type: inline-size;
-  container-name: config-editor;
-  color: var(--nk-ink);
+.plugin-config-editor { width: 100%; min-width: 0; color: var(--nk-ink); }
+.config-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2) var(--nk-s-3); min-height: 34px; }
+.toolbar-spacer { flex: 1; }
+.config-search { width: 220px; }
+.trailing-icon { margin-inline-start: var(--nk-s-2); font-size: 14px; }
+.filter-active { color: var(--nk-tonal-ink, var(--nk-primary-ink-base)); background: var(--nk-primary-soft); }
+.filter-count { margin-inline-start: var(--nk-s-3); color: var(--nk-ink-2); font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
+.config-profile-note, .search-scope { margin: var(--nk-s-3) 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.config-link {
+  padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: inherit; font-weight: 500; letter-spacing: inherit;
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px;
 }
-.config-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-  padding: var(--nk-s-2) 0 var(--nk-s-3);
-  flex-shrink: 0;
-}
-.config-toolbar > .el-input {
-  width: 300px;
-  max-width: 45%;
-}
-.config-toolbar :deep(.el-input__wrapper) {
-  min-height: 36px;
-  border-radius: var(--nk-r-ctl);
-}
-.toolbar-spacer {
-  flex: 1;
-}
-.trailing-icon {
-  margin-left: var(--nk-s-2);
-  font-size: var(--nk-fs-xs);
-}
-.profile-name {
-  margin-left: var(--nk-s-2);
-  font-weight: 500;
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.filter-active {
-  color: var(--nk-tonal-ink, var(--nk-primary-ink-base));
-  background: var(--nk-primary-soft);
-}
-.filter-count {
-  margin-left: var(--nk-s-3);
-  color: var(--nk-ink-2);
-  font-family: var(--nk-font-num);
-  font-variant-numeric: tabular-nums;
-}
-:global(.profile-manager-dialog) {
-  padding: var(--nk-s-6);
-  border-radius: var(--nk-r-popup);
-}
-:global(.profile-manager-dialog .el-dialog__header) {
-  padding: 0 28px 22px 0;
-}
-:global(.profile-manager-dialog .el-dialog__title) {
-  font: var(--nk-type-card);
-  letter-spacing: var(--nk-type-card-track);
-  color: var(--nk-ink);
-  line-height: 26px;
-}
-:global(.profile-manager-dialog .el-dialog__headerbtn) {
-  top: var(--nk-s-4);
-  right: var(--nk-s-4);
-}
-:global(.profile-manager-dialog .el-dialog__footer) {
-  margin-top: var(--nk-s-6);
-  padding-top: var(--nk-s-5);
-  border-top: 1px solid var(--nk-line);
-}
-.profile-label {
-  display: block;
-  margin-bottom: 10px;
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
-  color: var(--nk-ink);
-}
-.profile-picker-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--nk-s-3);
-  align-items: center;
-}
-.profile-picker-row :deep(.el-select__wrapper) {
-  min-height: 40px;
-  border-radius: var(--nk-r-ctl);
-}
-.profile-picker-row > .el-button,
-.profile-dialog-actions > .el-button {
-  height: 40px;
-  margin: 0;
-}
-.profile-current-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--nk-s-3);
-  margin-top: 10px;
-}
-.active-profile {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-2);
-}
-.profile-current-row > .el-button {
-  flex-shrink: 0;
-}
-.profile-help {
-  margin: var(--nk-s-4) 0 0;
-  font-size: var(--nk-fs-xs);
-  line-height: 1.7;
-  color: var(--nk-ink-2);
-}
-.profile-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-@media (max-width: 420px) {
-  .profile-picker-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.config-workspace {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  gap: var(--nk-s-5);
-  overflow: hidden;
-}
-.config-nav {
-  flex: 0 0 180px;
-  max-width: 100%;
-  min-width: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-right: 1px solid var(--nk-line);
-  padding: var(--nk-s-2) var(--nk-s-3) var(--nk-s-3) 0;
-}
-.config-nav-title {
-  font-size: var(--nk-fs-xs);
-  font-weight: 500;
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
-  color: var(--nk-ink-2);
-  padding: var(--nk-s-1) 10px var(--nk-s-3);
-}
-.config-nav button {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-  text-align: left;
-  border: 0;
-  border-radius: var(--nk-r-row);
-  padding: 10px;
-  background: transparent;
-  color: var(--nk-ink-2);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--nk-fs-sm);
-  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease);
-}
-.config-nav button span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  flex: 1;
-}
-.config-nav button small {
-  flex-shrink: 0;
-  font-family: var(--nk-font-num);
-  font-variant-numeric: tabular-nums;
-}
-.config-nav button:hover:not(:disabled),
-.config-nav button.is-active {
-  background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink);
-  font-weight: 500;
-}
-.config-nav button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.config-nav button:focus-visible {
-  outline: 2px solid var(--nk-primary-ink);
-  outline-offset: -2px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .config-nav button {
-    transition: none;
-  }
-}
-.config-content {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  /* 滚动条是样式库的浮动滚动条，不占宽度；原来给它留的 10px 槽并进右内边距，字段位置不变，滑块浮在这条留白里 */
-  padding: var(--nk-s-1) calc(var(--nk-s-2) + 10px) var(--nk-s-4) 0;
-  container-type: inline-size;
-  container-name: config-fields;
-}
-@container config-editor (max-width: 760px) {
-  .config-workspace {
-    flex-direction: column;
-    gap: var(--nk-s-2);
-  }
-  .config-nav {
-    flex: 0 0 auto;
-    display: flex;
-    max-height: 88px;
-    padding: 0 0 var(--nk-s-2);
-    border-right: 0;
-    border-bottom: 1px solid var(--nk-line);
-    overflow: auto;
-  }
-  .config-nav-title {
-    display: none;
-  }
-  .config-nav button {
-    width: auto;
-    flex-shrink: 0;
-    max-width: 180px;
-  }
-}
+.config-link:hover { text-decoration-color: currentColor; }
+.config-link:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; border-radius: 4px; }
+.config-content { margin-top: var(--nk-s-3); min-width: 0; container-type: inline-size; container-name: config-fields; }
+.config-error { margin-bottom: var(--nk-s-5); }
+/* A field brought into view (moving on with Tab) stops clear of what sticks to the top of the page
+   and of the bar at its bottom. */
+.config-content :deep(:is(input, textarea, button, .el-select__wrapper)) { scroll-margin-block: 120px 110px; }
 
-.config-error {
-  margin-bottom: var(--nk-s-5);
-}
-.search-scope {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--nk-s-3);
-  align-items: center;
-  margin-bottom: var(--nk-s-4);
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-2);
-}
+/* ── The bar at the bottom ── */
 .config-footer {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--nk-s-3);
-  padding: var(--nk-s-3) 0;
-  flex-shrink: 0;
-  background: var(--nk-card);
-  border-top: 1px solid var(--nk-line);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px var(--nk-s-3); margin-top: var(--nk-s-5); padding: 10px 12px 10px 22px; box-sizing: border-box;
+  border-radius: 26px; background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-shadow-2);
+  color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track);
 }
-.footer-status {
-  min-width: 0;
+.footer-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; flex: 1 1 200px; }
+.status-dot { flex: none; width: 8px; height: 8px; margin-inline-end: 4px; border-radius: 50%; background: var(--nk-dot-ok); }
+.status-dot.dirty { background: var(--nk-primary); }
+.status-dot.pending { background: var(--nk-dot-warn); }
+.footer-note { color: var(--nk-ink-2); }
+.footer-error { flex-basis: 100%; color: var(--nk-danger); overflow-wrap: anywhere; }
+.footer-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--nk-s-2); margin-inline-start: auto; }
+.footer-actions .el-button { margin-left: 0; }
+/* It comes up from the bottom edge and goes back there. */
+.config-bar-enter-active, .config-bar-leave-active { transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease); }
+.config-bar-enter-from, .config-bar-leave-to { opacity: 0; translate: 0 var(--nk-rise-shift, 8px); }
+
+/* ── Profiles ── */
+.profile-list { display: flex; flex-direction: column; margin-inline: calc(var(--nk-s-3) * -1); }
+.profile-row {
+  display: flex; align-items: center; gap: var(--nk-s-3); width: 100%; min-height: 56px; padding: 8px var(--nk-s-3); box-sizing: border-box;
+  border: 0; border-radius: var(--nk-r-row); background: none; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); text-align: left; cursor: pointer;
+  transition: background-color var(--nk-t-base) ease;
 }
-.footer-status strong {
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-  font-weight: 400;
-  font-size: var(--nk-fs-sm);
-  color: var(--nk-ink);
-}
-.footer-status small {
-  display: block;
-  margin-top: 6px;
-  color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xs);
-}
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--nk-dot-ok);
-}
-.status-dot.dirty {
-  background: var(--nk-dot-warn);
-}
-.apply-status {
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-2);
-  margin: 6px 0 0;
-  max-width: 480px;
-}
-.apply-status.pending {
-  color: var(--nk-warn);
-}
-.footer-actions {
-  min-width: 0;
-  max-width: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--nk-s-2);
-}
-.footer-actions .el-button {
-  max-width: 100%;
-  height: auto;
-  min-height: 32px;
-  white-space: normal;
-  margin-left: 0;
-}
-.change-review {
-  max-height: 55vh;
-  overflow: auto;
-}
-.change-review header {
-  position: sticky;
-  top: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--nk-s-3);
-  background: var(--nk-surface-solid);
-  padding: var(--nk-s-3) 0;
-  border-bottom: 1px solid var(--nk-line);
-}
-.change-review h3 {
-  margin: 0;
-  font-size: var(--nk-fs-md);
-  font-weight: 500;
-  color: var(--nk-ink);
-}
-.change-review h3 span {
-  color: var(--nk-primary-ink);
-  margin-left: 5px;
-  font-family: var(--nk-font-num);
-  font-variant-numeric: tabular-nums;
-}
-.change-review header p,
-.no-changes {
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-2);
-  margin: 6px 0;
-}
-.change-row {
-  display: grid;
-  grid-template-columns: minmax(130px, 1fr) minmax(160px, 1fr) minmax(160px, 1fr);
-  gap: var(--nk-s-3);
-  padding: var(--nk-s-3) 0;
-  border-bottom: 1px solid var(--nk-line);
-}
-.change-path {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--nk-s-1);
-  min-width: 0;
-}
-.change-row code {
-  font-family: var(--nk-font-mono);
-  font-size: var(--nk-fs-xs);
-  letter-spacing: 0;
-  overflow-wrap: anywhere;
-}
-.change-row small {
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-2);
-}
-.change-row pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 180px;
-  overflow: auto;
-  font-family: var(--nk-font-mono);
-  font-size: var(--nk-fs-xs);
-  line-height: 1.6;
-  letter-spacing: 0;
-  margin: 5px 0;
-}
-.change-intent {
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-primary-ink);
-}
-.config-meta {
-  color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xs);
-}
-.config-meta strong {
-  margin-right: 10px;
-}
-.config-meta code {
-  font-family: var(--nk-font-mono);
-  letter-spacing: 0;
-  overflow-wrap: anywhere;
-}
-.data-hint {
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-2);
-}
+.profile-row + .profile-row { box-shadow: 0 -1px 0 var(--nk-line); }
+.profile-row:hover:not(:disabled) { background: var(--nk-primary-soft); }
+.profile-row:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
+.profile-row:disabled { cursor: default; opacity: .6; }
+.profile-row__mark { flex: none; width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid var(--nk-line-strong); }
+.profile-row[aria-checked='true'] .profile-row__mark { border: 5px solid var(--nk-primary); }
+.profile-row__name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.profile-row__note { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.profile-error { margin: var(--nk-s-4) 0 0; color: var(--nk-danger); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.profile-delete { margin-inline-end: auto; }
+
+/* ── What would be saved ── */
+.change-review { max-height: 55vh; overflow: auto; }
+.no-changes, .data-hint { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); margin: 6px 0; }
+.change-row { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(160px, 1fr) minmax(160px, 1fr); gap: var(--nk-s-3); padding: var(--nk-s-3) 0; border-bottom: 1px solid var(--nk-line); }
+.change-path { display: flex; flex-direction: column; align-items: flex-start; gap: var(--nk-s-1); min-width: 0; }
+.change-row code { font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; overflow-wrap: anywhere; }
+.change-row small { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+.change-row pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); line-height: 1.6; letter-spacing: 0; margin: 5px 0; }
+.change-intent { font-size: var(--nk-fs-xs); color: var(--nk-primary-ink); }
 .config-json {
-  background: var(--nk-surface-sunken);
-  border: 1px solid var(--nk-line);
-  padding: var(--nk-s-4);
-  border-radius: var(--nk-r-ctl);
-  max-height: 55vh;
-  overflow: auto;
-  font-family: var(--nk-font-mono);
-  font-size: var(--nk-fs-xs);
-  line-height: 1.6;
-  letter-spacing: 0;
-  color: var(--nk-ink);
-  white-space: pre;
-}
-@container config-editor (max-width: 660px) {
-  .config-toolbar {
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .config-toolbar > .el-input {
-    max-width: none;
-    width: calc(100% - 100px);
-    flex: 1;
-  }
-  .toolbar-spacer {
-    flex-basis: 100%;
-  }
-  .profile-entry {
-    max-width: calc(100% - 40px);
-  }
-  .config-footer {
-    gap: 10px;
-  }
-  .footer-actions {
-    flex: 1 1 100%;
-    justify-content: flex-end;
-  }
+  margin: 0; padding: var(--nk-s-4); border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); overflow: auto;
+  font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); line-height: 1.6; letter-spacing: 0; color: var(--nk-ink); white-space: pre;
 }
 @media (max-width: 680px) {
-  .change-row {
-    grid-template-columns: 1fr 1fr;
-  }
-  .change-path {
-    grid-column: 1 / -1;
-  }
+  .change-row { grid-template-columns: 1fr 1fr; }
+  .change-path { grid-column: 1 / -1; }
+  .config-search { flex: 1 1 180px; width: auto; }
 }
-.plugin-config-editor.page-scroll {
-  height: auto;
-  overflow: visible;
-}
-.page-scroll .config-workspace {
-  flex: none;
-  overflow: visible;
-}
-.page-scroll .config-content {
-  overflow: visible;
-  /* 不滚就没有原来那条槽（槽只在滚动容器上留）：右内边距照旧 */
-  padding-right: var(--nk-s-2);
-}
-.page-scroll .config-nav {
-  max-height: 200px;
-  max-width: 100%;
-}
-.page-scroll .config-footer {
-  overflow: visible;
+@media (prefers-reduced-motion: reduce) {
+  .config-bar-enter-active, .config-bar-leave-active, .profile-row { transition: none; }
 }
 </style>

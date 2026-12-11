@@ -1540,8 +1540,7 @@ def test_long_term_sync_exports_retired_rows_as_superseded():
 
 
 def test_long_term_sync_peer_cannot_revive_or_duplicate_a_local_retirement():
-    """A peer that has not seen the retirement still sends the row live; the
-    row retired here stays once, retired, with this device's text."""
+    """Keep the changed wording live and the original retirement exactly once."""
     from memory.long_term_sync import export_document, import_document
 
     local = _sync_views(
@@ -1558,7 +1557,9 @@ def test_long_term_sync_peer_cannot_revive_or_duplicate_a_local_retirement():
     personas = [r for r in result['persona']['relationship']['facts'] if r.get('id') == 'p1']
     reflections = [r for r in result['reflections'] if r.get('id') == 'r1']
     assert len(personas) == 1 and len(reflections) == 1
-    assert personas[0]['text'] == '两人形成了默契' and 'permanent_suppression' in personas[0]
+    assert personas[0]['text'] == '两人形成了深厚默契' and 'permanent_suppression' not in personas[0]
+    displaced = [r for r in result['persona']['relationship']['facts'] if r['text'] == '两人形成了默契']
+    assert len(displaced) == 1 and displaced[0]['permanent_suppression']['issue'] == 'hollow'
     assert 'permanent_suppression' in reflections[0]
 
 
@@ -1578,6 +1579,8 @@ def test_long_term_sync_receipt_baseline_holds_only_published_retirements():
 
     assert ['permanent_suppression' in r for r in _baseline_p1(unpublished)] == [False]
     assert ['permanent_suppression' in r for r in _baseline_p1(published)] == [True]
+    published['entries'][0]['metadata'].pop('permanentSuppression')
+    assert _baseline_p1(published) == []
 
 
 def test_long_term_sync_drops_a_row_a_peer_retired():
@@ -1592,8 +1595,13 @@ def test_long_term_sync_drops_a_row_a_peer_retired():
 
     result = import_document(export_document(remote, _sync_now()), local)
 
-    assert [r for r in result['persona']['relationship']['facts'] if r.get('id') == 'p3'] == []
-    assert [r for r in result['reflections'] if r.get('id') == 'r3'] == []
+    assert [r['permanent_suppression']['issue'] for r in result['persona']['relationship']['facts'] if r.get('id') == 'p3'] == ['hollow']
+    assert [r['permanent_suppression']['issue'] for r in result['reflections'] if r.get('id') == 'r3'] == ['hollow']
+    legacy = export_document(remote, _sync_now())
+    for row in legacy['entries']:
+        row['metadata'].pop('permanentSuppression', None)
+    legacy_result = import_document(legacy, local)
+    assert legacy_result['persona']['relationship']['facts'] == [] and legacy_result['reflections'] == []
 
 
 @pytest.mark.parametrize('change', ['text', 'source_fact_ids'])

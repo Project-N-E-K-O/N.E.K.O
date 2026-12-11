@@ -6,6 +6,7 @@ import type { RouteLocationNormalized, RouteRecordRaw } from 'vue-router'
 import { ensurePluginConsentMessages, i18n, withinConsentGate } from '@/i18n'
 import { watch } from 'vue'
 import { cardLocation, settingsRedirect } from '@/components/settings/cards'
+import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -38,7 +39,7 @@ const routes: RouteRecordRaw[] = [
         path: 'plugins/_privacy',
         name: 'PrivacyOverview',
         component: () => import('@/views/PrivacyOverview.vue'),
-        meta: { section: 'plugins', titleKey: 'nav.privacy', pluginConsent: true },
+        meta: { section: 'plugins', titleKey: 'console.privacyTab', pluginConsent: true },
       },
       {
         path: 'plugins/_forge',
@@ -62,7 +63,6 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/PluginDetail.vue'),
         meta: {
           section: 'plugins',
-          fill: true,
           titleKey: 'plugins.pluginDetail',
           pluginConsent: true
         }
@@ -207,6 +207,13 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/DevCenter.vue'),
         meta: { section: 'developer', titleKey: 'nav.developer' },
       },
+      // One plugin looked into: its own log, entry points, use of the machine, manifest.
+      {
+        path: 'dev/plugin/:id?',
+        name: 'PluginDiagnose',
+        component: () => import('@/views/PluginDiagnose.vue'),
+        meta: { section: 'developer', titleKey: 'console.diagnoseTitle', pluginConsent: true },
+      },
       // Where the forge used to be: links and the page's own navigation
       // still point here, with the project they name.
       {
@@ -246,6 +253,7 @@ const router = createRouter({
 
 router.beforeEach(packagesRedirect)
 router.beforeEach(settingsRedirect)
+router.beforeEach((to) => diagnoseRedirect(to))
 
 // 路由守卫
 router.beforeEach((to, from, next) => {

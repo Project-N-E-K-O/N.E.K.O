@@ -129,7 +129,7 @@ def _newest(found: list[tuple[datetime, str, str]], max_lines: int) -> list[dict
     ]
 
 
-def _reflection_priors(hit: dict, by_id: dict, max_lines: int) -> list[dict]:
+def _reflection_priors(hit: dict, by_subject_and_id: dict, max_lines: int) -> list[dict]:
     from memory.introspection import PERMANENT_SUPPRESSION_KEY
     from memory.recall import MemoryRecallReranker
 
@@ -141,7 +141,7 @@ def _reflection_priors(hit: dict, by_id: dict, max_lines: int) -> list[dict]:
     current = _wording(hit.get('text'))
     found: list[tuple[datetime, str, str]] = []
     for old_id in listed:
-        old = by_id.get(old_id) if isinstance(old_id, str) else None
+        old = by_subject_and_id.get((owner, old_id)) if isinstance(old_id, str) else None
         if old is None or old_id == hit_id:
             continue
         marker = old.get(PERMANENT_SUPPRESSION_KEY)
@@ -151,8 +151,6 @@ def _reflection_priors(hit: dict, by_id: dict, max_lines: int) -> list[dict]:
         if not isinstance(marker, dict) or marker.get('superseded_by') != hit_id:
             continue
         if old.get('status') in MemoryRecallReranker._REFLECTION_DROP_STATUSES:
-            continue
-        if _subject_key(old) != owner:
             continue
         text = _wording(old.get('text'))
         stamp = marker.get('at')
@@ -249,18 +247,18 @@ def attach_priors(
     """
     if max_lines <= 0:
         return
-    by_id: dict | None = None
+    by_subject_and_id: dict | None = None
     for hit in hits:
         tier = hit.get('_tier')
         if tier == 'reflection':
             if not hit.get('supersedes'):
                 continue
-            if by_id is None:
-                by_id = {
-                    row.get('id'): row for row in reflections or ()
+            if by_subject_and_id is None:
+                by_subject_and_id = {
+                    (_subject_key(row), row['id']): row for row in reflections or ()
                     if isinstance(row, dict) and isinstance(row.get('id'), str)
                 }
-            prior = _reflection_priors(hit, by_id, max_lines)
+            prior = _reflection_priors(hit, by_subject_and_id, max_lines)
         elif tier == 'persona':
             if not hit.get('version_history'):
                 continue

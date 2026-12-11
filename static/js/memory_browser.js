@@ -3074,9 +3074,9 @@
         if (!panel) return [];
         return Array.from(panel.querySelectorAll(
             'button:not([disabled]), input:not([disabled]):not([type="hidden"]), '
-            + 'select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+            + 'select:not([disabled]), textarea:not([disabled]), a[href], summary, [tabindex]:not([tabindex="-1"])'
         )).filter(function (element) {
-            if (element.hidden || element.getAttribute('aria-hidden') === 'true') return false;
+            if (element.closest('[hidden], [inert], [aria-hidden="true"], details:not([open]) > :not(summary)')) return false;
             const style = window.getComputedStyle(element);
             return style.display !== 'none'
                 && style.visibility !== 'hidden'
@@ -3203,14 +3203,17 @@
             if (event.key !== 'Tab' && event.key !== 'Escape') return;
             const storageDialog = document.querySelector('#storage-location-overlay:not([hidden])')
                 || document.querySelector('#storage-location-modal:not([hidden])');
-            if (!storageDialog && !activeMemoryAuxiliaryPanel) return;
+            // 「为什么这么记」的抽屉盖在最上面，Escape 由它自己处理，一次只关一层。
+            const lineageDrawer = document.querySelector('#memory-lineage-drawer:not([hidden])');
+            if (event.key === 'Escape' && lineageDrawer && !storageDialog) return;
+            if (!storageDialog && !lineageDrawer && !activeMemoryAuxiliaryPanel) return;
             if (event.key === 'Escape' && !storageDialog) {
                 event.preventDefault();
                 closeMemoryAuxiliaryPanel(true, true);
                 return;
             }
             if (event.key !== 'Tab') return;
-            const panel = storageDialog || getMemoryAuxiliaryPanel(activeMemoryAuxiliaryPanel);
+            const panel = storageDialog || lineageDrawer || getMemoryAuxiliaryPanel(activeMemoryAuxiliaryPanel);
             const focusable = getMemoryPanelFocusableElements(panel);
             if (!focusable.length) {
                 event.preventDefault();
@@ -3218,13 +3221,15 @@
             }
             const first = focusable[0];
             const last = focusable[focusable.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
+            const active = document.activeElement;
+            // 焦点在弹窗自身或弹窗外时没有「下一个」可言，按方向落到头尾。
+            if (!panel.contains(active) || active === panel || (event.shiftKey && !focusable.includes(active))) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus();
+            } else if (event.shiftKey && active === first) {
                 event.preventDefault();
                 last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-                event.preventDefault();
-                first.focus();
-            } else if (!panel.contains(document.activeElement)) {
+            } else if (!event.shiftKey && active === last) {
                 event.preventDefault();
                 first.focus();
             }

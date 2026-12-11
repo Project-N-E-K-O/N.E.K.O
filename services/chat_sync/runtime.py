@@ -15,6 +15,7 @@ from email.utils import parsedate_to_datetime
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -36,6 +37,7 @@ from services.chat_sync.scheduler import ChatSyncScheduler, now_ms
 from services.chat_sync.trace import get_trace, route_class
 from services.chat_sync.profile_sync import DesktopProfileAdapter, DesktopProfileSync
 from utils import community_session as _community_session
+from utils.asyncio_executor import to_thread_through_cancellation
 
 
 SessionProvider = Callable[[], Awaitable[dict]]
@@ -199,9 +201,15 @@ class DesktopSyncState:
                     request_id TEXT NOT NULL,
                     binding_id TEXT,
                     enabled INTEGER NOT NULL DEFAULT 0,
-                    generation INTEGER NOT NULL DEFAULT 1
+                    generation INTEGER NOT NULL DEFAULT 1,
+                    activation_state TEXT
                 );
             """)
+            conn.execute("BEGIN IMMEDIATE")
+            if "activation_state" not in {row[1] for row in conn.execute("PRAGMA table_info(sync_bindings)")}:
+                # Old preparations have no record of whether the binding POST was dispatched.
+                conn.execute("ALTER TABLE sync_bindings ADD COLUMN activation_state TEXT")
+                conn.execute("UPDATE sync_bindings SET activation_state='confirmed' WHERE binding_id IS NOT NULL")
             conn.execute("INSERT OR IGNORE INTO sync_settings VALUES (1, ?, NULL)", (uuid4().hex,))
             conn.execute("UPDATE sync_settings SET service_url=?2 WHERE service_url=?1", _OFFICIAL_DOMAIN_MOVE)
             conn.commit()
@@ -333,25 +341,46 @@ class DesktopSyncState:
                 raise ValueError("chat_sync_account_mismatch")
             if not prior:
                 conn.execute(
-                    "INSERT INTO sync_bindings(character_uid, owner_id, request_id) VALUES (?, ?, ?)",
+                    "INSERT INTO sync_bindings(character_uid, owner_id, request_id, activation_state) VALUES (?, ?, ?, 'unbound')",
                     (domain.character_uid, domain.owner_id, uuid4().hex),
                 )
             conn.commit()
         return self.binding(domain.character_uid)
 
-    def activate(self, prepared: dict, binding_id: str) -> dict:
+    def begin_binding_post(self, prepared, attempt):
+        """A definitive rejection can release only the first outstanding attempt."""
+        with closing(self._connect()) as conn, conn:
+            changed = conn.execute(
+                "UPDATE sync_bindings SET activation_state=CASE activation_state WHEN 'unbound' THEN ? "
+                "WHEN 'confirmed' THEN 'confirmed' END "
+                "WHERE character_uid=? AND owner_id=? AND request_id=? AND generation=?",
+                (attempt, prepared["character_uid"], prepared["owner_id"], prepared["request_id"], prepared["generation"]),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("chat_sync_binding_changed")
+
+    def reject_binding_post(self, prepared, attempt):
+        with closing(self._connect()) as conn, conn:
+            conn.execute("UPDATE sync_bindings SET activation_state='unbound' WHERE character_uid=? AND owner_id=? "
+                         "AND request_id=? AND activation_state=?",
+                         (prepared["character_uid"], prepared["owner_id"], prepared["request_id"], attempt))
+
+    def activate(self, prepared: dict, binding_id: str, *, save_consent: Callable[[], None] | None = None) -> dict:
         """Publish consent only if no pause or replacement won during binding."""
         if not isinstance(binding_id, str) or not _HEX_ID.fullmatch(binding_id):
             raise ValueError("invalid_chat_sync_binding")
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             result = conn.execute(
-                "UPDATE sync_bindings SET binding_id=?, enabled=1, generation=generation+1 "
+                "UPDATE sync_bindings SET binding_id=?, enabled=1, generation=generation+1, activation_state='confirmed' "
                 "WHERE character_uid=? AND owner_id=? AND request_id=? AND generation=?",
                 (binding_id, prepared["character_uid"], prepared["owner_id"], prepared["request_id"], prepared["generation"]),
             )
             if result.rowcount != 1:
                 raise ValueError("chat_sync_binding_changed")
+            # Save the first-read gate only for a current binding, before activation becomes visible.
+            if save_consent is not None:
+                save_consent()
             conn.commit()
         return self.binding(prepared["character_uid"])
 
@@ -651,11 +680,38 @@ class DesktopChatSyncRuntime:
                 task = asyncio.create_task(self._automatic_profiles(bindings, presence))
                 self._flights["profile"] = task
                 self._track(task)
+        if getattr(self.profiles.adapter, 'config', None) is not None:
+            previous = self._flights.get("profile_sharing")
+            if previous is None or previous.done():
+                task = asyncio.create_task(self._poll_profile_sharing(bindings, presence))
+                self._flights["profile_sharing"] = task
+                self._track(task)
         previous = self._flights.get("model")
         if self.models.adapter is not None and (previous is None or previous.done()):
             task = asyncio.create_task(self._automatic_models(bindings, presence))
             self._flights["model"] = task
             self._track(task)
+
+    async def _poll_profile_sharing(self, bindings, presence):
+        """A contributing character can withdraw consent while another character is active."""
+        from services.chat_sync.profile_sharing import bound_profile_role, sync_profile_sharing
+        for binding in bindings:
+            if not binding["enabled"] or not binding["binding_id"]:
+                continue
+            uid = binding["character_uid"]
+            domain = ChatDomain(binding["owner_id"], uid).key()
+            channel = "profile_sharing"
+            if not await asyncio.to_thread(self.scheduler.claim, domain, channel, binding["generation"], presence):
+                continue
+            try:
+                config = self.profiles.adapter.config
+                # A role may reappear under a new name. Retry locally until its UID is present.
+                bound_profile_role(await config.aload_characters(), uid)
+                _, request, commit = await self._bound_transport(uid, expected_binding=binding)
+                await sync_profile_sharing(config, binding, request, commit)
+                await asyncio.to_thread(self.scheduler.success, domain, channel)
+            except (ValueError, OSError, sqlite3.Error) as error:
+                await asyncio.to_thread(self.scheduler.failure, domain, channel, binding["generation"], presence, error)
 
     async def _automatic_models(self, bindings, presence):
         current_uid = await self._current_character_uid()
@@ -771,6 +827,11 @@ class DesktopChatSyncRuntime:
         if channel == "profile" and self.models.adapter is not None:
             await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
                                     ChatDomain(binding["owner_id"], binding["character_uid"]).key(), "model",
+                                    fingerprint=presence)
+        if channel == 'pull' and getattr(self.profiles.adapter, 'config', None) is not None and self.recent_character_name:
+            await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
+                                    ChatDomain(binding['owner_id'], binding['character_uid']).key(), 'profile_sharing',
+                                    verified_login=(binding['generation'], presence) if login_verified else None,
                                     fingerprint=presence)
         if channel == 'pull' and self.long_term_memory is not None:
             await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
@@ -1066,20 +1127,21 @@ class DesktopChatSyncRuntime:
                 self.http = httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False, verify=context)
             return self.http
 
-    async def _request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None) -> dict:
+    async def _request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None, on_unsent=None) -> dict:
         """Observe local preparation and the complete HTTP wait without payloads."""
         span = self.trace.span_id()
         with self.trace.scope(span_id=span, route=route_class(path)):
             self.trace.emit("http_begin")
             try:
-                payload = await self._perform_request(method, path, token, body=body, binding_id=binding_id, before_send=before_send)
+                payload = await self._perform_request(method, path, token, body=body, binding_id=binding_id,
+                                                      before_send=before_send, on_unsent=on_unsent)
             except BaseException as exc:
                 self.trace.emit("http_end", outcome="cancelled" if isinstance(exc, asyncio.CancelledError) else "error")
                 raise
             self.trace.emit("http_end", outcome="success")
             return payload
 
-    async def _perform_request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None) -> dict:
+    async def _perform_request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None, on_unsent=None) -> dict:
         """Send only to the pinned HTTPS service; redirects cannot forward tokens."""
         if self._closing:
             raise ValueError("chat_sync_closing")
@@ -1099,18 +1161,21 @@ class DesktopChatSyncRuntime:
         if binding_id is not None:
             headers["X-Neko-Chat-Binding"] = binding_id
         await asyncio.to_thread(self.writer.require_epoch, request_epoch)
+        possibly_sent = False
+        cancelled = False
+        response = None
         try:
+            stream = client.stream(method, settings["service_url"] + path, content=body,
+                                   headers=headers, follow_redirects=False)
             if before_send is not None:
                 await before_send()
             self.trace.emit("http_send")
-            async with client.stream(
-                method, settings["service_url"] + path, content=body, headers=headers,
-                follow_redirects=False,
-            ) as response:
+            possibly_sent = True
+            async with stream as response:
                 self.trace.emit("http_headers", status=response.status_code)
                 if response.status_code >= 300:
                     error = ChatSyncServiceError(response.status_code, _retry_after_ms(response.headers.get("Retry-After")))
-                    if response.status_code == 410 or (response.status_code == 409 and path.endswith(("/profile", "/model-binding"))):
+                    if response.status_code == 410 or (response.status_code == 409 and path.endswith(("/profile", "/model-binding", "/profile-sharing"))):
                         # Bound and discard error bodies; an unrelated 409 must
                         # never authorize replacing a retained profile version.
                         detail = bytearray()
@@ -1125,7 +1190,10 @@ class DesktopChatSyncRuntime:
                             error.character_deleted = response.status_code == 410 and parsed == {"detail": "character_deleted"}
                             error.media_resource_missing = response.status_code == 409 and parsed == {"detail": "media_resource_not_ready"}
                         except (ValueError, UnicodeError, RecursionError):
-                            pass
+                            parsed = None
+                        if (method == "PUT" and path.endswith("/profile-sharing") and response.status_code == 409
+                                and parsed == {"detail": "sharing_revision_conflict"}):
+                            raise ValueError("chat_sync_retry_later") from error
                     if response.status_code == 429:
                         # Identity/enable requests have no channel claim. Record
                         # origin pressure here so no other route can bypass it.
@@ -1139,10 +1207,23 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_body_complete", status=response.status_code)
                 # Internal prototype response bound, not a final per-message cap.
                 payload = json.loads(raw)
-        except httpx.HTTPError:
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        except httpx.HTTPError as exc:
+            if response is None and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                possibly_sent = False
             raise ValueError("chat_sync_network_unavailable") from None
         except (TypeError, json.JSONDecodeError, UnicodeError, RecursionError):
             raise ValueError("invalid_chat_sync_response") from None
+        finally:
+            if not possibly_sent and on_unsent is not None:
+                try:
+                    await asyncio.shield(on_unsent())
+                except Exception:
+                    if not cancelled:
+                        raise
+                    logging.getLogger(__name__).warning('Chat sync unsent request cleanup failed during cancellation')
         if not isinstance(payload, dict):
             raise ValueError("invalid_chat_sync_response")
         await asyncio.to_thread(self.writer.require_epoch, request_epoch)
@@ -1505,28 +1586,63 @@ class DesktopChatSyncRuntime:
                 raise ValueError("invalid_chat_sync_registration")
             await self._same_session(fingerprint)
             settings = await asyncio.to_thread(self._service_settings)
-            receipt = await self._request("POST", base + "/bindings", token, body=_canonical({
-                "deviceId": settings["device_id"], "requestId": prepared["request_id"],
-            }), before_send=before_send)
+            attempt = uuid4().hex
+            marker_write = None
+
+            async def before_binding_post():
+                nonlocal marker_write
+                if before_send is not None:
+                    await before_send()
+                marker_write = asyncio.create_task(asyncio.to_thread(self.state.begin_binding_post, prepared, attempt))
+                await asyncio.shield(marker_write)
+
+            async def release_unsent():
+                if marker_write is not None:
+                    # A cancelled await cannot stop the SQLite worker. Release only after its write.
+                    try:
+                        await marker_write
+                    finally:
+                        await asyncio.to_thread(self.state.reject_binding_post, prepared, attempt)
+
+            try:
+                receipt = await self._request("POST", base + "/bindings", token, body=_canonical({
+                    "deviceId": settings["device_id"], "requestId": prepared["request_id"],
+                }), before_send=before_binding_post, on_unsent=release_unsent)
+            except ChatSyncServiceError as exc:
+                # Timeouts, gateway failures and idempotency conflicts cannot disprove an earlier commit.
+                if exc.status_code in (400, 401, 403, 404, 405, 410, 413, 422, 429):
+                    await asyncio.to_thread(self.state.reject_binding_post, prepared, attempt)
+                raise
             await self._same_session(fingerprint)
             expected = {"ownerId": owner, "characterSyncId": character_uid, "deviceId": settings["device_id"], "bindingId": receipt.get("bindingId")}
             if receipt != expected:
                 raise ValueError("invalid_chat_sync_binding")
             if before_send is not None:
                 await before_send()
-            binding = await asyncio.to_thread(self._activate, prepared, receipt.get("bindingId"), fingerprint, writer_epoch)
+            activate_args = (prepared, receipt["bindingId"], fingerprint, writer_epoch)
+            config = getattr(self.profiles.adapter, "config", None)
+            if config is None:
+                binding = await asyncio.to_thread(self._activate, *activate_args)
+            else:
+                from services.chat_sync.profile_sharing import stage_first_read
+                from utils.character_memory import character_config_mutation_lock
+                async with character_config_mutation_lock:
+                    characters = await config.aload_characters()
+                    changed = stage_first_read(characters, character_uid, owner, bool(binding and binding["enabled"]))
+                    binding = await to_thread_through_cancellation(self._activate, *activate_args,
+                        save_consent=(lambda: config.save_characters(characters)) if changed else None)
             await self._recover_originals()
             self.wake_scheduler()
             return binding
 
-    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch) -> dict:
+    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch, *, save_consent=None) -> dict:
         """Order consent changes with the same gate as local response commits."""
         with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
             self.writer.check()
             if self._closing:
                 raise ValueError("chat_sync_closing")
             self.writer.require_epoch(writer_epoch)
-            return self.state.activate(prepared, binding_id)
+            return self.state.activate(prepared, binding_id, save_consent=save_consent)
 
     async def pause(self, character_uid: str) -> None:
         """Pause immediately without revoking the preserved account association."""

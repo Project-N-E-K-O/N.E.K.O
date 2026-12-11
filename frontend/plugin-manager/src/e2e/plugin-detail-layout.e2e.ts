@@ -1,29 +1,27 @@
 import { chromium, devices, expect, test, type Page, type Route } from '@playwright/test'
-import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
+import { PREVIEW_ORIGIN, stubCorePluginManagerApis, stubPluginPageApis } from './plugin-manager-test-helpers'
 
 /**
- * 面板高度契约的几何回归。
+ * 插件自己的两页的几何回归：详情页（一张纸，面板和教程嵌在里面，左边有页内导航）和
+ * 开发者中心的插件诊断页（日志占满窗口，别的页签由外层滚动）。
  *
- * 为什么必须有这条：撑满链一旦断掉**不会报错**，只会静默变形 ——
- *   * 面板退回内容高度（实测日志列表能长到 6732px），或
- *   * 反过来把长内容 tab 压到一屏，被 .el-card 默认的 overflow:hidden 直接裁掉。
- * 两种都只有真实布局引擎量得出来，jsdom / happy-dom 没有布局。
- *
- * 契约本身见 utils/constants.ts 与 PluginDetail 的 .plugin-detail--fill：
- * 撑满型 tab（面板/教程/日志）的高度来自容器，长内容 tab 仍由 .app-main 滚动。
+ * 为什么必须有这条：这些东西坏了**不会报错**，只会静默变形 ——
+ *   * 嵌进来的面板没填满自己那块，或者伸出去被裁掉；
+ *   * 面板占满整个窗口，页面没有地方可以滚；
+ *   * 点了导航，那一节的标题压在吸顶条下面。
+ * 只有真实布局引擎量得出来，jsdom / happy-dom 没有布局。
  */
 
 const PLUGIN_ID = 'layout_demo'
 
-/** 入口点比一屏长：用来证明长内容 tab 没有被"撑满链"压扁、内容没被裁 */
+/** 入口点比一屏长：用来证明长内容由外层滚动、没有被裁 */
 const MANY_ENTRIES = Array.from({ length: 40 }, (_, index) => ({
   id: `entry_${index}`,
   name: `entry_${index}`,
   description: `第 ${index} 个入口点，用来把这一页撑得比一屏长。`,
 }))
 
-// 两个 panel + 两个 guide：这样 tab 内会渲染嵌套的 border-card 切换器，
-// 也就是 chrome 最重、历史上外层溢出最大（180px）的那种形态。
+// 两个 panel + 两个 guide：每一节里都有选哪一个的页签
 const SURFACES = [
   { id: 'panel_main', kind: 'panel', mode: 'static', title: 'Panel', url: '/stub-panel.html', available: true },
   { id: 'panel_extra', kind: 'panel', mode: 'static', title: 'Panel 2', url: '/stub-panel.html', available: true },
@@ -37,8 +35,9 @@ const LOGS = Array.from({ length: 200 }, (_, index) => ({
   message: `日志第 ${index} 行，用来让内层滚动条有内容可滚。`,
 }))
 
-async function stubLayoutPluginApis(page: Page, logs: typeof LOGS = LOGS) {
+async function stubLayoutPluginApis(page: Page, logs: typeof LOGS = LOGS, panelHeight = 0) {
   await stubCorePluginManagerApis(page)
+  await stubPluginPageApis(page, PLUGIN_ID)
   // 后注册的 route 先生效：覆盖 helpers 里的空插件列表
   await page.route('**/plugins?*', (route) =>
     route.fulfill({
@@ -58,110 +57,186 @@ async function stubLayoutPluginApis(page: Page, logs: typeof LOGS = LOGS) {
       },
     }),
   )
-  await page.route('**/plugin/status', (route) =>
+  await page.route('**/plugin/status*', (route) =>
     route.fulfill({ json: { plugins: { [PLUGIN_ID]: 'running' } } }),
   )
   await page.route(`**/plugin/${PLUGIN_ID}/surfaces*`, (route) =>
     route.fulfill({ json: { surfaces: SURFACES, warnings: [] } }),
   )
-  await page.route(`**/plugin/${PLUGIN_ID}/logs*`, (route) =>
+  // 日志只从这条流来，没有别的接口
+  await page.routeWebSocket((url) => url.pathname === `/ws/logs/${PLUGIN_ID}`, (socket) => {
+    socket.send(JSON.stringify({ type: 'initial', logs, total_lines: logs.length, log_file: 'layout_demo.log' }))
+  })
+  await page.route('**/stub-panel.html', (route) =>
     route.fulfill({
-      json: { plugin_id: PLUGIN_ID, logs, total_lines: logs.length, returned_lines: logs.length },
+      contentType: 'text/html',
+      body: `<!doctype html><html><body style="margin:0"><div style="height:${panelHeight}px">panel</div><script>window.panelToken = Math.random()</script></body></html>`,
     }),
   )
-  await page.route('**/stub-panel.html', (route) =>
-    route.fulfill({ contentType: 'text/html', body: '<html><body>panel</body></html>' }),
-  )
   await page.route('**/stub-guide.html', (route) =>
-    route.fulfill({ contentType: 'text/html', body: '<html><body>guide</body></html>' }),
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body>guide</body></html>' }),
   )
 }
 
-async function openDetail(page: Page, viewportHeight: number, logs: typeof LOGS = LOGS) {
-  await page.setViewportSize({ width: 1000, height: viewportHeight })
-  await stubLayoutPluginApis(page, logs)
-  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`, { waitUntil: 'load' })
-  await page.waitForSelector('[data-yui-guide-id="plugin-detail-tabs"]', { timeout: 15_000 })
+type OpenOptions = { width?: number; panelHeight?: number; query?: string }
+
+/** 插件详情页，面板和教程都已经在页面上 */
+async function openDetail(page: Page, viewportHeight: number, { width = 1280, panelHeight = 0, query = '' }: OpenOptions = {}) {
+  await page.setViewportSize({ width, height: viewportHeight })
+  await stubLayoutPluginApis(page, LOGS, panelHeight)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}${query}`, { waitUntil: 'load' })
+  await page.waitForSelector('[data-yui-guide-id="plugin-detail-panel"] iframe:visible', { timeout: 15_000 })
   await page.evaluate(() => document.getElementById('plugin-manager-boot-shell')?.remove())
 }
 
-async function measure(page: Page) {
-  return page.evaluate(() => {
-    const main = document.querySelector('.app-main') as HTMLElement
-    // 必须用子代选择器：多 surface 时 tab 内部还会渲染一层嵌套的 .el-tab-pane，
-    // 后代匹配会取到嵌套里那个隐藏 pane（高度 0）。
-    const pane = document.querySelector(
-      '[data-yui-guide-id="plugin-detail-tabs"] > .el-tabs__content > .el-tab-pane:not([style*="display: none"])',
-    ) as HTMLElement | null
-    const panel = (pane?.querySelector('.hosted-surface-frame, .log-viewer') ?? null) as HTMLElement | null
-    const box = (el: HTMLElement | null) =>
-      el ? { top: Math.round(el.getBoundingClientRect().top), bottom: Math.round(el.getBoundingClientRect().bottom) } : null
-    const mainBox = main.getBoundingClientRect()
-    return {
-      outerOverflow: main.scrollHeight - main.clientHeight,
-      main: { top: Math.round(mainBox.top), bottom: Math.round(mainBox.bottom) },
-      pane: box(pane),
-      panel: box(panel),
-      // 面板的直接宿主盒（.surface-section / plugin-detail-logs）。"贴合容器"必须拿它当参照，
-      // 拿 .app-main 或 pane 当参照会被中间的卡片/工具栏 chrome 吃掉差值。
-      panelHost: box(panel?.parentElement ?? null),
-      panelScrollable: panel
-        ? Array.from(panel.querySelectorAll('*')).some(
-            (node) => node.scrollHeight > (node as HTMLElement).clientHeight + 1,
-          )
-        : false,
+/** 开发者中心的插件诊断页 */
+async function openDiagnose(page: Page, viewportHeight: number, tab: string, logs: typeof LOGS = LOGS) {
+  await page.setViewportSize({ width: 1000, height: viewportHeight })
+  await stubLayoutPluginApis(page, logs)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/dev/plugin/${PLUGIN_ID}?tab=${tab}`, { waitUntil: 'load' })
+  await page.waitForSelector(`.diagnose__section[data-section="${tab}"]`, { timeout: 15_000 })
+  // 量之前日志要真的在屏幕上，不然量到的是空列表
+  if (tab === 'logs') {
+    await expect(page.locator('.log-viewer')).toContainText('layout_demo.log')
+    await expect(page.locator('.log-item')).toHaveCount(logs.length)
+  }
+  await page.evaluate(() => document.getElementById('plugin-manager-boot-shell')?.remove())
+}
+
+// ── 嵌在纸里的面板和教程 ────────────────────────────────────────────────────
+function measureSurface(page: Page, section: 'panel' | 'guide') {
+  return page.evaluate((id) => {
+    const main = document.querySelector<HTMLElement>('.app-main')!
+    const slot = document.querySelector<HTMLElement>(`#${id} .surface-slot`)!
+    const frame = [...slot.querySelectorAll<HTMLElement>('.hosted-surface-frame')].find((element) => element.offsetParent !== null)!
+    const iframe = frame.querySelector('iframe')!
+    const box = (element: Element) => {
+      const rect = element.getBoundingClientRect()
+      return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, height: rect.height }
     }
-  })
+    return {
+      sideways: main.scrollWidth - main.clientWidth,
+      window: main.clientHeight,
+      paper: box(document.querySelector('[data-yui-guide-id="plugin-detail-card"]')!),
+      slot: box(slot),
+      frame: box(frame),
+      iframe: box(iframe),
+    }
+  }, section)
 }
 
-async function openTab(page: Page, name: string) {
-  await page.click(`#tab-${name}`)
-  await page.waitForTimeout(400)
-}
-
-// ── 撑满型 tab：高度来自容器，因此外层不该出现滚动条 ────────────────────────
-// 尺寸矩阵：1340 = 用户当前窗口；768 = 常见笔记本；2000 = 超高窗口（超过旧实现那个
-// 固定 1200px 上限，钉住面板随窗口继续长高而不是停在 1200px）。矮窗下限那档（620/400）
-// 是下面单独的用例。
 for (const height of [1340, 768, 2000]) {
-  for (const tab of ['panel', 'guide', 'logs']) {
-  test(`[h=${height}] 撑满型 tab「${tab}」不产生外层滚动条，且面板贴合容器`, async ({ page }) => {
-    await openDetail(page, height)
-    await openTab(page, tab)
-    const m = await measure(page)
+  for (const section of ['panel', 'guide'] as const) {
+    test(`[h=${height}] 嵌在纸里的「${section}」填满自己那块，窗口里还留着滚页面的地方`, async ({ page }) => {
+      await openDetail(page, height)
+      const m = await measureSurface(page, section)
 
-    expect(m.outerOverflow, `h=${height} tab=${tab} 外层 .app-main 溢出 ${m.outerOverflow}px（面板越界了？）`).toBe(0)
-    expect(m.panel, `h=${tab} 没渲染出面板`).not.toBeNull()
-    expect(m.panel!.bottom, `h=${height} tab=${tab} 面板底部超出 .app-main`).toBeLessThanOrEqual(m.main.bottom)
-    // 可用性：常见窗口下面板不该小到没法用（日志面板自身工具栏就要 ~140px）
-    expect(m.panel!.bottom - m.panel!.top, `h=${height} tab=${tab} 面板过矮`).toBeGreaterThanOrEqual(tab === 'guide' ? 240 : 300)
-    // 真正的"贴合"：面板顶/底都要顶到宿主盒的两端。之前只断言"不超出 .app-main"，
-    // 于是面板在 1600/2000 高的窗口里停在 1200px（下面空 103 / 503px）也能全绿。
-    expect(m.panelHost, `h=${height} tab=${tab} 取不到面板宿主盒`).not.toBeNull()
-    expect(m.panel!.top - m.panelHost!.top, `h=${height} tab=${tab} 面板上方有缝`).toBeLessThanOrEqual(1)
-    expect(m.panelHost!.bottom - m.panel!.bottom, `h=${height} tab=${tab} 面板下方空 ${m.panelHost!.bottom - m.panel!.bottom}px（没填满容器）`).toBeLessThanOrEqual(1)
-  })
+      expect(m.sideways, '嵌进来的页面把详情页撑出了横向滚动').toBeLessThanOrEqual(1)
+      expect(m.frame.left).toBeGreaterThanOrEqual(m.paper.left)
+      expect(m.frame.right).toBeLessThanOrEqual(m.paper.right)
+      expect(Math.abs(m.slot.bottom - m.frame.bottom), '没填满自己那块').toBeLessThanOrEqual(1)
+      expect(m.iframe.bottom, '里面那页伸出了边框').toBeLessThanOrEqual(m.frame.bottom)
+      expect(m.iframe.height, '矮得没法用').toBeGreaterThanOrEqual(240)
+      // 鼠标停在面板外面才好滚整页：面板不能占满整个窗口
+      expect(m.window - m.slot.height, '窗口里没有留滚页面的地方').toBeGreaterThanOrEqual(160)
+    })
   }
 }
 
-test('日志 tab 的内层滚动条仍然可用', async ({ page }) => {
-  await openDetail(page, 1340)
-  await openTab(page, 'logs')
-  const m = await measure(page)
-
-  expect(m.panelScrollable, '日志列表不再可滚（固定高度被 flex 吃掉？）').toBe(true)
+test('[w=900][h=560] 窄又矮的窗口里，面板还够用，底部滚得到', async ({ page }) => {
+  await openDetail(page, 560, { width: 900 })
+  const m = await measureSurface(page, 'panel')
+  expect(m.sideways).toBeLessThanOrEqual(1)
+  expect(m.iframe.height).toBeGreaterThanOrEqual(240)
+  const reachable = await page.evaluate(() => {
+    const main = document.querySelector('.app-main')!
+    const slot = document.querySelector('#panel .surface-slot')!
+    main.scrollTop += slot.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom + 8
+    return slot.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom
+  })
+  expect(reachable).toBe(true)
 })
 
-test('断连横幅出现后，多 surface 与长日志仍贴合剩余容器', async ({ page }) => {
+// 面板里面自己会滚，外面的页面也会滚：鼠标放在面板上，先滚里面，滚到底了再接着滚外面。
+// 面板里没东西可滚的，直接滚外面 —— 不然鼠标一落在面板上，页面就滚不动了。
+for (const { name, panelHeight } of [
+  { name: '内容比框长', panelHeight: 1400 },
+  { name: '内容放得下', panelHeight: 0 },
+]) {
+  test(`面板${name}时，鼠标停在面板上滚轮不会卡住`, async ({ page }) => {
+    await openDetail(page, 768, { panelHeight })
+    const frame = page.locator('#panel .hosted-surface-frame').first()
+    await frame.scrollIntoViewIfNeeded()
+    const box = (await frame.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    const inner = () => frame.locator('iframe').contentFrame().locator('html').evaluate((html) => ({ top: html.scrollTop, room: html.scrollHeight - html.clientHeight }))
+    const outer = () => page.locator('.app-main').evaluate((main) => main.scrollTop)
+    const start = await outer()
+
+    if (panelHeight) {
+      expect((await inner()).room, '这个样本的面板必须自己能滚').toBeGreaterThan(400)
+      await page.mouse.wheel(0, 120)
+      await expect.poll(async () => (await inner()).top).toBeGreaterThan(0)
+      expect(await outer(), '面板里还能滚时，外面不动').toBe(start)
+      await page.mouse.wheel(0, 5000)
+      await expect.poll(async () => { const { top, room } = await inner(); return room - top }).toBeLessThanOrEqual(1)
+      // 一次连着的滚动只归一个滚动区：停一下再滚才算新的一次
+      await page.waitForTimeout(800)
+    } else {
+      expect((await inner()).room, '这个样本的面板必须放得下').toBe(0)
+    }
+    await page.mouse.wheel(0, 240)
+    await expect.poll(outer, { message: '面板滚到底之后，页面接不上' }).toBeGreaterThan(start)
+  })
+}
+
+test('放大查看：面板占满窗口，回来还在原处，里面的页面一次都没重载', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await openDetail(page, 768)
+  await page.locator('[data-nav="panel"]').click()
+  const iframe = page.locator('#panel .hosted-surface-frame iframe').first()
+  const token = () => iframe.contentFrame().locator('body').evaluate(() => (window as Window & { panelToken?: number }).panelToken)
+  const before = { token: await token(), scroll: await page.locator('.app-main').evaluate((main) => main.scrollTop), box: await iframe.boundingBox() }
+  expect(before.token).toBeGreaterThan(0)
+
+  await page.getByTestId('focus-enter').click()
+  await expect(page.getByTestId('focus-bar')).toBeVisible()
+  await expect(page.locator('.app-sidebar')).toBeHidden()
+  await expect.poll(async () => (await page.locator('[data-surface-slot="panel"]').boundingBox())!.width).toBe(1280)
+  const focused = (await page.locator('[data-surface-slot="panel"]').boundingBox())!
+  const main = (await page.locator('.app-main').boundingBox())!
+  expect(Math.abs(focused.y - main.y)).toBeLessThanOrEqual(1)
+  expect(Math.abs(focused.y + focused.height - 768)).toBeLessThanOrEqual(1)
+
+  // 盖在下面的东西用键盘也够不着：焦点只落在面板、退出按钮和标题栏上
+  await page.getByTestId('focus-exit').focus()
+  for (let press = 0; press < 12; press += 1) {
+    await page.keyboard.press('Tab')
+    const stray = await page.evaluate(() => {
+      const at = document.activeElement
+      return !!at?.closest('.plugin-detail__stage') && !at.closest('[data-surface-slot="panel"]') ? at.outerHTML.slice(0, 120) : null
+    })
+    expect(stray).toBeNull()
+  }
+
+  await page.getByTestId('focus-exit').click()
+  await expect(page.locator('.app-sidebar')).toBeVisible()
+  await expect.poll(() => iframe.boundingBox()).toEqual(before.box)
+  expect(await page.locator('.app-main').evaluate((element) => element.scrollTop)).toBe(before.scroll)
+  expect(await token(), '面板里的页面被重新加载了').toBe(before.token)
+})
+
+/** 打开一页，等到「连不上了」的横幅出来 */
+async function openDisconnected(page: Page, path: string, ready: string) {
   await page.clock.install()
   await page.setViewportSize({ width: 1000, height: 768 })
   await stubLayoutPluginApis(page)
   await page.route('**/health', (route) => route.fulfill({ status: 503, json: { status: 'offline' } }))
-  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`, { waitUntil: 'load' })
+  await page.goto(`${PREVIEW_ORIGIN}${path}`, { waitUntil: 'load' })
   // The service is gone: the titlebar's NekoPower switch, read every few seconds on every page,
   // no longer gets an answer from it either (an answer would count as the service being back).
   await page.route('**/console/switches', (route) => route.abort('connectionrefused'))
-  await expect(page.locator('[data-yui-guide-id="plugin-detail-tabs"]')).toBeVisible()
+  await expect(page.locator(ready).first()).toBeVisible()
   // Successful initial API reads reset the health failure count. Allow three
   // subsequent failed checks, letting each fetch settle before the next one.
   for (let check = 0; check < 3; check += 1) {
@@ -170,23 +245,21 @@ test('断连横幅出现后，多 surface 与长日志仍贴合剩余容器', as
     await (await healthResponse).finished()
   }
   await expect(page.locator('.connection-banner')).toBeVisible()
+}
 
-  for (const tab of ['panel', 'guide', 'logs']) {
-    await page.locator(`#tab-${tab}`).click()
-    await page.clock.runFor(400)
-    const m = await measure(page)
-    expect(m.outerOverflow, `${tab}: banner introduced an outer scrollbar`).toBe(0)
-    expect(m.panel).not.toBeNull()
-    expect(m.panel!.bottom).toBeLessThanOrEqual(m.main.bottom)
-    expect(m.panelHost!.bottom - m.panel!.bottom, `${tab}: frame stopped filling its host`).toBeLessThanOrEqual(1)
-    if (tab === 'logs') expect(m.panelScrollable).toBe(true)
-  }
+test('断连横幅在的时候放大查看，面板从横幅下面开始', async ({ page }) => {
+  await openDisconnected(page, `/ui/plugins/${PLUGIN_ID}`, '[data-yui-guide-id="plugin-detail-panel"]')
+  await page.getByTestId('focus-enter').click()
+  await page.clock.runFor(1000)
+  const banner = (await page.locator('.connection-banner').boundingBox())!
+  await expect.poll(async () => (await page.locator('[data-surface-slot="panel"]').boundingBox())!.y).toBeGreaterThanOrEqual(banner.y + banner.height - 1)
+  const panel = (await page.locator('[data-surface-slot="panel"]').boundingBox())!
+  expect(Math.abs(panel.y + panel.height - 768)).toBeLessThanOrEqual(1)
 })
 
 test('surface 运行时告警占用自己的高度，iframe 底部不会被裁切', async ({ page }) => {
   await openDetail(page, 768)
-  await openTab(page, 'panel')
-  const frame = page.locator('#pane-panel .hosted-surface-frame').first()
+  const frame = page.locator('#panel .hosted-surface-frame').first()
   await frame.locator('iframe').contentFrame().locator('body').evaluate(() => {
     parent.postMessage({
       type: 'neko-hosted-surface-error',
@@ -212,11 +285,9 @@ test('surface 运行时告警占用自己的高度，iframe 底部不会被裁�
   expect(gap).toBeLessThanOrEqual(2)
 })
 
-// ── surfaces 加载提示：出现和消失都不能让标签页上下跳 ─────────────────────────
-// 提示以前是标签页上方的一行文字，surfaces 返回前把整个标签区推低一行，返回后又弹回去。
-// 用相对卡片的偏移量比较：.app-main 自身的滚动不属于这里的布局。
-for (const width of [1000, 375]) {
-  test(`[w=${width}] surfaces 加载提示不改变标签页位置，也不盖住操作按钮`, async ({ page }) => {
+// ── surfaces 加载提示：出现和消失都不能让下面的纸上下跳 ──────────────────────
+for (const width of [1280, 375]) {
+  test(`[w=${width}] surfaces 加载提示不挪动下面的纸，也不盖住开关和「更多」`, async ({ page }) => {
     let release = () => {}
     const surfaces = new Promise<void>((resolve) => { release = resolve })
     await stubLayoutPluginApis(page)
@@ -228,135 +299,238 @@ for (const width of [1000, 375]) {
     await page.setViewportSize({ width, height: 800 })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`)
     const hint = page.getByTestId('surfaces-loading')
-    await expect(hint).toBeAttached()
-    const tabsOffset = () =>
+    await expect(hint).toBeVisible()
+    const paperOffset = () =>
       page.evaluate(() => {
         const top = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().top
-        return top('[data-yui-guide-id="plugin-detail-tabs"]') - top('.plugin-detail')
+        return top('[data-yui-guide-id="plugin-detail-card"]') - top('.plugin-detail')
       })
-    const loadingOffset = await tabsOffset()
-    const gap = (await page.locator('.header-status').boundingBox())!
+    const loadingOffset = await paperOffset()
+    const said = (await hint.boundingBox())!
     const actions = (await page.locator('[data-yui-guide-id="plugin-detail-actions"]').boundingBox())!
-    // 窄屏下操作按钮会换到下一行，只比 x 会误报；按矩形是否相交判断。
-    const overlaps = gap.x < actions.x + actions.width && actions.x < gap.x + gap.width
-      && gap.y < actions.y + actions.height && actions.y < gap.y + gap.height
-    expect(overlaps, '提示区盖住了操作按钮').toBe(false)
+    const overlaps = said.x < actions.x + actions.width && actions.x < said.x + said.width
+      && said.y < actions.y + actions.height && actions.y < said.y + said.height
+    expect(overlaps, '提示盖住了开关').toBe(false)
 
     release()
     await expect(hint).toHaveCount(0)
-    await expect(page.locator('#tab-panel')).toBeVisible()
-    expect(await tabsOffset(), '提示消失后标签页移动了').toBe(loadingOffset)
+    await expect(page.locator('#panel')).toBeVisible()
+    expect(await paperOffset(), '提示消失后下面的纸移动了').toBe(loadingOffset)
   })
 }
 
-// ── 窄屏操作按钮：带“打开界面”时整组排不下一行，必须换行而不是伸出卡片被裁 ──────
-test('[w=375] 带打开界面的操作按钮组在窄屏换行，每个按钮都在卡片内', async ({ page }) => {
-  await stubLayoutPluginApis(page)
-  await page.route('**/plugins?*', (route) =>
-    route.fulfill({
-      json: {
-        plugins: [
-          {
-            id: PLUGIN_ID,
-            name: '布局样本',
-            description: '用于布局回归的样本插件。',
-            version: '1.0.0',
-            type: 'plugin',
-            status: 'running',
-            entries: MANY_ENTRIES,
-            list_actions: [{ id: 'open_ui', kind: 'ui', label: 'Open the plugin control panel', target: '/ui/stub' }],
-          },
-        ],
-        message: '',
-      },
-    }),
-  )
-  await page.setViewportSize({ width: 375, height: 800 })
-  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`)
-  const buttons = page.locator('[data-yui-guide-id="plugin-detail-actions"] .el-button')
-  await expect(buttons).toHaveCount(3)
-  const card = (await page.locator('[data-yui-guide-id="plugin-detail-card"]').boundingBox())!
-  for (const box of await buttons.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().toJSON()))) {
-    expect(box.right, '操作按钮伸出了卡片').toBeLessThanOrEqual(card.x + card.width)
+test('[w=375] 窄窗里开关和「更多」都在窗口里，页面不横着滚', async ({ page }) => {
+  await openDetail(page, 800, { width: 375 })
+  const main = (await page.locator('.app-main').boundingBox())!
+  for (const testid of ['plugin-detail-switch', 'plugin-detail-more']) {
+    const box = (await page.getByTestId(testid).boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(main.x)
+    expect(box.x + box.width, `${testid} 伸出了窗口`).toBeLessThanOrEqual(main.x + main.width)
+  }
+  expect(await page.locator('.app-main').evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+})
+
+// ── 页内导航 ───────────────────────────────────────────────────────────────
+const currentNav = (page: Page) => page.locator('.page-nav [aria-current="location"]')
+
+for (const width of [1280, 900]) {
+  test(`[w=${width}] 页内导航：点哪一节就停在哪一节，标题不被吸顶的东西盖住`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openDetail(page, 768, { width })
+    await expect(currentNav(page)).toHaveAttribute('data-nav', 'intro')
+
+    for (const id of ['settings', 'guide', 'panel']) {
+      await page.locator(`.page-nav [data-nav="${id}"]`).click()
+      await expect(currentNav(page)).toHaveAttribute('data-nav', id)
+      const place = await page.evaluate((target) => {
+        const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect()
+        const nav = document.querySelector('.page-nav')!
+        const row = getComputedStyle(document.querySelector('.page-nav__list')!).display === 'flex'
+        return {
+          row,
+          strip: rect('.detail-strip__bar').bottom,
+          navTop: nav.getBoundingClientRect().top,
+          // 一行的时候它也停在上面，标题要在它下面
+          clear: Math.max(rect('.detail-strip__bar').bottom, row ? nav.getBoundingClientRect().bottom : 0),
+          title: rect(`#${target} .detail-sec__title`).top,
+        }
+      }, id)
+      expect(place.row).toBe(width < 1000)
+      expect(place.navTop, '导航被吸顶条盖住了').toBeGreaterThanOrEqual(place.strip)
+      expect(place.title, `「${id}」的标题被盖住了`).toBeGreaterThanOrEqual(place.clear)
+      expect(place.title - place.clear, `「${id}」没停到上面`).toBeLessThan(100)
+    }
+
+    // 自己滚：到底是最后一节，回到顶是第一节，顶上那条收回去
+    await expect(page.getByTestId('detail-strip')).toHaveClass(/is-shown/)
+    await page.locator('.app-main').hover({ position: { x: 4, y: 300 } })
+    await page.mouse.wheel(0, 20_000)
+    await expect(currentNav(page)).toHaveAttribute('data-nav', 'diagnose')
+    await page.mouse.wheel(0, -20_000)
+    await expect(currentNav(page)).toHaveAttribute('data-nav', 'intro')
+    await expect(page.getByTestId('detail-strip')).not.toHaveClass(/is-shown/)
+    expect(await page.locator('.app-main').evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+  })
+}
+
+test('吸顶的那条里的开关和页头的是同一个', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await openDetail(page, 768)
+  await page.locator('.page-nav [data-nav="settings"]').click()
+  const strip = page.locator('.detail-strip .el-switch')
+  await expect(strip).toBeVisible()
+  // 右边和纸的内容对齐
+  const right = await page.evaluate(() => {
+    const paper = document.querySelector<HTMLElement>('[data-yui-guide-id="plugin-detail-card"]')!
+    const inner = paper.getBoundingClientRect().right - parseFloat(getComputedStyle(paper).paddingRight)
+    return document.querySelector('.detail-strip .el-switch')!.getBoundingClientRect().right - inner
+  })
+  expect(Math.abs(right)).toBeLessThanOrEqual(2)
+
+  let stopped = 0
+  await page.route(`**/plugin/${PLUGIN_ID}/stop`, (route) => {
+    stopped += 1
+    return route.fulfill({ json: { success: true } })
+  })
+  await strip.click()
+  await expect.poll(() => stopped).toBe(1)
+})
+
+test('旧链接照旧能用：停在原来那一页签对应的地方，搬走的转到诊断页', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  for (const [query, section] of [['?tab=config', 'settings'], ['?tab=permissions', 'permissions'], ['?tab=guide', 'guide']] as const) {
+    await openDetail(page, 768, { query })
+    await expect(currentNav(page)).toHaveAttribute('data-nav', section)
+    // 停住以后还停着：上面的面板慢慢加载出来，不会把它推走
+    await expect.poll(() => page.locator(`#${section} .detail-sec__title`).evaluate((title) => {
+      const top = title.getBoundingClientRect().top - document.querySelector('.app-main')!.getBoundingClientRect().top
+      return top >= 52 && top < 720
+    })).toBe(true)
+  }
+  await openDetail(page, 768, { query: '?tab=panel&surface=panel_extra' })
+  await expect(page.locator('#panel .section-tabs [aria-selected="true"]')).toHaveAttribute('data-tab', 'panel_extra')
+
+  for (const [path, tab] of [[`/ui/plugins/${PLUGIN_ID}?tab=entries`, 'entries'], [`/ui/plugins/${PLUGIN_ID}?tab=metrics`, 'metrics'], [`/ui/logs/${PLUGIN_ID}`, 'logs']] as const) {
+    await page.goto(`${PREVIEW_ORIGIN}${path}`)
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/dev/plugin/${PLUGIN_ID}?tab=${tab}`)
+    await expect(page.locator('.diagnose__section')).toHaveAttribute('data-section', tab)
   }
 })
 
-// ── 长内容 tab：必须继续由 .app-main 滚动，不能被压到一屏后被裁 ──────────────
-test('长内容 tab（入口点）仍由外层滚动，内容没有被裁', async ({ page }) => {
-  await openDetail(page, 1340)
-  await openTab(page, 'entries')
-  const m = await measure(page)
+// ── 插件诊断 ───────────────────────────────────────────────────────────────
+function measureDiagnose(page: Page) {
+  return page.evaluate(() => {
+    const main = document.querySelector('.app-main') as HTMLElement
+    const viewer = document.querySelector('.log-viewer')
+    const box = (element: Element | null) => {
+      if (!element) return null
+      const rect = element.getBoundingClientRect()
+      return { top: Math.round(rect.top), bottom: Math.round(rect.bottom) }
+    }
+    return {
+      overflow: main.scrollHeight - main.clientHeight,
+      sideways: main.scrollWidth - main.clientWidth,
+      main: box(main)!,
+      viewer: box(viewer),
+      paper: box(viewer?.closest('.diagnose__paper') ?? null),
+      scrollable: viewer
+        ? Array.from(viewer.querySelectorAll('*')).some((node) => node.scrollHeight > (node as HTMLElement).clientHeight + 1)
+        : false,
+    }
+  })
+}
 
-  expect(m.outerOverflow, '长内容 tab 的外层不再可滚 —— 内容多半被压扁/裁掉了').toBeGreaterThan(0)
+for (const height of [1340, 768, 2000]) {
+  test(`[h=${height}] 日志占满窗口剩下的地方，外层不滚`, async ({ page }) => {
+    await openDiagnose(page, height, 'logs')
+    const m = await measureDiagnose(page)
+    expect(m.overflow, '外层出现了滚动').toBe(0)
+    expect(m.viewer!.bottom - m.viewer!.top, '日志太矮').toBeGreaterThanOrEqual(300)
+    expect(m.viewer!.top - m.paper!.top, '日志上方有缝').toBeLessThanOrEqual(1)
+    expect(m.paper!.bottom - m.viewer!.bottom, '日志下方有缝').toBeLessThanOrEqual(1)
+    expect(m.main.bottom - m.viewer!.bottom, '窗口下面空了一大块').toBeLessThanOrEqual(64)
+    expect(m.scrollable, '日志列表不再可滚').toBe(true)
+  })
+}
 
-  // 滚到底之后，最后一个入口点必须真的可见（可达 = 没被 overflow:hidden 裁掉）
+test('断连横幅在的时候，日志只占剩下的地方', async ({ page }) => {
+  await openDisconnected(page, `/ui/dev/plugin/${PLUGIN_ID}`, '.log-item')
+  await page.clock.runFor(400)
+  const m = await measureDiagnose(page)
+  expect(m.overflow, '横幅让外层出现了滚动').toBe(0)
+  expect(m.viewer!.bottom).toBeLessThanOrEqual(m.main.bottom)
+  expect(m.paper!.bottom - m.viewer!.bottom).toBeLessThanOrEqual(1)
+  expect(m.scrollable).toBe(true)
+})
+
+// 矮到放不下：由外层滚动兜住，日志底部滚得到
+for (const height of [620, 400]) {
+  test(`[h=${height}] 矮窗里日志仍然可用，底部滚得到`, async ({ page }) => {
+    await openDiagnose(page, height, 'logs')
+    const m = await measureDiagnose(page)
+    expect(m.viewer!.bottom - m.viewer!.top, '日志被压到不可用').toBeGreaterThanOrEqual(200)
+    const reachable = await page.evaluate(() => {
+      const main = document.querySelector('.app-main') as HTMLElement
+      main.scrollTop = main.scrollHeight
+      return document.querySelector('.log-viewer')!.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom + 1
+    })
+    expect(reachable).toBe(true)
+  })
+}
+
+test('空日志时日志那块不塌陷', async ({ page }) => {
+  await openDiagnose(page, 1340, 'logs', [])
+  const m = await measureDiagnose(page)
+  expect(m.overflow).toBe(0)
+  expect(m.viewer!.bottom - m.viewer!.top).toBeGreaterThanOrEqual(300)
+})
+
+test('超长单行日志不撑破布局', async ({ page }) => {
+  await openDiagnose(page, 1340, 'logs', [{ timestamp: '2026-01-01T00:00:00', level: 'INFO', message: 'X'.repeat(4000) }])
+  const m = await measureDiagnose(page)
+  expect(m.sideways, '超长单行把页面撑出了横向滚动').toBeLessThanOrEqual(1)
+  expect(m.overflow).toBe(0)
+})
+
+test('比一屏长的页签（入口点）由外层滚动，内容没有被裁', async ({ page }) => {
+  await openDiagnose(page, 1340, 'entries')
+  const m = await measureDiagnose(page)
+  expect(m.overflow, '外层不可滚，内容多半被压扁或裁掉了').toBeGreaterThan(0)
   const lastVisible = await page.evaluate(() => {
     const main = document.querySelector('.app-main') as HTMLElement
     main.scrollTop = main.scrollHeight
-    const last = document.querySelector('[data-yui-guide-id="plugin-detail-entries"]') as HTMLElement
-    return last.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom + 1
+    return document.querySelector('.diagnose__paper')!.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom + 1
   })
-  expect(lastVisible, '滚到底也看不到入口点列表末尾 —— 内容被裁了').toBe(true)
+  expect(lastVisible, '滚到底也看不到入口点列表末尾').toBe(true)
 })
 
-// ── 矮窗口：面板会撞到 min-height 下限，此时必须"可滚动到达"而不是被裁 ──────
-// 400px 窗口：可用高度 268px < 宿主下限 440px → 下限生效、由页面滚动兜住
-test('[h=400] 触发宿主下限时，面板底部仍可通过滚动到达（未被裁）', async ({ page }) => {
-  await openDetail(page, 400)
-  await openTab(page, 'logs')
-  const m = await measure(page)
-
-  expect(m.outerOverflow, '矮窗口下外层完全不可滚 —— 撞到 min-height 下限后面板被裁了').toBeGreaterThan(0)
-
-  const panelBottomReachable = await page.evaluate(() => {
-    const main = document.querySelector('.app-main') as HTMLElement
-    main.scrollTop = main.scrollHeight
-    const panel = document.querySelector('.log-viewer') as HTMLElement
-    return panel.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom + 1
+test('换页签时旧的留在原地淡出、新的从旁边进来，不会空一下', async ({ page }) => {
+  await openDiagnose(page, 900, 'logs')
+  await page.evaluate(() => {
+    const state = window as Window & { swap?: { most: number; least: number; oldMoved: number; stop: boolean } }
+    const old = document.querySelector('.diagnose__section')!
+    const left = old.getBoundingClientRect().left
+    state.swap = { most: 0, least: 9, oldMoved: 0, stop: false }
+    const sample = () => {
+      const count = document.querySelectorAll('.diagnose__section').length
+      state.swap!.most = Math.max(state.swap!.most, count)
+      state.swap!.least = Math.min(state.swap!.least, count)
+      if (old.isConnected) state.swap!.oldMoved = Math.max(state.swap!.oldMoved, Math.abs(old.getBoundingClientRect().left - left))
+      if (!state.swap!.stop) requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
   })
-  expect(panelBottomReachable, '滚到底也看不到日志面板底部').toBe(true)
-})
-
-// ── 矮窗：面板会变小（撞宿主下限），但必须仍然可用、且底部可达 ─────────────
-test('[h=620] 矮窗下面板仍可用且底部可达', async ({ page }) => {
-  await openDetail(page, 620)
-  await openTab(page, 'logs')
-  const m = await measure(page)
-
-  expect(m.panel, '没渲染出面板').not.toBeNull()
-  expect(m.panel!.bottom - m.panel!.top, '矮窗下面板被压到不可用').toBeGreaterThanOrEqual(200)
-  const reachable = await page.evaluate(() => {
-    const main = document.querySelector('.app-main') as HTMLElement
-    main.scrollTop = main.scrollHeight
-    const panel = document.querySelector('.log-viewer') as HTMLElement
-    return panel.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom + 1
+  await page.locator('.diagnose .section-tabs [data-tab="info"]').click()
+  await expect(page.locator('.diagnose__section')).toHaveCount(1)
+  await expect(page.locator('.diagnose__section')).toHaveAttribute('data-section', 'info')
+  const swap = await page.evaluate(() => {
+    const state = (window as Window & { swap?: { most: number; least: number; oldMoved: number; stop: boolean } }).swap!
+    state.stop = true
+    return state
   })
-  expect(reachable, '矮窗下滚到底也看不到面板').toBe(true)
-})
-
-// ── 内容形态：空日志（面板不该塌陷）──────────────────────────────────────
-test('空日志时面板仍贴合容器，不塌陷', async ({ page }) => {
-  await openDetail(page, 1340, [])
-  await openTab(page, 'logs')
-  const m = await measure(page)
-
-  expect(m.outerOverflow, '空内容反而产生了外层滚动').toBe(0)
-  expect(m.panel!.bottom - m.panel!.top, '空日志把面板弄塌了').toBeGreaterThanOrEqual(300)
-})
-
-// ── 内容形态：超长不换行的单行日志（考验横向溢出）─────────────────────────
-test('超长单行日志不撑破布局（无横向溢出、无外层滚动）', async ({ page }) => {
-  const longLine = 'X'.repeat(4000)
-  await openDetail(page, 1340, [{ timestamp: '2026-01-01T00:00:00', level: 'INFO', message: longLine }])
-  await openTab(page, 'logs')
-  const m = await measure(page)
-  const horizontal = await page.evaluate(() => {
-    const main = document.querySelector('.app-main') as HTMLElement
-    return main.scrollWidth - main.clientWidth
-  })
-
-  expect(horizontal, `超长单行把页面撑出了横向滚动 ${horizontal}px`).toBeLessThanOrEqual(1)
-  expect(m.outerOverflow, '超长单行产生了纵向外层滚动').toBe(0)
+  expect(swap.most, '新旧两块没有重叠着换').toBe(2)
+  expect(swap.least, '中间空了一下').toBe(1)
+  expect(swap.oldMoved, '旧的那块被挪动了').toBeLessThanOrEqual(1)
 })
 
 for (const sample of [
@@ -394,13 +568,11 @@ for (const sample of [
     }))
     try {
       await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`, { waitUntil: 'load' })
-      await page.waitForSelector('[data-yui-guide-id="plugin-detail-tabs"]', { timeout: 15_000 })
+      await page.waitForSelector('[data-yui-guide-id="plugin-detail-card"]', { timeout: 15_000 })
       await page.evaluate(() => document.getElementById('plugin-manager-boot-shell')?.remove())
-      await page.locator('#tab-panel').click()
-      await expect(page.locator('#tab-panel')).toHaveAttribute('aria-selected', 'true')
       // Constrain the real PluginDetail host, rather than mounting a standalone
       // copy of HostedSurfaceFrame. Short embedded hosts need inner scrolling.
-      await page.addStyleTag({ content: `[data-yui-guide-id="plugin-detail-panel"] { width: ${sample.width}px; height: 300px !important; flex: 0 0 300px !important; min-height: 0 !important; }` })
+      await page.addStyleTag({ content: `[data-yui-guide-id="plugin-detail-panel"] .surface-slot { width: ${sample.width}px; height: 300px !important; }` })
       await requestWaiting
       await page.clock.runFor(3000)
       const placeholder = page.getByTestId('surface-placeholder')
@@ -427,7 +599,7 @@ for (const sample of [
       })
       expect(logsReachable, '滚动到底仍无法到达日志按钮').toBe(true)
       await page.getByTestId('surface-open-logs').click()
-      await expect(page.locator('#tab-logs')).toHaveAttribute('aria-selected', 'true')
+      await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/dev/plugin/${PLUGIN_ID}?tab=logs`)
       await expect(page.locator('.log-viewer')).toBeVisible()
     } finally {
       release()
@@ -467,7 +639,6 @@ test('[phase actions] 阶段切换保留已出现按钮、焦点和日志入口'
   }))
   try {
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`, { waitUntil: 'load' })
-    await page.locator('#tab-panel').click()
     await sourceRequested
     await page.clock.runFor(5000)
     const retry = page.getByTestId('surface-retry')
@@ -481,7 +652,7 @@ test('[phase actions] 阶段切换保留已出现按钮、焦点和日志入口'
     expect(await originalButton!.evaluate((button) => button.isConnected)).toBe(true)
     await expect(retry).toBeFocused()
     await page.getByTestId('surface-open-logs').click()
-    await expect(page.locator('#tab-logs')).toHaveAttribute('aria-selected', 'true')
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/dev/plugin/${PLUGIN_ID}?tab=logs`)
     await expect(page.locator('.log-viewer')).toBeVisible()
   } finally {
     releaseSource()
@@ -526,10 +697,9 @@ test('[retry narrow] ru 短面板从错误页重试时重置滚动位置，阶�
   })
   try {
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`, { waitUntil: 'load' })
-    await page.waitForSelector('[data-yui-guide-id="plugin-detail-tabs"]', { timeout: 15_000 })
+    await page.waitForSelector('[data-yui-guide-id="plugin-detail-card"]', { timeout: 15_000 })
     await page.evaluate(() => document.getElementById('plugin-manager-boot-shell')?.remove())
-    await page.locator('#tab-panel').click()
-    await page.addStyleTag({ content: '[data-yui-guide-id="plugin-detail-panel"] { width: 280px; height: 300px !important; flex: 0 0 300px !important; min-height: 0 !important; }' })
+    await page.addStyleTag({ content: '[data-yui-guide-id="plugin-detail-panel"] .surface-slot { width: 280px; height: 300px !important; }' })
     await expect(page.getByTestId('surface-reload-page')).toBeVisible()
     const oldPlaceholder = await page.getByTestId('surface-placeholder').elementHandle()
     expect(oldPlaceholder).not.toBeNull()
@@ -568,7 +738,7 @@ test('[retry narrow] ru 短面板从错误页重试时重置滚动位置，阶�
 //
 // 无头 Chromium 默认带 --hide-scrollbars：自带滚动条被藏、也不占宽度，下面什么都红不了。
 // 这一组自己起一个去掉这个开关的浏览器（launchOptions 是整个 worker 的，不能只给一组改）。
-// 插件详情页就是控制台自己的长短一对：入口点比一屏长、由 .app-main 滚；日志撑满窗口、在自己里面滚。
+// 插件诊断页就是控制台自己的长短一对：入口点比一屏长、由 .app-main 滚；日志撑满窗口、在自己里面滚。
 test.describe('浮动滚动条', () => {
   async function withNativeScrollbars(run: (page: Page) => Promise<void>) {
     const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
@@ -585,9 +755,9 @@ test.describe('浮动滚动条', () => {
     }
   }
 
-  async function openFloatbarDetail(page: Page, { withoutFloatbarScript = false } = {}) {
+  async function openFloatbarPage(page: Page, { withoutFloatbarScript = false } = {}) {
     // 只有构建好的页面能到 preview：别的请求一律拦掉，不会经它的代理打到本机可能在跑的后端。
-    // 先注册、优先级最低，下面 openDetail 里的桩照样生效。
+    // 先注册、优先级最低，下面 openDiagnose 里的桩照样生效。
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
       if (withoutFloatbarScript && /neko-floatbar[^/]*\.js$/.test(url.pathname)) return route.abort('failed')
@@ -596,12 +766,15 @@ test.describe('浮动滚动条', () => {
     })
     await page.routeWebSocket('**/*', () => {})
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await openDetail(page, 768)
+    await openDiagnose(page, 768, 'entries')
   }
 
   async function openFloatbarTab(page: Page, name: string) {
-    await page.locator(`#tab-${name}`).click()
-    await expect(page.locator(`#tab-${name}`)).toHaveAttribute('aria-selected', 'true')
+    const tab = page.locator(`.diagnose .section-tabs [data-tab="${name}"]`)
+    await tab.click()
+    await expect(tab).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('.diagnose__section')).toHaveCount(1)
+    await expect(page.locator('.diagnose__section')).toHaveAttribute('data-section', name)
   }
 
   function readShell(page: Page) {
@@ -620,10 +793,10 @@ test.describe('浮动滚动条', () => {
         landmarks: {
           sidebar: edges('.app-sidebar'),
           titlebar: edges('.window-titlebar .titlebar-controls'),
-          header: edges('[data-yui-guide-id="plugin-detail-header"]'),
-          back: edges('[data-yui-guide-id="plugin-detail-back"]'),
-          actions: edges('[data-yui-guide-id="plugin-detail-actions"]'),
-          tabs: edges('[data-yui-guide-id="plugin-detail-tabs"] > .el-tabs__header'),
+          header: edges('.diagnose__head'),
+          back: edges('.diagnose > .back-link'),
+          actions: edges('.diagnose__actions'),
+          tabs: edges('.diagnose .section-tabs'),
         },
       }
     })
@@ -632,13 +805,13 @@ test.describe('浮动滚动条', () => {
   // Arrive over the page header from the sidebar, so the pointer always enters a new element.
   async function pointAtHeader(page: Page) {
     const sidebar = (await page.locator('.app-sidebar').boundingBox())!
-    const header = (await page.locator('[data-yui-guide-id="plugin-detail-header"]').boundingBox())!
+    const header = (await page.locator('.diagnose__head').boundingBox())!
     await page.mouse.move(sidebar.x + sidebar.width / 2, sidebar.y + sidebar.height / 2)
     await page.mouse.move(header.x + header.width / 2, header.y + header.height / 2, { steps: 4 })
   }
 
   test('.app-main 开始或停止滚动时，控制台版面不横移', async () => withNativeScrollbars(async (page) => {
-    await openFloatbarDetail(page)
+    await openFloatbarPage(page)
 
     // This browser does draw native scrollbars that take width, or nothing here could fail.
     const nativeWidth = await page.evaluate(() => {
@@ -700,7 +873,7 @@ test.describe('浮动滚动条', () => {
     page.on('requestfailed', (request) => {
       if (/neko-floatbar/.test(request.url())) scriptRequests.push(request.url())
     })
-    await openFloatbarDetail(page, { withoutFloatbarScript: true })
+    await openFloatbarPage(page, { withoutFloatbarScript: true })
     await openFloatbarTab(page, 'entries')
     await expect.poll(() => scriptRequests.length, { message: 'the floatbar chunk must have been requested and failed' }).toBeGreaterThan(0)
     // 不然整页藏着自带滚动条、又没有细圆头，长页面就没有能拖的滚动条了

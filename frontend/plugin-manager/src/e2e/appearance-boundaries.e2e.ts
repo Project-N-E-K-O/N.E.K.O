@@ -1153,28 +1153,21 @@ appearanceTest(
         weightViolations: [],
       })
 
-      // Also audit Plugin Detail (<el-descriptions> + <el-switch>) via SPA navigation
-      // (avoiding page.goto which would re-run addInitScript and reset neko-dark-mode).
+      // Also audit the plugin's own page via SPA navigation (avoiding page.goto, which would
+      // re-run addInitScript and reset neko-dark-mode).
       await page.getByRole('button', { name: 'Plugins', exact: true }).click()
       await expect(page.locator('.plugin-tile')).toHaveCount(8)
       await page.locator('.plugin-tile').first().locator('[data-card-open]').click()
-      await expect(page.locator('.plugin-detail .el-descriptions')).toBeVisible()
-      await expect(page.locator('.plugin-detail [data-testid="plugin-auto-start-switch"]')).toBeVisible()
+      await expect(page.locator('.plugin-detail .detail-paper')).toBeVisible()
+      await expect(page.locator('.plugin-detail .detail-head .el-switch')).toBeVisible()
       await expect.poll(() => auditThemePage(mode)).toEqual({
         colorViolations: [],
         weightViolations: [],
       })
       if (mode === 'dark') {
         expect(
-          await page.locator('.plugin-detail .el-descriptions').evaluate((el) => {
-            const body = el.querySelector('.el-descriptions__body')!
-            const label = el.querySelector('.el-descriptions__label')!
-            return {
-              bodyBg: getComputedStyle(body).backgroundColor,
-              labelBg: getComputedStyle(label).backgroundColor,
-            }
-          })
-        ).not.toMatchObject({ bodyBg: 'rgb(255, 255, 255)' })
+          await page.locator('.plugin-detail .detail-paper').evaluate((el) => getComputedStyle(el).backgroundColor)
+        ).not.toBe('rgb(255, 255, 255)')
       }
 
       await page.getByRole('button', { name: 'Plugins', exact: true }).click()
@@ -1282,10 +1275,10 @@ for (const locale of ['ru', 'ja'] as const) {
             titlebarBrandTruncated: false,
           })
 
-          // Plugin detail entry table must keep both the table scroll container and row actions
+          // The entry table of the plugin's diagnosis page must keep both the table scroll container and row actions
           // unclipped without causing document horizontal overflow.
-          await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/layout_0?tab=entries`)
-          await expect(page.locator('.plugin-detail')).toBeVisible()
+          await page.goto(`${PREVIEW_ORIGIN}/ui/dev/plugin/layout_0?tab=entries`)
+          await expect(page.locator('.diagnose')).toBeVisible()
           const entryRow = page.locator('.entry-list .el-table__row', {
             hasText: 'Run primary demonstration action',
           })
