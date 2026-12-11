@@ -948,6 +948,24 @@ describe('paw prints', () => {
     });
   });
 
+  it('centers the paw under the gap after a word, not under the word itself', () => {
+    const { typeChar } = setupStyle('paw');
+    typeChar('a');
+    typeChar('b');
+    typeChar(' ');
+    // 输入框左边在 10px，一个字 8px：空格从 26px 到 34px，正中 30px。
+    expect(px(items('paw')[0], '--fx-x')).toBeCloseTo(30 + PAW_STEPS[0].dx);
+  });
+
+  it('puts the paw just ahead of a word ended by punctuation', () => {
+    const { typeChar } = setupStyle('paw');
+    typeChar('a');
+    typeChar('b');
+    typeChar(',');
+    // 逗号后面的光标在 34px，爪印在它前面一点（不往左跑到字底下）。
+    expect(px(items('paw')[0], '--fx-x')).toBeGreaterThan(34);
+  });
+
   it('starts over from the first step after a pause', () => {
     useFakeTimers();
     const { typeChar } = setupStyle('paw');

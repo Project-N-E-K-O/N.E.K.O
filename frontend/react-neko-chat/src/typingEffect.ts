@@ -852,7 +852,7 @@ export function createComboEffect(): TypingEffectInstance {
 }
 
 // ── 猫爪 ─────────────────────────────────────────────────────────
-// 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），光标所在那一行的字脚下面落一个小爪印，
+// 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），在词后空隙的正下方、字脚下面落一个小爪印，
 // 落点按 PAW_STEPS 四步一轮地换（右上 → 左下 → 左上 → 右下，再回到右上）：上下交替是左右两只脚，
 // 前后再错一点，像真的猫一步步往右走，不是一高一低机械地来回跳，看久了不累眼；停一会儿再淡掉。
 // 爪尖朝右，上面那只脚微微朝上外八、下面那只朝下外八，左右对称。落下时还带一点往前（往右）的冲劲（见 styles.css）。
@@ -865,9 +865,9 @@ export const PAW_MIN_GAP_MS = 160;
 // 爪印 13px，PAW_STEPS 里偏上的那一步顶上也要在这下面）。
 const PAW_DROP_PX = 4;
 // 一轮里的每一步：相对基准点往右（dx）、往下（dy）挪多少 px，歪多少度（负的是爪尖往上偏）。要调走路的样子只改这几个数：
-// PAW_STRIDE_PX 是前后错多少（拉大脚印更散），PAW_GAIT_UP_PX / PAW_GAIT_DOWN_PX 是两只脚上下分开多少
+// PAW_STRIDE_PX 是前后错多少（拉大了左边那两步会偏到上一个字底下），PAW_GAIT_UP_PX / PAW_GAIT_DOWN_PX 是两只脚上下分开多少
 // （上面那只再往上会压到字），PAW_TOE_OUT_DEG 是外八多少。
-const PAW_STRIDE_PX = 2.5;
+const PAW_STRIDE_PX = 1.5;
 const PAW_GAIT_UP_PX = 1.5;
 const PAW_GAIT_DOWN_PX = 2.5;
 const PAW_TOE_OUT_DEG = 8;
@@ -877,8 +877,9 @@ export const PAW_STEPS = [
   { name: 'upper-left', dx: -PAW_STRIDE_PX, dy: -PAW_GAIT_UP_PX, tilt: -PAW_TOE_OUT_DEG },
   { name: 'lower-right', dx: PAW_STRIDE_PX, dy: PAW_GAIT_DOWN_PX, tilt: PAW_TOE_OUT_DEG },
 ] as const;
-// 爪印落在光标左边一点：词尾的空白上，不压后面要打的字。
-const PAW_BACK_PX = 3;
+// 基准点的横坐标：打的是空白，就在这段空白的正中（词后空隙的正下方）；
+// 打的是标点、输入法上屏这类后面没有空白的，就在词尾往前 PAW_AHEAD_PX。
+const PAW_AHEAD_PX = 2;
 // 停了这么久再打，或换了一行，从第一步（右上）重新迈起。
 const PAW_RESTART_MS = 1500;
 
@@ -887,6 +888,16 @@ interface PawPrint {
   textarea: HTMLTextAreaElement;
   /** 落在第几个字符后面（落下时光标的位置）。 */
   position: number;
+}
+
+/** 词后空隙的正中：这次插入末尾的空白从哪到哪，取中间；没有空白（标点、输入法上屏）就在词尾往前一点。 */
+function gapCenter(textarea: HTMLTextAreaElement, position: number, caret: CaretBox, text: string | undefined): number {
+  const trailing = /\s+$/u.exec(text ?? '')?.[0].length ?? 0;
+  if (trailing === 0) return caret.x + PAW_AHEAD_PX;
+  const start = getCaretBox(textarea, Math.max(0, position - trailing));
+  // 空白跨了行（自动换行把它挤到了下一行）：就在光标前一点。
+  if (!start || Math.abs(start.top - caret.top) >= 1 || start.x > caret.x) return caret.x - PAW_AHEAD_PX;
+  return (start.x + caret.x) / 2;
 }
 
 export function createPawEffect(): TypingEffectInstance {
@@ -921,7 +932,7 @@ export function createPawEffect(): TypingEffectInstance {
       const element = placeItem(
         textarea.ownerDocument,
         'paw',
-        caret.x - PAW_BACK_PX + dx,
+        gapCenter(textarea, position, caret, insert.text) + dx,
         caret.top + caret.lineHeight + PAW_DROP_PX + dy,
         { '--fx-tilt': `${tilt}deg` },
       );
