@@ -38,20 +38,38 @@ const ITEM_LEAVE_FALLBACK_MS = 700;
 export const TYPING_EFFECT_LEAVING_CLASS = `${TYPING_EFFECT_ITEM_CLASS}--leaving`;
 
 const INPUT_SELECTOR = 'textarea.composer-input';
-// 打完一个词：空白或常见的中英文标点。输入法上屏也算一个词。
-const WORD_END_PATTERN = /[\s,.!?;:~，。！？、；：～…）)」』】]$/u;
+// 打完一个词：空白或常见的标点，八种语言的都算上（中日的全角标点、俄语/西语/葡语的 » 、各种收尾的引号括号）。
+// 输入法上屏一般也算一个词，例外见 isWordEndInsert。
+const WORD_END_PATTERN = /[\s,.!?;:~，。！？、；：～…）)\]}」』】》〉”’»]$/u;
+// 中文、日文的输入法一次上屏的是词或句，上屏就算打完一个词。
+const CJK_WORD_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+// 韩文的输入法一个音节上屏一次，词靠空格分开：上屏的音节还在词中间。
+const HANGUL_END_PATTERN = /\p{Script=Hangul}$/u;
 // 打完一句，打出来就算：全角句末标点、省略号、波浪号。
 const SENTENCE_END_PATTERN = /[。！？…~～]$/u;
 // 半角的 . ! ? 后面还可能接字（3.14、e.g.、...、?!），要等后面打了空白才算一句。
 const SENTENCE_END_HALFWIDTH_PATTERN = /[.!?]$/;
 const SENTENCE_BREAK_PATTERN = /[.!?。！？…~～\n]/u;
 // 句末标点后面可以跟的收尾符号（引号、括号），判断「这里是不是一句的结尾」时一并跳过。
-const SENTENCE_TAIL_PATTERN = /[\s"'”’）)」』】]+$/u;
+const SENTENCE_TAIL_PATTERN = /[\s"'”’）)\]」』】》〉»]+$/u;
 
 /** 这段文字是不是停在一句的结尾（末尾的空白、引号、括号不算）。 */
 export function endsSentence(text: string): boolean {
   const trimmed = text.replace(SENTENCE_TAIL_PATTERN, '');
   return SENTENCE_END_PATTERN.test(trimmed) || SENTENCE_END_HALFWIDTH_PATTERN.test(trimmed);
+}
+
+/**
+ * 这次插入是不是打完了一个词。committed 是输入法上屏（含死键拼字，见下）。
+ * 空白、标点结尾都算；中文、日文上屏算（一次上屏的是词）。
+ * 韩文一个音节上屏一次，西语、葡语用死键拼出来的 á、ã、ê 这类单个字母也走组字上屏：
+ * 这两种都还在词中间，要等空格、标点（和打英文一样）。输入法里直接回车上屏的一串字母算一个词。
+ */
+export function isWordEndInsert(data: string, committed: boolean): boolean {
+  if (WORD_END_PATTERN.test(data)) return true;
+  if (!committed || data.length === 0) return false;
+  if (HANGUL_END_PATTERN.test(data)) return false;
+  return CJK_WORD_PATTERN.test(data) || Array.from(data).length > 1;
 }
 
 /**
@@ -1155,7 +1173,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       const before = textarea.value.slice(0, Math.max(0, end - data.length));
       const insert: TypingInsert = {
         length: Math.max(1, data.length),
-        wordEnd: committed || WORD_END_PATTERN.test(data),
+        wordEnd: isWordEndInsert(data, committed),
         sentenceEnd: isSentenceEndInsert(data, before),
         committed,
         text: data,

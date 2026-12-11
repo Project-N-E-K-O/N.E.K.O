@@ -34,6 +34,7 @@ import {
   endsSentence,
   findSentenceStart,
   isSentenceEndInsert,
+  isWordEndInsert,
   notifyTypingEffectSend,
   readTypingEffectEnabled,
   readTypingEffectStyle,
@@ -1215,5 +1216,100 @@ describe('music notes', () => {
     expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
     effect.dispose();
     hidden.remove();
+  });
+});
+
+describe('word ends in every language', () => {
+  it('ends a word on spaces and the punctuation of all eight languages', () => {
+    [' ', '　', ',', '.', '!', '?', '，', '。', '！', '？', '、', '」', '》', '”', '’', '»', ')', ']'].forEach((mark) => {
+      expect(isWordEndInsert(mark, false)).toBe(true);
+    });
+    ['a', '7', 'é', 'ж', '«', '¿', '¡'].forEach((ch) => expect(isWordEndInsert(ch, false)).toBe(false));
+  });
+
+  it('counts Chinese and Japanese commits as words, but not a Korean syllable or a dead-key letter', () => {
+    expect(isWordEndInsert('你好', true)).toBe(true);
+    expect(isWordEndInsert('好', true)).toBe(true);
+    expect(isWordEndInsert('こんにちは', true)).toBe(true);
+    expect(isWordEndInsert('テスト', true)).toBe(true);
+    expect(isWordEndInsert('、', true)).toBe(true);
+    // 韩文一个音节一上屏、西语葡语的死键拼字：还在词中间。
+    expect(isWordEndInsert('안', true)).toBe(false);
+    expect(isWordEndInsert('é', true)).toBe(false);
+    expect(isWordEndInsert('ã', true)).toBe(false);
+    // 输入法里直接回车上屏的一串字母：算一个词。
+    expect(isWordEndInsert('hello', true)).toBe(true);
+  });
+});
+
+// 八种语言各自平常是怎么打字的：直接按键（key，逐字）、中日输入法上屏（ime）、
+// 韩文一个音节组一次字（syllables）、西语葡语的死键拼出带重音的字母（dead）。
+type TypingStep = { key: string } | { ime: string } | { syllables: string } | { dead: string };
+const LANGUAGE_TYPING: Record<string, TypingStep[]> = {
+  'zh-CN': [{ ime: '你好' }, { key: '，' }, { ime: '今天天气很好' }, { key: '。' }],
+  'zh-TW': [{ ime: '你好' }, { key: '，' }, { ime: '今天天氣很好' }, { key: '。' }],
+  ja: [{ ime: 'こんにちは' }, { ime: '、' }, { ime: '今日はいい天気です' }, { ime: '。' }],
+  ko: [{ syllables: '안녕' }, { key: ' ' }, { syllables: '하세요' }, { key: '. ' }],
+  en: [{ key: 'Hi there. ' }],
+  ru: [{ key: '«Привет», мир. ' }],
+  es: [{ key: '¿Qu' }, { dead: 'é' }, { key: '? Est' }, { dead: 'á' }, { key: ' bien. ' }],
+  pt: [{ key: 'Ol' }, { dead: 'á' }, { key: ', tudo bem? N' }, { dead: 'ã' }, { key: 'o. ' }],
+};
+// 每种样式打一遍下来一定要出现的东西。
+const STYLE_MARKS: Record<string, string[]> = {
+  'glow-line': ['trail', 'tip'],
+  starburst: ['burst'],
+  combo: ['combo'],
+  paw: ['paw'],
+  notes: ['note'],
+};
+// 只在打完一个词时才出现的东西：词中间（字母、韩文音节、死键拼字）不能冒出来。
+const WORD_END_MARKS = ['tip', 'paw'];
+// 每一下之间隔开的时间：比各样式的最短间隔都长，比停顿落爪、收尾迸开都短。
+const LANGUAGE_STEP_MS = 200;
+
+describe.each(Object.keys(STYLE_MARKS))('the %s style in every language', (style) => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(Object.keys(LANGUAGE_TYPING))('%s', (language) => {
+    useFakeTimers();
+    const { input, typeChar, ime } = setupStyle(style);
+    const variantOf = (element: Element) => Array.from(element.classList)
+      .find((name) => name.startsWith(`${TYPING_EFFECT_ITEM_CLASS}--`))?.slice(TYPING_EFFECT_ITEM_CLASS.length + 2);
+    const all = () => Array.from(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`));
+    const seen = new Set<string>();
+    const step = (label: string, run: () => void, midWord: boolean) => {
+      const before = new Set(all());
+      run();
+      flushFrames();
+      const fresh = all().filter((element) => !before.has(element)).map(variantOf);
+      fresh.forEach((variant) => variant && seen.add(variant));
+      if (midWord) expect(fresh.filter((variant) => WORD_END_MARKS.includes(variant ?? '')), label).toEqual([]);
+      // 音符：每输入一下都飘一个。
+      if (style === 'notes') expect(fresh.filter((variant) => variant === 'note'), label).toHaveLength(1);
+      vi.advanceTimersByTime(LANGUAGE_STEP_MS);
+    };
+    const compose = (text: string, composing: string) => {
+      fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+      fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: composing }));
+      typeInto(input, 'insertCompositionText', composing, true);
+      input.value += text;
+      input.selectionStart = input.selectionEnd = input.value.length;
+      fire(input, new CompositionEvent('compositionend', { bubbles: true, data: text }));
+    };
+    LANGUAGE_TYPING[language].forEach((part) => {
+      if ('key' in part) {
+        Array.from(part.key).forEach((ch) => step(ch, () => typeChar(ch), /[\p{L}\p{N}]/u.test(ch)));
+      } else if ('ime' in part) {
+        step(part.ime, () => ime(part.ime), false);
+      } else if ('syllables' in part) {
+        Array.from(part.syllables).forEach((syllable) => step(syllable, () => compose(syllable, syllable.normalize('NFD')), true));
+      } else {
+        step(part.dead, () => compose(part.dead, '´'), true);
+      }
+    });
+    STYLE_MARKS[style].forEach((mark) => expect(seen.has(mark), `${mark} in ${[...seen].join(', ')}`).toBe(true));
   });
 });
