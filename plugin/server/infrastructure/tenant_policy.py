@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import replace
 import os
 import platform
 import threading
@@ -86,6 +87,7 @@ FAULT_EVENTS_FILENAME = "runtime_fault_events.json"
 FAULT_EVENTS_SCHEMA_VERSION = 1
 _STAT_UNREADABLE = object()
 _UNSET_DEADLINE: Any = object()
+UNSET_FIELD: Any = object()
 
 
 def _resolve_versions() -> tuple[str, str]:
@@ -558,13 +560,18 @@ class TenantPolicyStore:
                 for plugin_id, ov in list(snap.user_overrides.items()):
                     if ov.pool_id == pid:
                         affected.append(plugin_id)
-                        if ov.lock_assignment:
-                            snap.user_overrides[plugin_id] = PluginAssignmentOverride(
-                                plugin_id=plugin_id,
-                                target_mode="auto",
-                                pool_id=None,
-                                lock_assignment=False,
-                            )
+                        updated_ov = replace(
+                            ov,
+                            target_mode="auto",
+                            pool_id=None,
+                            lock_assignment=False,
+                        )
+                        has_other_overrides = (
+                            updated_ov.activation_mode != "auto"
+                            or updated_ov.idle_freeze_seconds is not None
+                        )
+                        if has_other_overrides:
+                            snap.user_overrides[plugin_id] = updated_ov
                         else:
                             snap.user_overrides.pop(plugin_id, None)
                 return sorted(affected)
@@ -581,8 +588,8 @@ class TenantPolicyStore:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
-        activation_mode: TargetActivationMode = "auto",
-        idle_freeze_seconds: int | None = None,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
         lock_deadline: Any = _UNSET_DEADLINE,
     ) -> PluginAssignmentOverride | None:
         pid = str(plugin_id or "").strip()
@@ -590,32 +597,49 @@ class TenantPolicyStore:
             raise ValueError("plugin_id must be non-empty")
         if target_mode not in _VALID_TARGET_MODES:
             raise ValueError(f"invalid target_mode: {target_mode}")
-        norm_activation = str(activation_mode or "auto").strip().lower()
-        if norm_activation not in _VALID_TARGET_ACTIVATION_MODES:
-            raise ValueError(f"invalid activation_mode: {activation_mode}")
-        resolved_idle: int | None = None
-        if idle_freeze_seconds is not None:
-            if isinstance(idle_freeze_seconds, bool) or not isinstance(idle_freeze_seconds, int):
-                raise ValueError(
-                    f"idle_freeze_seconds must be 0 or an integer between "
-                    f"{MIN_IDLE_FREEZE_SECONDS} and {MAX_IDLE_FREEZE_SECONDS}"
-                )
-            if idle_freeze_seconds != 0 and not (
-                MIN_IDLE_FREEZE_SECONDS <= idle_freeze_seconds <= MAX_IDLE_FREEZE_SECONDS
-            ):
-                raise ValueError(
-                    f"idle_freeze_seconds must be 0 or an integer between "
-                    f"{MIN_IDLE_FREEZE_SECONDS} and {MAX_IDLE_FREEZE_SECONDS}"
-                )
-            resolved_idle = idle_freeze_seconds
+        norm_activation_override: TargetActivationMode | None = None
+        if activation_mode is not UNSET_FIELD:
+            norm_act = str(activation_mode or "auto").strip().lower()
+            if norm_act not in _VALID_TARGET_ACTIVATION_MODES:
+                raise ValueError(f"invalid activation_mode: {activation_mode}")
+            norm_activation_override = norm_act  # type: ignore[assignment]
+        resolved_idle_override: Any = UNSET_FIELD
+        if idle_freeze_seconds is not UNSET_FIELD:
+            if idle_freeze_seconds is None:
+                resolved_idle_override = None
+            else:
+                if isinstance(idle_freeze_seconds, bool) or not isinstance(idle_freeze_seconds, int):
+                    raise ValueError(
+                        f"idle_freeze_seconds must be 0 or an integer between "
+                        f"{MIN_IDLE_FREEZE_SECONDS} and {MAX_IDLE_FREEZE_SECONDS}"
+                    )
+                if idle_freeze_seconds != 0 and not (
+                    MIN_IDLE_FREEZE_SECONDS <= idle_freeze_seconds <= MAX_IDLE_FREEZE_SECONDS
+                ):
+                    raise ValueError(
+                        f"idle_freeze_seconds must be 0 or an integer between "
+                        f"{MIN_IDLE_FREEZE_SECONDS} and {MAX_IDLE_FREEZE_SECONDS}"
+                    )
+                resolved_idle_override = idle_freeze_seconds
         deadline = _resolve_lock_deadline(lock_deadline)
         with self._acquire_policy_lock(deadline):
             def _mut(snap: TenantPolicySnapshot) -> PluginAssignmentOverride | None:
+                existing = snap.user_overrides.get(pid)
+                final_activation: TargetActivationMode = (
+                    norm_activation_override
+                    if norm_activation_override is not None
+                    else (existing.activation_mode if existing is not None else "auto")
+                )
+                final_idle: int | None = (
+                    resolved_idle_override
+                    if resolved_idle_override is not UNSET_FIELD
+                    else (existing.idle_freeze_seconds if existing is not None else None)
+                )
                 if (
                     target_mode == "auto"
                     and not lock_assignment
-                    and norm_activation == "auto"
-                    and resolved_idle is None
+                    and final_activation == "auto"
+                    and final_idle is None
                 ):
                     snap.user_overrides.pop(pid, None)
                     return None
@@ -631,8 +655,8 @@ class TenantPolicyStore:
                     target_mode=target_mode,
                     pool_id=resolved_pool,
                     lock_assignment=bool(lock_assignment),
-                    activation_mode=norm_activation,  # type: ignore[arg-type]
-                    idle_freeze_seconds=resolved_idle,
+                    activation_mode=final_activation,
+                    idle_freeze_seconds=final_idle,
                 )
                 snap.user_overrides[pid] = override
                 return override
@@ -646,8 +670,8 @@ class TenantPolicyStore:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
-        activation_mode: TargetActivationMode = "auto",
-        idle_freeze_seconds: int | None = None,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
         lock_deadline: Any = _UNSET_DEADLINE,
     ) -> PluginAssignmentOverride | None:
         return await self._run_with_deadline(

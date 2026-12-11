@@ -717,32 +717,53 @@ class TenantCommandKernel:
                     with self._exec_scope():
                         with self.ctx._handler_scope("lifecycle.can_freeze"):
                             with self._sync_scope("lifecycle.can_freeze"):
-                                res = can_freeze_fn()
-                            if inspect.isawaitable(res):
-                                res = await asyncio.wait_for(
-                                    self._run_with_downlink_fn(res, "lifecycle.can_freeze"),
-                                    timeout=probe_timeout,
-                                )
-                    if res is None:
-                        decision["allow"] = True
-                    elif isinstance(res, bool):
-                        decision["allow"] = res
-                    elif isinstance(res, Mapping):
-                        allow_val = res.get("allow", True)
-                        if not isinstance(allow_val, bool):
+                                raw_res = can_freeze_fn()
+                    if inspect.isawaitable(raw_res):
+                        async def _run_can_freeze_coro() -> Any:
+                            with self._exec_scope():
+                                with self.ctx._handler_scope("lifecycle.can_freeze"):
+                                    return await raw_res
+
+                        probe_task: asyncio.Task[Any] = asyncio.create_task(_run_can_freeze_coro())
+                        completed, outcome = await self._await_within_budget_fn(probe_task, probe_timeout)
+                        if not completed:
                             decision["allow"] = False
-                            decision["reason"] = "invalid can_freeze allow value"
+                            decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
+                            raw_res = None
+                            probe_timed_out = True
                         else:
-                            decision["allow"] = allow_val
-                            raw_reason = res.get("reason")
-                            if isinstance(raw_reason, str) and raw_reason.strip():
-                                decision["reason"] = raw_reason.strip()[:240]
-                            raw_wake = res.get("wake_at")
-                            if isinstance(raw_wake, str) and raw_wake.strip():
-                                decision["wake_at"] = raw_wake.strip()
+                            raw_res = outcome
+                            probe_timed_out = False
                     else:
-                        decision["allow"] = False
-                        decision["reason"] = "invalid can_freeze return type"
+                        probe_timed_out = False
+
+                    if not probe_timed_out:
+                        if raw_res is None:
+                            decision["allow"] = True
+                        elif isinstance(raw_res, bool):
+                            decision["allow"] = raw_res
+                        elif isinstance(raw_res, Mapping):
+                            allow_val = raw_res.get("allow", True)
+                            if not isinstance(allow_val, bool):
+                                decision["allow"] = False
+                                decision["reason"] = "invalid can_freeze allow value"
+                            else:
+                                decision["allow"] = allow_val
+                                raw_reason = raw_res.get("reason")
+                                if isinstance(raw_reason, str) and raw_reason.strip():
+                                    decision["reason"] = raw_reason.strip()[:240]
+                                raw_wake = raw_res.get("wake_at")
+                                if isinstance(raw_wake, str) and raw_wake.strip():
+                                    decision["wake_at"] = raw_wake.strip()
+                        else:
+                            decision["allow"] = False
+                            decision["reason"] = "invalid can_freeze return type"
+                except asyncio.CancelledError:
+                    cur_task = asyncio.current_task()
+                    if cur_task is not None and cur_task.cancelling() > 0:
+                        raise
+                    decision["allow"] = False
+                    decision["reason"] = "can_freeze hook cancelled"
                 except asyncio.TimeoutError:
                     decision["allow"] = False
                     decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"

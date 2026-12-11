@@ -822,7 +822,7 @@ def has_active_runs_for_plugin(plugin_id: str) -> bool:
         if task.done():
             continue
         rec = _run_store.get(run_id)
-        if rec is not None and rec.plugin_id == plugin_id and rec.status not in TERMINAL_STATUSES:
+        if rec is not None and rec.plugin_id == plugin_id and rec.status not in _TERMINAL_STATUSES:
             return True
     return False
 
@@ -850,12 +850,14 @@ def _resolve_run_guard_budget(
         except Exception:
             pass
     from plugin.server.application.runtime.lazy_activation_service import (
-        DEFAULT_WAKE_TIMEOUT_SECONDS,
         get_lazy_activation_service,
+        resolve_wake_headroom_seconds,
     )
 
-    if get_lazy_activation_service().is_standby_sync(plugin_id):
-        return timeout, DEFAULT_WAKE_TIMEOUT_SECONDS
+    if get_lazy_activation_service().is_standby_sync(plugin_id, allow_freezing_host=True):
+        plugins_snapshot = state.get_plugins_snapshot_cached(timeout=0.5)
+        plugin_meta = plugins_snapshot.get(plugin_id) if isinstance(plugins_snapshot, dict) else None
+        return timeout, resolve_wake_headroom_seconds(plugin_meta)
     return timeout, 0.0
 
 

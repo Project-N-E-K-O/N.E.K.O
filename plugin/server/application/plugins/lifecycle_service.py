@@ -219,6 +219,24 @@ async def _configure_plugin_host_before_start(
             enabled=bool(svc_cfg and svc_cfg.get("enabled")),
             websocket=bool(svc_cfg and svc_cfg.get("websocket")),
         )
+    set_allow_standby = getattr(host, "set_allow_standby_shell_claim", None)
+    if callable(set_allow_standby):
+        from plugin.server.application.runtime.lazy_activation_service import (
+            resolve_activation_config,
+        )
+
+        runtime_sec = conf.get("plugin_runtime")
+        manifest_act = (
+            runtime_sec.get("activation")
+            if isinstance(runtime_sec, Mapping)
+            else None
+        )
+        effective_act, _ = await asyncio.to_thread(
+            resolve_activation_config,
+            plugin_id,
+            {"runtime_activation": manifest_act},
+        )
+        set_allow_standby(effective_act == "on_demand")
 
 
 def scan_plugin_metadata_isolated(
@@ -2139,6 +2157,27 @@ class PluginLifecycleService:
         _hot_reload_failed.discard(plugin_id)
         host_obj = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
         if host_obj is None:
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+
+            lazy_service = get_lazy_activation_service()
+            if await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id):
+                lazy_service.mark_manually_stopped(plugin_id)
+                _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
+                standby_response: dict[str, object] = {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "was_standby": True,
+                    "message": "Standby plugin stopped successfully",
+                }
+                if persist_user_intent:
+                    await _persist_changed_runtime_intent(
+                        standby_response,
+                        plugin_id,
+                        False,
+                    )
+                return standby_response
             raise _to_domain_error(
                 code="PLUGIN_NOT_RUNNING",
                 message=f"Plugin '{plugin_id}' is not running",

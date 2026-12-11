@@ -728,6 +728,12 @@ class ServerLifecycleService:
 
         self._install_shared_host_migration_handler()
 
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        get_lazy_activation_service().reset_session_state()
+
         await self._refresh_registry_and_start_autostart_plugins()
         logger.debug("bus subscription manager started")
 

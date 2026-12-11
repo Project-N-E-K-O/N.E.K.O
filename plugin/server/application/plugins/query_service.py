@@ -171,6 +171,8 @@ def _resolve_plugin_status(
     plugin_meta: Mapping[str, object],
     running_plugin_ids: set[str],
     autostart_pending_ids: frozenset[str] | None = None,
+    autostart_store_readable: bool = True,
+    denied_ids: frozenset[str] | None = None,
     policy_snapshot: Any | None = None,
 ) -> str:
     runtime_source_missing_obj = plugin_meta.get("runtime_source_missing")
@@ -196,6 +198,8 @@ def _resolve_plugin_status(
         plugin_meta,
         running_plugin_ids=running_plugin_ids,
         autostart_pending_ids=autostart_pending_ids,
+        autostart_store_readable=autostart_store_readable,
+        denied_ids=denied_ids,
         policy_snapshot=policy_snapshot,
     ):
         return "standby"
@@ -595,6 +599,8 @@ def _prepare_plugin_projection(
     fields: tuple[str, ...] | None = None,
     include_empty_i18n: bool = False,
     development_ids: Mapping[str, bool] | None = _NO_PROJECTS,
+    autostart_store_readable: bool = True,
+    denied_ids: frozenset[str] | None = None,
     policy_snapshot: Any | None = None,
 ) -> tuple[dict[str, object], object]:
     """Build shared card data before full or summary entry serialization."""
@@ -619,6 +625,8 @@ def _prepare_plugin_projection(
         plugin_meta=plugin_meta,
         running_plugin_ids=running_plugin_ids,
         autostart_pending_ids=autostart_pending_ids,
+        autostart_store_readable=autostart_store_readable,
+        denied_ids=denied_ids,
         policy_snapshot=policy_snapshot,
     )
     plugin_info["status"] = status
@@ -672,6 +680,19 @@ _PLUGIN_SUMMARY_FIELDS = (
 )
 
 
+_ORIG_GET_AUTOSTART_PENDING_SNAPSHOT = get_autostart_pending_snapshot
+
+
+def _read_autostart_pending_for_query() -> tuple[frozenset[str], bool]:
+    if get_autostart_pending_snapshot is _ORIG_GET_AUTOSTART_PENDING_SNAPSHOT:
+        from plugin.server.infrastructure.autostart_approvals import (
+            get_autostart_pending_snapshot_status,
+        )
+
+        return get_autostart_pending_snapshot_status()
+    return get_autostart_pending_snapshot(), True
+
+
 def _read_policy_snapshot_for_query() -> Any | None:
     try:
         from plugin.server.infrastructure.tenant_policy import get_tenant_policy_store
@@ -679,6 +700,17 @@ def _read_policy_snapshot_for_query() -> Any | None:
         return get_tenant_policy_store().policy_snapshot()
     except Exception:
         return None
+
+
+def _read_denied_ids_for_query(plugins_snapshot: Mapping[object, object]) -> frozenset[str]:
+    try:
+        from plugin.server.application.plugins.consent_service import denied_plugin_ids
+
+        return frozenset(
+            denied_plugin_ids(pid for pid in plugins_snapshot if isinstance(pid, str))
+        )
+    except Exception:
+        return frozenset()
 
 
 def _build_plugin_summary_sync(locale: str | None = None) -> list[dict[str, object]]:
@@ -694,11 +726,12 @@ def _build_plugin_summary_sync(locale: str | None = None) -> list[dict[str, obje
     if snapshots is None:
         return []
     plugins_snapshot, running_plugin_ids, handlers_snapshot = snapshots
-    autostart_pending_ids = get_autostart_pending_snapshot()
+    autostart_pending_ids, autostart_store_readable = _read_autostart_pending_for_query()
     install_source_by_plugin_id, install_source_by_directory_name = _install_source_index()
     handlers_by_plugin = _index_plugin_entry_handlers(handlers_snapshot)
     development_ids = _development_ids(plugins_snapshot)
     policy_snapshot = _read_policy_snapshot_for_query()
+    denied_ids = _read_denied_ids_for_query(plugins_snapshot)
     result: list[dict[str, object]] = []
     for plugin_id_obj, plugin_meta_obj in plugins_snapshot.items():
         if not isinstance(plugin_id_obj, str):
@@ -714,11 +747,13 @@ def _build_plugin_summary_sync(locale: str | None = None) -> list[dict[str, obje
                 running_plugin_ids=running_plugin_ids,
                 locale=effective_locale,
                 autostart_pending_ids=autostart_pending_ids,
+                autostart_store_readable=autostart_store_readable,
                 install_source_by_plugin_id=install_source_by_plugin_id,
                 install_source_by_directory_name=install_source_by_directory_name,
                 development_ids=development_ids,
                 fields=_PLUGIN_SUMMARY_FIELDS,
                 include_empty_i18n=True,
+                denied_ids=denied_ids,
                 policy_snapshot=policy_snapshot,
             )
             plugin_handlers = handlers_snapshot if "." in plugin_id else handlers_by_plugin.get(plugin_id, {})
@@ -850,11 +885,12 @@ def _build_plugin_list_sync(
         return result
     plugins_snapshot, running_plugin_ids, handlers_snapshot = snapshots
 
-    autostart_pending_ids = get_autostart_pending_snapshot()
+    autostart_pending_ids, autostart_store_readable = _read_autostart_pending_for_query()
     install_source_by_plugin_id, install_source_by_directory_name = _install_source_index()
     handlers_by_plugin = _index_plugin_entry_handlers(handlers_snapshot)
     development_ids = _development_ids(plugins_snapshot)
     policy_snapshot = _read_policy_snapshot_for_query()
+    denied_ids = _read_denied_ids_for_query(plugins_snapshot)
 
     for plugin_id_obj, plugin_meta_obj in plugins_snapshot.items():
         if not isinstance(plugin_id_obj, str):
@@ -873,9 +909,11 @@ def _build_plugin_list_sync(
                 running_plugin_ids=running_plugin_ids,
                 locale=effective_locale,
                 autostart_pending_ids=autostart_pending_ids,
+                autostart_store_readable=autostart_store_readable,
                 install_source_by_plugin_id=install_source_by_plugin_id,
                 install_source_by_directory_name=install_source_by_directory_name,
                 development_ids=development_ids,
+                denied_ids=denied_ids,
                 policy_snapshot=policy_snapshot,
             )
             plugin_info.pop("entries_preview", None)

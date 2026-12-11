@@ -27,7 +27,7 @@ from plugin.server.application.runtime.tenant_planner import (
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.domain.operation_wait import PluginOperationBusy, _wait_deadline
 from plugin.server.infrastructure.tenant_policy import (
-    TargetActivationMode,
+    UNSET_FIELD,
     TargetIsolationMode,
     TenantPolicyStore,
     WatchdogSensitivity,
@@ -347,15 +347,17 @@ class RuntimeSchedulerService:
             )
 
         def _evaluate_all_sync() -> list[dict[str, Any]]:
+            from plugin.server.application.plugins.consent_service import denied_plugin_ids
             from plugin.server.application.runtime.lazy_activation_service import (
                 get_lazy_activation_service,
             )
             from plugin.server.infrastructure.autostart_approvals import (
-                get_autostart_pending_snapshot,
+                get_autostart_pending_snapshot_status,
             )
 
             lazy_service = get_lazy_activation_service()
-            autostart_pending = get_autostart_pending_snapshot()
+            autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+            denied_ids = frozenset(denied_plugin_ids(plugins_map.keys()))
             rows: list[dict[str, Any]] = []
             for pid in sorted(plugins_map):
                 row_counts = {
@@ -381,8 +383,11 @@ class RuntimeSchedulerService:
                     pid,
                     plugins_map[pid],
                     host=host,
+                    running=running,
                     policy_snapshot=snap,
                     autostart_pending_ids=autostart_pending,
+                    autostart_store_readable=autostart_readable,
+                    denied_ids=denied_ids,
                 )
                 info.update(
                     {
@@ -639,8 +644,8 @@ class RuntimeSchedulerService:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
-        activation_mode: TargetActivationMode = "auto",
-        idle_freeze_seconds: int | None = None,
+        activation_mode: Any = UNSET_FIELD,
+        idle_freeze_seconds: Any = UNSET_FIELD,
         apply_now: bool = False,
     ) -> dict[str, Any]:
         meta = await asyncio.to_thread(_get_plugin_meta_sync, plugin_id)
@@ -673,6 +678,16 @@ class RuntimeSchedulerService:
                     },
                 )
 
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+            resolve_activation_config,
+        )
+
+        lazy_service = get_lazy_activation_service()
+        was_standby_before = bool(
+            apply_now and await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id)
+        )
+
         try:
             override = await self.policy_store.aset_assignment(
                 plugin_id,
@@ -699,8 +714,22 @@ class RuntimeSchedulerService:
 
         migrated = False
         if apply_now:
-            res = await self._lifecycle_service.reload_plugin(plugin_id, only_if_running=True)
-            migrated = not bool(res.get("skipped"))
+            effective_activation, _ = await asyncio.to_thread(
+                resolve_activation_config,
+                plugin_id,
+                meta,
+                policy_store=self.policy_store,
+            )
+            if was_standby_before and effective_activation == "always":
+                start_res = await self._lifecycle_service.start_plugin(
+                    plugin_id,
+                    restore_state=True,
+                    refresh_registry=False,
+                )
+                migrated = bool(start_res.get("success")) and not bool(start_res.get("already_running"))
+            else:
+                res = await self._lifecycle_service.reload_plugin(plugin_id, only_if_running=True)
+                migrated = not bool(res.get("skipped"))
 
         return {
             "success": True,

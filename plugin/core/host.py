@@ -64,6 +64,7 @@ from plugin.settings import (
 from utils import process_creation
 
 _perf_counter = time.perf_counter
+_activity_monotonic = time.monotonic
 
 
 def _resolve_current_storage_layout() -> dict[str, Any]:
@@ -524,6 +525,10 @@ def read_host_live_config_locked(
     return _read_live_config_on_target_locked(host)
 
 
+class HostFreezingError(RuntimeError):
+    """Raised when a trigger arrives after idle-freeze admission has closed."""
+
+
 class PluginHostBase:
     """Shared host-side base for both dedicated (``PluginHost``) and shared (``SharedPluginHost``) hosts.
 
@@ -593,37 +598,76 @@ class PluginHostBase:
         self._service_starting = False
         self._service_options = {}
         self._activity_lock = threading.Lock()
-        self._last_activity_at: float = time.monotonic()
+        self._last_activity_at: float = _activity_monotonic()
         self._in_flight_count: int = 0
+        self._freeze_pending: bool = False
+        self._allow_standby_shell_claim: bool | None = None
+
+    def set_allow_standby_shell_claim(self, allowed: bool) -> None:
+        """Control whether ``PluginHost.start()`` may claim a pre-warmed standby shell."""
+        self._allow_standby_shell_claim = bool(allowed)
+
+    def _ensure_activity_lock(self) -> threading.Lock:
+        lock = getattr(self, "_activity_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._activity_lock = lock
+            if not hasattr(self, "_last_activity_at"):
+                self._last_activity_at = _activity_monotonic()
+            if not hasattr(self, "_in_flight_count"):
+                self._in_flight_count = 0
+            if not hasattr(self, "_freeze_pending"):
+                self._freeze_pending = False
+        return lock
 
     @property
     def in_flight_count(self) -> int:
-        with self._activity_lock:
+        with self._ensure_activity_lock():
             return int(self._in_flight_count)
 
     def mark_activity(self, now_monotonic: float | None = None) -> None:
         """Record host activity so idle-freeze timing resets from now."""
-        stamp = time.monotonic() if now_monotonic is None else float(now_monotonic)
-        with self._activity_lock:
+        stamp = _activity_monotonic() if now_monotonic is None else float(now_monotonic)
+        with self._ensure_activity_lock():
             self._last_activity_at = stamp
 
     def idle_seconds(self, now_monotonic: float | None = None) -> float:
         """Return seconds elapsed since the last activity, or ``0.0`` while busy."""
-        now = time.monotonic() if now_monotonic is None else float(now_monotonic)
-        with self._activity_lock:
+        now = _activity_monotonic() if now_monotonic is None else float(now_monotonic)
+        with self._ensure_activity_lock():
             if self._in_flight_count > 0:
                 return 0.0
             return max(0.0, now - self._last_activity_at)
 
+    @property
+    def is_freezing(self) -> bool:
+        with self._ensure_activity_lock():
+            return bool(self._freeze_pending)
+
+    def try_begin_freeze(self) -> bool:
+        """Atomically close trigger admission for freeze if idle and not already freezing."""
+        with self._ensure_activity_lock():
+            if self._in_flight_count > 0 or self._freeze_pending:
+                return False
+            self._freeze_pending = True
+            return True
+
+    def abort_freeze(self) -> None:
+        """Reopen trigger admission after an aborted or failed freeze attempt."""
+        with self._ensure_activity_lock():
+            self._freeze_pending = False
+
     def _begin_activity(self) -> None:
-        now = time.monotonic()
-        with self._activity_lock:
+        now = _activity_monotonic()
+        with self._ensure_activity_lock():
+            if self._freeze_pending:
+                raise HostFreezingError(f"Plugin '{self.plugin_id}' is freezing into standby")
             self._in_flight_count += 1
             self._last_activity_at = now
 
     def _end_activity(self) -> None:
-        now = time.monotonic()
-        with self._activity_lock:
+        now = _activity_monotonic()
+        with self._ensure_activity_lock():
             self._in_flight_count = max(0, self._in_flight_count - 1)
             self._last_activity_at = now
 
@@ -1255,7 +1299,12 @@ class PluginHost(PluginHostBase):
             if should_wait_for_startup:
                 creation_deadline = time.monotonic() + float(startup_timeout)
             claimed_shell: tuple[Any, Any] | None = None
-            if not self._startup_options.get("source_only"):
+            allow_claim = (
+                self._allow_standby_shell_claim
+                if self._allow_standby_shell_claim is not None
+                else (not self._startup_options.get("source_only"))
+            )
+            if allow_claim and not self._startup_options.get("source_only"):
                 from plugin.core.standby_pool import get_standby_shell_pool
 
                 standby_pool = get_standby_shell_pool()

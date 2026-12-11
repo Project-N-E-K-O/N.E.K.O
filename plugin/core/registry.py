@@ -123,6 +123,7 @@ class PluginContext:
     auto_start: bool
     activation: str = "always"
     idle_freeze_seconds: Optional[int] = None
+    runtime_timeout: Optional[float] = None
     python_requirements: List[str] = field(default_factory=list)
     python_requirement_paths: List[Path] = field(default_factory=list)
 
@@ -1571,6 +1572,7 @@ def _parse_single_plugin_config(
     auto_start_val = False
     activation_val = "always"
     idle_freeze_seconds_val: Optional[int] = None
+    runtime_timeout_val: Optional[float] = None
     if isinstance(runtime_cfg, dict):
         enabled_val = parse_bool_config(runtime_cfg.get("enabled"), default=True)
         auto_start_val = parse_bool_config(runtime_cfg.get("auto_start"), default=False)
@@ -1582,6 +1584,11 @@ def _parse_single_plugin_config(
         raw_idle = runtime_cfg.get("idle_freeze_seconds")
         if isinstance(raw_idle, int) and not isinstance(raw_idle, bool) and 10 <= raw_idle <= 86400:
             idle_freeze_seconds_val = raw_idle
+        raw_timeout = runtime_cfg.get("timeout")
+        if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool):
+            t_float = float(raw_timeout)
+            if 0 < t_float <= 300.0:
+                runtime_timeout_val = t_float
 
     # Apply plugin_runtime_overrides.json user enablement written by plugin-manager
     # disable/enable buttons, with precedence manifest -> profile overlay ->
@@ -1648,6 +1655,7 @@ def _parse_single_plugin_config(
         auto_start=auto_start_val,
         activation=activation_val,
         idle_freeze_seconds=idle_freeze_seconds_val,
+        runtime_timeout=runtime_timeout_val,
         python_requirements=python_requirements,
         python_requirement_paths=python_requirement_paths,
     )

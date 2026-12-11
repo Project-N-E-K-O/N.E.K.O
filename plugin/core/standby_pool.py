@@ -107,6 +107,7 @@ class StandbyShellPool:
         self._lock = threading.Lock()
         self._shells: deque[_StandbyShell] = deque()
         self._warming: int = 0
+        self._warm_tasks: set[asyncio.Task[Any]] = set()
         self._closed: bool = False
         self._claimed_count: int = 0
         self._fallback_count: int = 0
@@ -148,14 +149,19 @@ class StandbyShellPool:
 
     def clear_inherited_references_after_fork(self) -> None:
         """Drop parent shell references in a forked child without stopping parent shells."""
-        with self._lock:
-            for shell in self._shells:
-                try:
-                    shell.parent_conn.close()
-                except Exception:
-                    pass
-            self._shells.clear()
-            self._warming = 0
+        # Reinitialize the lock before touching pool state: a parent thread may
+        # have held it across fork(), leaving the inherited copy permanently
+        # locked in the child.
+        self._lock = threading.Lock()
+        shells = list(self._shells)
+        self._shells = deque()
+        self._warming = 0
+        self._warm_tasks = set()
+        for shell in shells:
+            try:
+                shell.parent_conn.close()
+            except Exception:
+                pass
 
     def _spawn_one_shell_sync(self) -> _StandbyShell | None:
         context = _select_mp_context()
@@ -216,8 +222,9 @@ class StandbyShellPool:
         if desired == 0:
             return 0
 
+        # Phase 1: prune expired/dead shells before reserving warming slots so
+        # cancellation during stale cleanup can never leak self._warming.
         stale: list[_StandbyShell] = []
-        to_spawn = 0
         now = time.monotonic()
         with self._lock:
             if self._closed:
@@ -230,58 +237,80 @@ class StandbyShellPool:
                 else:
                     stale.append(shell)
             self._shells = live
+
+        for dead_shell in stale:
+            await asyncio.to_thread(_terminate_shell_sync, dead_shell, timeout=0.5)
+
+        to_spawn = 0
+        with self._lock:
+            if self._closed:
+                return 0
             deficit = desired - (len(self._shells) + self._warming)
             if deficit > 0:
                 to_spawn = deficit
                 self._warming += to_spawn
 
-        for dead_shell in stale:
-            await asyncio.to_thread(_terminate_shell_sync, dead_shell, timeout=0.5)
-
         if to_spawn <= 0:
             with self._lock:
                 return len(self._shells)
 
-        for _ in range(to_spawn):
-            shell: _StandbyShell | None = None
-            spawn_task = asyncio.create_task(asyncio.to_thread(self._spawn_one_shell_sync))
-            try:
-                shell = await asyncio.shield(spawn_task)
-            except asyncio.CancelledError:
-                def _cleanup_cancelled_spawn(done_task: asyncio.Task[_StandbyShell | None]) -> None:
+        remaining_reserved = to_spawn
+        try:
+            for _ in range(to_spawn):
+                shell: _StandbyShell | None = None
+                spawn_task: asyncio.Task[_StandbyShell | None] = asyncio.create_task(
+                    asyncio.to_thread(self._spawn_one_shell_sync)
+                )
+                with self._lock:
+                    self._warm_tasks.add(spawn_task)
+                remaining_reserved -= 1
+
+                def _detach_warm_task(t: asyncio.Task[Any]) -> None:
                     with self._lock:
-                        self._warming = max(0, self._warming - 1)
-                    if done_task.cancelled():
-                        return
-                    try:
-                        late_shell = done_task.result()
-                    except Exception:
-                        late_shell = None
-                    if late_shell is not None:
-                        threading.Thread(
-                            target=_terminate_shell_sync,
-                            args=(late_shell,),
-                            kwargs={"timeout": 0.5},
-                            daemon=True,
-                        ).start()
+                        self._warm_tasks.discard(t)
 
-                spawn_task.add_done_callback(_cleanup_cancelled_spawn)
-                raise
-            except Exception as exc:
-                logger.debug("Standby shell warm failed: {}", exc)
-                shell = None
+                spawn_task.add_done_callback(_detach_warm_task)
+                try:
+                    shell = await asyncio.shield(spawn_task)
+                except asyncio.CancelledError:
+                    def _cleanup_cancelled_spawn(done_task: asyncio.Task[_StandbyShell | None]) -> None:
+                        with self._lock:
+                            self._warming = max(0, self._warming - 1)
+                        if done_task.cancelled():
+                            return
+                        try:
+                            late_shell = done_task.result()
+                        except Exception:
+                            late_shell = None
+                        if late_shell is not None:
+                            threading.Thread(
+                                target=_terminate_shell_sync,
+                                args=(late_shell,),
+                                kwargs={"timeout": 0.5},
+                                daemon=True,
+                            ).start()
 
-            discard_shell: _StandbyShell | None = None
-            with self._lock:
-                self._warming = max(0, self._warming - 1)
-                if shell is not None:
-                    self._spawned_count += 1
-                    if self._closed or len(self._shells) >= self._max_size:
-                        discard_shell = shell
-                    else:
-                        self._shells.append(shell)
-            if discard_shell is not None:
-                await asyncio.to_thread(_terminate_shell_sync, discard_shell, timeout=0.5)
+                    spawn_task.add_done_callback(_cleanup_cancelled_spawn)
+                    raise
+                except Exception as exc:
+                    logger.debug("Standby shell warm failed: {}", exc)
+                    shell = None
+
+                discard_shell: _StandbyShell | None = None
+                with self._lock:
+                    self._warming = max(0, self._warming - 1)
+                    if shell is not None:
+                        self._spawned_count += 1
+                        if self._closed or len(self._shells) >= self._max_size:
+                            discard_shell = shell
+                        else:
+                            self._shells.append(shell)
+                if discard_shell is not None:
+                    await asyncio.to_thread(_terminate_shell_sync, discard_shell, timeout=0.5)
+        finally:
+            if remaining_reserved > 0:
+                with self._lock:
+                    self._warming = max(0, self._warming - remaining_reserved)
 
         with self._lock:
             return len(self._shells)
@@ -373,7 +402,8 @@ class StandbyShellPool:
             asyncio.to_thread(self._bind_shell_sync, shell, bind_payload, effective_timeout)
         )
         try:
-            bound = await asyncio.shield(bind_task)
+            # Enforce one unified deadline across both send() and ACK polling.
+            bound = await asyncio.wait_for(asyncio.shield(bind_task), timeout=effective_timeout)
         except asyncio.CancelledError:
             cleanup_task = asyncio.create_task(self._cleanup_cancelled_claim(bind_task, shell))
             while not cleanup_task.done():
@@ -382,8 +412,13 @@ class StandbyShellPool:
                 except asyncio.CancelledError:
                     continue
             raise
+        except (asyncio.TimeoutError, TimeoutError):
+            await self._cleanup_cancelled_claim(bind_task, shell)
+            with self._lock:
+                self._fallback_count += 1
+            return None
         except Exception:
-            await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5)
+            await self._cleanup_cancelled_claim(bind_task, shell)
             with self._lock:
                 self._fallback_count += 1
             return None
@@ -407,20 +442,45 @@ class StandbyShellPool:
         bind_task: asyncio.Task[bool],
         shell: _StandbyShell,
     ) -> None:
+        # Terminate shell first so any pipe send() blocked in the worker thread
+        # receives BrokenPipe/EOF immediately instead of stalling cleanup.
+        await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5)
         try:
-            await bind_task
+            await asyncio.wait_for(asyncio.shield(bind_task), timeout=1.0)
         except Exception:
             pass
-        await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5)
 
     async def shutdown(self, *, timeout: float = 2.0) -> None:
-        """Stop and discard every unclaimed standby shell in the pool."""
+        """Stop and discard every unclaimed and in-flight warming standby shell."""
         with self._lock:
             self._closed = True
             shells = list(self._shells)
             self._shells.clear()
+            warm_tasks = [t for t in self._warm_tasks if not t.done()]
         for shell in shells:
             await asyncio.to_thread(_terminate_shell_sync, shell, timeout=timeout)
+        if warm_tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*warm_tasks, return_exceptions=True),
+                    timeout=max(0.5, float(timeout)),
+                )
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+            for task in warm_tasks:
+                if task.done() and not task.cancelled():
+                    try:
+                        late_shell = task.result()
+                    except Exception:
+                        late_shell = None
+                    if isinstance(late_shell, _StandbyShell):
+                        await asyncio.to_thread(_terminate_shell_sync, late_shell, timeout=0.5)
+        # Drain any shells appended concurrently before warm tasks observed _closed.
+        with self._lock:
+            extra_shells = list(self._shells)
+            self._shells.clear()
+        for shell in extra_shells:
+            await asyncio.to_thread(_terminate_shell_sync, shell, timeout=0.5)
 
     def reopen_for_tests(self) -> None:
         """Reset closed latch and counters after test teardown."""

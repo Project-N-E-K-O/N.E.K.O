@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from plugin.core.child_runner import _await_within_budget
 from plugin.core.host import PluginHost
 from plugin.core.standby_pool import (
     ENV_STANDBY_POOL_ENABLED,
@@ -229,7 +230,7 @@ async def test_tenant_kernel_can_freeze_handles_missing_async_and_errors() -> No
             run_tasks={},
             iter_methods=lambda _inst: (),
             ui_context_budget_fn=lambda _val: 5.0,
-            await_within_budget_fn=lambda aw, _b: asyncio.sleep(0, result=(True, aw)),
+            await_within_budget_fn=_await_within_budget,
             resolve_cancel_run_id_fn=lambda _msg: None,
             resolve_trigger_task_key_fn=lambda _msg: "t",
             persist_state_fn=lambda *_a: asyncio.sleep(0),
@@ -263,3 +264,44 @@ async def test_tenant_kernel_can_freeze_handles_missing_async_and_errors() -> No
     assert replies[-1]["success"] is True
     assert replies[-1]["data"]["allow"] is False
     assert "hook_failed" in str(replies[-1]["data"]["reason"])
+
+    # Hook awaiting a cancelled future converts to veto without killing loop.
+    async def _inner_cancel() -> bool:
+        fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        fut.cancel()
+        return await fut
+
+    k_cancel = _make_kernel(_inner_cancel)
+    assert await k_cancel.dispatch_message(CH_CMD, {"type": "CAN_FREEZE", "req_id": "r4"}) is True
+    assert replies[-1]["success"] is True
+    assert replies[-1]["data"]["allow"] is False
+
+    # Uncooperative hook swallowing CancelledError must still respect probe budget.
+    release_stubborn = asyncio.Event()
+
+    async def _stubborn() -> bool:
+        while not release_stubborn.is_set():
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                await release_stubborn.wait()
+        return True
+
+    k_slow = _make_kernel(_stubborn)
+    assert await k_slow.dispatch_message(
+        CH_CMD, {"type": "CAN_FREEZE", "req_id": "r5", "timeout": 0.2}
+    ) is True
+    assert replies[-1]["success"] is True
+    assert replies[-1]["data"]["allow"] is False
+    release_stubborn.set()
+
+
+def test_standby_pool_fork_cleanup_reinitializes_held_lock() -> None:
+    pool = StandbyShellPool(max_size=1)
+    assert pool._lock.acquire(blocking=False) is True
+    # Must not deadlock even when parent lock was held across fork().
+    pool.clear_inherited_references_after_fork()
+    assert pool._lock.acquire(blocking=False) is True
+    pool._lock.release()
+    assert pool.has_ready_shell() is False
+

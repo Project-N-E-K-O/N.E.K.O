@@ -13,7 +13,7 @@ import os
 import re
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -511,13 +511,7 @@ class TenantPolicySnapshot:
                 if isinstance(pid, str) and pid.strip() and isinstance(entry, Mapping):
                     ov = PluginAssignmentOverride.from_dict(pid.strip(), entry)
                     if ov.target_mode == "shared" and ov.pool_id not in pools:
-                        ov = PluginAssignmentOverride(
-                            plugin_id=ov.plugin_id,
-                            target_mode="auto",
-                            pool_id=None,
-                            lock_assignment=ov.lock_assignment,
-                            updated_at=ov.updated_at,
-                        )
+                        ov = replace(ov, target_mode="auto", pool_id=None)
                     overrides[ov.plugin_id] = ov
         snap.user_overrides = overrides
 

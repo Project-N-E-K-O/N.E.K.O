@@ -33,7 +33,7 @@ from plugin.logging_config import get_logger
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.autostart_approvals import (
-    get_autostart_pending_snapshot,
+    get_autostart_pending_snapshot_status,
     is_autostart_approved,
 )
 from plugin.server.infrastructure.tenant_policy import (
@@ -49,7 +49,32 @@ PROJECT_SOURCE = "project"
 DEFAULT_SWEEP_INTERVAL_SECONDS = 10.0
 DEFAULT_CAN_FREEZE_TIMEOUT_SECONDS = 5.0
 DEFAULT_WAKE_TIMEOUT_SECONDS = 35.0
+_WAKE_TIMEOUT_MARGIN_SECONDS = 5.0
+_MAX_WAKE_TIMEOUT_SECONDS = 305.0
 _MIN_SWEEP_INTERVAL_SECONDS = 1.0
+
+
+def resolve_wake_headroom_seconds(plugin_meta: Mapping[str, Any] | None) -> float:
+    """Derive standby wake headroom from ``[plugin_runtime].timeout`` when configured."""
+    if isinstance(plugin_meta, Mapping):
+        raw = plugin_meta.get("runtime_timeout")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            val = float(raw)
+            if math.isfinite(val) and val > 0:
+                return min(
+                    _MAX_WAKE_TIMEOUT_SECONDS,
+                    max(DEFAULT_WAKE_TIMEOUT_SECONDS, val + _WAKE_TIMEOUT_MARGIN_SECONDS),
+                )
+    return DEFAULT_WAKE_TIMEOUT_SECONDS
+
+
+def _get_denied_plugin_ids(plugin_ids: Any) -> frozenset[str]:
+    try:
+        from plugin.server.application.plugins.consent_service import denied_plugin_ids
+
+        return frozenset(denied_plugin_ids(plugin_ids))
+    except Exception:
+        return frozenset()
 
 
 def _env_sweep_interval() -> float:
@@ -221,6 +246,8 @@ def is_lazy_standby_eligible(
     plugin_meta: Mapping[str, Any],
     *,
     autostart_pending_ids: frozenset[str] | None = None,
+    autostart_store_readable: bool = True,
+    denied_ids: set[str] | frozenset[str] | None = None,
     policy_snapshot: TenantPolicySnapshot | None = None,
     policy_store: TenantPolicyStore | None = None,
     manually_stopped: bool = False,
@@ -245,10 +272,17 @@ def is_lazy_standby_eligible(
         return False
     if manually_stopped or is_frozen:
         return False
+    if not autostart_store_readable:
+        return False
     if autostart_pending_ids is not None:
         if plugin_id in autostart_pending_ids:
             return False
     elif not is_autostart_approved(plugin_id):
+        return False
+    if denied_ids is not None:
+        if plugin_id in denied_ids:
+            return False
+    elif plugin_id in _get_denied_plugin_ids((plugin_id,)):
         return False
     activation, _ = resolve_activation_config(
         plugin_id,
@@ -334,6 +368,13 @@ class LazyActivationService:
     def policy_store(self) -> TenantPolicyStore:
         return self._policy_store or get_tenant_policy_store()
 
+    def reset_session_state(self) -> None:
+        """Clear transient per-session stop/wake state at server startup."""
+        with self._state_lock:
+            self._manually_stopped.clear()
+            self._scheduled_wakes.clear()
+            self._last_freeze_veto.clear()
+
     def reset_for_tests(self) -> None:
         """Clear in-memory standby, veto, and wake-schedule state for test isolation."""
         with self._state_lock:
@@ -402,6 +443,8 @@ class LazyActivationService:
         *,
         running_plugin_ids: set[str] | frozenset[str] | None = None,
         autostart_pending_ids: frozenset[str] | None = None,
+        autostart_store_readable: bool = True,
+        denied_ids: set[str] | frozenset[str] | None = None,
         policy_snapshot: TenantPolicySnapshot | None = None,
     ) -> bool:
         """Evaluate whether ``plugin_id`` is currently in ``standby`` from snapshots."""
@@ -411,6 +454,8 @@ class LazyActivationService:
             plugin_id,
             plugin_meta,
             autostart_pending_ids=autostart_pending_ids,
+            autostart_store_readable=autostart_store_readable,
+            denied_ids=denied_ids,
             policy_snapshot=policy_snapshot,
             policy_store=self._policy_store,
             manually_stopped=self.is_manually_stopped(plugin_id),
@@ -422,13 +467,15 @@ class LazyActivationService:
         plugin_id: str,
         *,
         policy_snapshot: TenantPolicySnapshot | None = None,
+        allow_freezing_host: bool = False,
     ) -> bool:
         """Synchronously inspect live state to check if ``plugin_id`` is standby."""
         meta, host = _get_plugin_meta_and_host_sync(plugin_id)
         if meta is None:
             return False
         if host is not None and _host_is_alive(host):
-            return False
+            if not (allow_freezing_host and bool(getattr(host, "is_freezing", False))):
+                return False
         return self.is_standby_for_meta(
             plugin_id,
             meta,
@@ -463,7 +510,9 @@ class LazyActivationService:
         plugins_map, _ = _snapshot_plugins_and_hosts_sync()
         if not plugins_map:
             return False
-        autostart_pending = get_autostart_pending_snapshot()
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+        if not autostart_readable:
+            return False
         from pathlib import Path
         from plugin.server.application.runtime.tenant_planner import get_tenant_planner
 
@@ -473,6 +522,7 @@ class LazyActivationService:
                 pid,
                 meta,
                 autostart_pending_ids=autostart_pending,
+                autostart_store_readable=autostart_readable,
                 policy_snapshot=snap,
                 policy_store=self._policy_store,
                 manually_stopped=self.is_manually_stopped(pid),
@@ -573,7 +623,7 @@ class LazyActivationService:
 
     async def _perform_wake(self, plugin_id: str, *, reason: str) -> dict[str, object]:
         meta, host = await asyncio.to_thread(_get_plugin_meta_and_host_sync, plugin_id)
-        if host is not None and _host_is_alive(host):
+        if host is not None and _host_is_alive(host) and not bool(getattr(host, "is_freezing", False)):
             return {"success": True, "plugin_id": plugin_id, "already_running": True}
         if meta is None:
             raise ServerDomainError(
@@ -582,7 +632,19 @@ class LazyActivationService:
                 status_code=404,
                 details={"plugin_id": plugin_id},
             )
-        eligible = await asyncio.to_thread(self.is_standby_sync, plugin_id)
+        denied = await asyncio.to_thread(_get_denied_plugin_ids, (plugin_id,))
+        if plugin_id in denied:
+            raise ServerDomainError(
+                code="PLUGIN_CONSENT_DENIED",
+                message=f"Plugin '{plugin_id}' consent is denied and cannot be lazily woken",
+                status_code=403,
+                details={"plugin_id": plugin_id},
+            )
+        eligible = await asyncio.to_thread(
+            self.is_standby_sync,
+            plugin_id,
+            allow_freezing_host=True,
+        )
         if not eligible:
             raise ServerDomainError(
                 code="PLUGIN_NOT_STANDBY",
@@ -691,6 +753,10 @@ class LazyActivationService:
         except Exception:
             snap = None
         plugins_map, hosts_map = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
+        autostart_pending, autostart_readable = await asyncio.to_thread(
+            get_autostart_pending_snapshot_status
+        )
+        denied_ids = await asyncio.to_thread(_get_denied_plugin_ids, list(hosts_map))
 
         for pid, host in hosts_map.items():
             if not isinstance(pid, str) or not _host_is_alive(host):
@@ -698,9 +764,17 @@ class LazyActivationService:
             meta = plugins_map.get(pid)
             if not isinstance(meta, Mapping):
                 continue
-            if meta.get("source") == PROJECT_SOURCE or not _is_standard_plugin_type(meta):
-                continue
-            if _is_service_enabled(meta) or state.is_plugin_frozen(pid):
+            if not is_lazy_standby_eligible(
+                pid,
+                meta,
+                autostart_pending_ids=autostart_pending,
+                autostart_store_readable=autostart_readable,
+                denied_ids=denied_ids,
+                policy_snapshot=snap,
+                policy_store=self._policy_store,
+                manually_stopped=self.is_manually_stopped(pid),
+                is_frozen=state.is_plugin_frozen(pid),
+            ):
                 continue
             activation, idle_threshold = resolve_activation_config(
                 pid,
@@ -709,8 +783,6 @@ class LazyActivationService:
                 policy_store=self._policy_store,
             )
             if activation != "on_demand" or idle_threshold is None:
-                continue
-            if not has_static_entries_preview(meta):
                 continue
             if int(getattr(host, "in_flight_count", 0) or 0) > 0:
                 continue
@@ -780,8 +852,18 @@ class LazyActivationService:
             clear_plugin_llm_tools,
         )
 
-        cur_host = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
-        if cur_host is not expected_host or not _host_is_alive(cur_host):
+        cur_meta, cur_host = await asyncio.to_thread(_get_plugin_meta_and_host_sync, plugin_id)
+        if cur_host is not expected_host or not _host_is_alive(cur_host) or cur_meta is None:
+            return False
+        still_eligible = await asyncio.to_thread(
+            is_lazy_standby_eligible,
+            plugin_id,
+            cur_meta,
+            policy_store=self._policy_store,
+            manually_stopped=self.is_manually_stopped(plugin_id),
+            is_frozen=state.is_plugin_frozen(plugin_id),
+        )
+        if not still_eligible:
             return False
         if int(getattr(cur_host, "in_flight_count", 0) or 0) > 0:
             return False
@@ -797,16 +879,27 @@ class LazyActivationService:
         if not callable(freeze_fn):
             return False
 
+        try_begin_freeze = getattr(cur_host, "try_begin_freeze", None)
+        abort_freeze = getattr(cur_host, "abort_freeze", None)
+        if callable(try_begin_freeze) and not try_begin_freeze():
+            return False
+
         logger.info("Idle-freezing standby plugin '{}'", plugin_id)
         try:
             freeze_result = await freeze_fn(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
         except asyncio.CancelledError:
+            if callable(abort_freeze):
+                abort_freeze()
             raise
         except Exception as exc:
+            if callable(abort_freeze):
+                abort_freeze()
             logger.warning("Idle freeze failed for plugin '{}': {}", plugin_id, exc)
             return False
 
         if not isinstance(freeze_result, Mapping) or not freeze_result.get("success"):
+            if callable(abort_freeze):
+                abort_freeze()
             logger.warning(
                 "Idle freeze rejected for plugin '{}': {}",
                 plugin_id,
@@ -846,8 +939,11 @@ class LazyActivationService:
         plugin_meta: Mapping[str, Any],
         *,
         host: object | None = None,
+        running: bool | None = None,
         policy_snapshot: TenantPolicySnapshot | None = None,
         autostart_pending_ids: frozenset[str] | None = None,
+        autostart_store_readable: bool = True,
+        denied_ids: set[str] | frozenset[str] | None = None,
     ) -> dict[str, Any]:
         """Build additive lazy-activation telemetry fields for runtime overview."""
         activation, idle_threshold = resolve_activation_config(
@@ -856,19 +952,21 @@ class LazyActivationService:
             policy_snapshot=policy_snapshot,
             policy_store=self._policy_store,
         )
-        running = host is not None and _host_is_alive(host)
+        is_running = (host is not None and _host_is_alive(host)) if running is None else bool(running)
         standby = (
             False
-            if running
+            if is_running
             else self.is_standby_for_meta(
                 plugin_id,
                 plugin_meta,
                 autostart_pending_ids=autostart_pending_ids,
+                autostart_store_readable=autostart_store_readable,
+                denied_ids=denied_ids,
                 policy_snapshot=policy_snapshot,
             )
         )
         idle_secs: float | None = None
-        if running and callable(getattr(host, "idle_seconds", None)):
+        if is_running and callable(getattr(host, "idle_seconds", None)):
             try:
                 idle_secs = round(float(host.idle_seconds()), 2)  # type: ignore[union-attr]
             except Exception:
@@ -913,4 +1011,5 @@ __all__ = [
     "normalize_can_freeze_decision",
     "parse_wake_at_iso",
     "resolve_activation_config",
+    "resolve_wake_headroom_seconds",
 ]

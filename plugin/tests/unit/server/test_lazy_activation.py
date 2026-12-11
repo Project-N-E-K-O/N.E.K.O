@@ -96,12 +96,16 @@ def isolated_lazy_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         lambda: frozenset(),
     )
     monkeypatch.setattr(
+        "plugin.server.infrastructure.autostart_approvals.get_autostart_pending_snapshot_status",
+        lambda: (frozenset(), True),
+    )
+    monkeypatch.setattr(
         "plugin.server.application.runtime.lazy_activation_service.is_autostart_approved",
         lambda _pid: True,
     )
     monkeypatch.setattr(
-        "plugin.server.application.runtime.lazy_activation_service.get_autostart_pending_snapshot",
-        lambda: frozenset(),
+        "plugin.server.application.runtime.lazy_activation_service.get_autostart_pending_snapshot_status",
+        lambda: (frozenset(), True),
     )
     monkeypatch.setattr(
         "plugin.server.application.plugins.registry_service.is_autostart_approved",
@@ -182,8 +186,36 @@ def test_assignment_override_persists_activation_and_precedence(tmp_path: Path) 
     store.set_assignment("demo", target_mode="auto", activation_mode="always")
     assert resolve_activation_config("demo", meta, policy_store=store) == ("always", None)
 
-    # Returning every field to default clears the override.
-    cleared = store.set_assignment("demo", target_mode="auto")
+    # Omitting activation fields preserves existing values.
+    store.set_assignment("demo", target_mode="dedicated")
+    preserved = store.policy_snapshot().user_overrides["demo"]
+    assert preserved.target_mode == "dedicated"
+    assert preserved.activation_mode == "always"
+    assert preserved.idle_freeze_seconds == 0
+
+    # Deleting a custom pool clears placement while preserving activation settings.
+    store.create_pool(pool_id="custom_lazy_pool")
+    store.set_assignment(
+        "demo",
+        target_mode="shared",
+        pool_id="custom_lazy_pool",
+        activation_mode="on_demand",
+        idle_freeze_seconds=0,
+    )
+    store.delete_pool("custom_lazy_pool")
+    after_pool_del = store.policy_snapshot().user_overrides["demo"]
+    assert after_pool_del.target_mode == "auto"
+    assert after_pool_del.pool_id is None
+    assert after_pool_del.activation_mode == "on_demand"
+    assert after_pool_del.idle_freeze_seconds == 0
+
+    # Explicitly resetting every field to default clears the override.
+    cleared = store.set_assignment(
+        "demo",
+        target_mode="auto",
+        activation_mode="auto",
+        idle_freeze_seconds=None,
+    )
     assert cleared is None
     assert "demo" not in store.policy_snapshot().user_overrides
 
@@ -383,6 +415,11 @@ async def test_idle_freeze_veto_allow_and_wake_at_schedule(
         "plugin.server.application.plugins.lifecycle_service.clear_plugin_llm_tools",
         AsyncMock(return_value={"ok": True}),
     )
+    emitted_events: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service._emit_lifecycle_event",
+        lambda **kwargs: emitted_events.append(kwargs),
+    )
 
     # 1. Busy plugin (in_flight > 0) must not even be probed.
     busy_host = _FakeHost("lazy_worker", idle_secs=120.0, in_flight=1, can_freeze_reply=True)
@@ -419,6 +456,12 @@ async def test_idle_freeze_veto_allow_and_wake_at_schedule(
     assert "lazy_worker" not in state.plugin_hosts
     assert service.is_standby_sync("lazy_worker") is True
     assert service.get_next_wake_at("lazy_worker") == wake_dt.isoformat()
+    assert any(
+        ev.get("event_type") == "plugin_idle_frozen"
+        and ev.get("plugin_id") == "lazy_worker"
+        and ev.get("data") == {"wake_at": wake_dt.isoformat()}
+        for ev in emitted_events
+    )
 
     # 4. Before wake_at, sweep does not wake it.
     woken_calls: list[str] = []
@@ -496,3 +539,202 @@ async def test_runtime_overview_exposes_lazy_activation_and_standby_pool(
     assert lazy_info["idle_freeze_seconds"] == 45
     assert lazy_info["standby"] is True
     assert lazy_info["next_wake_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_denied_plugin_is_never_standby_and_blocked_before_lazy_wake(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.domain.errors import ServerDomainError
+
+    _store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["denied_lazy"] = _sample_meta("denied_lazy", activation="on_demand")
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.consent_service.denied_plugin_ids",
+        lambda ids: {pid for pid in ids if pid == "denied_lazy"},
+    )
+    assert service.is_standby_sync("denied_lazy") is False
+    rows = {row["id"]: row for row in query_service._build_plugin_list_sync()}
+    assert rows["denied_lazy"]["status"] == "stopped"
+    assert rows["denied_lazy"]["lazy_activatable"] is False
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await service.ensure_awake("denied_lazy", reason="trigger")
+    assert exc_info.value.code == "PLUGIN_CONSENT_DENIED"
+
+
+@pytest.mark.asyncio
+async def test_manual_start_without_autostart_is_not_idle_frozen(
+    isolated_lazy_env,
+) -> None:
+    _store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["manual_only"] = _sample_meta(
+            "manual_only",
+            activation="on_demand",
+            idle_freeze_seconds=30,
+            auto_start=False,
+        )
+    host = _FakeHost("manual_only", idle_secs=120.0, can_freeze_reply=True)
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["manual_only"] = host
+
+    res = await service.run_sweep_once(now_epoch=1000.0)
+    assert res == {"woken": [], "frozen": [], "vetoed": []}
+    assert host.can_freeze_calls == 0
+    assert host.freeze_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_stop_plugin_handles_standby_plugin_and_cancels_wake(
+    isolated_lazy_env,
+) -> None:
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+    _store, service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["lazy_stop"] = _sample_meta("lazy_stop", activation="on_demand")
+    service.schedule_wake("lazy_stop", 2000.0, "2026-12-11T12:00:00+00:00")
+    assert service.is_standby_sync("lazy_stop") is True
+
+    res = await PluginLifecycleService().stop_plugin("lazy_stop")
+    assert res["success"] is True
+    assert res["was_standby"] is True
+    assert service.is_manually_stopped("lazy_stop") is True
+    assert service.is_standby_sync("lazy_stop") is False
+    assert service.get_next_wake_at("lazy_stop") is None
+
+
+def test_autostart_closure_resolves_entry_and_provider_dependencies(isolated_lazy_env) -> None:
+    _store, _service = isolated_lazy_env
+    state.plugins["entry_provider"] = _sample_meta("entry_provider", activation="on_demand")
+    state.plugins["alt_provider"] = _sample_meta("alt_provider", activation="on_demand")
+    state.plugins["unrelated_lazy"] = _sample_meta("unrelated_lazy", activation="on_demand")
+    state.plugins["eager_entry_user"] = _sample_meta(
+        "eager_entry_user",
+        activation="always",
+        dependencies=[
+            {"entry": "entry_provider:ping"},
+            {"providers": ["alt_provider"]},
+        ],
+    )
+
+    autostart_ids = set(registry_service._get_autostart_plugin_ids_sync())
+    assert "entry_provider" in autostart_ids
+    assert "alt_provider" in autostart_ids
+    assert "unrelated_lazy" not in autostart_ids
+
+
+def test_standby_trigger_redacts_write_only_args_and_scales_wake_headroom(
+    isolated_lazy_env,
+) -> None:
+    from plugin.runs import manager as runs_manager
+
+    _store, _service = isolated_lazy_env
+    meta = _sample_meta("secret_lazy", activation="on_demand")
+    meta["runtime_timeout"] = 120.0
+    meta["entries_preview"][0]["input_schema"] = {
+        "type": "object",
+        "properties": {
+            "opaque_key": {"type": "string", "writeOnly": True},
+            "label": {"type": "string"},
+        },
+    }
+    with state.acquire_plugins_write_lock():
+        state.plugins["secret_lazy"] = meta
+
+    redacted = trigger_service._redact_trigger_args(
+        plugin_id="secret_lazy",
+        entry_id="ping",
+        args={"opaque_key": "super-secret", "label": "visible"},
+    )
+    assert redacted["opaque_key"] == "<redacted>"
+    assert redacted["label"] == "visible"
+
+    timeout, headroom = runs_manager._resolve_run_guard_budget(
+        {},
+        plugin_id="secret_lazy",
+        entry_id="ping",
+    )
+    assert timeout == 12.0
+    assert headroom == 125.0
+
+
+@pytest.mark.asyncio
+async def test_trigger_retries_through_standby_wake_when_host_is_freezing(
+    isolated_lazy_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core.host import HostFreezingError
+
+    _store, _service = isolated_lazy_env
+    with state.acquire_plugins_write_lock():
+        state.plugins["race_lazy"] = _sample_meta("race_lazy", activation="on_demand")
+
+    class _FreezingHost(_FakeHost):
+        is_freezing = True
+
+        async def trigger(self, entry_id: str, args: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+            del entry_id, args, timeout
+            raise HostFreezingError("freezing")
+
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["race_lazy"] = _FreezingHost("race_lazy")
+
+    woke = 0
+
+    async def _fake_start(
+        _self: Any,
+        plugin_id: str,
+        restore_state: bool = False,
+        *,
+        refresh_registry: bool = True,
+        **_kwargs: Any,
+    ) -> dict[str, object]:
+        nonlocal woke
+        del restore_state, refresh_registry
+        woke += 1
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[plugin_id] = _FakeHost(plugin_id)
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service.PluginLifecycleService.start_plugin",
+        _fake_start,
+    )
+    monkeypatch.setattr(trigger_service, "_enqueue_trigger_event", lambda _ev: None)
+
+    result = await trigger_service.trigger_plugin(
+        plugin_id="race_lazy",
+        entry_id="ping",
+        args={"x": 1},
+    )
+    assert woke == 1
+    assert result.success is True
+
+
+def test_preview_timeout_zero_preserves_infinite_and_managed_meta_keys_include_activation() -> None:
+    from plugin.server.routes.runtime_scheduler import AssignmentRequest
+
+    assert "runtime_activation" in registry_service._MANAGED_META_KEYS
+    assert "runtime_idle_freeze_seconds" in registry_service._MANAGED_META_KEYS
+    assert "runtime_timeout" in registry_service._MANAGED_META_KEYS
+
+    with state.acquire_plugins_write_lock():
+        state.plugins["inf_lazy"] = {
+            "id": "inf_lazy",
+            "entries_preview": [{"id": "long_job", "timeout": 0}],
+        }
+    try:
+        assert trigger_service.resolve_entry_execution_timeout("inf_lazy", "long_job", 30.0) is None
+    finally:
+        with state.acquire_plugins_write_lock():
+            state.plugins.pop("inf_lazy", None)
+
+    with pytest.raises(ValidationError):
+        AssignmentRequest(target_mode="auto", idle_freeze_seconds=False)  # type: ignore[arg-type]
+
+
