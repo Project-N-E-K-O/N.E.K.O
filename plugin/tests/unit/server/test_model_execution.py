@@ -231,22 +231,134 @@ async def test_total_deadline_covers_upstream_and_records_partial_usage():
     assert attempt["usage_status"] == "partial"
 
 
+class _AsyncioProxy:
+    def __init__(self, **overrides):
+        self._overrides = overrides
+
+    def __getattr__(self, name):
+        if name in self._overrides:
+            return self._overrides[name]
+        return getattr(asyncio, name)
+
+
 async def test_fallback_shares_primary_deadline():
     async def execute(model_slot, _request, _observation):
         if model_slot.model == "primary":
-            await asyncio.sleep(0.04)
             raise ModelGatewayError("upstream_timeout", "failure", 504)
         await stalled()
 
     recorder = Recorder()
     executor = ModelExecutor(Gateway(complete=execute), recorder)
-    with pytest.raises(ModelGatewayError) as error:
-        await executor.complete(call(slot(timeout_seconds=0.09), slot("backup", timeout_seconds=10.0)), body())
+    try:
+        with pytest.raises(ModelGatewayError) as error:
+            await asyncio.wait_for(
+                executor.complete(call(slot(timeout_seconds=0.15), slot("backup", timeout_seconds=10.0)), body()),
+                timeout=5.0,
+            )
+    finally:
+        await executor.aclose()
     assert error.value.code == "gateway_timeout"
     request, = recorder.requests
-    assert request["duration_ms"] < 500
+    assert request["duration_ms"] < 5000
     assert len(request["attempts"]) == 2
+    assert [attempt["model"] for attempt in request["attempts"]] == ["primary", "backup"]
     assert request["attempts"][1]["status"] == "timeout"
+    assert request["attempts"][1]["error_code"] == "gateway_timeout"
+
+
+async def test_fallback_deducts_primary_elapsed_time_from_shared_deadline(monkeypatch):
+    from plugin.server.model_gateway import execution
+
+    loop = asyncio.get_running_loop()
+    deadlines: list[float] = []
+    real_timeout_at = asyncio.timeout_at
+
+    def record_timeout_at(when):
+        if when is not None:
+            deadlines.append(when)
+        return real_timeout_at(when)
+
+    monkeypatch.setattr(execution, "asyncio", _AsyncioProxy(timeout_at=record_timeout_at))
+
+    primary_started = 0.0
+    primary_raised = 0.0
+    backup_started = 0.0
+
+    async def execute(model_slot, _request, _observation):
+        nonlocal primary_started, primary_raised, backup_started
+        if model_slot.model == "primary":
+            primary_started = loop.time()
+            # Ensure the monotonic loop clock advances even on coarse Windows (~15.6 ms) timers.
+            while loop.time() - primary_started < 0.05:
+                await asyncio.sleep(0.01)
+            primary_raised = loop.time()
+            raise ModelGatewayError("upstream_timeout", "failure", 504)
+        backup_started = loop.time()
+        return {"ok": True}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=execute), recorder)
+    try:
+        result = await executor.complete(
+            call(slot(timeout_seconds=30.0), slot("backup", timeout_seconds=120.0)),
+            body(),
+        )
+    finally:
+        await executor.aclose()
+
+    assert result == {"ok": True}
+    # Expected non-None timeout_at calls: [primary outer deadline, primary 2/3 cutoff, fallback outer deadline].
+    assert len(deadlines) == 3
+    primary_deadline, primary_cutoff, fallback_deadline = deadlines
+    assert primary_cutoff < primary_deadline
+    # Without after_attempt pausing the clock, the fallback deadline stays pinned to the
+    # original request deadline (within the synchronous handoff window between attempts)
+    # rather than resetting to a fresh primary timeout or switching to backup.timeout_seconds.
+    handoff_window = max(0.0, backup_started - primary_raised)
+    assert primary_raised - primary_started >= 0.05
+    assert primary_deadline - 1e-6 <= fallback_deadline <= primary_deadline + handoff_window + 1e-6
+
+
+async def test_manual_fallback_skips_worker_thread_while_host_follow_resolves_off_loop(monkeypatch):
+    from plugin.server.model_gateway import execution
+    from plugin.server.infrastructure import host_model_slots
+
+    to_thread_calls = []
+
+    async def record_to_thread(func, *args, **kwargs):
+        to_thread_calls.append(func)
+        return await asyncio.to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(execution, "asyncio", _AsyncioProxy(to_thread=record_to_thread))
+
+    async def execute(model_slot, _request, _observation):
+        if model_slot.model == "primary":
+            raise ModelGatewayError("upstream_timeout", "failure", 504)
+        return {"model": model_slot.model}
+
+    # Manual fallback is already materialized and must not pay for a worker-thread hop.
+    executor = ModelExecutor(Gateway(complete=execute), Recorder())
+    try:
+        assert await executor.complete(call(slot(), slot("backup")), body()) == {"model": "backup"}
+    finally:
+        await executor.aclose()
+    assert to_thread_calls == []
+
+    # Host-follow fallback still resolves host credentials off the event loop.
+    resolved_backup = slot("host-backup")
+    monkeypatch.setattr(host_model_slots, "resolve_host_slot", lambda _slot: resolved_backup)
+    host_backup = ModelSlot.model_validate({
+        "name": "Host assist",
+        "source": "host_follow",
+        "host_api": "agent",
+        "capabilities": ["text", "streaming"],
+    })
+    executor = ModelExecutor(Gateway(complete=execute), Recorder())
+    try:
+        assert await executor.complete(call(slot(), host_backup), body()) == {"model": "host-backup"}
+    finally:
+        await executor.aclose()
+    assert len(to_thread_calls) == 1
 
 
 async def test_stalled_primary_leaves_part_of_the_budget_for_fallback():
