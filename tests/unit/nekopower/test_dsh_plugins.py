@@ -298,13 +298,46 @@ async def test_installed_again_a_plugin_that_was_off_is_on_and_its_new_source_co
     assert profile.confirmed_plugins(dsh.plugin_manager.registry()) == {"good": "2"}
 
 
-async def test_a_plugin_that_keeps_dsh_from_starting_is_switched_off_again(dsh: Dsh) -> None:
-    failed = await dsh.change("install", "breaks-dsh", confirmed=True)
-    assert (failed["state"], failed["error_code"]) == ("failed", "dsh_plugin_breaks_dsh")
-    assert "the composed profile is broken" in failed["error"]
-    assert dsh.bundles() == [] and dsh.listed("breaks-dsh")["enabled"] is False
-    assert (await dsh.change("enable", "breaks-dsh"))["error_code"] == "dsh_plugin_breaks_dsh"
+async def test_a_plugin_that_keeps_dsh_from_starting_is_not_kept(dsh: Dsh) -> None:
+    await dsh.change("install", "good", confirmed=True)
+    # A new one is taken back, and so is another version of one there was.
+    for package in ("breaks-dsh", "good@8"):
+        failed = await dsh.change("install", package, confirmed=True)
+        assert (failed["state"], failed["error_code"]) == ("failed", "dsh_plugin_breaks_dsh")
+        assert "the composed profile is broken" in failed["error"]
+        assert dsh.bundles() == ["good"] and dsh.manifest()["dependencies"] == {"good": "^1.2.3"}
+        assert dsh.listed("good")["installed_version"] == "1.2.3" and dsh.listed("good")["confirmed"] is True
+    # One that is there already is switched off again.
+    await dsh.change("disable", "good")
+    module = dsh.profile / "node_modules" / "good" / "package.json"
+    module.write_text(json.dumps({**json.loads(module.read_text("utf-8")), "version": "8.0.0"}), encoding="utf-8")
+    assert (await dsh.change("enable", "good"))["error_code"] == "dsh_plugin_breaks_dsh"
     assert dsh.bundles() == []
+
+
+async def test_an_install_can_be_taken_back_until_it_stands_and_not_after(
+    dsh: Dsh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager, stopped = dsh.plugin_manager, []
+    check, tidy = manager._check, manager._tidy
+
+    async def pressed_while_it_is_looked_at() -> Any:
+        stopped.append(manager.cancel())
+        return await check()
+
+    await manager._ready_profile()
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_check", pressed_while_it_is_looked_at)
+        assert (await dsh.change("install", "good", confirmed=True))["state"] == "cancelled"
+    assert stopped == [True] and dsh.plugins() == [] and profile.confirmed_plugins(manager.registry()) == {}
+
+    def pressed_after_that() -> None:
+        stopped.append(manager.cancel())
+        tidy()
+
+    monkeypatch.setattr(manager, "_tidy", pressed_after_that)
+    assert (await dsh.change("install", "good", confirmed=True))["state"] == "done"
+    assert stopped == [True, False] and dsh.bundles() == ["good"]
 
 
 async def test_a_dsh_that_does_not_answer_in_time_is_not_taken_for_one_that_would_not_start(
@@ -601,6 +634,21 @@ async def test_what_else_is_in_the_manifest_is_kept(dsh: Dsh) -> None:
     assert (dsh.profile / "package.json").read_text("utf-8").endswith("}\n")
 
 
+async def test_a_dsh_that_gave_no_answer_is_asked_again_after_a_while(dsh: Dsh, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = dsh.plugin_manager
+    await manager._ready_profile()
+    with monkeypatch.context() as patch:
+        patch.setattr(nekopower_settings, "DSH_PLUGIN_CHECK_SECONDS", 0.0)
+        await dsh.change("enable", OFFICIAL, confirmed=True)
+    # Not with every look at the page.
+    await manager.look()
+    assert manager._looking is None and dsh.listed(OFFICIAL)["load"] == "unchecked"
+    monkeypatch.setattr(nekopower_settings, "DSH_PLUGIN_LOOK_AGAIN_SECONDS", 0.0)
+    await manager.look()
+    await manager._looking
+    assert dsh.listed(OFFICIAL)["load"] == "loaded"
+
+
 # ---------------------------------------------------------------------------
 # What is shown
 # ---------------------------------------------------------------------------
@@ -740,6 +788,21 @@ async def test_the_command_adds_what_the_user_allowed_and_only_once(dsh: Dsh, tm
     code, said = await manager.serve_command(here, ["remove", "good"])
     assert code == 0 and [plugin["name"] for plugin in dsh.plugins()] == ["other"]
     assert (await manager.serve_command(here, []))[0] == 1
+
+
+async def test_a_command_confirms_what_it_names_also_when_that_was_there(dsh: Dsh) -> None:
+    """Added by hand before: the user is asked about the command that adds it, and nothing else is confirmed with it."""
+    await dsh.change("install", "good", confirmed=True)
+    await dsh.change("install", "other", confirmed=True)
+    dsh.plugin_manager.registry().unlink()
+
+    dsh.plugin_manager.approve("neko-dsh-plugin add good")
+    assert (await dsh.plugin_manager.serve_command(str(dsh.root()), ["add", "good"]))[0] == 0
+    assert profile.confirmed_plugins(dsh.plugin_manager.registry()) == {"good": "^1.2.3"}
+    # Any other command that names one says nothing of adding it.
+    dsh.plugin_manager.approve("neko-dsh-plugin allow-version other@2.0.0")
+    await dsh.plugin_manager.serve_command(str(dsh.root()), ["allow-version", "other@2.0.0"])
+    assert "other" not in profile.confirmed_plugins(dsh.plugin_manager.registry())
 
 
 async def test_what_was_allowed_does_not_stand_for_ever(dsh: Dsh, monkeypatch: pytest.MonkeyPatch) -> None:

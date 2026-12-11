@@ -941,14 +941,6 @@ class TaskAgentManager(
         """Return the commissions whose sessions are in a runtime right now."""
         return [session.commission_id for session in self._sessions.values() if session.runtime_name == runtime_name]
 
-    def runs_in(self, runtime_name: str) -> list[str]:
-        """Return those of ``sessions_in`` whose session is in a run, or will be without being told anything more."""
-        return [
-            session.commission_id
-            for session in self._sessions.values()
-            if session.runtime_name == runtime_name and not session.idle
-        ]
-
     @property
     def dsh_runtime(self) -> Any:
         """The dsh runtime, if it was created and not ended since."""
@@ -6848,6 +6840,30 @@ class TaskAgentManager(
         session = self._sessions.get(commission_id)
         if session is not None:
             await self._close_session(session)
+
+    async def interrupt_runs_in(self, runtime_name: str, reason: str) -> None:
+        """``interrupt`` the commissions whose session is in a run in a runtime, which is about to be ended.
+
+        Also one that waits for the user's answer to a question asked in the
+        middle of its run (whether it may run a command, say): that run is
+        what the answer would go to. Not those that wait with no run under
+        way, for an answer to what they reported, a time or a task agent
+        they started: they are taken up again when it comes, as after their
+        runtime was idle for long.
+        """
+        for session in list(self._sessions.values()):
+            if session.runtime_name != runtime_name or session.idle:
+                continue
+            # One that cannot be ended keeps neither the others nor the runtime from it.
+            try:
+                commission = await self._ledger.get(session.commission_id)
+                waits_in_run = session.question is not None
+                if commission is not None and (
+                    commission.status == "working" or (commission.status == "waiting_user" and waits_in_run)
+                ):
+                    await self.interrupt(session.commission_id, reason)
+            except Exception:  # noqa: BLE001 - its session is closed with the runtime all the same
+                logger.warning("interrupting commission %s failed", session.commission_id, exc_info=True)
 
     async def abort(self, commission_id: str) -> None:
         """Stop a commission's task agent, and the task agents it started.

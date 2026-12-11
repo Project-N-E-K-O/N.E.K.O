@@ -2163,21 +2163,15 @@ class NekoPowerHost:
     async def _end_dsh_for_its_plugins(self, now: bool) -> bool:
         """End dsh so that its next start has the plugins as they are; returns whether it was ended.
 
-        While a commission is in it, only ``now``: the user asked for that.
+        While a commission is in it, only ``now``: the user asked for that,
+        and those at work in it fail. Told to go on, they do, with all that
+        was said (``TaskAgentManager.interrupt_runs_in``).
         """
-        return await self.task_agents.stop_dsh(clear=self._stop_work_in_dsh if now else None)
 
-    async def _stop_work_in_dsh(self) -> None:
-        """Fail the commissions that are at work in dsh; told to go on, they do, with all that was said.
+        async def clear() -> None:
+            await self.task_agents.interrupt_runs_in(RUNTIME_DSH, "dsh was ended to start it again with other plugins")
 
-        Not those that wait, for an answer of the user, a time or a task agent
-        they started: their sessions are closed as when dsh is idle for long,
-        and taken up again when what they wait for comes.
-        """
-        for commission_id in self.task_agents.runs_in(RUNTIME_DSH):
-            commission = await self.ledger.get(commission_id)
-            if commission is not None and commission.status == "working":
-                await self.task_agents.interrupt(commission_id, "dsh was ended to start it again with other plugins")
+        return await self.task_agents.stop_dsh(clear=clear if now else None)
 
     async def _with_dsh_stopped(self, work: Any) -> None:
         """End dsh and await ``work()``; no commission starts dsh before it is done."""

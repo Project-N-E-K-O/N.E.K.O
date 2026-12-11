@@ -140,11 +140,19 @@ async def test_ending_the_script_tells_the_host_that_it_was_given_up(tmp_path: P
     await wait_until(lambda: bool(host.asked), what="the host being asked")
     if WINDOWS:
         # As a shell whose command is given up ends it with all it started.
-        await asyncio.to_thread(subprocess.run, ["taskkill", "/PID", str(script.pid), "/T", "/F"], capture_output=True)
+        ended = await asyncio.to_thread(
+            subprocess.run, ["taskkill", "/PID", str(script.pid), "/T", "/F"], capture_output=True, timeout=30
+        )
+        assert ended.returncode == 0, ended.stderr
     else:
         script.send_signal(signal.SIGTERM)
-    await asyncio.to_thread(script.communicate)
-    await wait_until(lambda: host.given_up == 1, what="the host being told")
+    try:
+        await asyncio.to_thread(script.communicate, timeout=30)
+        await wait_until(lambda: host.given_up == 1, what="the host being told")
+    finally:
+        # Still there when ending it failed: then the test fails, and does not hang.
+        host.hold.set()
+        script.kill()
 
 
 async def test_the_pass_of_the_commands_is_good_for_nothing_else(host: Host) -> None:
@@ -165,6 +173,27 @@ async def test_the_pass_of_the_commands_is_good_for_nothing_else(host: Host) -> 
         assert await asked(PLUGINS_PATH, host.token) == 401 and await asked(PLUGINS_PATH, "-") == 401
         assert await asked(PLUGINS_PATH, given, Origin="https://evil.test") == 403
         assert host.asked == [("/here", ["list"])]
+
+
+async def test_a_command_whose_dsh_ends_while_it_asks_is_not_carried_out(host: Host) -> None:
+    variables = await host.start()
+    parts = iter([b"/here\n", b"remove\nx"])
+    answered: list[int] = []
+
+    async def receive() -> dict[str, Any]:
+        part = next(parts)
+        if part.startswith(b"remove"):
+            # Its first look at the pass is over by now.
+            host.endpoint.revoke_process_token(host.token)
+        return {"type": "http.request", "body": part, "more_body": not part.startswith(b"remove")}
+
+    async def send(message: dict[str, Any]) -> None:
+        answered.append(message.get("status", 0))
+
+    key = f"Bearer {variables[PLUGINS_PASS_VARIABLE]}".encode()
+    scope = {"type": "http", "method": "POST", "path": PLUGINS_PATH, "headers": [(b"authorization", key)]}
+    await host.endpoint._asgi(scope, receive, send)
+    assert answered[0] == 401 and host.asked == []
 
 
 async def test_without_a_host_that_does_it_the_command_is_told_nothing() -> None:

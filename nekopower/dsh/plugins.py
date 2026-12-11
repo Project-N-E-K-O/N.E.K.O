@@ -75,6 +75,8 @@ _PACKAGE = re.compile(
     r"(?P<name>(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~][a-z0-9._~-]*)(?:@[0-9A-Za-z^~*][0-9A-Za-z.^~*+_-]*)?"
 )
 _NAME_LENGTH = 214  # npm's own limit
+# The pnpm commands that are followed by the packages to add.
+_ADDING_COMMANDS = ("add", "install", "i")
 _RELATIVE = re.compile(r"((?:file|link):)?(\.{1,2}(?:[/\\].*)?)")
 _SKIPPED = re.compile(r'skipping profile bundle ("(?:[^"\\]|\\.)*"): (.*)')
 _LAYER = re.compile(r"# == (.+)")
@@ -110,7 +112,7 @@ class Operation:
     # "running", "done", "failed" or "cancelled".
     state: str = "running"
     # What it is at: "starting", "pnpm" (being fetched), "packages" (dsh and pnpm at work), "checking"
-    # (what dsh loads), "applying" (dsh being ended). It can be stopped in the first three.
+    # (what dsh loads), "applying" (dsh being ended). Adding and removing can be stopped until "applying".
     phase: str = "starting"
     downloaded_bytes: int | None = None
     download_bytes: int | None = None
@@ -131,8 +133,8 @@ class _Loads:
     skipped: dict[str, str] = field(default_factory=dict)
     # Why dsh would not start with them at all.
     broken: str | None = None
-    # False: it gave no answer in time, which says nothing about them.
-    answered: bool = True
+    # When it gave no answer in time (monotonic), which says nothing about them.
+    unanswered_at: float | None = None
 
 
 @dataclass(slots=True)
@@ -378,9 +380,15 @@ class DshPlugins:
 
     async def look(self) -> None:
         """Have dsh say what it loads, behind the caller, when that is not known of the plugins that are on."""
+        from config.nekopower_settings import DSH_PLUGIN_LOOK_AGAIN_SECONDS
+
         state = await asyncio.to_thread(self.state)
-        if not state or self.busy or (self._loads is not None and self._loads.of == state):
+        if not state or self.busy:
             return
+        if self._loads is not None and self._loads.of == state:
+            unanswered_at = self._loads.unanswered_at
+            if unanswered_at is None or time.monotonic() - unanswered_at < DSH_PLUGIN_LOOK_AGAIN_SECONDS:
+                return
         if self._looking is None or self._looking.done():
             self._looking = asyncio.ensure_future(self._look_quietly())
 
@@ -399,7 +407,7 @@ class DshPlugins:
             code, said, complaints = await self._dsh(["--profile", PROFILE, "--dump-config"], within=DSH_PLUGIN_CHECK_SECONDS)
         except (TimeoutError, OSError) as exc:
             logger.warning("dsh did not say what it loads (exc_type=%s)", type(exc).__name__)
-            loads = _Loads(state, answered=False)
+            loads = _Loads(state, unanswered_at=time.monotonic())
         else:
             if code == 0:
                 layers = {name for line in _LAYER.findall(said) for name in re.split(r", patched by |, ", line.strip())}
@@ -534,12 +542,10 @@ class DshPlugins:
             await self._packages(operation, ["add", argument], confirmed=True, target=name)
 
         await self._stoppable(packages())
-        await self._verify(operation, [name])
         await self._apply(operation)
 
     async def _remove(self, operation: Operation, name: str) -> None:
         await self._stoppable(self._packages(operation, ["remove", name], confirmed=False))
-        await self._verify(operation, [])
         await self._apply(operation)
 
     async def _enable(self, operation: Operation, name: str, source: str | None) -> None:
@@ -547,13 +553,21 @@ class DshPlugins:
         # would leave dsh with a plugin nobody confirmed.
         await to_thread_through_cancellation(self._confirm, {name: source})
         await to_thread_through_cancellation(self._switch, name, True)
-        await self._verify(operation, [name])
+        operation.phase = "checking"
+        loads = await self._check()
+        if loads.broken is not None:
+            await to_thread_through_cancellation(self._switch, name, False)
+            await self._check()
+            raise DshPluginError(
+                "dsh_plugin_breaks_dsh", f"dsh does not start with it, so it was switched off again: {loads.broken}"
+            )
         await self._apply(operation)
 
     async def _disable(self, operation: Operation, name: str) -> None:
         # What the user confirmed stays confirmed: it is switched on again without asking.
         await to_thread_through_cancellation(self._switch, name, False)
-        await self._verify(operation, [])
+        operation.phase = "checking"
+        await self._check()
         await self._apply(operation)
 
     async def _restart(self, operation: Operation) -> None:
@@ -562,19 +576,6 @@ class DshPlugins:
             operation.applied = await self._end_dsh(True)
         operation.phase = "checking"
         await self._check()
-
-    async def _verify(self, operation: Operation, added: Sequence[str]) -> None:
-        """See what dsh loads now; a plugin that keeps dsh from starting is switched off again."""
-        operation.phase = "checking"
-        loads = await self._check()
-        if loads.broken is None or not added:
-            return
-        for name in added:
-            await to_thread_through_cancellation(self._switch, name, False)
-        await self._check()
-        raise DshPluginError(
-            "dsh_plugin_breaks_dsh", f"dsh does not start with it, so it was switched off again: {loads.broken}"
-        )
 
     async def _apply(self, operation: Operation) -> None:
         """Have dsh started anew with what is on now, unless a commission is in it: then that waits."""
@@ -648,13 +649,21 @@ class DshPlugins:
             raise DshPluginError("dsh_plugin_profile", f"dsh did not make its profile: {loads.broken or 'it gave no reason'}")
 
     async def _packages(
-        self, operation: Operation, arguments: Sequence[str], *, confirmed: bool, target: str | None = None
+        self,
+        operation: Operation,
+        arguments: Sequence[str],
+        *,
+        confirmed: bool,
+        target: str | None = None,
+        named: Collection[str] = (),
     ) -> str:
         """Run ``dsh plugin`` with a pnpm command and note what came of it; returns what dsh said.
 
         ``target`` is the plugin an install is about, which is then switched
-        on and must be usable. Whatever goes wrong, and when it is cancelled,
-        the list of packages is put back as it was.
+        on and must be usable; ``named`` are those a command asked to add,
+        which the user agreed to though they may have been there already.
+        Whatever goes wrong, also when dsh would not start with what is there
+        now, and when it is cancelled, the packages are put back as they were.
         """
         root = await asyncio.to_thread(self._installation.root)
         tag = await asyncio.to_thread(self._installation.platform)
@@ -669,11 +678,17 @@ class DshPlugins:
         saved = await asyncio.to_thread(self._save)
         try:
             output = await self._try_registries(root, arguments, registries, saved, fetches=fetches)
-            await to_thread_through_cancellation(self._accept, saved, confirmed, target)
+            brought = await to_thread_through_cancellation(self._accept, saved, confirmed, target, named)
+            operation.phase = "checking"
+            loads = await self._check()
+            if loads.broken is not None and brought:
+                raise DshPluginError("dsh_plugin_breaks_dsh", f"dsh does not start with it: {loads.broken}")
         except BaseException:
             await self._undo(root, saved)
             raise
-        await to_thread_through_cancellation(self._tidy)
+        # It stands: nothing takes it back any more.
+        self._part_stopped = True
+        await asyncio.to_thread(self._tidy)
         return output
 
     async def _undo(self, root: Path, saved: _Saved) -> None:
@@ -732,8 +747,11 @@ class DshPlugins:
                 raise failure
             await to_thread_through_cancellation(self._undo_packages, saved)
 
-    def _accept(self, saved: _Saved, confirmed: bool, target: str | None) -> None:
-        """Blocking: look at what an operation installed, and note what the user agreed to with it."""
+    def _accept(self, saved: _Saved, confirmed: bool, target: str | None, named: Collection[str]) -> list[str]:
+        """Blocking: look at what an operation installed, and note what the user agreed to with it.
+
+        Returns the plugins it brought that are on.
+        """
         home = self._installation.home()
         sources = profile.dependencies_of(self._manifest())
         changed = [name for name, source in sources.items() if saved.sources.get(name) != source]
@@ -741,7 +759,8 @@ class DshPlugins:
             if target not in sources:
                 raise DshPluginError("dsh_plugin_failed", f"{target} was not installed")
             self._usable(target)
-            changed = list(dict.fromkeys([*changed, target]))
+            named = [*named, target]
+        changed = list(dict.fromkeys([*changed, *(name for name in named if name in sources)]))
         plugins = {name: sources[name] for name in changed if _bundle_of(profile.installed_manifest(home, name)) is not None}
         for name in plugins:
             self._usable(name)
@@ -751,6 +770,8 @@ class DshPlugins:
             # dsh switches on what it did not have before, and leaves what it had as it was.
             self._switch(target, True)
         self._forget([name for name in saved.sources if name not in sources])
+        enabled = self._manifest()["dsh"]["profile"]["bundles"]
+        return [name for name in plugins if name in enabled]
 
     async def _dsh(
         self,
@@ -832,17 +853,13 @@ class DshPlugins:
         said: list[str] = []
 
         async def work(operation: Operation) -> None:
-            before: set[tuple[Any, ...]] = set()
-
             async def packages() -> None:
                 await self._ready_profile()
-                before.update(plugin[:3] for plugin in await asyncio.to_thread(self.state))
                 anchored = [_anchored(argument, directory) for argument in given]
-                said.append(await self._packages(operation, anchored, confirmed=adds))
+                named = await asyncio.to_thread(_asked_to_add, anchored)
+                said.append(await self._packages(operation, anchored, confirmed=adds, named=named))
 
             await self._stoppable(packages())
-            now = await asyncio.to_thread(self.state)
-            await self._verify(operation, [plugin[0] for plugin in now if plugin[:3] not in before])
             await self._apply(operation)
 
         try:
@@ -921,6 +938,16 @@ def _anchored(argument: str, directory: str) -> str:
     return f"{match[1] or ''}{os.path.abspath(os.path.join(directory, match[2]))}" if match else argument
 
 
+def _asked_to_add(arguments: Sequence[str]) -> list[str]:
+    """Blocking: return the names of the packages a command asks to add, as far as they can be read from it."""
+    words = [argument.removeprefix("link:") for argument in arguments if not argument.startswith("-")]
+    names = []
+    for word in words[1:] if words and words[0].lower() in _ADDING_COMMANDS else ():
+        with contextlib.suppress(DshPluginError):
+            names.append(_parse_package(word)[0])
+    return names
+
+
 def _fetches(arguments: Sequence[str]) -> bool:
     """Blocking: whether a pnpm command needs a registry: not to look or remove, nor for directories, which it links."""
     if arguments[0].lower() in LOCAL_COMMANDS:
@@ -949,7 +976,7 @@ def _load_of(name: str, loads: _Loads | None) -> tuple[str, str | None]:
     ``empty``: dsh takes it, but nothing of it has a part in a dsh that
     serves ACP (a plugin for dsh's own pages, say).
     """
-    if loads is None or not loads.answered:
+    if loads is None or loads.unanswered_at is not None:
         return "unchecked", None
     if loads.broken is not None:
         return "failed", loads.broken

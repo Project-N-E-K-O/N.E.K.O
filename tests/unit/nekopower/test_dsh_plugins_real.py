@@ -177,7 +177,11 @@ class World:
         for item in source.parent.iterdir():
             # 270 MB: linked, not copied.
             if item.is_file():
-                os.link(item, target / item.name)
+                try:
+                    os.link(item, target / item.name)
+                except OSError:
+                    # On another drive.
+                    shutil.copy2(item, target / item.name)
             else:
                 shutil.copytree(item, target / item.name)
         (target / INSTALLED_FILE).write_text("{}", encoding="utf-8")
@@ -199,6 +203,8 @@ class World:
             self.tmp_path, task_agent_model=model_config, decision_llm=FakeDecisionLLM(), plugins_enabled=lambda: False,
             dsh=self.installation,
         )
+        # The one that puts the question to the user and waits, as the app does.
+        self.asks_the_user = self.host.permissions._asker
         self.host.permissions.set_asker(answer)
         return self
 
@@ -369,6 +375,29 @@ async def test_what_is_changed_while_dsh_works_waits_and_the_user_can_have_it_at
     request = world.model.requests[before]
     assert "neko_from_npm" in {tool["function"]["name"] for tool in request["tools"]}
     assert "Work for long" in str(request["messages"])
+
+
+async def test_a_restart_while_dsh_waits_for_the_users_word_leaves_nothing_hanging(world: World) -> None:
+    world.host.permissions.set_asker(world.asks_the_user)
+    call = world.command("echo after-the-restart")
+    world.script = [[sse_tool_call(call[0], call[1], "call_asked"), sse_finish("tool_calls")]]
+    receipt = await world.host.dispatch("Ask me first", lanlan_name="Lan", lang="en")
+    waiting = await wait_status(world.host, receipt.commission_id, "waiting_user", timeout=60)
+    assert "after-the-restart" in str(waiting.question())
+
+    assert (await world.change("restart"))["state"] == "done"
+
+    await wait_status(world.host, receipt.commission_id, "failed")
+    await wait_until(lambda: world.host.task_agents.running == [], what="its session being let go")
+    assert (await world.host.ledger.get(receipt.commission_id)).status == "failed"
+    # Told to go on, it is at work again in its session, and asks again for what it still wants.
+    world.script = [[sse_tool_call(call[0], call[1], "call_again"), sse_finish("tool_calls")]]
+    assert await world.host.tell(receipt.commission_id, "Go on")
+    asked = await wait_status(world.host, receipt.commission_id, "waiting_user", timeout=60)
+    assert asked.question()["id"] != waiting.question()["id"]
+    assert await world.host.answer(receipt.commission_id, "", choice="once") is not None
+    done = await wait_status(world.host, receipt.commission_id, "done", timeout=60)
+    assert done.runtime == "dsh" and "after-the-restart" in str(world.model.requests[-1]["messages"][-1])
 
 
 @pytest.mark.parametrize(("package", "code"), [

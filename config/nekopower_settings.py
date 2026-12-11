@@ -2662,9 +2662,10 @@ or work against the host (``agent-team`` needs the subagent tools the host
 switches off)."""
 
 DSH_PLUGIN_SECONDS = 900.0
-"""How long adding or removing a dsh plugin may take in all, fetching pnpm
-the first time (some 45 MB) included. Then it is stopped and what it had
-changed is put back."""
+"""How long adding or removing a dsh plugin may take, fetching pnpm the first
+time (some 45 MB) and the look at what dsh loads included. Then it is stopped
+and what it had changed is put back. Putting it back
+(``DSH_PLUGIN_REPAIR_SECONDS``) and ending dsh afterwards are not part of it."""
 
 DSH_PLUGIN_CHECK_SECONDS = 30.0
 """How long dsh gets to say which of its plugins it loads
@@ -2674,6 +2675,10 @@ a download reads 270 MB."""
 DSH_PLUGIN_REPAIR_SECONDS = 60.0
 """How long pnpm gets to put the plugins back as they were after one was to
 be replaced and that failed. Then those that are not are switched off."""
+
+DSH_PLUGIN_LOOK_AGAIN_SECONDS = 60.0
+"""How long after dsh gave no answer in time it is asked again, when a page
+shows its plugins."""
 
 DSH_PLUGIN_LOCK_SECONDS = 10.0
 """How long the host waits for dsh to let go of the lock of its profile's

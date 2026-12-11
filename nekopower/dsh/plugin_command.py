@@ -181,11 +181,15 @@ def render_sh() -> str:
             # The address is this computer's own: no proxy is asked, and fetching a plugin may take its time.
             "ask() {",
             "  if command -v curl >/dev/null 2>&1; then",
-            "    exec curl -fsS --noproxy '*' -H \"Authorization: Bearer $pass\" "
-            "-H 'Content-Type: text/plain; charset=utf-8' --data-binary \"$body\" \"$url\"",
+            (
+                "    exec curl -fsS --noproxy '*' -H \"Authorization: Bearer $pass\" "
+                "-H 'Content-Type: text/plain; charset=utf-8' --data-binary \"$body\" \"$url\""
+            ),
             "  elif command -v wget >/dev/null 2>&1; then",
-            "    exec wget -q -O - --no-proxy --tries=1 --timeout=0 --header=\"Authorization: Bearer $pass\" "
-            "--header='Content-Type: text/plain; charset=utf-8' --post-data=\"$body\" \"$url\"",
+            (
+                "    exec wget -q -O - --no-proxy --tries=1 --timeout=0 --header=\"Authorization: Bearer $pass\" "
+                "--header='Content-Type: text/plain; charset=utf-8' --post-data=\"$body\" \"$url\""
+            ),
             "  fi",
             "  say 'neither curl nor wget is there to reach N.E.K.O with.'",
             "  exit 1",

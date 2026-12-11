@@ -637,6 +637,8 @@ class CallbacksMixin:
             )
             if ruled is not None:
                 return ruled
+        from nekopower.dsh.plugin_command import adds_plugin
+
         if self._space is not None and category == "run_command":
             command, cwd = payload.get("command"), payload.get("cwd")
             if (isinstance(command, str) and await self._space.named_in(command)) or (
@@ -657,10 +659,10 @@ class CallbacksMixin:
                 if decision.allow and await self._permissions.forbidden("run_command"):
                     # Forbidden while the question was open.
                     return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
-                return decision.to_json()
+                # One that adds a plugin as well is asked about as that too, below.
+                if not decision.allow or self._confirm_plugins is None or not adds_plugin(str(command or "")):
+                    return decision.to_json()
         if category == "run_command" and self._confirm_plugins is not None:
-            from nekopower.dsh.plugin_command import adds_plugin
-
             command = str(payload.get("command") or "")
             if adds_plugin(command):
                 # A dsh plugin runs inside dsh with all its rights and no

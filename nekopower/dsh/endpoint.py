@@ -419,6 +419,10 @@ class LocalEndpoint:
         body = await _read_body(receive)
         if body is None:
             return
+        if not self._has_plugin_pass(offered):
+            # Its dsh ended while the body came in.
+            await respond_json(send, 401, {"error": "unknown or missing pass"})
+            return
         work = asyncio.ensure_future(self._plugin_command(*parse_request(body)))
         gone = asyncio.ensure_future(_wait_disconnect(receive))
         try:

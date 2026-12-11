@@ -56,7 +56,7 @@ def dump_config():
             print(f"# == {name}\n- id: row")
         elif not installed.exists():
             print(f'dsh: skipping profile bundle {json.dumps(name)}: Error: dsh: cannot resolve it', file=sys.stderr)
-        elif name == "breaks-dsh":
+        elif name == "breaks-dsh" or json.loads(installed.read_text("utf-8")).get("version") == "8.0.0":
             print("dsh: the composed profile is broken", file=sys.stderr)
             return 1
         elif name != "other":  # (which has nothing to add in this profile)
@@ -84,9 +84,9 @@ def add(spec):
         if name not in PACKAGES:
             return fail(f"[ERR_PNPM_FETCH_404] GET {name}: Not Found - 404")
         manifest = {"name": name, **PACKAGES[name]}
-        if wanted == "9":
-            # A version like no other: it has an install script.
-            manifest["version"] = "9.0.0"
+        if wanted in ("8", "9"):
+            # The first keeps dsh from starting, the other has an install script.
+            manifest["version"] = f"{wanted}.0.0"
         source = wanted or f"^{manifest['version']}"
     new = name not in package.setdefault("dependencies", {})
     package["dependencies"][name] = source

@@ -223,14 +223,25 @@ def _begin(root: Path) -> Path:
 
 
 def _unpack(archive: Path, target: Path) -> None:
-    """Blocking: unpack an npm package without the directory everything in it lies in."""
+    """Blocking: unpack the files of an npm package, without the directory everything in it lies in."""
     target.mkdir()
+    root = os.path.realpath(target)
     with tarfile.open(archive, "r:gz") as bundle:
         for member in bundle:
-            inner = PurePosixPath(*PurePosixPath(member.name).parts[1:])
-            if member.isfile() and inner.parts:
-                # The filter refuses a name that leads outside the directory.
-                bundle.extract(member.replace(name=str(inner), deep=False), target, filter="data")
+            inner = PurePosixPath(member.name).parts[1:]
+            if not member.isfile() or not inner:
+                continue
+            # Not ``extract`` with its ``filter``, which Python has since 3.11.4 only.
+            path = os.path.realpath(os.path.join(root, *inner))
+            if os.path.commonpath([root, path]) != root:
+                raise tarfile.TarError(f"{member.name!r} leads outside the package")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            source = bundle.extractfile(member)
+            assert source is not None  # it is a file
+            with source, open(path, "wb") as sink:
+                shutil.copyfileobj(source, sink)
+            if member.mode & stat.S_IXUSR and os.name != "nt":
+                os.chmod(path, 0o755)
 
 
 def _put_in_place(staging: Path, directory: Path) -> None:

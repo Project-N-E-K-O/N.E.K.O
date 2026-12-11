@@ -1319,6 +1319,25 @@ async def test_a_command_that_adds_a_plugin_is_asked_about_every_time_and_what_w
     assert len(installation.plugin_manager.approved) == 2
 
 
+async def test_a_command_that_adds_a_plugin_and_touches_the_space_is_asked_about_as_both(hosts, tmp_path):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    asked, answers = [], iter(["once", "once", "once", "deny", "deny"])
+
+    async def answer(_commission_id, question):
+        asked.append(question.category)
+        return next(answers)
+
+    host.permissions.set_asker(answer)
+    command = {"tool": "pwsh", "category": "run_command", "cwd": str(host.paths.space().root), "workdir": "w",
+               "command": "neko-dsh-plugin add a"}
+    allowed = [(await host.task_agents._cb_permission("c1", command))["allow"] for _ in range(3)]
+    # Both questions answered with yes, the second with no, the first with no.
+    assert allowed == [True, False, False]
+    assert asked == ["space_command", "run_command"] * 2 + ["space_command"]
+    assert installation.plugin_manager.approved == ["neko-dsh-plugin add a"]
+
+
 async def test_commands_that_are_forbidden_add_no_plugin_either(hosts, tmp_path):
     installation = Installation()
     host = _host(hosts, tmp_path, ScriptedLLM(), installation)
@@ -1377,6 +1396,43 @@ async def test_dsh_is_ended_for_its_plugins_at_once_when_free_and_else_when_the_
     assert done.runtime == RUNTIME_DSH and len(host.fake.dsh) == 2
     assert await host.answer(waiting, "the one on drive D")
     assert (await wait_status(host, waiting, "done")).runtime == RUNTIME_DSH
+
+
+async def test_a_restart_fails_each_commission_at_work_also_one_that_waits_for_a_word_in_its_run(
+    hosts, tmp_path, monkeypatch
+):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    installation = Installation()
+    llm = ScriptedLLM([[wait, *_report("ready", "a")], [wait, *_report("ready", "b")]])
+    host = _host(hosts, tmp_path, llm, installation, max_task_agents=4)
+    asking = await _dispatch(host, "sort the photos")
+    await wait_until(lambda: len(llm.requests) == 1, what="the first at work")
+    stubborn = await _dispatch(host, "back up the notes")
+    await wait_until(lambda: len(llm.requests) == 2, what="the second at work")
+    payload = {"tool": "pwsh", "category": "run_command", "command": "dir", "cwd": "w", "workdir": "w"}
+    # (As the driver asks for a session, and gives the question up when the session is closed.)
+    question = asyncio.ensure_future(host.task_agents._cb_permission(asking, payload))
+    await wait_status(host, asking, "waiting_user")
+    interrupt = host.task_agents.interrupt
+
+    async def one_fails(commission_id, reason):
+        if commission_id == stubborn:
+            raise RuntimeError("the ledger is held open")
+        await interrupt(commission_id, reason)
+
+    monkeypatch.setattr(host.task_agents, "interrupt", one_fails)
+    assert await installation.plugin_manager.end_dsh(True) is True
+    # dsh is ended whatever became of each of them.
+    assert host.fake.dsh[0].shut_down
+    question.cancel()
+    await asyncio.wait({question})
+    # The question that was given up does not bring the commission back to work for nobody.
+    assert (await host.ledger.get(asking)).status == "failed"
+    release.set()
 
 
 async def test_what_is_being_added_to_dsh_is_stopped_before_the_host_is_gone(hosts, tmp_path):

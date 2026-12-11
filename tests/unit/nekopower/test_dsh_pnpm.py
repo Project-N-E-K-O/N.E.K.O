@@ -176,17 +176,25 @@ async def test_what_is_left_of_an_earlier_try_is_replaced(tmp_path: Path, regist
     assert _left(tmp_path) == sorted([directory.name, pnpm.REGISTRY_FILE])
 
 
-@pytest.mark.parametrize("below", ["package/../../", "../", "/"])
-async def test_nothing_is_unpacked_outside_its_directory(
+async def test_a_package_that_would_be_unpacked_outside_its_directory_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "root"
+    registries = Registries(monkeypatch, main=_tgz({"evil.txt": b"evil"}, below="package/../../"))
+    with pytest.raises(DshPluginError) as failed:
+        await pnpm.fetch(root, TAG, transport=registries.transport)
+    assert failed.value.code == "dsh_pnpm_download"
+    assert list(tmp_path.rglob("evil.txt")) == [] and _left(root) == []
+
+
+@pytest.mark.parametrize("below", ["../", "/"])
+async def test_the_directory_everything_lies_in_is_left_out_whatever_it_is_called(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, below: str
 ) -> None:
-    registries = Registries(monkeypatch, main=_tgz({"escape/evil.txt": b"evil"}, below=below))
-    with pytest.raises(DshPluginError) as failed:
-        await pnpm.fetch(tmp_path / "root", TAG, transport=registries.transport)
-        # (Where the name leads is inside after all, the program is missing from what was put together.)
-        raise DshPluginError("dsh_pnpm_download", "unpacked inside")
-    assert failed.value.code == "dsh_pnpm_download"
-    assert [path for path in tmp_path.rglob("evil.txt") if pnpm.program_dir(tmp_path / "root") not in path.parents] == []
+    root = tmp_path / "root"
+    registries = Registries(monkeypatch, main=_tgz({"dist/odd.mjs": b"odd"}, below=below))
+    await pnpm.fetch(root, TAG, transport=registries.transport)
+    assert list(tmp_path.rglob("odd.mjs")) == [pnpm.program_dir(root) / "dist" / "odd.mjs"]
 
 
 async def test_a_fetch_that_is_cancelled_leaves_nothing(tmp_path: Path, registries: Registries) -> None:
