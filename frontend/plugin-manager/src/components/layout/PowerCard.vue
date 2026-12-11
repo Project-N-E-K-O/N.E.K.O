@@ -23,7 +23,10 @@ import { getBoard } from '@/api/console'
 import type { BoardCard } from '@/api/console'
 import PopCard from '@/components/console/PopCard.vue'
 import FamiliarAvatar from '@/components/power/colony/FamiliarAvatar.vue'
+import type { Mood } from '@/components/power/colony/canvas/arrange'
 import { narrate } from '@/components/power/colony/canvas/narrate'
+import { moodOf } from '@/components/power/colony/members'
+import { familiarLook } from '@/components/power/powerFormat'
 import { usePowerCardWords } from './powerCardWords'
 
 defineProps<{
@@ -44,10 +47,10 @@ const everyone = ref<BoardCard[]>([])
 const now = computed(() => {
   const all = everyone.value
   if (!all.length) return ''
-  const at = (state: string) => all.filter((each) => each.state === state)
+  const at = (mood: Mood) => all.filter((each) => moodOf(familiarLook(each)) === mood)
   return narrate({
-    waiting: at('waiting_user').map((each) => each.name || t(`power.home.presets.${each.preset}`)),
-    busy: at('working').length, idle: at('idle').length, sleeping: at('asleep').length, total: all.length,
+    waiting: at('waiting').map((each) => each.name || t(`power.home.presets.${each.preset}`)),
+    busy: at('busy').length, idle: at('idle').length, sleeping: at('sleeping').length, total: all.length,
   }, t)
 })
 onMounted(async () => {

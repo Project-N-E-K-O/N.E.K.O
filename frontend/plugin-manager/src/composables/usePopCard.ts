@@ -6,10 +6,14 @@ export function usePopCard() {
   const holder = ref<HTMLElement | null>(null)
   const open = ref(false)
 
-  /** `back`: the keyboard's place goes back to what was pressed, rather than being lost with the card. */
+  /**
+   * `back`: the keyboard's place goes back to what was pressed, rather than being lost with the card; not from
+   * somewhere else it was taken to meanwhile.
+   */
   function close(back: boolean) {
+    const at = document.activeElement
     open.value = false
-    if (back) holder.value?.querySelector<HTMLElement>('[role="switch"], [aria-haspopup="dialog"]')?.focus()
+    if (back && (!at || at === document.body || holder.value?.contains(at))) holder.value?.querySelector<HTMLElement>('[role="switch"], [aria-haspopup="dialog"]')?.focus()
   }
   /** Pressed anywhere else. */
   function away(event: Event) {

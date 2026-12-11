@@ -164,10 +164,29 @@ describe('the switch for all of it, in the titlebar', () => {
     await noCard()
   })
 
+  it('leaves the keyboard where it was taken to while it was switching off', async () => {
+    api.getSwitches.mockResolvedValueOnce(switches(true))
+    const container = await mount()
+    const field = container.appendChild(document.createElement('input'))
+    star().click()
+    await card()
+    let done: (value: unknown) => void = () => {}
+    api.setPower.mockReturnValueOnce(new Promise((resolve) => { done = resolve }))
+    api.getSwitches.mockResolvedValueOnce(switches(false))
+    byTest('power-card-sleep')!.click()
+    field.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    field.focus()
+    done({ success: true })
+    await flush()
+    await noCard()
+    expect(star().getAttribute('aria-checked')).toBe('false')
+    expect(document.activeElement).toBe(field)
+  })
+
   it('says on the card who is at what', async () => {
     api.getSwitches.mockResolvedValue(switches(true))
     api.getBoard.mockResolvedValue({
-      projects: [{ members: [{ state: 'working' }, { state: 'waiting_user', name: '', preset: 'worker' }] }],
+      projects: [{ members: [{ state: 'working' }, { state: 'compacting' }, { state: 'waiting_user', name: '', preset: 'worker' }] }],
       loose: [{ state: 'asleep' }], channels: [{ card: { state: 'idle' } }, { card: null }],
     })
     await mount()
@@ -176,7 +195,7 @@ describe('the switch for all of it, in the titlebar', () => {
     await vi.waitFor(() => expect(byTest('power-card-now')).not.toBeNull())
     const said = byTest('power-card-now')!.textContent!
     expect(said).toContain(power.home.presets.worker)
-    for (const part of ['busy', 'idle', 'sleeping'] as const) expect(said).toContain(power.colony.status[part].replace('{count}', '1'))
+    for (const [part, count] of [['busy', '2'], ['idle', '1'], ['sleeping', '1']] as const) expect(said).toContain(power.colony.status[part].replace('{count}', count))
   })
 
   it('says nothing on the card of who is at what while that cannot be read', async () => {
