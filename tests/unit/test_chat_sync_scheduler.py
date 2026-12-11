@@ -508,6 +508,20 @@ def test_network_error_keeps_transport_backoff_and_its_specific_code(tmp_path):
     assert scheduler.channel_status('role')['pull']['lastError'] == 'chat_sync_network_unavailable'
 
 
+def test_profile_export_error_stays_visible_beside_a_later_selector_outage(tmp_path):
+    scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db', clock=lambda: 1000, uniform=lambda *_: 0)
+    scheduler.claim('role', 'profile', 1, 'session')
+    scheduler.profile_export_error('role', 'character_profile_unsupported_value')
+    scheduler.failure('role', 'profile', 1, 'session', ValueError('chat_sync_network_unavailable'), selector=True)
+    assert scheduler.channel_status('role')['profile'] == {
+        'status': 'error', 'lastSuccessAt': None, 'lastError': 'character_profile_unsupported_value',
+    }
+    assert scheduler.last_error('role') == 'character_profile_unsupported_value'
+    scheduler.selector_received('role', selector_only=True)
+    assert scheduler.channel_status('role')['profile']['lastError'] == 'character_profile_unsupported_value'
+    assert scheduler.last_error('role') == 'character_profile_unsupported_value'
+
+
 @pytest.mark.parametrize('failure_recorded', [False, True])
 def test_retrying_a_failed_model_waits_for_a_new_successful_receipt(tmp_path, failure_recorded):
     path = tmp_path / 'scheduler.db'

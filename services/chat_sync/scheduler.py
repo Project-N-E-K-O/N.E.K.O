@@ -258,7 +258,9 @@ class ChatSyncScheduler:
         """Read independent outcomes without exposing sessions or exception text."""
         with closing(self._connect()) as conn:
             rows = {row['channel']: row for row in conn.execute(
-                'SELECT channel,last_success,COALESCE(selector_error,last_error) AS last_error,retry_at FROM scheduler_tasks WHERE domain=?',
+                # Keep both receipts. Prefer a still-valid profile export failure over a
+                # later selector outage so the UI can ask the user to fix the draft.
+                'SELECT channel,last_success,COALESCE(last_error,selector_error) AS last_error,retry_at FROM scheduler_tasks WHERE domain=?',
                 (domain,),
             )}
         channels = {}
@@ -281,7 +283,7 @@ class ChatSyncScheduler:
         """Expose only the latest fixed error for local progress UI."""
         with closing(self._connect()) as conn:
             # Retired body/marker rows can keep an old error that no pass clears.
-            row = conn.execute("SELECT COALESCE(selector_error,last_error) FROM scheduler_tasks WHERE domain=? AND (selector_error IS NOT NULL OR last_error IS NOT NULL) "
+            row = conn.execute("SELECT COALESCE(last_error,selector_error) FROM scheduler_tasks WHERE domain=? AND (selector_error IS NOT NULL OR last_error IS NOT NULL) "
                                "AND channel NOT IN ('body','deletion','media','long_term_capture') "
                                "ORDER BY last_attempt DESC LIMIT 1", (domain,)).fetchone()
         return row[0] if row else None
