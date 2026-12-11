@@ -5803,6 +5803,17 @@ describe('App', () => {
     expect(offset('right')).toBeGreaterThanOrEqual(0);
   });
 
+  it('puts the typed line on the same centre line as the ball and the round button', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 球、圆钮、小加号都按「减掉外框的描边」摆；打字框和点进去打字的那一块也得这样，不然高一个描边
+    const viaStroke = /bottom:\s*calc\(var\(--compact-down\)(?: \+ [^;]*?)? - var\(--nk-stroke\)\);/;
+    expect(rule('.compact-chat-minimize-ball')).toMatch(viaStroke);
+    expect(rule('.compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle')).toMatch(viaStroke);
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input')).toMatch(viaStroke);
+    expect(rule('.compact-chat-capsule-button')).toMatch(viaStroke);
+  });
+
   it('keeps the top of an overflowing draft clear of the history handle', () => {
     const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
     const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';

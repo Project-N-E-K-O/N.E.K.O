@@ -4641,7 +4641,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: absolute;
   left: 56px;
   right: var(--compact-text-pr, 58px);
-  bottom: var(--compact-down);
+  /* 减掉外框的描边：和球、圆钮、小加号用同一种算法，中线落在同一条线上（不减的话这一行比它们高一个描边） */
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
   height: var(--compact-row);
   padding: 0;
   border: 0;
@@ -4666,7 +4667,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: var(--compact-down);
+  /* 减掉外框的描边：打的字和球、圆钮、小加号的中线在同一条线上 */
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
   width: 100%;
   height: var(--compact-text-h, var(--compact-row));
   min-height: 0;
