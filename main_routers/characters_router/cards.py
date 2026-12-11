@@ -225,6 +225,21 @@ def _is_bound_to_builtin_live2d(catgirl_data: dict, live2d_name: str, live2d_pat
     return not normalized_path.startswith(('/user_live2d/', '/user_live2d_local/'))
 
 
+def _xor_obfuscate(data: bytes, key: bytes) -> bytes:
+    """XOR ``data`` with a repeating ``key``; the same call obfuscates and restores.
+
+    This only keeps users from editing a .nekocfg by accident; it is not
+    encryption. The XOR runs on whole-buffer integers instead of byte by byte:
+    an uploaded card can be up to MAX_UPLOAD_SIZE, and a Python loop over that
+    many bytes takes seconds.
+    """
+    if not data:
+        return b''
+    size = len(data)
+    key_stream = (key * (size // len(key) + 1))[:size]
+    return (int.from_bytes(data, 'big') ^ int.from_bytes(key_stream, 'big')).to_bytes(size, 'big')
+
+
 def _embed_zip_file_in_png(png_data: bytes, zip_path) -> bytes:
     """Read a finished card archive from disk and embed it into the card PNG.
 
@@ -886,15 +901,6 @@ async def export_catgirl_settings_only(name: str):
     # XOR obfuscation key, preventing accidental editing rather than providing secure encryption
     XOR_KEY = b'NEKOCHARA2024'
 
-    def xor_obfuscate(data: bytes, key: bytes) -> bytes:
-        """Simple XOR data obfuscation/restoration (only to prevent accidental edits; not secure encryption).
-
-        Note: this is not real encryption, just simple reversible obfuscation to
-        keep users from accidentally editing the data. Use a proper encryption
-        scheme if real security protection is needed.
-        """
-        return bytes(data[i] ^ key[i % len(key)] for i in range(len(data)))
-
     try:
         _config_manager = get_config_manager()
         characters = await _config_manager.aload_characters()
@@ -928,7 +934,7 @@ async def export_catgirl_settings_only(name: str):
         json_data = json.dumps(chara_json, ensure_ascii=False, indent=2).encode('utf-8')
 
         # Encrypt JSON data
-        encrypted_data = xor_obfuscate(json_data, XOR_KEY)
+        encrypted_data = _xor_obfuscate(json_data, XOR_KEY)
 
         # Build filename
         safe_name = "".join(c for c in name if c.isalnum() or c in (' ', '-', '_', '·', '•') or '\u4e00' <= c <= '\u9fff').strip()
@@ -977,13 +983,6 @@ async def import_character_card(
     # XOR obfuscation key, matching export, to prevent accidental editing
     XOR_KEY = b'NEKOCHARA2024'
 
-    def xor_deobfuscate(data: bytes, key: bytes) -> bytes:
-        """XOR data restoration (the same operation as xor_obfuscate; named for consistency).
-
-        Note: this is not real decryption, just reversal of the simple reversible obfuscation.
-        """
-        return bytes(data[i] ^ key[i % len(key)] for i in range(len(data)))
-
     temp_dir = None
     try:
         # Create a temporary directory
@@ -1008,7 +1007,7 @@ async def import_character_card(
             with open(zip_path, 'rb') as f:
                 encrypted_data = f.read()
             try:
-                decrypted_data = xor_deobfuscate(encrypted_data, XOR_KEY)
+                decrypted_data = await asyncio.to_thread(_xor_obfuscate, encrypted_data, XOR_KEY)
                 character_data = json.loads(decrypted_data.decode('utf-8'))
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 logger.warning(f"[导入角色卡] 解析 .nekocfg 文件失败: {e}")
@@ -1092,7 +1091,7 @@ async def import_character_card(
                 try:
                     with open(character_json_encrypted_path, 'rb') as f:
                         encrypted_data = f.read()
-                    decrypted_data = xor_deobfuscate(encrypted_data, XOR_KEY)
+                    decrypted_data = await asyncio.to_thread(_xor_obfuscate, encrypted_data, XOR_KEY)
                     character_data = json.loads(decrypted_data.decode('utf-8'))
                 except (json.JSONDecodeError, UnicodeDecodeError) as e:
                     logger.warning(f"[导入角色卡] 解析加密 character.json 失败: {e}")
