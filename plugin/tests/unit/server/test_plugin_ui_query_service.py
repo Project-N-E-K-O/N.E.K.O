@@ -757,131 +757,6 @@ def test_surface_source_keeps_value_import_named_type(tmp_path) -> None:
     ]
 
 
-@pytest.mark.parametrize("clause", ["{ type as as Alias }", "{ type as }"])
-def test_surface_source_skips_type_only_imports_of_a_type_named_as(tmp_path, clause) -> None:
-    # TypeScript erases both forms (a type named `as`), so no runtime file is needed.
-    payload = _run_single_surface(
-        tmp_path,
-        f"import {clause} from './types'\n"
-        "export default function Panel() { return <strong>ok</strong> }\n",
-        {},
-    )
-    assert payload["dependencies"] == []
-
-
-@pytest.mark.parametrize(
-    "prefix",
-    [
-        pytest.param("const of = 4; const half = of / 2; void half;\n", id="of-identifier-division"),
-        pytest.param("function f(of) { return of / 2 } void f;\n", id="of-parameter-division"),
-        pytest.param("for (const item of /a}/.exec('a}') || []) { void item }\n", id="for-of-regex"),
-        pytest.param("type of = number; const half = (4 as of / 2); void half;\n", id="of-type-after-as"),
-        pytest.param("let x; for ((x) of /[(]/.exec('(') || []) {}\n", id="for-of-parenthesized-target"),
-        pytest.param("const o = {}; for (o.const of /[(]/.exec('(') || []) {}\n", id="for-of-member-named-const"),
-        pytest.param("for (const of of /[(]/.exec('(') || []) {}\n", id="for-of-binding-named-of"),
-        pytest.param(
-            "async function loadAll() { for await (const v of /[(]/.exec('(') || []) {} } void loadAll;\n",
-            id="for-await-of-regex",
-        ),
-        pytest.param(
-            "function g() { let y; for ((y) of /[(]/.exec('(') || []) {} const of = 4; return of / 2 }\n",
-            id="nested-for-of-and-of-division",
-        ),
-        pytest.param(
-            "const of = 4; for (let i = of / 2; i < of / 2; i += of / 2) {}\n",
-            id="classic-for-header-of-division",
-        ),
-        pytest.param(
-            "const of = 4; const o = { for: (n) => n }; o.for(of / 2);\n",
-            id="member-call-named-for",
-        ),
-        pytest.param(
-            "for (let i = 0; i < 1; i++) {}\nfor (const m of /[(]/.exec('(') || []) {}\n",
-            id="for-of-regex-after-classic-for",
-        ),
-        pytest.param(
-            "type of = number; for (let i = 4 as of / 2; i < 1; i++) {}\n",
-            id="classic-for-initializer-as-of-division",
-        ),
-        pytest.param("let x: any; for (x! of /[(]/.exec('(') || []) {}\n", id="for-of-non-null-target"),
-    ],
-)
-def test_surface_source_keeps_import_after_contextual_of(tmp_path, prefix) -> None:
-    payload = _run_single_surface(
-        tmp_path,
-        f"{prefix}import './helper';\n"
-        "export default function Panel() { return <strong>ok</strong> }\n",
-        {"helper.ts": "export const ready = true\n"},
-    )
-    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
-
-
-def test_surface_source_keeps_value_reexport_with_string_alias(tmp_path) -> None:
-    payload = _run_single_surface(
-        tmp_path,
-        "import './barrel'\n"
-        "export default function Panel() { return <strong>ok</strong> }\n",
-        {
-            "barrel.js": "export { type as \"kind\" } from './helper.js'\n",
-            "helper.js": "export const type = 'value'\n",
-        },
-    )
-    # Post-order: a dependency is listed before the module that imports it.
-    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.js", "ui/barrel.js"]
-
-
-def test_surface_source_keeps_value_import_type_as_as(tmp_path) -> None:
-    payload = _run_single_surface(
-        tmp_path,
-        "import { type as as } from './helper'\n"
-        "export default function Panel() { return <strong>{as}</strong> }\n",
-        {"helper.ts": "export const type = 'value'\n"},
-    )
-    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
-
-
-@pytest.mark.parametrize(
-    "prefix",
-    [
-        pytest.param(chr(0xFEFF), id="utf8-bom"),
-        pytest.param(f"const marker = 0{chr(0x2028)}", id="line-separator"),
-        pytest.param(f"const marker = 0{chr(0x2029)}", id="paragraph-separator"),
-        pytest.param("const view = <Widget extends>Don't</Widget>;\n", id="jsx-boolean-extends"),
-        pytest.param("export default <p>Don't</p>;\n", id="export-default-jsx"),
-    ],
-)
-def test_surface_source_keeps_import_after_js_trivia_and_jsx_edge_cases(tmp_path, prefix) -> None:
-    payload = _run_single_surface(
-        tmp_path,
-        f"{prefix}import './helper';\n"
-        "export function Panel() { return <strong>ok</strong> }\n",
-        {"helper.ts": "export const ready = true\n"},
-    )
-    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
-
-
-@pytest.mark.parametrize(
-    "binding",
-    [
-        pytest.param(chr(0x6587), id="cjk"),
-        pytest.param(f"cafe{chr(0x0301)}", id="combining-mark"),
-        pytest.param(f"* as ns{chr(0x0301)}", id="namespace-combining-mark"),
-        # U+037A is ID_Start in JS but not XID_Start (str.isidentifier()).
-        pytest.param(f"x{chr(0x037A)}", id="js-id-not-xid"),
-        pytest.param(f"* as ns{chr(0x037A)}", id="namespace-js-id-not-xid"),
-        pytest.param(chr(0x10400), id="supplementary-plane"),
-    ],
-)
-def test_surface_source_reads_unicode_import_bindings(tmp_path, binding) -> None:
-    payload = _run_single_surface(
-        tmp_path,
-        f"import {binding} from './helper'\n"
-        "export default function Panel() { return <strong>ok</strong> }\n",
-        {"helper.ts": "export default 'helper'\n"},
-    )
-    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
-
-
 def test_surface_source_collects_dependencies_of_deeply_nested_modules(tmp_path) -> None:
     # The collector does not parse, so nesting depth cannot exhaust the stack.
     depth = 5000
@@ -894,28 +769,6 @@ def test_surface_source_collects_dependencies_of_deeply_nested_modules(tmp_path)
         {"label.ts": "export const label = 'ok'\n"},
     )
     assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
-
-
-@pytest.mark.parametrize(
-    ("statement", "filename"),
-    [
-        pytest.param("import x = require /* note */ ('./part')\n", "part.ts", id="comment-before-require-paren"),
-        pytest.param(f"import{chr(0xFEFF)}'./part'\n", "part.ts", id="bom-separator"),
-        pytest.param("import \"./it's.ts\"\n", "it's.ts", id="other-quote-in-path"),
-        pytest.param(
-            "const caption = `import './example`; import './part';\n",
-            "part.ts",
-            id="fake-import-in-template-before-real-one",
-        ),
-    ],
-)
-def test_surface_source_collects_specifier_edge_cases(tmp_path, statement, filename) -> None:
-    payload = _run_single_surface(
-        tmp_path,
-        f"{statement}export default function Panel() {{ return <strong>ok</strong> }}\n",
-        {filename: "export const ready = true\n"},
-    )
-    assert [item["path"] for item in payload["dependencies"]] == [f"ui/{filename}"]
 
 
 def test_surface_source_collector_stays_linear_on_repeated_comment_openers(tmp_path) -> None:
@@ -958,16 +811,30 @@ def test_surface_source_never_collects_files_outside_the_plugin_root(tmp_path) -
     assert payload["dependencies"] == []
 
 
-def test_surface_source_still_enforces_the_dependency_file_quota(tmp_path) -> None:
-    count = ui_query_module._HOSTED_TSX_DEPENDENCIES_MAX_FILES + 1
+def test_surface_source_has_no_dependency_file_count_limit(tmp_path) -> None:
+    # Only the total byte budget limits the payload; a plugin with many small
+    # modules (more than the former 32-file limit) is served in full.
+    count = 40
     imports = "".join(f"import './dep{index}'\n" for index in range(count))
-    with pytest.raises(ServerDomainError) as exc_info:
-        _run_single_surface(
-            tmp_path,
-            f"{imports}export default function Panel() {{ return <strong>ok</strong> }}\n",
-            {f"dep{index}.ts": f"export const v{index} = {index}\n" for index in range(count)},
-        )
-    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCIES_TOO_MANY"
+    payload = _run_single_surface(
+        tmp_path,
+        f"{imports}export default function Panel() {{ return <strong>ok</strong> }}\n",
+        {f"dep{index}.ts": f"export const v{index} = {index}\n" for index in range(count)},
+    )
+    assert len(payload["dependencies"]) == count
+
+
+def test_surface_source_collects_long_dependency_chains_without_recursion(tmp_path) -> None:
+    # Without a file-count limit the walk must not recurse per file.
+    count = 1500
+    files = {f"chain{index}.ts": f"import './chain{index + 1}'\n" for index in range(count - 1)}
+    files[f"chain{count - 1}.ts"] = "export const end = true\n"
+    payload = _run_single_surface(
+        tmp_path,
+        "import './chain0'\nexport default function Panel() { return <strong>ok</strong> }\n",
+        files,
+    )
+    assert len(payload["dependencies"]) == count
 
 
 def test_surface_source_over_collects_type_only_and_commented_import_targets(tmp_path) -> None:

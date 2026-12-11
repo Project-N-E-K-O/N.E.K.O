@@ -11,7 +11,7 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 | 位置 | 用途 | 做法 |
 |---|---|---|
 | `frontend/plugin-manager/src/components/plugin/hosted/hostedTsxModule.mjs` | 浏览器运行时（`tsxRuntime.ts` 调 `compileHostedTsxBundle`）和离线检查脚本（`scripts/check-hosted-tsx.mjs`）共用 | 用 Sucrase 自带解析器（`sucrase/dist/parser`）的 token 流分析每个模块：真实的静态 `import` / `export … from`、是否纯类型、导出契约、保留名；再逐模块调 `sucrase`（`.tsx`/`.jsx` 开 `typescript` + `jsx` + `imports`，`.ts`/`.js` 开 `typescript` + `imports`）编译成 CJS 工厂并经 `__require` 链接。缺文件、循环依赖、语法错误、契约违规都在这里报，带 `文件:行:列` |
-| `plugin/server/application/plugins/ui_query_service.py` 的 `_hosted_relative_specifier_candidates` / `_load_hosted_tsx_dependencies_sync` | 后端 `/plugin/{id}/hosted-ui/source` 端点决定随入口一起发哪些文件 | 不解析 JS/TSX：线性扫描 `from` / `import` / `require (` 后面（中间可隔空白、U+FEFF 和注释）的 `./`、`../` 字符串，按开头的引号读到同一种引号为止，注释和字符串里的也收；每段注释只扫一次，候选字符串不推进扫描位置，所以同一行里假的 `import '…` 吞不掉后面真的 import。解析不到的文件、读不出来（I/O 或非 UTF-8）的候选文件都跳过，已收过的文件（含入口自己）不再重复收。只保留安全约束：必须落在 `plugin_root` 内、32 个文件 / 512 KiB 配额 |
+| `plugin/server/application/plugins/ui_query_service.py` 的 `_hosted_relative_specifier_candidates` / `_load_hosted_tsx_dependencies_sync` | 后端 `/plugin/{id}/hosted-ui/source` 端点决定随入口一起发哪些文件 | 不解析 JS/TSX：线性扫描 `from` / `import` 后面（中间可隔空白和注释）或 `require(` 里面的 `./`、`../` 引号字符串，注释和字符串里的也收；每段注释只扫一次，插件内容放大不出平方级耗时。解析不到的文件、读不出来（I/O 或非 UTF-8）的候选文件都跳过，已收过的文件（含入口自己）不再重复收；遍历用显式栈，不随文件数递归。只保留安全约束：必须落在 `plugin_root` 内、依赖总字节 4 MiB（不限文件数） |
 
 支持的模块形态：同插件相对模块（`.tsx`/`.ts`/`.jsx`/`.js`）与 `@neko/plugin-ui`（`neko:ui`）；支持 `export const/let/var`（含 CJS 实时绑定）、`export function` / `async function` / generator、`export class` / `abstract class`、`export enum` / `const enum`、`export { … }` 列表、同插件相对路径 `export … from` / `export * from`、只含类型的声明，以及入口文件的 `export default`。
 
@@ -32,10 +32,24 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 - 只含类型的导入/重导出不进运行时依赖图：`import type …`、`import { type Foo }`、`export type …`、`export { type Foo } from './x'`。单项是否纯类型看 Sucrase 给 token 打的类型标记（它按 TypeScript 的规则处理 `{ type as as Alias }` 这类写法）；语句级的 `import type` / `export type` 在 token 上没有标记，要按语法判断，注意 `import type from './x'` 和 `import type, { a } from './x'` 导入的是名字叫 `type` 的**值**。
 - 空的 `import {} from './x'`、`export {} from './x'` 和裸的 `import './x'` 要进依赖图并保留副作用执行（Sucrase 会删掉空的具名导入，所以编译前改写成 `import './x'`）。
 - 后端发来的多余文件不会被分析或编译；只有从入口沿真实导入能到达的模块才进链接图。
-- 后端不再返回 `PLUGIN_UI_DEPENDENCY_NOT_FOUND`（404）、`PLUGIN_UI_DEPENDENCY_CYCLE`（400）、`PLUGIN_UI_DEPENDENCY_TOO_DEEP`（400）。对应情况由前端报：`Missing hosted TSX dependency: ./x (from ui/panel.tsx:3:22); …`、`Circular hosted TSX dependency: a -> b -> a (closed by the import at b:2:40)`、`Hosted TSX module … is nested too deeply to scan`。安全相关的 `PLUGIN_UI_DEPENDENCIES_TOO_MANY` / `_TOO_LARGE` 仍由后端返回。
+- 后端不再返回 `PLUGIN_UI_DEPENDENCY_NOT_FOUND`（404）、`PLUGIN_UI_DEPENDENCY_CYCLE`（400）、`PLUGIN_UI_DEPENDENCY_TOO_DEEP`（400）。对应情况由前端报：`Missing hosted TSX dependency: ./x (from ui/panel.tsx:3:22); …`、`Circular hosted TSX dependency: a -> b -> a (closed by the import at b:2:40)`、`Hosted TSX module … is nested too deeply to scan`。文件数上限和 `PLUGIN_UI_DEPENDENCIES_TOO_MANY` 已删除；防止读爆内存的 `PLUGIN_UI_DEPENDENCIES_TOO_LARGE` 仍由后端返回，阈值是依赖总字节 4 MiB（`_HOSTED_TSX_DEPENDENCIES_MAX_BYTES`，入口自身不计）。
 - 前端链接器在每个模块的工厂开头，按源码顺序先 `require` 该模块的静态运行时相对依赖，再执行模块体，对齐 ESM 的「依赖先执行」语义（Sucrase 自己会把 `require` 留在原 `import` 位置）。纯类型导入不在解析表里，不会被执行。
 - 工厂签名是 `function(exports, require, module)`，Sucrase 的输出直接引用这几个名字。插件顶层的同名运行时绑定在编译前统一拒绝（三个名字一视同仁），判断用 Sucrase 给每个标识符标的作用域角色（`isTopLevelDeclaration`）；函数内部、对象属性、类型名不受影响。
 - `check-hosted-tsx` 冒烟编译之后，会用 `vm.Script` 把链接好的最终脚本按经典 `<script>` 只解析、不执行，`import.meta`、顶层 `await` 这类只在模块里合法的写法会在这里被拦下。
+
+支持边界：下面这些写法**不支持，也不做专门检测**。遇到时的表现是依赖没被收集或没被识别，面板报 `Missing hosted TSX dependency` 或在运行时出错；请改成右边的常规写法，不要为它们加识别代码。
+
+| 写法 | 改成 |
+|---|---|
+| `import` / `from` 与路径字符串之间夹 U+FEFF 等非常规空白；`require` 与 `(` 之间夹注释 | 正常空格，`require('./x')` |
+| 路径里含引号或反斜杠转义（`import "./it's.ts"`、`'./a\'b'`） | 文件名不用引号和反斜杠 |
+| 用 `\u` 转义拼出 `require` / `exports` / `module` 作为顶层名字（`const m\u006fdule`） | 不要用这三个名字 |
+| 模块顶层块里用 `var` 声明这三个名字（`if (x) { var require = 0 }`、`for (var module of …)`） | 换别的名字，或改用 `let` / `const` |
+| 默认导入名叫 `from`（`import from, { type T } from './x'`） | 换一个绑定名 |
+| `import type {} from './x'` / `export type {} from './x'` | 删掉这行 |
+| `export const a = 1` 不加分号，下一行以 `expr, [ … ]` 开头 | 语句末尾加分号 |
+| `export import X = require('./x')` / `export import A = B.C` | 先 `import`，再 `export { X }` |
+| 空模块名 `import ''` | 删掉 |
 
 相关验证命令（Python 单测在 PR 上由 `plugin-tests.yml` 自动跑；`frontend/plugin-manager` 的前四条在 `unit-tests.yml` 中仅于合入 `main` 后及 `workflow_dispatch` 运行，PR 阶段改到时须在本地跑齐，Playwright hosted e2e 亦按需本地补跑）。
 

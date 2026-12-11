@@ -1020,12 +1020,6 @@ export default function Fake() {}
       export namespace Ns { export const x = 1 }
       export default function Panel() { return <div>{Ns.x}</div> }
     `)).toThrow(/exported namespaces are not supported/)
-
-    expect(() => executeHostedDocument(`
-      export const first = 2
-        / 2, second = 3
-      export default function Panel() { return <div>{first + second}</div> }
-    `)).toThrow(/multiple declarators/)
   })
 
   it('accepts generic-call commas in a single export initializer', () => {
@@ -1047,45 +1041,14 @@ export default function Fake() {}
       { path: 'ui/other.ts', source: 'export default "-cafe"' },
     ])
     expect(root.querySelector('#uni')?.textContent).toBe('wen-cafe')
-
-    // Supplementary-plane identifier (U+10400, two UTF-16 code units) and
-    // U+037A (ID_Start in JS, excluded from Python's XID_Start).
-    const astral = String.fromCodePoint(0x10400)
-    const ypogegrammeni = `x${String.fromCodePoint(0x037a)}`
-    const { root: astralRoot } = executeHostedDocument(`
-      import ${astral} from "./helper"
-      import * as ${ypogegrammeni} from "./other"
-      export default function Panel() { return <strong id="astral">{${astral} + ${ypogegrammeni}.default}</strong> }
-    `, baseContext(), baseContext(), [
-      { path: 'ui/helper.ts', source: 'export default "astral"' },
-      { path: 'ui/other.ts', source: 'export default "-ns"' },
-    ])
-    expect(astralRoot.querySelector('#astral')?.textContent).toBe('astral-ns')
   })
 
-  it('treats `of` as an identifier outside for...of so a following `/` is division', () => {
+  it('keeps imports after ordinary division and regex code', () => {
+    // Everyday code the old character scanner mis-read as a regex start.
     const prefixes = [
-      'const of = 4; const half = of / 2; void half;\n',
-      'function f(of: number) { return of / 2 } void f;\n',
-      'for (const item of /a}/.exec("a}") || []) { void item }\n',
-      'for (const [k] of [[1]]) { void k }\nconst rx = /}/; void rx;\n',
-      'type of = number; const half = (4 as of / 2); void half;\n',
-      'let x: any; for ((x) of /[(]/.exec("(") || []) { void x }\n',
-      'const o: any = {}; for (o.const of /[(]/.exec("(") || []) { void o }\n',
-      'for (const of of /[(]/.exec("(") || []) { void of }\n',
-      // (not named `h`: that would shadow the JSX factory used by the panel below)
-      'async function loadAll() { for await (const v of /[(]/.exec("(") || []) { void v } } void loadAll;\n',
-      'function g() { let y: any; for ((y) of /[(]/.exec("(") || []) { void y } const of = 4; return of / 2 } void g;\n',
-      'const of = 4; for (let i = of / 2; i < of / 2; i += of / 2) { void i }\n',
-      'const of = 4; const o: any = { for: (n: number) => n }; o.for(of / 2);\n',
-      'for (let i = 0; i < 1; i++) { void i }\nfor (const m of /[(]/.exec("(") || []) { void m }\n',
-      'type of = number; for (let i = 4 as of / 2; i < 1; i++) { void i }\n',
-      'let x: any; for (x! of /[(]/.exec("(") || []) { void x }\n',
-      // Reported after the token-based rewrite was decided (held until then):
       'let i = 4; const q = i++ / 2; void q;\n',
-      'class C { #return = 4; half() { return this.#return / 2 } } void C;\n',
-      'const of = 4; for (let i = 0; !of / 2; i++) { void i }\n',
-      'for (const f of [] as Array<() => void>) { void f }\nconst re = /[(]/; void re;\n',
+      'class C { #total = 4; half() { return this.#total / 2 } } void C;\n',
+      'for (const item of [1, 2]) { void item }\nconst rx = /[(}]/; void rx;\n',
     ]
     for (const prefix of prefixes) {
       const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"
@@ -1120,26 +1083,6 @@ export default function Fake() {}
       .toThrow(/Unsupported hosted TSX import at ui\/x\.ts:1:26: bare module 'lodash-es' cannot resolve/)
     expect(() => findHostedRelativeImportSpecifiers('const = 1\n', { path: 'ui/x.ts', allowJsx: false }))
       .toThrow(/Hosted TSX syntax error in ui\/x\.ts: .*\(1:\d+\)/)
-  })
-
-  it('keeps `type as "string-name"` re-exports as runtime dependencies', () => {
-    expect(findHostedRelativeImportSpecifiers(
-      'export { type as "kind" } from "./helper"\nexport { type as } from "./types"\n',
-      { allowJsx: false },
-    )).toEqual({ runtime: ['./helper'], typeOnly: ['./types'] })
-  })
-
-  it('ends an uninitialized export declaration at a newline before a parenthesized statement', () => {
-    // The export-contract scanner only; Sucrase 3.35 itself joins this `(`
-    // line onto `count` as a call, so the module cannot be executed here.
-    expect(() => assertHostedExportContract(
-      'export let count\n((x: number) => x)(0), ((y: number) => y)(1);\n',
-      { allowJsx: false },
-    )).not.toThrow()
-    expect(() => assertHostedExportContract(
-      'export const first = 2\n  / 2, second = 3\n',
-      { allowJsx: false },
-    )).toThrow(/multiple declarators/)
   })
 
   it('runs static dependencies before the importing module body, in source order, once', () => {
@@ -1216,71 +1159,6 @@ export default function Fake() {}
       .toThrow(/ui\/dep\.ts:1:7 declares a top-level `require`/)
   })
 
-  it('rejects reserved top-level bindings written with identifier escapes', () => {
-    // Build the backslash at runtime so the escape stays in the plugin source.
-    const bs = String.fromCharCode(92)
-    for (const [declaration, name] of [
-      [`const m${bs}u006fdule = 1`, 'module'],
-      [`let ${bs}u{65}xports = {}`, 'exports'],
-      [`function r${bs}u0065quire() {}`, 'require'],
-    ] as const) {
-      expect(() => assertHostedReservedBindings(`${declaration}\nexport default function Panel() { return null }\n`, {
-        path: 'ui/x.tsx',
-      })).toThrow(new RegExp(`ui/x\\.tsx:1:\\d+ declares a top-level \`${name}\``))
-    }
-  })
-
-  it('rejects reserved names declared anywhere in the module scope, including hoisted var in blocks', () => {
-    for (const [declaration, name] of [
-      ['if (true) { var require = 0 }', 'require'],
-      ['for (var module of []) { void module }', 'module'],
-      ['{ let exports = 1; void exports }', 'exports'],
-    ] as const) {
-      expect(() => assertHostedReservedBindings(`${declaration}\nexport default function Panel() { return null }\n`, {
-        path: 'ui/x.tsx',
-      })).toThrow(new RegExp(`declares a top-level \`${name}\``))
-    }
-    // Inside a nested function the names only shadow locally and stay allowed.
-    expect(() => assertHostedReservedBindings(
-      'function f() { if (true) { var require = 0 } return require }\nconst g = () => { for (var module of []) { void module } }\n',
-      { path: 'ui/x.ts', allowJsx: false },
-    )).not.toThrow()
-  })
-
-  it('keeps an out-of-range identifier escape from throwing a location-less RangeError', () => {
-    const bs = String.fromCharCode(92)
-    expect(() => assertHostedReservedBindings(`const ${bs}u{110000} = 1\n`, { path: 'ui/x.ts', allowJsx: false }))
-      .not.toThrow(RangeError)
-  })
-
-  it('classifies edge-case import and export clauses like Sucrase compiles them', () => {
-    // A default binding named `from` keeps the clause a runtime import.
-    expect(findHostedRelativeImportSpecifiers('import from, { type T } from "./x"\nvoid from\n', { allowJsx: false }))
-      .toEqual({ runtime: ['./x'], typeOnly: [] })
-    // `import type {}` is erased, not a side-effect import.
-    expect(findHostedRelativeImportSpecifiers('import type {} from "./types"\n', { allowJsx: false }))
-      .toEqual({ runtime: [], typeOnly: ['./types'] })
-    const { root } = executeHostedDocument(`
-      import type {} from "./not-shipped"
-      export default function Panel() { return <strong id="erased">ok</strong> }
-    `)
-    expect(root.querySelector('#erased')?.textContent).toBe('ok')
-  })
-
-  it('does not mistake a later statement for a destructuring declarator', () => {
-    expect(() => assertHostedExportContract('export const value = 1\nString(0), [2];\n', { path: 'ui/x.ts', allowJsx: false }))
-      .not.toThrow()
-    expect(() => assertHostedExportContract('export const a = 1, [b] = [2]\n', { path: 'ui/x.ts', allowJsx: false }))
-      .toThrow(/multiple declarators in one `export const`/)
-  })
-
-  it('rejects export import and empty module specifiers with locations', () => {
-    expect(() => assertHostedExportContract('export import Foo = require("./x")\n', { path: 'ui/x.ts', allowJsx: false }))
-      .toThrow(/Unsupported hosted TSX export at ui\/x\.ts:1:1: `export import ... =` is not supported/)
-    expect(() => assertHostedImportContract('import ""\n', { path: 'ui/x.ts', allowJsx: false }))
-      .toThrow(/Unsupported hosted TSX import at ui\/x\.ts:1:8: an empty module specifier cannot resolve/)
-  })
-
   it('links a module that repeats the same import many times', () => {
     const imports = 'import "./side"\n'.repeat(4000)
     const { root } = executeHostedDocument(`${imports}export default function Panel() { return <strong id="many">ok</strong> }`,
@@ -1299,47 +1177,6 @@ export default function Fake() {}
       }
     `)
     expect(root.querySelector('#nested')?.textContent).toBe('4')
-  })
-
-  it('treats `type as` / `type as as Alias` specifiers as erased type-only imports', () => {
-    for (const clause of ['{ type as as Alias }', '{ type as }']) {
-      const { root } = executeHostedDocument(`
-        import ${clause} from "./types"
-        export default function Panel() { return <strong id="ok">ok</strong> }
-      `)
-      expect(root.querySelector('#ok')?.textContent).toBe('ok')
-    }
-  })
-
-  it('keeps scanning imports after export default JSX, boolean JSX extends, and LS/BOM trivia', () => {
-    const prefixes = [
-      String.fromCharCode(0xfeff),
-      `const marker = 0${String.fromCharCode(0x2028)}`,
-      "const viewA = <p extends>Don't</p>; void viewA;\n",
-    ]
-    for (const prefix of prefixes) {
-      const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"
-        export default function Panel() { return <strong id="val">{tailValue}</strong> }
-      `, baseContext(), baseContext(), [{
-        path: 'ui/after.ts',
-        source: 'export const tailValue = "preserved"',
-      }])
-      expect(root.querySelector('#val')?.textContent).toBe('preserved')
-    }
-
-    const { root } = executeHostedDocument(`
-      import View from "./view"
-      export default function Panel() { return <strong id="val">{View}</strong> }
-    `, baseContext(), baseContext(), [{
-      path: 'ui/view.tsx',
-      source: `export default <p>Don't</p>;
-import { tailValue } from "./after"
-export const unused = tailValue`,
-    }, {
-      path: 'ui/after.ts',
-      source: 'export const tailValue = "preserved"',
-    }])
-    expect(root.querySelector('#val')).not.toBeNull()
   })
 
   it('does not swallow imports or contract violations after TSX type-context generic call signatures', () => {

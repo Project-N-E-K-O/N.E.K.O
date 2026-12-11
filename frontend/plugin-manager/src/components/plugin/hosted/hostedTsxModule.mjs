@@ -33,7 +33,7 @@ import { transform as sucraseTransform } from 'sucrase'
 // imports that Node cannot load). Not a public API: `sucrase` is pinned to a
 // patch range in package.json, and the tests below exercise every field used.
 import { parse as sucraseParse } from 'sucrase/dist/parser/index.js'
-import { isDeclaration, isTopLevelDeclaration } from 'sucrase/dist/parser/tokenizer/index.js'
+import { isTopLevelDeclaration } from 'sucrase/dist/parser/tokenizer/index.js'
 import { TokenType as tt } from 'sucrase/dist/parser/tokenizer/types.js'
 
 const HOSTED_CODE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js']
@@ -95,22 +95,6 @@ function tokenText(source, token) {
   return token ? source.slice(token.start, token.end) : ''
 }
 
-// Identifier name as JS sees it: `m\u006fdule` and `m\u{6f}dule` both declare
-// `module`, so escapes are decoded before comparing against reserved names.
-const IDENTIFIER_ESCAPE_RE = /\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})/g
-
-function identifierName(source, token) {
-  const raw = tokenText(source, token)
-  if (!raw.includes('\\')) return raw
-  return raw.replace(IDENTIFIER_ESCAPE_RE, (match, braced, fourDigits) => {
-    const codePoint = Number.parseInt(braced || fourDigits, 16)
-    // An out-of-range escape cannot name `require` / `exports` / `module`; keep
-    // the raw text rather than letting String.fromCodePoint throw a RangeError
-    // without a source location.
-    return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match
-  })
-}
-
 function isNameToken(source, token, value) {
   return Boolean(token) && token.type === tt.name && tokenText(source, token) === value
 }
@@ -121,10 +105,9 @@ function readStringToken(source, token) {
   return source.slice(token.start + 1, token.end - 1).replace(/\\(.)/g, '$1')
 }
 
-function parseHostedModule(source, path, allowJsx) {
+function parseHostedModuleTokens(source, path, allowJsx) {
   try {
-    const { tokens, scopes } = sucraseParse(source, allowJsx, true, false)
-    return { tokens, scopes }
+    return sucraseParse(source, allowJsx, true, false).tokens
   } catch (error) {
     if (isStackOverflowError(error)) {
       throw new Error(
@@ -217,9 +200,8 @@ function readImportStatement(source, tokens, index) {
   for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
     const token = tokens[cursor]
     if (token.type === tt.string) {
+      const emptyNamed = Boolean(list?.empty) && !hasBinding
       const typeOnly = statementTypeOnly || (Boolean(list?.allTypeOnly) && !hasBinding)
-      // `import type {} from './x'` is erased, not a side-effect import.
-      const emptyNamed = !typeOnly && Boolean(list?.empty) && !hasBinding
       return { clause: makeClause(source, importToken, token, { typeOnly, emptyNamed }) }
     }
     if (token.type === tt.braceL) {
@@ -231,11 +213,8 @@ function readImportStatement(source, tokens, index) {
     }
     if (STATEMENT_BOUNDARY_TYPES.has(token.type)) return null
     if (token.type === tt.star) hasBinding = true
-    else if (token.type === tt.name) {
-      // `from` is the clause separator only right before the specifier string;
-      // in `import from, { type T } from './x'` the first `from` is a default binding.
-      const isSeparator = isNameToken(source, token, 'from') && tokens[cursor + 1]?.type === tt.string
-      if (!isSeparator && !(statementTypeOnly && cursor === index + 1)) hasBinding = true
+    else if (token.type === tt.name && !isNameToken(source, token, 'from')) {
+      if (!(statementTypeOnly && cursor === index + 1)) hasBinding = true
     }
   }
   return null
@@ -270,17 +249,8 @@ function hasMultipleDeclarators(tokens, startIndex) {
     let nextIndex = index + 1
     while (nextIndex < tokens.length && tokens[nextIndex].isType) nextIndex += 1
     const next = tokens[nextIndex]
-    if (!next) return false
-    if (isTopLevelDeclaration(next)) return true
-    // A destructuring declarator (`, { a } = o` / `, [b] = o`) declares bindings
-    // inside the brackets; a bracket that declares nothing belongs to a later
-    // expression statement (`export const v = 1` + newline + `f(), [2]`).
-    if (next.type === tt.braceL || next.type === tt.bracketL) {
-      const close = findMatchingClose(tokens, nextIndex)
-      const end = close < 0 ? tokens.length : close
-      for (let inner = nextIndex + 1; inner < end; inner += 1) {
-        if (isTopLevelDeclaration(tokens[inner])) return true
-      }
+    if (next && (isTopLevelDeclaration(next) || next.type === tt.braceL || next.type === tt.bracketL)) {
+      return true
     }
   }
   return false
@@ -301,16 +271,6 @@ function readExportStatement(source, tokens, index) {
       return { violation: { reason: 'exported namespaces are not supported; export plain values instead' } }
     }
     return null
-  }
-
-  // TypeScript `export import Foo = require('./x')` / `export import A = B.C`:
-  // Sucrase's CJS transform does not emit a working export for it.
-  if (next.type === tt._import) {
-    return {
-      violation: {
-        reason: '`export import ... =` is not supported; import the module, then `export { name }` separately',
-      },
-    }
   }
 
   // `export type { ... } [from]` / `export type * [as ns] from`
@@ -348,10 +308,7 @@ function readExportStatement(source, tokens, index) {
     if (!spec) return null
     const list = inspectSpecifierList(tokens, index + 1, close)
     return {
-      clause: makeClause(source, exportToken, spec, {
-        typeOnly: list.allTypeOnly,
-        emptyNamed: list.empty && !list.allTypeOnly,
-      }),
+      clause: makeClause(source, exportToken, spec, { typeOnly: list.allTypeOnly, emptyNamed: list.empty }),
     }
   }
 
@@ -378,32 +335,9 @@ function readExportStatement(source, tokens, index) {
  * import/re-export clauses, dynamic `import()` positions, export-contract
  * violations, and top-level bindings that would shadow the linker.
  */
-// For each token, whether it sits inside a function nested in the module (a
-// function body or parameter list). Everything else, including blocks at the
-// top of the module, runs in the linker factory's own scope, where a `var`
-// is hoisted next to the `exports` / `require` / `module` parameters.
-// Linear: a difference array over Sucrase's scope ranges.
-function nestedFunctionMask(tokens, scopes) {
-  const delta = new Int32Array(tokens.length + 1)
-  for (const scope of scopes) {
-    if (!scope.isFunctionScope) continue
-    if (scope.startTokenIndex === 0 && scope.endTokenIndex >= tokens.length) continue // the module itself
-    delta[scope.startTokenIndex] += 1
-    delta[Math.min(scope.endTokenIndex, tokens.length)] -= 1
-  }
-  const inside = new Uint8Array(tokens.length)
-  let depth = 0
-  for (let index = 0; index < tokens.length; index += 1) {
-    depth += delta[index]
-    inside[index] = depth > 0 ? 1 : 0
-  }
-  return inside
-}
-
 function analyzeHostedModule(source, path, allowJsx = isJsxHostedPath(path)) {
   const text = String(source ?? '')
-  const { tokens, scopes } = parseHostedModule(text, path, allowJsx)
-  const inNestedFunction = nestedFunctionMask(tokens, scopes)
+  const tokens = parseHostedModuleTokens(text, path, allowJsx)
   const clauses = []
   const dynamicImports = []
   const exportViolations = []
@@ -424,12 +358,8 @@ function analyzeHostedModule(source, path, allowJsx = isJsxHostedPath(path)) {
       else if (result?.violation) exportViolations.push({ ...result.violation, index: token.start })
       continue
     }
-    if (
-      !token.isType
-      && !inNestedFunction[index]
-      && (isTopLevelDeclaration(token) || isDeclaration(token))
-    ) {
-      const name = identifierName(text, token)
+    if (!token.isType && isTopLevelDeclaration(token)) {
+      const name = tokenText(text, token)
       if (LINKER_RESERVED_BINDINGS.has(name)) reservedBindings.push({ name, index: token.start })
     }
   }
@@ -465,12 +395,11 @@ function assertNoDynamicImports(analysis) {
 function assertNoBareImports(analysis) {
   for (const clause of analysis.clauses) {
     const specifier = clause.specifier
-    if (clause.typeOnly) continue
+    if (!specifier || clause.typeOnly) continue
     if (isRelativeSpecifier(specifier) || NEKO_UI_SPECIFIERS.has(specifier)) continue
-    const what = specifier ? `bare module '${specifier}'` : 'an empty module specifier'
     throw new Error(
       `Unsupported hosted TSX import at ${locationOf(analysis.source, analysis.path, clause.specIndex)}: `
-      + `${what} cannot resolve inside the surface iframe; import only relative helpers and '@neko/plugin-ui'`,
+      + `bare module '${specifier}' cannot resolve inside the surface iframe; import only relative helpers and '@neko/plugin-ui'`,
     )
   }
 }

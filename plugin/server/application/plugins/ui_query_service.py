@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from plugin.core.state import state
@@ -46,8 +46,7 @@ _ALLOWED_PLUGIN_LIST_ACTION_BUILTINS = {
 }
 _HOSTED_TRANSLATIONS_MAX_BYTES = 128 * 1024
 _HOSTED_TRANSLATIONS_DEFAULT_SOURCE_LOCALE = "en-US"
-_HOSTED_TSX_DEPENDENCIES_MAX_FILES = 32
-_HOSTED_TSX_DEPENDENCIES_MAX_BYTES = 512 * 1024
+_HOSTED_TSX_DEPENDENCIES_MAX_BYTES = 4 * 1024 * 1024
 _HOSTED_TSX_CODE_EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
 _PLUGIN_NOT_RUNNING_MESSAGE_EN = (
     "The plugin is not running. Start the plugin before using this action."
@@ -718,34 +717,32 @@ def _resolve_hosted_tsx_relative_dependency(root: Path, from_path: Path, specifi
 
 
 # Over-approximate collector for the relative modules a hosted TSX file may
-# import. It deliberately does not parse JS/TSX: any quoted `./` / `../` string
-# right after `from`, `import` or `require (` (whitespace, U+FEFF and comments
-# allowed in between) is collected, even inside comments or strings. Sending an
+# import. It deliberately does not parse JS/TSX: a quoted `./` / `../` string
+# right after `from` or `import` (whitespace and comments allowed in between), or
+# after `require(`, is collected, even inside comments or strings. Sending an
 # extra file is harmless because the frontend links only the modules its
 # Sucrase-based analysis (hostedTsxModule.mjs) finds really imported; it is also
 # the side that reports missing files, cycles and unsupported syntax, with
 # file:line:column. What stays here are the safety limits: candidates must
 # resolve inside the plugin root (`_resolve_hosted_tsx_relative_dependency`),
-# and the payload is capped at `_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`.
+# and the dependency payload is capped at `_HOSTED_TSX_DEPENDENCIES_MAX_BYTES`.
+# Unusual spellings outside this shape (see the support boundary in
+# `.agent/skills/plugin-host-pitfalls/references/hosted-ui-host-side.md`) are
+# not collected; the frontend then reports them as missing.
 #
-# Cost stays linear on adversarial input: every separator character (whitespace
-# or comment) is scanned at most once, because a keyword that falls inside an
-# already-skipped separator region (i.e. inside a comment) is not retried; the
-# quoted string after a keyword is located with `str.find` and capped in length.
-# Reading a candidate string never advances the scan, so a fake `import '...` in
-# a template or string cannot swallow a real import later on the same line.
+# Cost stays linear on plugin-controlled input: every separator character
+# (whitespace or comment) is scanned at most once, because a keyword that falls
+# inside an already-skipped separator region (i.e. inside a comment) is not
+# retried, and the quoted string after a keyword is read with a length cap.
 _HOSTED_SPECIFIER_KEYWORD_RE = re.compile(r"\b(?:from|import|require)\b")
 _HOSTED_SPECIFIER_MAX_LENGTH = 1024
-_HOSTED_BOM = chr(0xFEFF)
-_HOSTED_BACKSLASH = chr(92)
 
 
 def _hosted_skip_separators(source: str, index: int) -> int:
-    """Skip whitespace (including U+FEFF) and `/* */` / `//` comments."""
+    """Skip whitespace and `/* */` / `//` comments."""
     length = len(source)
     while index < length:
-        char = source[index]
-        if char.isspace() or char == _HOSTED_BOM:
+        if source[index].isspace():
             index += 1
         elif source.startswith("/*", index):
             end = source.find("*/", index + 2)
@@ -759,40 +756,18 @@ def _hosted_skip_separators(source: str, index: int) -> int:
 
 
 def _hosted_read_quoted_specifier(source: str, index: int) -> str | None:
-    """The string literal starting at `index`, closed by the same quote it opens with."""
+    """A `'...'` / `"..."` string at `index` without quotes or line breaks inside."""
     if index >= len(source) or source[index] not in {"'", '"'}:
         return None
-    quote = source[index]
     start = index + 1
     limit = min(len(source), start + _HOSTED_SPECIFIER_MAX_LENGTH)
-    end = source.find(quote, start, limit)
-    while end > start and source[end - 1] == _HOSTED_BACKSLASH:
-        # An escaped quote: count the backslashes to see whether it is real.
-        backslashes = 0
-        probe = end - 1
-        while probe >= start and source[probe] == _HOSTED_BACKSLASH:
-            backslashes += 1
-            probe -= 1
-        if backslashes % 2 == 0:
-            break
-        end = source.find(quote, end + 1, limit)
-    if end < 0:
-        return None
-    raw = source[start:end]
-    if "\n" in raw or "\r" in raw:
-        return None
-    if _HOSTED_BACKSLASH not in raw:
-        return raw
-    unescaped: list[str] = []
-    cursor = 0
-    while cursor < len(raw):
-        if raw[cursor] == _HOSTED_BACKSLASH and cursor + 1 < len(raw):
-            unescaped.append(raw[cursor + 1])
-            cursor += 2
-            continue
-        unescaped.append(raw[cursor])
-        cursor += 1
-    return "".join(unescaped)
+    for end in range(start, limit):
+        char = source[end]
+        if char in {"'", '"'}:
+            return source[start:end] if char == source[index] else None
+        if char in {"\n", "\r"}:
+            return None
+    return None
 
 
 def _hosted_relative_specifier_candidates(source: str) -> list[str]:
@@ -803,13 +778,15 @@ def _hosted_relative_specifier_candidates(source: str) -> list[str]:
     for match in _HOSTED_SPECIFIER_KEYWORD_RE.finditer(source):
         if match.start() < scanned_until:
             continue  # inside a comment that an earlier keyword already skipped
-        cursor = _hosted_skip_separators(source, match.end())
-        scanned_until = cursor
+        cursor = match.end()
         if match.group() == "require":
+            while cursor < len(source) and source[cursor].isspace():
+                cursor += 1
             if not source.startswith("(", cursor):
                 continue
-            cursor = _hosted_skip_separators(source, cursor + 1)
-            scanned_until = cursor
+            cursor += 1
+        cursor = _hosted_skip_separators(source, cursor)
+        scanned_until = cursor
         specifier = _hosted_read_quoted_specifier(source, cursor)
         if specifier is None or not specifier.startswith(("./", "../")):
             continue
@@ -841,7 +818,7 @@ def _load_hosted_tsx_dependencies_sync(
     entry itself) simply stops there: the frontend reports missing dependencies
     and real cycles with their location. Only the safety limits raise here:
     files outside the plugin root are never read, and the dependency payload is
-    capped by file count and total bytes.
+    capped by total bytes (there is no file-count limit).
     """
     root = _plugin_root_from_meta(plugin_meta)
     if root is None:
@@ -856,7 +833,6 @@ def _load_hosted_tsx_dependencies_sync(
     # The entry is served separately as `source`; never list it as a dependency.
     seen: set[Path] = {entry_path}
     total_bytes = 0
-    reserved_files = 0
 
     def hosted_path(path: Path) -> str:
         return path.relative_to(root).as_posix()
@@ -890,37 +866,34 @@ def _load_hosted_tsx_dependencies_sync(
             total_bytes += size
         return text
 
-    # Recursion depth is bounded by the file quota, so a plain DFS is fine.
-    # Dependencies are listed in post-order (a file after the files it imports).
-    def visit(path: Path, *, is_entry: bool = False) -> str | None:
-        nonlocal reserved_files
-        source = read_source(path, is_entry=is_entry)
-        if source is None:
-            return None
-        for specifier in _hosted_relative_specifier_candidates(source):
+    # Iterative DFS: without a file-count limit a long chain of small files could
+    # otherwise exhaust the Python stack. Dependencies are listed in post-order
+    # (a file after the files it imports). Each stack frame is
+    # (path, remaining candidate specifiers, source or None for the entry).
+    entry_source = read_source(entry_path, is_entry=True) or ""
+    stack: list[tuple[Path, Iterator[str], str | None]] = [
+        (entry_path, iter(_hosted_relative_specifier_candidates(entry_source)), None),
+    ]
+    while stack:
+        path, pending, own_source = stack[-1]
+        for specifier in pending:
             dependency_path = _resolve_hosted_tsx_relative_dependency(root, path, specifier)
             if dependency_path is None or dependency_path in seen:
                 continue
-            if reserved_files >= _HOSTED_TSX_DEPENDENCIES_MAX_FILES:
-                raise ServerDomainError(
-                    code="PLUGIN_UI_DEPENDENCIES_TOO_MANY",
-                    message="Hosted UI declares too many dependencies",
-                    status_code=500,
-                    details={"max_files": _HOSTED_TSX_DEPENDENCIES_MAX_FILES},
-                )
             seen.add(dependency_path)
-            reserved_files += 1
-            dependency_source = visit(dependency_path)
+            dependency_source = read_source(dependency_path, is_entry=False)
             if dependency_source is None:
-                reserved_files -= 1
                 continue
-            dependencies.append({
-                "path": hosted_path(dependency_path),
-                "source": dependency_source,
-            })
-        return source
-
-    visit(entry_path, is_entry=True)
+            stack.append((
+                dependency_path,
+                iter(_hosted_relative_specifier_candidates(dependency_source)),
+                dependency_source,
+            ))
+            break
+        else:
+            stack.pop()
+            if own_source is not None:
+                dependencies.append({"path": hosted_path(path), "source": own_source})
     return dependencies
 
 
