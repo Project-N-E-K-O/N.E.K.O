@@ -865,7 +865,8 @@ def test_combined_turn_schema_prompt_and_parser_carry_departure_verdicts():
     assert "player_departure_state" in msgs[0].content
     # Combined prompt must align with Evaluator: proposing progression is NOT left_scene.
     assert "left_scene(已离开/推进)" not in msgs[0].content
-    assert "只是提议推进、打算、否认、疑问、条件或留在原处一律填none" in msgs[0].content
+    assert "先摘原句再判状态" in msgs[0].content
+    assert "提议推进、打算、否认、疑问、条件或留在原处一律填none" in msgs[0].content
 
 
 @pytest.mark.asyncio
@@ -1929,3 +1930,217 @@ async def test_uncertain_departure_scope_preserves_independent_handoff_violation
     assert diag.get("player_handoff_unverified") is True
     assert any("受保护物品" in p for p in problems)
     assert len(problems) == 2
+
+
+# ---------------------------------------------------------------------------
+# 14. Option-B anti-hallucination prompts + simultaneous departure/handoff
+#     rewrite hint + exact handoff rule prefix + full-Review deadline guard
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_option_b_prompts_use_quote_first_order_and_boundary_anchors(tmp_path):
+    from services.theater._numeric_v2_evaluator_contracts import PLAYER_HANDOFF_BLOCKED_RULE_PREFIX
+
+    runtime, current = await _start_handoff(tmp_path, "剑匣", [])
+    messages = ev._build_messages(runtime.engine, current.session, "我把剑匣塞进他怀里。")
+    system = messages[0].content
+    # Quote-first template for confirmed_player_handoffs and explicit abstention outlet.
+    assert '{"quote":"逐字引文","key":"事实键"}' in system
+    assert "先摘 departure_attempt_quote 再判 player_departure_state" in system
+    assert "walk out" in system
+    assert "I hand him the box" in system
+    assert "拿不准时一律填 []" in system
+    assert PLAYER_HANDOFF_BLOCKED_RULE_PREFIX == "玩家尚未亲自递交受保护物品（"
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_blocked_departure_and_handoff_includes_handoff_hint_in_departure_rewrite(
+    tmp_path, monkeypatch,
+):
+    from services.theater._numeric_v2_evaluator_contracts import PLAYER_HANDOFF_BLOCKED_RULE_PREFIX
+
+    runtime, current = await _start_handoff(tmp_path, "剑匣", [])
+    retry_hints: list[str] = []
+    draft_n = {"n": 0}
+
+    async def fake_eval(self, **kwargs):
+        return ev.NumericV2EvaluationResult(
+            (),
+            False,
+            departure_attempt_observed=True,
+            departure_attempt_quote="我推门离开",
+            player_departure_state="left_scene",
+            confirmed_player_handoffs=(),
+        )
+
+    async def fake_generate(self, **kwargs):
+        draft_n["n"] += 1
+        retry_hints.append(str(kwargs.get("retry_hint") or ""))
+        if draft_n["n"] == 1:
+            return {"performance": "保管员接过剑匣，目送你离开房间。", "suggested_inputs": [], "fact_candidates": []}
+        return {"performance": "（看向你怀里的剑匣）先别急着走，剑匣还没交给我呢。", "suggested_inputs": [], "fact_candidates": []}
+
+    async def fake_contract(self, **kwargs) -> tuple[str, ...]:
+        text = str(kwargs["actor_performance"].get("performance") or "")
+        problems: list[str] = []
+        if "接过剑匣" in text:
+            diag = kwargs.get("diagnostics")
+            if isinstance(diag, dict):
+                diag["departure_scope"] = "uncertain"
+                diag["player_handoff_unverified"] = True
+            problems.append("本轮未获准离开当前幕")
+            problems.append(f"{PLAYER_HANDOFF_BLOCKED_RULE_PREFIX}剑匣）：不得代递。")
+        return tuple(problems)
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", fake_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "温和。")
+
+    result = await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime,
+        current=current,
+        turn=TurnRequestV2("sim-dep-handoff", current.session.revision, "我推门离开。"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert len(retry_hints) == 2
+    assert "受保护物品" in retry_hints[1]
+    assert "尚未亲自递交" in retry_hints[1]
+    assert "剑匣还没交给我呢" in result.performance["performance"]
+    assert result.diagnostics.get("safe_delivery_fallback") is not True
+
+
+@pytest.mark.asyncio
+async def test_full_review_handoff_audit_filters_by_exact_prefix_and_fails_closed_on_exhausted_deadline(
+    tmp_path, monkeypatch,
+):
+    # Subcase A: Full-Review dedicated handoff audit ignores unrelated raw_problems when no matching prefix exists.
+    runtime_a, current_a = await _start_handoff(tmp_path / "prefix_a", "剑匣", [])
+    seen_hints: list[str] = []
+    calls = {"n": 0}
+
+    async def fake_eval(self, **kwargs):
+        return ev.NumericV2EvaluationResult((), False, confirmed_player_handoffs=())
+
+    async def fake_generate(self, **kwargs):
+        calls["n"] += 1
+        seen_hints.append(str(kwargs.get("retry_hint") or ""))
+        if calls["n"] == 1:
+            return {"performance": "保管员收下了剑匣。", "suggested_inputs": [], "fact_candidates": []}
+        return {"performance": "（指向木架）剑匣先放桌上吧。", "suggested_inputs": [], "fact_candidates": []}
+
+    async def fake_contract_unrelated(self, **kwargs) -> tuple[str, ...]:
+        text = str(kwargs["actor_performance"].get("performance") or "")
+        problems: list[str] = []
+        if "收下了剑匣" in text:
+            diag = kwargs.get("diagnostics")
+            if isinstance(diag, dict):
+                diag["player_handoff_unverified"] = True
+                diag["findings"] = [{"rule": "无关路由冲突规则"}]
+            problems.append("无关路由冲突规则")
+        return tuple(problems)
+
+    async def fake_review_ok(self, **kwargs):
+        return ev.NumericV2TransitionOfferReview(
+            offer_present=False, valid=True, unsafe_suggestion_indexes=(), body_violations=(), failure_reason="",
+        )
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", True)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", fake_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract_unrelated)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "validate_transition_offer", fake_review_ok)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "温和。")
+
+    import asyncio
+
+    seen_wait_timeouts: list[float] = []
+    real_wait_for = asyncio.wait_for
+
+    async def spy_wait_for(awaitable, timeout=None, *args, **kwargs):
+        if timeout is not None:
+            seen_wait_timeouts.append(float(timeout))
+        return await real_wait_for(awaitable, timeout=timeout, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "wait_for", spy_wait_for)
+    try:
+        res_a = await wf.execute_numeric_v2_turn(
+            config_manager=object(),
+            runtime=runtime_a,
+            current=current_a,
+            turn=TurnRequestV2("prefix-filter", current_a.session.revision, "剑匣放哪儿？"),
+            ensure_current_binding=lambda _: _binding(),
+        )
+    finally:
+        monkeypatch.setattr(asyncio, "wait_for", real_wait_for)
+    assert any(t > wf.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS for t in seen_wait_timeouts)
+    assert len(seen_hints) == 2
+    assert "无关路由冲突规则" not in seen_hints[1]
+    assert "玩家尚未亲自递交受保护物品（剑匣）" in seen_hints[1]
+    assert res_a.diagnostics.get("safe_delivery_fallback") is not True
+
+    # Subcase B: When model_deadline is exhausted before full-Review handoff audit, fail closed without invoking audit.
+    runtime_b, current_b = await _start_handoff(tmp_path / "deadline_b", "剑匣", [])
+    audit_invoked = {"called": False}
+
+    async def forbidden_audit(self, **kwargs) -> tuple[str, ...]:
+        audit_invoked["called"] = True
+        return ()
+
+    clock = {"now": 100.0}
+
+    def fake_monotonic() -> float:
+        return clock["now"]
+
+    async def slow_generate(self, **kwargs):
+        # Advance monotonic clock past the entire turn model budget during Actor generation.
+        clock["now"] += wf.NUMERIC_V2_TURN_MODEL_BUDGET_SECONDS + 1.0
+        return {"performance": "保管员收下了剑匣。", "suggested_inputs": [], "fact_candidates": []}
+
+    from tests.fake_clock import patch_module_clock
+
+    patch_module_clock(monkeypatch, wf, monotonic=fake_monotonic)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", slow_generate)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", forbidden_audit)
+
+    res_b = await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime_b,
+        current=current_b,
+        turn=TurnRequestV2("deadline-exhausted", current_b.session.revision, "剑匣放哪儿？"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert audit_invoked["called"] is False
+    assert res_b.diagnostics["safe_delivery_fallback"] is True
+    assert res_b.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
+    assert res_b.diagnostics.get("handoff_contract_audit_timed_out") is True
+
+    # Subcase C: When inner verify_contract_boundaries converts timeout into NumericV2EvaluatorError,
+    # the dedicated handoff audit path still marks timeout and fails closed to handoff_unverified.
+    runtime_c, current_c = await _start_handoff(tmp_path / "deadline_c", "剑匣", [])
+    clock["now"] = 100.0
+
+    async def fast_generate(self, **kwargs):
+        return {"performance": "保管员收下了剑匣。", "suggested_inputs": [], "fact_candidates": []}
+
+    async def timeout_audit(self, **kwargs) -> tuple[str, ...]:
+        raise wf.NumericV2EvaluatorError("numeric_v2_contract_check_timeout")
+
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fast_generate)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", timeout_audit)
+
+    res_c = await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime_c,
+        current=current_c,
+        turn=TurnRequestV2("inner-timeout", current_c.session.revision, "剑匣放哪儿？"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert res_c.diagnostics["safe_delivery_fallback"] is True
+    assert res_c.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
+    assert res_c.diagnostics.get("handoff_contract_audit_timed_out") is True
