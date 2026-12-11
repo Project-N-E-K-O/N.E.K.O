@@ -3211,7 +3211,7 @@
         "snapshotDeleteFailed": "백업을 삭제하지 못했습니다. 다시 시도해 주세요.",
         "snapshotDeleteInUse": "지난 복원이 아직 끝나지 않아 이 백업이 필요합니다. 지금은 삭제할 수 없습니다.",
         "snapshotDeletedToast": "백업이 삭제되었습니다",
-        "vaultKeepNote": "수동 백업은 최대 {{manual}}개, 자동 백업은 최대 {{auto}}개까지 보관됩니다. 새로 만들면 가장 오래된 것부터 지워집니다.",
+        "vaultKeepNote": "수동 백업은 최근 {{manual}}개, 자동 백업은 최근 {{auto}}개를 보관하며, 더 오래된 것은 자동으로 정리됩니다.",
         "snapshotRestoring": "복원 중...",
         "snapshotConfirmRestoreBtn": "복원 확인",
         "snapshotRestoreFailed": "복원에 실패했습니다",

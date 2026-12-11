@@ -3211,7 +3211,7 @@
         "snapshotDeleteFailed": "Could not delete the backup. Please try again.",
         "snapshotDeleteInUse": "The last restore hasn't finished and still needs this backup, so it can't be deleted yet.",
         "snapshotDeletedToast": "Backup deleted",
-        "vaultKeepNote": "Up to {{manual}} manual and {{auto}} automatic backups are kept. A new one replaces the oldest.",
+        "vaultKeepNote": "The latest {{manual}} manual and {{auto}} automatic backups are kept. Older ones are cleared automatically.",
         "snapshotRestoring": "Restoring...",
         "snapshotConfirmRestoreBtn": "Confirm Restore",
         "snapshotRestoreFailed": "Failed to restore checkpoint",

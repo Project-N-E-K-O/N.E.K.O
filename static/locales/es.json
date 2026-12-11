@@ -3211,7 +3211,7 @@
         "snapshotDeleteFailed": "No se pudo eliminar la copia de seguridad. Inténtalo de nuevo.",
         "snapshotDeleteInUse": "La última restauración no ha terminado y aún necesita esta copia, así que no se puede eliminar todavía.",
         "snapshotDeletedToast": "Copia de seguridad eliminada",
-        "vaultKeepNote": "Se guardan hasta {{manual}} copias manuales y {{auto}} automáticas. Al crear otra, se borra la más antigua.",
+        "vaultKeepNote": "Se conservan las últimas {{manual}} copias manuales y {{auto}} automáticas; las más antiguas se borran solas.",
         "snapshotRestoring": "Restaurando...",
         "snapshotConfirmRestoreBtn": "Confirmar restauración",
         "snapshotRestoreFailed": "Error al restaurar el punto seguro",

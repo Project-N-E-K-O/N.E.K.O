@@ -3211,7 +3211,7 @@
         "snapshotDeleteFailed": "删除备份失败，请重试。",
         "snapshotDeleteInUse": "上一次恢复还没做完，还要用到这份备份，暂时不能删。",
         "snapshotDeletedToast": "已删除备份",
-        "vaultKeepNote": "手动备份最多留 {{manual}} 份，自动备份最多留 {{auto}} 份；再新建时，最旧的会自动清掉。",
+        "vaultKeepNote": "手动备份留最近 {{manual}} 份，自动备份留最近 {{auto}} 份，更旧的会自动清掉。",
         "snapshotRestoring": "恢复中...",
         "snapshotConfirmRestoreBtn": "确认恢复",
         "snapshotRestoreFailed": "恢复安全点失败",

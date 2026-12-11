@@ -3211,7 +3211,7 @@
         "snapshotDeleteFailed": "バックアップを削除できませんでした。もう一度お試しください。",
         "snapshotDeleteInUse": "前回の復元がまだ終わっておらず、このバックアップが必要なため、今は削除できません。",
         "snapshotDeletedToast": "バックアップを削除しました",
-        "vaultKeepNote": "手動バックアップは {{manual}} 件、自動バックアップは {{auto}} 件まで保存されます。新しく作ると、いちばん古いものから消えます。",
+        "vaultKeepNote": "手動は最新 {{manual}} 件、自動は最新 {{auto}} 件のバックアップを残し、古いものは自動で整理されます。",
         "snapshotRestoring": "復元中...",
         "snapshotConfirmRestoreBtn": "復元を確定",
         "snapshotRestoreFailed": "復元に失敗しました",

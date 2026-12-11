@@ -132,6 +132,11 @@
     gap: 0;
 }
 
+#memory-recent-toast-slot:not(:empty) {
+    flex-shrink: 0;
+    margin: 12px 16px 0;
+}
+
 /* ── Imprint Hero Warm Card ─────────────────────────────────────── */
 
 .imprint-hero-card {

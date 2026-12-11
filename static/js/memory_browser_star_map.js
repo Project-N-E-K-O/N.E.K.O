@@ -225,6 +225,8 @@
         let selectedUid = previousView?.selectedUid ?? points[0]?.uid ?? null;
         // 首屏默认选中第一颗，但不算用户挑的：不放大，也不压暗别的星。
         let picked = Boolean(previousView?.picked);
+        // 镜头还停在选中的星上（用户没有自己拖动或缩放过）：画布尺寸、数据变了就跟着重新对准。
+        let tracking = Boolean(previousView?.tracking);
         let isDragging = false;
         let dragMoved = false;
         let dragStartX = 0;
@@ -370,7 +372,10 @@
             clusters.forEach(function (c) {
                 const members = points.filter(function (p) { return p.cluster_id === c.id; })
                     .map(function (p) { return screen.get(p.uid); });
-                if (!c.label || !members.length) return;
+                const inView = members.some(function (pos) {
+                    return pos[0] > 0 && pos[0] < w && pos[1] > 0 && pos[1] < h;
+                });
+                if (!c.label || !inView) return;
                 const xs = members.map(function (pos) { return pos[0]; });
                 const ys = members.map(function (pos) { return pos[1]; });
                 const half = ctx.measureText(c.label).width / 2;
@@ -496,6 +501,7 @@
             canvas.style.cursor = 'grab';
             selectedUid = point ? point.uid : null;
             picked = Boolean(point);
+            tracking = picked;
             renderDetail(point);
             if (point) focusCameraOn(point);
             else draw();
@@ -535,6 +541,15 @@
             }
         }
 
+        // Put the camera where it belongs for the selected star, without moving through the space between.
+        function reframe() {
+            const { w, h } = viewportSize();
+            const target = cameraFor(pointByUid[selectedUid], w, h);
+            scale = target.scale;
+            offsetX = target.x;
+            offsetY = target.y;
+        }
+
         function focusCameraOn(point) {
             stopCameraAnimation();
             const startScale = scale;
@@ -552,6 +567,9 @@
                 scale = startScale + (target.scale - startScale) * eased;
                 offsetX = startX + (target.x - startX) * eased;
                 offsetY = startY + (target.y - startY) * eased;
+                // 星在动，指针下面早就不是原来那颗了。
+                hoveredUid = null;
+                tooltip.hidden = true;
                 draw();
                 cameraFrame = progress < 1 ? window.requestAnimationFrame(frame) : null;
             }
@@ -565,13 +583,10 @@
 
         // Mouse interactions
         canvas.addEventListener('pointerdown', function (ev) {
-            stopCameraAnimation();
             isDragging = true;
             dragMoved = false;
             dragStartX = ev.clientX;
             dragStartY = ev.clientY;
-            dragOrigOffsetX = offsetX;
-            dragOrigOffsetY = offsetY;
             if (canvas.setPointerCapture) {
                 try { canvas.setPointerCapture(ev.pointerId); } catch (_e) {}
             }
@@ -581,7 +596,15 @@
             if (isDragging) {
                 const dx = ev.clientX - dragStartX;
                 const dy = ev.clientY - dragStartY;
-                if (Math.hypot(dx, dy) > 4) dragMoved = true;
+                if (!dragMoved) {
+                    if (Math.hypot(dx, dy) <= 4) return;
+                    // 真拖起来了才接管镜头，只是点一下不打断正在走的动画。
+                    dragMoved = true;
+                    tracking = false;
+                    stopCameraAnimation();
+                    dragOrigOffsetX = offsetX - dx;
+                    dragOrigOffsetY = offsetY - dy;
+                }
                 offsetX = dragOrigOffsetX + dx;
                 offsetY = dragOrigOffsetY + dy;
                 tooltip.hidden = true;
@@ -626,6 +649,7 @@
         canvas.addEventListener('wheel', function (ev) {
             ev.preventDefault();
             stopCameraAnimation();
+            tracking = false;
             const factor = ev.deltaY < 0 ? 1.15 : 0.87;
             scale = Math.max(0.6, Math.min(3.5, scale * factor));
             draw();
@@ -637,24 +661,27 @@
             offsetX = 0;
             offsetY = 0;
             picked = false;
+            tracking = false;
             draw();
         });
 
         const selectedPoint = pointByUid[selectedUid] || null;
         renderDetail(selectedPoint);
-        if (previousView?.resumeFocus) focusCameraOn(selectedPoint);
-        else window.requestAnimationFrame(draw);
+        if (tracking) reframe();
+        window.requestAnimationFrame(draw);
 
         let ro = null;
         if (typeof ResizeObserver !== 'undefined') {
-            ro = new ResizeObserver(function () { draw(); });
+            ro = new ResizeObserver(function () {
+                if (tracking && cameraFrame === null) reframe();
+                draw();
+            });
             ro.observe(stage);
         }
         const themeObserver = new MutationObserver(draw);
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
         return function unmount() {
-            const resumeFocus = cameraFrame !== null;
             stopCameraAnimation();
             themeObserver.disconnect();
             if (ro) {
@@ -662,7 +689,7 @@
                 ro = null;
             }
             return {
-                selectedUid, picked, scale, offsetX, offsetY, resumeFocus,
+                selectedUid, picked, tracking, scale, offsetX, offsetY,
             };
         };
     }

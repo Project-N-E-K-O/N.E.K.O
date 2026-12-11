@@ -7229,7 +7229,7 @@ def test_memory_browser_profile_tab_diagnostics_and_search(
 def test_memory_browser_search_survives_an_edit_and_drops_stale_results(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """Editing a found memory refreshes the same search; a slow earlier answer cannot overwrite it."""
+    """Editing a found memory runs the same search again, and the cards from before the edit go away."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     old_record = {"kind": "persona", "id": "prom_1", "entity": "master", "text": "写入前的搜索结果"}
     queries: list[str] = []
@@ -7259,6 +7259,40 @@ def test_memory_browser_search_survives_an_edit_and_drops_stale_results(
     expect(results.locator(".memory-entry-card")).to_have_count(0)
     expect(search_input).to_have_value("燕麦拿铁")
     assert queries == ["燕麦拿铁"] * 2
+
+
+@pytest.mark.frontend
+def test_memory_browser_slow_search_cannot_overwrite_a_newer_one(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    waiting = []
+
+    def search(route):
+        if _request_json(route)["query"] == "旧词":
+            waiting.append(route)
+        else:
+            route.fulfill(json={"success": True, "results": [
+                {"kind": "persona", "id": "rel_1", "entity": "relationship", "text": "新词的结果"},
+            ]})
+
+    mock_page.route("**/api/memory/search/**", search)
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile", wait_until="networkidle")
+    results = mock_page.locator("#memory-browse-results")
+    search_input = mock_page.locator("#memory-search-input")
+    search_input.fill("旧词")
+    with mock_page.expect_request("**/api/memory/search/**"):
+        search_input.press("Enter")
+    search_input.fill("新词")
+    search_input.press("Enter")
+    expect(results).to_contain_text("新词的结果")
+    with mock_page.expect_response("**/api/memory/search/**"):
+        waiting[0].fulfill(json={"success": True, "results": [
+            {"kind": "persona", "id": "prom_1", "entity": "master", "text": "旧词的结果"},
+        ]})
+    mock_page.wait_for_load_state("networkidle")
+    expect(results).to_contain_text("新词的结果")
+    expect(results).not_to_contain_text("旧词的结果")
 
 
 @pytest.mark.frontend
@@ -7521,7 +7555,13 @@ def test_memory_browser_star_map_renders_constellations_and_manual_theme_refresh
     # The redraw keeps the star the user was looking at
     expect(mock_page.locator(".starmap-detail-text")).to_contain_text("约定每周五晚上一起看电影")
 
-    # A theme switch repaints the canvas and the legend
+    # A theme switch repaints the canvas, once the camera and the first paint have settled
+    mock_page.evaluate("window.nekoTheme.apply(false, {persist: false})")
+    mock_page.wait_for_function(
+        "() => { const now = document.querySelector('.starmap-canvas').toDataURL();"
+        " const same = now === window.lastPaint; window.lastPaint = now; return same; }",
+        polling=500,
+    )
     before = canvas.evaluate("node => node.toDataURL()")
     mock_page.evaluate("window.nekoTheme.apply(true, {persist: false})")
     mock_page.wait_for_function(
@@ -7630,6 +7670,31 @@ def test_memory_browser_star_map_frames_every_star_then_zooms_to_one_cluster(
 
 
 @pytest.mark.frontend
+def test_memory_browser_star_map_stays_on_the_picked_star_when_the_canvas_shrinks(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Opening the side window narrows the canvas; the star the user picked must not drift off."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_map_payload()
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.set_viewport_size({"width": 1440, "height": 1000})
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.add_init_script(STAR_FRAMES_PROBE)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    canvas = mock_page.locator(".starmap-canvas")
+    total = len(payload["points"])
+    mock_page.wait_for_function("n => window.starFrames.at(-1)?.length === n", arg=total)
+    wide = canvas.evaluate("node => node.clientWidth")
+    mock_page.locator(".starmap-legend-pill").nth(3).click()
+    _open_side_window(mock_page, "vault")
+    mock_page.wait_for_function("w => document.querySelector('.starmap-canvas').clientWidth < w - 100", arg=wide)
+    mock_page.wait_for_timeout(300)
+    width = canvas.evaluate("node => node.clientWidth")
+    x, _y = mock_page.evaluate("window.starFrames.at(-1)")[12]
+    assert abs(x - width / 2) < width * 0.2
+
+
+@pytest.mark.frontend
 def test_memory_browser_star_map_correct_lands_on_the_results(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
@@ -7727,6 +7792,8 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     assert drawer.evaluate("node => node.contains(document.activeElement)")
     mock_page.keyboard.press("Escape")
     expect(drawer).to_be_hidden()
+    # The card that opened it was redrawn meanwhile, so focus falls back to the tab
+    expect(mock_page.locator("#memory-tab-profile")).to_be_focused()
 
     # 2. Edit a persona card and verify cascade related-memories review banner appears
     first_card = mock_page.locator(".memory-entry-card").first
@@ -7873,6 +7940,11 @@ def test_memory_browser_vault_deletes_one_backup_after_confirming(
     automatic.get_by_role("button", name="确认删除").click()
     expect(panel).to_contain_text("还没有安全点")
     assert delete_calls == ["manual_one", "manual_one", "auto_one", "auto_one"]
+
+    # The note about it outlives the side window, on whichever tab is in front
+    mock_page.locator("#memory-tab-recent").click()
+    mock_page.locator("#memory-vault-trigger").click()
+    expect(mock_page.locator("#memory-recent-toast-slot")).to_contain_text("已删除备份")
 
 
 @pytest.mark.frontend

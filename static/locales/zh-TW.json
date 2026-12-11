@@ -3211,7 +3211,7 @@
         "snapshotDeleteFailed": "刪除備份失敗，請再試一次。",
         "snapshotDeleteInUse": "上一次復原還沒做完，還要用到這筆備份，暫時不能刪。",
         "snapshotDeletedToast": "已刪除備份",
-        "vaultKeepNote": "手動備份最多留 {{manual}} 筆，自動備份最多留 {{auto}} 筆；再新建時，最舊的會自動清掉。",
+        "vaultKeepNote": "手動備份留最近 {{manual}} 筆，自動備份留最近 {{auto}} 筆，更舊的會自動清掉。",
         "snapshotRestoring": "還原中...",
         "snapshotConfirmRestoreBtn": "確認還原",
         "snapshotRestoreFailed": "還原安全點失敗",

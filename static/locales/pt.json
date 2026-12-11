@@ -3211,7 +3211,7 @@
         "snapshotDeleteFailed": "Não foi possível excluir o backup. Tente novamente.",
         "snapshotDeleteInUse": "A última restauração ainda não terminou e precisa deste backup, por isso não é possível excluí-lo agora.",
         "snapshotDeletedToast": "Backup excluído",
-        "vaultKeepNote": "São mantidos até {{manual}} backups manuais e {{auto}} automáticos. Ao criar outro, o mais antigo é apagado.",
+        "vaultKeepNote": "São mantidos os últimos {{manual}} backups manuais e {{auto}} automáticos; os mais antigos são apagados automaticamente.",
         "snapshotRestoring": "Restaurando...",
         "snapshotConfirmRestoreBtn": "Confirmar restauração",
         "snapshotRestoreFailed": "Falha ao restaurar ponto seguro",

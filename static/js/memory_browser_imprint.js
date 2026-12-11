@@ -236,6 +236,7 @@
         const hosts = [
             'memory-imprint-toast-slot',
             'memory-profile-toast-slot',
+            'memory-recent-toast-slot',
             'memory-side-toast-slot',
         ].map(function (id) { return document.getElementById(id); }).filter(Boolean);
         hosts.forEach(function (host) { host.textContent = ''; });
@@ -418,12 +419,13 @@
     async function handleCreateSnapshot(labelText) {
         const targetChar = activeCharacter;
         if (!targetChar || isVaultBusy()) return;
+        const label = String(labelText || '').trim();
         snapshotCreating = true;
         renderVaultPanel();
         try {
             const resp = await postJsonWithCsrf(
                 '/api/memory/snapshots/create/' + encodeURIComponent(targetChar),
-                { label: String(labelText || '').trim(), reason: 'manual' }
+                { label: label, reason: 'manual' }
             );
             const data = await resp.json();
             if (targetChar !== activeCharacter) return;
@@ -431,7 +433,8 @@
                 showToast(data.error || tr('memory.snapshotCreateFailed', '创建安全点失败'), true);
             } else {
                 const input = document.getElementById('memory-snapshot-label-input');
-                if (input) input.value = '';
+                // 等待期间用户可能已经在写下一条备注了。
+                if (input && input.value.trim() === label) input.value = '';
                 showToast(tr('memory.snapshotCreatedToast', '已创建记忆安全点'), false);
                 await fetchSnapshots(targetChar);
             }
@@ -504,15 +507,17 @@
             // 请求没走完，按失败提示
         }
         if (targetChar !== activeCharacter) return;
-        snapshotDeletingId = '';
         if (deleted) {
             snapshotsList = snapshotsList.filter(function (snap) { return snap.snapshot_id !== snapshotId; });
             showToast(tr('memory.snapshotDeletedToast', '已删除备份'), false);
         } else {
             snapshotDeleteError = { id: snapshotId, message: message };
         }
-        renderVaultPanel();
+        // 先刷新列表再放开按钮：没删干净的备份已经不能恢复了，别让它闪回「恢复至此」。
         await fetchSnapshots(targetChar);
+        if (targetChar !== activeCharacter) return;
+        snapshotDeletingId = '';
+        renderVaultPanel();
     }
 
     async function handleExportZip(mode) {
@@ -728,7 +733,11 @@
         if (backdrop) backdrop.hidden = true;
         if (!drawer || drawer.hidden) return;
         drawer.hidden = true;
-        if (opener && opener.isConnected && !opener.closest('[hidden]')) opener.focus({ preventScroll: true });
+        // 在抽屉里忘掉一条记忆会重绘后面的页面，原来那颗按钮就没了，退回当前页签。
+        const target = opener && opener.isConnected && !opener.closest('[hidden]')
+            ? opener
+            : document.querySelector('#memory-view-tabs [aria-selected="true"]');
+        if (target) target.focus({ preventScroll: true });
     }
 
     async function openLineageDrawer(item) {
@@ -1682,7 +1691,7 @@
     function renderPendingAttentionBox(memories) {
         const corrections = memories.pending_corrections || [];
         const reflections = memories.pending_reflections || [];
-        const duplicates = (memories.near_duplicates || []).slice(0, 5);
+        const duplicates = memories.near_duplicates || [];
         const counts = [
             { count: corrections.length, label: tr('memory.badgeContradiction', '发现矛盾记忆') },
             { count: reflections.length, label: tr('memory.badgeGuess', 'TA 的近期猜想') },
@@ -1849,7 +1858,7 @@
         });
 
         // 3. Near duplicates merge suggestions
-        duplicates.forEach(function (dup) {
+        duplicates.slice(0, 5).forEach(function (dup) {
             const mergedInput = el('textarea', { className: 'memory-inline-textarea' });
             mergedInput.value = dup.a_text.length >= dup.b_text.length ? dup.a_text : dup.b_text;
             box.appendChild(el('div', { className: 'memory-attention-item' }, [
@@ -1896,6 +1905,7 @@
         const menu = el('div', { className: 'memory-more-menu', popover: 'auto' }, buttons);
         if (typeof menu.hidePopover !== 'function' || !CSS.supports('position-area', 'bottom span-left')) {
             menu.removeAttribute('popover');
+            buttons.forEach(function (button) { button.disabled = Boolean(disabled); });
             return el('details', { className: 'memory-more' }, [
                 el('summary', { className: 'memory-pill-btn is-sm', textContent: label }),
                 menu,
@@ -2689,7 +2699,7 @@
                 className: 'memory-vault-keep-note',
                 textContent: tr(
                     'memory.vaultKeepNote',
-                    '手动备份最多留 {{manual}} 份，自动备份最多留 {{auto}} 份；再新建时，最旧的会自动清掉。',
+                    '手动备份留最近 {{manual}} 份，自动备份留最近 {{auto}} 份，更旧的会自动清掉。',
                     { manual: vaultMaxKeep.manual, auto: vaultMaxKeep.auto }
                 ),
             }));
@@ -2734,6 +2744,7 @@
         }
 
         function ask(kind) {
+            if (isVaultBusy()) return;
             snapshotConfirmation = { id: id, action: kind };
             snapshotDeleteError = null;
             renderVaultPanel({ id: id, action: 'confirm' });
