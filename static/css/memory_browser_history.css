@@ -1,0 +1,325 @@
+/* Memory Browser: Read-only Saved Chat History Tab */
+/* Strictly inherits --memory-* design tokens from memory_browser.css (light + dark). */
+
+.memory-panel-history-shell {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    padding: 0;
+    gap: 0;
+}
+
+.memory-panel-history-shell > .chat-archive-toolbar {
+    flex: 0 0 auto;
+}
+
+.memory-panel-history-shell > .chat-archive-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.memory-panel-history-shell > .chat-archive-footer {
+    flex: 0 0 auto;
+}
+
+/* ── Filter & Search Toolbar ─────────────────────────────────────── */
+
+.chat-archive-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: var(--memory-space-2);
+    padding: var(--memory-space-3) var(--memory-space-5);
+    background: var(--memory-surface-subtle);
+    border-bottom: 1px solid var(--memory-divider);
+}
+
+.chat-archive-search-form {
+    display: flex;
+    align-items: center;
+    gap: var(--memory-space-2);
+    flex-wrap: wrap;
+}
+
+.chat-archive-search-form .memory-search-input {
+    flex: 1 1 220px;
+}
+
+.chat-archive-filters {
+    display: flex;
+    align-items: center;
+    gap: var(--memory-space-2);
+    flex-wrap: wrap;
+}
+
+.chat-archive-date-group {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--memory-space-1);
+    flex-wrap: wrap;
+}
+
+.chat-archive-control-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--memory-font-caption);
+    font-weight: var(--memory-font-weight-strong);
+    color: var(--memory-text-secondary);
+}
+
+.chat-archive-date-input,
+.chat-archive-select {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--memory-radius-control);
+    border: 1px solid var(--memory-border);
+    background: var(--memory-surface);
+    color: var(--memory-text);
+    font-size: var(--memory-font-control);
+    font-family: inherit;
+    color-scheme: light;
+    transition: border-color var(--memory-motion-fast) ease, background-color var(--memory-motion-fast) ease;
+}
+
+.chat-archive-character-select {
+    max-width: 180px;
+}
+
+[data-theme="dark"] .chat-archive-date-input,
+[data-theme="dark"] .chat-archive-select {
+    color-scheme: dark;
+}
+
+.chat-archive-date-input:focus-visible,
+.chat-archive-select:focus-visible {
+    outline: 2px solid var(--memory-focus);
+    outline-offset: 1px;
+    border-color: var(--memory-accent-brand);
+}
+
+.chat-archive-day-step {
+    min-width: 30px;
+    height: 32px;
+    padding: 0 8px;
+}
+
+.chat-archive-toggle-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    font-size: var(--memory-font-caption);
+    font-weight: var(--memory-font-weight-strong);
+    color: var(--memory-text-secondary);
+    cursor: pointer;
+    user-select: none;
+}
+
+.chat-archive-toggle-label input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--memory-accent-brand);
+    cursor: pointer;
+}
+
+/* ── Results & Context Scroll Region ─────────────────────────────── */
+
+.chat-archive-list-view,
+.chat-archive-context-view {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.chat-archive-context-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--memory-space-3);
+    flex-wrap: wrap;
+    padding: var(--memory-space-2) var(--memory-space-5);
+    background: var(--memory-accent-soft);
+    border-bottom: 1px solid var(--memory-border);
+}
+
+.chat-archive-context-title {
+    font-size: var(--memory-font-control);
+    font-weight: var(--memory-font-weight-strong);
+    color: var(--memory-text);
+}
+
+.chat-archive-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    overflow-anchor: none;
+    padding: var(--memory-space-3) var(--memory-space-5) var(--memory-space-5);
+    display: flex;
+    flex-direction: column;
+    gap: var(--memory-space-2);
+}
+
+.chat-archive-items {
+    display: flex;
+    flex-direction: column;
+    gap: var(--memory-space-2);
+}
+
+/* ── Message Row Card ────────────────────────────────────────────── */
+
+.chat-archive-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: var(--memory-space-3) var(--memory-space-4);
+    border-radius: var(--memory-radius-panel);
+    background: var(--memory-surface);
+    border: 1px solid var(--memory-divider);
+    box-shadow: var(--memory-shadow-panel);
+    text-align: left;
+    transition: border-color var(--memory-motion-fast) ease, background-color var(--memory-motion-fast) ease;
+}
+
+.chat-archive-row:hover {
+    border-color: var(--memory-border);
+}
+
+.chat-archive-row.is-user {
+    background: var(--memory-surface-subtle);
+}
+
+.chat-archive-row.is-anchor {
+    border-color: var(--memory-accent-brand);
+    background: var(--memory-accent-soft);
+    box-shadow: var(--memory-shadow-selected);
+}
+
+.chat-archive-row-head {
+    display: flex;
+    align-items: center;
+    gap: var(--memory-space-2);
+    flex-wrap: wrap;
+    width: 100%;
+    font-size: var(--memory-font-caption);
+    color: var(--memory-text-tertiary);
+}
+
+.chat-archive-speaker {
+    font-size: var(--memory-font-control);
+    font-weight: var(--memory-font-weight-strong);
+    color: var(--memory-text);
+}
+
+.chat-archive-row.is-assistant .chat-archive-speaker {
+    color: var(--memory-accent-foreground);
+}
+
+.chat-archive-time {
+    font-variant-numeric: tabular-nums;
+    color: var(--memory-text-tertiary);
+}
+
+.chat-archive-row-id {
+    margin-left: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: var(--memory-font-caption);
+    letter-spacing: 0;
+    color: var(--memory-text-tertiary);
+}
+
+.chat-archive-text {
+    margin: 0;
+    font-size: var(--memory-font-body);
+    line-height: 1.6;
+    color: var(--memory-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-align: left;
+}
+
+.chat-archive-text mark {
+    padding: 0 2px;
+    border-radius: 3px;
+    background: rgba(245, 194, 66, 0.45);
+    color: var(--memory-text);
+}
+
+[data-theme="dark"] .chat-archive-text mark {
+    background: rgba(250, 204, 21, 0.30);
+    color: var(--memory-text);
+}
+
+.chat-archive-row-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--memory-space-2);
+    width: 100%;
+}
+
+/* ── Status & Footer ─────────────────────────────────────────────── */
+
+.chat-archive-status {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--memory-space-2);
+    padding: var(--memory-space-4) var(--memory-space-3);
+    text-align: center;
+    font-size: var(--memory-font-control);
+    color: var(--memory-text-secondary);
+}
+
+.chat-archive-status:empty {
+    display: none;
+}
+
+.chat-archive-status-error {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--memory-space-2);
+    flex-wrap: wrap;
+    padding: var(--memory-space-2) var(--memory-space-3);
+    border-radius: var(--memory-radius-row);
+    background: var(--memory-danger-soft);
+    border: 1px solid var(--memory-clear-border);
+    color: var(--memory-danger);
+    font-size: var(--memory-font-control);
+}
+
+.chat-archive-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--memory-space-2);
+    flex-wrap: wrap;
+    padding: var(--memory-space-2) var(--memory-space-5);
+    border-top: 1px solid var(--memory-divider);
+    background: var(--memory-surface-subtle);
+    font-size: var(--memory-font-caption);
+    color: var(--memory-text-tertiary);
+}
+
+@media (max-width: 839px) {
+    .chat-archive-toolbar,
+    .chat-archive-context-bar,
+    .chat-archive-scroll,
+    .chat-archive-footer {
+        padding-inline: var(--memory-space-3);
+    }
+
+    .chat-archive-toggle-label {
+        margin-left: 0;
+    }
+}
