@@ -12,7 +12,6 @@
         @keydown="enterKey.down"
         @keyup.enter="enterKey.up(search)"
         @input="searchSoon"
-        @clear="search"
       >
         <template #prefix><ConsoleIcon name="search" class="knowledge-entries__search-icon" /></template>
       </el-input>
@@ -40,42 +39,42 @@
     <ConsoleEmpty v-else-if="!entries.length && notReady" :text="notReady" data-testid="knowledge-not-ready" />
     <!-- Nothing found says which of the two it is: nothing there at all, or nothing that fits. -->
     <ConsoleEmpty v-else-if="!entries.length && (narrowed || offset > 0)" :text="w('entries.noMatch')" data-testid="knowledge-no-match">
-      <el-button @click="showAll">{{ w('entries.clear') }}</el-button>
+      <el-button v-if="narrowed" @click="showAll">{{ w('entries.clear') }}</el-button>
     </ConsoleEmpty>
     <ConsoleEmpty v-else-if="!entries.length" :text="w('entries.empty')" :hint="w('entries.emptyHint')" data-testid="knowledge-no-entries">
       <KnowledgeImportButton v-if="!packs.length" />
     </ConsoleEmpty>
-    <template v-else>
-      <!-- A page of entries stays, a little dimmed, until the next one is there: the page keeps its height. -->
-      <div class="nk-card knowledge-entries__list" :class="{ 'is-loading': entriesLoading }" :aria-busy="entriesLoading">
-        <ListRow
-          v-for="entry in entries"
-          :key="entryRowKey(entry)"
-          clickable
-          :title="entry.title"
-          :sub="entryPreview(entry)"
-          :data-entry="entry.title"
-          @open="emit('open-entry', entry)"
-        >
-          <template #meta>
-            <span class="entry-meta" :title="entry.pack_id">
-              <span v-if="entry.material_type === 'corpus'" class="entry-meta__kind">{{ t('knowledge.typeCorpus') }} ·</span>
-              <span class="entry-meta__pack">{{ entry.source?.name || entry.pack_id }}</span>
-            </span>
-          </template>
-          <template #trail><StateDot class="entry-state" :kind="entry.disabled ? 'off' : 'on'" :text="entry.disabled ? w('entries.off') : w('entries.on')" /></template>
-        </ListRow>
-      </div>
-      <ConsolePager
-        :page="page"
-        :pages="pages"
-        :at="totalEntries === null ? w('entries.page', { page }) : undefined"
-        :label="w('entries.pager')"
-        :prev-label="t('knowledge.previous')"
-        :next-label="t('knowledge.next')"
-        @update:page="turn"
-      />
-    </template>
+    <!-- A page of entries stays, a little dimmed, until the next one is there: the page keeps its height. -->
+    <div v-else class="nk-card knowledge-entries__list" :class="{ 'is-loading': entriesLoading }" :aria-busy="entriesLoading">
+      <ListRow
+        v-for="entry in entries"
+        :key="entryRowKey(entry)"
+        clickable
+        :title="entry.title"
+        :sub="entryPreview(entry)"
+        :data-entry="entry.title"
+        @open="emit('open-entry', entry)"
+      >
+        <template #meta>
+          <span class="entry-meta" :title="entry.pack_id">
+            <span v-if="entry.material_type === 'corpus'" class="entry-meta__kind">{{ t('knowledge.typeCorpus') }} ·</span>
+            <span class="entry-meta__pack">{{ entry.source?.name || entry.pack_id }}</span>
+          </span>
+        </template>
+        <template #trail><StateDot class="entry-state" :kind="entry.disabled ? 'off' : 'on'" :text="entry.disabled ? w('entries.off') : w('entries.on')" /></template>
+      </ListRow>
+    </div>
+    <!-- On an empty page too (the list got shorter elsewhere): the way back to the one before. -->
+    <ConsolePager
+      v-if="entries.length || offset > 0"
+      :page="page"
+      :pages="pages"
+      :at="totalEntries === null ? w('entries.page', { page }) : undefined"
+      :label="w('entries.pager')"
+      :prev-label="t('knowledge.previous')"
+      :next-label="t('knowledge.next')"
+      @update:page="turn"
+    />
   </div>
 </template>
 
@@ -127,17 +126,21 @@ const enterKey = useEnterKey()
 const top = ref<HTMLElement | null>(null)
 
 let pause: ReturnType<typeof setTimeout> | null = null
-let searched = query.value
 function search() {
   if (pause !== null) clearTimeout(pause)
   pause = null
-  searched = query.value
   emit('search')
 }
-function searchSoon() {
+function searchSoon(value: string) {
+  // The field emptied: everything again, at once.
+  if (!value) {
+    search()
+    return
+  }
+  // Even when it reads as it did at the last search: the list may have been read again meanwhile
+  // with what stood here in between.
   if (pause !== null) clearTimeout(pause)
-  // Searched meanwhile (Enter, the field cleared): nothing left to look for.
-  pause = setTimeout(() => { if (query.value !== searched) search() }, SEARCH_PAUSE_MS)
+  pause = setTimeout(search, SEARCH_PAUSE_MS)
 }
 onBeforeUnmount(() => { if (pause !== null) clearTimeout(pause) })
 

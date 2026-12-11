@@ -132,10 +132,13 @@ const numbers = computed<Figure[]>(() => {
   const packs = Math.max(0, (props.status?.packs ?? 0) - (props.packs.length - installed.length))
   const disabled = props.status?.disabled_entries ?? 0
   // Both kinds there: how many of each, with their entries when pointed at.
-  const kinds = [
-    { name: t('knowledge.typeKnowledge'), packs: props.status?.knowledge_packs ?? 0, entries: props.status?.knowledge_entries ?? 0 },
-    { name: t('knowledge.typeCorpus'), packs: props.status?.corpus_packs ?? 0, entries: props.status?.corpus_entries ?? 0 },
-  ]
+  const kinds = [false, true].map((corpus) => {
+    const own = installed.filter((pack) => (pack.effective_material_type === 'corpus') === corpus)
+    return {
+      name: t(corpus ? 'knowledge.typeCorpus' : 'knowledge.typeKnowledge'),
+      packs: own.length, entries: own.reduce((sum, pack) => sum + (pack.entries ?? 0), 0),
+    }
+  })
   const split = kinds.every((kind) => kind.packs > 0)
   return [
     { id: 'entries', value: entries, label: w('overview.entries', entries), note: disabled > 0 ? w('overview.entriesOff', { count: disabled }) : '' },

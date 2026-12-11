@@ -944,6 +944,61 @@ describe('KnowledgeManager under the console’s head', () => {
     expect(container.querySelector('[data-testid="knowledge-empty"]')).toBeTruthy()
   })
 
+  it('says how many packs of each kind there are once there are both', async () => {
+    api.packs.mockResolvedValue({ ok: true, packs: [
+      { ...pack(true, 'a'), entries: 30 }, { ...pack(true, 'b'), entries: 12 }, { ...pack(true, 'c'), entries: 7, effective_material_type: 'corpus' },
+      { ...pack(false, 'gone'), retained: true },
+    ] })
+    const container = await mount()
+    const packsNumber = container.querySelector('[data-number="packs"]')!
+    expect(packsNumber.textContent).toContain('Knowledge 2 · Corpus 1')
+    expect(packsNumber.getAttribute('title')).toBe('Knowledge: 2 packs · 42 entries, Corpus: 1 packs · 7 entries')
+  })
+
+  it('searches for what stands in the field after a pause, even when it stood there before', async () => {
+    vi.useFakeTimers()
+    const container = await mount('entries')
+    const type = async (value: string) => {
+      searchField(container).value = value
+      searchField(container).dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+    }
+    await type('A')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ query: 'A' })
+    // The list is read again for something else (a job finished, the head's refresh) while B stands there.
+    await type('B')
+    await refresh()
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ query: 'B' })
+    await type('A')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ query: 'A' })
+    // Emptied: at once.
+    await type('')
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ query: '' })
+    const calls = api.entries.mock.calls.length
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(api.entries).toHaveBeenCalledTimes(calls)
+  })
+
+  it('leaves the way back from a page that has become empty, the search kept', async () => {
+    const entry = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 21, offset: 0, has_more: true, items: [entry] })
+      .mockResolvedValueOnce({ ok: true, total: 21, offset: 20, has_more: false, items: [{ ...entry, title: 'Second page' }] })
+      // Made shorter in another window.
+      .mockResolvedValueOnce({ ok: true, total: 15, offset: 20, has_more: false, items: [] })
+      .mockResolvedValueOnce({ ok: true, total: 15, offset: 0, has_more: false, items: [entry] })
+    const container = await mount('entries')
+    container.querySelector<HTMLButtonElement>('[data-pager="next"]')!.click()
+    await flush()
+    await refresh()
+    expect(container.textContent).not.toContain('Second page')
+    container.querySelector<HTMLButtonElement>('[data-pager="prev"]')!.click()
+    await flush()
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ offset: 0 })
+    expect(container.textContent).toContain('First page')
+  })
+
   it('loads the entries when opened straight on them', async () => {
     await mount('entries')
     expect(api.entries).toHaveBeenCalledExactlyOnceWith({ query: '', pack_id: '', limit: 20, offset: 0 })
@@ -977,8 +1032,11 @@ describe('KnowledgeManager under the console’s head', () => {
   it('counts the packs that are installed: one removed but for its documents is listed, not counted', async () => {
     const status = readyStatus()
     api.status.mockResolvedValue({ ...status, status: { ...status.status, packs: 3, entries: 50, disabled_entries: 2 } })
-    api.packs.mockResolvedValue({ ok: true, packs: [pack(true, 'a'), pack(false, 'b'), { ...pack(false, 'gone'), retained: true }] })
+    api.packs.mockResolvedValue({ ok: true, packs: [pack(true, 'a'), pack(false, 'b'),
+      { ...pack(false, 'gone'), retained: true, effective_material_type: 'corpus' }] })
     const container = await mount()
+    // What was removed is no kind of pack either: both that are left are knowledge.
+    expect(container.querySelector('[data-number="packs"]')?.textContent).not.toContain(enUS.knowledge.typeKnowledge)
     const numbers = () => [...container.querySelectorAll('.knowledge-numbers__value')].map(value => value.textContent)
     expect(numbers()).toEqual(['50', '2', '1'])
     expect(container.querySelector('[data-number="entries"]')?.textContent).toContain('2 of them off')
