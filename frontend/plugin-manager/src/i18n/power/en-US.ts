@@ -153,7 +153,7 @@ const messages = {
   home: {
     power: 'NekoPower',
     on: 'On: she can use plugins and send familiars to get things done for you.',
-    off: 'Plugins and familiars are stopped; chat works as usual',
+    off: 'NekoPower is off; press the star to wake everyone. Plugins and familiars are stopped, chat works as usual',
     notReady: 'Not ready: {reason}',
     working: '{count} working',
     waiting: '{count} waiting for you',

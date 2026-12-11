@@ -5,7 +5,18 @@
     <BackLink class="plugin-bar__back" to="/plugins" :label="t('nav.pluginsSection')" data-yui-guide-id="plugin-detail-back" />
     <template v-if="name">
       <h1 class="plugin-bar__name" :title="name" data-yui-guide-id="plugin-detail-title">{{ name }}</h1>
-      <span class="plugin-bar__state">
+      <!-- The plugin's own switch, with its name before it and how it stands after it: all one thing. -->
+      <span class="plugin-bar__state" :class="{ 'has-switch': !folds.use }">
+        <el-switch
+          v-if="!folds.use"
+          size="small"
+          :model-value="used"
+          :loading="switching"
+          :disabled="switching || starting"
+          :aria-label="w('installed.switchLabel', { name })"
+          data-testid="plugin-detail-switch"
+          @update:model-value="emit('flip', !!$event)"
+        />
         <StateDot :kind="state.kind" :text="state.text" :title="state.text" data-testid="detail-state" />
         <router-link v-if="diagnoseTo" class="plugin-bar__link" :to="diagnoseTo" data-testid="detail-diagnose">{{ w('installed.diagnose') }}</router-link>
       </span>
@@ -25,15 +36,6 @@
           <ConsoleIcon name="expand" class="plugin-bar__icon" />
           <span>{{ d('panel.enlarge') }}</span>
         </button>
-        <el-switch
-          v-if="!folds.use"
-          :model-value="used"
-          :loading="switching"
-          :disabled="switching || starting"
-          :aria-label="w('installed.switchLabel', { name })"
-          data-testid="plugin-detail-switch"
-          @update:model-value="emit('flip', !!$event)"
-        />
         <slot name="menu" :folds="folds" />
       </div>
     </template>
@@ -103,7 +105,9 @@ const folds = computed(() => ({ enlarge: narrow.value >= 2, use: narrow.value >=
   flex: 0 1 auto; min-width: 0; margin: 0; color: var(--nk-ink); font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.plugin-bar__state { flex: none; display: inline-flex; align-items: center; gap: var(--nk-s-3); }
+.plugin-bar__state { flex: none; display: inline-flex; align-items: center; gap: 10px; margin-inline-end: var(--nk-s-2); }
+/* The switch says on and off; the dot is there for what it cannot say (starting, stopped by an error). */
+.plugin-bar__state.has-switch :deep(:is(.state-dot--on, .state-dot--off) .state-dot__dot) { display: none; }
 .plugin-bar__end { flex: none; display: flex; align-items: center; gap: var(--nk-s-4); margin-inline-start: auto; }
 .plugin-bar__link {
   display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; white-space: nowrap;

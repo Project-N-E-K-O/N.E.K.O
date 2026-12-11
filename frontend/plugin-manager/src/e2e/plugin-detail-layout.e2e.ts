@@ -421,6 +421,14 @@ for (const [width, locale] of [[1280, 'zh-CN'], [860, 'zh-CN'], [640, 'ru'], [48
     await expect(page.locator('.plugin-bar [role="tab"]')).toHaveCount(2)
     await expect(page.locator('.plugin-bar [role="tab"]').first()).toBeVisible()
     expect((await page.locator('.plugin-bar h1').boundingBox())!.width, '名字一个字都看不见').toBeGreaterThan(24)
+    // 这个插件的开关挨着它的名字，不在右边那一头（窗口上面还有一颗管全部的）
+    const ownSwitch = page.locator('.plugin-bar [data-testid="plugin-detail-switch"]:visible')
+    if (await ownSwitch.count()) {
+      const own = (await ownSwitch.boundingBox())!
+      const name = (await page.locator('.plugin-bar h1').boundingBox())!
+      expect(own.x - (name.x + name.width), '开关没挨着名字').toBeLessThanOrEqual(20)
+      expect(own.x + own.width, '开关跑到切换后面去了').toBeLessThan((await page.locator('.plugin-bar [role="tablist"]').boundingBox())!.x)
+    }
 
     // 栏上没有的，「更多」里有
     await page.getByTestId('plugin-detail-more').click()

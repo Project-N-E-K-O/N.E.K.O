@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
 import { PREVIEW_ORIGIN, isolateAppearanceApis } from './plugin-manager-test-helpers'
+import { installSettingsFixture } from './settings-fixture'
 
-/** NekoPower's switch in the titlebar, beside the brand that is its name. */
+/** NekoPower's switch: the star of the brand in the titlebar, and the one in the settings. */
 
-async function serveSwitch(page: Page, enabled: boolean) {
+const serveSwitch = async (page: Page, enabled: boolean) => {
   await page.route('**/console/switches', (route) => route.fulfill({
     json: { success: true, switches: { enabled, flags: {}, gate: { ready: true }, capabilities: {}, model_images: { sees: true } } },
   }))
@@ -12,117 +13,176 @@ async function serveSwitch(page: Page, enabled: boolean) {
     return route.fulfill({ json: { success: true } })
   })
 }
+const star = (page: Page) => page.getByTestId('power-switch')
+const card = (page: Page) => page.getByTestId('power-card')
 
 const layout = (page: Page) => page.evaluate(() => {
   const box = (selector: string) => {
-    const r = document.querySelector(selector)?.getBoundingClientRect()
-    return r ? { left: r.left, right: r.right, top: r.top, height: r.height } : null
+    const element = document.querySelector(selector)
+    if (!element?.checkVisibility({ visibilityProperty: true })) return null
+    const r = element.getBoundingClientRect()
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height }
   }
-  const pill = box('[data-testid="power-switch"]')!
-  const line = document.querySelector('.titlebar-power__line')
-  const lineShown = !!line && getComputedStyle(line).visibility === 'visible'
+  const room = box('.titlebar-power__room')!
+  const note = box('.titlebar-power__note')
+  const brand = box('[data-testid="power-switch"]')!
+  const rail = box('.rail')!
   const regionOf = (selector: string) => getComputedStyle(document.querySelector(selector)!).getPropertyValue('-webkit-app-region')
   return {
-    width: innerWidth,
-    pill,
-    lineShown,
-    line: lineShown ? box('.titlebar-power__line') : null,
-    brand: document.querySelector('.titlebar-text')!.checkVisibility({ visibilityProperty: true }) ? box('.titlebar-text') : null,
+    sidebar: box('.app-sidebar')!.right,
+    brand,
+    rail,
+    name: box('.titlebar-text'),
+    // Not shown where it does not fit: it is out of the one line there is for it.
+    note: note && note.top < room.bottom ? note : null,
+    title: box('.console-head__title'),
     actions: box('.titlebar-actions')!,
-    // What a press in the middle of the pill reaches.
-    pressed: !!document.elementFromPoint((pill.left + pill.right) / 2, pill.top + pill.height / 2)?.closest('[data-testid="power-switch"]'),
+    pressed: !!document.elementFromPoint((rail.left + rail.right) / 2, (rail.top + rail.bottom) / 2)?.closest('[data-testid="power-switch"]'),
     // The window is dragged by the titlebar, except by what is pressed.
     drags: [regionOf('.window-titlebar'), regionOf('[data-testid="power-switch"]')],
   }
 })
 
-// Off, with the line that says so; and never read, with the longest word there is in the pill.
-for (const [locale, read] of [['en-US', true], ['es', true], ['es', false], ['zh-CN', true]] as const) {
-  test(`stays whole and can be pressed in a window of any width (${locale}${read ? '' : ', not read'})`, async ({ page }) => {
+for (const locale of ['zh-CN', 'en-US', 'ja', 'es']) {
+  test(`is whole in the sidebar's part of the titlebar, in a window of any width (${locale})`, async ({ page }) => {
     await isolateAppearanceApis(page)
-    if (read) await serveSwitch(page, false)
-    else await page.route('**/console/switches', (route) => route.fulfill({ status: 502, json: {} }))
+    await serveSwitch(page, false)
     await page.addInitScript((language) => {
       localStorage.setItem('locale', language)
       // Every window button there can be: the titlebar at its fullest.
       ;(window as any).nekoWindowControl = { getPinState: async () => ({ ok: true, available: true, pinned: false }) }
     }, locale)
     await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-    await expect(page.getByTestId('power-switch')).toBeEnabled({ enabled: read })
-    await expect(page.getByTestId(read ? 'power-off' : 'power-error')).toBeVisible()
+    await expect(star(page)).toBeEnabled()
+    await expect(page.getByTestId('power-off')).toBeVisible()
     await expect(page.locator('.titlebar-control--pin')).toBeVisible()
-    for (const width of [1280, 1000, 800, 641, 600, 521, 480, 401, 400, 320]) {
+    for (const width of [1920, 1440, 1280, 900, 641, 600, 480, 400, 320]) {
       await page.setViewportSize({ width, height: 700 })
       await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width)
-      // The sidebar's width, and so the titlebar's left end, is moved there.
-      await expect.poll(() => page.evaluate(() => document.querySelector('.titlebar-left')!.getAnimations().length)).toBe(0)
-      // The line beside the switch is measured for the new width in the frame after.
-      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+      await expect.poll(() => page.evaluate(() => document.querySelector('.titlebar-power__lead')!.getAnimations().length + document.querySelector('.app-sidebar')!.getAnimations().length)).toBe(0)
       const at = await layout(page)
       const where = `${locale} ${width}`
       expect(at.pressed, where).toBe(true)
-      expect(at.pill.left, where).toBeGreaterThanOrEqual(0)
-      expect(at.pill.height, where).toBeGreaterThanOrEqual(28)
-      expect(at.pill.right, where).toBeLessThanOrEqual(at.actions.left)
+      expect(at.brand.height, where).toBeGreaterThanOrEqual(28)
+      // Wholly on its own side of the line between the sidebar and the pages.
+      expect(at.rail.left, where).toBeGreaterThanOrEqual(4)
+      expect(Math.max(at.rail.right, at.name?.right ?? 0), where).toBeLessThanOrEqual(at.sidebar - 4)
+      expect(!!at.name, where).toBe(width > 640)
       expect(at.actions.right, where).toBeLessThanOrEqual(width)
-      if (at.brand) expect(at.pill.left - at.brand.right, where).toBeGreaterThanOrEqual(8)
-      // What off comes to: all of it, or none of it.
-      if (at.line) expect(at.line.right, where).toBeLessThanOrEqual(at.actions.left)
-      if (width === 1280) expect(at.lineShown, where).toBe(true)
-      // (A warning may be cut short instead of going.)
-      if (read && width <= 600) expect(at.lineShown, where).toBe(false)
+      // What off comes to: in line with the page under it, all of it or none of it.
+      if (at.note) {
+        expect(Math.abs(at.note.left - at.title!.left), where).toBeLessThanOrEqual(1)
+        expect(at.note.right, where).toBeLessThanOrEqual(at.actions.left - 12)
+      }
+      if (width >= 1280 && locale === 'zh-CN') expect(at.note, where).not.toBeNull()
+      if (width <= 480) expect(at.note, where).toBeNull()
       expect(at.drags, where).toEqual(['drag', 'no-drag'])
     }
   })
 }
 
-test('is switched on from the line beside it, and nothing on the page moves', async ({ page }) => {
+test('is switched on at a press and off from its card, and nothing on the page moves', async ({ page }) => {
   await isolateAppearanceApis(page)
   await serveSwitch(page, false)
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  const pill = page.getByTestId('power-switch')
-  await expect(pill).toHaveAttribute('aria-checked', 'false')
+  await expect(star(page)).toHaveAttribute('aria-checked', 'false')
   await expect(page.getByTestId('power-off')).toBeVisible()
+  await expect(page.locator('.console-head')).toBeVisible()
   const places = () => page.evaluate(() => ['.app-main', '.console-head', '.titlebar-actions', '[data-testid="power-switch"]']
     .map((selector) => JSON.stringify(document.querySelector(selector)!.getBoundingClientRect())))
-  await expect(page.locator('.console-head')).toBeVisible()
   const before = await places()
-  await page.getByTestId('power-turn-on').click()
-  await expect(pill).toHaveAttribute('aria-checked', 'true')
-  await expect(page.locator('.titlebar-power__line')).toHaveCount(0)
-  await page.mouse.move(640, 500)
-  await expect.poll(places).toEqual(before)
-  await pill.click()
+  await star(page).click()
+  await expect(star(page)).toHaveAttribute('aria-checked', 'true')
+  await expect(page.locator('.titlebar-power__note')).toHaveCount(0)
+  expect(await places()).toEqual(before)
+  await star(page).click()
+  await expect(card(page)).toBeVisible()
+  // Over the pages, all of it: it does not lie on the sidebar.
+  const [box, sidebar] = await Promise.all([card(page).boundingBox(), page.locator('.app-sidebar').boundingBox()])
+  expect(box!.x).toBeGreaterThanOrEqual(sidebar!.x + sidebar!.width)
+  expect(await page.evaluate(() => {
+    const r = document.querySelector('[data-testid="power-card"]')!.getBoundingClientRect()
+    return [[r.left + 30, r.top + 30], [r.right - 30, r.bottom - 8]].every(([x, y]) => document.elementFromPoint(x!, y!)?.closest('[data-testid="power-card"]'))
+  })).toBe(true)
+  await expect(star(page)).toHaveAttribute('aria-checked', 'true')
+  await page.getByTestId('power-card-sleep').click()
+  await expect(star(page)).toHaveAttribute('aria-checked', 'false')
+  await expect(card(page)).toHaveCount(0)
   await expect(page.getByTestId('power-off')).toBeVisible()
-  await page.mouse.move(640, 500)
-  await expect.poll(places).toEqual(before)
+  expect(await places()).toEqual(before)
 })
 
-test('keeps the keyboard where it is when the switch does not take, and hands it on when it does', async ({ page }) => {
+test('everyone asleep is woken from the familiars’ own head as well', async ({ page }) => {
+  await isolateAppearanceApis(page)
+  await serveSwitch(page, false)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await expect(page.getByTestId('console-status')).toHaveText('Everyone is asleep')
+  await page.getByTestId('console-wake').click()
+  await expect(star(page)).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByTestId('console-wake')).toHaveCount(0)
+})
+
+test('keeps the keyboard where it is: when it does not take, and through the card', async ({ page }) => {
   await isolateAppearanceApis(page)
   await serveSwitch(page, false)
   let refuse = true
   await page.route('**/console/switch', async (route) => {
-    // Long enough for the browser to take the focus from a button that was disabled meanwhile.
+    // Long enough for the browser to take the focus from what was disabled meanwhile.
     await new Promise((done) => setTimeout(done, 300))
     return refuse ? route.fulfill({ status: 502, json: { detail: { code: 'switch_failed' } } }) : route.fallback()
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-  const pill = page.getByTestId('power-switch')
-  const turnOn = page.getByTestId('power-turn-on')
-  await turnOn.focus()
+  await expect(star(page)).toBeEnabled()
+  await star(page).focus()
   await page.keyboard.press('Enter')
   await expect(page.getByTestId('power-error')).toBeVisible()
-  await expect(turnOn).toBeFocused()
-  await pill.focus()
-  await page.keyboard.press('Enter')
-  await expect(pill).toHaveAttribute('aria-busy', 'true')
-  await expect(page.getByTestId('power-error')).toHaveCount(0)
-  await expect(page.getByTestId('power-error')).toBeVisible()
-  await expect(pill).toBeFocused()
+  await expect(star(page)).toBeFocused()
   refuse = false
-  await turnOn.focus()
   await page.keyboard.press('Enter')
-  await expect(pill).toHaveAttribute('aria-checked', 'true')
-  await expect(pill).toBeFocused()
+  await expect(star(page)).toHaveAttribute('aria-checked', 'true')
+  await expect(star(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(card(page)).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(card(page)).toHaveCount(0)
+  await expect(star(page)).toBeFocused()
+  // Off, from the card: the first stop in it is its button.
+  await page.keyboard.press('Enter')
+  await expect(card(page)).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(page.getByTestId('power-card-sleep')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(star(page)).toHaveAttribute('aria-checked', 'false')
+  await expect(star(page)).toBeFocused()
 })
+
+for (const width of [1280, 420]) {
+  test(`the switch in the settings is the same one, and asks as well (w=${width})`, async ({ page }) => {
+    await isolateAppearanceApis(page)
+    await installSettingsFixture(page)
+    await serveSwitch(page, true)
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/settings`)
+    const here = page.getByTestId('settings-power')
+    const knob = here.getByRole('switch')
+    await expect(knob).toHaveAttribute('aria-checked', 'true')
+    // The first of the cards, and of the list beside them.
+    await expect(page.locator('.setting-card').first()).toHaveAttribute('id', 'set-power')
+    await expect(page.locator('.page-nav__btn').first()).toHaveAttribute('data-nav', 'set-power')
+    await here.click()
+    await expect(card(page)).toBeVisible()
+    await expect(knob).toHaveAttribute('aria-checked', 'true')
+    // Whole, over the cards after it.
+    await expect.poll(() => page.evaluate(() => {
+      const r = document.querySelector('[data-testid="power-card"]')!.getBoundingClientRect()
+      return [[r.left + 24, r.top + 24], [r.right - 24, r.bottom - 8]].every(([x, y]) => x! > 0 && x! < innerWidth && !!document.elementFromPoint(x!, y!)?.closest('[data-testid="power-card"]'))
+    })).toBe(true)
+    await page.getByTestId('power-card-sleep').click()
+    await expect(knob).toHaveAttribute('aria-checked', 'false')
+    await expect(star(page)).toHaveAttribute('aria-checked', 'false')
+    await expect(card(page)).toHaveCount(0)
+    // And the other way round.
+    await star(page).click()
+    await expect(knob).toHaveAttribute('aria-checked', 'true')
+  })
+}

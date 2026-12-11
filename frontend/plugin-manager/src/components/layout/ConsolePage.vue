@@ -9,6 +9,8 @@
       <header class="console-head">
         <h1 class="console-head__title">{{ t(section.label) }}</h1>
         <p v-if="status" class="console-head__status" data-testid="console-status">{{ status }}</p>
+        <!-- Everyone asleep: woken from here as well as with the switch in the titlebar. -->
+        <el-button v-if="section.id === 'familiars' && powerEnabled === false" class="console-head__wake" data-testid="console-wake" @click="flipPower?.(true)">{{ t('console.powerWake') }}</el-button>
         <!--
           The buttons of the head: the tab's own (a search, a filter, "more"), which change with the tab while
           the head stays; or those a page teleports here (`useConsoleHead`). Hidden while there are none.
@@ -39,7 +41,7 @@
 import { computed, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
-import { powerEnabled } from '@/composables/usePowerState'
+import { flipPower, powerEnabled } from '@/composables/usePowerState'
 import ConsoleTabs from './ConsoleTabs.vue'
 import { CONSOLE_HEAD, CONSOLE_PLACE, placeOf, sectionById, type RouteLike } from './consoleNav'
 import { headActionsOf } from './consoleHeadActions'
@@ -101,6 +103,7 @@ const status = computed(() => {
 .console-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px var(--nk-s-5); min-height: 48px; margin: 0 0 var(--nk-s-3); }
 .console-head__title { margin: 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl) / 1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .22em); white-space: nowrap; }
 .console-head__status { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); font-size: var(--nk-fs-md); letter-spacing: var(--nk-type-hint-track); }
+.console-head__wake { align-self: center; height: 34px; padding: 0 18px; }
 .console-head__actions { display: flex; align-items: center; gap: var(--nk-s-3); min-width: 0; margin-inline-start: auto; align-self: center; }
 .console-head__actions:empty { display: none; }
 

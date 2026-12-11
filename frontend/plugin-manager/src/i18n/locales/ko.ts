@@ -83,12 +83,9 @@ export default {
     marketTab: '마켓',
     privacyTab: '권한 한눈에 보기',
     diagnoseTitle: '플러그인 진단',
-    powerOn: '켜짐',
-    powerOff: '꺼짐',
-    powerUnread: '응답 없음',
-    powerTurnOn: '켜기',
     familiarsStatus: '대신 일을 처리하고, 헷갈리면 물어보러 와요',
-    familiarsStatusOff: '냥파워가 꺼져 있어 모두 자고 있어요',
+    familiarsStatusOff: '모두 자고 있어요',
+    powerWake: '모두 깨우기',
     pluginsStatus: '{count}개 설치됨, {running}개 실행 중',
     pluginsStatusFailed: '{count}개 설치됨, {running}개 실행 중, {failed}개 오류로 멈춤',
     pluginsHaveUpdates: '업데이트 있음',
@@ -1433,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: '상세 페이지 작업',
-        body: '오른쪽 위의 크게 보기, 스위치, "더 보기"는 모두 이 플러그인 거야.'
+        body: '스위치는 플러그인 이름 옆, 크게 보기와 "더 보기"는 오른쪽 위에 있어. 모두 이 플러그인 거야.'
       },
       runs: {
         title: '실행 기록',

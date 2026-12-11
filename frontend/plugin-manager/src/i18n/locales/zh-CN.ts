@@ -83,12 +83,9 @@ export default {
     marketTab: '市场',
     privacyTab: '权限总览',
     diagnoseTitle: '插件诊断',
-    powerOn: '开着',
-    powerOff: '关着',
-    powerUnread: '没连上',
-    powerTurnOn: '打开',
     familiarsStatus: '它们替你办事，拿不准的会来问你',
-    familiarsStatusOff: '喵能力关着，大家都在睡觉',
+    familiarsStatusOff: '大家都在睡觉',
+    powerWake: '叫醒大家',
     pluginsStatus: '已安装 {count} 个，{running} 个运行中',
     pluginsStatusFailed: '已安装 {count} 个，{running} 个运行中，{failed} 个出错停下了',
     pluginsHaveUpdates: '有插件可以更新',
@@ -1433,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: '详情页操作',
-        body: '右上角是放大查看、开关和「更多」，都只管当前这个插件。'
+        body: '开关在插件名旁边，右上角是放大查看和「更多」，都只管当前这个插件。'
       },
       runs: {
         title: '运行记录',

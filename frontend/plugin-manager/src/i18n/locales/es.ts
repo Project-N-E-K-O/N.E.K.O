@@ -83,12 +83,9 @@ export default {
     marketTab: 'Mercado',
     privacyTab: 'Resumen de permisos',
     diagnoseTitle: 'Diagnóstico del complemento',
-    powerOn: 'Activado',
-    powerOff: 'Desactivado',
-    powerUnread: 'Sin respuesta',
-    powerTurnOn: 'Activar',
     familiarsStatus: 'Hacen cosas por ti y te preguntan cuando dudan',
-    familiarsStatusOff: 'NekoPower está desactivado: todos duermen',
+    familiarsStatusOff: 'Todos duermen',
+    powerWake: 'Despertar a todos',
     pluginsStatus: '{count} instalados, {running} en ejecución',
     pluginsStatusFailed: '{count} instalados, {running} en ejecución, {failed} detenidos por un error',
     pluginsHaveUpdates: 'hay actualizaciones',
@@ -1433,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: 'Acciones del detalle',
-        body: 'Arriba a la derecha: Ampliar, el interruptor y Más, para este plugin.'
+        body: 'El interruptor está junto al nombre del plugin; Ampliar y Más, arriba a la derecha. Todo es para este plugin.'
       },
       runs: {
         title: 'Ejecuciones',

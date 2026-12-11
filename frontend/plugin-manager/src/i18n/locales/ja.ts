@@ -83,12 +83,9 @@ export default {
     marketTab: 'マーケット',
     privacyTab: '権限の一覧',
     diagnoseTitle: 'プラグイン診断',
-    powerOn: 'オン',
-    powerOff: 'オフ',
-    powerUnread: '応答なし',
-    powerTurnOn: 'オンにする',
     familiarsStatus: '代わりに用事を片づけ、迷ったら聞きに来ます',
-    familiarsStatusOff: 'にゃんパワーはオフ。みんな眠っています',
+    familiarsStatusOff: 'みんな眠っています',
+    powerWake: 'みんなを起こす',
     pluginsStatus: '{count} 個インストール済み、{running} 個が実行中',
     pluginsStatusFailed: '{count} 個インストール済み、{running} 個が実行中、{failed} 個がエラーで停止',
     pluginsHaveUpdates: '更新があります',
@@ -1433,7 +1430,7 @@ export default {
       },
       pluginDetailActions: {
         title: '詳細ページの操作',
-        body: '右上は拡大表示、オン・オフ、「その他」。どれもこのプラグイン用だよ。'
+        body: 'オン・オフはプラグイン名の横、拡大表示と「その他」は右上だよ。どれもこのプラグイン用だよ。'
       },
       runs: {
         title: '実行記録',
