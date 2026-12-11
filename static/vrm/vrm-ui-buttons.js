@@ -942,6 +942,7 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         }));
         isDragging = true;
         dragSettlementToken += 1;
+        returnButtonContainer.removeAttribute('data-neko-return-click-suppressed');
         dragActiveDispatched = false;
         dragStartX = clientX;
         dragStartY = clientY;
@@ -1082,7 +1083,6 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
             returnButtonContainer.setAttribute('data-dragging', 'false');
             if (moved) {
                 returnButtonContainer.setAttribute('data-neko-return-click-suppressed', 'true');
-                setTimeout(() => returnButtonContainer.removeAttribute('data-neko-return-click-suppressed'), 120);
             }
             isDragging = false;
             dragActiveDispatched = false;
@@ -1115,6 +1115,12 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
                     }, dragActivityFacts, canvasSettlement)
                 );
             }
+            // The original post-release grace starts only after the native
+            // settlement finishes. An older drag cannot release a newer one.
+            if (moved) setTimeout(() => {
+                if (settlementToken === dragSettlementToken && !canvasDisplaySettlementPending)
+                    returnButtonContainer.removeAttribute('data-neko-return-click-suppressed');
+            }, 120);
 
             // 恢复拖拽期间禁用的视觉效果
             const returnBtn = returnButtonContainer.querySelector('#vrm-btn-return');
@@ -1147,6 +1153,7 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
             dragSettlementToken += 1;
             isDragging = false;
             canvasDisplaySettlementPending = false;
+            returnButtonContainer.removeAttribute('data-neko-return-click-suppressed');
             if (dragRAFId) cancelAnimationFrame(dragRAFId);
             dragRAFId = null;
         },

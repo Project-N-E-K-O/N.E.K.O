@@ -13,7 +13,7 @@ function between(source, start, end) {
 }
 function harness(model, moveResult = { success: true, windowBounds: { x: 1200, y: 0, width: 1600, height: 900 } }) {
   const containerEvents = new Map(), documentEvents = new Map(), frames = new Map(), events = [], moves = [];
-  const attrs = new Map();
+  const attrs = new Map(), timers = new Map();
   let sequence = 0;
   const button = { style: {}, classList: new Set() };
   const container = {
@@ -34,7 +34,8 @@ function harness(model, moveResult = { success: true, windowBounds: { x: 1200, y
     document: { documentElement: { classList: new Set() },
       addEventListener: (name, callback) => documentEvents.set(name, callback), removeEventListener() {} },
     requestAnimationFrame: callback => { const id = ++sequence; frames.set(id, callback); return id; },
-    cancelAnimationFrame: id => frames.delete(id), setTimeout: () => ++sequence, clearTimeout() {},
+    cancelAnimationFrame: id => frames.delete(id),
+    setTimeout: (callback, delay) => { const id = ++sequence; timers.set(id, { callback, delay }); return id; }, clearTimeout: id => timers.delete(id),
     CustomEvent: function (type, init) { this.type = type; this.detail = init.detail; },
     _getNekoIdleReturnButtonFromContainer: () => button,
     _isNekoIdleCat1PlaygroundEntryOrDropActive: () => false,
@@ -62,6 +63,7 @@ function harness(model, moveResult = { success: true, windowBounds: { x: 1200, y
     }
   };
   return { window, manager, container, events, moves, context, flush,
+    timeouts: delay => { for (const [id, timer] of [...timers]) if (timer.delay === delay) { timers.delete(id); timer.callback(); } },
     down: (x = 120, y = 220, button = 0) => containerEvents.get('mousedown')(pointer(x, y, button)),
     move: (x = 1300, y = 280) => documentEvents.get('mousemove')(pointer(x, y)),
     up: (x = 1450, y = 350) => documentEvents.get('mouseup')(pointer(x, y)),
@@ -162,4 +164,23 @@ test('VRM keeps the real pointer release time while native switching is pending'
   resolve({ success: true, windowBounds: { x: 1200, y: 0, width: 1600, height: 900 } });
   await h.flush();
   assert.ok(h.events.find(event => event.reason === 'return-ball-drag-end').releasedAt <= releaseWindowEnd);
+});
+
+test('VRM holds click suppression throughout a slow native settlement and invalidates old release timers', async () => {
+  let resolve;
+  const h = harness('vrm', new Promise(done => { resolve = done; }));
+  h.down(); h.move(); await h.flush(); h.up(); await h.flush();
+  h.timeouts(120);
+  assert.equal(h.container.getAttribute('data-neko-return-click-suppressed'), 'true');
+  h.down(); h.up(); await h.flush();
+  assert.equal(h.events.filter(event => event.reason === 'return-ball-drag-start').length, 1);
+  resolve({ success: true, windowBounds: { x: 1200, y: 0, width: 1600, height: 900 } });
+  await h.flush();
+  h.down(250, 350); h.move(300, 350); await h.flush();
+  h.timeouts(120);
+  assert.equal(h.container.getAttribute('data-dragging'), 'true');
+  h.up(300, 350); await h.flush();
+  assert.equal(h.container.getAttribute('data-neko-return-click-suppressed'), 'true');
+  h.timeouts(120);
+  assert.equal(h.container.getAttribute('data-neko-return-click-suppressed'), null);
 });
