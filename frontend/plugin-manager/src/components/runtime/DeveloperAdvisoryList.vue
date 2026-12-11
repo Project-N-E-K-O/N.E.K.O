@@ -1,6 +1,6 @@
 <template>
   <section
-    v-if="!compact || advisories.length > 0 || loading"
+    v-if="!compact || advisories.length > 0 || loading || loadFailed"
     class="dev-adv"
     :class="{ 'dev-adv--compact nk-card': compact }"
     data-testid="developer-advisory-list"
@@ -19,11 +19,19 @@
     </header>
 
     <p v-if="loading && advisories.length === 0" class="dev-adv__empty">{{ w('loading') }}</p>
+    <div v-else-if="loadFailed && advisories.length === 0" class="dev-adv__error" data-testid="dev-advisories-error">
+      <span>{{ w('loadFailed') }}</span>
+      <el-button size="small" data-testid="dev-advisories-retry" @click="loadSelf">{{ w('retry') }}</el-button>
+    </div>
     <p v-else-if="advisories.length === 0" class="dev-adv__empty" data-testid="dev-advisories-empty">
       {{ w('dev.emptyAdvisories') }}
     </p>
-
-    <ul v-else class="dev-adv__list">
+    <template v-else>
+      <div v-if="loadFailed" class="dev-adv__error" data-testid="dev-advisories-error">
+        <span>{{ w('loadFailed') }}</span>
+        <el-button size="small" data-testid="dev-advisories-retry" @click="loadSelf">{{ w('retry') }}</el-button>
+      </div>
+      <ul class="dev-adv__list">
       <li
         v-for="item in advisories"
         :key="item.id"
@@ -83,7 +91,8 @@
           </div>
         </div>
       </li>
-    </ul>
+      </ul>
+    </template>
   </section>
 </template>
 
@@ -123,6 +132,7 @@ const router = useRouter()
 const { w } = useRuntimeSchedulerWords()
 const fetched = ref<RuntimeAdvisory[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 let fetchSeq = 0
 
 const advisories = computed<readonly RuntimeAdvisory[]>(() => {
@@ -135,6 +145,7 @@ async function loadSelf() {
   const pid = (props.pluginId || '').trim()
   if (!pid) {
     fetched.value = []
+    loadFailed.value = false
     return
   }
   const seq = ++fetchSeq
@@ -147,9 +158,10 @@ async function loadSelf() {
     })
     if (seq === fetchSeq) {
       fetched.value = Array.isArray(res?.advisories) ? res.advisories : []
+      loadFailed.value = false
     }
   } catch {
-    if (seq === fetchSeq) fetched.value = []
+    if (seq === fetchSeq) loadFailed.value = true
   } finally {
     if (seq === fetchSeq) loading.value = false
   }
@@ -210,9 +222,17 @@ async function copyText(text: string) {
       area.style.position = 'fixed'
       area.style.opacity = '0'
       document.body.appendChild(area)
-      area.select()
-      document.execCommand('copy')
-      area.remove()
+      let copied = false
+      try {
+        area.select()
+        copied = document.execCommand('copy')
+      } finally {
+        area.remove()
+      }
+      if (!copied) {
+        ElMessage.error(w('dev.copyFailed'))
+        return
+      }
     }
     ElMessage.success(w('dev.copied'))
   } catch {
@@ -288,6 +308,14 @@ function runAction(_item: RuntimeAdvisory, action: AdvisoryAction) {
 .dev-adv__empty {
   margin: 0;
   color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+.dev-adv__error {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+  color: var(--nk-ink-2);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
 }

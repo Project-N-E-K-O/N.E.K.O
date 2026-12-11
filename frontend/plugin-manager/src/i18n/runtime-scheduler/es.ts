@@ -214,7 +214,7 @@ const messages: RuntimeSchedulerMessages = {
       },
       DEV_IDLE_WAKEUP_HINT: {
         title: 'Considera añadir can_freeze a {plugin_id}',
-        desc: 'Implementa @lifecycle(id="can_freeze") con wake_at para pausar y despertar a tiempo',
+        desc: 'Implementa {\'@\'}lifecycle(id="can_freeze") con wake_at para pausar y despertar a tiempo',
       },
     },
   },

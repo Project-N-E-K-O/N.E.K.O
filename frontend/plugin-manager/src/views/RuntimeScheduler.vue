@@ -9,25 +9,35 @@
             <p class="rt-lead">{{ w('subtitle') }}</p>
             <div class="nk-seg rt-seg" role="tablist" :aria-label="w('title')" data-testid="runtime-view-switch">
               <button
+                id="rt-tab-user"
+                ref="userTabRef"
                 type="button"
                 role="tab"
                 class="nk-seg__item"
                 :class="{ 'is-active': activeView === 'user' }"
                 :aria-selected="activeView === 'user'"
+                aria-controls="rt-panel-user"
+                :tabindex="activeView === 'user' ? 0 : -1"
                 data-view="user"
                 @click="setView('user')"
+                @keydown="onViewTabKeydown($event, 'user')"
               >
                 <span>{{ w('views.user') }}</span>
                 <span v-if="userActiveCount > 0" class="rt-pill">{{ userActiveCount }}</span>
               </button>
               <button
+                id="rt-tab-developer"
+                ref="devTabRef"
                 type="button"
                 role="tab"
                 class="nk-seg__item"
                 :class="{ 'is-active': activeView === 'developer' }"
                 :aria-selected="activeView === 'developer'"
+                aria-controls="rt-panel-developer"
+                :tabindex="activeView === 'developer' ? 0 : -1"
                 data-view="developer"
                 @click="setView('developer')"
+                @keydown="onViewTabKeydown($event, 'developer')"
               >
                 <span>{{ w('views.developer') }}</span>
                 <span v-if="devActiveCount > 0" class="rt-pill">{{ devActiveCount }}</span>
@@ -87,7 +97,14 @@
       </div>
 
       <!-- View 1: User runtime, shared pools, topology & placement -->
-      <div v-else-if="activeView === 'user'" class="nk-card rt-paper" data-testid="runtime-user-view">
+      <div
+        v-else-if="activeView === 'user'"
+        id="rt-panel-user"
+        role="tabpanel"
+        aria-labelledby="rt-tab-user"
+        class="nk-card rt-paper"
+        data-testid="runtime-user-view"
+      >
         <!-- Suggestions -->
         <section id="rt-advisories" class="rt-section" data-testid="section-user-advisories">
           <header class="rt-section__head">
@@ -291,6 +308,7 @@
                   :disabled="busyKey !== null"
                   :aria-label="w('assignment.mode')"
                   data-testid="assign-mode-select"
+                  @update:model-value="markDraftDirty(row.plugin_id)"
                 >
                   <el-option value="auto" :label="w('assignment.modes.auto')" />
                   <el-option
@@ -309,6 +327,7 @@
                   :disabled="busyKey !== null"
                   :aria-label="w('assignment.pool')"
                   data-testid="assign-pool-select"
+                  @update:model-value="markDraftDirty(row.plugin_id)"
                 >
                   <el-option
                     v-for="pool in overview.pools"
@@ -325,6 +344,7 @@
                   :disabled="busyKey !== null"
                   :aria-label="w('assignment.activation')"
                   data-testid="assign-activation-select"
+                  @update:model-value="markDraftDirty(row.plugin_id)"
                 >
                   <el-option value="auto" :label="w('assignment.activations.auto')" />
                   <el-option value="always" :label="w('assignment.activations.always')" />
@@ -336,6 +356,7 @@
                     v-model="draftFor(row).lock_assignment"
                     type="checkbox"
                     :disabled="busyKey !== null"
+                    @change="markDraftDirty(row.plugin_id)"
                   />
                   <i class="nk-pawmark" aria-hidden="true" />
                   <span class="nk-capbox">{{ w('assignment.lock') }}</span>
@@ -403,7 +424,14 @@
       </div>
 
       <!-- View 2: Developer diagnostics & advisories -->
-      <div v-else class="nk-card rt-paper" data-testid="runtime-developer-view">
+      <div
+        v-else
+        id="rt-panel-developer"
+        role="tabpanel"
+        aria-labelledby="rt-tab-developer"
+        class="nk-card rt-paper"
+        data-testid="runtime-developer-view"
+      >
         <section id="rt-dev-advisories" class="rt-section" data-testid="section-dev-advisories">
           <header class="rt-section__head">
             <h2 class="rt-section__title">{{ w('sections.devAdvisories') }}</h2>
@@ -633,6 +661,9 @@ const busyKey = ref<string | null>(null)
 const showDismissed = ref(false)
 const openedDevRows = reactive(new Set<string>())
 const drafts = reactive<Record<string, AssignmentDraft>>({})
+const dirtyDrafts = reactive(new Set<string>())
+const userTabRef = ref<HTMLButtonElement | null>(null)
+const devTabRef = ref<HTMLButtonElement | null>(null)
 
 const createPoolVisible = ref(false)
 const poolForm = reactive({
@@ -711,8 +742,8 @@ const standbyPlugins = computed(() =>
   (overview.value?.plugins ?? []).filter((row) => row.lazy_activation?.standby === true),
 )
 
-const standbyShellCount = computed(() => Number(overview.value?.standby_pool?.idle_shells ?? 0))
-const standbyShellClaims = computed(() => Number(overview.value?.standby_pool?.claims ?? 0))
+const standbyShellCount = computed(() => Number(overview.value?.standby_pool?.ready_count ?? 0))
+const standbyShellClaims = computed(() => Number(overview.value?.standby_pool?.claimed_total ?? 0))
 
 const pluginNameMap = computed(() => {
   const map = new Map<string, string>()
@@ -783,19 +814,33 @@ function devSummaryHint(row: RuntimePluginRow): string {
   return parts.join(' · ')
 }
 
-function syncDrafts(rows: RuntimePluginRow[], pools: RuntimePoolView[]) {
+function markDraftDirty(pluginId: string) {
+  dirtyDrafts.add(pluginId)
+}
+
+function buildDraft(row: RuntimePluginRow, fallbackPool: string): AssignmentDraft {
+  const ov = row.user_override
+  return {
+    target_mode: ov?.target_mode ?? 'auto',
+    pool_id: ov?.pool_id ?? row.eligibility?.default_pool_id ?? fallbackPool,
+    lock_assignment: ov?.lock_assignment ?? false,
+    activation_mode: ov?.activation_mode ?? 'auto',
+    idle_freeze_seconds: ov?.idle_freeze_seconds ?? null,
+  }
+}
+
+function syncDrafts(
+  rows: RuntimePluginRow[],
+  pools: RuntimePoolView[],
+  forcePluginIds?: ReadonlySet<string>,
+) {
   const fallbackPool = pools[0]?.pool_id ?? 'market_shared'
   for (const row of rows) {
-    const ov = row.user_override
-    const targetMode: TargetIsolationMode = ov?.target_mode ?? 'auto'
-    const poolId = ov?.pool_id ?? row.eligibility?.default_pool_id ?? fallbackPool
-    drafts[row.plugin_id] = {
-      target_mode: targetMode,
-      pool_id: poolId,
-      lock_assignment: ov?.lock_assignment ?? false,
-      activation_mode: ov?.activation_mode ?? 'auto',
-      idle_freeze_seconds: ov?.idle_freeze_seconds ?? null,
+    if (dirtyDrafts.has(row.plugin_id) && !forcePluginIds?.has(row.plugin_id)) {
+      continue
     }
+    drafts[row.plugin_id] = buildDraft(row, fallbackPool)
+    dirtyDrafts.delete(row.plugin_id)
   }
 }
 
@@ -834,13 +879,28 @@ function setView(view: 'user' | 'developer') {
   void router.replace({ query: nextQuery })
 }
 
+function onViewTabKeydown(event: KeyboardEvent, current: 'user' | 'developer') {
+  let next: 'user' | 'developer' | null = null
+  if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+    next = current === 'user' ? 'developer' : 'user'
+  } else if (event.key === 'Home') {
+    next = 'user'
+  } else if (event.key === 'End') {
+    next = 'developer'
+  }
+  if (!next) return
+  event.preventDefault()
+  setView(next)
+  ;(next === 'user' ? userTabRef.value : devTabRef.value)?.focus()
+}
+
 function setDevRowOpen(pluginId: string, open: boolean) {
   if (open) openedDevRows.add(pluginId)
   else openedDevRows.delete(pluginId)
 }
 
 let loadSeq = 0
-async function loadAll(refreshTelemetry = true) {
+async function loadAll(refreshTelemetry = true, forceDraftIds?: ReadonlySet<string>) {
   const seq = ++loadSeq
   loading.value = true
   try {
@@ -852,7 +912,7 @@ async function loadAll(refreshTelemetry = true) {
     overview.value = ov
     advisories.value = Array.isArray(adv?.advisories) ? adv.advisories : []
     advisorySummary.value = adv?.summary ?? null
-    syncDrafts(ov.plugins ?? [], ov.pools ?? [])
+    syncDrafts(ov.plugins ?? [], ov.pools ?? [], forceDraftIds)
   } catch (error) {
     if (seq === loadSeq) {
       console.warn('[runtime-scheduler] load failed', error)
@@ -881,7 +941,7 @@ async function runUserAdvisoryAction(item: RuntimeAdvisory, action: AdvisoryActi
   try {
     await applyRuntimeAdvisory(item.id, action.action_id)
     ElMessage.success(w('advisory.applied'))
-    await loadAll(false)
+    await loadAll(false, item.plugin_id ? new Set([item.plugin_id]) : undefined)
   } catch {
     ElMessage.error(w('advisory.failed'))
   } finally {
@@ -930,7 +990,7 @@ async function saveAssignmentFor(row: RuntimePluginRow) {
       apply_now: true,
     })
     ElMessage.success(w('assignment.saved', { name: row.name || row.plugin_id }))
-    await loadAll(false)
+    await loadAll(false, new Set([row.plugin_id]))
   } catch {
     ElMessage.error(w('advisory.failed'))
   } finally {
@@ -1036,15 +1096,14 @@ async function toggleFaultReporting(enabled: boolean) {
 watch(
   () => route.query.view,
   (view) => {
-    if (view === 'developer') activeView.value = 'developer'
-    else if (view === 'user') activeView.value = 'user'
+    activeView.value = view === 'developer' ? 'developer' : 'user'
   },
 )
 
 watch(
   () => route.query.plugin,
   (plugin) => {
-    if (typeof plugin === 'string') selectedDevPlugin.value = plugin
+    selectedDevPlugin.value = typeof plugin === 'string' ? plugin : ''
   },
 )
 

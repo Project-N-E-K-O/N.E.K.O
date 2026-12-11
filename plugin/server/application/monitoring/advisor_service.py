@@ -12,14 +12,13 @@ import ast
 import asyncio
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
+import hashlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 from plugin.core.state import state
 from plugin.core.tenant_policy_types import (
-    BUILTIN_SHARED_POOL_ID,
-    MARKET_SHARED_POOL_ID,
     validate_advisory_id,
 )
 from plugin.logging_config import get_logger
@@ -174,17 +173,32 @@ def _safe_int(value: object, default: int = 0) -> int:
         return default
 
 
-def _safe_advisory_segment(raw: str) -> str:
+def _safe_advisory_segment(raw: str, *, max_len: int = 64) -> str:
+    text = str(raw or "").strip()
     cleaned = "".join(
         ch if (ch.isalnum() or ch in "_.-") else "_"
-        for ch in str(raw or "").strip()
+        for ch in text
     )
-    return cleaned[:64] or "unknown"
+    if not cleaned:
+        return "unknown"
+    if len(cleaned) <= max_len:
+        return cleaned
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+    return f"{cleaned[: max_len - 9]}_{digest}"
 
 
-def _make_advisory_id(audience: AdvisoryAudience, code: str, target: str) -> str:
+def _make_advisory_id(
+    audience: AdvisoryAudience,
+    code: str,
+    target: str,
+    *,
+    target_kind: str | None = None,
+) -> str:
     prefix = "user" if audience == "user" else "dev"
-    return f"{prefix}:{code}:{_safe_advisory_segment(target)}"
+    segment = _safe_advisory_segment(target)
+    if target_kind:
+        return f"{prefix}:{code}:{target_kind}:{segment}"
+    return f"{prefix}:{code}:{segment}"
 
 
 @dataclass(frozen=True)
@@ -192,6 +206,7 @@ class _StaticPluginHints:
     has_plugin_entry: bool = False
     has_can_freeze_hook: bool = False
     has_background_loop_hint: bool = False
+    scan_incomplete: bool = False
 
 
 def _decorator_id_arg(call: ast.Call) -> str | None:
@@ -214,22 +229,40 @@ def _decorator_name(node: ast.AST) -> str | None:
 
 def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
     """Scan Python sources under ``plugin_dir`` for entry, ``can_freeze``, and timer/loop hints."""
-    if not plugin_dir.is_dir():
-        return _StaticPluginHints()
+    try:
+        if not plugin_dir.is_dir():
+            return _StaticPluginHints()
+    except OSError:
+        return _StaticPluginHints(scan_incomplete=True)
     has_entry = False
     has_can_freeze = False
     has_bg_loop = False
+    scan_incomplete = False
     scanned = 0
-    for py_path in iter_plugin_python_files(plugin_dir):
+    try:
+        file_iter = iter(iter_plugin_python_files(plugin_dir))
+    except OSError:
+        return _StaticPluginHints(scan_incomplete=True)
+    while True:
+        try:
+            py_path = next(file_iter)
+        except StopIteration:
+            break
+        except OSError:
+            scan_incomplete = True
+            break
         if scanned >= _MAX_SCAN_FILES:
+            scan_incomplete = True
             break
         scanned += 1
         try:
             if py_path.stat().st_size > _MAX_SCAN_BYTES:
+                scan_incomplete = True
                 continue
             source = py_path.read_text(encoding="utf-8")
             tree = ast.parse(source, filename=str(py_path))
         except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            scan_incomplete = True
             continue
 
         lifecycle_aliases: set[str] = {"lifecycle"}
@@ -267,6 +300,7 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
         has_plugin_entry=has_entry,
         has_can_freeze_hook=has_can_freeze,
         has_background_loop_hint=has_bg_loop,
+        scan_incomplete=scan_incomplete,
     )
 
 
@@ -356,12 +390,22 @@ def analyze_plugin_dir_runtime_advisories(
     if not config_path.is_file():
         return []
     manifest = _load_manifest_dict(config_path)
+    example_path = resolved_dir / "config.example.toml"
+    example_cfg = _load_manifest_dict(example_path) if example_path.is_file() else {}
     plugin_tbl = manifest.get("plugin") if isinstance(manifest.get("plugin"), Mapping) else {}
-    runtime_tbl = (
+    manifest_runtime_tbl = (
         manifest.get("plugin_runtime")
         if isinstance(manifest.get("plugin_runtime"), Mapping)
         else {}
     )
+    example_runtime_tbl = (
+        example_cfg.get("plugin_runtime")
+        if isinstance(example_cfg.get("plugin_runtime"), Mapping)
+        else {}
+    )
+    # Match runtime config resolution precedence: config.example.toml overrides
+    # legacy [plugin_runtime] defaults in plugin.toml when both are present.
+    runtime_tbl: dict[str, Any] = {**manifest_runtime_tbl, **example_runtime_tbl}
     resolved_pid = str(plugin_id or plugin_tbl.get("id") or resolved_dir.name).strip()
     if not resolved_pid:
         return []
@@ -399,6 +443,7 @@ def analyze_plugin_dir_runtime_advisories(
         manifest_activation != "on_demand"
         and manifest_auto_start is not False
         and hints.has_plugin_entry
+        and not hints.scan_incomplete
         and not hints.has_background_loop_hint
         and not standby_blockers
     ):
@@ -453,20 +498,22 @@ def analyze_plugin_dir_runtime_advisories(
     return [adv.to_dict() for adv in advisories]
 
 
+def _pool_has_capacity(pool: Mapping[str, Any]) -> bool:
+    max_plugins = _safe_int(pool.get("max_plugins"), 0)
+    plugin_count = _safe_int(pool.get("plugin_count"), 0)
+    return max_plugins > 0 and plugin_count < max_plugins
+
+
 def _pick_target_shared_pool(
     eligibility: Mapping[str, Any],
     pools_by_id: Mapping[str, Mapping[str, Any]],
 ) -> str | None:
+    if not bool(eligibility.get("auto_shared_eligible", False)):
+        return None
     default_pool = eligibility.get("default_pool_id")
     if isinstance(default_pool, str) and default_pool in pools_by_id:
-        return default_pool
-    channel = str(eligibility.get("install_channel") or "").strip().lower()
-    if channel == "builtin" and BUILTIN_SHARED_POOL_ID in pools_by_id:
-        return BUILTIN_SHARED_POOL_ID
-    if MARKET_SHARED_POOL_ID in pools_by_id:
-        return MARKET_SHARED_POOL_ID
-    for pool_id in sorted(pools_by_id):
-        return pool_id
+        if _pool_has_capacity(pools_by_id[default_pool]):
+            return default_pool
     return None
 
 
@@ -561,6 +608,23 @@ class RuntimeAdvisorService:
         ]
         plugin_metas = _snapshot_plugin_meta_sync(all_plugin_ids)
 
+        from plugin.server.application.runtime.lazy_activation_service import (
+            PROJECT_SOURCE,
+            _get_denied_plugin_ids,
+            _is_service_enabled,
+            _is_standard_plugin_type,
+            detect_standby_blocking_capabilities,
+            has_static_entries_preview,
+        )
+        from plugin.server.infrastructure.autostart_approvals import (
+            get_autostart_pending_snapshot_status,
+        )
+
+        autostart_pending_ids, autostart_store_readable = (
+            get_autostart_pending_snapshot_status()
+        )
+        denied_ids = _get_denied_plugin_ids(all_plugin_ids)
+
         advisories: list[RuntimeAdvisory] = []
 
         def _attach_dismissal(
@@ -632,6 +696,7 @@ class RuntimeAdvisorService:
                 and running
                 and running_mode == "dedicated"
                 and bool(eligibility.get("technically_eligible", False))
+                and bool(eligibility.get("auto_shared_eligible", False))
                 and demotion is None
                 and not locked_dedicated
             ):
@@ -710,11 +775,11 @@ class RuntimeAdvisorService:
             # 3) Standby / on_demand capability check (reused for user & developer rules)
             activation_mode = str(lazy.get("activation_mode") or "always")
             idle_seconds = _safe_float(lazy.get("idle_seconds"), -1.0)
-            active_subs = _safe_int(watchdog.get("active_subscriptions"), 0)
+            active_watchers = _safe_int(watchdog.get("active_watchers"), 0)
+            active_tasks = _safe_int(watchdog.get("active_tasks"), 0)
             spawned_threads = _safe_int(watchdog.get("spawned_threads"), 0)
             pending_reqs = _safe_int(proc.get("pending_requests"), 0) if proc else 0
-            entries_preview = pmeta.get("entries_preview")
-            has_preview = isinstance(entries_preview, list) and len(entries_preview) > 0
+            has_preview = has_static_entries_preview(pmeta) if pmeta else False
             config_path_raw = pmeta.get("config_path")
             plugin_dir = Path(str(config_path_raw)).parent if config_path_raw else None
             static_hints = (
@@ -722,10 +787,6 @@ class RuntimeAdvisorService:
                 if plugin_dir is not None and plugin_dir.is_dir()
                 else _StaticPluginHints()
             )
-            from plugin.server.application.runtime.lazy_activation_service import (
-                detect_standby_blocking_capabilities,
-            )
-
             standby_blockers = (
                 list(detect_standby_blocking_capabilities(pid, pmeta))
                 if pmeta
@@ -735,20 +796,35 @@ class RuntimeAdvisorService:
             is_source_only = (
                 "dev_source_only" in hard_reasons or "source_only_development" in hard_reasons
             )
-            standby_candidate = (
+            standby_base_candidate = (
                 activation_mode == "always"
-                and (has_preview or static_hints.has_plugin_entry)
                 and not standby_blockers
+                and not static_hints.scan_incomplete
                 and not static_hints.has_background_loop_hint
                 and pmeta.get("runtime_enabled") is not False
+            )
+            user_standby_prereqs = (
+                bool(pmeta)
+                and pmeta.get("source") != PROJECT_SOURCE
+                and _is_standard_plugin_type(pmeta)
+                and not _is_service_enabled(pmeta)
+                and pmeta.get("runtime_auto_start") is True
+                and pmeta.get("runtime_source_missing") is not True
+                and pmeta.get("runtime_load_state") != "failed"
+                and autostart_store_readable
+                and pid not in autostart_pending_ids
+                and pid not in denied_ids
+                and has_preview
             )
 
             # 3a) User: enable on-demand idle freeze for long-idle candidate plugins
             if (
-                standby_candidate
+                standby_base_candidate
+                and user_standby_prereqs
                 and not is_source_only
                 and running
-                and active_subs == 0
+                and active_watchers == 0
+                and active_tasks == 0
                 and spawned_threads <= 1
                 and pending_reqs == 0
                 and idle_seconds >= _USER_IDLE_ON_DEMAND_SECONDS
@@ -779,7 +855,8 @@ class RuntimeAdvisorService:
                     evidence={
                         "idle_seconds": round(idle_seconds, 1),
                         "running_mode": running_mode,
-                        "active_subscriptions": active_subs,
+                        "active_watchers": active_watchers,
+                        "active_tasks": active_tasks,
                         "spawned_threads": spawned_threads,
                     },
                     actions=(
@@ -795,13 +872,18 @@ class RuntimeAdvisorService:
                 )
 
             # 3b) Developer: pure request-response plugin candidate for activation = "on_demand"
-            if standby_candidate and (
-                is_source_only
-                or (
-                    running
-                    and active_subs == 0
-                    and spawned_threads <= 1
-                    and idle_seconds >= _DEV_IDLE_ON_DEMAND_SECONDS
+            if (
+                standby_base_candidate
+                and (has_preview or static_hints.has_plugin_entry)
+                and (
+                    is_source_only
+                    or (
+                        running
+                        and active_watchers == 0
+                        and active_tasks == 0
+                        and spawned_threads <= 1
+                        and idle_seconds >= _DEV_IDLE_ON_DEMAND_SECONDS
+                    )
                 )
             ):
                 aid = _make_advisory_id("developer", "DEV_CANDIDATE_ON_DEMAND", pid)
@@ -819,7 +901,8 @@ class RuntimeAdvisorService:
                     estimated_savings_mb=60.0,
                     evidence={
                         "idle_seconds": round(idle_seconds, 1) if idle_seconds >= 0 else None,
-                        "active_subscriptions": active_subs,
+                        "active_watchers": active_watchers,
+                        "active_tasks": active_tasks,
                         "spawned_threads": spawned_threads,
                         "toml_snippet": _ON_DEMAND_TOML_SNIPPET,
                     },
@@ -843,10 +926,16 @@ class RuntimeAdvisorService:
 
             # 5) Developer: synchronous event-loop blocking in async worker
             blocking_count = _safe_int(watchdog.get("blocking_events_count"), 0)
-            max_block_ms = round(_safe_float(watchdog.get("max_sync_block_ms"), 0.0), 1)
+            max_block_ms = round(_safe_float(watchdog.get("max_blocking_ms"), 0.0), 1)
             lag_p95_ms = round(_safe_float(watchdog.get("event_loop_lag_ms_p95"), 0.0), 1)
             demoted_for_lag = bool(
                 demotion and demotion.get("reason_code") == "event_loop_blocking_demotion"
+            )
+            demotion_metrics = (
+                demotion.get("metrics_summary")
+                if isinstance(demotion, Mapping)
+                and isinstance(demotion.get("metrics_summary"), Mapping)
+                else {}
             )
             if (
                 blocking_count > 0
@@ -855,10 +944,10 @@ class RuntimeAdvisorService:
                 or demoted_for_lag
             ):
                 offending_entry = str(
-                    watchdog.get("last_blocking_entry")
-                    or (demotion.get("metrics_summary") or {}).get("entry_id")
-                    if isinstance(demotion, Mapping)
-                    else ""
+                    watchdog.get("last_handler")
+                    or demotion_metrics.get("last_handler")
+                    or demotion_metrics.get("entry_id")
+                    or ""
                 ).strip()
                 aid = _make_advisory_id("developer", "DEV_SYNC_BLOCKING_IN_ASYNC", pid)
                 _attach_dismissal(
@@ -889,17 +978,16 @@ class RuntimeAdvisorService:
                 )
 
             # 6) Developer: leaked threads on unload / stop
-            unclean_stops = _safe_int(watchdog.get("unclean_stop_count"), 0)
-            raw_leaked = watchdog.get("leaked_threads")
-            leaked_threads = (
-                [str(name) for name in raw_leaked if isinstance(name, str) and name]
-                if isinstance(raw_leaked, list)
-                else []
-            )
+            lingering_threads = _safe_int(watchdog.get("lingering_threads_last_unload"), 0)
             demoted_for_threads = bool(
                 demotion and demotion.get("reason_code") == "unclean_stop_threads"
             )
-            if unclean_stops > 0 or leaked_threads or demoted_for_threads:
+            if lingering_threads <= 0 and demoted_for_threads:
+                lingering_threads = (
+                    _safe_int(demotion_metrics.get("lingering_threads_last_unload"), 0)
+                    or _safe_int(demotion_metrics.get("lingering_threads"), 0)
+                )
+            if lingering_threads > 0 or demoted_for_threads:
                 aid = _make_advisory_id("developer", "DEV_UNCLEAN_SHUTDOWN_THREADS", pid)
                 _attach_dismissal(
                     aid,
@@ -910,11 +998,11 @@ class RuntimeAdvisorService:
                     params={
                         "plugin_id": pid,
                         "plugin_name": display_name,
-                        "unclean_stop_count": max(unclean_stops, 1 if demoted_for_threads else 0),
-                        "leaked_threads_count": len(leaked_threads),
+                        "unclean_stop_count": 1,
+                        "leaked_threads_count": lingering_threads,
                     },
                     evidence={
-                        "leaked_threads": leaked_threads[:10],
+                        "lingering_threads_last_unload": lingering_threads,
                         "watchdog_profile": dict(watchdog),
                     },
                     actions=(
@@ -962,69 +1050,81 @@ class RuntimeAdvisorService:
         # ------------------------------------------------------------------
         # Process-level & pool-level user advisories
         # ------------------------------------------------------------------
-        if target_plugin_id is None:
-            for proc in processes:
-                raw_pid = proc.get("pid")
-                proc_pids = proc.get("plugin_ids")
-                member_ids = (
-                    [str(x) for x in proc_pids if isinstance(x, str) and x]
-                    if isinstance(proc_pids, list)
-                    else []
+        for proc in processes:
+            raw_pid = proc.get("pid")
+            proc_pids = proc.get("plugin_ids")
+            member_ids = (
+                [str(x) for x in proc_pids if isinstance(x, str) and x]
+                if isinstance(proc_pids, list)
+                else []
+            )
+            pool_id_val = proc.get("pool_id") if isinstance(proc.get("pool_id"), str) else None
+            single_pid = member_ids[0] if len(member_ids) == 1 and pool_id_val is None else None
+            if target_plugin_id is not None and single_pid != target_plugin_id:
+                continue
+            uss_val = _safe_float(proc.get("memory_uss_mb"), -1.0)
+            rss_val = _safe_float(proc.get("memory_mb"), -1.0)
+            high_mem = (uss_val >= _HIGH_MEMORY_USS_MB) or (
+                uss_val < 0 and rss_val >= _HIGH_MEMORY_RSS_MB
+            )
+            if not high_mem:
+                continue
+            shown_mb = round(uss_val if uss_val > 0 else rss_val, 1)
+            if single_pid is not None:
+                aid = _make_advisory_id(
+                    "user", "USER_HIGH_MEMORY_PROCESS", single_pid, target_kind="plugin"
                 )
-                uss_val = _safe_float(proc.get("memory_uss_mb"), -1.0)
-                rss_val = _safe_float(proc.get("memory_mb"), -1.0)
-                high_mem = (uss_val >= _HIGH_MEMORY_USS_MB) or (
-                    uss_val < 0 and rss_val >= _HIGH_MEMORY_RSS_MB
+            elif pool_id_val:
+                aid = _make_advisory_id(
+                    "user", "USER_HIGH_MEMORY_PROCESS", pool_id_val, target_kind="pool"
                 )
-                if not high_mem:
-                    continue
-                shown_mb = round(uss_val if uss_val > 0 else rss_val, 1)
-                pool_id_val = proc.get("pool_id") if isinstance(proc.get("pool_id"), str) else None
-                single_pid = member_ids[0] if len(member_ids) == 1 and pool_id_val is None else None
-                target_key = single_pid or (f"pool_{pool_id_val}" if pool_id_val else f"pid_{raw_pid}")
-                aid = _make_advisory_id("user", "USER_HIGH_MEMORY_PROCESS", target_key)
-                actions: list[AdvisoryAction] = []
-                if single_pid is not None:
-                    actions.append(
-                        AdvisoryAction(
-                            action_id="restart_plugin",
-                            kind="apply",
-                            payload={"plugin_id": single_pid},
-                        )
-                    )
-                    actions.append(
-                        AdvisoryAction(
-                            action_id="open_logs",
-                            kind="navigate",
-                            payload={"path": f"/logs/{quote(single_pid, safe='')}"},
-                        )
-                    )
-                else:
-                    actions.append(
-                        AdvisoryAction(
-                            action_id="open_logs",
-                            kind="navigate",
-                            payload={"path": "/logs/_server"},
-                        )
-                    )
-                _attach_dismissal(
-                    aid,
-                    audience="user",
-                    code="USER_HIGH_MEMORY_PROCESS",
-                    severity="warn",
-                    plugin_id=single_pid,
-                    pool_id=pool_id_val,
-                    params={
-                        "pid": _safe_int(raw_pid, 0),
-                        "memory_mb": shown_mb,
-                        "plugin_id": single_pid or "",
-                        "pool_id": pool_id_val or "",
-                        "plugin_count": len(member_ids),
-                    },
-                    evidence=dict(proc),
-                    actions=tuple(actions),
+            else:
+                aid = _make_advisory_id(
+                    "user", "USER_HIGH_MEMORY_PROCESS", str(raw_pid), target_kind="pid"
                 )
+            actions: list[AdvisoryAction] = []
+            if single_pid is not None:
+                actions.append(
+                    AdvisoryAction(
+                        action_id="restart_plugin",
+                        kind="apply",
+                        payload={"plugin_id": single_pid},
+                    )
+                )
+                actions.append(
+                    AdvisoryAction(
+                        action_id="open_logs",
+                        kind="navigate",
+                        payload={"path": f"/logs/{quote(single_pid, safe='')}"},
+                    )
+                )
+            else:
+                actions.append(
+                    AdvisoryAction(
+                        action_id="open_logs",
+                        kind="navigate",
+                        payload={"path": "/logs/_server"},
+                    )
+                )
+            _attach_dismissal(
+                aid,
+                audience="user",
+                code="USER_HIGH_MEMORY_PROCESS",
+                severity="warn",
+                plugin_id=single_pid,
+                pool_id=pool_id_val,
+                params={
+                    "pid": _safe_int(raw_pid, 0),
+                    "memory_mb": shown_mb,
+                    "plugin_id": single_pid or "",
+                    "pool_id": pool_id_val or "",
+                    "plugin_count": len(member_ids),
+                },
+                evidence=dict(proc),
+                actions=tuple(actions),
+            )
 
+        if target_plugin_id is None:
             for pool in pools:
                 pool_id_str = str(pool.get("pool_id") or "").strip()
                 if not pool_id_str or not bool(pool.get("alive", False)):
@@ -1105,14 +1205,19 @@ class RuntimeAdvisorService:
 
         user_active = sum(1 for adv in all_advisories if adv.audience == "user" and not adv.dismissed)
         dev_active = sum(1 for adv in all_advisories if adv.audience == "developer" and not adv.dismissed)
-        est_savings = round(
-            sum(
-                adv.estimated_savings_mb or 0.0
-                for adv in all_advisories
-                if adv.audience == "user" and not adv.dismissed
-            ),
-            1,
-        )
+        # Deduplicate per-plugin savings (e.g. consolidate-to-shared and on-demand
+        # idle-freeze both target the same dedicated process RSS/USS).
+        savings_by_plugin: dict[str, float] = {}
+        non_plugin_savings = 0.0
+        for adv in all_advisories:
+            if adv.audience != "user" or adv.dismissed or not adv.estimated_savings_mb:
+                continue
+            val = float(adv.estimated_savings_mb)
+            if adv.plugin_id:
+                savings_by_plugin[adv.plugin_id] = max(savings_by_plugin.get(adv.plugin_id, 0.0), val)
+            else:
+                non_plugin_savings += val
+        est_savings = round(sum(savings_by_plugin.values()) + non_plugin_savings, 1)
         return {
             "advisories": [adv.to_dict() for adv in visible],
             "summary": {
@@ -1240,7 +1345,7 @@ class RuntimeAdvisorService:
                     message="Missing plugin_id for keep_dedicated",
                     status_code=400,
                 )
-            result = await self.scheduler.set_assignment(
+            assignment_res = await self.scheduler.set_assignment(
                 pid,
                 target_mode="dedicated",
                 pool_id=None,
@@ -1249,9 +1354,24 @@ class RuntimeAdvisorService:
                 idle_freeze_seconds=UNSET_FIELD,
                 apply_now=False,
             )
-            # Clear the warning dismissal state by dismissing this demotion advisory
-            # once the user explicitly chooses to keep the plugin dedicated.
-            await self.policy_store.adismiss_advisory(aid)
+            # Assignment is already persisted; report partial success clearly if
+            # the follow-up dismissal write fails (e.g., busy policy lock) so the
+            # caller only retries dismissal rather than re-applying assignment.
+            try:
+                await self.policy_store.adismiss_advisory(aid)
+                result = {"assignment": assignment_res, "dismissed": True}
+            except ServerDomainError as exc:
+                logger.warning(
+                    "keep_dedicated saved assignment for '{}' but dismissing '{}' failed ({})",
+                    pid,
+                    aid,
+                    exc.code,
+                )
+                result = {
+                    "assignment": assignment_res,
+                    "dismissed": False,
+                    "dismiss_error": exc.code,
+                }
         elif chosen_action_id == "restart_plugin":
             if not pid:
                 raise ServerDomainError(
@@ -1259,7 +1379,7 @@ class RuntimeAdvisorService:
                     message="Missing plugin_id for restart_plugin",
                     status_code=400,
                 )
-            result = await self.lifecycle_service.reload_plugin(pid)
+            result = await self.lifecycle_service.reload_plugin(pid, only_if_running=True)
         else:
             raise ServerDomainError(
                 code="ADVISORY_ACTION_NOT_APPLICABLE",
@@ -1269,7 +1389,11 @@ class RuntimeAdvisorService:
             )
 
         if chosen_action_id != "keep_dedicated" and matched.get("dismissed"):
-            await self.policy_store.aundismiss_advisory(aid)
+            matched_dismissed_at = matched.get("dismissed_at")
+            await self.policy_store.aundismiss_advisory(
+                aid,
+                expected_dismissed_at=matched_dismissed_at if isinstance(matched_dismissed_at, str) else None,
+            )
 
         return {
             "success": True,

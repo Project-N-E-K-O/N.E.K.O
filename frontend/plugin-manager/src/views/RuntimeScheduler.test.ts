@@ -139,7 +139,17 @@ function sampleOverview(): RuntimeOverviewResponse {
         metrics: null,
       },
     ],
-    standby_pool: { enabled: true, target_size: 1, idle_shells: 1, claims: 3 },
+    standby_pool: {
+      enabled: true,
+      max_size: 1,
+      ready_count: 1,
+      ready_pids: [5001],
+      warming_count: 0,
+      spawned_total: 4,
+      claimed_total: 3,
+      fallback_total: 0,
+      closed: false,
+    },
     plugins: [
       {
         plugin_id: 'idle_ded',
@@ -416,7 +426,22 @@ describe('RuntimeScheduler view', () => {
     const root = await mountPage('en-US')
     expect(root.querySelector('[data-testid="runtime-kpis"]')?.textContent).toContain('112.5 MB')
     expect(root.querySelector('[data-testid="standby-plugins-list"]')?.textContent).toContain('Web Search')
+    expect(root.querySelector('[data-testid="section-pools"]')?.textContent).toContain('1 warm shell ready')
+    expect(root.querySelector('[data-testid="section-pools"]')?.textContent).toContain('3 fast wakes')
     expect(root.querySelectorAll('[data-testid="pool-row"]').length).toBe(2)
+
+    // ARIA tabpanel association and keyboard arrow navigation.
+    const userTab = root.querySelector<HTMLButtonElement>('#rt-tab-user')!
+    const devTab = root.querySelector<HTMLButtonElement>('#rt-tab-developer')!
+    expect(userTab.getAttribute('aria-controls')).toBe('rt-panel-user')
+    expect(root.querySelector('#rt-panel-user')?.getAttribute('role')).toBe('tabpanel')
+    userTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flush()
+    expect(root.querySelector('#rt-panel-developer')?.getAttribute('role')).toBe('tabpanel')
+    expect(devTab.getAttribute('aria-selected')).toBe('true')
+    devTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+    await flush()
+    expect(root.querySelector('#rt-panel-user')).not.toBeNull()
 
     const applyBtn = root.querySelector<HTMLButtonElement>('[data-action="assign_shared"]')!
     applyBtn.click()
@@ -472,6 +497,48 @@ describe('RuntimeScheduler view', () => {
     expect(root.querySelector('[data-advisory-code="DEV_CANDIDATE_ON_DEMAND"]')?.textContent).toContain(
       'activation = "on_demand"',
     )
+
+    // Clearing route query params resets view back to user and clears plugin filter.
+    routeState.query = { view: 'developer', plugin: 'idle_ded' }
+    await flush()
+    routeState.query = {}
+    await flush()
+    expect(root.querySelector('[data-testid="runtime-user-view"]')).not.toBeNull()
+  })
+
+  it('preserves unsaved assignment drafts across background refresh and shows error/retry in DeveloperAdvisoryList', async () => {
+    const root = await mountPage('en-US')
+    const modeSelect = root.querySelector<HTMLSelectElement>(
+      '[data-plugin-id="idle_ded"] [data-testid="assign-mode-select"]',
+    )!
+    modeSelect.value = 'dedicated'
+    modeSelect.dispatchEvent(new Event('change'))
+    await flush()
+
+    // Dismissing an advisory triggers loadAll(false); dirty draft on idle_ded must remain intact.
+    root.querySelector<HTMLButtonElement>('[data-testid="user-advisory-dismiss"]')!.click()
+    await flush()
+    expect(
+      root.querySelector<HTMLSelectElement>('[data-plugin-id="idle_ded"] [data-testid="assign-mode-select"]')?.value,
+    ).toBe('dedicated')
+
+    // DeveloperAdvisoryList distinguishes fetch error from empty advisories.
+    api.getRuntimeAdvisories.mockRejectedValueOnce(new Error('network down'))
+    const errRoot = document.createElement('div')
+    document.body.append(errRoot)
+    const errApp = createApp({
+      render: () => h(DeveloperAdvisoryList, { pluginId: 'idle_ded', compact: true }),
+    })
+    errApp.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': {} } }))
+    installStubs(errApp)
+    errApp.mount(errRoot)
+    await flush()
+    expect(errRoot.querySelector('[data-testid="dev-advisories-error"]')).not.toBeNull()
+    errRoot.querySelector<HTMLButtonElement>('[data-testid="dev-advisories-retry"]')!.click()
+    await flush()
+    expect(errRoot.querySelector('[data-testid="dev-advisories-error"]')).toBeNull()
+    errApp.unmount()
+    errRoot.remove()
   })
 
   it('embeds DeveloperAdvisoryList in compact mode for /plugins/_forge', async () => {
@@ -509,11 +576,18 @@ describe('RuntimeScheduler view', () => {
     expect(inUse({ id: 'web_search', name: 'Web Search', status: 'standby' })).toBe(true)
   })
 
-  it('keeps identical runtime-scheduler i18n keys across all 8 locales', () => {
+  it('keeps identical runtime-scheduler i18n keys across all 8 locales and renders literal @lifecycle', () => {
     const reference = keyPaths(runtimeSchedulerMessages['en-US']).sort()
     expect(reference.length).toBeGreaterThan(50)
     for (const [locale, bundle] of Object.entries(runtimeSchedulerMessages)) {
       expect(keyPaths(bundle).sort(), `locale ${locale}`).toEqual(reference)
+      const i18n = createI18n({
+        legacy: false,
+        locale,
+        messages: { [locale]: { desc: bundle.advisory.rules.DEV_IDLE_WAKEUP_HINT.desc } },
+      })
+      const rendered = i18n.global.t('desc', { plugin_id: 'demo' })
+      expect(rendered, `locale ${locale}`).toContain('@lifecycle(id="can_freeze")')
     }
   })
 })

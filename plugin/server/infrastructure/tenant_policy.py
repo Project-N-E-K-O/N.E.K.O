@@ -1032,11 +1032,16 @@ class TenantPolicyStore:
                 ts = _utc_now_iso()
                 snap.dismissed_advisories[aid] = ts
                 if len(snap.dismissed_advisories) > _MAX_DISMISSED_ADVISORIES:
-                    ordered = sorted(
-                        snap.dismissed_advisories.items(),
+                    others = sorted(
+                        (
+                            (k, v)
+                            for k, v in snap.dismissed_advisories.items()
+                            if k != aid
+                        ),
                         key=lambda pair: (pair[1], pair[0]),
                     )
-                    snap.dismissed_advisories = dict(ordered[-_MAX_DISMISSED_ADVISORIES:])
+                    keep_others = others[-(_MAX_DISMISSED_ADVISORIES - 1) :] if _MAX_DISMISSED_ADVISORIES > 1 else []
+                    snap.dismissed_advisories = {**dict(keep_others), aid: ts}
                 return ts
 
             return self._mutate_policy_locked(_apply, lock_deadline=effective_deadline)
@@ -1053,14 +1058,23 @@ class TenantPolicyStore:
         self,
         advisory_id: str,
         *,
+        expected_dismissed_at: str | None = None,
         lock_deadline: Any = _UNSET_DEADLINE,
     ) -> bool:
-        """Remove a persisted advisory dismissal; returns True when an entry existed."""
+        """Remove a persisted advisory dismissal; returns True when an entry existed.
+
+        When ``expected_dismissed_at`` is provided, the entry is only removed if
+        its stored timestamp still matches, preventing a stale caller from
+        clobbering a concurrent re-dismissal.
+        """
         aid = validate_advisory_id(advisory_id)
         effective_deadline = _resolve_lock_deadline(lock_deadline)
         with self._acquire_policy_lock(effective_deadline):
 
             def _apply(snap: TenantPolicySnapshot) -> bool:
+                if expected_dismissed_at is not None:
+                    if snap.dismissed_advisories.get(aid) != expected_dismissed_at:
+                        return False
                 return snap.dismissed_advisories.pop(aid, None) is not None
 
             return bool(
@@ -1071,11 +1085,17 @@ class TenantPolicyStore:
                 )
             )
 
-    async def aundismiss_advisory(self, advisory_id: str) -> bool:
+    async def aundismiss_advisory(
+        self,
+        advisory_id: str,
+        *,
+        expected_dismissed_at: str | None = None,
+    ) -> bool:
         deadline = _wait_deadline()
         return await asyncio.to_thread(
             self.undismiss_advisory,
             advisory_id,
+            expected_dismissed_at=expected_dismissed_at,
             lock_deadline=deadline,
         )
 

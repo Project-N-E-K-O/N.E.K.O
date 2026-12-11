@@ -217,7 +217,7 @@ const messages = {
       },
       DEV_IDLE_WAKEUP_HINT: {
         title: 'Consider adding a can_freeze hook to {plugin_id}',
-        desc: 'Implement @lifecycle(id="can_freeze") with wake_at so the host can freeze and wake this plugin on schedule',
+        desc: 'Implement {\'@\'}lifecycle(id="can_freeze") with wake_at so the host can freeze and wake this plugin on schedule',
       },
     },
   },

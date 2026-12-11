@@ -85,10 +85,17 @@ class _FakeScheduler:
 class _FakeLifecycle:
     def __init__(self) -> None:
         self.reloaded: list[str] = []
+        self.reload_calls: list[tuple[str, bool]] = []
 
-    async def reload_plugin(self, plugin_id: str) -> dict[str, Any]:
+    async def reload_plugin(
+        self,
+        plugin_id: str,
+        *,
+        only_if_running: bool = False,
+    ) -> dict[str, Any]:
         self.reloaded.append(plugin_id)
-        return {"success": True, "plugin_id": plugin_id}
+        self.reload_calls.append((plugin_id, only_if_running))
+        return {"success": True, "plugin_id": plugin_id, "only_if_running": only_if_running}
 
 
 def _sample_overview(plugin_dir: Path) -> dict[str, Any]:
@@ -146,18 +153,29 @@ def _sample_overview(plugin_dir: Path) -> dict[str, Any]:
                 "running_pool_id": None,
                 "eligibility": {
                     "technically_eligible": True,
+                    "auto_shared_eligible": True,
                     "install_channel": "market",
                     "default_pool_id": "market_shared",
                     "hard_blocked_reasons": [],
+                    "trust_blocked_reasons": [],
                     "findings": [],
                 },
                 "user_override": None,
                 "watchdog_profile": {
-                    "active_subscriptions": 0,
-                    "spawned_threads": 0,
+                    "plugin_id": "idle_ded",
+                    "pool_id": "",
                     "blocking_events_count": 0,
-                    "max_sync_block_ms": 0.0,
+                    "severe_blocking_count": 0,
+                    "soft_warnings_count": 0,
+                    "max_blocking_ms": 0.0,
+                    "last_handler": None,
+                    "last_event_at": None,
                     "event_loop_lag_ms_p95": 0.0,
+                    "active_watchers": 0,
+                    "active_tasks": 0,
+                    "spawned_threads": 0,
+                    "crash_strikes": 0,
+                    "lingering_threads_last_unload": 0,
                 },
                 "lazy_activation": {
                     "activation_mode": "always",
@@ -199,11 +217,20 @@ def _sample_overview(plugin_dir: Path) -> dict[str, Any]:
                 },
                 "user_override": None,
                 "watchdog_profile": {
+                    "plugin_id": "blocked_dev",
+                    "pool_id": "market_shared",
                     "blocking_events_count": 4,
-                    "max_sync_block_ms": 230.5,
+                    "severe_blocking_count": 2,
+                    "soft_warnings_count": 2,
+                    "max_blocking_ms": 230.5,
+                    "last_handler": "sync_entry",
+                    "last_event_at": 1700000000.0,
                     "event_loop_lag_ms_p95": 115.0,
-                    "unclean_stop_count": 1,
-                    "leaked_threads": ["worker-leak-1"],
+                    "active_watchers": 0,
+                    "active_tasks": 0,
+                    "spawned_threads": 1,
+                    "crash_strikes": 0,
+                    "lingering_threads_last_unload": 2,
                 },
                 "lazy_activation": {
                     "activation_mode": "always",
@@ -264,6 +291,7 @@ async def test_advisor_generates_user_and_developer_rules_and_dismissal_persists
             "config_path": str(pdir / "plugin.toml"),
             "entries_preview": [{"id": "ping"}],
             "runtime_enabled": True,
+            "runtime_auto_start": True,
         }
     try:
         full = await service.get_advisories()
@@ -291,11 +319,39 @@ async def test_advisor_generates_user_and_developer_rules_and_dismissal_persists
         assert native_adv["params"]["first_line"] == 7
         assert native_adv["params"]["first_detail"] == "ctypes"
 
+        sync_adv = next(
+            item for item in full["advisories"] if item["code"] == "DEV_SYNC_BLOCKING_IN_ASYNC"
+        )
+        assert sync_adv["params"]["max_block_ms"] == 230.5
+        assert sync_adv["params"]["offending_entry"] == "sync_entry"
+
+        thread_adv = next(
+            item for item in full["advisories"] if item["code"] == "DEV_UNCLEAN_SHUTDOWN_THREADS"
+        )
+        assert thread_adv["params"]["leaked_threads_count"] == 2
+
+        # Estimated savings deduplicates mutually exclusive user advisories on the same plugin
+        # (idle_ded USS is 70 MB: max(50.4, 70.0) == 70.0, not 120.4).
+        assert full["summary"]["estimated_savings_mb"] == 70.0
+
         # Audience & plugin filtering.
         user_only = await service.get_advisories(audience="user")
+        assert user_only["advisories"]
         assert all(item["audience"] == "user" for item in user_only["advisories"])
         dev_blocked = await service.get_advisories(audience="developer", plugin_id="blocked_dev")
+        assert any(
+            item["plugin_id"] == "blocked_dev" and item["code"] == "DEV_BLOCKED_FROM_SHARED_NATIVE"
+            for item in dev_blocked["advisories"]
+        )
         assert all(item["plugin_id"] == "blocked_dev" for item in dev_blocked["advisories"])
+
+        # Dedicated high-memory advisory is preserved when filtering by plugin_id.
+        heavy_filtered = await service.get_advisories(audience="user", plugin_id="heavy_ded")
+        assert any(
+            item["code"] == "USER_HIGH_MEMORY_PROCESS"
+            and item["id"] == "user:USER_HIGH_MEMORY_PROCESS:plugin:heavy_ded"
+            for item in heavy_filtered["advisories"]
+        )
 
         # Dismiss persists across a fresh TenantPolicyStore instance reading the same file.
         consolidate = next(
@@ -355,6 +411,7 @@ async def test_advisor_apply_executes_verified_actions_and_preserves_overrides(
             "config_path": str(pdir / "plugin.toml"),
             "entries_preview": [{"id": "ping"}],
             "runtime_enabled": True,
+            "runtime_auto_start": True,
         }
     try:
         # 1) enable_on_demand preserves existing target_mode/pool_id/lock_assignment.
@@ -392,10 +449,11 @@ async def test_advisor_apply_executes_verified_actions_and_preserves_overrides(
         assert scheduler.set_assignment_calls[-1]["lock_assignment"] is True
         assert "user:USER_PLUGIN_DEMOTED_LAG:blocked_dev" in store.policy_snapshot().dismissed_advisories
 
-        # 4) restart_plugin reloads dedicated high-memory plugin.
-        res_restart = await service.apply_advisory("user:USER_HIGH_MEMORY_PROCESS:heavy_ded")
+        # 4) restart_plugin reloads dedicated high-memory plugin with only_if_running=True.
+        res_restart = await service.apply_advisory("user:USER_HIGH_MEMORY_PROCESS:plugin:heavy_ded")
         assert res_restart["action_id"] == "restart_plugin"
         assert lifecycle.reloaded == ["heavy_ded"]
+        assert lifecycle.reload_calls[-1] == ("heavy_ded", True)
 
         # 5) unknown advisory -> 404; non-apply advisory -> 400.
         with pytest.raises(ServerDomainError) as not_found:
@@ -500,3 +558,223 @@ def test_runtime_advisory_routes_http_contract(
     assert r_apply.status_code == 200
     assert r_apply.json()["success"] is True
     assert r_apply.json()["action_id"] == "assign_shared"
+
+
+@pytest.mark.asyncio
+async def test_advisor_enforces_pool_capacity_trust_autostart_and_id_disambiguation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdir_manual = _write_plugin(tmp_path, "manual_plugin")
+    pdir_full = _write_plugin(tmp_path, "full_pool_plugin")
+    pdir_noauto = _write_plugin(tmp_path, "no_autostart_plugin")
+    store = TenantPolicyStore(path=tmp_path / "host_state.json")
+
+    overview: dict[str, Any] = {
+        "shared_host_enabled": True,
+        "pools": [
+            {
+                "pool_id": "market_shared",
+                "builtin": True,
+                "max_plugins": 2,
+                "alive": True,
+                "plugin_count": 2,  # FULL
+                "plugin_ids": ["m1", "m2"],
+                "event_loop_lag_ms_p95": 10.0,
+            },
+        ],
+        "processes": [
+            {
+                "pid": 2001,
+                "pool_id": None,
+                "isolation_mode": "dedicated",
+                "plugin_ids": ["pool_market_shared"],
+                "plugin_count": 1,
+                "memory_mb": 320.0,
+                "memory_uss_mb": 290.0,
+                "pending_requests": 0,
+            },
+            {
+                "pid": 2002,
+                "pool_id": "market_shared",
+                "isolation_mode": "shared",
+                "plugin_ids": ["m1", "m2"],
+                "plugin_count": 2,
+                "memory_mb": 360.0,
+                "memory_uss_mb": 310.0,
+                "pending_requests": 0,
+            },
+        ],
+        "plugins": [
+            {
+                "plugin_id": "manual_plugin",
+                "name": "Manual Untrusted",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {
+                    "technically_eligible": True,
+                    "auto_shared_eligible": False,
+                    "install_channel": "manual",
+                    "default_pool_id": None,
+                    "hard_blocked_reasons": [],
+                    "trust_blocked_reasons": ["untrusted_install_channel"],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {
+                    "blocking_events_count": 1,
+                    "max_blocking_ms": 150.0,
+                    "last_handler": "slow_handler",
+                    "event_loop_lag_ms_p95": 20.0,
+                    "active_watchers": 0,
+                    "active_tasks": 0,
+                    "spawned_threads": 0,
+                },
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 60.0},
+            },
+            {
+                "plugin_id": "full_pool_plugin",
+                "name": "Full Pool Plugin",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {
+                    "technically_eligible": True,
+                    "auto_shared_eligible": True,
+                    "install_channel": "market",
+                    "default_pool_id": "market_shared",
+                    "hard_blocked_reasons": [],
+                    "trust_blocked_reasons": [],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {},
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 60.0},
+            },
+            {
+                "plugin_id": "no_autostart_plugin",
+                "name": "Manual Start Only",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {
+                    "technically_eligible": False,
+                    "auto_shared_eligible": False,
+                    "hard_blocked_reasons": [],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {"active_watchers": 0, "active_tasks": 0, "spawned_threads": 0},
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 3600.0},
+            },
+        ],
+        "watchdog_demotions": {},
+    }
+
+    scheduler = _FakeScheduler(overview, store)
+    lifecycle = _FakeLifecycle()
+    service = RuntimeAdvisorService(
+        scheduler=scheduler,  # type: ignore[arg-type]
+        policy_store=store,
+        lifecycle_service=lifecycle,  # type: ignore[arg-type]
+    )
+
+    with state.acquire_plugins_write_lock():
+        saved = {
+            pid: state.plugins.get(pid)
+            for pid in ("manual_plugin", "full_pool_plugin", "no_autostart_plugin")
+        }
+        state.plugins["manual_plugin"] = {
+            "id": "manual_plugin",
+            "config_path": str(pdir_manual / "plugin.toml"),
+            "entries_preview": [{"id": "ping"}],
+            "runtime_enabled": True,
+            "runtime_auto_start": True,
+        }
+        state.plugins["full_pool_plugin"] = {
+            "id": "full_pool_plugin",
+            "config_path": str(pdir_full / "plugin.toml"),
+            "entries_preview": [{"id": "ping"}],
+            "runtime_enabled": True,
+            "runtime_auto_start": True,
+        }
+        state.plugins["no_autostart_plugin"] = {
+            "id": "no_autostart_plugin",
+            "config_path": str(pdir_noauto / "plugin.toml"),
+            "entries_preview": [{"id": "ping"}],
+            "runtime_enabled": True,
+            "runtime_auto_start": False,
+        }
+    try:
+        res = await service.get_advisories()
+        advs = res["advisories"]
+
+        # Untrusted/manual plugin & full-pool plugin must NOT receive USER_CONSOLIDATE_TO_SHARED.
+        assert not any(a["code"] == "USER_CONSOLIDATE_TO_SHARED" for a in advs)
+
+        # runtime_auto_start=False plugin must NOT receive USER_ENABLE_ON_DEMAND.
+        assert not any(
+            a["code"] == "USER_ENABLE_ON_DEMAND" and a["plugin_id"] == "no_autostart_plugin"
+            for a in advs
+        )
+
+        # last_handler preserved on DEV_SYNC_BLOCKING_IN_ASYNC even when demotion is None.
+        sync_adv = next(
+            a
+            for a in advs
+            if a["code"] == "DEV_SYNC_BLOCKING_IN_ASYNC" and a["plugin_id"] == "manual_plugin"
+        )
+        assert sync_adv["params"]["offending_entry"] == "slow_handler"
+        assert sync_adv["params"]["max_block_ms"] == 150.0
+
+        # Dedicated plugin `pool_market_shared` and pool `market_shared` have distinct IDs.
+        high_mem_ids = {a["id"] for a in advs if a["code"] == "USER_HIGH_MEMORY_PROCESS"}
+        assert "user:USER_HIGH_MEMORY_PROCESS:plugin:pool_market_shared" in high_mem_ids
+        assert "user:USER_HIGH_MEMORY_PROCESS:pool:market_shared" in high_mem_ids
+
+        # Conditional undismiss does not delete a newer concurrent dismissal.
+        aid = "user:USER_HIGH_MEMORY_PROCESS:plugin:pool_market_shared"
+        ts1 = store.dismiss_advisory(aid)
+        ts2 = store.dismiss_advisory(aid)
+        if ts2 == ts1:
+            # Force distinct timestamp to simulate concurrent re-dismissal during reload.
+            snap = store.policy_snapshot()
+            snap.dismissed_advisories[aid] = "2099-01-01T00:00:00+00:00"
+            ts2 = "2099-01-01T00:00:00+00:00"
+        assert store.undismiss_advisory(aid, expected_dismissed_at="2000-01-01T00:00:00+00:00") is False
+        assert aid in store.policy_snapshot().dismissed_advisories
+
+        # Static analyzer respects config.example.toml activation = "on_demand"
+        # and skips DEV_CANDIDATE_ON_DEMAND when source traversal raises OSError.
+        ex_dir = _write_plugin(tmp_path, "example_ondemand")
+        (ex_dir / "config.example.toml").write_text(
+            '[plugin_runtime]\nenabled = true\nauto_start = true\nactivation = "on_demand"\n',
+            encoding="utf-8",
+        )
+        assert analyze_plugin_dir_runtime_advisories(ex_dir) == []
+
+        err_dir = _write_plugin(tmp_path, "scan_err_plugin")
+
+        def _failing_iter(_root: Path):
+            yield err_dir / "__init__.py"
+            raise PermissionError("unreadable subdir")
+
+        monkeypatch.setattr(
+            "plugin.server.application.monitoring.advisor_service.iter_plugin_python_files",
+            _failing_iter,
+        )
+        assert not any(
+            a["code"] == "DEV_CANDIDATE_ON_DEMAND"
+            for a in analyze_plugin_dir_runtime_advisories(err_dir)
+        )
+    finally:
+        with state.acquire_plugins_write_lock():
+            for pid, prev in saved.items():
+                if prev is None:
+                    state.plugins.pop(pid, None)
+                else:
+                    state.plugins[pid] = prev

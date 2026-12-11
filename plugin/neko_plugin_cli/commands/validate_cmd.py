@@ -2299,7 +2299,7 @@ def collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
     messages: dict[str, str] = {
         "DEV_CANDIDATE_ON_DEMAND": (
             'Pure request-response plugin candidate: consider adding activation = "on_demand" '
-            "and idle_freeze_seconds = 300 under [plugin_runtime] in plugin.toml."
+            "and idle_freeze_seconds = 300 under [plugin_runtime] in config.example.toml (or plugin.toml)."
         ),
         "DEV_IDLE_WAKEUP_HINT": (
             'Consider implementing @lifecycle(id="can_freeze") returning '

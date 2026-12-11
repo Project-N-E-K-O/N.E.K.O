@@ -214,7 +214,7 @@ const messages: RuntimeSchedulerMessages = {
       },
       DEV_IDLE_WAKEUP_HINT: {
         title: '{plugin_id}에 can_freeze 훅 추가를 권장합니다',
-        desc: '@lifecycle(id="can_freeze")에서 wake_at을 반환하면 유휴 동결과 예약 깨우기를 지원할 수 있습니다',
+        desc: '{\'@\'}lifecycle(id="can_freeze")에서 wake_at을 반환하면 유휴 동결과 예약 깨우기를 지원할 수 있습니다',
       },
     },
   },

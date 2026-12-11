@@ -214,7 +214,7 @@ const messages: RuntimeSchedulerMessages = {
       },
       DEV_IDLE_WAKEUP_HINT: {
         title: 'Рекомендуется добавить хук can_freeze в {plugin_id}',
-        desc: 'Реализуйте @lifecycle(id="can_freeze") с wake_at для плановой заморозки и пробуждения',
+        desc: 'Реализуйте {\'@\'}lifecycle(id="can_freeze") с wake_at для плановой заморозки и пробуждения',
       },
     },
   },

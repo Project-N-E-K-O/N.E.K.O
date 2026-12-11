@@ -121,11 +121,14 @@ export interface WatchdogDemotionRecord {
 
 export interface StandbyPoolSnapshot {
   enabled?: boolean
-  target_size?: number
-  idle_shells?: number
-  warming?: boolean
-  claims?: number
-  retired?: number
+  max_size?: number
+  ready_count?: number
+  ready_pids?: number[]
+  warming_count?: number
+  spawned_total?: number
+  claimed_total?: number
+  fallback_total?: number
+  closed?: boolean
   [key: string]: unknown
 }
 

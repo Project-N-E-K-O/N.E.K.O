@@ -214,7 +214,7 @@ const messages: RuntimeSchedulerMessages = {
       },
       DEV_IDLE_WAKEUP_HINT: {
         title: '{plugin_id} に can_freeze フックの実装を検討してください',
-        desc: '@lifecycle(id="can_freeze") で wake_at を返すとアイドル休止と定時起動に対応できます',
+        desc: '{\'@\'}lifecycle(id="can_freeze") で wake_at を返すとアイドル休止と定時起動に対応できます',
       },
     },
   },

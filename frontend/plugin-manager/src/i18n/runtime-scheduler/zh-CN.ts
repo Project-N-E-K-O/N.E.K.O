@@ -214,7 +214,7 @@ const messages: RuntimeSchedulerMessages = {
       },
       DEV_IDLE_WAKEUP_HINT: {
         title: '建议为 {plugin_id} 对接 can_freeze 定时唤醒协议',
-        desc: '实现 @lifecycle(id="can_freeze") 并返回 wake_at，可让宿主在空闲期休眠插件并按时拉起',
+        desc: '实现 {\'@\'}lifecycle(id="can_freeze") 并返回 wake_at，可让宿主在空闲期休眠插件并按时拉起',
       },
     },
   },
