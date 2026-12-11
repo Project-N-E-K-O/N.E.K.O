@@ -164,8 +164,9 @@ class DshPlugins:
         self._part_stopped = False
         self._loads: _Loads | None = None
         self._looking: asyncio.Task[None] | None = None
-        # What the user allowed to be added by a command, until that command asks for it: (when, its arguments).
-        self._approved: list[tuple[float, tuple[str, ...]]] = []
+        # What the user allowed to be added by a command, until that command asks for it: when, where it was
+        # to run, and its arguments.
+        self._approved: list[tuple[float, str, tuple[str, ...]]] = []
 
     def bind(self, end_dsh: Callable[[bool], Awaitable[bool]]) -> None:
         """Set what ends dsh for a change of the plugins to count (``_end_dsh``)."""
@@ -811,22 +812,36 @@ class DshPlugins:
 
     # -- the command of a task agent ---------------------------------------
 
-    def approve(self, command: str) -> None:
+    def approve(self, command: str, directory: str) -> None:
         """Note that the user allowed a command line which adds plugins: each such call in it, once.
 
-        Called by the host with the very command the user was shown.
+        Called by the host with the very command the user was shown, and the
+        directory it is run in.
         """
         now = time.monotonic()
-        self._approved += [(now, call) for call in adding_calls(command)]
+        self._approved += [(now, directory, call) for call in adding_calls(command)]
 
-    def _take_approval(self, arguments: tuple[str, ...]) -> bool:
+    async def _take_approval(self, arguments: tuple[str, ...], directory: str) -> bool:
+        """Use up what the user allowed, when it is this; returns whether it was.
+
+        A relative path is another plugin in another directory: it counts
+        only where the command they were shown was to run, not where a
+        ``cd`` in it, or the command of another commission, leads.
+        """
         from config.nekopower_settings import DSH_PLUGIN_APPROVAL_SECONDS
 
         since = time.monotonic() - DSH_PLUGIN_APPROVAL_SECONDS
-        self._approved = [(when, call) for when, call in self._approved if when >= since]
-        for index, (_, call) in enumerate(self._approved):
-            if call == arguments:
-                del self._approved[index]
+        self._approved = [approval for approval in self._approved if approval[0] >= since]
+        relative = any(_RELATIVE.fullmatch(argument) for argument in arguments)
+        for approval in list(self._approved):
+            _, where, call = approval
+            if call != arguments:
+                continue
+            if relative and not (where and await asyncio.to_thread(_same_directory, where, directory)):
+                continue
+            # Looked at again: another call may have used it up meanwhile.
+            if approval in self._approved:
+                self._approved.remove(approval)
                 return True
         return False
 
@@ -845,10 +860,11 @@ class DshPlugins:
         if self.busy:
             return 1, "Another change of dsh's plugins is under way. Nothing was done; try again once it is through."
         adds = word not in HARMLESS_COMMANDS
-        if adds and not self._take_approval(given):
+        if adds and not await self._take_approval(given, directory):
             return 1, (
                 "The user has not allowed this, so nothing was done. They are asked about the command line that is run: "
-                "call neko-dsh-plugin in it directly, with every word written out (no variable, loop or script file)."
+                "call neko-dsh-plugin in it directly, with every word written out (no variable, loop or script file), "
+                "and a directory by its full path."
             )
         said: list[str] = []
 
@@ -938,9 +954,14 @@ def _anchored(argument: str, directory: str) -> str:
     return f"{match[1] or ''}{os.path.abspath(os.path.join(directory, match[2]))}" if match else argument
 
 
+def _same_directory(left: str, right: str) -> bool:
+    """Blocking: whether two paths are the same directory, links resolved."""
+    return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
+
+
 def _asked_to_add(arguments: Sequence[str]) -> list[str]:
     """Blocking: return the names of the packages a command asks to add, as far as they can be read from it."""
-    words = [argument.removeprefix("link:") for argument in arguments if not argument.startswith("-")]
+    words = [re.sub("^(?:link|file):", "", argument) for argument in arguments if not argument.startswith("-")]
     names = []
     for word in words[1:] if words and words[0].lower() in _ADDING_COMMANDS else ():
         with contextlib.suppress(DshPluginError):
@@ -949,7 +970,11 @@ def _asked_to_add(arguments: Sequence[str]) -> list[str]:
 
 
 def _fetches(arguments: Sequence[str]) -> bool:
-    """Blocking: whether a pnpm command needs a registry: not to look or remove, nor for directories, which it links."""
+    """Blocking: whether a pnpm command needs a registry.
+
+    Not to look or remove, nor for directories, which it links. (With
+    ``file:`` in front it copies one and installs what that depends on.)
+    """
     if arguments[0].lower() in LOCAL_COMMANDS:
         return False
     named = [argument.removeprefix("link:") for argument in arguments[1:] if not argument.startswith("-")]

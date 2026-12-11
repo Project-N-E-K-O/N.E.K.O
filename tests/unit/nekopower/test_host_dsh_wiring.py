@@ -1313,6 +1313,8 @@ async def test_a_command_that_adds_a_plugin_is_asked_about_every_time_and_what_w
     assert all(question.category == "run_command" and question.options == ("once", "deny") for question in asked)
     # Only what the user said yes to counts as confirmed.
     assert installation.plugin_manager.approved == ["neko-dsh-plugin add a", "cd x && neko-dsh-plugin add b"]
+    # With where it was to run: a relative path in it means nothing without.
+    assert installation.plugin_manager.approved_in == ["w", "w"]
 
     # Looking or taking one away is a command like any other.
     assert await run("neko-dsh-plugin remove a") and len(asked) == (3 if mode == "allow" else 4)

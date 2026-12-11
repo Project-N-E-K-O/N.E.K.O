@@ -278,8 +278,8 @@ class TaskAgentManager(
             dsh=dsh,
             **({"dsh_factory": dsh_runtime_factory} if dsh_runtime_factory is not None else {}),
         )
-        # Told each command line that adds a plugin to dsh which the user said yes to.
-        self._confirm_plugins: Callable[[str], None] | None = dsh.plugin_manager.approve if dsh is not None else None
+        # Told each command line that adds a plugin to dsh which the user said yes to, and where it runs.
+        self._confirm_plugins: Callable[[str, str], None] | None = dsh.plugin_manager.approve if dsh is not None else None
         self._sessions: dict[str, _Session] = {}
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}

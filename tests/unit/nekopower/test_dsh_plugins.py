@@ -773,7 +773,7 @@ async def test_the_command_adds_what_the_user_allowed_and_only_once(dsh: Dsh, tm
     code, said = await manager.serve_command(here, ["add", "good"])
     assert code == 1 and "has not allowed" in said and dsh.calls() == []
 
-    manager.approve("cd x && neko-dsh-plugin add good && neko-dsh-plugin add 'other'")
+    manager.approve("cd x && neko-dsh-plugin add good && neko-dsh-plugin add 'other'", str(dsh.root()))
     code, said = await manager.serve_command(here, ["add", "good"])
     assert code == 0 and "+ good" in said and "not in this session" in said
     assert dsh.listed("good")["confirmed"] is True
@@ -796,17 +796,17 @@ async def test_a_command_confirms_what_it_names_also_when_that_was_there(dsh: Ds
     await dsh.change("install", "other", confirmed=True)
     dsh.plugin_manager.registry().unlink()
 
-    dsh.plugin_manager.approve("neko-dsh-plugin add good")
+    dsh.plugin_manager.approve("neko-dsh-plugin add good", str(dsh.root()))
     assert (await dsh.plugin_manager.serve_command(str(dsh.root()), ["add", "good"]))[0] == 0
     assert profile.confirmed_plugins(dsh.plugin_manager.registry()) == {"good": "^1.2.3"}
     # Any other command that names one says nothing of adding it.
-    dsh.plugin_manager.approve("neko-dsh-plugin allow-version other@2.0.0")
+    dsh.plugin_manager.approve("neko-dsh-plugin allow-version other@2.0.0", str(dsh.root()))
     await dsh.plugin_manager.serve_command(str(dsh.root()), ["allow-version", "other@2.0.0"])
     assert "other" not in profile.confirmed_plugins(dsh.plugin_manager.registry())
 
 
 async def test_what_was_allowed_does_not_stand_for_ever(dsh: Dsh, monkeypatch: pytest.MonkeyPatch) -> None:
-    dsh.plugin_manager.approve("neko-dsh-plugin add good")
+    dsh.plugin_manager.approve("neko-dsh-plugin add good", str(dsh.root()))
     monkeypatch.setattr(nekopower_settings, "DSH_PLUGIN_APPROVAL_SECONDS", -1.0)
     assert (await dsh.plugin_manager.serve_command(str(dsh.root()), ["add", "good"]))[0] == 1
     assert dsh.calls() == []
@@ -814,14 +814,20 @@ async def test_what_was_allowed_does_not_stand_for_ever(dsh: Dsh, monkeypatch: p
 
 async def test_a_path_is_meant_from_where_the_command_ran(dsh: Dsh, tmp_path: Path) -> None:
     directory = _directory(tmp_path)
-    dsh.plugin_manager.approve("neko-dsh-plugin add ./mine")
+    # Another directory of that name, where another commission works.
+    elsewhere = tmp_path / "elsewhere"
+    _directory(elsewhere)
+    dsh.plugin_manager.approve("neko-dsh-plugin add ./mine", str(directory.parent))
+    for other in (elsewhere / "a folder", tmp_path, Path("")):
+        code, said = await dsh.plugin_manager.serve_command(str(other), ["add", "./mine"])
+        assert code == 1 and "by its full path" in said and dsh.calls() == []
     code, said = await dsh.plugin_manager.serve_command(str(directory.parent), ["add", "./mine"])
     assert code == 0, said
     assert dsh.calls()[0]["arguments"] == ["add", str(directory)] and dsh.listed("mine")["confirmed"] is True
 
 
 async def test_the_command_says_why_it_did_not_work(dsh: Dsh) -> None:
-    dsh.plugin_manager.approve("neko-dsh-plugin add scripted")
+    dsh.plugin_manager.approve("neko-dsh-plugin add scripted", str(dsh.root()))
     code, said = await dsh.plugin_manager.serve_command(str(dsh.root()), ["add", "scripted"])
     assert code == 1 and "ERR_PNPM_IGNORED_BUILDS" in said and dsh.plugins() == []
     (dsh.runtime_dir() / INSTALLED_FILE).unlink()
@@ -830,7 +836,7 @@ async def test_the_command_says_why_it_did_not_work(dsh: Dsh) -> None:
 
 
 async def test_a_command_that_is_given_up_takes_its_work_back(dsh: Dsh) -> None:
-    dsh.plugin_manager.approve("neko-dsh-plugin add slow")
+    dsh.plugin_manager.approve("neko-dsh-plugin add slow", str(dsh.root()))
     call = asyncio.ensure_future(dsh.plugin_manager.serve_command(str(dsh.root()), ["add", "slow"]))
     await wait_until((dsh.profile.parent / "waiting").exists, what="dsh at work")
     call.cancel()

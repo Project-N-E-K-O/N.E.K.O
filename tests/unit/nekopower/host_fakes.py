@@ -343,6 +343,7 @@ class FakeDshPlugins:
         # What the host set to end dsh with, the command lines the user allowed, and what each look was told runs.
         self.end_dsh: Any = None
         self.approved: list[str] = []
+        self.approved_in: list[str] = []
         self.running: list[Any] = []
         self.looked = 0
         self.closed = False
@@ -354,8 +355,9 @@ class FakeDshPlugins:
     def bind(self, end_dsh: Any) -> None:
         self.end_dsh = end_dsh
 
-    def approve(self, command: str) -> None:
+    def approve(self, command: str, directory: str) -> None:
         self.approved.append(command)
+        self.approved_in.append(directory)
 
     async def look(self) -> None:
         self.looked += 1

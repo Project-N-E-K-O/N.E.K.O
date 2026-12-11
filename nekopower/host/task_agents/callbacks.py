@@ -675,7 +675,7 @@ class CallbacksMixin:
                 if decision.allow and await self._permissions.forbidden("run_command"):
                     return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
                 if decision.allow:
-                    self._confirm_plugins(command)
+                    self._confirm_plugins(command, str(payload.get("cwd") or ""))
                 return decision.to_json()
         if before_check is not None:
             before_check(category)
