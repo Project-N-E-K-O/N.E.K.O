@@ -6,7 +6,7 @@ import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import settings from '@/i18n/settings-console/en-US'
-import { announcePowerFlipped } from '@/composables/usePowerState'
+import { announcePowerFlipped, powerEnabled } from '@/composables/usePowerState'
 import type { PermissionsView, RuntimeView } from '@/api/console'
 import { describeConsoleError, formatBytes, joinIdle, splitIdle } from './powerFormat'
 import BuiltinTab from './BuiltinTab.vue'
@@ -86,7 +86,7 @@ beforeEach(() => {
   })
   vi.clearAllMocks()
 })
-afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup?.(); cleanup = undefined; powerEnabled.value = null; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('what the pages share', () => {
   it('writes sizes as a person reads them', () => {
@@ -799,101 +799,20 @@ describe('the built-in abilities tab', () => {
     expect(box().checked).toBe(false)
   })
 
-  it('follows the switch for all of it, which is in the titlebar', async () => {
-    api.getSwitches.mockResolvedValueOnce(switches({ enabled: false }))
+  it('follows the switch for all of it, which is in the titlebar, without reading anything again', async () => {
+    api.getSwitches.mockResolvedValue(switches({ enabled: false }))
     api.getBrowser.mockResolvedValue(browser())
     await mount(BuiltinTab)
+    // What it read itself, until the titlebar has read where the switch stands.
     expect(byTest('builtin-needs-power')).toBeTruthy()
-    api.getSwitches.mockResolvedValueOnce(switches())
-    announcePowerFlipped(true)
-    await flush()
-    expect(byTest('builtin-needs-power')).toBeNull()
-  })
-
-  it('does not show a reading begun before a switch was flipped over what came of it', async () => {
-    const flags = (computer_use_enabled: boolean) => ({ computer_use_enabled, browser_use_enabled: true })
-    api.getSwitches.mockResolvedValueOnce(switches({ flags: flags(false) }))
-    api.getBrowser.mockResolvedValueOnce(browser())
-    await mount(BuiltinTab)
-    const box = () => byTest('switch-keyboard')?.querySelector('input') as HTMLInputElement
-    // Read anew because of the titlebar's switch: what it read of the switches waits for the browser's answer.
-    let answer!: (value: unknown) => void
-    api.getSwitches.mockResolvedValueOnce(switches({ flags: flags(false) }))
-    api.getBrowser.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
-    announcePowerFlipped(true)
-    await flush()
-    api.setDeviceSwitch.mockResolvedValue({ success: true })
-    api.getSwitches.mockResolvedValueOnce(switches({ flags: flags(true) }))
-    await click(box())
-    expect(box().checked).toBe(true)
-    answer(browser())
-    await flush()
-    expect(box().checked).toBe(true)
-  })
-
-  it('says nothing of an earlier reading that failed after a later one was asked for', async () => {
-    api.getSwitches.mockResolvedValue(switches())
-    api.getBrowser.mockResolvedValueOnce(browser())
-    const page = await mount(BuiltinTab)
-    let fail!: (reason: unknown) => void
-    api.getBrowser.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
-    announcePowerFlipped(false)
-    await flush()
-    let answer!: (value: unknown) => void
-    api.getBrowser.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
-    announcePowerFlipped(true)
-    await flush()
-    fail(refusal('stale'))
-    await flush()
-    expect(page.textContent).not.toContain(words.errors.stale)
-    answer(browser())
-    await flush()
-    expect(page.textContent).not.toContain(words.errors.stale)
-    // The last one's failure is said.
-    api.getBrowser.mockRejectedValueOnce(refusal('stale'))
-    announcePowerFlipped(true)
-    await flush()
-    expect(page.textContent).toContain(words.errors.stale)
-  })
-
-  it('keeps what went wrong with a change when a reading begun before it is answered after', async () => {
-    api.getSwitches.mockResolvedValue(switches())
-    api.getBrowser.mockResolvedValueOnce(browser())
-    const page = await mount(BuiltinTab)
-    const reading = async () => {
-      let end!: { answer: (value: unknown) => void, fail: (reason: unknown) => void }
-      api.getBrowser.mockReturnValueOnce(new Promise((answer, fail) => { end = { answer, fail } }))
-      announcePowerFlipped(true)
+    for (const on of [true, false, true]) {
+      powerEnabled.value = on
+      announcePowerFlipped(on)
       await flush()
-      return end
+      expect(byTest('builtin-needs-power') === null).toBe(on)
     }
-    let end = await reading()
-    api.setDeviceSwitch.mockRejectedValueOnce(refusal('stale'))
-    await click(byTest('switch-keyboard')?.querySelector('input'))
-    expect(page.textContent).toContain(words.errors.stale)
-    end.answer(browser())
-    await flush()
-    expect(page.textContent).toContain(words.errors.stale)
-    // One asked for after it, which goes well, does.
-    end = await reading()
-    end.answer(browser())
-    await flush()
-    expect(page.textContent).not.toContain(words.errors.stale)
-  })
-
-  it('shows what came of changing the browser, not what was read of it meanwhile', async () => {
-    api.getSwitches.mockResolvedValue(switches())
-    api.getBrowser.mockResolvedValueOnce(browser({ headless: true }))
-    await mount(BuiltinTab)
-    let saved!: (value: unknown) => void
-    api.setBrowser.mockReturnValueOnce(new Promise(resolve => { saved = resolve }))
-    await click(byTest('browser-headless')?.querySelector('input'))
-    api.getBrowser.mockResolvedValueOnce(browser({ headless: true }))
-    announcePowerFlipped(true)
-    await flush()
-    saved(browser({ headless: false }))
-    await flush()
-    expect(byTest('browser-headless')).toBeNull()
+    expect(api.getSwitches).toHaveBeenCalledTimes(1)
+    expect(api.getBrowser).toHaveBeenCalledTimes(1)
   })
 
   it('has no task HUD switch when an older agent process does not tell it', async () => {

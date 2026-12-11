@@ -2,7 +2,7 @@
   <SettingCard :id="cardElementId('builtin')" v-loading="loading && !switches" :title="w('cards.builtin')" class="builtin-tab">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
     <template v-if="switches">
-      <p v-if="!switches.enabled" class="off" data-testid="builtin-needs-power">{{ t('power.runtime.builtin.needsPower') }}</p>
+      <p v-if="!powerOn" class="off" data-testid="builtin-needs-power">{{ t('power.runtime.builtin.needsPower') }}</p>
 
       <div>
         <SettingRow :name="w('builtin.keyboard')" :hint="w('builtin.keyboardHint')">
@@ -152,7 +152,7 @@ import { cardElementId } from '@/components/settings/cards'
 import { useSettingsWords } from '@/components/settings/words'
 import { closeVisibleBrowser, getBrowser, getSwitches, setBrowser, setDeviceSwitch } from '@/api/console'
 import type { BrowserSettings, BrowserView, ConsoleSwitch, Switches } from '@/api/console'
-import { onPowerFlipped } from '@/composables/usePowerState'
+import { powerEnabled } from '@/composables/usePowerState'
 import { describeConsoleError } from './powerFormat'
 
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
@@ -170,12 +170,6 @@ const browserNote = ref('')
 const error = ref('')
 let alive = true
 let browserReqSeq = 0
-/** Which reading of the switches was asked for last: one asked for before that (or before a switch was flipped) and answered late is not shown over it. */
-let switchesReqSeq = 0
-// What a load says about itself (that it runs, what went wrong) is the last one's to say.
-let loadSeq = 0
-// How many changes have failed: a load asked for before one does not take back what was said about it.
-let failedChanges = 0
 let browserRefreshing = false
 let browserPollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -187,6 +181,8 @@ function reasonOf(capability: 'computer_use' | 'browser_use' | 'headless_browser
   return state && state.ready === false ? state.reason || '' : ''
 }
 
+/** The switch for all of it is the titlebar's, which keeps reading where it stands; what this page read of it is for until then. */
+const powerOn = computed(() => powerEnabled.value ?? !!switches.value?.enabled)
 const usesBrowser = computed(() => !!switches.value?.flags.browser_use_enabled)
 const usesHeadless = computed(() => !!switches.value?.flags.headless_browser_enabled)
 /** A browser window of the familiars' is there to be closed (also one left open after the switch was put off). */
@@ -227,23 +223,19 @@ const browserStatusText = computed(() => {
 })
 
 async function load() {
-  const run = ++loadSeq
-  const failedBefore = failedChanges
-  // The browser's settings are being written: the answer to that is the one to show, not one read meanwhile.
-  const seq = saving.value || closingBrowser.value ? null : ++browserReqSeq
-  const switchesSeq = ++switchesReqSeq
+  const seq = ++browserReqSeq
   loading.value = true
   try {
     const [nextSwitches, nextBrowser] = await Promise.all([getSwitches(), getBrowser()])
     // An answer without them is no answer: said, rather than an empty page shown.
     if (!nextSwitches?.switches || !nextBrowser?.settings) throw new Error('incomplete answer')
-    if (switchesSeq === switchesReqSeq) switches.value = nextSwitches.switches
+    switches.value = nextSwitches.switches
     if (seq === browserReqSeq) browser.value = nextBrowser
-    if (run === loadSeq && failedBefore === failedChanges) error.value = ''
+    error.value = ''
   } catch (failure) {
-    if (run === loadSeq && failedBefore === failedChanges) error.value = describeConsoleError(failure, t, te)
+    error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (run === loadSeq) loading.value = false
+    loading.value = false
   }
 }
 
@@ -262,28 +254,21 @@ async function refreshBrowserStatus() {
   }
 }
 
-function sayFailed(message: string) {
-  failedChanges++
-  error.value = message
-}
-
 async function flip(key: ConsoleSwitch, value: boolean) {
   switching.value = key
   try {
     await setDeviceSwitch(key, value)
     error.value = ''
   } catch (failure) {
-    sayFailed(describeConsoleError(failure, t, te))
+    error.value = describeConsoleError(failure, t, te)
   }
   // Whether it took or not, what is shown is what the agent process says now:
   // a switch can be put off again right away (a model that cannot be reached).
-  const switchesSeq = ++switchesReqSeq
   try {
-    const next = (await getSwitches()).switches
-    if (switchesSeq === switchesReqSeq) switches.value = next
+    switches.value = (await getSwitches()).switches
   } catch (failure) {
     // The change may have been taken and cannot be shown: said, unless why it was not taken is said already.
-    if (!error.value) sayFailed(describeConsoleError(failure, t, te))
+    if (!error.value) error.value = describeConsoleError(failure, t, te)
   } finally {
     switching.value = ''
   }
@@ -298,7 +283,7 @@ async function save(change: Partial<BrowserSettings>) {
     if (seq === browserReqSeq) browser.value = nextBrowser
     error.value = ''
   } catch (failure) {
-    sayFailed(describeConsoleError(failure, t, te))
+    error.value = describeConsoleError(failure, t, te)
   } finally {
     saving.value = false
   }
@@ -311,7 +296,7 @@ async function closeBrowser() {
   try {
     const res = await closeVisibleBrowser()
     if (res.pending_close) {
-      sayFailed(t('power.errors.generic'))
+      error.value = t('power.errors.generic')
       browserNote.value = ''
     } else {
       error.value = ''
@@ -324,7 +309,7 @@ async function closeBrowser() {
     const nextBrowser = await getBrowser()
     if (seq === browserReqSeq && nextBrowser?.settings) browser.value = nextBrowser
   } catch (failure) {
-    sayFailed(describeConsoleError(failure, t, te))
+    error.value = describeConsoleError(failure, t, te)
   } finally {
     closingBrowser.value = false
   }
@@ -333,9 +318,6 @@ async function closeBrowser() {
 function onVisibilityChange() {
   if (!document.hidden) void refreshBrowserStatus()
 }
-
-// The switch for all of it is in the titlebar: what is said about it here follows.
-onPowerFlipped(() => { void load() })
 
 watch(() => props.active, (active) => {
   if (active) void refreshBrowserStatus()
