@@ -1,7 +1,15 @@
 <template>
-  <el-tag v-if="problem" size="small" :type="problem.type" effect="light">{{
-    t(`authoring.${problem.label}`)
-  }}</el-tag>
+  <el-tag
+    v-if="problem"
+    size="small"
+    :type="problem.type"
+    effect="light"
+    class="authoring-status-tag"
+    :class="`authoring-status-tag--${problem.type}`"
+  >
+    <span class="authoring-status-tag__dot" aria-hidden="true" />
+    <span class="nk-capbox">{{ t(`authoring.${problem.label}`) }}</span>
+  </el-tag>
   <StatusIndicator v-else :status="project.running ? 'running' : 'stopped'" />
 </template>
 
@@ -35,3 +43,55 @@ const problem = computed(() => {
   return props.project.problem ? (RUNTIME_PROBLEMS[props.project.problem] ?? null) : null
 })
 </script>
+
+<style scoped>
+/* De-pilled inline status indicator matching StatusIndicator: static 8px dot + semantic ink,
+   zero box/pill chrome while keeping the .el-tag contract intact. */
+.authoring-status-tag.el-tag {
+  display: inline-flex;
+  align-items: center;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font: 500 var(--nk-fs-sm) / 1.35 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  --authoring-status-dot: var(--nk-dot-off);
+  --authoring-status-halo: transparent;
+}
+
+.authoring-status-tag.el-tag :deep(.el-tag__content) {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.authoring-status-tag__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--authoring-status-dot);
+  box-shadow: 0 0 0 3px var(--authoring-status-halo);
+}
+
+.authoring-status-tag--danger.el-tag {
+  color: var(--nk-danger);
+  --authoring-status-dot: var(--nk-danger);
+  --authoring-status-halo: var(--nk-danger-soft);
+}
+
+.authoring-status-tag--warning.el-tag {
+  color: var(--nk-warn);
+  --authoring-status-dot: var(--nk-dot-warn);
+  --authoring-status-halo: var(--nk-warn-soft);
+}
+
+.authoring-status-tag--info.el-tag {
+  color: var(--nk-ink-2);
+  --authoring-status-dot: var(--nk-dot-off);
+}
+</style>

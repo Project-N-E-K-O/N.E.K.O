@@ -127,7 +127,7 @@ async def _stored_replies(monkeypatch, chunks, tool_names_provider=None):
     queue = asyncio.Queue()
     done = asyncio.get_running_loop().create_future()
     connector = asyncio.create_task(cross_server.run_sync_connector(
-        queue, "YUI", config={"monitor": False, "bullet": False},
+        queue, "YUI", config={"bullet": False},
         tool_names_provider=tool_names_provider,
     ))
     queue.put_nowait({"type": "user", "data": {"data": "打僵尸", "input_type": "transcript"}})

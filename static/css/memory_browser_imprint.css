@@ -113,11 +113,12 @@
 }
 
 .memory-tab-panel[hidden],
-.memory-tab-panel [hidden] {
+.memory-tab-panel [hidden],
+.memory-side [hidden] {
     display: none;
 }
 
-.memory-tab-panel:not(.memory-panel-recent-shell) > * {
+.memory-tab-panel:not(.memory-panel-recent-shell):not(.memory-panel-history-shell) > * {
     flex-shrink: 0;
 }
 
@@ -129,6 +130,11 @@
     overflow: hidden;
     padding: 0;
     gap: 0;
+}
+
+#memory-recent-toast-slot:not(:empty) {
+    flex-shrink: 0;
+    margin: 12px 16px 0;
 }
 
 /* ── Imprint Hero Warm Card ─────────────────────────────────────── */
@@ -418,7 +424,25 @@
     list-style: none;
 }
 
+@media (min-width: 981px) {
+    /* 高度跟着左边的雷达卡走，多出来的在列表里滚。 */
+    .imprint-timeline-list {
+        contain: size;
+        flex: 1 1 auto;
+        min-height: 0;
+        padding-inline-end: 4px;
+        overflow-y: auto;
+        scrollbar-gutter: stable;
+    }
+}
+
+.imprint-timeline-list:focus-visible {
+    outline: 2px solid var(--memory-focus);
+    outline-offset: 2px;
+}
+
 .imprint-timeline-item {
+    flex: none;
     padding: 10px 12px;
     border-radius: 10px;
     background: var(--memory-surface-subtle);
@@ -472,7 +496,242 @@
     font-weight: 650;
 }
 
+/* ── Side window: vault and character card, next to every tab ────── */
+
+.main > .editor {
+    --memory-side-rail: 46px;
+    --memory-side-panel: 314px;
+    padding-inline-end: calc(var(--memory-side-rail) + 12px);
+}
+
+.memory-side {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 14;
+    display: flex;
+    flex-direction: row-reverse;
+}
+
+.memory-side-rail {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    width: var(--memory-side-rail);
+    padding-block: 16px;
+    border-inline-start: 1px solid var(--memory-divider);
+    background: var(--memory-surface-subtle);
+}
+
+.memory-side-button {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--memory-radius-control);
+    background: transparent;
+    color: var(--memory-accent-foreground);
+    cursor: pointer;
+    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease;
+}
+
+[data-theme="dark"] body.memory-browser-page .memory-side-button {
+    color: var(--memory-accent-foreground);
+}
+
+.memory-side-button:hover:not(:disabled) {
+    background: var(--memory-accent-soft);
+}
+
+.memory-side-button[aria-expanded="true"]:not(.memory-side-toggle) {
+    border-color: var(--memory-accent-border);
+    background: var(--memory-accent-soft);
+}
+
+.memory-side-button:focus-visible {
+    outline: 2px solid var(--memory-focus);
+    outline-offset: 1px;
+}
+
+.memory-side-button.is-pointer-focus-restored {
+    outline: none;
+}
+
+.memory-side-button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.memory-side-toggle {
+    margin-block-end: 6px;
+}
+
+.memory-side-toggle[aria-expanded="true"] .memory-side-icon {
+    transform: scaleX(-1);
+}
+
+.memory-side-icon {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.memory-side-panel {
+    display: flex;
+    flex-direction: column;
+    width: var(--memory-side-panel);
+    min-height: 0;
+    border-inline-start: 1px solid var(--memory-border);
+    background: var(--memory-surface);
+    animation: memory-aux-panel-in var(--memory-motion-fast) var(--memory-ease-out);
+}
+
+.memory-side-panel:focus {
+    outline: none;
+}
+
+.memory-side-title {
+    margin: 0;
+    padding: 20px 16px 12px;
+    color: var(--memory-text);
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.4;
+}
+
+.memory-side-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0 16px 16px;
+    overflow-y: auto;
+}
+
+.memory-side .memory-search-input {
+    text-overflow: ellipsis;
+}
+
+#memory-side-toast-slot:not(:empty) {
+    margin-block-end: 10px;
+}
+
+/* 够宽就把主区域推窄，不够宽就盖在上面。 */
+@media (min-width: 1320px) {
+    .main > .editor:has(.memory-side-panel:not([hidden])) {
+        padding-inline-end: calc(var(--memory-side-rail) + var(--memory-side-panel) + 12px);
+    }
+}
+
+@media (max-width: 1319px) {
+    .memory-side-panel {
+        box-shadow: var(--memory-shadow-float);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .memory-side-panel {
+        animation: none;
+    }
+}
+
+/* ── Overflow menu on a card or a backup row ────────────────────── */
+
+.memory-more > summary::-webkit-details-marker {
+    display: none;
+}
+
+.memory-more > summary {
+    list-style: none;
+}
+
+.memory-more-menu {
+    min-width: 120px;
+    padding: 4px;
+    border: 1px solid var(--memory-border);
+    border-radius: 10px;
+    background: var(--memory-surface);
+    box-shadow: var(--memory-shadow-float);
+}
+
+.memory-more-menu[popover] {
+    inset: auto;
+    margin: 4px 0;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-visibility: anchors-visible;
+}
+
+.memory-more-menu:is(:not([popover]), :popover-open) {
+    display: grid;
+    gap: 2px;
+}
+
+.memory-more-item {
+    min-height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--memory-text);
+    font: inherit;
+    font-size: 13px;
+    text-align: start;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.memory-more-item:hover,
+.memory-more-item:focus-visible {
+    background: var(--memory-accent-soft);
+    outline: none;
+}
+
+.memory-more-item.is-danger {
+    color: var(--memory-danger);
+}
+
+.memory-pill-btn:focus-visible {
+    outline: 2px solid var(--memory-focus);
+    outline-offset: 2px;
+}
+
 /* ── Profile & Correction Center ────────────────────────────────── */
+
+.memory-browse-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    scroll-margin-top: 4px;
+}
+
+.memory-browse-section > * {
+    flex-shrink: 0;
+}
+
+.memory-browse-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+}
+
+.memory-browse-toolbar .memory-search-bar {
+    flex: 1 1 300px;
+    max-width: 420px;
+}
+
+.memory-search-bar {
+    flex-basis: 100%;
+    max-width: none;
+}
 
 .memory-search-bar {
     display: flex;
@@ -542,6 +801,22 @@
     border-radius: 12px;
     background: var(--memory-surface-subtle);
     border: 1px solid var(--memory-border);
+}
+
+.memory-attention-header {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+#memory-attention-title:focus {
+    outline: none;
+}
+
+.memory-attention-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
 }
 
 .memory-attention-item {
@@ -779,22 +1054,60 @@
     white-space: nowrap;
 }
 
+.memory-health-overview {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 12px 18px;
+}
+
+.memory-health-overall {
+    display: flex;
+    align-items: baseline;
+    gap: 3px;
+    color: var(--memory-accent-foreground);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+
+.memory-health-overall > strong {
+    font-size: 36px;
+    font-weight: 650;
+}
+
+.memory-health-score-total {
+    color: var(--memory-text-secondary);
+    font-size: 13px;
+}
+
 .memory-health-encourage-note {
-    padding: 9px 12px;
-    border-radius: 10px;
+    margin: 0;
     font-size: 13px;
     line-height: 1.5;
+    color: var(--memory-text-secondary);
+}
+
+.memory-health-meter {
+    appearance: none;
+    grid-column: 1 / -1;
+    display: block;
+    width: 100%;
+    height: 6px;
+    border: 0;
+    border-radius: 999px;
     background: var(--memory-accent-soft);
-    color: var(--memory-accent);
-    border: 1px solid var(--memory-border);
+    overflow: hidden;
 }
 
-.memory-health-encourage-note.is-great {
-    color: var(--memory-success);
+.memory-health-meter::-webkit-meter-bar {
+    height: 100%;
+    border: 0;
+    background: transparent;
 }
 
-.memory-health-encourage-note.is-care {
-    color: var(--memory-text);
+.memory-health-meter::-webkit-meter-optimum-value {
+    border-radius: 999px;
+    background: var(--memory-accent-brand);
 }
 
 .memory-health-body {
@@ -876,40 +1189,31 @@
     list-style: none;
 }
 
-.memory-health-finding-pill {
-    font-size: 12px;
-    padding: 3px 8px;
-    border-radius: 6px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-divider);
-    color: var(--memory-text-secondary);
-}
-
-.memory-health-finding-pill.is-good {
-    color: var(--memory-accent);
-    background: var(--memory-accent-soft);
-    border-color: var(--memory-border);
-}
-
-.memory-health-finding-pill.is-care {
-    color: var(--memory-warning);
-}
-
-.memory-search-footer {
-    margin-top: 4px;
-    padding: 14px 16px;
-    border-radius: 12px;
-    background: var(--memory-surface-subtle);
-    border: 1px solid var(--memory-border);
+.memory-health-finding {
     display: flex;
-    flex-direction: column;
-    gap: 10px;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--memory-text);
 }
 
-.memory-search-footer-label {
-    font-size: 13px;
-    font-weight: 650;
-    color: var(--memory-text-secondary);
+.memory-health-finding::before {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--memory-accent-brand);
+    transform: translateY(-1px);
+}
+
+.memory-health-finding.is-warn::before {
+    background: var(--memory-warning);
+}
+
+.memory-health-finding.is-bad::before {
+    background: var(--memory-danger);
 }
 
 .memory-health-funnel-row {
@@ -1028,20 +1332,54 @@
 }
 
 .starmap-layout {
+    --starmap-stage-height: clamp(340px, calc(100vh - 480px), 520px);
     display: grid;
     grid-template-columns: minmax(300px, 1.65fr) minmax(240px, 1fr);
     gap: 12px;
-    align-items: stretch;
+    align-items: start;
+}
+
+.starmap-map-column {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
 }
 
 .starmap-stage {
+    --starmap-core: #ffffff;
+    --starmap-edge: #eaf5fd;
+    --starmap-haze: rgba(129, 140, 248, 0.07);
+    --starmap-dust: rgba(64, 140, 190, 0.16);
     position: relative;
+    isolation: isolate;
     min-height: 280px;
-    height: 300px;
+    height: var(--starmap-stage-height);
+    box-sizing: border-box;
     border-radius: 12px;
     overflow: hidden;
     border: 1px solid var(--memory-border);
-    background: var(--memory-surface-subtle);
+    background:
+        radial-gradient(ellipse 45% 55% at 72% 70%, var(--starmap-haze), transparent),
+        radial-gradient(ellipse 75% 80% at 46% 44%, var(--starmap-core), var(--starmap-edge));
+}
+
+[data-theme="dark"] .starmap-stage {
+    --starmap-core: #1d3350;
+    --starmap-edge: #0c1420;
+    --starmap-haze: rgba(129, 140, 248, 0.16);
+    --starmap-dust: rgba(157, 200, 238, 0.2);
+}
+
+/* 网格点往四周淡出，不铺到边上。 */
+.starmap-stage::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: radial-gradient(circle, var(--starmap-dust) 0.8px, transparent 1.1px) 7px 9px / 28px 28px;
+    -webkit-mask-image: radial-gradient(ellipse 58% 62% at 50% 50%, #000 20%, transparent);
+    mask-image: radial-gradient(ellipse 58% 62% at 50% 50%, #000 20%, transparent);
 }
 
 .starmap-canvas {
@@ -1050,6 +1388,11 @@
     height: 100%;
     cursor: grab;
     touch-action: none;
+    /* 星和线在四边渐隐，不被画布边缘硬切。 */
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 30px calc(100% - 30px), transparent), linear-gradient(transparent, #000 24px calc(100% - 24px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 30px calc(100% - 30px), transparent), linear-gradient(transparent, #000 24px calc(100% - 24px), transparent);
+    -webkit-mask-composite: source-in;
+    mask-composite: intersect;
 }
 
 .starmap-tooltip {
@@ -1076,6 +1419,8 @@
 }
 
 .starmap-detail-card {
+    height: var(--starmap-stage-height);
+    box-sizing: border-box;
     padding: 14px;
     border-radius: 12px;
     background: var(--memory-surface-subtle);
@@ -1084,6 +1429,34 @@
     flex-direction: column;
     gap: 10px;
     min-width: 0;
+}
+
+.starmap-detail-card > :is(.memory-entry-badges, .memory-card-actions) {
+    flex-shrink: 0;
+}
+
+/* 放不下就在里面滚，底边渐隐，不让按钮行把最后一条切成半截。 */
+.starmap-detail-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    gap: inherit;
+    min-height: 0;
+    padding-block-end: 14px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    -webkit-mask-image: linear-gradient(#000 calc(100% - 18px), transparent);
+    mask-image: linear-gradient(#000 calc(100% - 18px), transparent);
+}
+
+.starmap-detail-body > * {
+    flex-shrink: 0;
+}
+
+.starmap-detail-body:focus-visible {
+    outline: 2px solid var(--memory-focus);
+    outline-offset: 2px;
 }
 
 .starmap-detail-empty {
@@ -1153,6 +1526,12 @@
 .starmap-legend-pill:hover {
     border-color: var(--memory-accent-brand);
     color: var(--memory-accent);
+}
+
+.starmap-legend-pill[aria-pressed="true"] {
+    border-color: var(--memory-accent-brand);
+    background: var(--memory-accent-soft);
+    color: var(--memory-accent-foreground);
 }
 
 .starmap-legend-dot {
@@ -1349,6 +1728,11 @@
     .starmap-layout {
         grid-template-columns: 1fr;
     }
+
+    .starmap-detail-card {
+        height: auto;
+        max-height: var(--starmap-stage-height);
+    }
 }
 
 /* ── Phase 3: Keepsake Actions, Memory Vault, Developer Tools & 5-Lane DAG ── */
@@ -1360,20 +1744,10 @@
     flex-wrap: wrap;
 }
 
-.memory-vault-card {
-    gap: 10px;
-}
-
-.memory-vault-summary {
-    cursor: pointer;
-    user-select: none;
-}
-
 .memory-vault-body {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    margin-top: 8px;
 }
 
 .memory-vault-create-row {
@@ -1424,6 +1798,26 @@
     font-size: 13px;
     font-weight: 650;
     color: var(--memory-text);
+}
+
+.memory-vault-id {
+    overflow-wrap: anywhere;
+}
+
+.memory-vault-keep-note {
+    margin: 2px 0 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--memory-text-tertiary);
+}
+
+.memory-vault-note {
+    font-size: 12px;
+    color: var(--memory-text-secondary);
+}
+
+.memory-vault-note.is-error {
+    color: var(--memory-danger);
 }
 
 .memory-dev-tools-box {

@@ -45,6 +45,7 @@ Storage & cloudsave contract
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 import hashlib
@@ -52,8 +53,10 @@ import inspect
 import json
 import math
 import os
+from pathlib import Path
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from typing import Any, Mapping
@@ -390,6 +393,37 @@ def _source_key_character(source_key: str) -> str:
     return char_name if sep else ""
 
 
+def _source_groups(entry: Mapping[str, Any], keys: list[str]) -> list[list[str]]:
+    """Each distinct cited fact needs one surviving witness. Old flat lists prove no alternatives."""
+    groups = entry.get("source_groups")
+    if (entry.get("source_groups_version") == 2 and isinstance(groups, list) and 0 < len(groups) <= 12
+            and all(isinstance(group, list) and 0 < len(group) <= 12
+                    and all(isinstance(key, str) for key in group) for group in groups)
+            and {key for group in groups for key in group} == set(keys)):
+        return groups
+    return [[key] for key in keys]
+
+
+def _extend_fact_support(entry, groups):
+    """Either independent proof can support the complete statement."""
+    old = _source_groups(entry, entry.get("source_keys") or [])
+    if not groups:
+        return
+    if old:
+        # Either complete proof suffices: (A and B) or C = (A or C) and (B or C).
+        clauses = {frozenset(a + b) for a in old for b in groups}
+        combined = [sorted(c) for c in sorted(clauses, key=lambda c: (len(c), sorted(c)))
+                    if not any(other < c for other in clauses)]
+    else:
+        combined = groups
+    keys = _normalize_str_list([key for group in combined for key in group], limit=None)
+    if len(keys) > 12 or len(combined) > 12:
+        # Keep a complete proof within the stored limit; truncating clauses can reveal a private detail.
+        combined = groups
+        keys = _normalize_str_list([key for group in combined for key in group], limit=None)
+    entry.update(source_groups_version=2, source_keys=keys, source_groups=combined)
+
+
 def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
     """Normalize disk JSON into a clean, schema-safe profile dict."""
     base = _empty_profile()
@@ -451,6 +485,9 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
                     "source_keys": source_keys,
                     "updated_at": updated_at,
                 }
+            if "source_groups" in entry:
+                row["source_groups"] = _source_groups(entry, source_keys)
+                row["source_groups_version"] = 2
             seen_ids.add(eid)
             result.append(row)
         result.sort(key=lambda r: float(r.get("updated_at") or 0.0), reverse=True)
@@ -504,6 +541,17 @@ def _normalize_profile_data(raw: Any, *, now: float) -> dict[str, Any]:
             "source_keys": _normalize_str_list(entry.get("source_keys"), limit=12),
             "updated_at": _as_float(entry.get("updated_at"), now) or now,
         })
+        topic_support = entry.get("topic_support")
+        if why and isinstance(topic_support, dict):
+            keys = _normalize_str_list(topic_support.get("source_keys"), limit=None)
+            if 0 < len(keys) <= 12:
+                interests_out[-1]["topic_support"] = {
+                    "source_keys": keys, "source_groups_version": 2,
+                    "source_groups": _source_groups(topic_support, keys),
+                }
+        if "source_groups" in entry:
+            interests_out[-1]["source_groups"] = _source_groups(entry, interests_out[-1]["source_keys"])
+            interests_out[-1]["source_groups_version"] = 2
     interests_out.sort(
         key=lambda r: (float(r.get("heat") or 0.0), float(r.get("updated_at") or 0.0)),
         reverse=True,
@@ -579,6 +627,15 @@ def is_character_profile_shared(
     entry = catgirls.get(character_name)
     if not isinstance(entry, Mapping):
         return False
+    receipt = get_reserved(dict(entry), "profile_sharing_receipt")
+    if receipt is not None and (not isinstance(receipt, dict) or receipt.get("awaitingFirstRead") or receipt.get("enabled") is not True
+                                or receipt.get("uid") != get_character_uid(dict(entry))):
+        return False
+    return character_profile_sharing_preference(entry)
+
+
+def character_profile_sharing_preference(entry: Mapping[str, Any]) -> bool:
+    """Read the saved switch independently of an imported role's temporary consent gate."""
     raw = get_reserved(
         dict(entry),
         "share_user_profile",
@@ -668,6 +725,7 @@ def _is_owner_shared(
 def _aggregate_opted_in_rhythm(
     rhythm: Mapping[str, Any],
     characters_data: Mapping[str, Any] | None,
+    preserve_owners: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[int], list[int], int]:
     """Aggregate activity buckets excluding opted-out characters when per-character data exists."""
     if not isinstance(characters_data, Mapping):
@@ -680,7 +738,7 @@ def _aggregate_opted_in_rhythm(
         for owner_key, cdata in by_char.items():
             if not isinstance(cdata, Mapping):
                 continue
-            if not _is_owner_shared(characters_data, owner_key):
+            if owner_key not in preserve_owners and not _is_owner_shared(characters_data, owner_key):
                 continue
             cw = _normalize_hour_buckets(cdata.get("weekday_hours"))
             ce = _normalize_hour_buckets(cdata.get("weekend_hours"))
@@ -843,6 +901,37 @@ class UserProfileStore:
             return None
         return data
 
+    def _sharing_roster(self, characters_data=None):
+        """Check durable grants even before the sync worker's first network read."""
+        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        root = getattr(self._config_manager, "app_docs_dir", None)
+        if root is None or not isinstance(chars, Mapping) or not isinstance(chars.get("猫娘"), Mapping):
+            return chars
+        db = Path(root) / "chat_sync" / "state.sqlite3"
+        try:
+            db.stat()
+            with closing(sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_bindings)")}
+                # Read-only callers may run before the sync worker upgrades the old database.
+                predicate = " WHERE binding_id IS NOT NULL OR activation_state IS NOT 'unbound'" if "activation_state" in columns else ""
+                owners = dict(conn.execute("SELECT character_uid, owner_id FROM sync_bindings" + predicate))
+        except FileNotFoundError:
+            return chars
+        except (OSError, sqlite3.Error):
+            return None
+        roster = dict(chars["猫娘"])
+        for name, role in roster.items():
+            uid = get_character_uid(role) if isinstance(role, dict) else None
+            if uid not in owners:
+                continue
+            receipt = get_reserved(role, "profile_sharing_receipt")
+            if (not isinstance(receipt, dict) or receipt.get("owner") != owners[uid]
+                    or receipt.get("uid") != uid or type(receipt.get("revision")) is not int
+                    or not 0 <= receipt["revision"] <= 2**53 - 1):
+                roster[name] = {**role, "_reserved": {**role.get("_reserved", {}),
+                                                      "profile_sharing_receipt": {"awaitingFirstRead": True}}}
+        return {**chars, "猫娘": roster}
+
     def _load_characters_readonly(self) -> dict[str, Any] | None:
         """Load the authoritative runtime character config strictly read-only.
 
@@ -900,7 +989,7 @@ class UserProfileStore:
         """
         if not character_name:
             return False
-        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        chars = self._sharing_roster(characters_data)
         if chars is None or not is_character_profile_shared(chars, character_name):
             return False
 
@@ -991,7 +1080,9 @@ class UserProfileStore:
         discards that character cleanly without leaking partial or mixed-generation
         entries.
         """
-        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        # Maintenance and render callers pass the roster already checked for this snapshot.
+        # Re-reading consent here could turn an unavailable database into an empty corpus.
+        chars = characters_data if characters_data is not None else self._sharing_roster()
         catgirls = chars.get("猫娘") if isinstance(chars, Mapping) else None
         if not isinstance(catgirls, Mapping):
             return [], "", set(), set()
@@ -1006,14 +1097,18 @@ class UserProfileStore:
 
         memory_dir = str(self._config_manager.memory_dir)
         # Map deduped norm_key -> (origin, text, [source_keys...], timing, timing_key)
-        # so identical claims backed by multiple characters keep every supporting
-        # source_key and the freshest parsed event/recording date tuple.
+        # Only sources supporting the displayed date can witness that dated claim.
         deduped: dict[str, tuple[str, str, list[str], str, tuple[str, str]]] = {}
         active_source_keys: set[str] = set()
         recovering_chars: set[str] = set()
 
         for char_name in sorted(catgirls.keys()):
             if not is_character_profile_shared(chars, char_name):
+                role = catgirls[char_name]
+                receipt = get_reserved(role, "profile_sharing_receipt") if isinstance(role, dict) else None
+                if isinstance(receipt, dict) and receipt.get("awaitingFirstRead") and character_profile_sharing_preference(role):
+                    # Hide pending evidence from prompts, but preserve it through unrelated maintenance.
+                    recovering_chars.update((char_name, _character_owner_id(chars, char_name)))
                 continue
             if not character_dir_is_within_memory_root(memory_dir, char_name):
                 continue
@@ -1152,17 +1247,10 @@ class UserProfileStore:
                 skey = f"{owner_id}|{origin}|{digest}"
                 active_source_keys.add(skey)
                 existing = deduped.get(norm_key)
-                if existing is None:
+                if existing is None or (timing_key, timing) > (existing[4], existing[3]):
                     deduped[norm_key] = (origin, text, [skey], timing, timing_key)
-                else:
-                    if skey not in existing[2]:
-                        existing[2].append(skey)
-                    if timing_key > existing[4] or (
-                        timing_key == existing[4] and timing and not existing[3]
-                    ):
-                        deduped[norm_key] = (
-                            existing[0], existing[1], existing[2], timing, timing_key,
-                        )
+                elif timing == existing[3] and skey not in existing[2]:
+                    existing[2].append(skey)
 
         if not deduped:
             return [], "", active_source_keys, recovering_chars
@@ -1196,8 +1284,11 @@ class UserProfileStore:
         characters_data: Mapping[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], str]:
         """Collect private-chat user-side evidence across opted-in characters."""
+        chars = self._sharing_roster(characters_data)
+        if chars is None:
+            return [], ""
         evidence, fp, _, _ = self._collect_private_evidence_with_state(
-            characters_data=characters_data,
+            characters_data=chars,
         )
         return evidence, fp
 
@@ -1210,11 +1301,12 @@ class UserProfileStore:
         characters_data: Mapping[str, Any] | None,
         active_source_keys: set[str],
         recovering_chars: set[str],
+        for_render: bool = False,
     ) -> tuple[dict[str, Any], int]:
-        """Filter out derived entries whose supporting sources are all opted-out or retired.
+        """Filter out derived entries which no longer have a witness for every cited fact.
 
         Entries that carry ``source_keys`` (all model-synthesized entries) must
-        retain at least one active, opted-in supporting source (or a source
+        retain an active, opted-in supporting source for each fact (or a source
         owned by a character currently in snapshot recovery). Returns
         ``(filtered_profile, removed_count)``.
         """
@@ -1224,35 +1316,52 @@ class UserProfileStore:
             "meta": dict(profile.get("meta") or {}),
         }
         removed = 0
+        reconsider: set[str] = set()
+
+        def live_support(entry):
+            skeys = _normalize_str_list(entry.get("source_keys"), limit=12)
+            if not skeys:
+                return entry  # Old manually seeded rows can have no model provenance.
+            valid_skeys: list[str] = []
+            for sk in skeys:
+                owner = _source_key_character(sk)
+                if owner:
+                    shared = _is_owner_shared(characters_data, owner)
+                    if owner in recovering_chars and (shared or not for_render):
+                        valid_skeys.append(sk)
+                        continue
+                    if not shared:
+                        continue
+                if sk in active_source_keys:
+                    valid_skeys.append(sk)
+            groups = [[sk for sk in group if sk in valid_skeys] for group in _source_groups(entry, skeys)]
+            # Legacy lists filled to the cap may have omitted an entire cited fact.
+            unverified_tail = len(skeys) == 12 and "source_groups" not in entry
+            if unverified_tail or not valid_skeys or not all(groups):
+                reconsider.update(valid_skeys)
+                return None
+            if len(valid_skeys) == len(skeys):
+                return entry
+            return {**entry, "source_keys": valid_skeys, "source_groups": groups, "source_groups_version": 2}
 
         for section in _VALID_SECTIONS:
             kept: list[dict[str, Any]] = []
             for entry in profile.get(section) or []:
-                skeys = _normalize_str_list(entry.get("source_keys"), limit=12)
-                if not skeys:
-                    # Legacy or manually seeded fixture row without provenance keys.
-                    kept.append(entry)
-                    continue
-                valid_skeys: list[str] = []
-                for sk in skeys:
-                    owner = _source_key_character(sk)
-                    if owner:
-                        if not _is_owner_shared(characters_data, owner):
-                            continue
-                        if owner in recovering_chars:
-                            valid_skeys.append(sk)
-                            continue
-                    if sk in active_source_keys:
-                        valid_skeys.append(sk)
-                if not valid_skeys:
+                live = live_support(entry)
+                if section == "interests" and entry.get("why") and entry.get("topic_support"):
+                    topic = live_support(entry["topic_support"])
+                    if live is None and topic:
+                        live = {**entry, **topic, "why": ""}
+                    if live is not None:
+                        live = dict(live)
+                        if live.get("why") and topic:
+                            live["topic_support"] = topic
+                        else:
+                            live.pop("topic_support", None)
+                if live is None:
                     removed += 1
-                    continue
-                if len(valid_skeys) != len(skeys):
-                    updated_entry = dict(entry)
-                    updated_entry["source_keys"] = valid_skeys
-                    kept.append(updated_entry)
                 else:
-                    kept.append(entry)
+                    kept.append(live)
             filtered[section] = kept
 
         # Also purge opted-out / removed characters from per-character rhythm buckets.
@@ -1262,19 +1371,24 @@ class UserProfileStore:
             kept_by_char = {
                 owner_key: cdata
                 for owner_key, cdata in by_char.items()
-                if _is_owner_shared(characters_data, owner_key)
+                if _is_owner_shared(characters_data, owner_key) or (not for_render and owner_key in recovering_chars)
             }
             if len(kept_by_char) != len(by_char):
                 removed += len(by_char) - len(kept_by_char)
                 rhythm["by_character"] = kept_by_char
                 if kept_by_char:
-                    agg_w, agg_e, agg_total = _aggregate_opted_in_rhythm(rhythm, characters_data)
+                    agg_w, agg_e, agg_total = _aggregate_opted_in_rhythm(rhythm, characters_data, set() if for_render else recovering_chars)
                 else:
                     agg_w, agg_e, agg_total = [0] * 24, [0] * 24, 0
                 rhythm["weekday_hours"] = agg_w
                 rhythm["weekend_hours"] = agg_e
                 rhythm["total_samples"] = agg_total
 
+        if reconsider:
+            filtered["meta"]["processed_source_keys"] = [
+                key for key in filtered["meta"].get("processed_source_keys", []) if key not in reconsider
+            ]
+            filtered["meta"]["last_evidence_fingerprint"] = ""
         return filtered, removed
 
     # ── Dialectic op application ─────────────────────────────────────
@@ -1314,13 +1428,23 @@ class UserProfileStore:
                 counts["rejected"] += 1
                 continue
 
-            ev_ids = _normalize_str_list(raw.get("evidence_ids"), limit=6)
-            resolved_skeys: list[str] = []
+            ev_ids = _normalize_str_list(raw.get("evidence_ids"), limit=None)
             if evidence_id_to_source_keys is not None:
                 ev_ids = [eid for eid in ev_ids if eid in evidence_id_to_source_keys]
-                for eid in ev_ids:
-                    resolved_skeys.extend(evidence_id_to_source_keys[eid])
-                resolved_skeys = _normalize_str_list(resolved_skeys, limit=12)
+            if len(ev_ids) > 6:
+                counts["rejected"] += 1
+                continue
+            groups: list[list[str]] = []
+            resolved_skeys: list[str] = []
+            if evidence_id_to_source_keys is not None:
+                groups = [evidence_id_to_source_keys[eid] for eid in ev_ids]
+                # Reserve a witness for every cited fact before filling the bounded list with alternatives.
+                required = [group[0] for group in groups if group]
+                resolved_skeys = _normalize_str_list(required + [sk for group in groups for sk in group], limit=12)
+                groups = [[sk for sk in group if sk in resolved_skeys] for group in groups]
+                if not all(groups):
+                    counts["rejected"] += 1
+                    continue
                 if op in required_ops and (not ev_ids or not resolved_skeys):
                     counts["rejected"] += 1
                     continue
@@ -1422,6 +1546,7 @@ class UserProfileStore:
                     heat = _clamp(_as_float(raw.get("heat"), target.get("heat", 0.6)) or 0.6, 0.25, 1.0)
                     target["topic"] = topic
                     target["why"] = why
+                    target.pop("topic_support", None)
                     target["polarity"] = polarity
                     target["heat"] = round(heat, 3)
                     target["updated_at"] = now
@@ -1449,7 +1574,7 @@ class UserProfileStore:
                 if ev_ids:
                     target["evidence_ids"] = _normalize_str_list(ev_ids, limit=6)
                 if resolved_skeys:
-                    target["source_keys"] = _normalize_str_list(resolved_skeys, limit=12)
+                    target.update(source_groups_version=2, source_keys=resolved_skeys, source_groups=groups)
                 counts["refined"] += 1
                 _record_target_sources(target)
                 continue
@@ -1480,6 +1605,12 @@ class UserProfileStore:
                         polarity_changed
                         or (bool(why) and why != existing.get("why"))
                     )
+                    if polarity_changed:
+                        existing.pop("topic_support", None)
+                    elif semantic_changed and existing.get("source_keys"):
+                        # An earlier reason independently supports the topic, even if the new reason is withdrawn.
+                        bare_groups = _source_groups(existing, existing["source_keys"])
+                        _extend_fact_support(existing.setdefault("topic_support", {}), bare_groups)
                     existing["polarity"] = polarity
                     existing["heat"] = round(max(float(existing.get("heat", 0.0)), heat), 3)
                     if why:
@@ -1488,14 +1619,16 @@ class UserProfileStore:
                         existing["why"] = ""
                     if semantic_changed:
                         existing["evidence_ids"] = _normalize_str_list(ev_ids, limit=6)
-                        existing["source_keys"] = _normalize_str_list(resolved_skeys, limit=12)
+                        existing.update(source_groups_version=2, source_keys=resolved_skeys, source_groups=groups)
                     else:
                         existing["evidence_ids"] = _normalize_str_list(
                             list(existing.get("evidence_ids") or []) + ev_ids, limit=6,
                         )
-                        existing["source_keys"] = _normalize_str_list(
-                            list(existing.get("source_keys") or []) + resolved_skeys, limit=12,
-                        )
+                        # A bare confirmation neither proves the reason nor invalidates its original witness.
+                        if why or not existing.get("why"):
+                            _extend_fact_support(existing, groups)
+                        elif groups:
+                            _extend_fact_support(existing.setdefault("topic_support", {}), groups)
                     existing["updated_at"] = now
                     counts["refined"] += 1
                     _record_target_sources(existing)
@@ -1509,6 +1642,8 @@ class UserProfileStore:
                         "why": why,
                         "evidence_ids": ev_ids,
                         "source_keys": resolved_skeys,
+                        "source_groups": groups,
+                        "source_groups_version": 2,
                         "updated_at": now,
                     })
                     counts["added"] += 1
@@ -1532,9 +1667,7 @@ class UserProfileStore:
                     existing["evidence_ids"] = _normalize_str_list(
                         list(existing.get("evidence_ids") or []) + ev_ids, limit=6,
                     )
-                    existing["source_keys"] = _normalize_str_list(
-                        list(existing.get("source_keys") or []) + resolved_skeys, limit=12,
-                    )
+                    _extend_fact_support(existing, groups)
                     if section == "active_concerns":
                         ttl_days = int(
                             _clamp(
@@ -1564,6 +1697,8 @@ class UserProfileStore:
                         "expires_at": now + ttl_days * _DAY_SECONDS,
                         "evidence_ids": ev_ids,
                         "source_keys": resolved_skeys,
+                        "source_groups": groups,
+                        "source_groups_version": 2,
                         "updated_at": now,
                     })
                     counts["added"] += 1
@@ -1577,6 +1712,8 @@ class UserProfileStore:
                         "confidence": round(confidence, 3),
                         "evidence_ids": ev_ids,
                         "source_keys": resolved_skeys,
+                        "source_groups": groups,
+                        "source_groups_version": 2,
                         "updated_at": now,
                     })
                     counts["added"] += 1
@@ -1843,11 +1980,7 @@ class UserProfileStore:
         """
         if not prompt_skeys:
             return None
-        latest_chars = (
-            characters_data
-            if characters_data is not None
-            else await asyncio.to_thread(self._load_characters_readonly)
-        )
+        latest_chars = await asyncio.to_thread(self._sharing_roster, characters_data)
         if latest_chars is None:
             return "characters_unreadable"
         _, _, latest_active_skeys, _ = await asyncio.to_thread(
@@ -1891,11 +2024,7 @@ class UserProfileStore:
         """Run one watermark-gated incremental dialectic update (0 LLM when idle/unchanged)."""
         ts = float(now if now is not None else _now())
         async with _synthesis_alock_for(self.profile_path):
-            chars = (
-                characters_data
-                if characters_data is not None
-                else await asyncio.to_thread(self._load_characters_readonly)
-            )
+            chars = await asyncio.to_thread(self._sharing_roster, characters_data)
             if chars is None:
                 return {"skipped": "characters_unreadable", "purged": 0}
             profile = await self.aload_profile(now=ts)
@@ -2048,11 +2177,7 @@ class UserProfileStore:
 
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
-                    latest_chars = (
-                        characters_data
-                        if characters_data is not None
-                        else self._load_characters_readonly()
-                    )
+                    latest_chars = self._sharing_roster(characters_data)
                     if latest_chars is None:
                         return {"skipped": "characters_unreadable", "purged": purged}
                     _, _, latest_active_skeys, latest_recovering_chars = (
@@ -2199,11 +2324,7 @@ class UserProfileStore:
         """
         ts = float(now if now is not None else _now())
         async with _synthesis_alock_for(self.profile_path):
-            chars = (
-                characters_data
-                if characters_data is not None
-                else await asyncio.to_thread(self._load_characters_readonly)
-            )
+            chars = await asyncio.to_thread(self._sharing_roster, characters_data)
             if chars is None:
                 return {"skipped": "characters_unreadable", "purged": 0}
             profile = await self.aload_profile(now=ts)
@@ -2337,11 +2458,7 @@ class UserProfileStore:
 
             def _commit() -> dict[str, Any]:
                 with _file_lock_for(self.profile_path):
-                    latest_chars = (
-                        characters_data
-                        if characters_data is not None
-                        else self._load_characters_readonly()
-                    )
+                    latest_chars = self._sharing_roster(characters_data)
                     if latest_chars is None:
                         return {"skipped": "characters_unreadable", "purged": purged}
                     _, _, latest_active_skeys, latest_recovering_chars = (
@@ -2595,6 +2712,7 @@ class UserProfileStore:
             characters_data=chars,
             active_source_keys=active_skeys,
             recovering_chars=recovering_chars,
+            for_render=True,
         )
         return filtered
 
@@ -2710,7 +2828,7 @@ class UserProfileStore:
         now: float | None = None,
     ) -> str:
         """Render the main-dialog ``/new_dialog`` slice (``USER_PROFILE_DIALOG_RENDER_MAX_TOKENS``)."""
-        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        chars = self._sharing_roster(characters_data)
         if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""
         profile = self._load_validated_profile_for_render(chars=chars, now=now)
@@ -2730,7 +2848,7 @@ class UserProfileStore:
         now: float | None = None,
     ) -> str:
         """Render the proactive Phase 1 slice (interests & fatigue zones, <= 200 tokens)."""
-        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        chars = self._sharing_roster(characters_data)
         if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""
         profile = self._load_validated_profile_for_render(chars=chars, now=now)
@@ -2753,7 +2871,7 @@ class UserProfileStore:
         ``inner_thoughts`` block, so this slice carries only the non-overlapping
         0-LLM ``activity_rhythm`` summary to avoid prompt duplication.
         """
-        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        chars = self._sharing_roster(characters_data)
         if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""
         profile = self.load_profile(now=now)
@@ -2772,7 +2890,7 @@ class UserProfileStore:
         include_dialog: bool = True,
     ) -> dict[str, Any]:
         """Render requested user-profile slices from a single validated disk scan."""
-        chars = characters_data if characters_data is not None else self._load_characters_readonly()
+        chars = self._sharing_roster(characters_data)
         if chars is None or not is_character_profile_shared(chars, character_name):
             return {
                 "enabled": False,

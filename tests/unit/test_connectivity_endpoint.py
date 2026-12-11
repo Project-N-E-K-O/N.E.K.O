@@ -208,7 +208,7 @@ class TestSchemaValidation:
         """With multiple built-in assist-provider URL candidates, any successful candidate returns an available URL."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False, dialect=""):
+        async def fake_test(url, api_key, model="gpt-6-luna", is_free=False, dialect=""):
             calls.append(url)
             if "dashscope-us.aliyuncs.com" in url:
                 return {"success": True}
@@ -312,7 +312,7 @@ class TestSchemaValidation:
         """MiMo Token Plan may override the built-in MiMo assist endpoint."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False, dialect=""):
+        async def fake_test(url, api_key, model="gpt-6-luna", is_free=False, dialect=""):
             calls.append((url, api_key, model))
             return {"success": True}
 
@@ -485,7 +485,7 @@ class TestSchemaValidation:
         """Saving configuration automatically probes URL candidates and persists the successful URL."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False, dialect=""):
+        async def fake_test(url, api_key, model="gpt-6-luna", is_free=False, dialect=""):
             calls.append((url, api_key, model))
             if "dashscope-us.aliyuncs.com" in url:
                 return {"success": True}
@@ -1461,7 +1461,7 @@ class TestEndpointExceptionHandling:
             await _endpoint_test_connectivity(req)
             # Verify is_free=True was passed
             mock_http.assert_awaited_once_with(
-                "https://api.example.com/v1", "sk-free", model="gpt-3.5-turbo", is_free=True, dialect=""
+                "https://api.example.com/v1", "sk-free", model="gpt-6-luna", is_free=True, dialect=""
             )
 
 

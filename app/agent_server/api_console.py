@@ -56,7 +56,7 @@ _SIZE_BUDGET_SECONDS = 1.5
 # MCP servers is not among them: it is shown with the servers (``/mcp``).
 _SHOWN_CATEGORIES: tuple[str, ...] = (
     "workdir_files", "outside_read", "outside_write", "run_command",
-    "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session",
+    "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "github_pr", "other", "open_session",
     # Another member for work that waits for a busy one: set here as well, or what was
     # allowed for good from its question could not be taken back.
     "open_beside",
@@ -681,6 +681,29 @@ def build_console_router(
         host = await get_host()
         projects = await space_call(host.space.list_projects())
         return {"success": True, "projects": [project.to_json() for project in projects]}
+
+    @router.post("/space/projects/pr-delivery")
+    async def set_project_pr_delivery(payload: dict[str, Any]) -> dict[str, Any]:
+        """Set the delivery target of new worktrees for one project."""
+        from nekopower.host.space import ProjectPRDelivery
+
+        project, _ = scope(payload.get("project"))
+        if project is None or "delivery" not in payload:
+            raise _refuse(400, "bad_pr_delivery")
+        try:
+            delivery = ProjectPRDelivery.parse(payload["delivery"])
+        except ValueError as exc:
+            raise _refuse(400, str(exc)) from None
+        host = await get_host()
+        try:
+            changed = await host.space.set_project_pr_delivery(project, delivery)
+        except ValueError as exc:
+            raise _refuse(400, "pr_delivery_needs_workdir" if str(exc) == "pr_delivery_needs_workdir" else "bad_name") from None
+        except OSError:
+            raise _refuse(409, "space_refused") from None
+        if changed is None:
+            raise _refuse(404, "no_project")
+        return {"success": True, "project": changed.to_json()}
 
     @router.get("/space/stray-topics")
     async def list_stray_topics() -> dict[str, Any]:
@@ -1558,7 +1581,13 @@ def build_console_router(
         # can be discarded); ``not_opened``: it is there and git could not open it just now (try
         # again in a while); ``moved``: one the user sees to was made from where the project worked
         # before (it moved, or was put away), and is not merged there.
-        return _refuse(409, code if code in ("at_work", "busy", "gone", "not_opened", "moved") else "worktree_refused")
+        return _refuse(
+            409, code if code in (
+                "at_work", "busy", "gone", "not_opened", "moved",
+                "pr_confirmation_required", "pr_update_confirmation_required", "pr_repair_unavailable",
+                "pr_update_closed", "pr_update_merged", "pr_review_feedback_unavailable",
+            ) else "worktree_refused",
+        )
 
     @router.get("/worktrees")
     async def list_worktrees(project: str | None = None) -> dict[str, Any]:
@@ -1590,6 +1619,10 @@ def build_console_router(
                 ):
                     raise _refuse(400, "bad_landing")
                 landing = BranchCommit(branch=branch, message=message, remote=remote, base_branch=base_branch)
+            elif strategy == "update_pr":
+                from nekopower.host.worktrees import UpdatePullRequest
+
+                landing = UpdatePullRequest()
             elif strategy == "pr":
                 from nekopower.host.worktrees import PullRequest
 
@@ -1628,6 +1661,31 @@ def build_console_router(
         except (LookupError, ValueError) as exc:
             raise tree_refused(exc) from None
         return {"success": True, **landed}
+
+    @router.post("/worktrees/{tree_id}/auto-repair-pr")
+    async def set_worktree_pr_auto_repair(
+        tree_id: str, payload: dict[str, Any] | None = Body(default=None),
+    ) -> dict[str, Any]:
+        """Set whether GitHub can resume a familiar in this worktree."""
+        enabled = (payload or {}).get("enabled")
+        if not isinstance(enabled, bool):
+            raise _refuse(400, "bad_pr_auto_repair")
+        host = await get_host()
+        try:
+            await host.set_worktree_pr_auto_repair(tree_id, enabled)
+        except (LookupError, ValueError) as exc:
+            raise tree_refused(exc) from None
+        return {"success": True}
+
+    @router.post("/worktrees/{tree_id}/repair-pr")
+    async def repair_worktree_pr(tree_id: str) -> dict[str, Any]:
+        """Resume its existing task in the same worktree for failing checks or review feedback."""
+        host = await get_host()
+        try:
+            await host.repair_worktree_pr(tree_id)
+        except (LookupError, ValueError) as exc:
+            raise tree_refused(exc) from None
+        return {"success": True}
 
     @router.post("/worktrees/{tree_id}/resolve-conflict")
     async def resolve_worktree_conflict(
@@ -1876,6 +1934,27 @@ def build_console_router(
         if found is None:
             raise _refuse(404, "no_familiar")
         return {"success": True, **found}
+
+    @router.get("/familiars/{session_id}/team-tasks")
+    async def get_team_tasks(session_id: str, known_revision: str | None = None) -> dict[str, Any]:
+        """Return the task list a project's leader shares with its team, as it stands now; see ``NekoPowerHost.team_tasks``.
+
+        Read from the leader's ``tasks.json``; no task agent is asked. A
+        list that is not there or cannot be read comes back empty. With
+        ``known_revision``, ``{"revision", "unchanged": True}`` while the list
+        is as that revision had it.
+        """
+        host = await get_host()
+        found = await host.team_tasks(session_id, known_revision or None)
+        if found is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **found}
+
+    @router.get("/familiars/{session_id}/pull-request")
+    async def get_familiar_pull_request(session_id: str) -> dict[str, Any]:
+        """Read the status of the last GitHub pull request delivered by this familiar."""
+        host = await get_host()
+        return {"success": True, "pull_request": await host.latest_worktree_pull_request(session_id)}
 
     @router.get("/familiars/{session_id}/usage")
     async def get_session_usage(session_id: str) -> dict[str, Any]:

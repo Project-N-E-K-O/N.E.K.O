@@ -878,6 +878,121 @@ def test_autostart_retention_prompt_supports_link_button_variant():
     }
 
 
+@pytest.mark.unit
+def test_autostart_retention_prompt_shows_the_yui_sticker_and_no_cat_state_script():
+    result = _run_common_dialogs_node_scenario(
+        """
+    window.showDecisionPrompt({
+      skin: 'autostart-retention',
+      title: 'Autostart',
+      message: 'message',
+      note: 'note',
+      buttons: [
+        { value: 'later', text: 'Later', variant: 'secondary' },
+        { value: 'accept', text: 'Start', variant: 'primary' },
+        { value: 'never', text: 'Never', variant: 'link' },
+      ],
+    });
+    await wait(10);
+    const overlay = document.querySelectorAll('.modal-overlay')[0];
+    const dialog = overlay.querySelector('.modal-dialog');
+    const peeks = dialog.querySelectorAll('.autostart-retention-peek');
+    const art = peeks.length ? peeks[0].children : [];
+    const classes = [];
+    walk(dialog, (node) => classes.push(String(node.className || '')));
+    // hovering or focusing anything used to switch the cat's mood classes on the dialog
+    const watched = ['mouseenter', 'mouseleave', 'focus', 'blur'];
+    let moodListeners = 0;
+    const countMood = (node) => watched.forEach((type) => { moodListeners += (node._listeners.get(type) || []).length; });
+    countMood(dialog);
+    walk(dialog, countMood);
+    for (const node of [dialog, dialog.querySelector('.modal-header'), dialog.querySelector('.modal-body'),
+                        ...dialog.querySelectorAll('.modal-btn')]) {
+      watched.forEach((type) => node.dispatchEvent({ type }));
+    }
+    const result = {
+      peekCount: peeks.length,
+      peekHidden: peeks.length ? peeks[0].attributes['aria-hidden'] : null,
+      art: art.map((node) => ({ tag: node.tagName, className: node.className, src: node.src, alt: node.alt, draggable: node.draggable })),
+      catNodes: classes.filter((name) => /exit-retention-cat|autostart-retention-bunny/.test(name)).length,
+      moodListeners,
+      dialogClass: dialog.className,
+    };
+    // the picture fails to load (say the file went missing from a package): the whole sticker goes,
+    // so the room the card makes for it (tied to its presence in the stylesheet) goes too
+    art[0].dispatchEvent({ type: 'error' });
+    result.peekCountAfterError = dialog.querySelectorAll('.autostart-retention-peek').length;
+    overlay.querySelectorAll('.modal-btn')[0].onclick();
+    await wait(250);
+
+    // other prompts get no sticker
+    window.showDecisionPrompt({ title: 'Plain', message: 'm', buttons: [{ value: 'ok', text: 'OK', variant: 'primary' }] });
+    await wait(10);
+    result.plainPeekCount = document.querySelectorAll('.modal-overlay')[0].querySelectorAll('.autostart-retention-peek').length;
+    return result;
+        """
+    )
+
+    assert result == {
+        "peekCount": 1,
+        "peekHidden": "true",
+        "art": [{
+            "tag": "IMG",
+            "className": "autostart-retention-peek-art",
+            "src": "/static/assets/ui/yui-lean.png",
+            "alt": "",
+            "draggable": False,
+        }],
+        "catNodes": 0,
+        "moodListeners": 0,
+        "dialogClass": "modal-dialog modal-dialog-autostart-retention",
+        "peekCountAfterError": 0,
+        "plainPeekCount": 0,
+    }
+    # the sticker the prompt points at is a real file under static/
+    static_root = COMMON_DIALOGS_PATH.parent
+    assert (static_root / result["art"][0]["src"].removeprefix("/static/")).is_file()
+
+
+@pytest.mark.unit
+def test_autostart_retention_old_cat_styles_and_script_are_gone():
+    source = COMMON_DIALOGS_PATH.read_text(encoding="utf-8")
+    for leftover in (
+        "exit-retention-cat",
+        "autostart-retention-bunny",
+        "state-curious",
+        "state-happy",
+        "state-sad",
+        "AutostartRetentionState",
+        "exitRetentionCatBreathe",
+        "exitRetentionSadTremble",
+        "autostartRetentionBreathe",
+        "autostartRetentionSadTremble",
+        "--exit-cat-",
+    ):
+        assert leftover not in source, leftover
+    # the sticker's frame: stands on the card, cuts the art at the card border's outer edge, never takes the pointer
+    # exactly the frame's own rule (the shared helper would also match the art's `-peek-art` rule)
+    peek_sel = ".modal-dialog-autostart-retention .autostart-retention-peek"
+    peek = re.findall(re.escape(peek_sel) + r"\s*\{([^}]*)\}", source)
+    assert len(peek) == 1, peek
+    for prop in (
+        "position: absolute;",
+        "bottom: 100%;",
+        "box-sizing: content-box;",
+        "border-bottom-width: inherit;",
+        "overflow: hidden;",
+        "pointer-events: none !important;",
+    ):
+        _assert_in_any(peek, prop, peek_sel)
+    # the card makes room above itself only while the sticker is there
+    skin = re.findall(r"\.modal-dialog-autostart-retention\s*\{([^}]*)\}", source)
+    assert any("margin-top: 0;" in body for body in skin), skin
+    room = re.findall(r"\.modal-dialog-autostart-retention:has\(> \.autostart-retention-peek\)\s*\{([^}]*)\}", source)
+    assert len(room) == 1, room
+    assert "margin-top: calc(var(--autostart-peek-art) - var(--autostart-peek-tuck));" in room[0]
+
+
 def _rule_bodies(source: str, selector: str) -> list[str]:
     pattern = re.compile(re.escape(selector) + r"[^{]*\{(?P<body>[^}]*)\}", re.S)
     bodies = [m.group("body") for m in pattern.finditer(source)]
@@ -897,7 +1012,8 @@ def test_autostart_retention_button_style_contract_is_scoped():
 
     header_sel = ".modal-dialog-autostart-retention .modal-header"
     header = _rule_bodies(source, header_sel)
-    _assert_in_any(header, "padding: 22px 0 0;", header_sel)
+    # the card's own top padding (36px) is the whole gap above the title now
+    _assert_in_any(header, "padding: 0;", header_sel)
 
     footer_sel = ".modal-dialog-autostart-retention .modal-footer"
     footer = _rule_bodies(source, footer_sel)

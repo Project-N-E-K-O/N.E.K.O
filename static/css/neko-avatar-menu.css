@@ -397,26 +397,6 @@
 .speaker-volume-container .nk-volume__value:not([data-tone]) { color: var(--nk-primary-ink); }
 .nk-orbs-host .neko-mic-action-sub-label { line-height: 1.35; }
 
-/* 语音面板最上面那一行「屏幕共享」前面的勾选框（猫爪勾选框，和下面的「空间音频」对仗；
-   开关挪到行首以后，行尾就能放箭头，表示这一行有子窗）。
-   它还是原来那个开关按钮（开始、停止、忙、抖动提示的逻辑都在 app-audio-capture.js），这里只换样子：
-   原来的波面、文字、星光、滑钮都不显示，只留一个样式库的勾选框 .nk-pawmark。
-   能点的范围是行首 40px 宽、整行高的一条，鼠标移上去垫一层浅底；勾选框的位置和「空间音频」那一格的勾选框上下对齐。 */
-.nk-orbs-host .neko-share-toggle-btn.neko-share-toggle-check {
-  flex: none; align-self: stretch; display: flex; align-items: flex-start; justify-content: center; box-sizing: border-box;
-  width: 40px; min-height: 0; height: auto; margin: 0; padding: var(--nk-share-check-top, 12px) 0 0;   /* 12px：勾选框的顶边和「屏幕共享」四个字的字顶齐平，和下面「空间音频」那一格同一个规矩 */
-  border: 0; border-radius: var(--nk-r-row); background: none; box-shadow: none; overflow: visible; cursor: pointer;
-  transition: background-color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
-}
-.nk-orbs-host .neko-share-toggle-check > :not(.nk-pawmark) { display: none !important; }
-.nk-orbs-host .neko-share-toggle-check:hover { background-color: var(--nk-primary-soft); box-shadow: none; }
-.nk-orbs-host .neko-share-toggle-check:hover > .nk-pawmark { border-color: var(--nk-primary); }
-.nk-orbs-host .neko-share-toggle-check:active { transform: none; }
-.nk-orbs-host .neko-share-toggle-check:active > .nk-pawmark { transform: scale(.86); }
-.nk-orbs-host .neko-share-toggle-check:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
-/* 行首有勾选框时，后面那一截的名字紧跟着它（和「空间音频」的名字左边对齐） */
-.nk-orbs-host .neko-share-toggle-check + [data-neko-mic-main-action] { padding-left: 0 !important; }
-
 /* 锁：挂在圆钮栏下面的小圆钮。
    锁定状态原来的代码没有写成属性，这里从它已有的痕迹里读：
    - Live2D / PNGTuber 用两张 <img> 换透明度，「锁上」那张不透明时就是锁定；
@@ -606,9 +586,9 @@
   cursor: pointer; outline: none !important; white-space: nowrap;
 }
 .nk-toggle-row, .nk.nk-quick .nk-pillrow { transition: background-color var(--nk-t-fast) ease, opacity var(--nk-t-base) ease; }
-/* 悬停：名字变成主色（和设置窗口里的行是同一套；行不动、图标不动，总纲「动效」一节）；按下：整行垫一层浅底 */
+/* 悬停：名字变成悬停的字色（--nk-hover-ink，和设置窗口里的行是同一套；行不动、图标不动，总纲「动效」一节）；按下：整行垫一层浅底 */
 .nk-toggle-row > label, .nk.nk-quick .nk-pillrow__label { transition: color var(--nk-t-base) ease; }
-.nk-toggle-row:hover > label, .nk.nk-quick .nk-pillrow:hover .nk-pillrow__label { color: var(--nk-primary-ink) !important; }
+.nk-toggle-row:hover > label, .nk.nk-quick .nk-pillrow:hover .nk-pillrow__label { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
 .nk-toggle-row:active { background: var(--nk-primary-soft) !important; }
 .nk-toggle-row:focus-visible { outline: 2px solid var(--nk-primary-ink) !important; outline-offset: 2px; }
 .nk-toggle-row > .nk-icon { width: 20px; height: 20px; color: var(--nk-menu-icon); }
@@ -682,7 +662,7 @@
 @keyframes nk-set-fade { from { opacity: 0; } }
 .nk.nk-set-scrim .nk-set:focus { outline: none; }
 /* 窗口要裁切自己的圆角，顶边的猫耳又得伸在外面：外面套一层只管尺寸的框，耳朵和窗口都放在里面 */
-.nk-set__frame { position: relative; width: min(880px, 100%); height: min(760px, 100%); min-width: 0; min-height: 0; --nk-ears-fill: var(--nk-sky-a, var(--nk-surface-solid)); }   /* min-*: 0：它是网格里的一项，不写的话会被里面的内容撑大。猫耳长在导航栏那一侧的上边：里面是晴空上端的颜色 */
+.nk-set__frame { position: relative; width: min(880px, 100%); height: min(800px, 100%); min-width: 0; min-height: 0; --nk-ears-fill: var(--nk-sky-a, var(--nk-surface-solid)); }   /* min-*: 0：它是网格里的一项，不写的话会被里面的内容撑大。猫耳长在导航栏那一侧的上边：里面是晴空上端的颜色 */
 .nk-set__frame > .nk-ears { left: 50px; z-index: 1; animation: nk-rise var(--nk-t-slow) var(--nk-ease) both, var(--nk-rise-extra, none) var(--nk-t-glow, 900ms) ease-out both; animation-delay: var(--nk-rise-delay, 0ms); }
 /* 窗口出现时外壳的那一下（样式库 8.5 节）：晴窗是一道很宽很淡的斜光横穿整扇窗，星辉是描边那一圈金线先亮起来、内容随后。
    窗口自己的 ::before / ::after 是两种玻璃，所以画在外面这层框的 ::after 上（框和窗口一样大），圆角照窗口的写 */
@@ -793,19 +773,12 @@
   color: var(--nk-on-lit, var(--nk-on-primary)); background: var(--nk-lit, var(--nk-primary)) border-box; filter: var(--nk-hover, brightness(1.04));
   box-shadow: var(--nk-hover-ring, 0 0 0 0 transparent), var(--nk-lit-shadow, var(--nk-shadow-1)), var(--nk-lit-glow, 0 0 0 0 transparent);
 }
-.nk-set__pane { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: hidden auto; padding: 12px 28px 16px 14px; scrollbar-gutter: stable; }
+/* 右边 38px：滚动条浮在内容上、不再占宽度，原来给它留的 10px 槽并进右内边距，内容的位置和宽度和以前一样 */
+.nk-set__pane { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: hidden auto; padding: 12px 38px 16px 14px; }
 /* 内容区是冰晶玻璃；上面的卡片（.nk-groupcard）是六成白、一圈淡边、一道淡影子，样子在样式库里 */
 .nk-set__pane .nk-groupcard + .nk-groupcard { margin-top: 12px; }
 .nk-set__pane .nk-groupcard__head { min-height: 46px; }
-/* 滚动条日夜要一样宽。夜间主题（dark-mode.css）给所有元素设了标准的 scrollbar-color，浏览器一旦看到标准属性就不再理会
-   ::-webkit-scrollbar 那一套，结果夜间是系统默认的 15px 宽滚动条、日间是 6px，内容区右边距差了 9px。
-   这里日夜都用标准属性定成细滚动条；下面 ::-webkit-scrollbar 的规则留给不认标准属性的旧内核。 */
-:root .nk-set__pane, :root .nk-set__nav, :root .nk.nk-quick {
-  scrollbar-width: thin !important; scrollbar-color: var(--nk-line-strong) transparent !important;
-}
-:root .nk-set__pane::-webkit-scrollbar, :root .nk-set__nav::-webkit-scrollbar, :root .nk.nk-quick::-webkit-scrollbar { width: 6px; }
-:root .nk-set__pane::-webkit-scrollbar-track, :root .nk-set__nav::-webkit-scrollbar-track { background: transparent; }
-:root .nk-set__pane::-webkit-scrollbar-thumb, :root .nk-set__nav::-webkit-scrollbar-thumb { background: var(--nk-line-strong); border-radius: 3px; }
+/* 设置窗口、快捷面板的滚动条都是样式库的浮动滚动条（加载了样式库就自动生效，「浮动滚动条」那一段），不在这里写 */
 /* 内容区顶上的大标题：这一屏唯一的大字。规范原则 8「大字轻，小字清楚」：细的宋体、30px，和 15px 的设置名差一倍 */
 .nk-set__title {
   margin: 2px 20px 14px; color: var(--nk-ink);   /* 左边和卡片里的字对在同一条线上 */
@@ -835,6 +808,26 @@
    往左右各伸出 8px：勾选框的左边正好对着别的行的名字，鼠标移上去垫的那层浅底伸进卡的内边距里 */
 .nk-groupcard > .nk-checks { border-top: 1px solid var(--nk-line); margin: 0 -8px; padding: 8px 0; }
 .nk-groupcard > .nk-checks:first-child { border-top: 0; }
+/* 跟着卡头总开关出现、收起的一块（.nk-setreveal，比如独立语音识别下面那两项）：用不上的时候是 hidden，卡里只剩卡头。
+   窗口开着时状态变了，脚本给它加 is-revealing：高度、上下留白、上面那条细线、透明度一起收放，
+   写法照原生折叠组（样式库 .nk details::details-content）和 tools/README「allow-discrete 与 @starting-style 双程显隐」。
+   刚打开窗口、切分区回来时没有 is-revealing，按当时的状态直接画 */
+.nk-groupcard > .nk-setreveal[hidden] { display: none; }
+.nk-groupcard > .nk-setreveal.is-revealing {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  transition: height var(--nk-t-base) var(--nk-ease), padding-block var(--nk-t-base) var(--nk-ease),
+    border-top-width var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease);
+}
+.nk-groupcard > .nk-setreveal.is-revealing[hidden] {
+  height: 0; padding-block: 0; border-top-width: 0; opacity: 0;
+  transition: height var(--nk-t-base) var(--nk-ease), padding-block var(--nk-t-base) var(--nk-ease),
+    border-top-width var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-base) allow-discrete;
+}
+@starting-style {
+  .nk-groupcard > .nk-setreveal.is-revealing:not([hidden]) { height: 0; padding-block: 0; border-top-width: 0; opacity: 0; }
+}
 /* 旧开关项套上勾选格的样子：结构是 [隐藏的 checkbox][名字][记号][说明]，读写、保存都是它自己的。
    旧代码往它身上写了内联的内边距、底色（鼠标移上去时还会改），记号身上有内联的尺寸和颜色，这里逐项压过去；
    新写的地方一律用 NekoUI.createCheck()，不要照这个抄 */
@@ -872,7 +865,7 @@
 }
 .nk-setrow--legacy { cursor: pointer; }
 .nk-setrow > label, .nk-setrow__title { transition: color var(--nk-t-base) ease; }
-.nk-setrow--legacy:hover:not([aria-disabled="true"]) > label, .nk-setrow--legacy:hover:not([aria-disabled="true"]) > .nk-setrow__title { color: var(--nk-primary-ink) !important; }
+.nk-setrow--legacy:hover:not([aria-disabled="true"]) > label, .nk-setrow--legacy:hover:not([aria-disabled="true"]) > .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
 .nk-setrow--legacy:focus-visible { outline: 2px solid var(--nk-primary-ink) !important; outline-offset: -2px; border-radius: var(--nk-r-row) !important; }
 .nk-setrow[aria-disabled="true"] { opacity: .5; }
 .nk-setrow > label, .nk-setrow__title {
@@ -910,11 +903,11 @@
 /* 停用的档位行（离开后形态被启动形态定死时）：整行已经变淡，档位线不再响应鼠标 */
 .nk-setrow--track[aria-disabled="true"] > .nk-setrow__ctl { pointer-events: none; }
 .nk.nk-set-scrim .nk-setrow--link { width: 100%; text-align: left; cursor: pointer; }
-.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__title { color: var(--nk-primary-ink) !important; }
+.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
 /* 链接行：悬停时右边的箭头往外探，按下时整行垫一层浅蓝、箭头再探出去一点 */
 .nk.nk-set-scrim .nk-setrow--link { transition: background-color var(--nk-t-fast) ease; }
 .nk.nk-set-scrim .nk-setrow--link .nk-setrow__ctl .nk-icon { transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease; }
-.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__ctl .nk-icon { transform: translate(2px, -2px); color: var(--nk-primary-ink); }
+.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__ctl .nk-icon { transform: translate(2px, -2px); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 .nk.nk-set-scrim .nk-setrow--link:active { background: var(--nk-primary-soft) !important; }
 .nk.nk-set-scrim .nk-setrow--link:active .nk-setrow__ctl .nk-icon { transform: translate(4px, -4px) scale(.9); transition-duration: var(--nk-t-fast); }
 /* 旧开关行按下：整行也垫一层浅蓝（滑钮同时会拉长） */
@@ -934,8 +927,25 @@
 .nk-setrow--track { gap: 8px 18px !important; }
 .nk-setrow__text { flex: 1 1 180px; min-width: 0; display: grid; gap: 2px; }
 .nk-setrow--track > .nk-setrow__ctl { margin-left: auto; max-width: 100%; }
-/* 档位线往右挪一点，让最后一档对着上下几行开关的滑钮那一列（最多挪到卡的内边距里，长名字的语言不会顶出卡外） */
-.nk-setrow--track .nk-track { transform: translateX(min(calc(50% / var(--nk-track-n, 3) - 12px), 20px)); }
+/* 档位线往右挪一点，让最后一档的圆点落在控件右缘往里 --nk-track-end（默认 32px，即最窄一档 64px 的正中），
+   同一张卡里几行档位的右端在同一列上；再配合 NekoUI.fitTracks() 同步同一张卡的 --nk-track-step 与 --nk-track-end，
+   各语言下多行档位的左右圆点、步距与末档单行宽度都会自动对齐，不再因为某一档译文更长就歪成几列或强行折行。
+   挪多少按这一条每档的宽度算，不封顶：封顶的话档位宽的那一行（名字长、档位多）最后一档会缩回去，和别的档位行对不齐。
+   不对着开关的滑钮（控件右缘往里约 12px）：那样最后一档的名字只有 24px 宽能对着圆点居中，「无限制 (VSync)」这类名字会偏左一大截，
+   俄文、英文里还会压到前一档的名字上。
+   挪出去的只是最后一档按钮右边空着的那半截（名字在 neko-ui.css 里收回到控件右缘以内）。控件这一格裁在外扩 20px（卡的内边距）的范围里，
+   这半截不会把设置窗口的内容撑宽、按 Tab 聚焦时也不会把内容横着卷走。外扩的 20px 盖得住选中那一档的光圈和小光点（往下最多约 17px），
+   overflow-clip-margin 只在两个方向都是 clip 时才生效，所以竖着也是 clip */
+.nk-setrow--track .nk-track { transform: translateX(calc(50% / var(--nk-track-n, 3) - var(--nk-track-end, 32px))); }
+.nk-setrow--track > .nk-setrow__ctl { overflow: clip; overflow-clip-margin: 20px; }
+/* 最后一档按钮右边空着的那半截伸出了控件，档位宽的时候（英、俄、西、葡的帧率、主题这些行）伸出去比 20px 还多。
+   焦点框照常画在整个按钮外面，右边那条就被裁掉了，而且框住的是一片空白。所以这一档的焦点框改画在看得见的那一块上：名字连同下面的圆点。
+   名字的右缘就是控件右缘，框往外 5px，在外扩的 20px 以内。名字往下补 27px（9px 间距加 18px 圆点那一行）把圆点圈进来，
+   负的下边距把这 27px 抵掉，字的位置不动。框的样子照样式库 .nk :focus-visible */
+.nk-setrow--track .nk-track > button:last-of-type:focus-visible { outline: none; }
+.nk-setrow--track .nk-track > button:last-of-type:focus-visible > span {
+  outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; padding-bottom: 27px; margin-bottom: -27px;
+}
 
 /* 话题：几列文字，开着的前面是一个肉垫，没开的是一个小圆圈；没有框（原来是一排带勾的小胶囊）。
    每一格还是旧的勾选项，读写是它自己的，这里只换外观；记号用样式库的 .nk-pawmark。 */
@@ -1017,7 +1027,7 @@
 .nk-set__card-title { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); }
 .nk-set__card-hint { grid-column: 2; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-3); }
 .nk-set__card > .nk-icon:last-child { grid-column: 3; grid-row: 1 / span 2; width: 16px; height: 16px; color: var(--nk-ink-3); transition: transform var(--nk-t-slow) var(--nk-ease), color var(--nk-t-base) ease; }
-.nk-set__card:hover > .nk-icon:last-child { transform: translate(2px, -2px); color: var(--nk-primary-ink); }
+.nk-set__card:hover > .nk-icon:last-child { transform: translate(2px, -2px); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 .nk-set__cards > * { animation: nk-rise var(--nk-t-slow) var(--nk-ease) both, var(--nk-rise-extra, none) var(--nk-t-glow, 900ms) ease-out both; }
 .nk-set__cards > * { animation-delay: var(--nk-rise-delay, 0ms); }
 .nk-set__cards > :nth-child(2) { animation-delay: calc(var(--nk-rise-delay, 0ms) + 40ms); } .nk-set__cards > :nth-child(3) { animation-delay: calc(var(--nk-rise-delay, 0ms) + 80ms); }
@@ -1041,7 +1051,7 @@
   .nk-set__nav { grid-row: 2; width: 100%; max-width: none; flex-direction: row; padding: 0 12px 10px; overflow: auto hidden; }
   .nk-set__pane { grid-column: 1; grid-row: 3; }
   .nk-set__navsep { width: 1px; height: auto; margin: 8px 4px; }
-  .nk-set__pane { padding: 0 16px 24px; }
+  .nk-set__pane { padding: 0 26px 24px 16px; }   /* 右边同样并进原来那 10px 槽 */
   .nk-set__cards { grid-template-columns: minmax(0, 1fr); }
   .nk-set .nk-setrow__ctl input[type="range"].nk-slider { width: 120px; }
 }
@@ -1050,7 +1060,7 @@
   .nk-orbs-host, [data-neko-voice-session-quick-control-slot], .neko-mic-main-action-row, .mic-option, .speaker-option,
   :is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon),
   .nk-orb, .nk-orb::before, .nk-orb__face, .nk-orb__face::before, .nk-orb__face::after, .nk-orb__icon, .nk-orb__icon *, .nk-orb::after, .nk-orb-mini, .nk-switch-shim > div::after, .nk-switch-shim, .nk-switch-shim > div,
-  .nk.nk-set-scrim, .nk-set, .nk-set::after, .nk-set__frame::after, .nk-set .nk-titlebar::after, .nk-set__frame > .nk-ears, .nk-set__section, .nk-set__cards > *,
+  .nk.nk-set-scrim, .nk-set, .nk-set::after, .nk-set__frame::after, .nk-set .nk-titlebar::after, .nk-set__frame > .nk-ears, .nk-set__section, .nk-set__cards > *, .nk-setreveal,
   .nk.nk-quick > *, .nk-quick__head::after, .nk-quick__name .nk-star, .nk-quick__tiles > *, .nk-toggle-row, .nk-topic, .nk-topic .nk-pawmark,
   .nk-orbs-host :is([id^="live2d-popup-"], [id^="vrm-popup-"], [id^="mmd-popup-"], [id^="pngtuber-popup-"])::after, [data-neko-sidepanel]::after,
   [data-neko-voice-session-quick-control-slot] { transition-duration: .01ms !important; animation: none !important; }

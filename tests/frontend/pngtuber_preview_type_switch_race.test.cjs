@@ -511,7 +511,7 @@ test('cancelInFlightLoad：在途加载作废且丢 config；已完成加载的 
         'async load(config, options = {}) {',
         coreSource);
     // pngtuberLoadSequence 取 cancelPNGTuberAvatarLoads 自增后的值（先序列号后内部作废）
-    const sandbox = { pngtuberLoadSequence: 9 };
+    const sandbox = { pngtuberLoadSequence: 9, window: {} };
     vm.createContext(sandbox);
     vm.runInContext(`globalThis.manager = {\n${slice}\n};`, sandbox, { filename: 'cancelInFlightLoad' });
     const manager = sandbox.manager;

@@ -308,7 +308,7 @@ export default function AvatarToolStandaloneEditor() {
         <p>{request.mode === 'edit'
           ? i18n('chat.avatarToolUpdateLoadError', 'Could not open this tool. Please try again.')
           : i18n('chat.avatarToolEditorOpenError', 'Could not open the tool editor.')}</p>
-        <button type="button" onClick={retryLoad}>
+        <button className="nk-btn nk-btn--primary" type="button" onClick={retryLoad}>
           {i18n('common.retry', 'Retry')}
         </button>
       </div>

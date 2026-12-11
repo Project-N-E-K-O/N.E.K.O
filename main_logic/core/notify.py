@@ -42,10 +42,9 @@ Two corollaries, each of which was a separate bug before it was written
 down here:
 
 * There is NO broadcast to fall back on. ``sync_message_queue`` is not a
-  per-window fan-out: it runs ``character_runtime`` -> ``cross_server``
-  -> ``app/monitor.py`` ``/sync/{name}`` and feeds MONITOR VIEWER clients on
-  ``MONITOR_SERVER_PORT`` (desktop pet, subtitle windows). No app window
-  ever connects there -- the app always builds a same-origin ``/ws/<name>``.
+  per-window fan-out: it feeds ``cross_server`` (memory ingest and turn checks),
+  not app WebSocket connections -- the app always connects to same-origin
+  ``/ws/<name>``.
 * The two planes are INDEPENDENT best-effort sends. Never let one failure
   short-circuit the other: give each its own ``try``, and never leave the
   lease-holder send inside a guard on the display socket's liveness.
@@ -763,9 +762,9 @@ class NotifyMixin:
         lease holder IS the current socket, so single-window behaviour is
         bit-identical.
 
-        Note ``sync_message_queue`` is NOT an alternative: it feeds the monitor
-        process (desktop pet / subtitle viewers) over a separate port, and no
-        app window ever connects there.
+        Note ``sync_message_queue`` is NOT an alternative: it feeds
+        ``cross_server`` (memory ingest and turn checks), not app WebSocket
+        connections.
         """
 
         socket = getattr(self, "_voice_input_websocket", None)
@@ -804,11 +803,9 @@ class NotifyMixin:
         """Send a status message to the frontend. message should be a JSON string {"code": "XXX", "details": {...}}, translated by the frontend via i18next.
 
         The return value answers one question only: did the FRONTEND socket
-        take this status. The monitor-process mirror below is a separate,
-        best-effort plane and must never be able to un-deliver it -- callers
-        keep a per-plane retry ledger, so reporting a delivered status as
-        failed leaves their episode uncommitted and re-sends it on every
-        later microphone frame.
+        take this status. Callers keep a per-plane retry ledger, so once the
+        socket write commits we return True and never turn a later error into
+        False.
         """
         delivered = False
         _, _, check_start = self._start_notification_context()
@@ -825,19 +822,6 @@ class NotifyMixin:
                     return False
                 await self.websocket.send_text(data)
                 delivered = True
-
-                # Synchronize to the synchronization server.
-                try:
-                    check_start()
-                except asyncio.CancelledError:
-                    # Ownership changed after the display write committed.
-                    # Stop mirroring, but preserve the caller's delivery receipt.
-                    return delivered
-                if callable(check_tts) and not check_tts():
-                    return delivered
-                self.sync_message_queue.put(
-                    {"type": "json", "data": {"type": "status", "message": message}}
-                )
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
             return delivered

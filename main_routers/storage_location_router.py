@@ -107,11 +107,11 @@ from utils.storage_migration import (
 )
 from utils.storage_policy import (
     StorageSelectionValidationError,
-    compute_anchor_root,
     get_storage_policy_path,
     is_runtime_root_available,
     load_storage_policy,
     normalize_runtime_root,
+    resolve_anchor_root,
     paths_equal,
     save_storage_policy,
     validate_selected_root,
@@ -330,7 +330,7 @@ def _read_state_file_preimage(path: Path) -> dict[str, Any]:
 def _snapshot_storage_mutation_state(
     config_manager, *, anchor_root: Path, include_policy: bool = True, include_migration: bool = True,
 ) -> dict[str, Any]:
-    policy_path = get_storage_policy_path(config_manager, anchor_root=anchor_root)
+    policy_path = get_storage_policy_path(config_manager)
     migration_path = get_storage_migration_path(config_manager, anchor_root=anchor_root)
 
     # root_state preserves the strict loader's synthesized recovery state; classify all read failures as unreadable state.
@@ -445,12 +445,12 @@ def _restore_storage_mutation_state_locked(
     failures: list[tuple[str, Path, BaseException]] = []
 
     for step, path_fn in (
-        ("migration", get_storage_migration_path),
+        ("migration", partial(get_storage_migration_path, anchor_root=anchor_root)),
         ("policy", get_storage_policy_path),
     ):
         if not snapshot.get(f"include_{step}", True):
             continue
-        state_path = path_fn(config_manager, anchor_root=anchor_root)
+        state_path = path_fn(config_manager)
         preimage = snapshot.get(f"{step}_preimage")
         try:
             if not isinstance(preimage, dict):
@@ -1045,8 +1045,8 @@ def _build_restart_preflight(
     }
 
 
-def _load_committed_selected_root(config_manager, *, anchor_root: Path, fallback_root: Path) -> Path:
-    policy = load_storage_policy(config_manager, anchor_root=anchor_root)
+def _load_committed_selected_root(config_manager, *, fallback_root: Path) -> Path:
+    policy = load_storage_policy(config_manager)
     if not isinstance(policy, dict):
         return fallback_root
 
@@ -1060,12 +1060,11 @@ def _load_committed_selected_root(config_manager, *, anchor_root: Path, fallback
         return fallback_root
 
 
-def _is_selected_root_missing_recovery(config_manager, *, current_root: Path, anchor_root: Path) -> bool:
+def _is_selected_root_missing_recovery(config_manager, *, current_root: Path) -> bool:
     if not bool(getattr(config_manager, "recovery_committed_root_unavailable", False)):
         return False
     committed_selected_root = _load_committed_selected_root(
         config_manager,
-        anchor_root=anchor_root,
         fallback_root=current_root,
     )
     return not paths_equal(committed_selected_root, current_root)
@@ -1368,7 +1367,7 @@ def _build_completed_migration_notice(
         )
     )
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
     persisted_migration = load_storage_migration(
         config_manager,
         anchor_root=anchor_root,
@@ -2095,7 +2094,7 @@ async def _post_storage_location_retained_source_cleanup_locked(
             partial(
                 reconcile_finished_retained_cleanup,
                 config_manager,
-                anchor_root=compute_anchor_root(
+                anchor_root=resolve_anchor_root(
                     config_manager,
                     current_root=normalize_runtime_root(config_manager.app_docs_dir),
                 ),
@@ -2126,7 +2125,7 @@ async def _post_storage_location_retained_source_cleanup_locked(
 
     retained_path = Path(expected_retained_root)
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
     cleanup_checkpoint = load_storage_migration(config_manager, anchor_root=anchor_root) or {}
 
     def _persist_cleanup_result() -> None:
@@ -2224,7 +2223,7 @@ async def _post_storage_location_select_locked(
 
     config_manager = _get_storage_config_manager()
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
 
     try:
         normalized_selected_root = validate_selected_root(
@@ -2252,11 +2251,9 @@ async def _post_storage_location_select_locked(
     selected_root_missing_recovery = _is_selected_root_missing_recovery(
         config_manager,
         current_root=current_root,
-        anchor_root=anchor_root,
     )
     committed_selected_root = _load_committed_selected_root(
         config_manager,
-        anchor_root=anchor_root,
         fallback_root=current_root,
     )
     if paths_equal(normalized_selected_root, current_root):
@@ -2411,7 +2408,7 @@ async def post_storage_location_preflight(
 
     config_manager = _get_storage_config_manager()
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
 
     blocking_bootstrap = build_storage_location_bootstrap_payload(config_manager)
     blocking_reason = str(blocking_bootstrap.get("blocking_reason") or "").strip()
@@ -2499,7 +2496,7 @@ async def _post_storage_location_restart_locked(
 
     config_manager = _get_storage_config_manager()
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    anchor_root = compute_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
 
     try:
         normalized_selected_root = validate_selected_root(
@@ -2551,11 +2548,9 @@ async def _post_storage_location_restart_locked(
     selected_root_missing_recovery = _is_selected_root_missing_recovery(
         config_manager,
         current_root=current_root,
-        anchor_root=anchor_root,
     )
     committed_selected_root = _load_committed_selected_root(
         config_manager,
-        anchor_root=anchor_root,
         fallback_root=current_root,
     )
     if bool(blocking_bootstrap.get("recovery_required")) and selected_root_missing_recovery:

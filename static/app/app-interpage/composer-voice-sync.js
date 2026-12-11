@@ -35,6 +35,20 @@
         return (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
     }
 
+    // Several browser tabs are separate terminals (app-terminal-control.js):
+    // one tab's voice / goodbye composer state must not hide another's.
+    function stampTerminalPage(payload) {
+        var control = window.nekoTerminalControl;
+        if (control && typeof control.stampPage === 'function') control.stampPage(payload);
+        return payload;
+    }
+
+    function isFromOtherTerminal(data) {
+        var control = window.nekoTerminalControl;
+        return !!(control && typeof control.fromOtherTerminal === 'function'
+            && control.fromOtherTerminal(data));
+    }
+
     function isVoiceChatDesktopLayout() {
         return !(window.appUtils && typeof window.appUtils.isMobile === 'function' && window.appUtils.isMobile());
     }
@@ -79,6 +93,7 @@
     }
 
     function postVoiceChatComposerHiddenPayload(payload) {
+        stampTerminalPage(payload);
         var posted = I.postInterpageMessage(payload);
         var electronPosted = I.postVoiceChatComposerHiddenElectron(payload);
         return posted || electronPosted;
@@ -143,6 +158,10 @@
     }
 
     I.handleVoiceChatComposerHiddenMessage = function handleVoiceChatComposerHiddenMessage(data) {
+        if (data && (data.action === 'request_voice_chat_active' || data.action === 'voice_chat_active')
+            && isFromOtherTerminal(data)) {
+            return true;
+        }
         if (data && data.action === 'request_voice_chat_active') {
             // Only the main page owns the current voice state. Chat mirrors can
             // be newly created or hidden with an outdated local snapshot.
@@ -258,6 +277,7 @@
     }
 
     function postGoodbyeChatComposerHiddenPayload(payload) {
+        stampTerminalPage(payload);
         if (I.nekoBroadcastChannel) {
             I.nekoBroadcastChannel.postMessage(payload);
         }
@@ -321,6 +341,11 @@
 
     I.handleGoodbyeChatComposerHiddenMessage = function handleGoodbyeChatComposerHiddenMessage(data, via) {
         if (!data || !data.action) return false;
+        if ((data.action === 'goodbye_chat_composer_hidden'
+            || data.action === 'request_goodbye_chat_composer_hidden'
+            || data.action === 'cat_local_text_submit') && isFromOtherTerminal(data)) {
+            return true;
+        }
         if (data.action === 'goodbye_chat_composer_hidden') {
             if (data.lanlan_name && !I.getCurrentLanlanName()) {
                 rememberPendingGoodbyeChatComposerHiddenMessage(data);

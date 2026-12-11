@@ -323,6 +323,7 @@ class _MediaMixin:
         pending: list | None,
         *,
         turn_id: str | None = None,
+        screen_still_valid=None,
     ):
         """Publish the tool images a just-answered request carried. Best effort.
 
@@ -353,13 +354,40 @@ class _MediaMixin:
             return None
         drained = list(pending)
         pending.clear()
-        return self._fire_bus_task(self._publish_provider_frames(
-            [frame[0] for frame in drained],
-            [_FRAME_SOURCE_PLUGIN] * len(drained),
-            turn_id=turn_id,
-            mimes=[frame[1] for frame in drained],
-            metadatas=[{"tool_name": frame[2]} for frame in drained],
-        ))
+
+        def publish_frames(frames):
+            return self._publish_provider_frames(
+                [frame[0] for frame in frames],
+                [_FRAME_SOURCE_PLUGIN] * len(frames),
+                turn_id=turn_id,
+                mimes=[frame[1] for frame in frames],
+                metadatas=[{"tool_name": frame[2]} for frame in frames],
+            )
+
+        def _is_screen_frame(frame) -> bool:
+            return len(frame) >= 4 and bool(frame[3])
+
+        if screen_still_valid is None or not any(
+            _is_screen_frame(frame) for frame in drained
+        ):
+            return self._fire_bus_task(publish_frames(drained))
+
+        async def publish():
+            frames = drained
+            # ``screen_still_valid`` (async, optional): screen consent checked
+            # again in the task, right before the pixels reach the bus, since
+            # it can be revoked after the drain.
+            try:
+                valid = await screen_still_valid()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                valid = False
+            if not valid:
+                frames = [frame for frame in frames if not _is_screen_frame(frame)]
+            await publish_frames(frames)
+
+        return self._fire_bus_task(publish())
 
     async def _publish_provider_frames(
         self,

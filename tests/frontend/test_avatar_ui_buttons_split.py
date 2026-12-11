@@ -61,7 +61,6 @@ AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/live2d_parameter_editor.html",
     PROJECT_ROOT / "templates/model_manager.html",
     PROJECT_ROOT / "templates/soccer_demo.html",
-    PROJECT_ROOT / "templates/viewer.html",
 )
 
 

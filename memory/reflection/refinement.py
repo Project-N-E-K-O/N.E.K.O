@@ -135,7 +135,12 @@ class RefinementMixin:
 
         absorbed = list(absorbed_fact_ids)
         old_text = src.get('text', '')
-        src['text'] = new_text
+        if new_text != old_text:
+            from memory._reflection.schema import rewrite_reflection_text
+            rewrite_reflection_text(src, new_text)
+        else:
+            from memory._embeddings.schema import clear_embedding_fields
+            clear_embedding_fields(src)
         existing_sources = list(src.get('source_fact_ids') or [])
         already_counted = counted_fact_ids(src)
         new_facts = []
@@ -165,10 +170,6 @@ class RefinementMixin:
             'absorbed_fact_ids': absorbed,
         })
         src['modification_history'] = mod_history
-        # Changed text invalidates embeddings; re-embed on the next worker scan
-        src['embedding'] = None
-        src['embedding_text_sha256'] = None
-        src['embedding_model_id'] = None
 
     async def aapply_introspection_actions(
         self, name: str, actions: list[dict],

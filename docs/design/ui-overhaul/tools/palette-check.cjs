@@ -15,7 +15,9 @@
 //
 // 量的是变量本身：折光图叠在玻璃上会让底色再暗一点点，这里不算（晴窗里它只会让深色的字对比度略降，幅度在 0.2 以内）。
 const path = require('path');
-const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
+const playwrightPath = process.env.NEKO_TEST_PLAYWRIGHT_MODULE
+  || path.join(__dirname, '..', '..', '..', '..', 'frontend', 'plugin-manager', 'node_modules', 'playwright');
+const { chromium } = require(playwrightPath);
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const STYLE = path.join(ROOT, 'static/css/neko-ui.css');
@@ -181,8 +183,21 @@ function measure({ required }) {
   return { missing, notColor, problems, rows, signature };
 }
 
+async function launchBrowser() {
+  const requestedChannel = process.env.NEKO_TEST_BROWSER_CHANNEL;
+  if (requestedChannel) {
+    return chromium.launch({ channel: requestedChannel, headless: true });
+  }
+  if (!process.env.CI) {
+    try {
+      return await chromium.launch({ channel: 'chrome', headless: true });
+    } catch (_) {}
+  }
+  return chromium.launch({ headless: true });
+}
+
 (async () => {
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(String(error)));

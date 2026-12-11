@@ -110,7 +110,17 @@ class _ToolingMixin:
         (only providers whose protocol allows mid-session tool updates
         will honour it; OpenAI Realtime and Step accept ``session.update``
         with new ``tools``)."""
-        self._tool_definitions = list(tool_definitions or [])
+        # Offline-only tools depend on the chat client's follow-up and image
+        # lifecycle; exposing their schemas here would advertise unusable calls.
+        # Built-in tools with offline-only subcomponents (e.g. ``toolkit``
+        # carrying ``screen``) attach a realtime-safe ``realtime_definition``.
+        filtered = []
+        for tool in (tool_definitions or []):
+            if tool.metadata.get("offline_only"):
+                continue
+            rt_def = tool.metadata.get("realtime_definition")
+            filtered.append(rt_def if isinstance(rt_def, ToolDefinition) else tool)
+        self._tool_definitions = filtered
 
     def set_tool_call_handler(self, handler: Optional[OnToolCallCallback]) -> None:
         self.on_tool_call = handler

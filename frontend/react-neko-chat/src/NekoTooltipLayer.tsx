@@ -103,6 +103,12 @@ export default function NekoTooltipLayer() {
   const showTooltip = useCallback((anchor: HTMLElement, delay: number) => {
     const text = anchor.dataset.nekoTooltip?.trim();
     if (!text) return;
+    // data-neko-tooltip-only-truncated="<选择器>"：只在那段字被省略号截断时才出提示（字放得下就不打扰）
+    const truncatedSelector = anchor.dataset.nekoTooltipOnlyTruncated;
+    if (truncatedSelector) {
+      const label = anchor.querySelector<HTMLElement>(truncatedSelector);
+      if (!label || label.scrollWidth <= label.clientWidth + 1) return;
+    }
     const variant: TooltipVariant = anchor.dataset.nekoTooltipVariant === 'compact-tool'
       ? 'compact-tool'
       : 'default';

@@ -293,7 +293,22 @@ RUN_EXECUTION_TIMEOUT = _get_float_env("NEKO_RUN_EXECUTION_TIMEOUT", 300.0)
 # Env: NEKO_RUN_STORE_MAX_COMPLETED, default=500
 RUN_STORE_MAX_COMPLETED = _get_int_env("NEKO_RUN_STORE_MAX_COMPLETED", 500)
 
-BLOB_STORE_DIR = os.getenv("NEKO_BLOB_STORE_DIR", str((Path(__file__).parent / "store" / "blobs").resolve()))
+def get_blob_store_dir() -> Path:
+    """Return the runtime directory used for temporary run upload blobs.
+
+    - Env: ``NEKO_BLOB_STORE_DIR`` (honored when non-empty).
+    - Default: ``<runtime data root>/plugin-runtime/blobs`` so blobs live under
+      a regenerable runtime directory instead of the source repository tree.
+    """
+    custom_path = os.getenv("NEKO_BLOB_STORE_DIR", "").strip()
+    if custom_path:
+        return Path(custom_path).expanduser().resolve()
+    from plugin.sdk.shared.core.base_runtime import resolve_runtime_data_root
+
+    return (resolve_runtime_data_root() / "plugin-runtime" / "blobs").resolve()
+
+
+BLOB_STORE_DIR = str(get_blob_store_dir())
 BLOB_UPLOAD_MAX_BYTES = _get_int_env("NEKO_BLOB_UPLOAD_MAX_BYTES", 200 * 1024 * 1024)
 BLOB_UPLOAD_SESSION_TTL_SECONDS = _get_float_env("NEKO_BLOB_UPLOAD_SESSION_TTL_SECONDS", 3600.0)
 
@@ -1007,6 +1022,8 @@ __all__ = [
     # Run configuration.
     "RUN_EXECUTION_TIMEOUT",
     "RUN_STORE_MAX_COMPLETED",
+    "get_blob_store_dir",
+    "BLOB_STORE_DIR",
 
     # Validation functions.
     "validate_config",

@@ -130,8 +130,10 @@ class _FakeVoiceBridgeSession:
 
 class _FakeGeminiVoiceBridgeSession(core_module.OmniRealtimeClient):
     def __init__(self):
-        self._is_gemini = True
         self.primed = []
+
+    def supports_separate_passive_swap_prime(self) -> bool:
+        return False
 
     async def prime_context(self, context, *, skipped=False):
         self.primed.append((context, skipped))
@@ -1824,7 +1826,6 @@ async def test_text_mode_live_vision_input_is_mirrored_without_engagement(
         "data": {
             "input_type": input_type,
             "data": "data:image/jpeg;base64,img-b64",
-            "has_image": True,
             "mime_type": "image/jpeg",
         },
     }]
@@ -2411,7 +2412,6 @@ async def test_text_mode_avatar_drop_image_is_metadata_only_in_analyzer_queue(mo
         "data": {
             "input_type": "avatar_drop_image",
             "data": "",
-            "has_image": True,
             "mime_type": "image/jpeg",
             "request_id": "req-img",
             "source": "avatar-drop",

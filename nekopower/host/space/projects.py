@@ -50,6 +50,7 @@ from .models import (
     redact,
     DESCRIPTION_AUTHORS,
     Project,
+    ProjectPRDelivery,
     _LeftAside,
     _WorkdirClearing,
 )
@@ -83,7 +84,7 @@ class ProjectsMixin:
 
         Not for a record that is to be written back: see ``_project_to_change``.
         """
-        data, _readable = self._project_data(directory)
+        data, _readable, _delivery_readable = self._project_data(directory)
         return self._project_of(data, directory, archive_year)
 
     def _project_to_change(self, directory: Path) -> tuple[Project, bool]:
@@ -96,7 +97,7 @@ class ProjectsMixin:
         not be read a moment ago and can be now would be written over with
         the defaults of the first read.
         """
-        data, readable = self._project_data(directory)
+        data, readable, _delivery_readable = self._project_data(directory)
         if not readable:
             raise OSError(f"the file of project {directory.name} cannot be read; it is left as it is")
         return self._project_of(data, directory, None), data is not None
@@ -121,6 +122,11 @@ class ProjectsMixin:
             if isinstance(raw_prior, list)
             else ()
         )
+        raw_delivery = data.get("pr_delivery")
+        try:
+            pr_delivery = ProjectPRDelivery.parse(raw_delivery)
+        except ValueError:
+            pr_delivery = None
         return Project(
             # A project in use is called what its directory is called, which
             # is how it is made and how it is found: a name changed by hand
@@ -141,32 +147,36 @@ class ProjectsMixin:
             directory=directory.name,
             pending_archive=pending if isinstance(pending, dict) else None,
             prior_workdirs=prior_workdirs,
+            pr_delivery=pr_delivery,
+            invalid_pr_delivery=raw_delivery if pr_delivery is None else None,
         )
 
     @staticmethod
-    def _project_data(directory: Path) -> tuple[dict[str, Any] | None, bool]:
-        """Return what a project's file holds, and whether the file could be read.
-
-        ``(None, True)`` when there is no file. ``(None, False)`` when there
-        is one and it cannot be read or is not what this writes: the
-        project then shows by its directory's name alone, and its file is
-        not written over (``_project_to_change``).
-        """
+    def _project_data(directory: Path) -> tuple[dict[str, Any] | None, bool, bool]:
+        """Return the record, whether it is readable, and whether delivery can be determined from it."""
         try:
-            # With or without the mark some editors put at the beginning of a
-            # file they save: the user may have changed the description there.
-            data = json.loads((directory / SpacePaths.PROJECT_FILE).read_text(encoding="utf-8-sig"))
+            source = (directory / SpacePaths.PROJECT_FILE).read_text(encoding="utf-8-sig")
         except FileNotFoundError:
-            return None, True
-        except (OSError, ValueError, RecursionError):
-            return None, False
-        return (data, True) if isinstance(data, dict) else (None, False)
+            return None, True, True
+        except (OSError, UnicodeError):
+            return None, False, False
+        try:
+            data = json.loads(source)
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict):
+            # Legacy records without a delivery setting can still start local worktrees.
+            # An escaped key may spell pr_delivery in a record we cannot interpret.
+            return None, False, '"pr_delivery"' not in source and r"\u" not in source
+        return data, True, True
 
     def _put_project(self, directory: Path, project: Project) -> None:
         """Write a project's file. The project was read with ``_project_to_change``, or is new."""
         from utils.file_utils import atomic_write_json
 
         data = project.to_json()
+        if project.invalid_pr_delivery is not None:
+            data["pr_delivery"] = project.invalid_pr_delivery
         data.pop("archive_year", None)
         data.pop("directory", None)
         if data.get("pending_archive") is None:
@@ -196,7 +206,7 @@ class ProjectsMixin:
                 continue
             for item in directories:
                 if skip_corrupt:
-                    data, ok = self._project_data(item)
+                    data, ok, _delivery_readable = self._project_data(item)
                     if not ok:
                         continue
                     try:
@@ -518,7 +528,7 @@ class ProjectsMixin:
                     continue
                 if not stat.S_ISDIR(st.st_mode) or item.name.startswith("."):
                     continue
-                data, ok = self._project_data(item)
+                data, ok, _delivery_readable = self._project_data(item)
                 if not ok:
                     readable = False
                 try:
@@ -578,6 +588,23 @@ class ProjectsMixin:
 
         return await self._write(work)
 
+    async def set_project_pr_delivery(self, name: str, delivery: ProjectPRDelivery | None) -> Project | None:
+        """Save how new worktrees of an active project are delivered."""
+        safe_segment(name, "project")
+
+        def work() -> Project | None:
+            directory = self._paths().project_dir(name)
+            project, known = self._project_to_change(directory)
+            if not known:
+                return None
+            if delivery is not None and not project.workdir:
+                raise ValueError("pr_delivery_needs_workdir")
+            changed = replace(project, pr_delivery=delivery, invalid_pr_delivery=None)
+            self._put_project(directory, changed)
+            return changed
+
+        return await self._write(work)
+
     async def read_project(self, name: str) -> tuple[Project | None, bool]:
         """Return a project that is not archived, or None, and whether its record could be read.
 
@@ -592,8 +619,23 @@ class ProjectsMixin:
             directory = self._paths().project_dir(name)
             if not directory.is_dir():
                 return None, True
-            data, readable = self._project_data(directory)
+            data, readable, _delivery_readable = self._project_data(directory)
             return self._project_of(data, directory, None), readable
+
+        return await self._read(work)
+
+    async def read_project_pr_delivery(self, name: str) -> tuple[ProjectPRDelivery | None, bool]:
+        """Read the delivery setting of an active project and whether it can be used."""
+
+        def work() -> tuple[ProjectPRDelivery | None, bool]:
+            directory = self._paths().project_dir(name)
+            data, _readable, delivery_readable = self._project_data(directory)
+            if data is None:
+                return None, delivery_readable
+            try:
+                return ProjectPRDelivery.parse(data.get("pr_delivery")), True
+            except ValueError:
+                return None, False
 
         return await self._read(work)
 
@@ -716,7 +758,7 @@ class ProjectsMixin:
         if self._workdir_clearing is not None:
             if project.workdir and self._workdir_clearing(project.workdir):
                 raise _WorkdirClearing(project.workdir)
-            disk_data, _readable = self._project_data(source)
+            disk_data, _readable, _delivery_readable = self._project_data(source)
             disk_workdir = (
                 str(disk_data["workdir"])
                 if isinstance(disk_data, dict) and isinstance(disk_data.get("workdir"), str) and disk_data["workdir"]

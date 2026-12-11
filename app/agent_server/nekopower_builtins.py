@@ -118,7 +118,6 @@ def _own_ports() -> set[int]:
         COMMENTER_SERVER_PORT,
         MAIN_SERVER_PORT,
         MEMORY_SERVER_PORT,
-        MONITOR_SERVER_PORT,
         TOOL_SERVER_PORT,
         USER_PLUGIN_SERVER_PORT,
     )
@@ -126,7 +125,6 @@ def _own_ports() -> set[int]:
     ports = {
         MAIN_SERVER_PORT,
         MEMORY_SERVER_PORT,
-        MONITOR_SERVER_PORT,
         COMMENTER_SERVER_PORT,
         TOOL_SERVER_PORT,
         USER_PLUGIN_SERVER_PORT,

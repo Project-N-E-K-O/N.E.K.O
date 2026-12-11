@@ -606,3 +606,32 @@ async def test_r15_1_judge_turn_with_llm_skips_quietly_when_recognition_slot_unc
 
     assert verdict == turn_check.TurnVerdict(kind="none", task="", model_calls=0, scope="", raw_scope="")
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_parse_json_object_handles_deep_nesting_braces_in_strings_and_stray_braces() -> None:
+    assert not hasattr(turn_check, "_EMBEDDED_OBJECT_RE")
+
+    # 4+ levels of nested objects wrapped in prose (the old 3-level regex failed here).
+    deep = 'Analysis complete:\n{"a": {"b": {"c": {"d": {"e": 42}}}}}\nThanks!'
+    assert turn_check.parse_json_object(deep) == {"a": {"b": {"c": {"d": {"e": 42}}}}}
+
+    # Braces inside JSON string values wrapped in prose.
+    braces_in_str = 'Result: {"verdict": "promised", "task": "fix {foo} and }bar{ in template"}'
+    assert turn_check.parse_json_object(braces_in_str) == {
+        "verdict": "promised",
+        "task": "fix {foo} and }bar{ in template",
+    }
+
+    # Earlier non-JSON `{...}` in prose must not block scanning the later valid JSON object.
+    stray_prefix = 'Note {not json} -> {"verdict": "none", "task": "", "scope": ""}'
+    assert turn_check.parse_json_object(stray_prefix) == {"verdict": "none", "task": "", "scope": ""}
+
+    # Trailing commas inside an embedded object even after an unbalanced quote in prose.
+    trailing = 'She said "ok: {"verdict": "promised", "items": [1, 2,],} trailing'
+    assert turn_check.parse_json_object(trailing) == {"verdict": "promised", "items": [1, 2]}
+
+    # Top-level JSON arrays still return None rather than extracting an inner dict.
+    assert turn_check.parse_json_object('[{"verdict": "none"}]') is None
+
+    # Adversarial repeated braces with commas must not explode quadratically.
+    assert turn_check.parse_json_object("{" * 500 + "," * 100) is None

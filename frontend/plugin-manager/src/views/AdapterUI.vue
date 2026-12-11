@@ -15,7 +15,9 @@
         <div class="card-header">
           <div class="header-left">
             <el-button :icon="ArrowLeft" @click="goBack">{{ $t('common.back') }}</el-button>
-            <h2>{{ adapter.name }}</h2>
+            <h2>
+              <span class="nk-capbox">{{ adapter.name }}</span>
+            </h2>
             <el-tag type="warning" size="small">{{ $t('plugins.typeAdapter') }}</el-tag>
           </div>
           <div class="header-right">
@@ -188,12 +190,16 @@ watch(locale, () => {
 .adapter-ui--focused :deep(.el-card__header) { display: none; }
 .adapter-ui--focused :deep(.el-card__body) { padding: 0; }
 .adapter-ui {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
   /* 插件 UI frame 用 height:100% 填满容器：这里提供确定高度（理由见 utils/constants.ts） */
   height: 100%;
   display: flex;
   flex-direction: column;
   min-height: v-bind('PANEL_HOST_MIN_HEIGHT');
+}
+.adapter-ui.adapter-ui--focused {
+  padding: 0;
 }
 
 .adapter-ui :deep(.el-card) {
@@ -221,13 +227,18 @@ watch(locale, () => {
 
 .header-left h2 {
   margin: 0;
-  font-size: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
 }
 
 .header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .adapter-ui-container {
@@ -243,7 +254,14 @@ watch(locale, () => {
   align-items: center;
   justify-content: center;
   min-height: 200px;
-  gap: 12px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-3);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+
+@media (max-width: 640px) {
+  .adapter-ui:not(.adapter-ui--focused) {
+    padding: var(--content-padding-compact);
+  }
 }
 </style>

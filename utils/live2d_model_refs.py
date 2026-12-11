@@ -1,7 +1,7 @@
 """Checks for file references stored in a Live2D model config (``.model3.json``).
 
-Shared by the main server's Live2D routes and the monitor server, so both read and
-accept the same set of references.
+Used by the main server's Live2D routes to validate relative file references
+before serving or rewriting model assets.
 """
 
 from __future__ import annotations

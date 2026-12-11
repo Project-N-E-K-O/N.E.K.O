@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
 import socket
 import ssl
@@ -892,11 +893,81 @@ async def test_approved_profile_wakes_promptly_without_approving_drafts_or_bypas
 def test_default_is_disabled_and_state_survives_restart(tmp_path):
     """The built-in origin does not grant consent to any existing character."""
     state = DesktopSyncState(tmp_path / "chat_sync" / "state.sqlite3")
-    assert state.settings()["service_url"] == "https://sync.nekotech.cn"
+    assert state.settings()["service_url"] == "https://sync.project-neko.cn"
     assert state.bindings() == []
     device = state.settings()["device_id"]
     assert len(device) == 32
     assert DesktopSyncState(state.path).settings()["device_id"] == device
+
+
+@pytest.mark.parametrize("saved_url", ["https://sync.nekotech.cn.example.org", "https://sync.project-neko.cn"])
+def test_restart_preserves_other_saved_addresses_and_bindings(tmp_path, saved_url):
+    state = DesktopSyncState(tmp_path / "chat_sync" / "state.sqlite3")
+    state.configure(saved_url)
+    binding = state.activate(state.prepare_binding(DOMAIN), BINDING)
+    reopened = DesktopSyncState(state.path)
+    assert reopened.settings()["service_url"] == saved_url
+    assert reopened.binding(UID) == binding
+
+
+@pytest.mark.asyncio
+async def test_upgrade_migrates_bound_official_origin_and_delivers_pending_memory(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.memory_server import long_term_sync as native
+    from memory.long_term_sync import DesktopLongTermAdapter
+
+    old_url = "https://sync.nekotech.cn"
+    new_url = "https://sync.project-neko.cn"
+    config = SimpleNamespace(app_docs_dir=tmp_path, local_state_dir=tmp_path / "local")
+    adapter = DesktopLongTermAdapter(config)
+    runtime, _, _ = setup_runtime(tmp_path, fixed_service_url=old_url)
+    try:
+        await runtime.configure(old_url)
+        await runtime.enable(UID, "Neko")
+        binding = runtime.state.binding(UID)
+        device = runtime.state.settings()["device_id"]
+        grant = {**binding, "service_url": old_url}
+        epoch = runtime.writer.epoch()
+        pending = {"operationId": "e" * 32, "baseRevision": 0,
+                   "document": {"schemaVersion": 1, "completedAt": 2000, "entries": []}}
+        adapter.write_local(grant, epoch, base=None, pending=pending)
+        runtime.ledger.queue_deletion(DOMAIN, ["d" * 32])
+        deletions = queued_deletions(runtime)
+    finally:
+        await runtime.close()
+
+    runtime, service, _ = setup_runtime(tmp_path, fixed_service_url=new_url, long_term_memory_adapter=adapter)
+    try:
+        with sqlite3.connect(runtime.state.path) as conn:
+            assert conn.execute("SELECT device_id, service_url FROM sync_settings").fetchone() == (device, new_url)
+        assert runtime.state.binding(UID) == binding
+        assert queued_deletions(runtime) == deletions
+        assert (await runtime.status())["writerRecoveryRequired"] is False
+        with pytest.raises(ValueError, match="chat_sync_service_already_bound"):
+            runtime.state.configure("https://other.test")
+        monkeypatch.setattr(native, "_authority", lambda: runtime.writer)
+        assert native._binding(UID) == grant
+        monkeypatch.setattr(adapter, "flush", AsyncMock(return_value=False))
+
+        async def respond(request):
+            assert request.url.host == "sync.project-neko.cn"
+            if not request.url.path.endswith("/long-term-memory"):
+                return await service.request(request)
+            response = {"ownerId": OWNER, "characterSyncId": UID, "revision": 1}
+            if request.method == "PUT":
+                assert json.loads(request.content) == pending
+                response.update(operationId=pending["operationId"], accepted=True)
+            else:
+                response["completedAt"] = 2000
+            return httpx.Response(200, json=response)
+
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        await runtime._long_term_memory_pass(UID, presence=await runtime.session_presence_provider())
+        local = adapter.read_local(grant, epoch)
+        assert local["pending"] is None and local["base"]["revision"] == 1
+    finally:
+        await runtime.close()
 
 
 @pytest.mark.asyncio
@@ -911,7 +982,7 @@ async def test_production_factory_reports_builtin_service_for_legacy_setup(tmp_p
     try:
         runtime.state.configure("https://localhost:8443")
         status = await runtime.status()
-        assert status["serviceUrl"] == "https://sync.nekotech.cn"
+        assert status["serviceUrl"] == "https://sync.project-neko.cn"
         assert status["writerRecoveryRequired"] is True
         assert runtime.state.settings()["service_url"] == "https://localhost:8443"
     finally:
@@ -923,7 +994,7 @@ async def test_builtin_service_blocks_legacy_origin_without_retargeting_saved_ta
     """A saved test origin requires recovery before any old permission reaches the built-in service."""
     from services.chat_sync.writer import WriterQuarantined
 
-    runtime, service, _ = setup_runtime(tmp_path, fixed_service_url="https://sync.nekotech.cn")
+    runtime, service, _ = setup_runtime(tmp_path, fixed_service_url="https://sync.project-neko.cn")
     try:
         runtime.state.configure("https://localhost:8443")
         prepared = runtime.state.prepare_binding(DOMAIN)
@@ -932,7 +1003,7 @@ async def test_builtin_service_blocks_legacy_origin_without_retargeting_saved_ta
         pending = queued_deletions(runtime)
 
         status = await runtime.status()
-        assert status["serviceUrl"] == "https://sync.nekotech.cn"
+        assert status["serviceUrl"] == "https://sync.project-neko.cn"
         assert status["writerRecoveryRequired"] is True
         assert status["bindings"][0]["enabled"] == 0
         with pytest.raises(WriterQuarantined):
@@ -950,7 +1021,7 @@ async def test_builtin_service_changes_legacy_origin_only_inside_explicit_recove
     """Existing recovery stages old deletes and revokes old bindings before using the built-in origin."""
     from unittest.mock import AsyncMock
 
-    runtime, service, _ = setup_runtime(tmp_path, fixed_service_url="https://sync.nekotech.cn")
+    runtime, service, _ = setup_runtime(tmp_path, fixed_service_url="https://sync.project-neko.cn")
     try:
         runtime.state.configure("https://localhost:8443")
         prepared = runtime.state.prepare_binding(DOMAIN)
@@ -961,7 +1032,7 @@ async def test_builtin_service_changes_legacy_origin_only_inside_explicit_recove
         with pytest.raises(ValueError, match="synthetic_stop_after_recovery"):
             await runtime.recover_writer_role(UID, "Neko")
         runtime.writer.check()
-        assert runtime.state.settings()["service_url"] == "https://sync.nekotech.cn"
+        assert runtime.state.settings()["service_url"] == "https://sync.project-neko.cn"
         binding = runtime.state.binding(UID)
         assert binding["enabled"] == 0 and binding["binding_id"] is None
         assert queued_deletions(runtime) == []
@@ -976,13 +1047,13 @@ async def test_builtin_service_changes_legacy_origin_only_inside_explicit_recove
 @pytest.mark.asyncio
 async def test_builtin_service_requires_no_setup_and_rejects_custom_configuration(tmp_path):
     """Production origin policy applies to actual HTTP even without a saved configuration."""
-    runtime, service, _ = setup_runtime(tmp_path, fixed_service_url="https://sync.nekotech.cn")
+    runtime, service, _ = setup_runtime(tmp_path, fixed_service_url="https://sync.project-neko.cn")
     try:
         assert await runtime._identity("synthetic-a") == OWNER
-        assert str(service.requests[0].url) == "https://sync.nekotech.cn/v1/chat-sync/identity"
+        assert str(service.requests[0].url) == "https://sync.project-neko.cn/v1/chat-sync/identity"
         with pytest.raises(ValueError, match="invalid_chat_sync_service_url"):
             await runtime.configure("https://localhost:8443")
-        assert runtime.state.settings()["service_url"] == "https://sync.nekotech.cn"
+        assert runtime.state.settings()["service_url"] == "https://sync.project-neko.cn"
     finally:
         await runtime.close()
 
@@ -997,7 +1068,7 @@ def test_invalid_service_origins_do_not_change_state(tmp_path, url):
     state = DesktopSyncState(tmp_path / "state.sqlite3")
     with pytest.raises(ValueError, match="invalid_chat_sync_service_url"):
         state.configure(url)
-    assert state.settings()["service_url"] == "https://sync.nekotech.cn"
+    assert state.settings()["service_url"] == "https://sync.project-neko.cn"
 
 
 def test_binding_uses_server_owner_and_pins_origin(tmp_path):
@@ -1410,7 +1481,7 @@ def test_local_ca_refuses_remote_configuration_and_previously_saved_origin(tmp_p
         try:
             with pytest.raises(ValueError, match="^chat_sync_local_ca_loopback_required$"):
                 await runtime.configure(origin)
-            assert runtime.state.settings()["service_url"] == "https://sync.nekotech.cn"
+            assert runtime.state.settings()["service_url"] == "https://sync.project-neko.cn"
             runtime.state.configure(origin)
             with pytest.raises(ValueError, match="^chat_sync_local_ca_loopback_required$"):
                 await runtime._identity("synthetic-local-token")
@@ -2636,5 +2707,105 @@ async def test_retired_role_purges_all_memory_sync_states_without_touching_other
                 assert [row[0] for row in conn.execute(f'SELECT domain FROM {table}')] == ['other-domain']
         # The confirmed long-term base and inbox of the retired role go with it; other roles keep theirs.
         assert [path.exists() for path in kept + dropped] == [True, True, False, False]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_existing_role_waits_for_profile_consent_after_enrollment(tmp_path):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+    from services.chat_sync.profile_sync import DesktopProfileAdapter
+    from services.chat_sync.profile_sharing import sync_profile_sharing
+    from memory.user_profile import is_character_profile_shared
+
+    runtime, _, _ = setup_runtime(tmp_path)
+    roles = {'猫娘': {'Neko': {'_reserved': {'character_uid': UID}}}}
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: deepcopy(roles)),
+                             save_characters=lambda value: roles.update(deepcopy(value)))
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure('https://sync.test')
+        assert is_character_profile_shared(roles, 'Neko')
+        grant = await runtime.enable(UID, 'Neko')
+        assert grant['enabled'] and not is_character_profile_shared(roles, 'Neko')
+        request = AsyncMock(return_value=dict(ownerId=OWNER, characterSyncId=UID, revision=3, enabled=False))
+
+        async def commit(save, value):
+            save(value)
+
+        await sync_profile_sharing(config, grant, request, commit)
+        assert not is_character_profile_shared(roles, 'Neko')
+        assert request.await_count == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("had_receipt", "remote_enabled"), [(False, False), (False, True), (True, False)])
+async def test_idle_peer_observes_contributor_profile_consent_after_upgrade(tmp_path, had_receipt, remote_enabled):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+    from services.chat_sync.profile_sync import DesktopProfileAdapter
+    from tests.unit.test_shared_user_profile import _make_store, _write_char_json
+
+    enabled = {"owner": OWNER, "uid": UID, "revision": 1, "enabled": True}
+    role = {"_reserved": {"character_uid": UID}}
+    if had_receipt:
+        role["_reserved"]["profile_sharing_receipt"] = enabled
+    roles = {"猫娘": {"Neko": role, "Peer": {}}}
+    store = _make_store(tmp_path, characters=roles)
+    store._config_manager.app_docs_dir = tmp_path
+    _write_char_json(tmp_path, "Neko", "persona.json", {"master": {"facts": [
+        {"id": "a1", "text": "I collect marbled notebooks."},
+    ]}})
+    evidence, _ = store.collect_private_user_evidence()
+    profile = store.load_profile()
+    profile["identity"] = [{"id": "notebooks", "text": "Collects marbled notebooks.",
+                            "source_keys": evidence[0]["source_keys"]}]
+    Path(store.profile_path).write_text(json.dumps(profile))
+    initial, _, _ = setup_runtime(tmp_path)
+    try:
+        await initial.configure("https://sync.test")
+        await initial.enable(UID, "Neko")
+    finally:
+        await initial.close()
+
+    def render():
+        return store.render_for_dialog("en", character_name="Peer", characters_data=roles)
+
+    # The memory process can render before any sync runtime starts.
+    assert ("Collects marbled notebooks." in render()) is had_receipt
+
+    class SharingService(SyntheticService):
+        async def request(self, request):
+            if request.url.path.endswith("/profile-sharing"):
+                assert request.headers["X-Neko-Chat-Binding"] == BINDING
+                self.requests.append(request)
+                return httpx.Response(200, json={"ownerId": OWNER, "characterSyncId": UID,
+                                                 "revision": 2, "enabled": remote_enabled})
+            if request.url.path.endswith("/profile"):
+                return httpx.Response(200, json={})
+            return await super().request(request)
+
+    runtime, remote, _ = setup_runtime(tmp_path, SharingService())
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: deepcopy(roles)),
+                             save_characters=lambda value: roles.update(deepcopy(value)))
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    runtime.current_character_uid_provider = AsyncMock(return_value=OTHER_UID)
+    try:
+        await runtime.scheduler_tick()
+        await runtime._flights["profile_sharing"]
+        assert sum(r.url.path.endswith("/profile-sharing") for r in remote.requests) == 1
+        assert roles["猫娘"]["Neko"]["_reserved"]["profile_sharing_receipt"]["enabled"] is remote_enabled
+        assert ("marbled notebooks" in render()) is remote_enabled
+        await runtime.scheduler_tick()
+        await runtime._flights["profile_sharing"]
+        assert sum(r.url.path.endswith("/profile-sharing") for r in remote.requests) == 1
+        await runtime._hint_check(runtime.state.binding(UID), await runtime.session_presence_provider(),
+                                  runtime.writer.epoch(), "pull", wake=False)
+        await runtime.scheduler_tick()
+        await runtime._flights["profile_sharing"]
+        assert sum(r.url.path.endswith("/profile-sharing") for r in remote.requests) == 2
     finally:
         await runtime.close()

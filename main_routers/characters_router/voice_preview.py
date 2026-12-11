@@ -199,15 +199,19 @@ async def _synthesize_step_voice_preview(
     """Generate a preview WAV using the StepFun/free TTS WebSocket."""
     import websockets
 
-    from main_logic.tts_client import _adjust_free_tts_url, _build_step_tts_create_data
+    from main_logic.tts_client import (
+        _STEP_REALTIME_TTS_URL,
+        _adjust_free_tts_url,
+        _build_step_tts_create_data,
+    )
 
     tts_url = (
         _adjust_free_tts_url("wss://www.lanlan.tech/tts")
         if free_mode
-        else "wss://api.stepfun.com/v1/realtime/audio?model=step-tts-2"
+        else _STEP_REALTIME_TTS_URL
     )
     headers = {"Authorization": f"Bearer {audio_api_key or ''}"}
-    lang_hint = "ja" if preview_language == "ja" else None
+    lang_hint = "ja" if (free_mode and preview_language == "ja") else None
     is_lanlan_app = is_free_overseas_route(free_mode, tts_url)
     session_id = ""
     pcm_chunks: list[bytes] = []
@@ -230,7 +234,13 @@ async def _synthesize_step_voice_preview(
             if not session_id:
                 raise RuntimeError("TTS 连接未返回 session_id")
 
-            create_data = _build_step_tts_create_data(session_id, voice_id, lang_hint, is_lanlan_app)
+            create_data = _build_step_tts_create_data(
+                session_id,
+                voice_id,
+                lang_hint,
+                is_lanlan_app,
+                is_free=free_mode,
+            )
 
             await ws.send(json.dumps({"type": "tts.create", "data": create_data}))
             await ws.send(json.dumps({

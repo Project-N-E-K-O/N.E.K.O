@@ -1,0 +1,1040 @@
+/* =====================================================================
+   独立点歌管理窗（/jukebox/manager）：晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   依赖 static/css/neko-ui.css + static/css/neko-page.css +
+   static/css/window_controls.css：
+   - 无导航独立整页：整窗冰晶 / 暗玻璃（neko-page.css），页头晴空 / 夜空；
+   - 反平铺重构：单栏曲库/动作舞台收宽至 820px 并整合为单张一体化卡片
+     （卡内细线分隔各行，彻底告别每行套投影碎盒）；绑定双栏舞台收宽 1020px；
+   - 顶栏采用 .nk-page-header + .nk-seg 分段导航 + 无胶囊透明圆形关闭钮；
+   - 底部紧凑上传条承接全屏唯一点亮主按钮（导入/添加），导出为次按钮，
+     破坏性批量删除使用原版无描边 .nk-btn--danger 并 margin-inline-start: auto 退边；
+   - 全走 --nk-* 变量，不写 [data-theme="dark"] 颜色覆写，零硬编码色。
+   ===================================================================== */
+
+html:has(> body.jukebox-manager-page),
+body.nk-standalone-page.jukebox-manager-page {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* 管理器面板铺满独立窗口，透出 body.nk-standalone-page 的冰晶 / 暗玻璃与折光图 */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  color: var(--nk-ink) !important;
+  font-family: var(--nk-font);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel.sam-file-drag-over {
+  box-shadow: inset 0 0 0 2px var(--nk-primary) !important;
+}
+
+/* ---------- 1. 晴空 / 夜空顶栏（融合 .nk-page-header 与 .nk-seg） ---------- */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-header {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) !important;
+  align-items: center !important;
+  gap: var(--nk-s-3) !important;
+  min-height: 58px;
+  margin: 0 !important;
+  padding: 12px 18px 10px 22px !important;
+  border-bottom: 1px solid var(--nk-line) !important;
+  background: var(--nk-page-sky-layers) !important;
+  background-blend-mode: normal, multiply, normal !important;
+  overflow: visible !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-title {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  color: var(--nk-ink-sky) !important;
+  font: var(--nk-type-page-title) !important;
+  letter-spacing: var(--nk-type-page-title-track) !important;
+  text-box: trim-both cap alphabetic;
+  white-space: nowrap;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-title::before {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: var(--nk-star);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim));
+  animation-name: var(--nk-star-idle, none);
+  animation-duration: var(--nk-t-star-idle, 14s);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-delay: 2.5s;
+}
+
+/* 居中分段切换（复用 .nk-seg 语汇，选中项点亮 --nk-lit） */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-tabs {
+  justify-self: center;
+  display: inline-flex !important;
+  align-items: center;
+  gap: 2px !important;
+  padding: 3px !important;
+  min-width: 0 !important;
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  overflow: visible !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-tab {
+  height: 30px;
+  padding: 0 14px !important;
+  border: 0 !important;
+  border-radius: var(--nk-r-pill) !important;
+  background: transparent !important;
+  color: var(--nk-ink-2) !important;
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font) !important;
+  letter-spacing: calc(var(--nk-ls, 1) * .1em) !important;
+  text-indent: calc(var(--nk-ls, 1) * .05em);
+  box-shadow: none !important;
+  transform: none !important;
+  white-space: nowrap !important;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-tab:hover {
+  background: var(--nk-primary-soft) !important;
+  color: var(--nk-ink) !important;
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-tab:active {
+  transform: scale(var(--nk-press)) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-tab.active {
+  background: var(--nk-lit) !important;
+  color: var(--nk-on-lit) !important;
+  box-shadow: var(--nk-lit-glow) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-tab.active:hover {
+  filter: var(--nk-hover);
+}
+
+/* 顶栏关闭钮：对齐全仓无胶囊透明圆形 .nk-winbtn（30×30px） */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-close-btn {
+  justify-self: end;
+  width: 30px !important;
+  height: 30px !important;
+  min-width: 30px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--nts-topbar-text, var(--nk-ink-sky-2)) !important;
+  font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font) !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-close-btn:hover {
+  background: var(--nk-danger-soft) !important;
+  color: var(--nk-danger) !important;
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-close-btn:active {
+  transform: scale(var(--nk-press-sm)) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-close-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+/* ---------- 2. 主内容区与反平铺舞台 ---------- */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-4) !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-panel {
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  margin: 0 auto;
+}
+
+/* 歌曲库 / 舞蹈动作单栏收宽 820px，并收束为一张完整的一体化 .nk-card 分组卡 */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .songs-panel.active,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .actions-panel.active {
+  max-width: 820px;
+  border-radius: var(--nk-r-card);
+  border: 1px solid var(--nk-card-edge);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  overflow: hidden;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 绑定双栏工作台放宽至 1020px */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .bindings-panel.active {
+  max-width: 1020px;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 列表头部控制条（内嵌在卡片顶部，细线收口） */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  margin: 0 !important;
+  padding: 12px 20px !important;
+  background: var(--nk-surface-2) !important;
+  border-bottom: 1px solid var(--nk-line) !important;
+  flex: 0 0 auto;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nk-ink-2) !important;
+  font: var(--nk-type-hint) !important;
+  letter-spacing: var(--nk-type-hint-track) !important;
+  cursor: pointer;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border-radius: var(--nk-r-mark);
+  border: 1.5px solid var(--nk-edge);
+  --nk-wash: 0;
+  background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base) ease,
+    box-shadow var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:hover {
+  border-color: var(--nk-primary);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:active {
+  transform: scale(0.9);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]::before,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--nk-t-lit) ease;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]::before {
+  background: var(--nk-on-lit-mark-shadow, transparent);
+  -webkit-mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
+          mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]::after {
+  background: var(--nk-on-lit-mark);
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+          mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:checked,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:indeterminate {
+  --nk-wash: 1;
+  border-color: transparent;
+  box-shadow: var(--nk-lit-glow);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:checked::before,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:checked::after {
+  opacity: 1;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:indeterminate::before {
+  opacity: 0;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:indeterminate::after {
+  inset: auto;
+  top: 50%;
+  left: 4px;
+  right: 4px;
+  height: 2.5px;
+  transform: translateY(-50%);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-on-lit);
+  -webkit-mask: none;
+          mask: none;
+  opacity: 1;
+}
+
+/* 曲库与动作列表：无碎盒套娃，行与行仅以细线分隔 */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0 !important;
+  padding: 0 !important;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item {
+  margin: 0;
+  padding: 12px 20px !important;
+  border: 0 !important;
+  border-top: 1px solid var(--nk-line) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-4);
+  width: 100%;
+  min-width: 0;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item:first-child {
+  border-top: 0 !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item:hover {
+  background: var(--nk-primary-soft) !important;
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item.sam-item-selected {
+  background: color-mix(in srgb, var(--nk-primary-soft) 78%, transparent) !important;
+  border-left: 0 !important;
+  box-shadow: inset 3px 0 0 var(--nk-primary) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-hidden {
+  opacity: 0.62;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-hidden .sam-item-name,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-hidden .sam-item-artist {
+  color: var(--nk-ink-3) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+  min-width: 0;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-name {
+  color: var(--nk-ink) !important;
+  font: var(--nk-type-row) !important;
+  letter-spacing: var(--nk-type-row-track) !important;
+  padding: 2px 6px;
+  border-radius: var(--nk-r-mark);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-artist {
+  margin-top: 0;
+  margin-left: 24px;
+  color: var(--nk-ink-2) !important;
+  font: var(--nk-type-hint) !important;
+  letter-spacing: var(--nk-type-hint-track) !important;
+  padding: 1px 6px;
+  border-radius: var(--nk-r-mark);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-name:hover,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-artist:hover {
+  background: var(--nk-surface-2) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-name:focus,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-artist:focus {
+  background: var(--nk-surface-solid) !important;
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 1px;
+}
+
+/* 行内右侧操作钮：水平对齐、透明轻量图标圆钮，去掉纵向割裂硬边线 */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+  padding-left: 0 !important;
+  border-left: 0 !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-visibility-btn,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-delete-btn {
+  width: 32px;
+  height: 32px;
+  border: 0 !important;
+  border-radius: 50%;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--nk-ink-2) !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-visibility-btn:hover {
+  background: var(--nk-primary-soft) !important;
+  color: var(--nk-primary-ink-base) !important;
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-visibility-btn.hidden {
+  background: var(--nk-surface-2) !important;
+  color: var(--nk-ink-3) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-delete-btn {
+  color: var(--nk-danger) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-delete-btn:hover {
+  background: var(--nk-danger-soft) !important;
+  color: var(--nk-danger-hover-ink, var(--nk-danger)) !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-visibility-btn:active,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-delete-btn:active {
+  transform: scale(var(--nk-press-sm)) !important;
+}
+
+/* ---------- 3. 绑定标签与格式芯片（全走 --nk-* 语义色，彻底清零越界 Material 彩色） ---------- */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-bindings {
+  margin-top: 8px;
+  margin-left: 24px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-item-bindings:empty {
+  display: none;
+  margin-top: 0;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-missing-badge {
+  padding: 2px 8px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-danger-soft) !important;
+  color: var(--nk-danger) !important;
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-format-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--nk-primary) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-vrma .sam-format-dot {
+  background-color: var(--nk-ok) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-bvh .sam-format-dot {
+  background-color: var(--nk-primary-ink-base) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-fbx .sam-format-dot {
+  background-color: var(--nk-ink-3) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-tag,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-tag-small,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-vmd,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-vrma,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-bvh,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-fbx,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-other,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-vmd,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-vrma,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-bvh,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-fbx,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-other {
+  padding: 2px 10px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2) !important;
+  border: 1px solid var(--nk-line) !important;
+  color: var(--nk-ink-2) !important;
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.35 var(--nk-font) !important;
+  letter-spacing: var(--nk-type-note-track) !important;
+  min-height: 22px;
+  max-height: 24px;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag:hover,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small:hover {
+  background: var(--nk-primary-soft) !important;
+  border-color: var(--nk-line-strong) !important;
+  color: var(--nk-primary-ink-base) !important;
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-default,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-default,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-default[class*="sam-action-tag-"],
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-action-tag-small-default[class*="sam-action-tag-small-"] {
+  background: var(--nk-primary-soft) !important;
+  border-color: var(--nk-line-strong) !important;
+  color: var(--nk-primary-ink-base) !important;
+  font-weight: 500 !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-unbind-btn {
+  background: var(--nk-danger-soft) !important;
+  border: 0 !important;
+  color: var(--nk-danger) !important;
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-unbind-btn:hover {
+  background: var(--nk-danger-hover-bg) !important;
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-empty {
+  margin: var(--nk-s-6);
+  padding: var(--nk-s-6);
+  border-radius: var(--nk-r-ctl);
+  border: 1px dashed var(--nk-line);
+  background: var(--nk-surface-2) !important;
+  color: var(--nk-ink-3) !important;
+  font: var(--nk-type-hint) !important;
+  letter-spacing: var(--nk-type-hint-track) !important;
+}
+
+/* ---------- 4. 歌曲绑定双栏工作台 ---------- */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-bindings-container {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--nk-s-4);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-bindings-section {
+  border-radius: var(--nk-r-card);
+  border: 1px solid var(--nk-card-edge);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  overflow: hidden;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-bindings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  padding: 12px 16px;
+  background: var(--nk-surface-2);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-bindings-section h4 {
+  margin: 0 !important;
+  color: var(--nk-ink-2) !important;
+  font: var(--nk-type-group) !important;
+  letter-spacing: var(--nk-type-group-track) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-bindings-list {
+  padding: 0 !important;
+  gap: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-bindings-list.drag-over {
+  background: var(--nk-primary-soft) !important;
+  box-shadow: inset 0 0 0 2px var(--nk-primary);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item {
+  margin: 0;
+  padding: 10px 14px !important;
+  border: 0 !important;
+  border-top: 1px solid var(--nk-line) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  min-height: 64px;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item:first-child {
+  border-top: 0 !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item:hover {
+  background: var(--nk-primary-soft) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item.sam-binding-item-selected {
+  background: color-mix(in srgb, var(--nk-primary-soft) 72%, transparent) !important;
+  box-shadow: inset 3px 0 0 var(--nk-primary) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item.drag-over,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item.drag-over-duplicate {
+  background: var(--nk-primary-soft) !important;
+  box-shadow: inset 0 0 0 1.5px var(--nk-primary) !important;
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item-index {
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num) !important;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-3) !important;
+  background: var(--nk-surface-2) !important;
+  border: 1px solid var(--nk-line) !important;
+  border-radius: var(--nk-r-mark);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item-name {
+  color: var(--nk-ink) !important;
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font) !important;
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-binding-item-tags {
+  border-top-color: var(--nk-line) !important;
+  padding-top: 6px;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-btn {
+  width: 22px;
+  height: 22px;
+  border: 1px dashed var(--nk-edge) !important;
+  background: var(--nk-surface-2) !important;
+  color: var(--nk-primary-ink-base) !important;
+  box-shadow: none !important;
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-btn:hover {
+  border-color: var(--nk-primary) !important;
+  background: var(--nk-primary-soft) !important;
+  color: var(--nk-ink) !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-input {
+  height: 26px;
+  border: 1px solid var(--nk-edge) !important;
+  background: var(--nk-surface-solid) !important;
+  color: var(--nk-ink) !important;
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1 var(--nk-font) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-input:focus {
+  border-color: var(--nk-primary) !important;
+  box-shadow: 0 0 0 3px var(--nk-primary-soft) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-confirm {
+  background: var(--nk-lit) !important;
+  color: var(--nk-on-lit) !important;
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-cancel {
+  background: var(--nk-danger-soft) !important;
+  color: var(--nk-danger) !important;
+  border: 0 !important;
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-dropdown {
+  background: var(--nk-surface-solid) !important;
+  border: var(--nk-stroke) solid var(--nk-line-strong) !important;
+  border-radius: var(--nk-r-ctl);
+  box-shadow: var(--nk-shadow-2) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-option {
+  border-bottom-color: var(--nk-line) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-option:hover {
+  background: var(--nk-primary-soft) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-option-index {
+  background: var(--nk-primary-soft) !important;
+  color: var(--nk-primary-ink-base) !important;
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-add-binding-option-name {
+  color: var(--nk-ink) !important;
+  font: var(--nk-type-note) !important;
+}
+
+/* ---------- 5. 底部紧凑上传区 + 弹性操作栏（破坏性按钮退边） ---------- */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px var(--nk-s-6) var(--nk-s-4) !important;
+  background: color-mix(in srgb, var(--nk-surface-solid) 68%, transparent) !important;
+  border-top: 1px solid var(--nk-line) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-footer.drag-over {
+  background: var(--nk-primary-soft) !important;
+  border-top: 2px dashed var(--nk-primary) !important;
+}
+
+/* 顶部紧凑上传/导入条：已在 DOM 中置于操作栏上方，视觉与 Tab 顺序完全一致 */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-unified-hint {
+  width: 100%;
+  max-width: 820px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  padding: 8px 14px !important;
+  border-radius: var(--nk-r-ctl) !important;
+  border: 1px dashed var(--nk-line-strong) !important;
+  background: var(--nk-card) !important;
+  color: var(--nk-ink-2) !important;
+  font: var(--nk-type-hint) !important;
+  letter-spacing: var(--nk-type-hint-track) !important;
+  text-align: left;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-hint-normal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-hint-status {
+  color: var(--nk-primary-ink-base) !important;
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-hint-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--nk-ink-2) !important;
+  font: var(--nk-type-hint) !important;
+  letter-spacing: var(--nk-type-hint-track) !important;
+}
+
+/* 全屏唯一点亮主按钮（点击添加 / 导入）：复用 .nk-btn--primary */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-click-add.nk-btn--primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 16px;
+  margin-inline-start: auto;
+  color: var(--nk-on-lit) !important;
+  text-decoration: none !important;
+  flex: 0 0 auto;
+}
+
+/* 弹性操作栏：左侧次按钮、右侧破坏性按钮 margin-inline-start: auto 退边 */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-footer-buttons {
+  width: 100%;
+  max-width: 820px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start !important;
+  gap: 10px !important;
+  flex-wrap: wrap;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-footer-buttons .sam-btn.nk-btn--secondary {
+  height: 32px;
+  padding: 0 14px !important;
+  border: var(--nk-stroke) solid var(--nk-edge) !important;
+  background: var(--nk-surface-2) !important;
+  color: var(--nk-primary-ink-base) !important;
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font) !important;
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  box-shadow: none !important;
+  transform: none;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-footer-buttons .sam-btn.nk-btn--secondary:hover {
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring) !important;
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-footer-buttons .sam-btn.nk-btn--secondary:active {
+  transform: scale(var(--nk-press-sm)) !important;
+}
+
+/* 破坏性批量删除退边，使用原版无描边 .nk-btn--danger */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-danger-action-wrap {
+  margin-inline-start: auto;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-btn-danger.nk-btn--danger {
+  height: 32px;
+  padding: 0 14px !important;
+  border: 0 !important;
+  background: var(--nk-danger-soft) !important;
+  color: var(--nk-danger) !important;
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font) !important;
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  box-shadow: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-btn-danger.nk-btn--danger:hover {
+  background: var(--nk-danger-hover-bg) !important;
+  color: var(--nk-danger-hover-ink, var(--nk-danger)) !important;
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  transform: none !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-btn-danger.nk-btn--danger:active {
+  background: var(--nk-danger-active-bg) !important;
+  transform: scale(var(--nk-press-sm)) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-selection-info {
+  width: 100%;
+  max-width: 820px;
+  min-height: 0;
+  color: var(--nk-ink-3) !important;
+  font: var(--nk-type-note) !important;
+  letter-spacing: var(--nk-type-note-track) !important;
+  text-align: left;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-selection-info:empty {
+  display: none;
+}
+
+/* 绑定页激活时底部容器同步放宽至 1020px 与双栏对齐 */
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel:has(.bindings-panel.active) .sam-unified-hint,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel:has(.bindings-panel.active) .sam-footer-buttons,
+html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel:has(.bindings-panel.active) .sam-selection-info {
+  max-width: 1020px;
+}
+
+/* ---------- 6. 确认弹窗与 Tooltip（对齐 neko-ui.css 共用弹窗规范） ---------- */
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal-backdrop {
+  background: var(--nk-scrim) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal {
+  padding: var(--nk-s-5) var(--nk-s-6) !important;
+  border-radius: var(--nk-r-panel) !important;
+  border: var(--nk-stroke) solid var(--nk-line-strong) !important;
+  background: var(--nk-surface-solid) !important;
+  box-shadow: var(--nk-shadow-2) !important;
+  color: var(--nk-ink) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal h3 {
+  margin: 0 0 var(--nk-s-2) !important;
+  color: var(--nk-ink) !important;
+  font: var(--nk-type-card) !important;
+  letter-spacing: var(--nk-type-card-track) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal p {
+  color: var(--nk-ink-2) !important;
+  font: var(--nk-type-hint) !important;
+  letter-spacing: var(--nk-type-hint-track) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal-detail {
+  background: var(--nk-surface-2) !important;
+  border: 1px solid var(--nk-line) !important;
+  border-radius: var(--nk-r-ctl) !important;
+  color: var(--nk-ink-2) !important;
+  font: var(--nk-type-note) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal-actions button {
+  height: 36px;
+  min-width: 84px;
+  padding: 0 16px !important;
+  border-radius: var(--nk-r-pill) !important;
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font) !important;
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal-cancel {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--nk-ink-2) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal-cancel:hover {
+  background: var(--nk-primary-soft) !important;
+  color: var(--nk-ink) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal-confirm {
+  border: 0 !important;
+  background: var(--nk-danger-soft) !important;
+  color: var(--nk-danger) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-modal-confirm:hover {
+  background: var(--nk-danger-hover-bg) !important;
+  color: var(--nk-danger-hover-ink, var(--nk-danger)) !important;
+}
+
+html body.nk-standalone-page.jukebox-manager-page .jukebox-tooltip,
+html body.nk-standalone-page.jukebox-manager-page .sam-danger-tooltip {
+  background: var(--nk-surface-solid) !important;
+  color: var(--nk-ink) !important;
+  border: 1px solid var(--nk-line-strong) !important;
+  border-radius: var(--nk-r-row) !important;
+  box-shadow: var(--nk-shadow-2) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  font: var(--nk-type-note) !important;
+  letter-spacing: var(--nk-type-note-track) !important;
+}
+
+/* ---------- 7. 响应式 ---------- */
+@media (max-width: 760px) {
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-header {
+    grid-template-columns: auto minmax(0, 1fr) auto !important;
+    padding: 10px 12px 10px 14px !important;
+  }
+
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-title {
+    font-size: var(--nk-fs-lg) !important;
+  }
+
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-content {
+    padding: var(--nk-s-3) var(--nk-s-3) var(--nk-s-3) !important;
+  }
+
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-bindings-container {
+    grid-template-columns: 1fr;
+  }
+
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-footer {
+    padding: 10px var(--nk-s-3) var(--nk-s-3) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .sam-title::before,
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .songs-panel.active,
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .actions-panel.active,
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel .bindings-panel.active {
+    animation: none !important;
+  }
+
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"],
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]::before,
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]::after {
+    transition: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"] {
+    border: 1.5px solid CanvasText;
+  }
+
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:checked,
+  html body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel input[type="checkbox"]:indeterminate {
+    border-color: Highlight;
+    background: Highlight;
+  }
+}

@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -17,7 +18,6 @@ import {
   getBezierPath,
   getSmoothStepPath,
   Handle,
-  MarkerType,
   MiniMap,
   Panel,
   Position,
@@ -112,24 +112,21 @@ const AVATAR_TOOL_INITIAL_NODE_SIZE = { width: 202, height: 82 } as const;
 const AVATAR_TOOL_INTERACTION_NODE_SIZE = { width: 228, height: 104 } as const;
 const AVATAR_TOOL_NODE_SNAP_GRID: [number, number] = [10, 10];
 const AVATAR_TOOL_OVERVIEW_SIZE = { width: 202, height: 126 } as const;
-const AVATAR_TOOL_EDGE_VISUALS = {
-  error: {
-    markerEnd: { type: MarkerType.ArrowClosed, width: 17, height: 17, color: '#b42318' },
-    style: { stroke: '#b42318' },
-  },
-  selected: {
-    markerEnd: { type: MarkerType.ArrowClosed, width: 17, height: 17, color: '#168dcc' },
-    style: { stroke: '#168dcc' },
-  },
-  initial: {
-    markerEnd: { type: MarkerType.ArrowClosed, width: 17, height: 17, color: '#3b9a7f' },
-    style: { stroke: '#3b9a7f' },
-  },
-  normal: {
-    markerEnd: { type: MarkerType.ArrowClosed, width: 17, height: 17, color: '#5d9fc2' },
-    style: { stroke: '#5d9fc2' },
-  },
-} as const;
+type AvatarToolEdgeTone = 'error' | 'selected' | 'initial' | 'normal';
+
+const AVATAR_TOOL_EDGE_STROKE: Record<AvatarToolEdgeTone, string> = {
+  error: 'var(--nk-danger)',
+  selected: 'var(--nk-primary)',
+  initial: 'var(--nk-ok)',
+  normal: 'var(--nk-line-strong)',
+};
+
+const AVATAR_TOOL_EDGE_TONES: readonly AvatarToolEdgeTone[] = [
+  'error',
+  'selected',
+  'initial',
+  'normal',
+];
 
 export function snapAvatarToolNodePosition(position: { x: number; y: number }): { x: number; y: number } {
   return {
@@ -596,6 +593,11 @@ export function AvatarToolInteractionCanvas({
     initialImageId,
   } = useAvatarToolInteractionEditor();
   const [localeRevision, setLocaleRevision] = useState(0);
+  const markerScopeId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const edgeMarkerId = useCallback(
+    (tone: AvatarToolEdgeTone) => `avatar-tool-arrow-${markerScopeId}-${tone}`,
+    [markerScopeId],
+  );
   const [ready, setReady] = useState(false);
   const [flow, setFlow] = useState<ReactFlowInstance<AvatarToolCanvasNode, AvatarToolCanvasEdge> | null>(null);
   const initialOverviewPreference = useMemo(readOverviewPreference, []);
@@ -774,13 +776,13 @@ export function AvatarToolInteractionCanvas({
         : state.selectedLinkId === seed.id;
       const hasError = !seed.initial && issueLinkIds.has(seed.id as `link-${string}`);
       const route = plannedRoutes.get(seed.id);
-      const visual = hasError
-        ? AVATAR_TOOL_EDGE_VISUALS.error
+      const tone: AvatarToolEdgeTone = hasError
+        ? 'error'
         : selected
-          ? AVATAR_TOOL_EDGE_VISUALS.selected
+          ? 'selected'
           : seed.initial
-            ? AVATAR_TOOL_EDGE_VISUALS.initial
-            : AVATAR_TOOL_EDGE_VISUALS.normal;
+            ? 'initial'
+            : 'normal';
 
       return {
         id: seed.id,
@@ -791,8 +793,8 @@ export function AvatarToolInteractionCanvas({
         type: 'avatar-tool-floating',
         selected,
         className: `${seed.initial ? 'is-initial-link' : ''}${hasError ? ' has-error' : ''}`.trim() || undefined,
-        markerEnd: visual.markerEnd,
-        style: visual.style,
+        markerEnd: edgeMarkerId(tone),
+        style: { stroke: AVATAR_TOOL_EDGE_STROKE[tone] },
         data: {
           initial: seed.initial,
           hasError,
@@ -806,6 +808,7 @@ export function AvatarToolInteractionCanvas({
     });
   }, [
     edgeLineStyle,
+    edgeMarkerId,
     issueLinkIds,
     plannedRoutes,
     routeSeeds,
@@ -1136,6 +1139,35 @@ export function AvatarToolInteractionCanvas({
         ariaLabelConfig={ariaLabelConfig}
         proOptions={{ hideAttribution: true }}
       >
+        <svg className="avatar-tool-canvas-markers" aria-hidden="true">
+          <defs>
+            {AVATAR_TOOL_EDGE_TONES.map(tone => (
+              <marker
+                key={tone}
+                id={edgeMarkerId(tone)}
+                className={`react-flow__arrowhead avatar-tool-arrowhead is-${tone}`}
+                markerWidth="14"
+                markerHeight="14"
+                viewBox="-10 -10 20 20"
+                markerUnits="strokeWidth"
+                orient="auto-start-reverse"
+                refX="0"
+                refY="0"
+              >
+                <polyline
+                  points="-5,-4 0,0 -5,4 -5,-4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="1"
+                  style={{
+                    stroke: AVATAR_TOOL_EDGE_STROKE[tone],
+                    fill: AVATAR_TOOL_EDGE_STROKE[tone],
+                  }}
+                />
+              </marker>
+            ))}
+          </defs>
+        </svg>
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.4} />
         <Controls showInteractive={false} />
         <Panel
@@ -1151,7 +1183,8 @@ export function AvatarToolInteractionCanvas({
                 style={AVATAR_TOOL_OVERVIEW_SIZE}
                 pannable
                 zoomable
-                nodeColor={node => node.id === AVATAR_TOOL_INITIAL_IMAGE_NODE_ID ? '#55a98e' : '#68a9cd'}
+                maskColor="color-mix(in srgb, var(--nk-bg) 55%, transparent)"
+                nodeColor={node => node.id === AVATAR_TOOL_INITIAL_IMAGE_NODE_ID ? 'var(--nk-ok)' : 'var(--nk-primary)'}
               />
               <div className="avatar-tool-overview-toolbar">
                 <button
@@ -1229,6 +1262,7 @@ export function AvatarToolInteractionCanvas({
         )}>
           <span>{i18n('chat.avatarToolInteractionAdd', 'Add')}</span>
           <button
+            className="nk-btn nk-btn--tonal nk-btn--sm"
             type="button"
             disabled={!limits || state.items.length >= limits.maxInteractions}
             onClick={() => addInteraction('mouse-click')}
@@ -1237,6 +1271,7 @@ export function AvatarToolInteractionCanvas({
             {i18n('chat.avatarToolInteractionMouseClick', 'Mouse click')}
           </button>
           <button
+            className="nk-btn nk-btn--tonal nk-btn--sm"
             type="button"
             disabled={!limits || state.items.length >= limits.maxInteractions}
             onClick={() => addInteraction('after')}
@@ -1256,7 +1291,7 @@ export function AvatarToolInteractionCanvas({
           onClose={closePresetMenu}
           onApply={applyPreset}
         />
-        <div className="avatar-tool-edge-style" role="group" aria-label={i18n(
+        <div className="avatar-tool-edge-style nk-seg" role="group" aria-label={i18n(
           'chat.avatarToolEdgeStyle',
           'Connection style',
         )}>

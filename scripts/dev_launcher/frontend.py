@@ -47,6 +47,12 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
         if path == "static/plugin-ui-sdk/display.js":
             # plugin-manager's hosted UI kit embeds this external source via ?raw.
             return True
+        if path.endswith(".png") and path.startswith(
+            ("static/assets/tutorial/highlight/", "static/assets/tutorial/ghost-cursor/")
+        ):
+            # yui-guide-runtime.ts imports these images into the plugin-manager
+            # bundle. Tutorial audio is served directly and does not need a build.
+            return True
         if path.startswith("scripts/unpack_builtin_pngtuber.py"):
             return True
         if path in {"build_frontend.bat", "build_frontend.sh"}:

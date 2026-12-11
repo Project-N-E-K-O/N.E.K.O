@@ -50,7 +50,7 @@
     </el-form>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon data-testid="familiar-error" />
     <template #footer>
-      <el-button @click="emit('update:modelValue', false)">{{ t('common.cancel') }}</el-button>
+      <el-button text @click="emit('update:modelValue', false)">{{ t('common.cancel') }}</el-button>
       <el-button type="primary" :loading="making" data-testid="familiar-make" @click="make">{{ t('power.home.make') }}</el-button>
     </template>
   </el-dialog>

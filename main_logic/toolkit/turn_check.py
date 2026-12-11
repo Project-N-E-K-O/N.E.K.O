@@ -102,15 +102,28 @@ def call_serial(entry: Any) -> Any:
     return getattr(entry, "user_turn_serial", None)
 
 
+def _counts_choice(choice: Any) -> bool:
+    """Whether a recorded toolkit choice counts for the builtin post-turn check."""
+    if not isinstance(choice, str) or "." not in choice:
+        return True
+    from main_logic.toolkit import registry
+
+    return registry.component_counts_for_turn_check(choice.split(".", 1)[0])
+
+
 def counted_calls(outcomes: Any, user_turn_serial: Any = None) -> list:
     """The calls of a turn's record that count for its post-turn check.
 
     With ``user_turn_serial``, only the calls of that user turn (and calls
-    recorded without a serial).
+    recorded without a serial). Pure lookup components whose
+    ``counts_for_turn_check`` is False (such as ``screen``) are excluded so
+    reading the screen never suppresses follow-up checks for acting toolkit
+    capabilities.
     """
     return [
         entry for entry in (outcomes or ())
         if isinstance(entry, (list, tuple)) and len(entry) == 2 and entry[1] != NOT_COUNTED
+        and _counts_choice(entry[0])
         and (user_turn_serial is None or call_serial(entry) in (None, user_turn_serial))
     ]
 

@@ -1174,20 +1174,6 @@
                 });
                 return true;
             }
-            case 'yui_guide_arc_chat_cursor': {
-                if (!I.isStandaloneChatPage()) return true;
-                I.ensureYuiGuideExternalChatExpanded();
-                I.applyYuiGuideChatCursorArc(message.kind || '', {
-                    direction: Number(message.direction) < 0 ? -1 : 1,
-                    fraction: Number.isFinite(Number(message.fraction)) ? Number(message.fraction) : 0.2,
-                    durationMs: Number.isFinite(Number(message.durationMs)) ? Number(message.durationMs) : undefined,
-                    effect: message.effect || '',
-                    effectDurationMs: Number(message.effectDurationMs || 0),
-                    targetIndex: Number(message.targetIndex || 0),
-                    timestamp: I.getYuiGuideBridgeMessageTimestamp(message)
-                });
-                return true;
-            }
             case 'yui_guide_chat_ready': {
                 if (I.isStandaloneChatPage()) return true;
                 window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-ready', {

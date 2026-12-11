@@ -655,79 +655,6 @@
         return dictionary[key] || UI_FALLBACK[DEFAULT_UI_LOCALE][key] || key;
     }
 
-    function getSettingsLabelSvgWidth(text, fontSize) {
-        var width = 0;
-        var source = typeof text === 'string' ? text : String(text || '');
-        for (var i = 0; i < source.length; i += 1) {
-            width += /[\u1100-\uFFFF]/.test(source.charAt(i)) ? fontSize : fontSize * 0.58;
-        }
-        return Math.max(1, Math.ceil(width));
-    }
-
-    function renderSettingsLabelText(container, text) {
-        if (!container) return;
-        if (typeof document === 'undefined' || !document.createElementNS) {
-            container.textContent = text;
-            return;
-        }
-
-        var source = typeof text === 'string' ? text : String(text || '');
-        var computed = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(container) : null;
-        var fontSize = computed ? parseFloat(computed.fontSize) : 13;
-        if (!Number.isFinite(fontSize) || fontSize <= 0) {
-            fontSize = 13;
-        }
-        var lineHeight = computed ? parseFloat(computed.lineHeight) : NaN;
-        if (!Number.isFinite(lineHeight) || lineHeight <= 0) {
-            lineHeight = fontSize * 1.25;
-        }
-        var width = getSettingsLabelSvgWidth(source, fontSize);
-        var height = Math.ceil(lineHeight);
-        var gradientId = container.dataset.subtitleGradientId;
-        if (!gradientId) {
-            gradientId = 'subtitle-settings-label-gradient-' + Math.random().toString(36).slice(2);
-            container.dataset.subtitleGradientId = gradientId;
-        }
-
-        container.textContent = '';
-        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('class', 'subtitle-settings-label-svg');
-        svg.setAttribute('width', String(width));
-        svg.setAttribute('height', String(height));
-        svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
-        svg.setAttribute('aria-label', source);
-
-        var defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
-        var gradient = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
-        gradient.setAttribute('id', gradientId);
-        gradient.setAttribute('x1', '0');
-        gradient.setAttribute('y1', '0');
-        gradient.setAttribute('x2', String(width));
-        gradient.setAttribute('y2', '0');
-        gradient.setAttribute('gradientUnits', 'userSpaceOnUse');
-
-        var start = document.createElementNS('http://www.w3.org/2000/svg', 'stop');
-        start.setAttribute('offset', '0');
-        start.setAttribute('stop-color', '#4fa9ee');
-        var end = document.createElementNS('http://www.w3.org/2000/svg', 'stop');
-        end.setAttribute('offset', '1');
-        end.setAttribute('stop-color', '#82caff');
-        gradient.appendChild(start);
-        gradient.appendChild(end);
-        defs.appendChild(gradient);
-        svg.appendChild(defs);
-
-        var svgText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        svgText.setAttribute('class', 'subtitle-settings-label-svg-text');
-        svgText.setAttribute('x', '0');
-        svgText.setAttribute('y', String(height / 2));
-        svgText.setAttribute('dominant-baseline', 'central');
-        svgText.setAttribute('fill', 'url(#' + gradientId + ')');
-        svgText.textContent = source;
-        svg.appendChild(svgText);
-        container.appendChild(svg);
-    }
-
     function query(root, selector) {
         if (!root) return null;
         if (typeof root.querySelector === 'function') {
@@ -760,6 +687,7 @@
             settingsBtn: query(root, '#subtitle-settings-btn'),
             closeBtn: query(root, '#subtitle-close-btn'),
             settingsPanel: query(root, '#subtitle-settings-panel'),
+            settingsTitle: query(root, '.subtitle-settings-title'),
             labels: root && typeof root.querySelectorAll === 'function' ? root.querySelectorAll('.subtitle-settings-label') : [],
             langSelect: query(root, '#subtitle-lang-select'),
             opacitySlider: query(root, '#subtitle-opacity-slider'),
@@ -966,7 +894,7 @@
             segment = segments[i];
             lane = i % laneCount;
             item = document.createElement('span');
-            item.className = 'subtitle-danmaku-item';
+            item.className = 'subtitle-danmaku-item nk-voice';
             item.textContent = segment;
             item.dataset.subtitleDanmakuIndex = String(i);
             item.dataset.subtitleDanmakuLane = String(lane);
@@ -1218,6 +1146,9 @@
         }
         if (refs.opacitySlider) {
             refs.opacitySlider.value = String(state.subtitleOpacity);
+            if (refs.opacitySlider.style && typeof refs.opacitySlider.style.setProperty === 'function') {
+                refs.opacitySlider.style.setProperty('--p', state.subtitleOpacity + '%');
+            }
         }
         if (refs.opacityValue) {
             refs.opacityValue.textContent = state.subtitleOpacity + '%';
@@ -1226,10 +1157,23 @@
             refs.fontSizeSelect.value = String(normalizeSubtitleFontSize(state.subtitleFontSize));
         }
         if (refs.colorSchemeSelect) {
-            refs.colorSchemeSelect.value = normalizeSubtitleColorScheme(state.subtitleColorScheme);
+            var resolvedScheme = normalizeSubtitleColorScheme(state.subtitleColorScheme);
+            refs.colorSchemeSelect.value = resolvedScheme;
+            if (refs.colorSchemeSelect.parentElement &&
+                refs.colorSchemeSelect.parentElement.classList &&
+                refs.colorSchemeSelect.parentElement.classList.contains('subtitle-select-wrap')) {
+                refs.colorSchemeSelect.parentElement.dataset.subtitleColorScheme = resolvedScheme;
+            }
         }
         if (refs.danmakuModeBtn) {
             refs.danmakuModeBtn.checked = !!state.subtitleDanmakuMode;
+            if (!state.subtitleDanmakuMode &&
+                window.NekoUI &&
+                typeof window.NekoUI.cancelFlash === 'function' &&
+                refs.danmakuModeBtn.classList &&
+                refs.danmakuModeBtn.classList.contains('is-just-lit')) {
+                window.NekoUI.cancelFlash(refs.danmakuModeBtn);
+            }
         }
     }
 
@@ -1244,11 +1188,18 @@
                 if (!text) return;
                 var textNode = label.querySelector ? label.querySelector('.subtitle-settings-label-text') : null;
                 if (textNode) {
-                    renderSettingsLabelText(textNode, text);
+                    textNode.textContent = text;
                 } else {
                     label.textContent = text;
                 }
             });
+        }
+        if (refs.settingsTitle) {
+            var titleKey = refs.settingsTitle.dataset ? (refs.settingsTitle.dataset.subtitleTitle || 'settingsBtn') : 'settingsBtn';
+            var titleText = getUiText(titleKey, locale);
+            if (titleText) {
+                refs.settingsTitle.textContent = titleText;
+            }
         }
         if (refs.settingsBtn) {
             applyUiTextAttribute(refs.settingsBtn, 'title', 'settingsBtn', locale);
@@ -1325,7 +1276,16 @@
         var bounds = getPanelBounds(options.panelBounds);
         var baseFont = options.baseFont || DEFAULT_SUBTITLE_FONT_SIZE;
         var minFont = options.minFont || 12;
-        var fontFamily = options.fontFamily || 'Segoe UI, Arial, sans-serif';
+        var targetTextEl = options.textEl || (typeof document !== 'undefined' ? document.getElementById('subtitle-text') : null);
+        var computedText = (targetTextEl && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function')
+            ? window.getComputedStyle(targetTextEl)
+            : null;
+        var fontFamily = options.fontFamily
+            || (computedText && computedText.fontFamily)
+            || 'var(--nk-font-voice-hand, "Noto Sans SC", system-ui, sans-serif)';
+        var fontWeight = options.fontWeight
+            || (computedText && computedText.fontWeight)
+            || '400';
         var maxWidth = options.maxWidth || bounds.width;
         var minHeight = options.minHeight || bounds.height;
         var maxHeight = options.maxHeight || Math.max(minHeight, options.availableHeight || bounds.height);
@@ -1349,7 +1309,7 @@
         node.style.boxSizing = 'border-box';
         node.style.display = 'block';
         node.style.fontSize = baseFont + 'px';
-        node.style.fontWeight = '500';
+        node.style.fontWeight = String(fontWeight);
         node.style.lineHeight = '1.5';
         node.style.fontFamily = fontFamily;
         node.style.whiteSpace = 'nowrap';
@@ -2112,6 +2072,40 @@
             }
         }
 
+        function wrapSelectControl(selectEl, extraClass) {
+            if (!selectEl || !selectEl.parentElement || !document.createElement) return;
+            var parent = selectEl.parentElement;
+            if (parent.classList && parent.classList.contains('subtitle-select-wrap')) {
+                if (extraClass) parent.classList.add(extraClass);
+                return;
+            }
+            if (!parent.classList || !parent.classList.contains('subtitle-settings-row')) return;
+            var wrap = document.createElement('span');
+            wrap.className = extraClass ? ('subtitle-select-wrap ' + extraClass) : 'subtitle-select-wrap';
+            parent.insertBefore(wrap, selectEl);
+            wrap.appendChild(selectEl);
+        }
+
+        function enhanceSubtitleControls() {
+            if (refs.text && refs.text.classList) {
+                refs.text.classList.add('nk-voice');
+            }
+            if (refs.settingsPanel && refs.settingsPanel.classList) {
+                refs.settingsPanel.classList.add('nk-glass--sky');
+            }
+            wrapSelectControl(refs.langSelect, '');
+            wrapSelectControl(refs.fontSizeSelect, '');
+            wrapSelectControl(refs.colorSchemeSelect, 'subtitle-select-wrap--color');
+            if (refs.opacitySlider && window.NekoUI && typeof window.NekoUI.enhanceSlider === 'function') {
+                window.NekoUI.enhanceSlider(refs.opacitySlider);
+            }
+            if (refs.danmakuModeBtn && window.NekoUI && refs.danmakuModeBtn.classList) {
+                refs.danmakuModeBtn.classList.add('nk-switch');
+                refs.danmakuModeBtn.setAttribute('role', 'switch');
+            }
+        }
+
+        enhanceSubtitleControls();
         applyState(state, { changedKeys: [], source: 'init' });
         applyPanelState(panelState, 'subtitle-ui-init');
         cleanupFns.push(attachSubtitleScroll(refs));
@@ -2414,6 +2408,9 @@
         if (refs.danmakuModeBtn) {
             var onDanmakuModeChange = function() {
                 var nextDanmakuMode = !!refs.danmakuModeBtn.checked;
+                if (nextDanmakuMode && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+                    window.NekoUI.flash(refs.danmakuModeBtn);
+                }
                 var nextState = updateSettings({ subtitleDanmakuMode: nextDanmakuMode }, { source: 'subtitle-ui-danmaku-mode' });
                 if (typeof options.propagateSetting === 'function') {
                     options.propagateSetting({

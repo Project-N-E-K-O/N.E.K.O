@@ -649,6 +649,14 @@ def _build_vllm_omni_clone_data_uri(voice_meta) -> str | None:
     mime = str((voice_meta or {}).get('clone_sample_mime') or '').strip() or 'audio/wav'
     return f"data:{mime};base64,{b64}"
 
+def is_vllm_omni_tts_enabled(core_config) -> bool:
+    """Whether core_config explicitly enables vLLM-Omni TTS (case-sensitive key)."""
+    cfg = core_config or {}
+    return _as_bool(cfg.get('ENABLE_CUSTOM_API'), False) and (
+        str(cfg.get('ttsModelProvider') or '').strip() == 'vllm_omni'
+    )
+
+
 def _vllm_omni_is_selected(ctx) -> bool:
     # Test config presets before any ctx.voice_meta access: metadata is lazy, and explicit
     # vllm_omni dropdown defaults must not load it, preserving
@@ -659,8 +667,10 @@ def _vllm_omni_is_selected(ctx) -> bool:
         # Selection uses the existing sanitized snapshot; sensitive credentials
         # remain a resolver-only disk read.
         # Selection reads snapshots only; raw API keys remain resolve-stage reads.
+        configured_provider = ''
         if 'ttsModelProvider' in core_config:
-            configured_provider = str(core_config.get('ttsModelProvider') or '').strip()
+            if is_vllm_omni_tts_enabled(core_config):
+                return True
         else:
             try:
                 raw = ctx.cm.load_json_config('core_config.json', {}) or {}
@@ -669,8 +679,8 @@ def _vllm_omni_is_selected(ctx) -> bool:
                 # Selection errors use the same redacted diagnostic contract.
                 # Selection failures must never expose original config exception text in backend logs.
                 log_configured_tts_failure("vllm_omni", "selection")
-        if configured_provider == 'vllm_omni':
-            return True
+            if configured_provider == 'vllm_omni':
+                return True
     # Clone selection routes by voice_meta.provider lazily, loading nothing when earlier config-selected
     # providers or this provider's config branch match.
     return _vllm_omni_voice_meta_is_clone(ctx.voice_meta)
@@ -802,9 +812,9 @@ def _vllm_omni_resolve(ctx):
     # Credentials remain a resolver-only raw read and never enter the session
     # snapshot; an empty key must still block fallback to another provider's key.
     # Read raw credentials only during resolution, never snapshots; empty keys cannot borrow other providers' credentials.
-    # Return empty strings, not None, for absent keys; core.resolve_tts_api_key's
-    # provider_key=='vllm_omni' exception forbids cross-provider fallback,
-    # as documented in get_tts_worker / PR #1764 review round three #3.
+    # Return empty strings, not None, for absent keys; tts_client.resolve_tts_api_key
+    # honors any non-None override (and vllm_omni sets allows_default_key_fallback=False)
+    # to forbid cross-provider credential fallback.
     vllm_key = (raw.get('ttsModelApiKey') or '').strip()
     worker = partial(
         vllm_omni_tts_worker,

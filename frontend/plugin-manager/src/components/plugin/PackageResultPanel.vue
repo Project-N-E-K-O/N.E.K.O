@@ -186,25 +186,25 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
 }
 
 .dialog-title {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
 }
 
 .dialog-subtitle {
   margin-top: 6px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-2);
 }
 
 .dialog-empty {
-  padding: 24px 0 8px;
+  padding: var(--nk-s-6) 0 var(--nk-s-2);
 }
 
 .dialog-layout {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
-  gap: 20px;
+  gap: var(--nk-s-5);
   min-height: 60vh;
 }
 
@@ -219,23 +219,29 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
 
 .history-item {
   width: 100%;
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 16px;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
   padding: 14px;
-  background: linear-gradient(180deg, var(--el-fill-color-blank) 0%, var(--el-fill-color-lighter) 100%);
+  background: var(--nk-card);
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+  transition:
+    border-color var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease);
 }
 
 .history-item:hover {
-  border-color: var(--el-color-primary-light-5);
-  transform: translateY(-1px);
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
 }
 
 .history-item--active {
-  border-color: var(--el-color-primary);
-  box-shadow: 0 14px 30px color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+  box-shadow: var(--nk-lit-glow);
 }
 
 .history-item__top {
@@ -246,23 +252,26 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
 }
 
 .history-item__time {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 .history-item__summary {
   margin-top: 10px;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
   line-height: 1.5;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
   word-break: break-word;
 }
 
 .detail-pane {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 22px;
-  padding: 20px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--el-color-primary) 4%, var(--el-bg-color)) 0%, var(--el-bg-color) 42%);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-card);
+  padding: var(--nk-s-5);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
   max-height: 72vh;
   overflow: auto;
 }
@@ -271,69 +280,73 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
   margin-bottom: 18px;
 }
 
 .detail-title {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
 }
 
 .detail-meta {
   margin-top: 6px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-2);
 }
 
 .inspect-summary {
   width: 100%;
-  margin-bottom: 16px;
+  margin-bottom: var(--nk-s-4);
 }
 
 .summary-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: var(--nk-s-3);
+  margin-bottom: var(--nk-s-4);
 }
 
 .summary-metric {
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 12px;
-  padding: 12px 14px;
-  background: var(--el-fill-color-lighter);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  padding: var(--nk-s-3) 14px;
+  background: var(--nk-surface-sunken);
 }
 
 .summary-metric__label {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 .summary-metric__value {
   margin-top: 6px;
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nk-fs-xl);
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 
 .summary-section {
-  margin-bottom: 16px;
+  margin-bottom: var(--nk-s-4);
 }
 
 .summary-section__title {
-  margin-bottom: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-secondary);
+  margin-bottom: var(--nk-s-2);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink-2);
 }
 
 .summary-row {
   display: flex;
   gap: 10px;
-  padding: 8px 0;
-  border-bottom: 1px dashed var(--el-border-color-lighter);
+  padding: var(--nk-s-2) 0;
+  border-bottom: 1px dashed var(--nk-line);
 }
 
 .summary-row:last-child {
@@ -343,21 +356,21 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
 .summary-row__label {
   flex-shrink: 0;
   width: 88px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-2);
 }
 
 .summary-row__value {
   min-width: 0;
-  font-size: 13px;
-  color: var(--el-text-color-primary);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink);
   word-break: break-all;
 }
 
 .summary-chip-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .summary-chip {
@@ -367,29 +380,32 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
 .summary-warning-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .summary-warning {
-  border-left: 3px solid var(--el-color-warning);
-  background: color-mix(in srgb, var(--el-color-warning) 10%, var(--el-bg-color));
-  border-radius: 8px;
-  padding: 10px 12px;
-  font-size: 13px;
-  color: var(--el-text-color-primary);
+  border: 1px solid var(--nk-card-edge);
+  border-left: 3px solid var(--nk-warn);
+  background: var(--nk-card);
+  border-radius: var(--nk-r-ctl);
+  padding: 10px var(--nk-s-3);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-2);
 }
 
 .result-block {
   margin: 0;
   padding: 14px;
-  border-radius: 14px;
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-primary);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
   overflow: auto;
   max-height: 360px;
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 12px;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   line-height: 1.55;
 }
 
@@ -405,6 +421,12 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
 
   .summary-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .history-item {
+    transition: none;
   }
 }
 </style>

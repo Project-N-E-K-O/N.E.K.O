@@ -1,38 +1,23 @@
 /*
- * Risk tier colours shared by the permission dialog, tab and privacy page.
- * Put `perm-palette` on the view's root; `data-tier` picks the tier.
+ * 权限风险等级色板（供权限弹窗、权限页与隐私总览共用）。
+ * 遵循总纲与 PR #4629 评审：状态色只做小记号、左侧细线和轻量标签，
+ * 绝不铺大片黄/红底色；卡片底统一采用 var(--nk-card)，零主题分叉选择器。
  */
 .perm-palette {
-  --perm-high: #d9534f;
-  --perm-high-bg: #fdf8f7;
-  --perm-high-tag: #fbe9e7;
-  --perm-medium: #e0a84a;
-  --perm-medium-bg: #fffdf6;
-  --perm-medium-tag: #fbf1dc;
-  --perm-low: #7aa7d6;
-  --perm-low-bg: #f8fbfe;
-  --perm-low-tag: #e6effa;
-  --perm-line: var(--el-border-color-lighter);
-  --perm-suggest-color: #a06a10;
-  --perm-summary-bg: #fff8ef;
-  --perm-summary-border: #f3c58f;
-  --perm-summary-count: #c2410c;
-}
-
-html.dark .perm-palette {
-  --perm-high: var(--el-color-danger);
-  --perm-high-bg: color-mix(in srgb, var(--perm-high) 5%, var(--surface-card));
-  --perm-high-tag: var(--el-color-danger-light-9);
-  --perm-medium: var(--el-color-warning);
-  --perm-medium-bg: color-mix(in srgb, var(--perm-medium) 5%, var(--surface-card));
-  --perm-medium-tag: var(--el-color-warning-light-9);
-  --perm-low: var(--el-color-primary);
-  --perm-low-bg: color-mix(in srgb, var(--perm-low) 5%, var(--surface-card));
-  --perm-low-tag: var(--el-color-primary-light-9);
-  --perm-suggest-color: var(--perm-medium);
-  --perm-summary-bg: color-mix(in srgb, var(--perm-medium) 8%, var(--surface-card));
-  --perm-summary-border: color-mix(in srgb, var(--perm-medium) 35%, var(--surface-card));
-  --perm-summary-count: var(--perm-medium);
+  --perm-high: var(--nk-danger);
+  --perm-high-bg: var(--nk-card);
+  --perm-high-tag: var(--nk-danger-soft);
+  --perm-medium: var(--nk-warn);
+  --perm-medium-bg: var(--nk-card);
+  --perm-medium-tag: var(--nk-warn-soft);
+  --perm-low: var(--nk-primary-ink);
+  --perm-low-bg: var(--nk-card);
+  --perm-low-tag: var(--nk-primary-soft);
+  --perm-line: var(--nk-line);
+  --perm-suggest-color: var(--nk-warn);
+  --perm-summary-bg: var(--nk-card);
+  --perm-summary-border: var(--nk-warn);
+  --perm-summary-count: var(--nk-warn);
 }
 
 .perm-palette [data-tier='high'],
@@ -41,12 +26,14 @@ html.dark .perm-palette {
   --perm-tier-bg: var(--perm-high-bg);
   --perm-tier-tag: var(--perm-high-tag);
 }
+
 .perm-palette [data-tier='medium'],
 .perm-palette[data-tier='medium'] {
   --perm-tier-color: var(--perm-medium);
   --perm-tier-bg: var(--perm-medium-bg);
   --perm-tier-tag: var(--perm-medium-tag);
 }
+
 .perm-palette [data-tier='low'],
 .perm-palette[data-tier='low'] {
   --perm-tier-color: var(--perm-low);
