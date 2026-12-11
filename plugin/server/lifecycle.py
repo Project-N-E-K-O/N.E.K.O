@@ -642,17 +642,21 @@ class ServerLifecycleService:
         # would make every delivery-path start a no-op for the new run.
         async with _held(self._delivery_path_lock):
             self._delivery_path_shutting_down = False
+        from plugin.core.shared_host import get_shared_host_manager
+
+        # Evict any already-drained retiring pools without blocking startup on stubborn
+        # workers, and reopen the shared host manager BEFORE lifting the plugin-operation
+        # gate (with no intervening await) so manual starts during restart keep returning
+        # retryable 409 instead of 500.
+        shared_mgr = get_shared_host_manager()
+        shared_mgr.settle_retiring_pools()
+        shared_mgr.reopen()
         # Reset the plugin-operation gate too: the gate set during shutdown makes start_plugin reject launches,
         # so it must be released after restart or every plugin startup returns 409.
         from plugin.server.application.plugins import lifecycle_service as _lifecycle_module
         _lifecycle_module._operations_shutting_down = False
         from plugin.server.application.plugins import call_audit
         call_audit.reopen()
-        from plugin.core.shared_host import get_shared_host_manager
-
-        shared_mgr = get_shared_host_manager()
-        await shared_mgr.settle_retiring_pools(timeout=min(PLUGIN_SHUTDOWN_TIMEOUT, 2.0))
-        shared_mgr.reopen()
         # From here on every use is audited (last use / unused for 30 days).
         from plugin.server.application.plugins.permission_usage import record_coverage_start, start_summary_saver
         record_coverage_start()

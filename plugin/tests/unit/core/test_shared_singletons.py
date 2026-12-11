@@ -9308,45 +9308,55 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 track_lock = _ContentionTrackingLock()
                 pool_race._background_tasks_lock = track_lock  # type: ignore[assignment]
                 pool_race._pending_cleanup_hosts = _CommitPauseSet()
-                sd_race_cf = asyncio.run_coroutine_threadsafe(
-                    mgr_race.shutdown_all(timeout=0.5),
-                    foreign_loop,
-                )
-                assert await asyncio.to_thread(race_entered_commit.wait, 2.0)
+                handed_off_hosts: list[SharedPluginHost] = []
+                orig_mgr_race_track = mgr_race._track_pending_host_cleanup
 
-                def _contend_register() -> None:
-                    track_lock.contender_tid = threading.get_ident()
-                    assert race_td_task is not None
-                    pool_race._register_host_teardown_task(race_td_task)
-                    pool_race._track_pending_host_cleanup(race_host)
-                    race_reg_done.set()
-
-                reg_thread = threading.Thread(target=_contend_register, daemon=True)
-                reg_thread.start()
-                reg_thread_started = True
-                # Only release retirement commit AFTER reg_thread fails a non-blocking acquire
-                # on _background_tasks_lock (deterministic proof of live lock contention).
-                assert await asyncio.to_thread(track_lock.contended.wait, 2.0)
-                assert not race_reg_done.is_set()
-
-                race_release_commit.set()
-                assert await asyncio.to_thread(race_reg_done.wait, 2.0)
-                reg_thread.join(timeout=2.0)
-                assert not reg_thread.is_alive()
-                # Wait for shutdown_all() to finish; registration must have waited for commit
-                # and handed off to mgr_race without stranding anything on evicted pool_race.
-                sd_race_res = await asyncio.to_thread(sd_race_cf.result, 3.0)
-                assert isinstance(sd_race_res, bool)
-                assert pool_race._retired is True
-                assert mgr_race.get_pool("r14_retire_commit_race_pool") is None
-                assert pool_race._background_tasks == set()
-                assert pool_race._host_teardown_tasks == set()
-                assert len(pool_race._pending_cleanup_hosts) == 0
-                assert race_td_task in mgr_race._host_teardown_tasks
-                assert race_host in mgr_race._pending_cleanup_hosts
+                def _spy_mgr_race_track(h: SharedPluginHost) -> None:
+                    handed_off_hosts.append(h)
+                    orig_mgr_race_track(h)
 
                 with monkeypatch.context() as mp:
                     mp.setattr(race_host.comm_manager, "shutdown", AsyncMock())
+                    mp.setattr(mgr_race, "_track_pending_host_cleanup", _spy_mgr_race_track)
+                    sd_race_cf = asyncio.run_coroutine_threadsafe(
+                        mgr_race.shutdown_all(timeout=0.5),
+                        foreign_loop,
+                    )
+                    assert await asyncio.to_thread(race_entered_commit.wait, 2.0)
+
+                    def _contend_register() -> None:
+                        track_lock.contender_tid = threading.get_ident()
+                        assert race_td_task is not None
+                        pool_race._register_host_teardown_task(race_td_task)
+                        pool_race._track_pending_host_cleanup(race_host)
+                        race_reg_done.set()
+
+                    reg_thread = threading.Thread(target=_contend_register, daemon=True)
+                    reg_thread.start()
+                    reg_thread_started = True
+                    # Only release retirement commit AFTER reg_thread fails a non-blocking acquire
+                    # on _background_tasks_lock (deterministic proof of live lock contention).
+                    assert await asyncio.to_thread(track_lock.contended.wait, 2.0)
+                    assert not race_reg_done.is_set()
+
+                    race_release_commit.set()
+                    assert await asyncio.to_thread(race_reg_done.wait, 2.0)
+                    reg_thread.join(timeout=2.0)
+                    assert not reg_thread.is_alive()
+                    # Wait for shutdown_all() to finish; registration must have waited for commit
+                    # and handed off to mgr_race without stranding anything on evicted pool_race.
+                    # Observe manager handoff directly rather than assuming race_host stayed
+                    # uncleaned if retry_pending_host_cleanups ran after reg_thread handed off.
+                    sd_race_res = await asyncio.to_thread(sd_race_cf.result, 3.0)
+                    assert isinstance(sd_race_res, bool)
+                    assert pool_race._retired is True
+                    assert mgr_race.get_pool("r14_retire_commit_race_pool") is None
+                    assert pool_race._background_tasks == set()
+                    assert pool_race._host_teardown_tasks == set()
+                    assert len(pool_race._pending_cleanup_hosts) == 0
+                    assert race_td_task in mgr_race._host_teardown_tasks
+                    assert race_host in handed_off_hosts
+
                     assert await mgr_race.shutdown_all(timeout=0.05) is False
                     foreign_loop.call_soon_threadsafe(race_td_ev.set)
                     assert await mgr_race.shutdown_all(timeout=1.0) is True
@@ -9587,11 +9597,15 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             host_inflight.transport.close()
             host_post_gate.transport.close()
 
-        # 10l. (a) Recording startup config fingerprint re-checks shutdown abort before returning;
-        #      (b) manager shutdown abort during admission raises PluginLifecycleError (not
-        #          CancelledError), while real task cancellation still propagates CancelledError;
-        #      (c) settle_retiring_pools() evicts drained retiring pools before reopen() while
-        #          keeping pools with active teardown tasks retained.
+        # 10l. (a) Startup config fingerprint recording respects startup deadline (fencing
+        #          late commits), re-checks shutdown abort, and rejects if tenant exited;
+        #      (b) pool shutdown cancelling admit_task raises PluginLifecycleError (not
+        #          CancelledError), while real caller cancel propagates CancelledError;
+        #      (c) settle_retiring_pools() is non-blocking before reopen(), and pools that
+        #          finish draining after reopen() are automatically retired & replaced on
+        #          subsequent get_or_create_pool().
+        from plugin.core.config_locking import get_plugin_update_lock
+
         mgr_fp = SharedHostManager(policy_store=store)
         store.create_pool(pool_id="r14_fp_abort_pool", max_plugins=4)
         host_fp = SharedPluginHost(
@@ -9647,7 +9661,100 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 await asyncio.gather(fp_start_task, return_exceptions=True)
             host_fp.transport.close()
 
-        # (b) Manager shutdown during admission -> PluginLifecycleError; real cancel -> CancelledError.
+        # (a2) Fingerprint wait exceeding startup deadline times out and fences late lock commit.
+        mgr_fp_to = SharedHostManager(policy_store=store)
+        host_fp_to = SharedPluginHost(
+            "r14_fp_timeout_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_to,
+        )
+        fp_lock_held = threading.Event()
+        fp_lock_release = threading.Event()
+
+        def _hold_fp_update_lock() -> None:
+            with get_plugin_update_lock("r14_fp_timeout_plug"):
+                fp_lock_held.set()
+                fp_lock_release.wait(timeout=3.0)
+
+        fp_lock_thread = threading.Thread(target=_hold_fp_update_lock, daemon=True)
+        fp_lock_thread_started = False
+        try:
+            fp_lock_thread.start()
+            fp_lock_thread_started = True
+            assert await asyncio.to_thread(fp_lock_held.wait, 2.0)
+            pool_fp_to = mgr_fp_to.get_or_create_pool("r14_fp_abort_pool")
+            with monkeypatch.context() as mp:
+                mp.setattr(host_fp_to.comm_manager, "start", AsyncMock())
+                mp.setattr(host_fp_to.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_fp_to.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(
+                    host_fp_to.comm_manager,
+                    "wait_for_startup",
+                    AsyncMock(return_value={"status": "ready", "config_fingerprint": "fp-stale"}),
+                )
+                mp.setattr(host_fp_to, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp-stale"))
+                mp.setattr(host_fp_to, "_tenant_is_alive", lambda: not host_fp_to._stopped)
+                mp.setattr(pool_fp_to, "load_tenant", AsyncMock(return_value={"success": True}))
+                with pytest.raises(PluginLifecycleError, match="timed out"):
+                    await asyncio.wait_for(host_fp_to.start(startup_timeout=0.15), timeout=2.0)
+            fp_lock_release.set()
+            await asyncio.to_thread(fp_lock_thread.join, 2.0)
+            assert not fp_lock_thread.is_alive()
+            # Give the released executor thread a chance to run through the fenced guard.
+            await asyncio.sleep(0.05)
+            assert host_fp_to.applied_config_fingerprint is None
+            assert host_fp_to.last_startup_ms is None
+        finally:
+            fp_lock_release.set()
+            if fp_lock_thread_started and fp_lock_thread.is_alive():
+                fp_lock_thread.join(timeout=2.0)
+            host_fp_to.transport.close()
+
+        # (a3) Tenant exiting during fingerprint recording (without manager shutdown) aborts
+        #      instead of returning stale ready.
+        mgr_fp_dead = SharedHostManager(policy_store=store)
+        host_fp_dead = SharedPluginHost(
+            "r14_fp_dead_plug",
+            "x:Y",
+            cfg,
+            pool_id="r14_fp_abort_pool",
+            pool_manager=mgr_fp_dead,
+        )
+        fp_dead_alive = [True]
+
+        def _kill_tenant_during_fp(_fp: str) -> None:
+            fp_dead_alive[0] = False
+
+        try:
+            pool_fp_dead = mgr_fp_dead.get_or_create_pool("r14_fp_abort_pool")
+            with monkeypatch.context() as mp:
+                mp.setattr(host_fp_dead.comm_manager, "start", AsyncMock())
+                mp.setattr(host_fp_dead.comm_manager, "prepare_startup_wait", AsyncMock())
+                mp.setattr(host_fp_dead.comm_manager, "shutdown", AsyncMock())
+                mp.setattr(
+                    host_fp_dead.comm_manager,
+                    "wait_for_startup",
+                    AsyncMock(return_value={"status": "ready", "config_fingerprint": "fp-dead"}),
+                )
+                mp.setattr(host_fp_dead, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp-dead"))
+                mp.setattr(
+                    host_fp_dead,
+                    "_record_startup_config_fingerprint_sync",
+                    _kill_tenant_during_fp,
+                )
+                mp.setattr(host_fp_dead, "_tenant_is_alive", lambda: fp_dead_alive[0])
+                mp.setattr(pool_fp_dead, "load_tenant", AsyncMock(return_value={"success": True}))
+                with pytest.raises(PluginLifecycleError, match="exited before startup completed"):
+                    await asyncio.wait_for(host_fp_dead.start(startup_timeout=2.0), timeout=2.0)
+                assert host_fp_dead.last_startup_ms is None
+                assert host_fp_dead._local_resources_cleaned is True
+        finally:
+            host_fp_dead.transport.close()
+
+        # (b) Pool shutdown cancelling admit_task -> PluginLifecycleError (while policy read
+        #     remains blocked); real caller cancel -> CancelledError.
         mgr_adm = SharedHostManager(policy_store=store)
         store.create_pool(pool_id="r14_adm_abort_pool", max_plugins=4)
         host_adm_sd = SharedPluginHost(
@@ -9697,7 +9804,9 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 with pytest.raises(asyncio.CancelledError):
                     await asyncio.wait_for(adm_can_task, timeout=2.0)
 
-                # Manager shutdown during admission raises PluginLifecycleError (not CancelledError).
+                # Keep policy read blocked until pool.shutdown() actually cancels admit_task:
+                # host_adm_sd.start() must still convert pool-cancelled admission into
+                # PluginLifecycleError (NOT CancelledError).
                 adm_entered.clear()
                 adm_release.clear()
                 adm_sd_task = asyncio.create_task(
@@ -9706,17 +9815,14 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 )
                 assert await asyncio.to_thread(adm_entered.wait, 2.0)
                 sd_adm_fut = asyncio.create_task(
-                    mgr_adm.shutdown_all(timeout=1.0),
+                    mgr_adm.shutdown_all(timeout=0.2),
                     name="r14-adm-shutdown-all",
                 )
-                wait_abort_deadline = time.monotonic() + 2.0
-                while not host_adm_sd._shutdown_aborted and time.monotonic() < wait_abort_deadline:
-                    await asyncio.sleep(0.005)
-                assert host_adm_sd._shutdown_aborted is True
-                adm_release.set()
                 with pytest.raises(PluginLifecycleError):
                     await asyncio.wait_for(adm_sd_task, timeout=2.0)
-                assert await asyncio.wait_for(sd_adm_fut, timeout=2.0) is True
+                adm_release.set()
+                await asyncio.wait_for(sd_adm_fut, timeout=2.0)
+                assert await mgr_adm.shutdown_all(timeout=1.0) is True
         finally:
             adm_release.set()
             for t_adm in (adm_can_task, adm_sd_task, sd_adm_fut):
@@ -9726,8 +9832,8 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             host_adm_sd.transport.close()
             host_adm_can.transport.close()
 
-        # (c) settle_retiring_pools() before reopen() evicts drained retiring pools while
-        #     retaining pools whose teardown is still running.
+        # (c) settle_retiring_pools() is non-blocking before reopen(); pools that drain
+        #     after reopen() automatically retire & replace on next get_or_create_pool().
         mgr_reopen = SharedHostManager(policy_store=store)
         store.create_pool(pool_id="r14_reopen_clean_pool", max_plugins=4)
         store.create_pool(pool_id="r14_reopen_busy_pool", max_plugins=4)
@@ -9745,19 +9851,32 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             assert mgr_reopen.get_pool("r14_reopen_busy_pool") is pool_rb
             assert pool_rc._retiring is True and pool_rc._retired is False
 
-            # Only pool_rc finishes draining before restart.
+            # Only pool_rc finishes draining before restart; settle_retiring_pools() must
+            # evict pool_rc immediately without blocking on pool_rb or cancelling rb_td.
             rc_release.set()
             await asyncio.wait_for(rc_td, timeout=1.0)
-            assert await mgr_reopen.settle_retiring_pools(timeout=0.2) is False
+            assert mgr_reopen.settle_retiring_pools() is False
             assert pool_rc._retired is True
             assert mgr_reopen.get_pool("r14_reopen_clean_pool") is None
             assert pool_rb._retired is False
+            assert not rb_td.done() and not rb_td.cancelled()
             assert mgr_reopen.get_pool("r14_reopen_busy_pool") is pool_rb
 
             mgr_reopen.reopen()
             fresh_rc = mgr_reopen.get_or_create_pool("r14_reopen_clean_pool")
             assert fresh_rc is not pool_rc
             assert fresh_rc._retiring is False
+            # While pool_rb still has an active teardown task, get_or_create_pool() retains it.
+            assert mgr_reopen.get_or_create_pool("r14_reopen_busy_pool") is pool_rb
+            assert pool_rb._retired is False
+
+            # Once rb_td completes AFTER reopen(), get_or_create_pool() settles & replaces pool_rb.
+            rb_release.set()
+            await asyncio.wait_for(rb_td, timeout=1.0)
+            fresh_rb = mgr_reopen.get_or_create_pool("r14_reopen_busy_pool")
+            assert pool_rb._retired is True
+            assert fresh_rb is not pool_rb
+            assert fresh_rb._retiring is False
         finally:
             rc_release.set()
             rb_release.set()

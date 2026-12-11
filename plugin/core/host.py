@@ -696,10 +696,17 @@ class PluginHostBase:
     def _record_startup_config_fingerprint_sync(self, fingerprint: str) -> None:
         from plugin.core.config_locking import get_plugin_update_lock
 
+        fence = getattr(self, "_startup_fingerprint_fence", None)
         with get_plugin_update_lock(self.plugin_id):
-            if int(getattr(self, "_config_rev", 0) or 0) <= 1:
-                self.applied_config_fingerprint = fingerprint
-                self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+            if (
+                (fence is not None and fence.is_set())
+                or getattr(self, "_startup_aborted", False)
+                or getattr(self, "_stopped", False)
+                or int(getattr(self, "_config_rev", 0) or 0) > 1
+            ):
+                return
+            self.applied_config_fingerprint = fingerprint
+            self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
 
     async def cancel_run(self, run_id: str) -> None:
         """Propagate a run cancellation to the plugin runtime."""
