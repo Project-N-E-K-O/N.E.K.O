@@ -4688,8 +4688,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   overflow-y: auto;
   scrollbar-width: none;
   transition: padding-right var(--nk-t-base) var(--compact-ease), opacity var(--nk-t-base) var(--compact-ease);
-  -webkit-mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + 10px), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
-  mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + 10px), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
+  -webkit-mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + var(--compact-mask-t-fade, 10px)), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
+  mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + var(--compact-mask-t-fade, 10px)), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
 }
 
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::-webkit-scrollbar {
@@ -4702,8 +4702,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   color: transparent !important;
 }
 
+/* 字多到在里面滚了：上沿留出历史把手的位置（把手那道短横在上沿下面 6 到 9px），这一截里不显字，
+   往下 5px 渐显。滚到底时第一整行的行框从 16px 起，正好整行露出来，不被描边切，也不和把手叠在一起 */
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-top] {
-  --compact-mask-t: 6px;
+  --compact-mask-t: 13px;
+  --compact-mask-t-fade: 5px;
 }
 
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-bottom] {

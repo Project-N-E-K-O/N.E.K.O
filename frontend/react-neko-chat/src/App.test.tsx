@@ -5803,6 +5803,16 @@ describe('App', () => {
     expect(offset('right')).toBeGreaterThanOrEqual(0);
   });
 
+  it('keeps the top of an overflowing draft clear of the history handle', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 字多到在里面滚：上沿让出把手的位置（13px 以上不显字），往下 5px 渐显，滚到底时 16px 起的第一整行不被切
+    const scrolled = rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-top]');
+    expect(scrolled).toMatch(/--compact-mask-t:\s*13px;/);
+    expect(scrolled).toMatch(/--compact-mask-t-fade:\s*5px;/);
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input')).toContain('var(--compact-mask-t-fade, 10px)');
+  });
+
   it('opens compact avatar tool manager near the edit button and supports header dragging', async () => {
     const originalInnerWidth = window.innerWidth;
     const originalInnerHeight = window.innerHeight;
@@ -9455,6 +9465,38 @@ describe('compact composer behaviors kept from the design review', () => {
     rows = 2;
     notify(300);
     expect(shell.style.getPropertyValue('--compact-text-h')).toBe('76px');
+  });
+
+  it('scrolls an overflowing draft to its end while typing at the end, and leaves the scroll alone while editing earlier text', () => {
+    // 字多到在里面滚时浏览器只把光标那一行「刚好滚出来」：正在打的那一行贴着下沿、各行不在整行的位置上。
+    // 光标在最末尾时滚到最底（最后一行落在球和圆钮那一行上）；回头改前面的字时不抢滚动位置
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => 296 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 142 });
+
+    fireEvent.change(input, { target: { value: '很长很长的一段话，超过了五行。' } });
+    input.scrollTop = 139;   // 浏览器跟着光标滚到的位置：比最底少一截下内边距
+    fireEvent.change(input, { target: { value: '很长很长的一段话，超过了五行。再打几个字' } });
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(input.scrollTop).toBe(154);
+    expect(input).toHaveAttribute('data-scroll-top');
+    expect(input).not.toHaveAttribute('data-scroll-bottom');
+
+    // 光标挪到前面去改字：滚动位置跟浏览器走
+    input.scrollTop = 40;
+    input.setSelectionRange(3, 3);
+    fireEvent.change(input, { target: { value: '很长很又长的一段话，超过了五行。再打几个字', selectionStart: 4, selectionEnd: 4 } });
+    expect(input.scrollTop).toBe(40);
+    expect(input).toHaveAttribute('data-scroll-bottom');
+
+    // 字不多、不用滚：不动
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => 54 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 54 });
+    input.scrollTop = 0;
+    fireEvent.change(input, { target: { value: '短' } });
+    expect(input.scrollTop).toBe(0);
+    expect(input).not.toHaveAttribute('data-scroll-top');
   });
 
   it('measures which way the attachment row grows when the compact bar mounts with pending images', () => {
