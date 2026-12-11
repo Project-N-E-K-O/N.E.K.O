@@ -87,11 +87,11 @@ function wordPresentation(geometry: WordGeometry, frame: MaterialData['frame']) 
   const scale = frame.width / (bounds?.width || width), left = bounds ? -bounds.x * scale : 0;
   const height = (frame.height - MATERIAL_HEADER_HEIGHT) / scale;
   // Chromium may snap the iframe edges independently on fractional-DPI displays.
-  // Accept a rounded extra CSS pixel only after requesting this exact width
+  // Accept a fractional difference only after requesting this exact width
   // and only when the reported viewport contains the entire paper column.
   const measured = geometry.reportedWidth;
   const snapped = bounds && measured !== undefined && geometry.requestedWidth === width
-    && measured > width && measured <= width + 1 && bounds.x >= 0 && bounds.x + bounds.width <= measured;
+    && Math.abs(measured - width) <= 1 && bounds.x >= 0 && bounds.x + bounds.width <= measured;
   const ready = !!bounds && (measured === undefined || measured === width || snapped);
   let column: WordRegion | undefined;
   if (bounds) {
@@ -140,7 +140,7 @@ function WordContent({ data }: { data: MaterialData }) {
         onSave: () => { if (latest.current.active) latest.current.report(t('saveUnavailable', 'Use Export copy to save the current content. Saving back or Save As is not available here yet.')); },
         onOpen: () => { if (latest.current.active) latest.current.open(); },
         onGesture: active => dispatchCanvasGesture(active && latest.current.active),
-        onRegions: (regions, documentRegion) => { if (current()) onGeometry({ regions, documentRegion, viewportWidth: viewportWidth.current, reportedWidth: frame.current?.clientWidth || undefined, requestedWidth: parseFloat(frame.current?.style.width || '') }); },
+        onRegions: (regions, documentRegion, measuredWidth) => { if (current()) onGeometry({ regions, documentRegion, viewportWidth: viewportWidth.current, reportedWidth: measuredWidth ?? (frame.current?.clientWidth || undefined), requestedWidth: parseFloat(frame.current?.style.width || '') }); },
         onNew: content => {
           return latest.current.create(content);
         },
