@@ -154,7 +154,7 @@ function placeInk() {
       bar.scrollTo({ left: button.offsetLeft - 24, behavior: reducedMotion() ? 'auto' : 'smooth' })
     }
   } else {
-    line.style.transform = `translate(0, ${box.top - outer.top}px)`
+    line.style.transform = `translate(0, ${box.top - outer.top + bar.scrollTop}px)`
     line.style.height = `${box.height}px`
     line.style.width = ''
   }
@@ -188,14 +188,21 @@ function jumpTo(id: string, options: { instant?: boolean } = {}): boolean {
   return true
 }
 
+/** Pressing one of the names here chooses another part; anything else (scrolling over the names
+ * included: it goes on to the page) is the user moving on. */
+function choosing(event: Event) {
+  if (!(event.target instanceof Node) || !nav.value?.contains(event.target)) return false
+  return event.type === 'pointerdown' || (event instanceof KeyboardEvent && (event.key === 'Enter' || event.key === ' '))
+}
+
 function unpin(event: Event) {
-  if (!pinned || (event.target instanceof Node && nav.value?.contains(event.target))) return
+  if (!pinned || choosing(event)) return
   pinned = null
   schedule()
 }
 
 let resized: ResizeObserver | null = null
-const UNPIN = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
+const UNPIN = ['wheel', 'touchmove', 'keydown', 'pointerdown'] as const
 onMounted(() => {
   scroller = root.value?.closest<HTMLElement>('.app-main') ?? (document.scrollingElement as HTMLElement | null)
   ;(scroller === document.scrollingElement ? window : scroller)?.addEventListener('scroll', schedule, { passive: true })
