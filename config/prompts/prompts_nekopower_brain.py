@@ -828,7 +828,8 @@ HOST_RESTART_FAILED_TEXT = {
 # host's own rather than the task agent's report: the task agent's model ran out
 # of quota before the task agent started on it (``quota``) or partway through
 # (``quota_run``), the task agent could not start on it (``start``), or its run
-# stopped on an error (``run``); or, read from that error, the provider refused
+# stopped on an error (``run``), or what it ran in was restarted under it
+# (``hostRestart``); or, read from that error, the provider refused
 # the API key of the task agent's model (``model_key``) or says its account has
 # no quota or balance left (``model_quota``). Those two are for the user to
 # fix: she can tell them what to do. In English, as the host tells a model what
@@ -865,6 +866,10 @@ TASK_AGENT_FAILED_WHY = {
     ),
     "start": "the task agent could not start on it.",
     "run": "the task agent stopped on an error partway through.",
+    "hostRestart": (
+        "what the task agent ran in was restarted, as the user had asked for. Nothing was wrong with the task "
+        "itself. Told to go on, the task agent goes on from where it stopped."
+    ),
     "model_key": (
         "the provider of the task agent's model refused its API key (it may be wrong, expired, or not allowed to "
         "use this model). Nothing was wrong with the task itself. It can be dispatched again once the user "

@@ -278,6 +278,8 @@ class TaskAgentManager(
             dsh=dsh,
             **({"dsh_factory": dsh_runtime_factory} if dsh_runtime_factory is not None else {}),
         )
+        # Told each command line that adds a plugin to dsh which the user said yes to.
+        self._confirm_plugins: Callable[[str], None] | None = dsh.plugin_manager.approve if dsh is not None else None
         self._sessions: dict[str, _Session] = {}
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
@@ -939,14 +941,29 @@ class TaskAgentManager(
         """Return the commissions whose sessions are in a runtime right now."""
         return [session.commission_id for session in self._sessions.values() if session.runtime_name == runtime_name]
 
-    async def stop_dsh(self, then: Any = None) -> bool:
+    def runs_in(self, runtime_name: str) -> list[str]:
+        """Return those of ``sessions_in`` whose session is in a run, or will be without being told anything more."""
+        return [
+            session.commission_id
+            for session in self._sessions.values()
+            if session.runtime_name == runtime_name and not session.idle
+        ]
+
+    @property
+    def dsh_runtime(self) -> Any:
+        """The dsh runtime, if it was created and not ended since."""
+        return self._runtimes.get(RUNTIME_DSH)
+
+    async def stop_dsh(self, then: Any = None, *, clear: Any = None) -> bool:
         """End the dsh runtime and its process, unless a session is in it. Returns whether it is stopped.
 
         For removing dsh or installing it anew: its program cannot be
         replaced while it runs. ``then`` (a coroutine function) does that,
-        and no commission starts dsh until it is done.
+        and no commission starts dsh until it is done. With ``clear`` (one as
+        well, which stops what is at work in dsh) it is ended whoever is in
+        it: their sessions are closed, and go on when they are taken up again.
         """
-        return await self._runtimes.retire_dsh(lambda: bool(self.sessions_in(RUNTIME_DSH)), then)
+        return await self._runtimes.retire_dsh(lambda: bool(self.sessions_in(RUNTIME_DSH)), then, clear=clear)
 
     async def available(self, session: Session | None = None) -> tuple[bool, str]:
         """Return whether a task agent could be started, and if not, why.
@@ -6122,7 +6139,8 @@ class TaskAgentManager(
         task agent was ever at work on it), ``quota_run`` (the same, once
         one was, now or before it was taken up again: part of the work may
         be done), ``start`` (the task agent
-        could not start on it: nothing of it was taken) or ``run`` (its run
+        could not start on it: nothing of it was taken), ``hostRestart``
+        (what it ran in was restarted under it) or ``run`` (its run
         stopped on an error). A ``start`` or ``run`` whose error says the
         provider refused the model's API key, or that its account has no
         quota or balance left, is told as that (``model_key``,
@@ -6817,6 +6835,19 @@ class TaskAgentManager(
         return True
 
     # -- driving ----------------------------------------------------------
+
+    async def interrupt(self, commission_id: str, reason: str) -> None:
+        """Fail a commission that is at work because its runtime is restarted, and let its session go.
+
+        ``reason`` goes on record. As when the process it ran in went away:
+        what was said is kept, and it goes on from there once the user says
+        something to it.
+        """
+        await self._fail(commission_id, reason, said="hostRestart")
+        await self._end_what_it_started(commission_id)
+        session = self._sessions.get(commission_id)
+        if session is not None:
+            await self._close_session(session)
 
     async def abort(self, commission_id: str) -> None:
         """Stop a commission's task agent, and the task agents it started.

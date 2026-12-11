@@ -2638,6 +2638,56 @@ DSH_PNPM_REGISTRIES: tuple[str, ...] = (
 """Where pnpm, and then the plugins, are fetched from: the npm registry, then
 a mirror of it reachable where it is slow. The first that answers is used."""
 
+DSH_OFFICIAL_PLUGINS: tuple[str, ...] = (
+    "@deepseek-ai/dsh-experimental-tool-worktree",
+    "@deepseek-ai/dsh-experimental-session-search",
+    "@deepseek-ai/dsh-experimental-ralph-bundle",
+    "@deepseek-ai/dsh-experimental-terminal-bundle",
+    "@deepseek-ai/dsh-experimental-badge-skill-bundle",
+    "@deepseek-ai/dsh-experimental-session-titles-bundle",
+    "@deepseek-ai/dsh-experimental-voice-input-bundle",
+    "@deepseek-ai/dsh-experimental-cot-translation-bundle",
+    "@deepseek-ai/dsh-experimental-auto-review",
+    "@deepseek-ai/dsh-experimental-inspector-profile",
+    "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+    "@deepseek-ai/dsh-experimental-agent-team-profile",
+    "@deepseek-ai/dsh-experimental-schedule-bundle",
+)
+"""The optional plugins that are inside dsh's own program: switching one on
+fetches nothing. dsh keeps no list of them on the disk; these are the names
+``DSH_VERSION`` resolved when each was tried, so they are tried again when
+that version changes. That a name is here says only that dsh finds it:
+several add nothing to a dsh that serves ACP (pages of dsh's own interface)
+or work against the host (``agent-team`` needs the subagent tools the host
+switches off)."""
+
+DSH_PLUGIN_SECONDS = 900.0
+"""How long adding or removing a dsh plugin may take in all, fetching pnpm
+the first time (some 45 MB) included. Then it is stopped and what it had
+changed is put back."""
+
+DSH_PLUGIN_CHECK_SECONDS = 30.0
+"""How long dsh gets to say which of its plugins it loads
+(``--dump-config``). It takes a fraction of a second; the first start after
+a download reads 270 MB."""
+
+DSH_PLUGIN_LOCK_SECONDS = 10.0
+"""How long the host waits for dsh to let go of the lock of its profile's
+``package.json`` before it gives a change of the plugin list up."""
+
+DSH_PLUGIN_LOGS_KEPT = 5
+"""How many of the logs dsh writes for each plugin operation are kept; it
+never removes one itself."""
+
+DSH_PLUGIN_APPROVAL_SECONDS = 600.0
+"""How long after the user allowed a command that adds a dsh plugin the host
+carries that command out. It asks for it within a second or two, unless the
+commands in front of it on the same line take their time."""
+
+DSH_PLUGIN_OUTPUT_BYTES = 65536
+"""How much of the end of what dsh and pnpm wrote is kept of one plugin
+operation."""
+
 DSH_DOWNLOAD_CONNECT_SECONDS = 15.0
 DSH_DOWNLOAD_READ_SECONDS = 60.0
 """How long one host gets to accept the connection, and to send the next

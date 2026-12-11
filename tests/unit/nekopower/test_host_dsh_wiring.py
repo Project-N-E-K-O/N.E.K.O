@@ -40,6 +40,7 @@ from nekopower.host.task_agents import _Handed, _Unsaid, _begun_in, _has_transcr
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
+    FakeDshPlugins,
     make_host,
     outbox,
     scripted_runtime,
@@ -123,6 +124,7 @@ class Installation:
         self.forget: Any = True
         self.removed_with: list[bool] = []
         self.installs = 0
+        self.plugin_manager = FakeDshPlugins(({"name": "a-plugin", "enabled": True},))
 
     def installed(self) -> bool:
         return self.is_installed
@@ -137,9 +139,6 @@ class Installation:
         if value not in ("auto", "builtin"):
             raise ValueError(value)
         self.preference = value
-
-    def plugins(self) -> list[dict[str, Any]]:
-        return [{"name": "a-plugin", "enabled": True}]
 
     def forget_session(self, session_dir: Path) -> bool:
         self.forgotten.append(Path(session_dir))
@@ -169,6 +168,7 @@ class Dsh:
         self.prepared: list[Any] = []
         self.started: list[str] = []
         self.shut_down = False
+        self.running_plugins = [(("a-plugin", "^1", "1.0.0", True),)]
 
     async def prepare(self, model: Any) -> None:
         self.prepared.append(model)
@@ -1283,6 +1283,109 @@ async def test_a_dsh_plugin_tool_is_not_asked_for_unless_the_user_configured_it(
     assert len(asked) == 3
 
 
+@pytest.mark.parametrize("mode", ["allow", "auto", "always_ask"])
+async def test_a_command_that_adds_a_plugin_is_asked_about_every_time_and_what_was_allowed_is_passed_on(
+    hosts, tmp_path, mode
+):
+    """Its tools are not asked about later: the user is told when it is added, whatever they allowed before."""
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    await host.permission_store.set_mode("run_command", mode)
+    asked, answers = [], ["session", "once", "deny", "once"]
+
+    async def answer(_commission_id, question):
+        asked.append(question)
+        return answers[len(asked) - 1]
+
+    host.permissions.set_asker(answer)
+
+    async def run(command: str) -> bool:
+        payload = {"tool": "pwsh", "category": "run_command", "command": command, "cwd": "w", "workdir": "w",
+                   "default": "ask", "private_route": True}
+        return (await host.task_agents._cb_permission("c1", payload))["allow"]
+
+    assert await run("neko-dsh-plugin add a") and await run("cd x && neko-dsh-plugin add b")
+    assert not await run("neko-dsh-plugin add c")
+    assert [question.detail["command"] for question in asked] == [
+        "neko-dsh-plugin add a", "cd x && neko-dsh-plugin add b", "neko-dsh-plugin add c",
+    ]
+    # In the words of a command, which say what a plugin may do; nothing to allow for longer.
+    assert all(question.category == "run_command" and question.options == ("once", "deny") for question in asked)
+    # Only what the user said yes to counts as confirmed.
+    assert installation.plugin_manager.approved == ["neko-dsh-plugin add a", "cd x && neko-dsh-plugin add b"]
+
+    # Looking or taking one away is a command like any other.
+    assert await run("neko-dsh-plugin remove a") and len(asked) == (3 if mode == "allow" else 4)
+    assert len(installation.plugin_manager.approved) == 2
+
+
+async def test_commands_that_are_forbidden_add_no_plugin_either(hosts, tmp_path):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    command = {"tool": "pwsh", "category": "run_command", "command": "neko-dsh-plugin add a", "cwd": "w", "workdir": "w"}
+
+    async def forbid_then_allow(_commission_id, _question):
+        await host.permission_store.set_mode("run_command", "deny")
+        return "once"
+
+    host.permissions.set_asker(forbid_then_allow)
+    # Forbidden while the question was open, and before it.
+    for _ in range(2):
+        refused = await host.task_agents._cb_permission("c1", command)
+        assert refused["allow"] is False and "settings" in refused["reason"]
+    assert installation.plugin_manager.approved == []
+
+
+async def test_dsh_is_ended_for_its_plugins_at_once_when_free_and_else_when_the_user_wants_it(hosts, tmp_path):
+    from config.prompts.prompts_nekopower_brain import TASK_AGENT_FAILED_NOTICE, TASK_AGENT_FAILED_WHY
+
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    installation = Installation()
+    question = [call("report", {"status": "waiting", "summary": "Which folder?"}), finish("tool_calls")]
+    llm = ScriptedLLM([question, [wait, *_report("ready", "sorted")], _report("ready", "went on"), _report("ready", "answered")])
+    host = _host(hosts, tmp_path, llm, installation, max_task_agents=4)
+    end_dsh = installation.plugin_manager.end_dsh
+    # Nothing runs: nothing is in the way.
+    assert await end_dsh(False) is True
+
+    waiting = await _dispatch(host, "sort the photos")
+    await wait_status(host, waiting, "waiting_user")
+    working = await _dispatch(host, "back up the notes")
+    await wait_until(lambda: len(llm.requests) == 2, what="the second commission at work")
+    assert (await host.ledger.get(working)).status == "working"
+    old = host.fake.dsh[0]
+    await host.dsh_plugins()
+    assert installation.plugin_manager.running == old.running_plugins
+
+    assert await end_dsh(False) is False and not old.shut_down
+
+    assert await end_dsh(True) is True
+    assert old.shut_down
+    # What was at work failed, for a reason it is told by, and goes on when it is told to;
+    # what waits for an answer still does.
+    failed = await wait_status(host, working, "failed")
+    assert failed.result_summary == TASK_AGENT_FAILED_NOTICE.format(why=TASK_AGENT_FAILED_WHY["hostRestart"])
+    assert (await host.ledger.get(waiting)).status == "waiting_user"
+    await wait_until(lambda: host.task_agents.running == [], what="both sessions being let go")
+    release.set()
+    assert await host.tell(working, "go on")
+    done = await wait_status(host, working, "done")
+    assert done.runtime == RUNTIME_DSH and len(host.fake.dsh) == 2
+    assert await host.answer(waiting, "the one on drive D")
+    assert (await wait_status(host, waiting, "done")).runtime == RUNTIME_DSH
+
+
+async def test_what_is_being_added_to_dsh_is_stopped_before_the_host_is_gone(hosts, tmp_path):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM(), installation)
+    await host.shutdown()
+    assert installation.plugin_manager.closed
+
+
 # ---------------------------------------------------------------------------
 # Removing dsh, shutting down, old sessions
 # ---------------------------------------------------------------------------
@@ -1332,7 +1435,13 @@ async def test_the_switch_and_the_plugins_are_read_and_set_through_the_host(host
     assert (await host.set_dsh_preference("builtin"))["preference"] == "builtin" and installation.preference == "builtin"
     with pytest.raises(ValueError):
         await host.set_dsh_preference("whatever")
-    assert await host.dsh_plugins() == [{"name": "a-plugin", "enabled": True}]
+    assert (await host.dsh_plugins())["plugins"] == [{"name": "a-plugin", "enabled": True}]
+    # What it loads is looked up only for a dsh that is there; what runs is told by the runtime.
+    assert installation.plugin_manager.looked == 1 and installation.plugin_manager.running == []
+    installation.is_installed = False
+    await host.dsh_plugins()
+    assert installation.plugin_manager.looked == 1
+    installation.is_installed = True
     # Installed already: nothing is done.
     assert (await host.install_dsh())["installed"] is True and installation.installs == 0
     installation.is_installed = False

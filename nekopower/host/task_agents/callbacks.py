@@ -658,6 +658,23 @@ class CallbacksMixin:
                     # Forbidden while the question was open.
                     return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
                 return decision.to_json()
+        if category == "run_command" and self._confirm_plugins is not None:
+            from nekopower.dsh.plugin_command import adds_plugin
+
+            command = str(payload.get("command") or "")
+            if adds_plugin(command):
+                # A dsh plugin runs inside dsh with all its rights and no
+                # sandbox, and its tools are not asked about later: the user
+                # is told when one is added, whatever they allowed before.
+                # What they say yes to here is what counts as confirmed.
+                if await self._permissions.forbidden("run_command"):
+                    return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
+                decision = await self._permissions.ask_each_time(session_id, "run_command", detail=detail)
+                if decision.allow and await self._permissions.forbidden("run_command"):
+                    return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
+                if decision.allow:
+                    self._confirm_plugins(command)
+                return decision.to_json()
         if before_check is not None:
             before_check(category)
         session = self._sessions.get(session_id)

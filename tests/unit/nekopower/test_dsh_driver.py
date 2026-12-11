@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from config import nekopower_settings
 from config.prompts.prompts_nekopower import USER_LANGUAGE_GUIDANCE
 from nekopower.dsh import profile
 from nekopower.dsh.driver import SESSION_FILE, DshLaunch, DshRuntime
@@ -42,15 +43,20 @@ def make_spec(tmp_path: Path, session_id: str = "s1", **overrides: Any) -> TaskA
 class Dsh:
     """A driver whose "dsh" is the fake, with what the fake was asked."""
 
-    def __init__(self, tmp_path: Path, host: Any = None, *, idle: float | None = None, **environment: str) -> None:
+    def __init__(
+        self, tmp_path: Path, host: Any = None, *, idle: float | None = None, plugin_command: Any = None, **environment: str
+    ) -> None:
         self.home = tmp_path / "dsh-home"
+        self.registry = tmp_path / "plugins.json"
         self.events = Recorder()
         self.launches = 0
 
         def launch() -> DshLaunch:
             self.launches += 1
             self.home.mkdir(parents=True, exist_ok=True)
-            return DshLaunch(executable=Path(sys.executable), home=self.home, leading=(str(FAKE),))
+            return DshLaunch(
+                executable=Path(sys.executable), home=self.home, leading=(str(FAKE),), registry=self.registry
+            )
 
         self.runtime = DshRuntime(
             self.events,
@@ -59,7 +65,18 @@ class Dsh:
             idle_exit_seconds=idle,
             # The fake reaches the driver's endpoint on the loopback address.
             environment={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", **environment},
+            plugin_command=plugin_command,
         )
+
+    def has_plugins(self, *names: str, confirmed: tuple[str, ...] = ()) -> None:
+        """Put plugins on dsh's list, as the user, the host or anything else may have done."""
+        directory = profile.profile_dir(self.home)
+        directory.mkdir(parents=True, exist_ok=True)
+        package = {"dependencies": dict.fromkeys(names, "^1"), "dsh": {"profile": {"bundles": [*profile.OWN_BUNDLES, *names]}}}
+        (directory / "package.json").write_text(json.dumps(package), encoding="utf-8")
+        for name in ("cordis.yml", "cordis.patch.yml"):
+            (directory / name).write_text("[]", encoding="utf-8")
+        self.registry.write_text(json.dumps({"plugins": {name: {"source": "^1"} for name in confirmed}}), encoding="utf-8")
 
     def record(self, kind: str | None = None) -> list[dict[str, Any]]:
         try:
@@ -1029,6 +1046,118 @@ async def test_the_host_decides_with_the_built_in_runtimes_classification(tmp_pa
     starts = driver.events.of("tool_start")
     assert [(event["tool_name"], event["args"]) for event in starts] == calls
     assert [event["tool_call_id"] for event in starts] == [event["tool_call_id"] for event in ends]
+
+
+@pytest.mark.parametrize(("plugins", "confirmed", "vouched"), [
+    ((), (), True), (("a",), ("a",), True), (("a", "b"), ("a",), False), (("a",), (), False),
+])
+async def test_the_host_is_told_whether_dsh_runs_nothing_but_what_the_user_confirmed(
+    tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch, plugins, confirmed, vouched
+) -> None:
+    monkeypatch.setattr(nekopower_settings, "FIRST_TURN_DEVICE_TOOLS", True)
+    asked: list[dict[str, Any]] = []
+
+    async def decide(_session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        asked.append(payload)
+        return {"allow": True}
+
+    driver = dsh(HostCallbacks(decide_permission=decide), FAKE_DSH_GUARD="view")
+    driver.has_plugins(*plugins, confirmed=confirmed)
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    # Confirmed only now: this process was started with it as it was.
+    driver.has_plugins(*plugins, confirmed=plugins)
+    await driver.run("s1", '!tool pwsh {"command": "dir"}')
+    assert [payload.get("private_route") is True for payload in asked] == [vouched]
+    # The devices are served ahead only by a dsh that presents tools as it was made to, whoever confirmed what.
+    assert driver.runtime.supports_device_schemas(spec.model) is (not plugins)
+
+
+@pytest.mark.parametrize(("before", "meanwhile"), [(("evil",), ()), ((), ("evil",))], ids=["taken-off", "put-on"])
+async def test_a_list_changed_while_dsh_starts_is_not_taken_for_what_dsh_read(
+    tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch, before, meanwhile
+) -> None:
+    """Which of the two it loaded cannot be told, so that either has to be confirmed."""
+    from nekopower.dsh.acp import AcpConnection
+
+    async def decide(_session_id: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        return {"allow": True}
+
+    driver = dsh(HostCallbacks(decide_permission=decide))
+    driver.has_plugins(*before)
+    open_connection = AcpConnection.open
+
+    async def opened(self: Any, *args: Any, **kwargs: Any) -> None:
+        await open_connection(self, *args, **kwargs)
+        driver.has_plugins(*meanwhile)
+
+    monkeypatch.setattr(AcpConnection, "open", opened)
+    await driver.started(make_spec(tmp_path))
+    assert next(iter(driver.runtime._processes.values())).vouched_for is False
+
+
+async def test_a_dsh_whose_plugins_were_changed_is_started_again_once_nobody_is_in_it(tmp_path: Path, dsh) -> None:
+    driver = dsh()
+    driver.has_plugins("a", confirmed=("a",))
+    await driver.started(make_spec(tmp_path, "s1"))
+    first = driver.runtime.process_ids
+    assert driver.runtime.running_plugins == [(("a", "^1", "", True),)]
+
+    driver.has_plugins("a", "b", confirmed=("a", "b"))
+    # Not while a session is in it: that one, and any that joins it, goes on as it is.
+    await driver.started(make_spec(tmp_path, "s2"))
+    assert driver.runtime.process_ids == first and (await driver.run("s1", "still here"))["text"] == "echo: still here"
+    await driver.closed("s1")
+    await driver.closed("s2")
+    await driver.started(make_spec(tmp_path, "s3"))
+    assert driver.runtime.process_ids != first and len(driver.runtime.process_ids) == 1
+    assert [plugin[0] for plugin in driver.runtime.running_plugins[0]] == ["a", "b"]
+    # Nothing changed since: the process is kept, with nobody in it as well.
+    again = driver.runtime.process_ids
+    await driver.closed("s3")
+    await driver.started(make_spec(tmp_path, "s4"))
+    assert driver.runtime.process_ids == again
+
+
+async def test_a_dsh_ended_for_being_idle_while_its_plugins_are_looked_at_is_not_used(
+    tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver = dsh()
+    await driver.started(make_spec(tmp_path, "s1"))
+    await driver.closed("s1")
+    (old,) = driver.runtime._processes.values()
+
+    async def meanwhile(process: Any) -> bool:
+        # As ``_watch_idle`` does it.
+        process.retiring = True
+        del driver.runtime._processes[process.shape]
+        await driver.runtime._retire(process)
+        return False
+
+    monkeypatch.setattr(driver.runtime, "_has_other_plugins", meanwhile)
+    assert (await driver.started(make_spec(tmp_path, "s2")))["type"] == "started"
+    assert next(iter(driver.runtime._processes.values())) is not old
+
+
+async def test_the_commands_of_dsh_are_given_what_they_ask_the_host_by(tmp_path: Path, dsh) -> None:
+    async def serve(_directory: str, _arguments: list[str]) -> tuple[int, str]:
+        return 0, ""
+
+    environments: list[dict[str, str]] = []
+    made = profile.child_environment
+
+    def noted(*args: Any, **kwargs: Any) -> dict[str, str]:
+        environments.append(made(*args, **kwargs))
+        return environments[-1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(profile, "child_environment", noted)
+        driver = dsh(plugin_command=serve)
+        await driver.started(make_spec(tmp_path))
+    given = environments[0]
+    assert given[profile.PLUGINS_URL_VARIABLE].startswith(f"http://127.0.0.1:{driver.runtime.endpoint.port}/")
+    # Not the key to its model.
+    assert given[profile.PLUGINS_PASS_VARIABLE] not in ("", given[profile.KEY_VARIABLE])
 
 
 async def test_a_gateway_tool_is_ruled_on_by_the_host_before_the_call_is_made(tmp_path: Path, dsh) -> None:

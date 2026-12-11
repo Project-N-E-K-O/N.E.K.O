@@ -14,35 +14,26 @@
 
 """The command a task agent on dsh adds dsh plugins with: ``neko-dsh-plugin``.
 
-``dsh plugin --profile <name> <pnpm arguments>`` hands its arguments to a
-``pnpm`` it looks for on the PATH, and most computers have none (nor the
-Node.js the usual pnpm needs). A task agent could not use it as it is
-either: dsh takes every ``DSH_`` variable out of the environment of the
-commands it runs, so a ``dsh plugin`` run from a session would add to the
-user's own ``~/.dsh``, not to the dsh of the data root.
+A task agent could not use ``dsh plugin`` itself: dsh takes every ``DSH_``
+variable out of the environment of the commands it runs, so one run from a
+session would add to the user's own ``~/.dsh``, not to the dsh of the data
+root; it needs a ``pnpm``, which most computers have not; and a plugin added
+past the host counts as one nobody confirmed, over which commissions in dsh
+lose their commands (``profile.has_only_confirmed_plugins``).
 
-So the host writes a small script, rewritten each time it starts dsh, into
-a directory it puts in front of the PATH of the dsh process (and so of the
-commands dsh runs). The script
-
-* fetches pnpm the first time: the build that needs no Node.js
-  (``DSH_PNPM_PACKAGES``), from the first registry of
-  ``DSH_PNPM_REGISTRIES`` that answers, each file checked against its size
-  and SHA-256 and deleted when it differs, and unpacked to
-  ``<dsh root>/pnpm/<version>/``;
-* runs ``dsh plugin --profile acp`` with that pnpm, with dsh's directories
-  set to the data root's, with pnpm's store, cache and state below
-  ``<dsh root>/pnpm/`` (nothing in the user's own directories), and with the
-  registry that answered.
+So the host writes a small script, when it starts dsh, into a directory it
+puts in front of the PATH of the dsh process (and so of the commands dsh
+runs). The script hands its arguments to the host and prints the answer
+(``parse_request``, ``render_answer``); the host does the work, the same way
+as for the console (``plugins.DshPlugins.serve_command``).
 
 What the user is told before a plugin is added, and why, is in
 ``config/prompts/prompts_nekopower_dsh.py`` and in the permission question
 (``nekopower.host.reports``): a plugin runs inside the dsh process, with
-everything that process may do, and without a sandbox. A plugin is loaded
-when a dsh process starts, so one added now is there from the next one on.
-
-All of it is below the dsh root, which an uninstall removes
-(``DshInstallation.uninstall``).
+everything that process may do, and without a sandbox. That question is asked
+about every command line that may add one, whatever was allowed before
+(``nekopower.host.task_agents.callbacks``), and the host carries out only
+what was in a line the user said yes to (``adding_calls``).
 """
 
 from __future__ import annotations
@@ -50,7 +41,6 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-from collections.abc import Mapping
 from pathlib import Path
 
 COMMAND = "neko-dsh-plugin"
@@ -59,14 +49,13 @@ BIN_DIR = "bin"
 # there before the ``.cmd`` of the same name, under the execution policy the
 # ``.cmd`` steps around (by default one that runs no script at all).
 SCRIPT_DIR = "lib"
-PNPM_DIR = "pnpm"
-# Below ``PNPM_DIR``: the registry that last delivered (pnpm, or a plugin).
-REGISTRY_FILE = "registry.txt"
 
-# What pnpm (and dsh) do without fetching anything: no registry is asked first, and none is
-# tried after another.
+# What only looks at the plugins dsh has; the host answers it itself.
+LISTING_COMMANDS = ("list", "ls")
+# What pnpm (and dsh) do without fetching anything.
 LOCAL_COMMANDS = (
-    "list", "ls", "remove", "rm", "uninstall", "un", "why", "allow-version", "revoke-version", "version-exemptions",
+    *LISTING_COMMANDS,
+    "remove", "rm", "uninstall", "un", "why", "allow-version", "revoke-version", "version-exemptions",
 )
 # Of those, the ones that bring no plugin in. Not ``allow-version``: it lets dsh load a
 # plugin version it would refuse.
@@ -79,20 +68,20 @@ HARMLESS_COMMANDS = tuple(command for command in LOCAL_COMMANDS if command != "a
 # recognizes the same (``components/power/ask.ts``).
 # The word is looked for on the same line only: a command on the next one is no argument.
 _CALL = re.compile(rf"{COMMAND}(?:\.cmd)?['\"]?(?:[ \t]+['\"]?([^\s'\"]*))?", re.IGNORECASE)
+# A call, and each word behind it up to what ends it for a shell; a quoted part may stand anywhere in a word.
+_NAMED = re.compile(rf"{COMMAND}(?:\.cmd)?['\"]?", re.IGNORECASE)
+_WORD = re.compile(r"""[ \t]+((?:'[^'\r\n]*'|"[^"\r\n]*"|[^\s'";&|<>()])+)""")
 
 _HEADER = (
-    "Written by N.E.K.O each time it starts dsh; a change made here is lost.",
+    "Written by N.E.K.O when it starts dsh; a change made here is lost.",
     "Adds, removes and lists the plugins of N.E.K.O's dsh: neko-dsh-plugin add <package>.",
-    "pnpm, which dsh hands this to, is fetched the first time and checked against its SHA-256.",
+    "It hands its arguments to N.E.K.O, which does the work, and prints what came of it.",
 )
+_OUTSIDE = "this only works in a session of N.E.K.O's dsh; elsewhere, use the page about the runtime in N.E.K.O."
 
 
 def bin_dir(root: Path) -> Path:
     return root / BIN_DIR
-
-
-def pnpm_root(root: Path) -> Path:
-    return root / PNPM_DIR
 
 
 def adds_plugin(command: str) -> bool:
@@ -100,237 +89,66 @@ def adds_plugin(command: str) -> bool:
     return any((call.group(1) or "").lower() not in HARMLESS_COMMANDS for call in _CALL.finditer(command or ""))
 
 
-def written_for(directory: Path, executable: Path) -> bool:
-    """Blocking: whether ``directory`` holds a ``neko-dsh-plugin`` that runs ``executable``."""
-    try:
-        texts = [
-            path.read_text(encoding="utf-8-sig")
-            for path in directory.rglob(f"{COMMAND}*")
-            if path.is_file() and not path.name.endswith(".tmp")
-        ]
-    except (OSError, ValueError):
-        return False
-    return any(_ps(executable) in text or _sh(executable) in text for text in texts)
+def adding_calls(command: str) -> list[tuple[str, ...]]:
+    """Return the arguments of each call in a command line that may add a dsh plugin, without their quotes.
+
+    As they stand there. One the shell makes up when it runs the line (a
+    variable, a loop) is returned as it is written, which is not what the
+    script will send: the user was not shown what it stands for.
+    """
+    calls = []
+    for call in _NAMED.finditer(command or ""):
+        words, at = [], call.end()
+        while (word := _WORD.match(command, at)) is not None:
+            words.append(re.sub(r"'([^']*)'|\"([^\"]*)\"", lambda part: part[1] if part[1] is not None else part[2], word[1]))
+            at = word.end()
+        if (words[0] if words else "").lower() not in HARMLESS_COMMANDS:
+            calls.append(tuple(words))
+    return calls
 
 
-def _pnpm_environment(root: Path) -> dict[str, str]:
-    base = pnpm_root(root)
-    return {
-        "pnpm_config_store_dir": str(base / "store"),
-        "pnpm_config_cache_dir": str(base / "cache"),
-        "pnpm_config_state_dir": str(base / "state"),
-        "pnpm_config_update_notifier": "false",
-    }
-
-
-def _files(tag: str) -> list[dict[str, str | int]] | None:
-    from config.nekopower_settings import DSH_PNPM_PACKAGES
-
-    platform = DSH_PNPM_PACKAGES.get(tag)
-    return [DSH_PNPM_PACKAGES["main"], platform] if platform is not None else None
-
-
-def _download_mb(files: list[dict[str, str | int]] | None) -> int:
-    return round(sum(int(item["size"]) for item in files or []) / 1_000_000)
-
-
-def _ps(value: object) -> str:
-    """A PowerShell single-quoted string literal."""
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-def _sh(value: object) -> str:
-    """A POSIX shell single-quoted string literal."""
-    return "'" + str(value).replace("'", "'\\''") + "'"
-
-
-def render_powershell(*, root: Path, executable: Path, leading: tuple[str, ...], profile: str,
-                      environment: Mapping[str, str], tag: str) -> str:
+def render_powershell() -> str:
     """Return the PowerShell script behind ``neko-dsh-plugin.cmd``."""
-    from config.nekopower_settings import DSH_PNPM_REGISTRIES, DSH_PNPM_VERSION
+    from nekopower.dsh.profile import PLUGINS_PASS_VARIABLE, PLUGINS_URL_VARIABLE
 
-    files = _files(tag)
-    setting = {**environment, **_pnpm_environment(root)}
-    lines = [*(f"# {line}" for line in _HEADER), ""]
-    lines += [
-        "$ErrorActionPreference = 'Stop'",
-        "$ProgressPreference = 'SilentlyContinue'",
-        (
-            "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor "
-            "[Net.SecurityProtocolType]::Tls12"
-        ),
-        f"$Dsh = {_ps(executable)}",
-        f"$Leading = @({', '.join(_ps(item) for item in leading)})",
-        f"$PnpmDir = {_ps(pnpm_root(root) / DSH_PNPM_VERSION)}",
-        f"$Remembered = {_ps(pnpm_root(root) / REGISTRY_FILE)}",
-        f"$Registries = @({', '.join(_ps(item) for item in DSH_PNPM_REGISTRIES)})",
-        "$Files = @(",
-        ",\n".join(
-            f"  @{{ Name = {_ps(item['name'])}; File = {_ps(item['file'])}; Size = {int(item['size'])}; "
-            f"Sha256 = {_ps(item['sha256'])} }}"
-            for item in files or []
-        ),
-        ")",
-        "",
-        "function Say($text) { [Console]::Error.WriteLine(\"neko-dsh-plugin: $text\") }",
-        "",
-        "function Find-Registry {",
-        "  foreach ($registry in $Registries) {",
-        (
-            "    try { Invoke-WebRequest -Uri \"$registry/-/ping\" -UseBasicParsing -TimeoutSec 15 | Out-Null; "
-            "return $registry } catch { }"
-        ),
-        "  }",
-        "  return $null",
-        "}",
-        "",
-        # Not Get-FileHash: in Windows PowerShell it is a script function of Microsoft.PowerShell.Utility,
-        # missing when PowerShell 7 started this one and its PSModulePath put 7's module of that name first.
-        # The system's own implementation: SHA256Managed, which SHA256.Create() gives, is refused
-        # where Windows is set to FIPS-only algorithms.
-        "function Get-Sha256($path) {",
-        "  $stream = $null; $sha = $null",
-        "  try {",
-        "    $stream = [IO.File]::OpenRead($path)",
-        "    $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider",
-        "    return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()",
-        "  } finally {",
-        "    if ($sha) { $sha.Dispose() }",
-        "    if ($stream) { $stream.Dispose() }",
-        "  }",
-        "}",
-        "",
-        "# Fetch one file from the first registry that delivers it whole, and return that registry;",
-        "# never keep a file that differs.",
-        "function Get-Checked($first, $item, $target) {",
-        "  foreach ($registry in @($first) + $Registries) {",
-        "    try {",
-        (
-            "      Invoke-WebRequest -Uri \"$registry/$($item.Name)/-/$($item.File)\" -OutFile $target "
-            "-UseBasicParsing -TimeoutSec 600"
-        ),
-        "      $hash = Get-Sha256 $target",
-        "      if ((Get-Item -LiteralPath $target).Length -eq $item.Size -and $hash -eq $item.Sha256) {",
-        "        return $registry",
-        "      }",
-        "      Say \"$($item.File) from $registry is not the file expected; not used\"",
-        "    } catch { Say \"$($item.File) could not be fetched or checked from ${registry}: $($_.Exception.Message)\" }",
-        "    Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue",
-        "  }",
-        "  throw \"pnpm could not be fetched\"",
-        "}",
-        "",
-        # pnpm keeps the registry its packages came from and holds a later command that names
-        # another to it: a local one is given the registry that last delivered, without asking it.
-        "function Read-Registry {",
-        "  try {",
-        "    $kept = (Get-Content -LiteralPath $Remembered -Raw -ErrorAction Stop).Trim()",
-        "    if ($Registries -contains $kept) { return $kept }",
-        "  } catch { }",
-        "  return $null",
-        "}",
-        "",
-        "function Save-Registry($registry) {",
-        # Written aside and renamed: a run reading it meanwhile never finds it half written.
-        "  try {",
-        "    [IO.File]::WriteAllText(\"$Remembered.$PID\", $registry)",
-        "    Move-Item -LiteralPath \"$Remembered.$PID\" -Destination $Remembered -Force",
-        "  } catch { Remove-Item -LiteralPath \"$Remembered.$PID\" -Force -ErrorAction SilentlyContinue }",
-        "}",
-        "",
-        "function Expand-Package($archive, $target) {",
-        "  & (Join-Path $env:SystemRoot 'System32\\tar.exe') -xzf $archive -C $target --strip-components 1",
-        "  if ($LASTEXITCODE -ne 0) { throw \"$archive could not be unpacked\" }",
-        "}",
-        "",
-        "# Returns the registry the larger file came from: it is the one that delivers here.",
-        "function Install-Pnpm($registry) {",
-        # What a run that was killed outright left half made, its process being gone.
-        "  foreach ($left in @(Get-ChildItem -Path \"$PnpmDir.partial-*\" -Directory -ErrorAction SilentlyContinue)) {",
-        "    $owner = $left.Name.Substring($left.Name.LastIndexOf('-') + 1)",
-        "    if ($owner -match '^[0-9]+$' -and -not (Get-Process -Id ([int]$owner) -ErrorAction SilentlyContinue)) {",
-        "      Remove-Item -LiteralPath $left.FullName -Recurse -Force -ErrorAction SilentlyContinue",
-        "    }",
-        "  }",
-        "  $staging = \"$PnpmDir.partial-$PID\"",
-        "  Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue",
-        "  try {",
-        "    New-Item -ItemType Directory -Force -Path \"$staging\\program\", \"$staging\\platform\" | Out-Null",
-        "    $null = Get-Checked $registry $Files[0] \"$staging\\main.tgz\"",
-        "    $source = Get-Checked $registry $Files[1] \"$staging\\platform.tgz\"",
-        "    Expand-Package \"$staging\\main.tgz\" \"$staging\\program\"",
-        "    Expand-Package \"$staging\\platform.tgz\" \"$staging\\platform\"",
-        "    Copy-Item -LiteralPath \"$staging\\platform\\pnpm.exe\" -Destination \"$staging\\program\\pnpm.exe\"",
-        # A directory left without its program (taken away by a virus scanner, say) is moved
-        # aside in one step, a rename, and goes with the staging; never removed where another
-        # run may just have put a whole one. That one, put there meanwhile, is kept.
-        "    if ((Test-Path -LiteralPath $PnpmDir) -and -not (Test-Path -LiteralPath (Join-Path $PnpmDir 'pnpm.exe'))) {",
-        "      try { Move-Item -LiteralPath $PnpmDir -Destination \"$staging\\broken\" -ErrorAction Stop } catch { }",
-        "    }",
-        "    if (-not (Test-Path -LiteralPath $PnpmDir)) {",
-        "      try { Move-Item -LiteralPath \"$staging\\program\" -Destination $PnpmDir -ErrorAction Stop } catch { }",
-        "    }",
-        "    if (-not (Test-Path -LiteralPath (Join-Path $PnpmDir 'pnpm.exe'))) { throw 'pnpm could not be put in place' }",
-        "  } finally {",
-        "    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue",
-        "  }",
-        "  return $source",
-        "}",
-        "",
-        "try {",
-    ]
-    if files is None:
-        lines += [
-            "  Say 'pnpm is not built for this computer, so dsh plugins cannot be added here.'",
+    return "\n".join(
+        [
+            *(f"# {line}" for line in _HEADER),
+            "",
+            "$ErrorActionPreference = 'Stop'",
+            "function Say($text) { [Console]::Error.WriteLine(\"neko-dsh-plugin: $text\") }",
+            f"if (-not $env:{PLUGINS_URL_VARIABLE} -or -not $env:{PLUGINS_PASS_VARIABLE}) {{",
+            f"  Say '{_OUTSIDE.replace(chr(39), chr(39) * 2)}'",
             "  exit 1",
+            "}",
+            "try {",
+            "  try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }",
+            f"  $request = [Net.WebRequest]::Create($env:{PLUGINS_URL_VARIABLE})",
+            "  $request.Method = 'POST'",
+            "  $request.ContentType = 'text/plain; charset=utf-8'",
+            "  $request.Headers.Add('Authorization', \"Bearer $($env:" + PLUGINS_PASS_VARIABLE + ")\")",
+            # The address is this computer's own: no proxy is asked, and fetching a plugin may take its time.
+            "  $request.Proxy = $null",
+            "  $request.Timeout = -1",
+            "  $request.ReadWriteTimeout = -1",
+            "  $lines = @((Get-Location -PSProvider FileSystem).ProviderPath) + @($args)",
+            "  $body = (New-Object Text.UTF8Encoding $false).GetBytes($lines -join \"`n\")",
+            "  $stream = $request.GetRequestStream()",
+            "  $stream.Write($body, 0, $body.Length)",
+            "  $stream.Close()",
+            "  $reader = New-Object IO.StreamReader ($request.GetResponse().GetResponseStream()), ([Text.Encoding]::UTF8)",
+            "  $answer = $reader.ReadToEnd().Split([char[]]\"`n\", 2)",
+            "  $reader.Close()",
+            "  $code = [int]$answer[0]",
+            "} catch {",
+            "  Say \"N.E.K.O did not answer: $($_.Exception.Message)\"",
+            "  exit 1",
+            "}",
+            "if ($answer.Count -gt 1 -and $answer[1]) { [Console]::Out.WriteLine($answer[1]) }",
+            "exit $code",
+            "",
         ]
-    else:
-        lines += [
-            f"  $Local = @({', '.join(_ps(item) for item in LOCAL_COMMANDS)})",
-            "  $offline = $args.Count -gt 0 -and $Local -contains $args[0]",
-            "  $ready = Test-Path -LiteralPath (Join-Path $PnpmDir 'pnpm.exe')",
-            "  if ($ready -and $offline) { $registry = Read-Registry } else { $registry = Find-Registry }",
-            "  if (-not $ready) {",
-            "    if (-not $registry) { Say 'no package registry answered, so pnpm could not be fetched.'; exit 1 }",
-            f"    Say 'fetching pnpm {DSH_PNPM_VERSION} (about {_download_mb(files)} MB), this once.'",
-            "    $registry = Install-Pnpm $registry",
-            "    Save-Registry $registry",
-            "  }",
-            "  $env:PATH = \"$PnpmDir;$env:PATH\"",
-            *(f"  $env:{name} = {_ps(value)}" for name, value in setting.items()),
-            # The registry that answered first, then those after it in the list, for a command that
-            # fetches: one that answers can still fail to deliver.
-            "  $tries = @($null)",
-            "  if ($registry) {",
-            "    $tries = @($registry)",
-            "    if (-not $offline) { $tries += @($Registries | Select-Object -Skip ([Array]::IndexOf($Registries, $registry) + 1)) }",
-            "  }",
-        ]
-    lines += [
-        "} catch {",
-        "  Say $_.Exception.Message",
-        "  exit 1",
-        "}",
-        # A dsh that is not there sets no exit code, which would read as success.
-        "if (-not (Test-Path -LiteralPath $Dsh)) { Say \"dsh is not at $Dsh; it is written there again when dsh starts.\"; exit 1 }",
-        "$ErrorActionPreference = 'Continue'",
-        "$code = 1",
-        "for ($i = 0; $i -lt $tries.Count; $i++) {",
-        "  if ($tries[$i]) { $env:pnpm_config_registry = \"$($tries[$i])/\" }",
-        # The global one, which running dsh sets, however this script comes to be run.
-        "  $global:LASTEXITCODE = 1",
-        f"  & $Dsh @Leading plugin --profile {_ps(profile)} @args",
-        "  $code = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE }",
-        "  if ($code -eq 0) {",
-        "    if ($tries[$i] -and -not $offline) { Save-Registry $tries[$i] }",
-        "    break",
-        "  }",
-        "  if ($i + 1 -lt $tries.Count) { Say \"trying again with $($tries[$i + 1])\" }",
-        "}",
-        "exit $code",
-        "",
-    ]
-    return "\n".join(lines)
+    )
 
 
 def render_cmd() -> str:
@@ -343,229 +161,90 @@ def render_cmd() -> str:
     )
 
 
-def render_sh(*, root: Path, executable: Path, leading: tuple[str, ...], profile: str,
-              environment: Mapping[str, str], tag: str) -> str:
+def render_sh() -> str:
     """Return ``neko-dsh-plugin`` for macOS and Linux."""
-    from config.nekopower_settings import DSH_PNPM_REGISTRIES, DSH_PNPM_VERSION
+    from nekopower.dsh.profile import PLUGINS_PASS_VARIABLE, PLUGINS_URL_VARIABLE
 
-    files = _files(tag)
-    setting = {**environment, **_pnpm_environment(root)}
-    lines = ["#!/bin/sh", *(f"# {line}" for line in _HEADER), "set -u"]
-    lines += [
-        f"DSH={_sh(executable)}",
-        f"PNPM_DIR={_sh(pnpm_root(root) / DSH_PNPM_VERSION)}",
-        f"REMEMBERED={_sh(pnpm_root(root) / REGISTRY_FILE)}",
-        f"REGISTRIES={_sh(' '.join(DSH_PNPM_REGISTRIES))}",
-        "",
-        "say() { printf 'neko-dsh-plugin: %s\\n' \"$*\" >&2; }",
-    ]
-    if files is None:
-        lines += [
-            "say 'pnpm is not built for this computer, so dsh plugins cannot be added here.'",
-            "exit 1",
+    return "\n".join(
+        [
+            "#!/bin/sh",
+            *(f"# {line}" for line in _HEADER),
+            "set -u",
+            "say() { printf 'neko-dsh-plugin: %s\\n' \"$*\" >&2; }",
+            f"url=${{{PLUGINS_URL_VARIABLE}:-}}",
+            f"pass=${{{PLUGINS_PASS_VARIABLE}:-}}",
+            "if [ -z \"$url\" ] || [ -z \"$pass\" ]; then",
+            f"  say '{_OUTSIDE.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'",
+            "  exit 1",
+            "fi",
+            "body=$(pwd; [ \"$#\" = 0 ] || printf '%s\\n' \"$@\")",
+            # The address is this computer's own: no proxy is asked, and fetching a plugin may take its time.
+            "ask() {",
+            "  if command -v curl >/dev/null 2>&1; then",
+            "    exec curl -fsS --noproxy '*' -H \"Authorization: Bearer $pass\" "
+            "-H 'Content-Type: text/plain; charset=utf-8' --data-binary \"$body\" \"$url\"",
+            "  elif command -v wget >/dev/null 2>&1; then",
+            "    exec wget -q -O - --no-proxy --tries=1 --timeout=0 --header=\"Authorization: Bearer $pass\" "
+            "--header='Content-Type: text/plain; charset=utf-8' --post-data=\"$body\" \"$url\"",
+            "  fi",
+            "  say 'neither curl nor wget is there to reach N.E.K.O with.'",
+            "  exit 1",
+            "}",
+            "answer=$(mktemp) || exit 1",
+            # A child, waited for: a signal to this script is acted on at once and ends the request,
+            # by which N.E.K.O knows that the command was given up, and stops.
+            "ask > \"$answer\" &",
+            "child=$!",
+            "stop() { kill \"$child\" 2>/dev/null; rm -f \"$answer\"; exit \"$1\"; }",
+            "trap 'stop 143' TERM; trap 'stop 130' INT; trap 'stop 129' HUP",
+            "if ! wait \"$child\"; then say 'N.E.K.O did not answer.'; stop 1; fi",
+            "code=$(sed -n 1p \"$answer\")",
+            "sed 1d \"$answer\"",
+            "rm -f \"$answer\"",
+            "case $code in ''|*[!0-9]*) exit 1 ;; esac",
+            "exit \"$code\"",
             "",
         ]
-        return "\n".join(lines)
-    main, platform = files
-    lines += [
-        "",
-        # Run as a child, waited for: a signal to this script is acted on at once (``stop`` ends
-        # the download), not when the download is over.
-        "fetch() {",
-        "  hold",
-        "  if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 15 --max-time 600 -o \"$2\" \"$1\" &",
-        "  elif command -v wget >/dev/null 2>&1; then wget -q --tries=2 --timeout=60 -O \"$2\" \"$1\" &",
-        "  else release; return 1; fi",
-        "  child=$!",
-        "  release",
-        "  wait \"$child\"; fetched=$?",
-        "  child=''",
-        "  return $fetched",
-        "}",
-        "",
-        "# Read from standard input: given a name with a backslash, sha256sum puts one before the digest.",
-        "digest() {",
-        "  if command -v sha256sum >/dev/null 2>&1; then sha256sum < \"$1\" | cut -d ' ' -f 1",
-        "  else shasum -a 256 < \"$1\" | cut -d ' ' -f 1; fi",
-        "}",
-        "",
-        # sh has no local variables: the loops' are named apart from ``registry`` below.
-        "probe() {",
-        "  if command -v curl >/dev/null 2>&1; then curl -fsS --connect-timeout 10 --max-time 15 -o /dev/null \"$1\"",
-        "  elif command -v wget >/dev/null 2>&1; then wget -q --tries=1 --timeout=15 -O /dev/null \"$1\"",
-        "  else return 1; fi",
-        "}",
-        "",
-        "find_registry() {",
-        "  for candidate in $REGISTRIES; do",
-        "    if probe \"$candidate/-/ping\" 2>/dev/null; then echo \"$candidate\"; return 0; fi",
-        "  done",
-        "  return 1",
-        "}",
-        "",
-        # pnpm keeps the registry its packages came from and holds a later command that names
-        # another to it: a local one is given the registry that last delivered, without asking it.
-        "read_registry() {",
-        "  [ -f \"$REMEMBERED\" ] || return 1",
-        "  kept=$(cat \"$REMEMBERED\")",
-        "  for candidate in $REGISTRIES; do",
-        "    if [ \"$candidate\" = \"$kept\" ]; then echo \"$kept\"; return 0; fi",
-        "  done",
-        "  return 1",
-        "}",
-        "",
-        # Written aside and renamed: a run reading it meanwhile never finds it half written.
-        "save_registry() {",
-        "  if printf '%s' \"$1\" > \"$REMEMBERED.$$\" 2>/dev/null; then mv -f \"$REMEMBERED.$$\" \"$REMEMBERED\" 2>/dev/null; fi",
-        "  rm -f \"$REMEMBERED.$$\" 2>/dev/null || true",
-        "}",
-        "",
-        "# Fetch one file from the first registry that delivers it whole, which is left in",
-        "# ``delivered``; never keep a file that differs.",
-        "get_checked() {  # first name file size sha256 target",
-        "  for source in \"$1\" $REGISTRIES; do",
-        (
-            "    if fetch \"$source/$2/-/$3\" \"$6\" && [ \"$(wc -c < \"$6\" | tr -d ' ')\" = \"$4\" ] "
-            "&& [ \"$(digest \"$6\")\" = \"$5\" ]; then delivered=$source; return 0; fi"
-        ),
-        "    say \"$3 could not be fetched whole from $source\"",
-        "    rm -f \"$6\"",
-        "  done",
-        "  return 1",
-        "}",
-        "",
-        "install_pnpm() {",
-        # What a run that was killed outright left half made, its process being gone.
-        "  for left in \"$PNPM_DIR\".partial-*; do",
-        "    [ -d \"$left\" ] || continue",
-        "    if ! kill -0 \"${left##*.partial-}\" 2>/dev/null; then rm -rf \"$left\"; fi",
-        "  done",
-        "  staging=\"$PNPM_DIR.partial-$$\"",
-        "  rm -rf \"$staging\"",
-        "  if mkdir -p \"$staging/program\" \"$staging/platform\" \\",
-        f"    && get_checked \"$1\" {_sh(main['name'])} {_sh(main['file'])} {int(main['size'])} "
-        f"{_sh(main['sha256'])} \"$staging/main.tgz\" \\",
-        f"    && get_checked \"$1\" {_sh(platform['name'])} {_sh(platform['file'])} {int(platform['size'])} "
-        f"{_sh(platform['sha256'])} \"$staging/platform.tgz\" \\",
-        # No name reaches tar: GNU tar takes one with a colon for a remote host's file.
-        "    && (cd \"$staging/program\" && tar -xzf - --strip-components 1) < \"$staging/main.tgz\" \\",
-        "    && (cd \"$staging/platform\" && tar -xzf - --strip-components 1) < \"$staging/platform.tgz\" \\",
-        "    && cp \"$staging/platform/pnpm\" \"$staging/program/pnpm\" && chmod +x \"$staging/program/pnpm\"; then",
-        # A directory left without its program (taken away by a virus scanner, say) is moved
-        # aside in one step, a rename, and goes with the staging; never removed where another
-        # run may just have put a whole one.
-        "    if [ -e \"$PNPM_DIR\" ] && [ ! -f \"$PNPM_DIR/pnpm\" ]; then mv \"$PNPM_DIR\" \"$staging/broken\" 2>/dev/null; fi",
-        "    # Another run may put it there meanwhile: then that one is kept, and should mv have",
-        "    # moved this one into it, that is taken back out.",
-        "    [ -e \"$PNPM_DIR\" ] || mv \"$staging/program\" \"$PNPM_DIR\"",
-        "    rm -rf \"$PNPM_DIR/program\"",
-        "  fi",
-        "  rm -rf \"$staging\"",
-        "  staging=''",
-        "  [ -f \"$PNPM_DIR/pnpm\" ]",
-        "}",
-        "",
-        # Set before anything is fetched: a signal that ends this script also removes what a
-        # download left half done, and hands itself on to dsh while dsh runs, so that neither dsh
-        # nor its pnpm is left running when the command is given up.
-        "child=''",
-        "staging=''",
-        "stop() {",
-        # Waited for, so that it is gone before what it was writing is removed and this exits.
-        "  if [ -n \"$child\" ]; then kill \"$child\" 2>/dev/null; wait \"$child\" 2>/dev/null; fi",
-        "  if [ -n \"$staging\" ]; then rm -rf \"$staging\"; fi",
-        "  exit \"$1\"",
-        "}",
-        # Between starting a child and knowing its process, a signal is only noted, and acted on
-        # once ``child`` names it: otherwise ``stop`` could miss a child just started.
-        "noted=''",
-        "hold() { noted=''; trap 'noted=143' TERM; trap 'noted=130' INT; trap 'noted=129' HUP; }",
-        "release() {",
-        "  trap 'stop 143' TERM; trap 'stop 130' INT; trap 'stop 129' HUP",
-        "  if [ -n \"$noted\" ]; then stop \"$noted\"; fi",
-        "}",
-        "release",
-        "",
-        "first=$(printf '%s' \"${1:-}\" | tr '[:upper:]' '[:lower:]')",
-        f"case \"$first\" in {'|'.join(LOCAL_COMMANDS)}) offline=1 ;; *) offline=0 ;; esac",
-        "registry=''",
-        "if [ -f \"$PNPM_DIR/pnpm\" ] && [ \"$offline\" = 1 ]; then registry=$(read_registry) || registry=''",
-        "else registry=$(find_registry) || registry=''; fi",
-        "if [ ! -f \"$PNPM_DIR/pnpm\" ]; then",
-        "  if [ -z \"$registry\" ]; then say 'no package registry answered, so pnpm could not be fetched.'; exit 1; fi",
-        f"  say 'fetching pnpm {DSH_PNPM_VERSION} (about {_download_mb(files)} MB), this once.'",
-        "  delivered=$registry",
-        "  install_pnpm \"$registry\" || { say 'pnpm could not be fetched'; exit 1; }",
-        "  registry=$delivered",
-        "  save_registry \"$registry\"",
-        "fi",
-        "PATH=\"$PNPM_DIR:$PATH\"; export PATH",
-        *(f"{name}={_sh(value)}; export {name}" for name, value in setting.items()),
-        # The registry that answered first, then those after it in the list, for a command that
-        # fetches: one that answers can still fail to deliver.
-        "tries=$registry",
-        "if [ -n \"$registry\" ] && [ \"$offline\" = 0 ]; then",
-        "  after=0",
-        "  for candidate in $REGISTRIES; do",
-        "    if [ \"$after\" = 1 ]; then tries=\"$tries $candidate\"; fi",
-        "    if [ \"$candidate\" = \"$registry\" ]; then after=1; fi",
-        "  done",
-        "fi",
-        # dsh runs as a child, waited for (see ``stop``). A command run in the background gets no
-        # standard input of its own: it is handed this script's, kept as descriptor 3.
-        "exec 3<&0",
-        "run() { hold; "
-        + " ".join(["\"$DSH\"", *(_sh(item) for item in leading), "plugin --profile", _sh(profile), "\"$@\""])
-        + " <&3 & child=$!; release; wait \"$child\"; ran=$?; child=''; return $ran; }",
-        "if [ -z \"$tries\" ]; then run \"$@\"; exit $?; fi",
-        "code=1",
-        "for source in $tries; do",
-        "  pnpm_config_registry=\"$source/\"; export pnpm_config_registry",
-        "  run \"$@\"; code=$?",
-        "  if [ \"$code\" = 0 ]; then",
-        "    if [ \"$offline\" = 0 ]; then save_registry \"$source\"; fi",
-        "    break",
-        "  fi",
-        "  say \"$source did not do it (exit $code)\"",
-        "done",
-        "exit $code",
-        "",
-    ]
-    return "\n".join(lines)
+    )
 
 
-def write_command(root: Path, *, executable: Path, leading: tuple[str, ...], home: Path, tag: str,
-                  windows: bool | None = None) -> Path:
-    """Blocking: write ``neko-dsh-plugin`` for this dsh into ``<root>/bin`` and return that directory.
+def write_command(root: Path, *, windows: bool | None = None) -> Path:
+    """Blocking: write ``neko-dsh-plugin`` into ``<root>/bin`` and return that directory.
 
     A file is written only when its text changed, so starting dsh again
     leaves it alone.
     """
-    from nekopower.dsh.profile import PROFILE, dsh_directories
-
     windows = os.name == "nt" if windows is None else windows
     directory = bin_dir(root)
     directory.mkdir(parents=True, exist_ok=True)
-    arguments = {
-        "root": root,
-        "executable": executable,
-        "leading": leading,
-        "profile": PROFILE,
-        "environment": dsh_directories(home),
-        "tag": tag,
-    }
     if windows:
         # Windows PowerShell reads a script without a byte order mark in the
-        # system's code page, which would garble a path in another script.
+        # system's code page.
         scripts = directory / SCRIPT_DIR
         scripts.mkdir(exist_ok=True)
-        _write(scripts / f"{COMMAND}.ps1", render_powershell(**arguments), encoding="utf-8-sig")
+        _write(scripts / f"{COMMAND}.ps1", render_powershell(), encoding="utf-8-sig")
         _write(directory / f"{COMMAND}.cmd", render_cmd(), encoding="ascii")
     else:
         target = directory / COMMAND
-        _write(target, render_sh(**arguments), encoding="utf-8")
+        _write(target, render_sh(), encoding="utf-8")
         target.chmod(0o755)
     return directory
+
+
+def parse_request(body: bytes) -> tuple[str, list[str]]:
+    """Return where the command ran and its arguments, from what the script sent.
+
+    One to a line, the directory first. That an argument holds a line break
+    cannot be told from two arguments, which is why what adds a plugin is
+    held against the words the user was shown, one by one.
+    """
+    directory, *arguments = body.decode("utf-8", errors="replace").rstrip("\n").split("\n")
+    return directory, arguments
+
+
+def render_answer(code: int, text: str) -> bytes:
+    """Return what the script is answered: the exit code it is to end with, and on the next lines what it prints."""
+    return f"{code}\n{text}".encode("utf-8")
 
 
 def _write(path: Path, text: str, *, encoding: str) -> None:
