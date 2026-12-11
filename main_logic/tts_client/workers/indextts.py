@@ -20,8 +20,8 @@ OpenAI worker that matter for a zero-shot cloning model:
 
 * **Longer synthesis units.** IndexTTS re-derives speaker timbre and prosody
   from the reference clip on every request. Splitting a reply at every short
-  clause ("嗯。" / "好啦，") gives the model too little text, so each fragment
-  drifts in timbre and pitch. Sentences are merged until they reach
+  clause (a lone interjection, a two-word aside) gives the model too little
+  text, so each fragment drifts in timbre and pitch. Sentences are merged until they reach
   ``INDEXTTS_MIN_SENTENCE_CHARS`` before being sent.
 * **Serial synthesis.** A single local model serves all requests; running
   sentences in parallel only queues them behind each other on the GPU and has
@@ -29,9 +29,6 @@ OpenAI worker that matter for a zero-shot cloning model:
 * **Honours the declared sample rate.** The service declares
   ``audio/pcm; rate=<n>``; the generic worker assumes 24 kHz, which plays a
   22.05 kHz voice 8.8 % fast and ~1.5 semitones sharp.
-
-零样本克隆模型（IndexTTS）每次请求都重新从参考音频起调：句子切得越碎，音色越飘。
-这里把短句合并成足够长的段再请求、串行合成、并按服务端声明的采样率重采样。
 """
 
 from __future__ import annotations
@@ -154,7 +151,7 @@ def _hits(text: str, word: str) -> int:
 
 
 def _infer_emotion_style(text: str) -> tuple[str, int]:
-    """按关键词猜语气风格，返回 (风格, 命中数)；猜不到返回 ("neutral", 0)。"""
+    """Guess the speaking style from keywords; return ``(style, hits)``, or ``("neutral", 0)``."""
     t = text or ""
     best, best_score = "neutral", 0
     for style, words in _EMOTION_HINTS:
@@ -165,7 +162,7 @@ def _infer_emotion_style(text: str) -> tuple[str, int]:
 
 
 def _emotion_vector(text: str) -> list[float] | None:
-    """回复文本 → 8 维情绪向量；中性返回 None（不注入，走原声）。"""
+    """Map reply text to IndexTTS's 8-dim emotion vector; ``None`` for neutral (keep the plain voice)."""
     style, hits = _infer_emotion_style(text)
     if style == "neutral":
         return None
@@ -184,7 +181,7 @@ def _emotion_vector(text: str) -> list[float] | None:
 
 
 def _infer_emotion(text: str) -> str:
-    """兼容旧接口：返回粗粒度标签（happy/sad/angry/surprised/neutral）。"""
+    """Legacy helper: return a coarse label (happy / sad / angry / surprised / neutral)."""
     style, _ = _infer_emotion_style(text)
     return {
         "excited": "happy", "shy": "happy", "crying": "sad", "lonely": "sad",
@@ -366,7 +363,10 @@ def _fix_interjections(text: str) -> str:
 
 
 def _apply_scene(text: str, pros: dict | None, vec: list[float] | None):
-    """按场景改写语气词，并覆盖语调、补情绪。返回 (文本, 语调, 情绪向量, 场景)。"""
+    """Rewrite interjections for the detected scene and override prosody / emotion.
+
+    Returns ``(text, prosody, emotion_vector, scene)``.
+    """
     scene = _detect_scene(text)
     fixed = _fix_interjections(text)
     if scene == "danger":
@@ -403,10 +403,11 @@ def _apply_scene(text: str, pros: dict | None, vec: list[float] | None):
 
 
 def _prosody_for(text: str, seq: int = 0) -> dict | None:
-    """这句话的语调参数；中性返回 None（原样，不加工）。
+    """Prosody parameters for one sentence; ``None`` for neutral (sent unchanged).
 
-    同一情绪里每句也不完全一样：问句尾音上扬、感叹句起伏更大，再按句序轻微
-    错开音高和语速，避免一整段都是同一个调子。
+    Sentences within one emotion still differ: questions rise at the end,
+    exclamations swing wider, and pitch / rate are offset slightly by sentence
+    index so a whole reply does not sit on one tone.
     """
     style, hits = _infer_emotion_style(text)
     t = text.strip()
@@ -451,9 +452,10 @@ _SAMPLING = {"temperature": 0.6, "top_p": 0.7, "top_k": 15}
 
 
 def build_request(text: str, seq: int = 0, heart: dict | None = None) -> dict:
-    """一句话 → 发给插件的请求体（不含 model / voice / response_format）。
+    """Build the plugin request body for one sentence (without model / voice / response_format).
 
-    情绪向量和语气编排（逐短语、逐音节）在这里一起算好；测试脚本和主程序走同一条路。
+    The emotion vector and the per-phrase / per-syllable delivery plan are both
+    computed here, so test scripts and the app take the same path.
     """
     style, hits = _infer_emotion_style(text)
     vec = _emotion_vector(text)

@@ -1,20 +1,30 @@
 # -*- coding: utf-8 -*-
-"""IndexTTS 语气编排：把一句话拆成短语和音节，按情绪、场景、她此刻的心境，给每个短语、
-每个语气词定一份「怎么说」的方案（plan），交给插件在合成后逐段加工。
+"""IndexTTS delivery planning.
 
-分三层，从粗到细：
+Splits a sentence into phrases and syllables and, from the text's emotion, the
+scene and the character's current mood, writes a plan for how each phrase and
+each interjection should be said. The IndexTTS plugin applies the plan to the
+synthesized audio segment by segment.
 
-1. 整句基调：文本里的情绪（_infer_emotion_style）+ 场景（危险 / 唱歌 / 撒娇……）
-   + 「她的心」插件给的持续心境（低落、疲惫、委屈……），决定这句话整体高低、快慢、轻重；
-2. 短语：按标点断开。每个短语有自己的音高走势、音量、气声、颤抖、句尾上扬或下沉，
-   句子越往后越往下落（自然语调的「下倾」），感叹的短语更响，哭腔句子短语之间会抽一口气；
-3. 音节：语气词（啊、唉、哼、嗯、呜……）和句末助词（嘛、啦、呢、吧……）单独造型：
-   拉长、升调 / 降调 / 先升后降 / 先降后升、加重或者放轻、带气声、带颤音。
+Three layers, coarse to fine:
 
-实词的声调不动（中文的声调就是字义，改了会像外国人说话），只改整体高低、快慢和音量。
+1. Sentence baseline: emotion from the text (``_infer_emotion_style``), the scene
+   (danger, singing, coaxing, ...) and the lasting mood published by the optional
+   her_heart plugin (low, tired, hurt, ...) set the overall pitch, rate and level.
+2. Phrases, split at punctuation: each gets its own pitch contour, level,
+   breathiness, tremor and rising or falling tail. Later phrases drift down
+   (natural declination), exclamations are louder, and crying sentences take a
+   breath between phrases.
+3. Syllables: interjections and sentence-final particles are shaped on their own:
+   lengthened, rising / falling / rise-fall / fall-rise, stressed or softened,
+   breathy or trembling.
 
-做不到的（模型本身的限制）：真的「尖叫」「嚎啕大哭」——IndexTTS 的情绪向量里没有这两种，
-我们能做的是加响、加亮、加快、加颤和抽气，听感接近，但不是真正的撕裂嗓音。
+Lexical tones of content words are never changed (in Chinese the tone is part
+of the word's meaning); only overall pitch, rate and level are.
+
+Limits of the model: real screaming or wailing is not in IndexTTS's emotion
+vector. Louder, brighter, faster, trembling delivery with breaths gets close,
+but it is not a torn voice.
 """
 from __future__ import annotations
 
@@ -60,7 +70,10 @@ _HEART_VOICE = {
 
 
 def heart_state() -> dict | None:
-    """读「她的心」插件写的 voice_state.json（缓存几秒）；读不到 / 太旧返回 None。"""
+    """Read the ``voice_state.json`` written by the her_heart plugin (cached briefly).
+
+    Returns ``None`` when it cannot be read or is too old.
+    """
     if os.environ.get("NEKO_INDEXTTS_HEART", "1").strip() in ("0", "off", "false"):
         return None
     now = time.time()
@@ -80,7 +93,11 @@ def heart_state() -> dict | None:
 
 
 def heart_bias(state: dict | None) -> dict:
-    """心境 → 嗓音偏向（叠加到整句基调上）。强度按情绪强度加权，再整体乘 0.6（底色，不喧宾夺主）。"""
+    """Map the mood to a voice bias added on top of the sentence baseline.
+
+    Weighted by each emotion's intensity, then scaled by 0.6 overall so the mood
+    only tints the delivery.
+    """
     out = dict(pitch=0.0, range=0.0, speed=0.0, gain=0.0, breath=0.0, tremor=0.0, bright=0.0)
     if not state:
         return out
@@ -130,7 +147,7 @@ def heart_bias(state: dict | None) -> dict:
 
 
 def heart_style(state: dict | None) -> tuple[str, float]:
-    """文本看不出情绪时，借她心里最强的那种情绪当语气（强度打折）。"""
+    """When the text shows no emotion, borrow the strongest mood as the style (at reduced strength)."""
     if not state:
         return "neutral", 0.0
     for e in (state.get("emotions") or [])[:1]:
@@ -153,7 +170,10 @@ _FINALS = set("吧呢嘛啦呀哦喔哟啊呗咯噢诶欸哇吗么嘞")
 
 
 def split_phrases(text: str) -> list[dict]:
-    """按标点切短语：[{text, punct, n}]，n = 念出来的字数（汉字 + 字母数字）。"""
+    """Split text into phrases at punctuation: ``[{text, punct, n}]``.
+
+    ``n`` is the number of spoken characters (Han characters plus letters and digits).
+    """
     parts = _PHRASE_SPLIT.split(text)
     out = []
     for i in range(0, len(parts), 2):
@@ -207,7 +227,10 @@ _LOUD = ("danger", "cheering", "angry", "calling", "excited")
 
 
 def _opener_shape(ch: str, tone: str, phrase: dict, alone: bool) -> dict | None:
-    """句首 / 短语首的语气词怎么念。alone = 这个短语只有这一个语气词（「唉，」「嗯？」）。"""
+    """How to say an interjection at the start of a sentence or phrase.
+
+    ``alone`` means the phrase is only that interjection.
+    """
     q = "？" in phrase["punct"] or "?" in phrase["punct"]
     ex = "！" in phrase["punct"] or "!" in phrase["punct"]
     ell = "…" in phrase["punct"]
@@ -268,7 +291,7 @@ def _opener_shape(ch: str, tone: str, phrase: dict, alone: bool) -> dict | None:
 
 
 def _final_shape(ch: str, tone: str, phrase: dict, last_phrase: bool) -> dict | None:
-    """短语末的助词（嘛、啦、呢、吧……）怎么收。"""
+    """How to close a phrase that ends in a sentence-final particle."""
     if ch not in _FINALS:
         return None
     q = "？" in phrase["punct"] or "?" in phrase["punct"]
@@ -293,7 +316,11 @@ def _final_shape(ch: str, tone: str, phrase: dict, last_phrase: bool) -> dict | 
 
 
 def build_plan(text: str, tone: str, strength: float, seq: int, heart: dict | None) -> tuple[dict, dict]:
-    """返回 (plan, 整句汇总)。plan 交给插件逐段加工；汇总里有整句语速（交给模型的 duration_factor）。"""
+    """Return ``(plan, summary)``.
+
+    The plugin applies ``plan`` segment by segment; ``summary`` carries the
+    sentence-level rate passed to the model as ``duration_factor``.
+    """
     phrases = split_phrases(text)
     base = dict(_TONE.get(tone) or {})
     k = .55 + .45 * max(0.0, min(1.0, strength))       # 情绪越强，各项越接近满量
