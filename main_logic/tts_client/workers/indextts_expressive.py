@@ -28,12 +28,12 @@ but it is not a torn voice.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 import threading
 import time
-import urllib.request
 
 # ── 她的心：持续心境 ────────────────────────────────────────────────────
 
@@ -69,10 +69,11 @@ _HEART_VOICE = {
 }
 
 
-def heart_state() -> dict | None:
+async def heart_state() -> dict | None:
     """Read the ``voice_state.json`` written by the her_heart plugin (cached briefly).
 
-    Returns ``None`` when it cannot be read or is too old.
+    Returns ``None`` when it cannot be read, is too old, or does not arrive within
+    the time budget; synthesis then goes ahead without mood.
     """
     if os.environ.get("NEKO_INDEXTTS_HEART", "1").strip() in ("0", "off", "false"):
         return None
@@ -80,43 +81,48 @@ def heart_state() -> dict | None:
     with _heart_lock:
         if now - _heart_cache["at"] < _HEART_TTL:
             return _heart_cache["data"]
+    data = None
+    try:
+        body = await _read_heart(_HEART_URL + f"?ts={int(now)}")
+        raw = json.loads(body.decode("utf-8"))
+        ts = _finite(raw.get("ts")) if isinstance(raw, dict) else None
+        if ts is not None and now - ts < _HEART_MAX_AGE:
+            data = _clean_heart(raw)
+    except Exception:  # noqa: BLE001 - 她的心没装 / 没开 / 太慢：按没有心境处理
         data = None
-        try:
-            raw = json.loads(_read_heart(_HEART_URL + f"?ts={int(now)}").decode("utf-8"))
-            ts = _finite(raw.get("ts")) if isinstance(raw, dict) else None
-            if ts is not None and now - ts < _HEART_MAX_AGE:
-                data = _clean_heart(raw)
-        except Exception:  # noqa: BLE001 - 她的心没装 / 没开：按没有心境处理
-            data = None
+    with _heart_lock:
         _heart_cache.update(at=now, data=data)
-        return data
+    return data
 
 
 _HEART_TIMEOUT_S = 0.6
-# 读本机插件不走系统 / 环境变量代理：开了代理的用户访问 127.0.0.1 可能失败，心境会悄悄失效
-_HEART_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _HEART_MAX_BYTES = 256 * 1024
 
 
-def _read_heart(url: str) -> bytes:
-    # urlopen 的 timeout 只管单次 socket 操作：服务端慢慢滴数据时整体可以远超 0.6 秒，
-    # 所以按总截止时间分块读，超时就放弃（按没有心境处理）。
-    deadline = time.monotonic() + _HEART_TIMEOUT_S
-    chunks, size = [], 0
-    with _HEART_OPENER.open(url, timeout=_HEART_TIMEOUT_S) as r:
-        while True:
-            if time.monotonic() > deadline:
-                raise TimeoutError("her_heart voice state read exceeded its time budget")
-            # read1 returns what has arrived (one underlying read) instead of waiting to
-            # fill the buffer, so a trickling response cannot hold us past the deadline.
-            chunk = r.read1(8192) if hasattr(r, "read1") else r.read(8192)
-            if not chunk:
-                break
-            size += len(chunk)
-            if size > _HEART_MAX_BYTES:
-                raise ValueError("her_heart voice state is too large")
-            chunks.append(chunk)
-    return b"".join(chunks)
+async def _read_heart(url: str) -> bytes:
+    """Fetch the mood file under one total deadline (connect, headers and body).
+
+    The read is async I/O, so on timeout it is really cancelled instead of
+    being left running in a thread. Proxies are not used for this local URL.
+    """
+    import httpx
+
+    async def fetch() -> bytes:
+        chunks, size = [], 0
+        async with httpx.AsyncClient(timeout=_HEART_TIMEOUT_S, trust_env=False) as client:
+            async with client.stream("GET", url) as r:
+                r.raise_for_status()
+                async for chunk in r.aiter_bytes():
+                    size += len(chunk)
+                    if size > _HEART_MAX_BYTES:
+                        raise ValueError("her_heart voice state is too large")
+                    chunks.append(chunk)
+        return b"".join(chunks)
+
+    try:
+        return await asyncio.wait_for(fetch(), _HEART_TIMEOUT_S)
+    except asyncio.TimeoutError as exc:
+        raise TimeoutError("her_heart voice state read exceeded its time budget") from exc
 
 
 def _finite(value) -> float | None:

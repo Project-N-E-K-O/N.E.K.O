@@ -126,6 +126,8 @@ def test_worker_resamples_declared_rate_and_synthesizes_serially(monkeypatch):
         kwargs.pop("trust_env", None)
         return real_client(transport=httpx.MockTransport(handler), **kwargs)
 
+    # The mock transport replaces httpx globally; keep the mood read out of it.
+    monkeypatch.setenv("NEKO_INDEXTTS_HEART", "0")
     monkeypatch.setattr(indextts_module.httpx, "AsyncClient", fake_client)
     req_q, resp_q = queue.Queue(), queue.Queue()
     t = threading.Thread(
@@ -340,6 +342,8 @@ def test_worker_waits_for_service_on_cold_start(monkeypatch):
         kwargs.pop("trust_env", None)
         return real_client(transport=httpx.MockTransport(handler), **kwargs)
 
+    # The mock transport replaces httpx globally; keep the mood read out of it.
+    monkeypatch.setenv("NEKO_INDEXTTS_HEART", "0")
     monkeypatch.setattr(indextts_module.httpx, "AsyncClient", fake_client)
     monkeypatch.setattr(indextts_module, "_CONNECT_RETRY_S", 0.01)
     req_q, resp_q = queue.Queue(), queue.Queue()
@@ -378,6 +382,8 @@ def _run_worker(monkeypatch, handler, text, *, base_url="http://127.0.0.1:9884/v
         kwargs.pop("trust_env", None)
         return real_client(transport=httpx.MockTransport(handler), **kwargs)
 
+    # The mock transport replaces httpx globally; keep the mood read out of it.
+    monkeypatch.setenv("NEKO_INDEXTTS_HEART", "0")
     monkeypatch.setattr(indextts_module.httpx, "AsyncClient", fake_client)
     req_q, resp_q = queue.Queue(), queue.Queue()
     t = threading.Thread(target=indextts_module.indextts_tts_worker, args=(req_q, resp_q, "", ""),
@@ -482,30 +488,43 @@ def test_connect_retry_stops_at_the_deadline(monkeypatch):
     assert any(isinstance(i, tuple) and i and i[0] == "__tts_sentence_failed__" for i in items)
 
 
-def test_heart_read_has_a_total_time_budget(monkeypatch):
+def _serve(handler_cls):
+    import socketserver
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler_cls)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_heart_read_deadline_covers_slow_response_headers():
+    import http.server
     import pytest
     from main_logic.tts_client.workers import indextts_expressive as xp
 
-    class Drip:
-        def __enter__(self):
-            return self
+    class SlowHeaders(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            try:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                for k in range(10):
+                    self.wfile.write(f"X-Slow-{k}: 1\r\n".encode())
+                    self.wfile.flush()
+                    time.sleep(0.3)
+                self.wfile.write(b"Content-Length: 2\r\n\r\n{}")
+            except OSError:
+                pass
 
-        def __exit__(self, *exc):
-            return False
+        def log_message(self, *args):
+            pass
 
-        def read1(self, n=-1):
-            time.sleep(0.2)
-            return b" "
-
-    class Opener:
-        def open(self, *a, **k):
-            return Drip()
-
-    monkeypatch.setattr(xp, "_HEART_OPENER", Opener())
-    started = time.monotonic()
-    with pytest.raises(TimeoutError):
-        xp._read_heart("http://127.0.0.1:1/voice_state.json")
-    assert time.monotonic() - started < 1.5
+    srv = _serve(SlowHeaders)
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            asyncio.run(xp._read_heart(f"http://127.0.0.1:{srv.server_address[1]}/voice_state.json"))
+        assert time.monotonic() - started < 1.0
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_malformed_heart_state_never_blocks_synthesis(monkeypatch):
@@ -514,9 +533,13 @@ def test_malformed_heart_state_never_blocks_synthesis(monkeypatch):
 
     raw = {"ts": time.time(), "emotions": [None, {"name": "孤单", "strength": "x"}],
            "energy": "unknown", "sick": "a bit"}
-    monkeypatch.setattr(xp, "_read_heart", lambda url: _json.dumps(raw).encode("utf-8"))
+    async def fake_read(url):
+        return _json.dumps(raw).encode("utf-8")
+
+    monkeypatch.setenv("NEKO_INDEXTTS_HEART", "1")      # a developer's local "off" must not skip the check
+    monkeypatch.setattr(xp, "_read_heart", fake_read)
     monkeypatch.setattr(xp, "_heart_cache", {"at": 0.0, "data": None})
-    state = xp.heart_state()
+    state = asyncio.run(xp.heart_state())
     assert state is not None and state["emotions"] == [{"name": "孤单", "strength": 0.0}]
     assert "energy" not in state and "sick" not in state
     xp.heart_bias(state)
@@ -562,6 +585,8 @@ def _start_worker(monkeypatch, handler):
         kwargs.pop("trust_env", None)
         return real_client(transport=httpx.MockTransport(handler), **kwargs)
 
+    # The mock transport replaces httpx globally; keep the mood read out of it.
+    monkeypatch.setenv("NEKO_INDEXTTS_HEART", "0")
     monkeypatch.setattr(indextts_module.httpx, "AsyncClient", fake_client)
     req_q, resp_q = queue.Queue(), queue.Queue()
     t = threading.Thread(target=indextts_module.indextts_tts_worker, args=(req_q, resp_q, "", ""), daemon=True)
@@ -707,14 +732,28 @@ def test_indextts_never_inherits_another_slots_key():
     assert tts_client.resolve_tts_api_key("indextts", None, {"api_key": "other-slot-key"}) == ""
 
 
-def test_heart_read_bypasses_proxies():
-    import urllib.request
+def test_heart_read_ignores_proxy_environment(monkeypatch):
+    import http.server
     from main_logic.tts_client.workers import indextts_expressive as xp
-    # An empty ProxyHandler replaces the default one (which reads system / env proxies);
-    # build_opener then leaves no proxy handler at all.
-    assert not any(isinstance(h, urllib.request.ProxyHandler) and h.proxies for h in xp._HEART_OPENER.handlers)
-    assert any(isinstance(h, urllib.request.ProxyHandler) for h in urllib.request.build_opener().handlers)
 
+    class Ok(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")       # dead proxy
+    monkeypatch.setenv("NO_PROXY", "")
+    srv = _serve(Ok)
+    try:
+        assert asyncio.run(xp._read_heart(f"http://127.0.0.1:{srv.server_address[1]}/v.json")) == b"{}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_heart_read_deadline_holds_against_a_real_trickling_server():
@@ -745,7 +784,7 @@ def test_heart_read_deadline_holds_against_a_real_trickling_server():
     try:
         started = time.monotonic()
         with pytest.raises(TimeoutError):
-            xp._read_heart(f"http://127.0.0.1:{srv.server_address[1]}/voice_state.json")
+            asyncio.run(xp._read_heart(f"http://127.0.0.1:{srv.server_address[1]}/voice_state.json"))
         assert time.monotonic() - started < 1.2
     finally:
         srv.shutdown()
@@ -755,3 +794,81 @@ def test_heart_read_deadline_holds_against_a_real_trickling_server():
 def test_prosody_scale_knob_is_gone():
     # The knob only scaled a prosody dict that is never sent, so it was removed.
     assert not hasattr(indextts_module, "_prosody_scale")
+
+
+
+# ── review follow-ups, round 3 (#4765) ──────────────────────────────────
+
+
+def test_interrupt_while_waiting_for_the_previous_turn_drops_it(monkeypatch):
+    async def handler(request):
+        await asyncio.sleep(1.0)
+        return _pcm_response()
+
+    req_q, resp_q, t = _start_worker(monkeypatch, handler)
+    req_q.put(("s1", "你好呀，今天过得怎么样？"))
+    req_q.put((None, None))
+    req_q.put(("s2", "第二轮的话，也说完了。"))    # main loop now waits for s1 to finish
+    time.sleep(0.2)
+    req_q.put(("__interrupt__", None))
+    items = _collect(resp_q, 2.0)
+    req_q.put((TTS_SHUTDOWN_SENTINEL, None))
+    t.join(timeout=5)
+    assert not any(_is_audio(i) for i in items)
+    assert not any(isinstance(i, tuple) and i and i[0] == "__audio_done__" for i in items)
+
+
+def test_ascii_periods_split_sentences_but_not_decimals():
+    assert indextts_module._split_sentences("晚安，早点休息. 明天见，路上小心.") == ["晚安，早点休息.", " 明天见，路上小心."]
+    assert indextts_module._split_sentences("体温37.5度，好想你，快回来.") == ["体温37.5度，好想你，快回来."]
+    spoken = indextts_module._shape_sentences("晚安，早点休息. 明天见，路上小心.")
+    assert spoken == "晚安……早点休息. 明天见，路上小心."
+
+
+def test_each_sentence_decides_its_own_breathy_punctuation():
+    text = "今天好开心呀，真的好高兴。好想你，你什么时候回来呀。"
+    spoken = indextts_module.build_request(text, 0, None)["input"]
+    assert spoken.startswith("今天好开心呀，真的好高兴。")
+    assert "好想你……你什么时候回来呀" in spoken
+
+
+def test_singing_check_is_linear_on_long_plain_text():
+    text = "plain words without any drawn out marks " * 100
+    started = time.perf_counter()
+    for _ in range(5):
+        assert indextts_module._detect_scene(text) is None
+    assert time.perf_counter() - started < 0.05
+    assert indextts_module._detect_scene("我们一起走～慢慢走～") == "singing"
+    assert indextts_module._detect_scene("好呀～") is None
+
+
+def test_truncated_pcm_tail_is_reported_as_a_failure(monkeypatch):
+    import httpx
+
+    async def handler(request):
+        return httpx.Response(200, headers={"content-type": "audio/L16; rate=48000"},
+                              content=b"\x00\x00" * 4800 + b"\x01")
+
+    items = _run_worker(monkeypatch, handler, "你好呀，今天过得怎么样？")
+    assert any(_is_audio(i) for i in items)
+    assert any(isinstance(i, tuple) and i and i[0] == "__tts_sentence_failed__" for i in items)
+
+
+def test_each_connect_attempt_stays_inside_the_window(monkeypatch):
+    import httpx
+    seen = []
+
+    async def handler(request):
+        seen.append(request.extensions["timeout"]["connect"])
+        raise httpx.ConnectTimeout("slow", request=request)
+
+    monkeypatch.setattr(indextts_module, "_CONNECT_WAIT_S", 0.5)
+    monkeypatch.setattr(indextts_module, "_CONNECT_RETRY_S", 0.2)
+    _run_worker(monkeypatch, handler, "你好呀，今天过得怎么样？", wait=3)
+    assert len(seen) >= 2 and all(t <= 0.5 for t in seen)
+
+
+def test_browser_wait_budget_covers_the_worker_gap():
+    from main_logic.tts_client._registry_meta import TTS_PROVIDER_REGISTRY
+    budget = TTS_PROVIDER_REGISTRY["indextts"].end_timeout_seconds
+    assert budget >= indextts_module._RECONNECT_WAIT_S + indextts_module._READ_TIMEOUT_S

@@ -2182,10 +2182,13 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
             const wasReadonly = urlInput.hasAttribute('readonly');
             const switchedProvider = !_isLoadingSavedConfig && previousProvider !== provider;
             const switchedToKeyBookBacked = keyBookBacked && userInitiated && switchedProvider;
+            // Leaving custom: its URL was just stashed in _customTtsDraft (restored on the
+            // way back), so it is custom's endpoint, not one typed for this provider.
+            const switchedFromCustom = userInitiated && switchedProvider && previousProvider === 'custom';
             const stillAutofilled = isTtsUrlStillAutofilled(urlInput);
             const providerDefaultUrl = getProviderOpenrouterUrl(provider, pInfo) || _spMeta.default_url || '';
             if (!urlInput.value || !urlInput.value.trim() || wasReadonly || switchedToKeyBookBacked
-                || (switchedProvider && stillAutofilled)) {
+                || switchedFromCustom || (switchedProvider && stillAutofilled)) {
                 urlInput.value = providerDefaultUrl;
             }
             // A URL equal to this provider's default counts as autofilled, including one

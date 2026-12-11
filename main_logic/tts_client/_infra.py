@@ -22,6 +22,8 @@ import re
 import os
 import math
 import asyncio
+import queue as _queue_mod
+from collections import deque
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -759,14 +761,48 @@ async def _non_bistream_tts_main_loop(
                 "%s 抽干超时，跳过 audio_done speech_id=%s", label, finished_speech_id
             )
 
-    async def _await_finish() -> None:
-        """Let a finished turn play out (a new turn or shutdown, not an interrupt)."""
+    # Requests read off the queue while waiting for the previous turn to finish;
+    # the main loop takes from here before reading the queue again.
+    _held: deque = deque()
+
+    def _poll_request():
+        try:
+            return request_queue.get(timeout=0.05)
+        except _queue_mod.Empty:
+            return None
+
+    async def _await_finish() -> bool:
+        """Let a finished turn play out (a new turn or shutdown, not an interrupt).
+
+        Keeps reading ``request_queue`` meanwhile, so control messages are not stuck
+        behind it. Returns ``True`` if an ``__interrupt__`` arrived: the old turn is
+        cancelled, everything queued before the interrupt is dropped, and the
+        interrupt is left at the head of ``_held`` for the main loop to handle.
+        """
         task = _finish_task
-        if task is not None and not task.done():
+        while task is not None and not task.done():
+            try:
+                item = await loop.run_in_executor(None, _poll_request)
+            except Exception:
+                break
+            if item is None:
+                continue
+            if item[0] == "__interrupt__":
+                _held.clear()
+                _held.append(item)
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                return True
+            _held.append(item)
+        if task is not None:
             try:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        return False
 
     async def _cancel_all() -> None:
         nonlocal _drain_task, _finish_task, _next_seq, _drain_seq, _generation_id
@@ -814,13 +850,17 @@ async def _non_bistream_tts_main_loop(
     loop = asyncio.get_running_loop()
 
     while True:
-        try:
-            sid, tts_text = await loop.run_in_executor(None, request_queue.get)
-        except Exception:
-            break
+        if _held:
+            sid, tts_text = _held.popleft()
+        else:
+            try:
+                sid, tts_text = await loop.run_in_executor(None, request_queue.get)
+            except Exception:
+                break
 
         if sid == TTS_SHUTDOWN_SENTINEL:
-            await _await_finish()
+            if await _await_finish():
+                await _cancel_all()
             break
 
         if sid == "__interrupt__":
@@ -835,7 +875,9 @@ async def _non_bistream_tts_main_loop(
 
         if current_speech_id != sid and sid is not None:
             # A new turn without an interrupt still waits for the previous one to finish playing.
-            await _await_finish()
+            # An interrupt queued meanwhile supersedes this (earlier) request: drop it.
+            if await _await_finish():
+                continue
             await _cancel_all()
             current_speech_id = sid
             sentence_buf.clear()
@@ -846,7 +888,10 @@ async def _non_bistream_tts_main_loop(
                 _enqueue_sentence(remaining, current_speech_id)
             # Capture this turn's sid first: the drain runs in the background, so do not rely on the loop variable.
             finished_speech_id = current_speech_id
-            await _await_finish()
+            if await _await_finish():
+                # Interrupted while the previous turn was still finishing: this turn's
+                # end marker predates the interrupt, so its audio is dropped too.
+                continue
             _finish_task = asyncio.create_task(_finish_turn(finished_speech_id, _generation_id))
             current_speech_id = None
             continue

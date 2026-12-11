@@ -79,6 +79,12 @@ _OUTPUT_RATE = 48000
 # 冷启动时主程序先于插件的 TTS 服务就绪：连接被拒最多等这么久再算失败。
 _CONNECT_WAIT_S = 90.0
 _CONNECT_RETRY_S = 3.0
+# 连上过一次以后服务又连不上，说明插件中途退出了（不是还没起来）：只再等这么久就交给回退，
+# 保证段与段之间的最长等待落在浏览器的等待预算（_registry_meta 的 end_timeout_seconds）之内
+_RECONNECT_WAIT_S = 8.0
+_CONNECT_TIMEOUT_S = 5.0
+# 两块音频之间最多等这么久（冷加载模型约 20 秒）；和 _RECONNECT_WAIT_S 加起来要小于 end_timeout_seconds
+_READ_TIMEOUT_S = 50.0
 
 # 情绪 → 语气：合成前按回复文本推一个情绪，直接换算成 IndexTTS 的 8 维情绪向量
 # （happy, angry, sad, afraid, disgusted, melancholic, surprised, calm）。
@@ -211,7 +217,18 @@ def _shape_text_for_style(text: str, style: str) -> str:
     return shaped
 
 
-_SENTENCE_RE = re.compile(r"[^。！？!?]*[。！？!?]+|[^。！？!?]+$")
+# 句末标点：全角句号 / 问号 / 叹号，以及 ASCII 「. ! ?」；后面紧跟数字的「.」是小数点，不算句末
+_SENTENCE_END = re.compile(r"(?:[。！？!?]|\.(?!\d))+")
+
+
+def _split_sentences(text: str) -> list[str]:
+    parts, start = [], 0
+    for m in _SENTENCE_END.finditer(text):
+        parts.append(text[start:m.end()])
+        start = m.end()
+    if start < len(text):
+        parts.append(text[start:])
+    return parts
 
 
 def _shape_sentences(text: str) -> str:
@@ -220,10 +237,7 @@ def _shape_sentences(text: str) -> str:
     A merged segment can hold a cheerful sentence next to a lonely one; only the
     sentences that express a breathy style get their commas turned into pauses.
     """
-    parts = _SENTENCE_RE.findall(text)
-    if not parts or "".join(parts) != text:
-        return _shape_text_for_style(text, _infer_emotion_style(text)[0])
-    return "".join(_shape_text_for_style(p, _infer_emotion_style(p)[0]) for p in parts)
+    return "".join(_shape_text_for_style(p, _infer_emotion_style(p)[0]) for p in _split_sentences(text))
 
 
 def _emotion_strength(text: str, style: str, hits: int) -> float:
@@ -245,6 +259,15 @@ def _emotion_strength(text: str, style: str, hits: int) -> float:
 #   「哈哈哈」三连会念乱，「哈哈，」两个最稳；「啦啦，啦，」比「啦啦啦」清楚；
 #   「唉……」偶尔念成「嗨」，「唉，」更稳。
 # 所以场景层做两件事：①把语气词改写成模型念得准的形式；②按场景覆盖语调参数。
+
+class _TwoDrags:
+    """At least two drawn-out segments (text followed by ～/~), found in one linear scan."""
+
+    _PAIR = re.compile(r"[^～~][～~]")
+
+    def search(self, text: str) -> bool:
+        return sum(1 for _ in zip(range(2), self._PAIR.finditer(text))) >= 2
+
 
 _SCENE_RULES = (
     # (场景, 触发正则)；顺序 = 优先级
@@ -268,7 +291,7 @@ _SCENE_RULES = (
     ("teasing", re.compile(r"略略略|哼哼|笨蛋～|才不告诉你|你猜|嘿嘿～")),
     ("calling", re.compile(r"^\s*(喂+|欸+|诶+|哎+)[，！!～~]|你在哪|快过来|回来啦|我回来了")),
     # 句子里一堆「～」拖音、别的都没命中时，按哼唱处理（「～」单独出现很常见，所以排最后）
-    ("singing", re.compile(r"([^～~]+[～~]){2,}")),
+    ("singing", _TwoDrags()),
 )
 
 # 语气词改写：(正则, 替换)。只动语气词和拖音符号，不动正文。
@@ -407,8 +430,6 @@ def build_request(text: str, seq: int = 0, heart: dict | None = None) -> dict:
     vec = _emotion_vector(text)
     strength = _emotion_strength(text, style, hits) if style != "neutral" else 0.0
     borrowed = False
-    # 标点改写（逗号改省略号等）只看文本自己的语气：借来的心境只管整句快慢 / 音量
-    text_style = style
     if style == "neutral" and _detect_scene(text) is None:
         # 文本看不出情绪：借她此刻的心境（她的心插件），强度打折
         hs, hk = _xp.heart_style(heart)
@@ -422,7 +443,8 @@ def build_request(text: str, seq: int = 0, heart: dict | None = None) -> dict:
     tone = scene if scene and scene != "singing" else style
     if scene == "singing":
         tone = "singing"
-    spoken = _shape_sentences(spoken) if text_style in _BREATHY_STYLES else spoken
+    # 每句按自己的语气决定要不要改逗号；中性句、只借心境的句子不改
+    spoken = _shape_sentences(spoken)
     # 借来的心境语气只走「免费」的维度（情绪向量、整句语速、音量）：
     # 主程序实测，心境低落时给每句平常话都加气声和颤抖，音色相似度 0.90 → 0.77、字准 1.00 → 0.80
     plan_tone = "neutral" if borrowed else tone
@@ -504,20 +526,22 @@ def indextts_tts_worker(
             headers["Authorization"] = f"Bearer {audio_api_key}"
         # A cold model load (first sentence after the plugin's idle unload) can take ~20 s.
         # 插件空闲卸载后第一句要重新加载模型，约 20 秒。
-        client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=5.0), trust_env=False)
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(_READ_TIMEOUT_S, connect=_CONNECT_TIMEOUT_S), trust_env=False)
         # 每轮回复里的第几句（用来错开语调）；换一轮回复从 0 重新数
         seq_counter = [0]
         last_speech = [None]
         # 某一段已经等满 _CONNECT_WAIT_S 还连不上：后面的段只试一次就失败，让回退尽快接管，
         # 不再每段各等 90 秒（一轮 3 段就是约 270 秒没声音）。连上一次就清掉。
         service_down = [False]
+        ever_connected = [False]
 
         async def synthesize(text: str, speech_id: str) -> None:
             if speech_id != last_speech[0]:
                 last_speech[0] = speech_id
                 seq_counter[0] = 0
             # 情绪向量 + 场景 + 她的心境 → 逐短语、逐音节的语气方案（见 indextts_expressive）
-            heart = await asyncio.to_thread(_xp.heart_state)
+            heart = await _xp.heart_state()
             payload = build_request(text, seq_counter[0], heart)
             seq_counter[0] += 1
             payload.update({
@@ -530,11 +554,19 @@ def indextts_tts_worker(
             # 只限制「等服务起来」这一段：每次重试前都按剩余时间判断，睡眠也不超过剩余时间；
             # 连上以后的合成读取用 client 自己的超时，不受这个截止时间约束。
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + (0.0 if service_down[0] else _CONNECT_WAIT_S)
+            probe_only = service_down[0]
+            window = 0.0 if probe_only else (_RECONNECT_WAIT_S if ever_connected[0] else _CONNECT_WAIT_S)
+            deadline = loop.time() + window
             while True:
+                # 每次连接尝试也不超过剩余窗口；已知离线时只做一次正常超时的探测
+                connect_t = _CONNECT_TIMEOUT_S if probe_only else max(
+                    0.05, min(_CONNECT_TIMEOUT_S, deadline - loop.time()))
+                timeout = httpx.Timeout(_READ_TIMEOUT_S, connect=connect_t)
                 try:
-                    async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
+                    async with client.stream("POST", speech_url, json=payload, headers=headers,
+                                             timeout=timeout) as response:
                         service_down[0] = False
+                        ever_connected[0] = True
                         await _consume(response, text)
                     return
                 except (httpx.ConnectError, httpx.ConnectTimeout):
@@ -542,12 +574,14 @@ def indextts_tts_worker(
                     if remaining <= 0:
                         service_down[0] = True
                         raise
-                    wait = min(_CONNECT_RETRY_S, remaining)
-                    logger.info("IndexTTS 服务还没起来，%.1f 秒后重试", wait)
-                    await asyncio.sleep(wait)
-                    if loop.time() >= deadline:
+                    if remaining <= _CONNECT_RETRY_S:
+                        # 剩下的时间不够再等一轮：睡到截止就放弃。不睡醒后再看时钟——Windows 计时器
+                        # 粒度约 16 毫秒，可能早醒一点，在截止边缘又多试一两次
+                        await asyncio.sleep(remaining)
                         service_down[0] = True
                         raise
+                    logger.info("IndexTTS 服务还没起来，%.1f 秒后重试", _CONNECT_RETRY_S)
+                    await asyncio.sleep(_CONNECT_RETRY_S)
 
         async def _consume(response, text: str) -> None:
             if response.status_code != 200:
@@ -579,6 +613,9 @@ def indextts_tts_worker(
                     response_queue.put(out)
             if not received_samples:
                 raise RuntimeError("IndexTTS returned an empty PCM response")
+            if pending:
+                # 半帧残留：响应被截断。已经送出的音频不撤回，但这一段按失败报告
+                raise RuntimeError(f"IndexTTS PCM stream truncated ({len(pending)} trailing bytes)")
             if resampler is not None:
                 tail = _resample_audio(
                     np.empty(0, dtype=np.int16), src_rate, _OUTPUT_RATE, resampler, last=True,
