@@ -1030,16 +1030,18 @@ class CronScheduler:
             self._on_active()
 
         due_jobs = await self._ledger.cron_due(wall_now)
-        held_back: set[str] = set()
+        # All at once: one after another, disks slow to answer would add up,
+        # and make a job that comes due meanwhile late enough to be skipped.
+        live = [job for job in due_jobs if job.expires_at is None or wall_now < job.expires_at]
+        room = await asyncio.gather(*(self._admitted(job) for job in live))
+        held_back = {job.id for job, has_room in zip(live, room) if not has_room}
         for job in due_jobs:
             if self._closed or self._holds > 0 or not self._enabled():
                 return self._poll_interval()
             job_now, _job_mono, rem = self._observe_clocks()
             if rem > 0.0:
                 return rem
-            expired = job.expires_at is not None and job_now >= job.expires_at
-            if not expired and not await self._admitted(job):
-                held_back.add(job.id)
+            if job.id in held_back:
                 continue
             await self._process_due_job(
                 job, job_now, max_catchup=CRON_CATCHUP_MAX_RUNS, tick_wall_now=wall_now

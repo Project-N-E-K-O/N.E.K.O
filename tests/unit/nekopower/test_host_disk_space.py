@@ -481,6 +481,38 @@ async def test_a_job_that_comes_due_while_another_is_held_back_is_not_put_off(tm
         await ledger.close()
 
 
+async def test_due_jobs_are_asked_about_at_once_and_not_one_after_another(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    asking = [0]
+    most = [0]
+
+    async def run(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        raise AssertionError("there is no room")
+
+    async def admit(job: CronJob) -> bool:
+        asking[0] += 1
+        most[0] = max(most[0], asking[0])
+        await asyncio.sleep(0.05)
+        asking[0] -= 1
+        return False
+
+    sched = CronScheduler(
+        ledger, run, clock=lambda: wall[0], monotonic=lambda: wall[0], poll_fallback_seconds=60.0, admit=admit
+    )
+    try:
+        for number in range(6):
+            await sched.create_job(
+                name=f"job {number}", schedule="0 * * * *", prompt="look", lanlan_name="Lan", jitter_seconds=0.0
+            )
+        wall[0] += 3601
+        assert await sched.tick() == pytest.approx(60.0)
+        assert most[0] == 6
+    finally:
+        await sched.close()
+        await ledger.close()
+
+
 async def test_a_job_held_back_keeps_no_other_job_waiting(tmp_path):
     wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
     ran: list[str] = []
