@@ -253,7 +253,7 @@ const records = computed(() => [...details.values()].flatMap((detail) => recentU
 const recent = computed(() => mergeUses(records.value.slice().sort((a, b) => Date.parse(b.at) - Date.parse(a.at))))
 const recentEmptyText = computed(() => {
   if (onlyWouldBlock.value && [...details.values()].some((detail) => detail.recent.length)) return t('pluginConsent.privacy.recent.emptyFiltered')
-  const since = overview.value?.history.since
+  const since = overview.value?.history?.since
   return since
     ? t('pluginConsent.privacy.recent.emptySince', { date: formatUseDate(since) })
     : t('pluginConsent.privacy.recent.empty')
@@ -287,8 +287,11 @@ async function load() {
   for (const group of [...details.keys()]) if (!groups.has(group)) details.delete(group)
 }
 
+let pendingRequest = 0
 async function loadPending() {
+  const request = ++pendingRequest
   const answer = await optional(getPendingPermissions(), validPending)
+  if (request !== pendingRequest) return
   waiting.value = answer ? pendingPlugins(answer) : []
 }
 

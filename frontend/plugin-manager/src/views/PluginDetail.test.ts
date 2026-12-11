@@ -27,7 +27,8 @@ const routerMocks = vi.hoisted(() => ({
   },
 }))
 const hostedFrameMocks = vi.hoisted(() => ({ refreshContext: vi.fn() }))
-const configEditorMocks = vi.hoisted(() => ({ mounts: 0, sections: [] as Array<{ name: string; label: string; target: string }> }))
+const menuMocks = vi.hoisted(() => ({ asked: [] as boolean[] }))
+const configEditorMocks = vi.hoisted(() => ({ confirmDiscard: vi.fn(async () => true), release: vi.fn(), mounts: 0, sections: [] as Array<{ name: string; label: string; target: string }> }))
 const localeRef = ref('en-US')
 
 vi.mock('@/api/plugins', () => ({
@@ -71,7 +72,15 @@ vi.mock('@/components/plugin/PluginPermissions.vue', async () => {
 })
 vi.mock('@/components/plugin/detail/PluginDetailMenu.vue', async () => {
   const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({ props: { profile: String }, setup: (props) => () => h('div', { 'data-testid': 'detail-menu', 'data-profile': props.profile }) }) }
+  return { default: defineComponent({
+    props: { profile: String, beforeRemove: Function },
+    emits: ['removing', 'removed'],
+    setup: (props, { emit }) => () => h('div', { 'data-testid': 'detail-menu', 'data-profile': props.profile }, [
+      h('button', { 'data-testid': 'menu-ask', onClick: () => { void (props.beforeRemove as () => Promise<boolean>)().then((ok) => { menuMocks.asked.push(ok) }) } }),
+      h('button', { 'data-testid': 'menu-removing', onClick: () => emit('removing', true) }),
+      h('button', { 'data-testid': 'menu-removed', onClick: () => emit('removed') }),
+    ]),
+  }) }
 })
 vi.mock('@/components/plugin/HostedSurfaceFrame.vue', async () => {
   const { defineComponent, h } = await import('vue')
@@ -116,7 +125,8 @@ vi.mock('@/components/plugin/PluginConfigEditor.vue', async () => {
   const { defineComponent, h, onMounted } = await import('vue')
   return { default: defineComponent({
     emits: ['sections', 'profile'],
-    setup(_, { emit, slots }) {
+    setup(_, { emit, slots, expose }) {
+      expose({ confirmDiscard: configEditorMocks.confirmDiscard, release: configEditorMocks.release })
       onMounted(() => { configEditorMocks.mounts += 1; emit('sections', configEditorMocks.sections); emit('profile', 'everyday') })
       return () => h('div', { 'data-testid': 'config-editor' }, slots.title?.())
     },
@@ -387,6 +397,42 @@ describe('PluginDetail surface selection', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
     expect(root.classList.contains('plugin-detail--focus')).toBe(false)
+    mounted.unmount()
+  })
+
+  it('stays as it is while its plugin is removed, after asking about changes not saved', async () => {
+    const mounted = await mountDetail([surface({ id: 'main' })])
+    const click = async (id: string) => {
+      ;(mounted.container.querySelector(`[data-testid="${id}"]`) as HTMLElement).click()
+      for (let index = 0; index < 5; index += 1) { await Promise.resolve(); await nextTick() }
+    }
+    configEditorMocks.confirmDiscard.mockResolvedValueOnce(false)
+    menuMocks.asked.length = 0
+    await click('menu-ask')
+    await click('menu-ask')
+    expect(menuMocks.asked).toEqual([false, true])
+
+    await click('menu-removing')
+    const store = usePluginStore()
+    store.pluginDetails = {}
+    store.pluginSummaries = []
+    await nextTick()
+    expect(store.getPluginById('study_companion')).toBeNull()
+    expect(mounted.container.querySelector('[data-testid="config-editor"]')).not.toBeNull()
+    expect(mounted.container.textContent).not.toContain('plugins.pluginNotFound')
+    expect(configEditorMocks.release).not.toHaveBeenCalled()
+    await click('menu-removed')
+    expect(configEditorMocks.release).toHaveBeenCalledTimes(1)
+    mounted.unmount()
+  })
+
+  it('says the plugin is not found when it is gone for another reason', async () => {
+    const mounted = await mountDetail([surface({ id: 'main' })])
+    const store = usePluginStore()
+    store.pluginDetails = {}
+    store.pluginSummaries = []
+    await nextTick()
+    expect(mounted.container.textContent).toContain('plugins.pluginNotFound')
     mounted.unmount()
   })
 

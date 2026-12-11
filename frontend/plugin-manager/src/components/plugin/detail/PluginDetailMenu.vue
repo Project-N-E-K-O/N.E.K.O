@@ -49,9 +49,15 @@ const props = defineProps<{
   /** The configuration profile in use, when it is known. */
   profile?: string | null
   refreshing?: boolean
+  /** Asked before removing is confirmed (settings changed and not saved): false leaves it be. */
+  beforeRemove?: () => Promise<boolean>
 }>()
-/** `runtime-changed`: the plugin's process was restarted; what it shows here is out of date. */
-const emit = defineEmits<{ refresh: []; profiles: []; 'open-panel': []; 'runtime-changed': [] }>()
+/**
+ * `runtime-changed`: the plugin's process was restarted; what it shows here is out of date.
+ * `removing`: it is being removed (true), or could not be (false). `removed`: it is gone, and the page
+ * goes back to the plugins.
+ */
+const emit = defineEmits<{ refresh: []; profiles: []; 'open-panel': []; 'runtime-changed': []; removing: [on: boolean]; removed: [] }>()
 
 const { t, locale } = useI18n()
 const { d } = usePluginDetailWords()
@@ -66,15 +72,20 @@ const confirming = ref(false)
 const deleting = ref(false)
 
 const OWN = 'own:'
+/** An address of this very page: not one of a plugin whose id only begins like this one's. */
+function isOwnPage(target: string): boolean {
+  const base = `/plugins/${encodeURIComponent(props.plugin.id)}`
+  return target.startsWith(base) && (target.length === base.length || '/?#'.includes(target[base.length]!))
+}
 /** What the plugin declares for itself (the same actions its card's menu has). */
 const own = computed(() => buildActions(props.plugin).filter((action) => action.source === 'plugin'
   // The page has its panel and its guide already: no entries that only lead here.
-  && !(action.kind === 'route' && (action.target ?? '').startsWith(`/plugins/${encodeURIComponent(props.plugin.id)}`))))
+  && !(action.kind === 'route' && isOwnPage(action.target ?? ''))))
 // The host never auto-starts workbench projects and refuses the preference for them.
 const autoStartable = computed(() => props.plugin.source !== 'project')
 const autoStarts = computed(() => startsWithNeko(props.plugin))
-/** Set to start, but held back: turned off, or its approval is awaited. Choosing it lifts that. */
-const autoStartHeld = computed(() => autoStartable.value && props.plugin.autoStart === true && !autoStarts.value)
+/** Set to start, but its approval is awaited. Choosing it gives that. */
+const autoStartHeld = computed(() => autoStartable.value && props.plugin.autoStart === true && props.plugin.autostart_pending === true)
 
 const items = computed<ActionMenuItem[]>(() => {
   const list: ActionMenuItem[] = own.value.map((action) => ({
@@ -107,8 +118,12 @@ function onSelect(id: string) {
     case 'profiles': emit('profiles'); return
     case 'autoStart': void flipAutoStart(); return
     case 'export': void exportPackage(); return
-    case 'delete': confirming.value = true; return
+    case 'delete': void askRemove(); return
   }
+}
+async function askRemove() {
+  if (props.beforeRemove && !(await props.beforeRemove())) return
+  confirming.value = true
 }
 
 async function runOwn(action: ResolvedPluginListAction) {
@@ -183,11 +198,14 @@ async function confirmDelete() {
   const remove = buildActions(props.plugin).find((action) => action.id === 'delete' && action.source === 'builtin')
   if (!remove) return
   deleting.value = true
+  emit('removing', true)
   try {
     await executeAction(remove, props.plugin)
     confirming.value = false
+    emit('removed')
     await router.push('/plugins')
   } catch (error) {
+    emit('removing', false)
     showActionError(error, t('messages.requestFailed'))
   } finally {
     deleting.value = false

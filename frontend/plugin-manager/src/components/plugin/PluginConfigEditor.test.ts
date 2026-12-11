@@ -730,6 +730,24 @@ describe('the bar at the bottom', () => {
   })
 })
 
+describe('leaving with changes not saved', () => {
+  it('asks first, but not once the plugin was removed', async () => {
+    const { onBeforeRouteLeave } = await import('vue-router')
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel')
+    const { host, editor } = await mountEditor()
+    const guard = vi.mocked(onBeforeRouteLeave).mock.lastCall![0] as unknown as () => unknown
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="search.max_results"]')!
+    input.value = '9'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(await guard()).toBe(false)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    editor.value!.release()
+    expect(await guard()).toBe(true)
+    expect(confirm).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('async operation lifecycle isolation', () => {
   it('does not show stale errors after switching plugins', async () => {
     vi.spyOn(configApi, 'getPluginProfilesState').mockResolvedValue({

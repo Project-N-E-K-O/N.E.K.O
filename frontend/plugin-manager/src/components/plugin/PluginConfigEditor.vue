@@ -676,10 +676,13 @@ watch(
     applying.value = false
   }
 )
-onBeforeRouteLeave(() => confirmDiscard())
-onBeforeRouteUpdate((to, from) => (to.params.id === from.params.id ? true : confirmDiscard()))
+// The plugin was removed: there is nothing left to save the changes to.
+let released = false
+const release = () => { released = true }
+onBeforeRouteLeave(() => released || confirmDiscard())
+onBeforeRouteUpdate((to, from) => released || (to.params.id === from.params.id ? true : confirmDiscard()))
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (anyDirty.value) {
+  if (anyDirty.value && !released) {
     event.preventDefault()
     event.returnValue = ''
   }
@@ -691,7 +694,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', beforeUnload)
 })
 
-defineExpose({ refresh, openProfiles })
+defineExpose({ refresh, openProfiles, confirmDiscard, release })
 </script>
 
 <style scoped>

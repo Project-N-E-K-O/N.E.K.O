@@ -218,6 +218,23 @@ describe('PrivacyOverview: overview', () => {
     expect(q(named, 'pending-plugin-diary')!.getAttribute('href')).toBe('/plugins/diary?tab=permissions')
   })
 
+  it('leaves out an answer about what waits that comes back after a later one', async () => {
+    serve(overview({ pending: { to_confirm: 1, upgraded: 0, inferred: 0, first_use: 0 } }), { memory: detail({ plugins: [plugin()] }) })
+    let late: (value: unknown) => void = () => {}
+    api.getPendingPermissions.mockImplementationOnce(() => new Promise((resolve) => { late = resolve }))
+    api.getPendingPermissions.mockResolvedValue({ to_confirm: [{ plugin_id: 'diary', items: [NET] }], first_use: [], incomplete: [] })
+    const root = await mountOpen()
+    // A switch here reads it again.
+    ;(q(root, `switch-weather-${MEMORY}`) as HTMLInputElement).dispatchEvent(new Event('change'))
+    await flush()
+    expect(api.getPendingPermissions).toHaveBeenCalledTimes(2)
+    expect(q(root, 'pending-plugin-diary')).not.toBeNull()
+    late({ to_confirm: [{ plugin_id: 'translate', items: [NET] }], first_use: [], incomplete: [] })
+    await flush()
+    expect(q(root, 'pending-plugin-translate')).toBeNull()
+    expect(q(root, 'pending-plugin-diary')).not.toBeNull()
+  })
+
   it('says when checks are off and when declarations could not be read', async () => {
     serve()
     const plain = await mount()

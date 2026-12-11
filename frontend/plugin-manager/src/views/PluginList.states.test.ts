@@ -344,6 +344,23 @@ describe('the Installed tab through its real store and search', () => {
     expect(link()).toBe('/plugins/_privacy')
   })
 
+  it('keeps the later answer about permissions to decide when an earlier one comes back late', async () => {
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' } } } as never)
+    let late: (value: unknown) => void = () => {}
+    pendingPermissions.mockImplementationOnce(() => new Promise((resolve) => { late = resolve }))
+    const { root } = await mount()
+    expect(pendingPermissions).toHaveBeenCalledTimes(1)
+    pendingPermissions.mockResolvedValue({ to_confirm: [{ plugin_id: 'demo', items: ['a'] }], upgraded: [], first_use: [], incomplete: [] })
+    ;(root.querySelector('[data-testid="installation-completed"]') as HTMLButtonElement).click()
+    await flush()
+    const line = () => document.querySelector('[data-testid="installed-attention-undecided"]')
+    expect(line()).not.toBeNull()
+    late({ to_confirm: [], upgraded: [], first_use: [], incomplete: [] })
+    await flush()
+    expect(line()).not.toBeNull()
+  })
+
   it('does not keep importing refused after the page went away mid-upload', async () => {
     const { root } = await mount()
     ;(root.querySelector('[data-testid="import-busy-start"]') as HTMLButtonElement).click()

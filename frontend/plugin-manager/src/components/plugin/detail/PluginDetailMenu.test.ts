@@ -38,7 +38,7 @@ async function mount(plugin: Record<string, unknown> = {}, props: Record<string,
   const root = document.createElement('div')
   document.body.append(root)
   const events: string[] = []
-  const on = Object.fromEntries(['onRefresh', 'onProfiles', 'onOpenPanel', 'onRuntimeChanged'].map((name) => [name, () => events.push(name)]))
+  const on = Object.fromEntries(['onRefresh', 'onProfiles', 'onOpenPanel', 'onRuntimeChanged', 'onRemoved'].map((name) => [name, () => events.push(name)]))
   const app = createApp({
     render: () => h(PluginDetailMenu, {
       plugin: { id: 'word book', name: 'Word book', status: 'running', version: '1', description: '', ...plugin } as never, name: 'Word book', ...props, ...on,
@@ -108,7 +108,8 @@ describe('what a plugin’s page offers under "more"', () => {
   })
 
   it('removes the plugin only after the hold, then goes back to the plugins', async () => {
-    const { root, item } = await mount()
+    const removing = vi.fn()
+    const { root, item, events } = await mount({}, { onRemoving: removing })
     item('delete')!.click()
     await flush()
     expect(root.querySelector('[data-testid="danger"]')!.getAttribute('data-visible')).toBe('true')
@@ -117,6 +118,28 @@ describe('what a plugin’s page offers under "more"', () => {
     await flush()
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'delete', source: 'builtin' }), expect.objectContaining({ id: 'word book' }))
     expect(push).toHaveBeenCalledWith('/plugins')
+    // The page is told before and after: it keeps showing the plugin, and lets go of what was not saved.
+    expect(removing.mock.calls).toEqual([[true]])
+    expect(events).toEqual(['onRemoved'])
+  })
+
+  it('asks the page before removing, and says when it could not be done', async () => {
+    const removing = vi.fn()
+    const beforeRemove = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+    const { root, item, events } = await mount({}, { beforeRemove, onRemoving: removing })
+    const shown = () => root.querySelector('[data-testid="danger"]')!.getAttribute('data-visible')
+    item('delete')!.click()
+    await flush()
+    expect(shown()).toBe('false')
+    item('delete')!.click()
+    await flush()
+    expect(shown()).toBe('true')
+    executeAction.mockRejectedValueOnce(new Error('in use'))
+    ;(root.querySelector('[data-testid="danger-confirm"]') as HTMLButtonElement).click()
+    await flush()
+    expect(removing.mock.calls).toEqual([[true], [false]])
+    expect(events).toEqual([])
+    expect(push).not.toHaveBeenCalled()
   })
 })
 
@@ -133,12 +156,12 @@ describe('"start with N.E.K.O"', () => {
   })
 
   it.each([
-    ['its approval is awaited', { autostart_pending: true }],
-    ['the plugin is turned off', { runtime_enabled: false }],
-  ])('shows it off, held back, while %s; choosing it turns it on', async (_why, over) => {
+    ['its approval is awaited', { autostart_pending: true }, true],
+    ['the plugin is turned off', { runtime_enabled: false }, false],
+  ])('shows it off while %s; choosing it turns it on', async (_why, over, awaited) => {
     const { item } = await mount({ autoStart: true, ...over })
     expect(item('autoStart')!.getAttribute('data-checked')).toBe('false')
-    expect(item('autoStart')!.textContent).toContain('menu.autoStartHeld')
+    expect(item('autoStart')!.textContent!.includes('menu.autoStartHeld')).toBe(awaited)
     item('autoStart')!.click()
     await flush()
     expect(store.setAutoStart).toHaveBeenCalledWith('word book', true)
@@ -170,6 +193,18 @@ describe('the plugin’s own actions', () => {
   it('come first, without those that only lead to this page', async () => {
     const { root } = await mount({ list_actions: actions })
     expect([...root.querySelectorAll('[data-action]')].slice(0, 3).map((entry) => entry.getAttribute('data-action'))).toEqual(['open_ui', 'quiz', 'reload'])
+  })
+
+  it('keep those that lead to another plugin, also one whose id begins the same', async () => {
+    const route = (id: string, target: string) => ({ id, kind: 'route', label: id, target })
+    const { root } = await mount({
+      id: 'foo',
+      list_actions: [
+        route('here', '/plugins/foo'), route('part', '/plugins/foo?tab=config'), route('below', '/plugins/foo/x'), route('mark', '/plugins/foo#settings'),
+        route('longer', '/plugins/foobar'), route('tools', '/plugins/foo-tools?tab=panel'), route('other', '/plugins/bar'),
+      ],
+    })
+    expect([...root.querySelectorAll('[data-action]')].slice(0, 4).map((entry) => entry.getAttribute('data-action'))).toEqual(['longer', 'tools', 'other', 'reload'])
   })
 
   it('"open" without an address of its own goes to the panel here, or in a window of its own', async () => {

@@ -78,7 +78,10 @@
                   @refresh="refreshAll"
                   @profiles="configEditor?.openProfiles()"
                   @open-panel="jumpTo('panel')"
+                  :before-remove="async () => (await configEditor?.confirmDiscard()) ?? true"
                   @runtime-changed="refreshHostedSurfaceContexts()"
+                  @removing="removing = $event"
+                  @removed="configEditor?.release()"
                 />
               </div>
             </header>
@@ -323,7 +326,10 @@ let detailMounted = false
 const surfacesLoading = ref(false)
 const surfaceLoadError = ref('')
 
-const plugin = computed(() => pluginStore.getPluginById(pluginId.value))
+/** Being removed: it stays on the page until the plugins' own page is there, rather than "not found". */
+const removing = ref(false)
+type ShownPlugin = ReturnType<typeof pluginStore.getPluginById>
+const plugin = computed<ShownPlugin>((shown) => pluginStore.getPluginById(pluginId.value) ?? (removing.value ? shown ?? null : null))
 
 const emptyPluginDisplayText: PluginDisplayText = { name: '', description: '', shortDescription: '' }
 const pluginDisplayText = computed(() => {

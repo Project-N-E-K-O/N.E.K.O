@@ -188,14 +188,18 @@ const undecided = computed(() => pendingIds.value.filter((id) => rawPlugins.valu
 const undecidedTo = computed(() => (undecided.value.length === 1
   ? { path: `/plugins/${encodeURIComponent(undecided.value[0]!)}`, query: { tab: 'permissions' } }
   : '/plugins/_privacy'))
+let pendingRead = 0
 async function readPending() {
+  const read = ++pendingRead
+  let answer: unknown = null
   try {
-    const answer = await getPendingPermissions()
-    pendingIds.value = validPending(answer) ? pendingPlugins(answer) : []
+    answer = await getPendingPermissions()
   } catch {
     // Said on the permission overview; here the line just leaves it out.
-    pendingIds.value = []
   }
+  // A later read wins over an answer that comes back late.
+  if (read !== pendingRead) return
+  pendingIds.value = validPending(answer) ? pendingPlugins(answer) : []
 }
 
 function openUpdates() {
