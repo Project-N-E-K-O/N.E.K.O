@@ -27,10 +27,10 @@ from plugin.server.application.runtime.tenant_planner import (
     evaluate_shared_host_eligibility,
 )
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.domain.operation_wait import PluginOperationBusy
 from plugin.server.infrastructure.tenant_policy import (
     UNSET_FIELD,
     TenantPolicyStore,
-    get_tenant_policy_store,
 )
 from plugin.utils.source_paths import iter_plugin_python_files
 
@@ -425,7 +425,6 @@ def analyze_plugin_dir_runtime_advisories(
     hints = _scan_static_plugin_hints_sync(resolved_dir)
     manifest_activation = str(runtime_tbl.get("activation") or "always").strip().lower()
     manifest_auto_start = runtime_tbl.get("auto_start", True)
-    manifest_idle_freeze = runtime_tbl.get("idle_freeze_seconds")
 
     from plugin.server.application.runtime.lazy_activation_service import (
         detect_standby_blocking_capabilities,
@@ -674,10 +673,26 @@ class RuntimeAdvisorService:
             running = bool(row.get("running", False))
             running_mode = str(row.get("running_isolation_mode") or "")
             eligibility = row.get("eligibility") if isinstance(row.get("eligibility"), Mapping) else {}
+            placement = row.get("placement") if isinstance(row.get("placement"), Mapping) else None
             override = row.get("user_override") if isinstance(row.get("user_override"), Mapping) else None
             watchdog = row.get("watchdog_profile") if isinstance(row.get("watchdog_profile"), Mapping) else {}
             lazy = row.get("lazy_activation") if isinstance(row.get("lazy_activation"), Mapping) else {}
-            demotion = demotions.get(pid) if isinstance(demotions.get(pid), Mapping) else None
+            if placement is not None and "active_demotion" in placement:
+                raw_active_demotion = placement.get("active_demotion")
+                demotion = raw_active_demotion if isinstance(raw_active_demotion, Mapping) else None
+            else:
+                raw_demotion = demotions.get(pid) if isinstance(demotions.get(pid), Mapping) else None
+                current_version = str(row.get("version") or eligibility.get("plugin_version") or "").strip()
+                demoted_version = str(raw_demotion.get("plugin_version") or "").strip() if raw_demotion else ""
+                if (
+                    raw_demotion is not None
+                    and current_version
+                    and demoted_version
+                    and current_version != demoted_version
+                ):
+                    demotion = None
+                else:
+                    demotion = raw_demotion
             proc = process_by_plugin.get(pid)
             pmeta = plugin_metas.get(pid) or {}
 
@@ -792,13 +807,15 @@ class RuntimeAdvisorService:
                 if pmeta
                 else []
             )
+            dev_standby_blockers = [
+                reason for reason in standby_blockers if reason != "unknown_input_schema"
+            ]
             hard_reasons = eligibility.get("hard_blocked_reasons") or ()
             is_source_only = (
                 "dev_source_only" in hard_reasons or "source_only_development" in hard_reasons
             )
             standby_base_candidate = (
                 activation_mode == "always"
-                and not standby_blockers
                 and not static_hints.scan_incomplete
                 and not static_hints.has_background_loop_hint
                 and pmeta.get("runtime_enabled") is not False
@@ -820,6 +837,7 @@ class RuntimeAdvisorService:
             # 3a) User: enable on-demand idle freeze for long-idle candidate plugins
             if (
                 standby_base_candidate
+                and not standby_blockers
                 and user_standby_prereqs
                 and not is_source_only
                 and running
@@ -874,6 +892,7 @@ class RuntimeAdvisorService:
             # 3b) Developer: pure request-response plugin candidate for activation = "on_demand"
             if (
                 standby_base_candidate
+                and not dev_standby_blockers
                 and (has_preview or static_hints.has_plugin_entry)
                 and (
                     is_source_only
@@ -937,6 +956,12 @@ class RuntimeAdvisorService:
                 and isinstance(demotion.get("metrics_summary"), Mapping)
                 else {}
             )
+            demotion_evidence = (
+                demotion.get("evidence")
+                if isinstance(demotion, Mapping)
+                and isinstance(demotion.get("evidence"), Mapping)
+                else {}
+            )
             if (
                 blocking_count > 0
                 or max_block_ms >= _DEV_SYNC_BLOCK_MS
@@ -947,6 +972,8 @@ class RuntimeAdvisorService:
                     watchdog.get("last_handler")
                     or demotion_metrics.get("last_handler")
                     or demotion_metrics.get("entry_id")
+                    or demotion_evidence.get("last_handler")
+                    or demotion_evidence.get("entry_id")
                     or ""
                 ).strip()
                 aid = _make_advisory_id("developer", "DEV_SYNC_BLOCKING_IN_ASYNC", pid)
@@ -986,6 +1013,9 @@ class RuntimeAdvisorService:
                 lingering_threads = (
                     _safe_int(demotion_metrics.get("lingering_threads_last_unload"), 0)
                     or _safe_int(demotion_metrics.get("lingering_threads"), 0)
+                    or _safe_int(demotion_evidence.get("lingering_thread_count"), 0)
+                    or _safe_int(demotion_evidence.get("lingering_threads_last_unload"), 0)
+                    or _safe_int(demotion_evidence.get("lingering_threads"), 0)
                 )
             if lingering_threads > 0 or demoted_for_threads:
                 aid = _make_advisory_id("developer", "DEV_UNCLEAN_SHUTDOWN_THREADS", pid)
@@ -1297,13 +1327,11 @@ class RuntimeAdvisorService:
                     message="Missing plugin_id or pool_id for assign_shared",
                     status_code=400,
                 )
-            snap = await self.policy_store.apolicy_snapshot()
-            existing = snap.user_overrides.get(pid)
             result = await self.scheduler.set_assignment(
                 pid,
                 target_mode="shared",
                 pool_id=pool_id,
-                lock_assignment=bool(existing.lock_assignment) if existing else False,
+                lock_assignment=UNSET_FIELD,
                 activation_mode=UNSET_FIELD,
                 idle_freeze_seconds=UNSET_FIELD,
                 apply_now=True,
@@ -1315,17 +1343,15 @@ class RuntimeAdvisorService:
                     message="Missing plugin_id for enable_on_demand",
                     status_code=400,
                 )
-            snap = await self.policy_store.apolicy_snapshot()
-            existing = snap.user_overrides.get(pid)
             idle_sec = _safe_int(
                 action_payload.get("idle_freeze_seconds"),
                 _DEFAULT_ON_DEMAND_IDLE_FREEZE_SECONDS,
             )
             result = await self.scheduler.set_assignment(
                 pid,
-                target_mode=existing.target_mode if existing else "auto",
-                pool_id=existing.pool_id if existing else None,
-                lock_assignment=bool(existing.lock_assignment) if existing else False,
+                target_mode=UNSET_FIELD,
+                pool_id=UNSET_FIELD,
+                lock_assignment=UNSET_FIELD,
                 activation_mode="on_demand",
                 idle_freeze_seconds=idle_sec,
                 apply_now=True,
@@ -1360,17 +1386,26 @@ class RuntimeAdvisorService:
             try:
                 await self.policy_store.adismiss_advisory(aid)
                 result = {"assignment": assignment_res, "dismissed": True}
-            except ServerDomainError as exc:
+            except (ServerDomainError, PluginOperationBusy, OSError) as exc:
+                err_code = (
+                    exc.code
+                    if isinstance(exc, ServerDomainError)
+                    else (
+                        "PLUGIN_OPERATION_BUSY"
+                        if isinstance(exc, PluginOperationBusy)
+                        else type(exc).__name__
+                    )
+                )
                 logger.warning(
                     "keep_dedicated saved assignment for '{}' but dismissing '{}' failed ({})",
                     pid,
                     aid,
-                    exc.code,
+                    err_code,
                 )
                 result = {
                     "assignment": assignment_res,
                     "dismissed": False,
-                    "dismiss_error": exc.code,
+                    "dismiss_error": err_code,
                 }
         elif chosen_action_id == "restart_plugin":
             if not pid:
@@ -1388,19 +1423,50 @@ class RuntimeAdvisorService:
                 details={"advisory_id": aid, "action_id": chosen_action_id},
             )
 
-        if chosen_action_id != "keep_dedicated" and matched.get("dismissed"):
+        undismissed: bool | None = None
+        undismiss_error: str | None = None
+        restart_skipped = bool(
+            chosen_action_id == "restart_plugin"
+            and isinstance(result, Mapping)
+            and result.get("skipped") is True
+        )
+        if chosen_action_id != "keep_dedicated" and not restart_skipped and matched.get("dismissed"):
             matched_dismissed_at = matched.get("dismissed_at")
-            await self.policy_store.aundismiss_advisory(
-                aid,
-                expected_dismissed_at=matched_dismissed_at if isinstance(matched_dismissed_at, str) else None,
-            )
+            try:
+                undismissed = await self.policy_store.aundismiss_advisory(
+                    aid,
+                    expected_dismissed_at=matched_dismissed_at if isinstance(matched_dismissed_at, str) else None,
+                )
+            except (ServerDomainError, PluginOperationBusy, OSError) as exc:
+                err_code = (
+                    exc.code
+                    if isinstance(exc, ServerDomainError)
+                    else (
+                        "PLUGIN_OPERATION_BUSY"
+                        if isinstance(exc, PluginOperationBusy)
+                        else type(exc).__name__
+                    )
+                )
+                logger.warning(
+                    "apply_advisory '{}' ({}) succeeded but undismiss failed ({})",
+                    aid,
+                    chosen_action_id,
+                    err_code,
+                )
+                undismissed = False
+                undismiss_error = err_code
 
-        return {
+        response: dict[str, Any] = {
             "success": True,
             "advisory_id": aid,
             "action_id": chosen_action_id,
             "result": result,
         }
+        if undismissed is not None:
+            response["undismissed"] = undismissed
+        if undismiss_error is not None:
+            response["undismiss_error"] = undismiss_error
+        return response
 
     async def dismiss_advisory(self, advisory_id: str) -> dict[str, Any]:
         """Persist dismissal for an advisory identifier."""

@@ -238,6 +238,32 @@
       },
       "timeout": 30.0
     },
+    "web_search:lifecycle:can_freeze": {
+      "auto_start": false,
+      "description": "",
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "lifecycle",
+      "extra": {},
+      "id": "can_freeze",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "lifecycle",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": "can_freeze",
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
     "web_search:lifecycle:shutdown": {
       "auto_start": false,
       "description": "",
@@ -413,7 +439,7 @@
   },
   "schema_version": 5,
   "sdk_version": "0.1.0",
-  "source_bytes": 121804,
+  "source_bytes": 122941,
   "source_files": [
     "__init__.py",
     "_parsing.py",
@@ -430,5 +456,5 @@
     "i18n/zh-TW.json",
     "plugin.toml"
   ],
-  "source_sha256": "6e32ce333fa663f876f383be6db58e0938abde6941b85e4b47d93cd00ced3b1d"
+  "source_sha256": "1637e4cc90567ba50a8e07bc1bffe3030f0b07b73aad462e66b6a69c75c4202c"
 }

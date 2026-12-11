@@ -267,10 +267,22 @@ export function updateRuntimePool(
   return put(`/plugin/runtime/pools/${encodeURIComponent(poolId)}`, payload)
 }
 
+export interface DeletePoolResponse {
+  success: boolean
+  pool_id: string
+  already_deleted?: boolean
+  affected_plugins?: string[]
+  migrated_plugins?: string[]
+  failed_migrations?: Record<string, string>
+  remaining_plugins?: string[]
+  pool_shutdown?: boolean
+  pending_drain?: boolean
+}
+
 export function deleteRuntimePool(
   poolId: string,
   applyNow = false,
-): Promise<{ success: boolean; pool_id: string }> {
+): Promise<DeletePoolResponse> {
   return del(`/plugin/runtime/pools/${encodeURIComponent(poolId)}`, {
     params: { apply_now: applyNow },
   })

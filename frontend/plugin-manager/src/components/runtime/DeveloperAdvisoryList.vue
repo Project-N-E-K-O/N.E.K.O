@@ -131,6 +131,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const { w } = useRuntimeSchedulerWords()
 const fetched = ref<RuntimeAdvisory[]>([])
+const fetchedPluginId = ref<string | null>(null)
 const loading = ref(false)
 const loadFailed = ref(false)
 let fetchSeq = 0
@@ -145,8 +146,14 @@ async function loadSelf() {
   const pid = (props.pluginId || '').trim()
   if (!pid) {
     fetched.value = []
+    fetchedPluginId.value = null
     loadFailed.value = false
     return
+  }
+  if (pid !== fetchedPluginId.value) {
+    fetched.value = []
+    loadFailed.value = false
+    fetchedPluginId.value = pid
   }
   const seq = ++fetchSeq
   loading.value = true

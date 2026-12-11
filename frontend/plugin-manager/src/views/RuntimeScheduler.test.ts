@@ -50,9 +50,20 @@ vi.mock('@/api/runtimeScheduler', () => ({
   updateFaultReporting: api.updateFaultReporting,
 }))
 
+const uiMocks = vi.hoisted(() => ({
+  messageSuccess: vi.fn(),
+  messageWarning: vi.fn(),
+  messageError: vi.fn(),
+  confirm: vi.fn(async () => 'confirm'),
+}))
+
 vi.mock('element-plus', () => ({
-  ElMessage: { success: vi.fn(), error: vi.fn() },
-  ElMessageBox: { confirm: vi.fn(async () => 'confirm') },
+  ElMessage: {
+    success: uiMocks.messageSuccess,
+    warning: uiMocks.messageWarning,
+    error: uiMocks.messageError,
+  },
+  ElMessageBox: { confirm: uiMocks.confirm },
 }))
 
 function sampleOverview(): RuntimeOverviewResponse {
@@ -384,6 +395,7 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  uiMocks.confirm.mockResolvedValue('confirm')
   routeState.name = 'RuntimeScheduler'
   routeState.query = {}
   api.getRuntimeOverview.mockResolvedValue(sampleOverview())
@@ -589,5 +601,204 @@ describe('RuntimeScheduler view', () => {
       const rendered = i18n.global.t('desc', { plugin_id: 'demo' })
       expect(rendered, `locale ${locale}`).toContain('@lifecycle(id="can_freeze")')
     }
+  })
+
+  it('surfaces incomplete pool drain failures and supports retrying drain after policy removal', async () => {
+    const drainingOverview = sampleOverview()
+    drainingOverview.pools = drainingOverview.pools.filter((p) => p.pool_id !== 'im_bridges')
+    drainingOverview.processes.push({
+      pid: 4099,
+      pool_id: 'im_bridges',
+      isolation_mode: 'shared',
+      plugin_ids: ['idle_ded'],
+      plugin_count: 1,
+      cpu_percent: 0.1,
+      memory_mb: 64,
+      memory_uss_mb: 50,
+      memory_percent: 0.2,
+      num_threads: 4,
+      pending_requests: 0,
+    })
+    const drainedOverview = sampleOverview()
+    drainedOverview.pools = drainedOverview.pools.filter((p) => p.pool_id !== 'im_bridges')
+
+    api.deleteRuntimePool
+      .mockResolvedValueOnce({
+        success: false,
+        pool_id: 'im_bridges',
+        pending_drain: true,
+        failed_migrations: { idle_ded: 'worker busy' },
+        remaining_plugins: ['idle_ded'],
+        pool_shutdown: false,
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        pool_id: 'im_bridges',
+        already_deleted: true,
+        pending_drain: false,
+        pool_shutdown: true,
+      })
+    api.getRuntimeOverview
+      .mockResolvedValueOnce(sampleOverview())
+      .mockResolvedValueOnce(drainingOverview)
+      .mockResolvedValueOnce(drainedOverview)
+
+    const root = await mountPage('en-US')
+    root.querySelector<HTMLButtonElement>('[data-testid="delete-pool-btn"]')!.click()
+    await flush()
+
+    expect(uiMocks.messageWarning).toHaveBeenCalledTimes(1)
+    expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
+    const drainRow = root.querySelector('[data-testid="draining-pool-row"][data-pool-id="im_bridges"]')
+    expect(drainRow).not.toBeNull()
+    expect(drainRow?.textContent).toContain('worker busy')
+
+    root.querySelector<HTMLButtonElement>('[data-testid="retry-drain-pool-btn"]')!.click()
+    await flush()
+
+    expect(api.deleteRuntimePool).toHaveBeenNthCalledWith(2, 'im_bridges', true)
+    expect(uiMocks.messageSuccess).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-testid="draining-pool-row"]')).toBeNull()
+  })
+
+  it('requires explicit confirmation before assigning a trust-restricted plugin to a shared pool', async () => {
+    const ov = sampleOverview()
+    ov.plugins.push({
+      plugin_id: 'local_untrusted',
+      name: 'Local Untrusted',
+      version: '1.0.0',
+      placement: {
+        plugin_id: 'local_untrusted',
+        isolation_mode: 'dedicated',
+        pool_id: null,
+        reason_code: 'trust_blocked',
+        locked: false,
+        active_demotion: null,
+        eligibility: {
+          plugin_id: 'local_untrusted',
+          plugin_version: '1.0.0',
+          install_channel: 'manual',
+          manifest_isolation: 'auto',
+          technically_eligible: true,
+          auto_shared_eligible: false,
+          hard_blocked_reasons: [],
+          trust_blocked_reasons: ['untrusted_install_channel'],
+          findings: [],
+          default_pool_id: null,
+        },
+      },
+      eligibility: {
+        plugin_id: 'local_untrusted',
+        plugin_version: '1.0.0',
+        install_channel: 'manual',
+        manifest_isolation: 'auto',
+        technically_eligible: true,
+        auto_shared_eligible: false,
+        hard_blocked_reasons: [],
+        trust_blocked_reasons: ['untrusted_install_channel'],
+        findings: [],
+        default_pool_id: null,
+      },
+      running: true,
+      running_isolation_mode: 'dedicated',
+      running_pool_id: null,
+      startup_ms: 120,
+      user_override: null,
+      watchdog_profile: null,
+      lazy_activation: {
+        activation_mode: 'always',
+        idle_freeze_seconds: null,
+        standby: false,
+        standby_blocked_reasons: [],
+        manually_stopped: false,
+        idle_seconds: 10,
+      },
+    })
+    // Also add a stale version demotion record that must NOT render a badge on local_untrusted.
+    ov.watchdog_demotions.local_untrusted = {
+      plugin_id: 'local_untrusted',
+      plugin_version: '0.9.0',
+      reason_code: 'crash_suspect',
+    }
+    api.getRuntimeOverview.mockResolvedValue(ov)
+
+    const root = await mountPage('en-US')
+    const rowEl = root.querySelector('[data-plugin-id="local_untrusted"]')!
+    expect(rowEl.querySelector('[data-testid="trust-restricted-badge"]')).not.toBeNull()
+    expect(rowEl.querySelector('[data-testid="demoted-badge"]')).toBeNull()
+
+    const modeSelect = rowEl.querySelector<HTMLSelectElement>('[data-testid="assign-mode-select"]')!
+    modeSelect.value = 'shared'
+    modeSelect.dispatchEvent(new Event('change'))
+    await flush()
+
+    // Cancelling confirmation aborts the mutation.
+    uiMocks.confirm.mockRejectedValueOnce('cancel')
+    rowEl.querySelector<HTMLButtonElement>('[data-testid="save-assignment-btn"]')!.click()
+    await flush()
+    expect(uiMocks.confirm).toHaveBeenCalledTimes(1)
+    expect(api.setPluginRuntimeAssignment).not.toHaveBeenCalled()
+
+    // Confirming submits the shared-pool override.
+    uiMocks.confirm.mockResolvedValueOnce('confirm')
+    rowEl.querySelector<HTMLButtonElement>('[data-testid="save-assignment-btn"]')!.click()
+    await flush()
+    expect(uiMocks.confirm).toHaveBeenCalledTimes(2)
+    expect(api.setPluginRuntimeAssignment).toHaveBeenCalledWith(
+      'local_untrusted',
+      expect.objectContaining({ target_mode: 'shared', apply_now: true }),
+    )
+  })
+
+  it('clears dirty draft immediately after save even if refresh fails, and clears stale advisories on plugin switch', async () => {
+    const initialOv = sampleOverview()
+    const refreshedOv = sampleOverview()
+    api.getRuntimeOverview
+      .mockResolvedValueOnce(initialOv)
+      .mockRejectedValueOnce(new Error('transient refresh failure'))
+      .mockResolvedValueOnce(refreshedOv)
+
+    const root = await mountPage('en-US')
+    const modeSelect = root.querySelector<HTMLSelectElement>(
+      '[data-plugin-id="idle_ded"] [data-testid="assign-mode-select"]',
+    )!
+    modeSelect.value = 'dedicated'
+    modeSelect.dispatchEvent(new Event('change'))
+    await flush()
+
+    // Save succeeds, immediate refresh fails; dirty flag must already be cleared.
+    root.querySelector<HTMLButtonElement>('[data-plugin-id="idle_ded"] [data-testid="save-assignment-btn"]')!.click()
+    await flush()
+    expect(api.setPluginRuntimeAssignment).toHaveBeenCalledTimes(1)
+
+    // Subsequent manual refresh reconciles draft back to server state ('auto').
+    root.querySelector<HTMLButtonElement>('[data-testid="runtime-refresh"]')!.click()
+    await flush()
+    expect(
+      root.querySelector<HTMLSelectElement>('[data-plugin-id="idle_ded"] [data-testid="assign-mode-select"]')?.value,
+    ).toBe('auto')
+
+    // DeveloperAdvisoryList clears plugin A advisories when switching to plugin B whose fetch fails.
+    const switchState = reactive({ pluginId: 'plugin_a' })
+    api.getRuntimeAdvisories
+      .mockResolvedValueOnce(sampleAdvisories())
+      .mockRejectedValueOnce(new Error('plugin_b failed'))
+    const swRoot = document.createElement('div')
+    document.body.append(swRoot)
+    const swApp = createApp({
+      render: () => h(DeveloperAdvisoryList, { pluginId: switchState.pluginId, compact: true }),
+    })
+    swApp.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': {} } }))
+    installStubs(swApp)
+    swApp.mount(swRoot)
+    await flush()
+    expect(swRoot.querySelectorAll('[data-testid="dev-advisory-item"]').length).toBe(2)
+
+    switchState.pluginId = 'plugin_b'
+    await flush()
+    expect(swRoot.querySelectorAll('[data-testid="dev-advisory-item"]').length).toBe(0)
+    expect(swRoot.querySelector('[data-testid="dev-advisories-error"]')).not.toBeNull()
+    swApp.unmount()
+    swRoot.remove()
   })
 })

@@ -227,6 +227,45 @@
               </div>
               <p v-else class="rt-muted">{{ w('pool.empty') }}</p>
             </div>
+
+            <div
+              v-for="item in drainingPools"
+              :key="`draining-${item.pool_id}`"
+              class="rt-pool-row rt-pool-row--draining"
+              :data-pool-id="item.pool_id"
+              data-testid="draining-pool-row"
+            >
+              <div class="rt-pool-row__top">
+                <div class="rt-pool-row__id">
+                  <StateDot kind="off" :text="w('pool.draining')" />
+                  <code class="rt-mono rt-pool-row__name">{{ item.pool_id }}</code>
+                  <span class="rt-chip rt-chip--warn">{{ w('pool.pendingDrainBadge') }}</span>
+                  <span v-if="item.pid" class="rt-muted rt-mono">{{ w('pool.pid', { pid: item.pid }) }}</span>
+                </div>
+                <div class="rt-pool-row__metrics">
+                  <el-button
+                    size="small"
+                    type="warning"
+                    plain
+                    :loading="busyKey === `pool:del:${item.pool_id}`"
+                    :disabled="busyKey !== null"
+                    data-testid="retry-drain-pool-btn"
+                    @click="retryDrainPool(item.pool_id)"
+                  >{{ w('pool.retryDrain') }}</el-button>
+                </div>
+              </div>
+              <p v-if="formatFailedMigrations(item.failed_migrations)" class="rt-pool-row__desc">
+                {{ w('pool.failedMigrations', { detail: formatFailedMigrations(item.failed_migrations) }) }}
+              </p>
+              <div v-if="item.remaining_plugins.length > 0" class="rt-members">
+                <router-link
+                  v-for="pid in item.remaining_plugins"
+                  :key="pid"
+                  class="rt-member-chip"
+                  :to="`/plugins/${encodeURIComponent(pid)}`"
+                >{{ pluginNameOf(pid) }}</router-link>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -285,8 +324,15 @@
                     {{ row.name || row.plugin_id }}
                   </router-link>
                   <code class="rt-mono rt-muted">{{ row.plugin_id }}</code>
-                  <span v-if="demotionOf(row.plugin_id)" class="rt-chip rt-chip--warn" data-testid="demoted-badge">
+                  <span v-if="demotionOf(row)" class="rt-chip rt-chip--warn" data-testid="demoted-badge">
                     {{ w('assignment.demotedBadge') }}
+                  </span>
+                  <span
+                    v-if="isTrustRestrictedForShared(row)"
+                    class="rt-chip rt-chip--warn"
+                    data-testid="trust-restricted-badge"
+                  >
+                    {{ w('assignment.trustRestrictedBadge') }}
                   </span>
                   <span v-if="row.user_override?.lock_assignment" class="rt-chip">
                     {{ w('assignment.lockedBadge') }}
@@ -296,6 +342,13 @@
                   <StateDot :kind="rowStateKind(row)" :text="rowStateText(row)" />
                   <span v-if="hardBlockedText(row)" class="rt-muted">
                     · {{ w('assignment.hardBlockedHint', { reasons: hardBlockedText(row) }) }}
+                  </span>
+                  <span v-else-if="isTrustRestrictedForShared(row)" class="rt-muted">
+                    · {{
+                      trustBlockedText(row)
+                        ? w('assignment.trustBlockedHint', { reasons: trustBlockedText(row) })
+                        : w('assignment.trustBlockedHintGeneric')
+                    }}
                   </span>
                 </p>
               </div>
@@ -313,7 +366,7 @@
                   <el-option value="auto" :label="w('assignment.modes.auto')" />
                   <el-option
                     value="shared"
-                    :label="w('assignment.modes.shared')"
+                    :label="isTrustRestrictedForShared(row) ? w('assignment.modes.sharedOverride') : w('assignment.modes.shared')"
                     :disabled="!canShare(row)"
                   />
                   <el-option value="dedicated" :label="w('assignment.modes.dedicated')" />
@@ -363,7 +416,7 @@
                 </label>
 
                 <el-button
-                  v-if="demotionOf(row.plugin_id)"
+                  v-if="demotionOf(row)"
                   size="small"
                   :loading="busyKey === `clear:${row.plugin_id}`"
                   :disabled="busyKey !== null"
@@ -486,8 +539,14 @@
                 <code class="rt-mono rt-muted">{{ row.plugin_id }}</code>
                 <span
                   class="rt-chip"
-                  :class="canShare(row) ? 'rt-chip--accent' : 'rt-chip--warn'"
-                >{{ canShare(row) ? w('dev.eligible') : w('dev.dedicatedOnly') }}</span>
+                  :class="isAutoSharedEligible(row) ? 'rt-chip--accent' : 'rt-chip--warn'"
+                >{{
+                  !canShare(row)
+                    ? w('dev.dedicatedOnly')
+                    : isTrustRestrictedForShared(row)
+                      ? w('dev.trustRestricted')
+                      : w('dev.eligible')
+                }}</span>
               </template>
               <template #hint>{{ devSummaryHint(row) }}</template>
 
@@ -643,6 +702,13 @@ interface AssignmentDraft {
   idle_freeze_seconds: number | null
 }
 
+interface PendingDrainInfo {
+  pool_id: string
+  failed_migrations: Record<string, string>
+  remaining_plugins: string[]
+  pid: number | null
+}
+
 const POOL_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/
 
 const route = useRoute()
@@ -662,6 +728,7 @@ const showDismissed = ref(false)
 const openedDevRows = reactive(new Set<string>())
 const drafts = reactive<Record<string, AssignmentDraft>>({})
 const dirtyDrafts = reactive(new Set<string>())
+const pendingDrainByPool = reactive<Record<string, PendingDrainInfo>>({})
 const userTabRef = ref<HTMLButtonElement | null>(null)
 const devTabRef = ref<HTMLButtonElement | null>(null)
 
@@ -738,6 +805,29 @@ const dedicatedProcesses = computed(() =>
   (overview.value?.processes ?? []).filter((proc) => !proc.pool_id),
 )
 
+const drainingPools = computed<PendingDrainInfo[]>(() => {
+  const configuredIds = new Set((overview.value?.pools ?? []).map((pool) => pool.pool_id))
+  const byPool = new Map<string, PendingDrainInfo>()
+  for (const proc of overview.value?.processes ?? []) {
+    const poolId = (proc.pool_id || '').trim()
+    if (!poolId || configuredIds.has(poolId)) continue
+    const prev = pendingDrainByPool[poolId]
+    byPool.set(poolId, {
+      pool_id: poolId,
+      failed_migrations: prev?.failed_migrations ?? {},
+      remaining_plugins:
+        prev && prev.remaining_plugins.length > 0 ? prev.remaining_plugins : proc.plugin_ids,
+      pid: proc.pid,
+    })
+  }
+  for (const entry of Object.values(pendingDrainByPool)) {
+    if (!byPool.has(entry.pool_id)) {
+      byPool.set(entry.pool_id, entry)
+    }
+  }
+  return Array.from(byPool.values())
+})
+
 const standbyPlugins = computed(() =>
   (overview.value?.plugins ?? []).filter((row) => row.lazy_activation?.standby === true),
 )
@@ -776,17 +866,50 @@ function intField(obj: Record<string, unknown> | null, key: string): number {
   return Math.round(numField(obj, key))
 }
 
-function demotionOf(pluginId: string) {
-  return overview.value?.watchdog_demotions?.[pluginId] ?? null
+function demotionOf(row: RuntimePluginRow) {
+  if (row.placement && 'active_demotion' in row.placement) {
+    return row.placement.active_demotion ?? null
+  }
+  const rec = overview.value?.watchdog_demotions?.[row.plugin_id] ?? null
+  if (!rec) return null
+  const currentVersion = (row.version || row.eligibility?.plugin_version || '').trim()
+  const demotedVersion = (rec.plugin_version || '').trim()
+  if (currentVersion && demotedVersion && currentVersion !== demotedVersion) {
+    return null
+  }
+  return rec
 }
 
 function canShare(row: RuntimePluginRow): boolean {
   return row.eligibility?.technically_eligible === true
 }
 
+function isTrustRestrictedForShared(row: RuntimePluginRow): boolean {
+  if (!canShare(row)) return false
+  return (
+    row.eligibility?.auto_shared_eligible === false
+    || (row.eligibility?.trust_blocked_reasons?.length ?? 0) > 0
+  )
+}
+
+function isAutoSharedEligible(row: RuntimePluginRow): boolean {
+  return canShare(row) && !isTrustRestrictedForShared(row)
+}
+
 function hardBlockedText(row: RuntimePluginRow): string {
   const reasons = row.eligibility?.hard_blocked_reasons ?? []
   return reasons.length > 0 ? reasons.join(', ') : ''
+}
+
+function trustBlockedText(row: RuntimePluginRow): string {
+  const reasons = row.eligibility?.trust_blocked_reasons ?? []
+  return reasons.length > 0 ? reasons.join(', ') : ''
+}
+
+function formatFailedMigrations(failed: Record<string, string>): string {
+  const entries = Object.entries(failed)
+  if (entries.length === 0) return ''
+  return entries.map(([pid, reason]) => `${pluginNameOf(pid)}: ${reason}`).join('; ')
 }
 
 function rowStateKind(row: RuntimePluginRow): StateKind {
@@ -912,6 +1035,17 @@ async function loadAll(refreshTelemetry = true, forceDraftIds?: ReadonlySet<stri
     overview.value = ov
     advisories.value = Array.isArray(adv?.advisories) ? adv.advisories : []
     advisorySummary.value = adv?.summary ?? null
+    if (refreshTelemetry) {
+      const livePoolIds = new Set<string>([
+        ...(ov.pools ?? []).map((p) => p.pool_id),
+        ...(ov.processes ?? []).map((p) => p.pool_id).filter((id): id is string => Boolean(id)),
+      ])
+      for (const poolId of Object.keys(pendingDrainByPool)) {
+        if (!livePoolIds.has(poolId)) {
+          delete pendingDrainByPool[poolId]
+        }
+      }
+    }
     syncDrafts(ov.plugins ?? [], ov.pools ?? [], forceDraftIds)
   } catch (error) {
     if (seq === loadSeq) {
@@ -940,6 +1074,7 @@ async function runUserAdvisoryAction(item: RuntimeAdvisory, action: AdvisoryActi
   busyKey.value = `${item.id}:${action.action_id}`
   try {
     await applyRuntimeAdvisory(item.id, action.action_id)
+    if (item.plugin_id) dirtyDrafts.delete(item.plugin_id)
     ElMessage.success(w('advisory.applied'))
     await loadAll(false, item.plugin_id ? new Set([item.plugin_id]) : undefined)
   } catch {
@@ -980,6 +1115,32 @@ async function restoreOne(advisoryId: string) {
 async function saveAssignmentFor(row: RuntimePluginRow) {
   if (busyKey.value !== null) return
   const draft = draftFor(row)
+  const needsTrustOverrideConfirm = (
+    draft.target_mode === 'shared'
+    && isTrustRestrictedForShared(row)
+    && (
+      row.user_override?.target_mode !== 'shared'
+      || row.user_override?.pool_id !== draft.pool_id
+    )
+  )
+  if (needsTrustOverrideConfirm) {
+    const name = row.name || row.plugin_id
+    const pool = draft.pool_id || overview.value?.pools?.[0]?.pool_id || 'market_shared'
+    const reasons = trustBlockedText(row) || w('assignment.trustUnknownReason')
+    try {
+      await ElMessageBox.confirm(
+        w('assignment.trustOverrideConfirm', { name, pool, reasons }),
+        w('assignment.trustOverrideTitle'),
+        {
+          type: 'warning',
+          confirmButtonText: w('assignment.trustOverrideProceed'),
+          cancelButtonText: w('pool.cancel'),
+        },
+      )
+    } catch {
+      return
+    }
+  }
   busyKey.value = `assign:${row.plugin_id}`
   try {
     await setPluginRuntimeAssignment(row.plugin_id, {
@@ -989,6 +1150,7 @@ async function saveAssignmentFor(row: RuntimePluginRow) {
       activation_mode: draft.activation_mode,
       apply_now: true,
     })
+    dirtyDrafts.delete(row.plugin_id)
     ElMessage.success(w('assignment.saved', { name: row.name || row.plugin_id }))
     await loadAll(false, new Set([row.plugin_id]))
   } catch {
@@ -1044,6 +1206,44 @@ async function submitCreatePool() {
   }
 }
 
+async function executeDeleteOrDrainPool(poolId: string) {
+  busyKey.value = `pool:del:${poolId}`
+  try {
+    const res = await deleteRuntimePool(poolId, true)
+    const incomplete = res?.success === false || res?.pending_drain === true
+    if (incomplete) {
+      const failed = (
+        res?.failed_migrations && typeof res.failed_migrations === 'object'
+          ? res.failed_migrations
+          : {}
+      )
+      const remaining = Array.isArray(res?.remaining_plugins)
+        ? res.remaining_plugins
+        : Object.keys(failed)
+      pendingDrainByPool[poolId] = {
+        pool_id: poolId,
+        failed_migrations: failed,
+        remaining_plugins: remaining,
+        pid: null,
+      }
+      const detail = formatFailedMigrations(failed)
+      ElMessage.warning(
+        detail
+          ? w('pool.drainIncompleteDetail', { pool: poolId, detail })
+          : w('pool.drainIncomplete', { pool: poolId }),
+      )
+    } else {
+      delete pendingDrainByPool[poolId]
+      ElMessage.success(w('pool.deleted', { pool: poolId }))
+    }
+    await loadAll(false)
+  } catch {
+    ElMessage.error(w('advisory.failed'))
+  } finally {
+    busyKey.value = null
+  }
+}
+
 async function confirmDeletePool(pool: RuntimePoolView) {
   if (busyKey.value !== null) return
   try {
@@ -1055,16 +1255,12 @@ async function confirmDeletePool(pool: RuntimePoolView) {
   } catch {
     return
   }
-  busyKey.value = `pool:del:${pool.pool_id}`
-  try {
-    await deleteRuntimePool(pool.pool_id, true)
-    ElMessage.success(w('pool.deleted', { pool: pool.pool_id }))
-    await loadAll(false)
-  } catch {
-    ElMessage.error(w('advisory.failed'))
-  } finally {
-    busyKey.value = null
-  }
+  await executeDeleteOrDrainPool(pool.pool_id)
+}
+
+async function retryDrainPool(poolId: string) {
+  if (busyKey.value !== null) return
+  await executeDeleteOrDrainPool(poolId)
 }
 
 async function toggleSharedHost(enabled: boolean) {
@@ -1410,6 +1606,10 @@ onMounted(() => {
   margin: 6px 0 0;
   color: var(--nk-ink-2);
   font: var(--nk-type-hint);
+}
+.rt-pool-row--draining {
+  border-inline-start: 3px solid var(--nk-warn);
+  padding-inline-start: var(--nk-s-3);
 }
 .rt-members {
   display: flex;

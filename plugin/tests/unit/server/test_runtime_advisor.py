@@ -15,7 +15,8 @@ from plugin.server.application.monitoring.advisor_service import (
     analyze_plugin_dir_runtime_advisories,
 )
 from plugin.server.domain.errors import ServerDomainError
-from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+from plugin.server.domain.operation_wait import PluginOperationBusy
+from plugin.server.infrastructure.tenant_policy import UNSET_FIELD, TenantPolicyStore
 from plugin.server.routes import runtime_scheduler as runtime_routes
 
 
@@ -69,11 +70,19 @@ class _FakeScheduler:
 
     async def set_assignment(self, plugin_id: str, **kwargs: Any) -> dict[str, Any]:
         self.set_assignment_calls.append({"plugin_id": plugin_id, **kwargs})
+        saved = await self.policy_store.aset_assignment(
+            plugin_id,
+            target_mode=kwargs.get("target_mode", UNSET_FIELD),
+            pool_id=kwargs.get("pool_id", UNSET_FIELD),
+            lock_assignment=kwargs.get("lock_assignment", UNSET_FIELD),
+            activation_mode=kwargs.get("activation_mode", UNSET_FIELD),
+            idle_freeze_seconds=kwargs.get("idle_freeze_seconds", UNSET_FIELD),
+        )
         return {
             "success": True,
             "plugin_id": plugin_id,
-            "target_mode": kwargs.get("target_mode"),
-            "pool_id": kwargs.get("pool_id"),
+            "target_mode": saved.target_mode if saved else "auto",
+            "pool_id": saved.pool_id if saved else None,
             "apply_now": bool(kwargs.get("apply_now", False)),
         }
 
@@ -83,9 +92,10 @@ class _FakeScheduler:
 
 
 class _FakeLifecycle:
-    def __init__(self) -> None:
+    def __init__(self, *, reload_result: dict[str, Any] | None = None) -> None:
         self.reloaded: list[str] = []
         self.reload_calls: list[tuple[str, bool]] = []
+        self._reload_result = reload_result
 
     async def reload_plugin(
         self,
@@ -95,6 +105,8 @@ class _FakeLifecycle:
     ) -> dict[str, Any]:
         self.reloaded.append(plugin_id)
         self.reload_calls.append((plugin_id, only_if_running))
+        if self._reload_result is not None:
+            return dict(self._reload_result)
         return {"success": True, "plugin_id": plugin_id, "only_if_running": only_if_running}
 
 
@@ -289,7 +301,7 @@ async def test_advisor_generates_user_and_developer_rules_and_dismissal_persists
         state.plugins["idle_ded"] = {
             "id": "idle_ded",
             "config_path": str(pdir / "plugin.toml"),
-            "entries_preview": [{"id": "ping"}],
+            "entries_preview": [{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
             "runtime_enabled": True,
             "runtime_auto_start": True,
         }
@@ -409,25 +421,33 @@ async def test_advisor_apply_executes_verified_actions_and_preserves_overrides(
         state.plugins["idle_ded"] = {
             "id": "idle_ded",
             "config_path": str(pdir / "plugin.toml"),
-            "entries_preview": [{"id": "ping"}],
+            "entries_preview": [{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
             "runtime_enabled": True,
             "runtime_auto_start": True,
         }
     try:
-        # 1) enable_on_demand preserves existing target_mode/pool_id/lock_assignment.
+        # 1) enable_on_demand delegates placement preservation atomically via UNSET_FIELD.
         res_on_demand = await service.apply_advisory("user:USER_ENABLE_ON_DEMAND:idle_ded")
         assert res_on_demand["action_id"] == "enable_on_demand"
-        assert scheduler.set_assignment_calls[-1]["target_mode"] == "shared"
-        assert scheduler.set_assignment_calls[-1]["pool_id"] == "market_shared"
-        assert scheduler.set_assignment_calls[-1]["lock_assignment"] is True
+        assert scheduler.set_assignment_calls[-1]["target_mode"] is UNSET_FIELD
+        assert scheduler.set_assignment_calls[-1]["pool_id"] is UNSET_FIELD
+        assert scheduler.set_assignment_calls[-1]["lock_assignment"] is UNSET_FIELD
         assert scheduler.set_assignment_calls[-1]["activation_mode"] == "on_demand"
         assert scheduler.set_assignment_calls[-1]["idle_freeze_seconds"] == 300
+        saved_idle = store.policy_snapshot().user_overrides["idle_ded"]
+        assert saved_idle.target_mode == "shared"
+        assert saved_idle.pool_id == "market_shared"
+        assert saved_idle.lock_assignment is True
+        assert saved_idle.activation_mode == "on_demand"
+        assert saved_idle.idle_freeze_seconds == 300
 
-        # 2) assign_shared applies to target pool.
+        # 2) assign_shared applies to target pool while preserving lock_assignment via UNSET_FIELD.
         res_shared = await service.apply_advisory("user:USER_CONSOLIDATE_TO_SHARED:idle_ded")
         assert res_shared["action_id"] == "assign_shared"
         assert scheduler.set_assignment_calls[-1]["pool_id"] == "market_shared"
+        assert scheduler.set_assignment_calls[-1]["lock_assignment"] is UNSET_FIELD
         assert scheduler.set_assignment_calls[-1]["apply_now"] is True
+        assert store.policy_snapshot().user_overrides["idle_ded"].lock_assignment is True
 
         # 3) demotion supports both clear_demotion and keep_dedicated.
         res_clear = await service.apply_advisory(
@@ -691,21 +711,21 @@ async def test_advisor_enforces_pool_capacity_trust_autostart_and_id_disambiguat
         state.plugins["manual_plugin"] = {
             "id": "manual_plugin",
             "config_path": str(pdir_manual / "plugin.toml"),
-            "entries_preview": [{"id": "ping"}],
+            "entries_preview": [{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
             "runtime_enabled": True,
             "runtime_auto_start": True,
         }
         state.plugins["full_pool_plugin"] = {
             "id": "full_pool_plugin",
             "config_path": str(pdir_full / "plugin.toml"),
-            "entries_preview": [{"id": "ping"}],
+            "entries_preview": [{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
             "runtime_enabled": True,
             "runtime_auto_start": True,
         }
         state.plugins["no_autostart_plugin"] = {
             "id": "no_autostart_plugin",
             "config_path": str(pdir_noauto / "plugin.toml"),
-            "entries_preview": [{"id": "ping"}],
+            "entries_preview": [{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
             "runtime_enabled": True,
             "runtime_auto_start": False,
         }
@@ -738,15 +758,20 @@ async def test_advisor_enforces_pool_capacity_trust_autostart_and_id_disambiguat
 
         # Conditional undismiss does not delete a newer concurrent dismissal.
         aid = "user:USER_HIGH_MEMORY_PROCESS:plugin:pool_market_shared"
-        ts1 = store.dismiss_advisory(aid)
-        ts2 = store.dismiss_advisory(aid)
-        if ts2 == ts1:
-            # Force distinct timestamp to simulate concurrent re-dismissal during reload.
-            snap = store.policy_snapshot()
-            snap.dismissed_advisories[aid] = "2099-01-01T00:00:00+00:00"
-            ts2 = "2099-01-01T00:00:00+00:00"
-        assert store.undismiss_advisory(aid, expected_dismissed_at="2000-01-01T00:00:00+00:00") is False
-        assert aid in store.policy_snapshot().dismissed_advisories
+        t1 = "2026-01-01T00:00:00+00:00"
+        t2 = "2026-01-01T00:00:05+00:00"
+        clock_now = t1
+        monkeypatch.setattr(
+            "plugin.server.infrastructure.tenant_policy._utc_now_iso",
+            lambda: clock_now,
+        )
+        assert store.dismiss_advisory(aid) == t1
+        clock_now = t2
+        assert store.dismiss_advisory(aid) == t2
+        assert store.undismiss_advisory(aid, expected_dismissed_at=t1) is False
+        assert store.policy_snapshot().dismissed_advisories[aid] == t2
+        assert store.undismiss_advisory(aid, expected_dismissed_at=t2) is True
+        assert aid not in store.policy_snapshot().dismissed_advisories
 
         # Static analyzer respects config.example.toml activation = "on_demand"
         # and skips DEV_CANDIDATE_ON_DEMAND when source traversal raises OSError.
@@ -771,6 +796,267 @@ async def test_advisor_enforces_pool_capacity_trust_autostart_and_id_disambiguat
             a["code"] == "DEV_CANDIDATE_ON_DEMAND"
             for a in analyze_plugin_dir_runtime_advisories(err_dir)
         )
+    finally:
+        with state.acquire_plugins_write_lock():
+            for pid, prev in saved.items():
+                if prev is None:
+                    state.plugins.pop(pid, None)
+                else:
+                    state.plugins[pid] = prev
+
+
+@pytest.mark.asyncio
+async def test_advisor_version_filtered_demotions_evidence_threads_and_apply_resilience(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdir_upg = _write_plugin(tmp_path, "upgraded_plugin")
+    pdir_leak = _write_plugin(tmp_path, "thread_leaker")
+    pdir_schema = _write_plugin(tmp_path, "schema_gap")
+    store = TenantPolicyStore(path=tmp_path / "host_state.json")
+
+    overview: dict[str, Any] = {
+        "shared_host_enabled": True,
+        "pools": [
+            {
+                "pool_id": "market_shared",
+                "builtin": True,
+                "max_plugins": 16,
+                "alive": True,
+                "plugin_count": 1,
+                "plugin_ids": ["p1"],
+                "event_loop_lag_ms_p95": 10.0,
+            }
+        ],
+        "processes": [
+            {
+                "pid": 3001,
+                "pool_id": None,
+                "isolation_mode": "dedicated",
+                "plugin_ids": ["upgraded_plugin"],
+                "plugin_count": 1,
+                "memory_mb": 90.0,
+                "memory_uss_mb": 70.0,
+                "pending_requests": 0,
+            },
+            {
+                "pid": 3002,
+                "pool_id": None,
+                "isolation_mode": "dedicated",
+                "plugin_ids": ["heavy_skip"],
+                "plugin_count": 1,
+                "memory_mb": 340.0,
+                "memory_uss_mb": 300.0,
+                "pending_requests": 0,
+            },
+        ],
+        "plugins": [
+            {
+                "plugin_id": "upgraded_plugin",
+                "name": "Upgraded Plugin",
+                "version": "2.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "placement": {
+                    "isolation_mode": "dedicated",
+                    "pool_id": None,
+                    "active_demotion": None,
+                },
+                "eligibility": {
+                    "technically_eligible": True,
+                    "auto_shared_eligible": True,
+                    "install_channel": "market",
+                    "default_pool_id": "market_shared",
+                    "hard_blocked_reasons": [],
+                    "trust_blocked_reasons": [],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {},
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 30.0},
+            },
+            {
+                "plugin_id": "upgraded_fallback",
+                "name": "Upgraded Fallback",
+                "version": "2.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {
+                    "technically_eligible": True,
+                    "auto_shared_eligible": True,
+                    "install_channel": "market",
+                    "default_pool_id": "market_shared",
+                    "hard_blocked_reasons": [],
+                    "trust_blocked_reasons": [],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {},
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 30.0},
+            },
+            {
+                "plugin_id": "thread_leaker",
+                "name": "Thread Leaker",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "placement": {
+                    "isolation_mode": "dedicated",
+                    "pool_id": None,
+                    "active_demotion": {
+                        "plugin_id": "thread_leaker",
+                        "plugin_version": "1.0.0",
+                        "reason_code": "unclean_stop_threads",
+                        "evidence": {"lingering_thread_count": 3},
+                    },
+                },
+                "eligibility": {
+                    "technically_eligible": False,
+                    "auto_shared_eligible": False,
+                    "hard_blocked_reasons": [],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {},
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 10.0},
+            },
+            {
+                "plugin_id": "schema_gap",
+                "name": "Schema Gap",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {
+                    "technically_eligible": False,
+                    "auto_shared_eligible": False,
+                    "hard_blocked_reasons": [],
+                    "findings": [],
+                },
+                "user_override": None,
+                "watchdog_profile": {"active_watchers": 0, "active_tasks": 0, "spawned_threads": 0},
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 2400.0},
+            },
+        ],
+        "watchdog_demotions": {
+            "upgraded_plugin": {
+                "plugin_id": "upgraded_plugin",
+                "plugin_version": "1.0.0",
+                "reason_code": "crash_suspect",
+            },
+            "upgraded_fallback": {
+                "plugin_id": "upgraded_fallback",
+                "plugin_version": "1.0.0",
+                "reason_code": "event_loop_blocking_demotion",
+            },
+            "thread_leaker": {
+                "plugin_id": "thread_leaker",
+                "plugin_version": "1.0.0",
+                "reason_code": "unclean_stop_threads",
+                "evidence": {"lingering_thread_count": 3},
+            },
+        },
+    }
+
+    scheduler = _FakeScheduler(overview, store)
+    lifecycle = _FakeLifecycle(reload_result={"success": True, "plugin_id": "heavy_skip", "skipped": True})
+    service = RuntimeAdvisorService(
+        scheduler=scheduler,  # type: ignore[arg-type]
+        policy_store=store,
+        lifecycle_service=lifecycle,  # type: ignore[arg-type]
+    )
+
+    monkeypatch.setattr(
+        "plugin.server.application.runtime.lazy_activation_service.detect_standby_blocking_capabilities",
+        lambda pid, _meta: ("unknown_input_schema",) if pid == "schema_gap" else (),
+    )
+
+    with state.acquire_plugins_write_lock():
+        saved = {
+            pid: state.plugins.get(pid)
+            for pid in ("upgraded_plugin", "thread_leaker", "schema_gap")
+        }
+        state.plugins["upgraded_plugin"] = {
+            "id": "upgraded_plugin",
+            "config_path": str(pdir_upg / "plugin.toml"),
+            "entries_preview": [{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
+            "runtime_enabled": True,
+            "runtime_auto_start": True,
+        }
+        state.plugins["thread_leaker"] = {
+            "id": "thread_leaker",
+            "config_path": str(pdir_leak / "plugin.toml"),
+            "entries_preview": [{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
+            "runtime_enabled": True,
+            "runtime_auto_start": True,
+        }
+        state.plugins["schema_gap"] = {
+            "id": "schema_gap",
+            "config_path": str(pdir_schema / "plugin.toml"),
+            "entries_preview": [{"id": "ping"}],
+            "runtime_enabled": True,
+            "runtime_auto_start": True,
+        }
+    try:
+        res = await service.get_advisories()
+        advs = res["advisories"]
+
+        # 1) Stale version demotions (via placement.active_demotion=None or version mismatch) are ignored.
+        assert not any(
+            a["plugin_id"] in {"upgraded_plugin", "upgraded_fallback"}
+            and a["code"].startswith("USER_PLUGIN_DEMOTED_")
+            for a in advs
+        )
+        assert any(
+            a["plugin_id"] == "upgraded_plugin" and a["code"] == "USER_CONSOLIDATE_TO_SHARED"
+            for a in advs
+        )
+        assert any(
+            a["plugin_id"] == "upgraded_fallback" and a["code"] == "USER_CONSOLIDATE_TO_SHARED"
+            for a in advs
+        )
+
+        # 2) DEV_UNCLEAN_SHUTDOWN_THREADS reads evidence.lingering_thread_count without live watchdog profile.
+        leak_adv = next(
+            a
+            for a in advs
+            if a["plugin_id"] == "thread_leaker" and a["code"] == "DEV_UNCLEAN_SHUTDOWN_THREADS"
+        )
+        assert leak_adv["params"]["leaked_threads_count"] == 3
+
+        # 3) unknown_input_schema blocks USER_ENABLE_ON_DEMAND but still allows DEV_CANDIDATE_ON_DEMAND.
+        assert not any(
+            a["plugin_id"] == "schema_gap" and a["code"] == "USER_ENABLE_ON_DEMAND"
+            for a in advs
+        )
+        assert any(
+            a["plugin_id"] == "schema_gap" and a["code"] == "DEV_CANDIDATE_ON_DEMAND"
+            for a in advs
+        )
+
+        # 4) restart_plugin returning skipped=True preserves existing dismissal.
+        heavy_aid = "user:USER_HIGH_MEMORY_PROCESS:plugin:heavy_skip"
+        store.dismiss_advisory(heavy_aid)
+        skip_res = await service.apply_advisory(heavy_aid, action_id="restart_plugin")
+        assert skip_res["success"] is True
+        assert skip_res["result"]["skipped"] is True
+        assert heavy_aid in store.policy_snapshot().dismissed_advisories
+
+        # 5) Post-apply aundismiss_advisory PluginOperationBusy reports partial success cleanly.
+        consolidate_aid = "user:USER_CONSOLIDATE_TO_SHARED:upgraded_plugin"
+        store.dismiss_advisory(consolidate_aid)
+
+        async def _busy_undismiss(*_args: Any, **_kwargs: Any) -> bool:
+            raise PluginOperationBusy("policy lock busy")
+
+        monkeypatch.setattr(store, "aundismiss_advisory", _busy_undismiss)
+        partial_res = await service.apply_advisory(consolidate_aid, action_id="assign_shared")
+        assert partial_res["success"] is True
+        assert partial_res["undismissed"] is False
+        assert partial_res["undismiss_error"] == "PLUGIN_OPERATION_BUSY"
     finally:
         with state.acquire_plugins_write_lock():
             for pid, prev in saved.items():
