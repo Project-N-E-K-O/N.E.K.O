@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, markRaw, nextTick, reactive } from 'vue'
+import { createApp, defineComponent, h, markRaw, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import enUS from '@/i18n/locales/en-US'
@@ -9,7 +9,10 @@ import { KnowledgeApiError, type KnowledgePack, type KnowledgePackJob } from '@/
 
 const api = vi.hoisted(() => ({ sources: vi.fn(), sourceVersions: vi.fn(), restoreSource: vi.fn(), removeSource: vi.fn(), exportPack: vi.fn(), deleteExport: vi.fn(), artifact: vi.fn(), publish: vi.fn() }))
 vi.mock('@/api/knowledge', async (original) => ({ ...(await original<typeof import('@/api/knowledge')>()), knowledgeApi: api }))
+import { provideKnowledgeExports, useKnowledgeExports } from '@/composables/useKnowledgeExports'
+import KnowledgeExportRows from './KnowledgeExportRows.vue'
 import KnowledgePackDrawer from './KnowledgePackDrawer.vue'
+import KnowledgePublishDialog from './KnowledgePublishDialog.vue'
 
 const NativeMutationObserver = globalThis.MutationObserver
 // Element Plus returns the action string at runtime but declares an input-data intersection.
@@ -23,7 +26,13 @@ async function flushDialogTransition() {
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
   await flush()
 }
-function buttons(label: string) { return [...document.querySelectorAll<HTMLButtonElement>('button')].filter(row => row.textContent?.trim() === label) }
+/** Buttons by what they say (an icon's button says it to a screen reader). */
+function buttons(label: string) { return [...document.querySelectorAll<HTMLButtonElement>('button')].filter(row => (row.textContent?.trim() || row.getAttribute('aria-label')) === label) }
+/** A section of the drawer. */
+async function openSection(id: 'settings' | 'documents' | 'exports') {
+  document.querySelector<HTMLElement>(`.knowledge-pack-drawer [data-tab="${id}"]`)!.click()
+  await flush()
+}
 
 function mockMarketSession(authenticated: boolean) {
   const fetch = vi.fn(async (path: string) => {
@@ -37,23 +46,38 @@ function mockMarketSession(authenticated: boolean) {
   return fetch
 }
 
-async function mount(jobs: KnowledgePackJob[] = [], extra: Partial<KnowledgePack> = {}, exportsOnly = false) {
+async function mount(jobs: KnowledgePackJob[] = [], extra: Partial<KnowledgePack> = {}, exportsOnly = false, section: 'settings' | 'documents' | 'exports' = 'exports') {
   const root = document.createElement('div')
   document.body.append(root)
   const pack = { pack_id: 'imp.test', source: { name: 'Notes', homepage: '', license: '' }, enabled: false,
     origin: 'imported', sources_managed: true, chunks_ready: 2, chunks_total: 2, export_ready: true, vector_state: 'complete', ...extra } as KnowledgePack
   // A fresh global history hydrates durable jobs without an installed pack.
-  const state = reactive({ modelValue: true, pack: (exportsOnly ? null : pack) as KnowledgePack | null, jobs, exportsOnly, onUpdated: vi.fn() })
-  const app = createApp({ render: () => h(KnowledgePackDrawer, state) })
+  const state = reactive({ modelValue: true, pack: (exportsOnly ? null : pack) as KnowledgePack | null, jobs, exportsOnly, onUpdated: vi.fn(),
+    onEnabled: vi.fn(), onIndexPolicy: vi.fn(), onAutoContext: vi.fn(), onMaterialType: vi.fn(), onRemovePack: vi.fn() })
+  // As on the page: one instance of the exports, for the drawer's list, the packs tab's list of all of
+  // them (only where a test asks for it) and the publication form.
+  const AllExports = defineComponent({ setup: () => { const exports = useKnowledgeExports(); return () => h(KnowledgeExportRows, { jobs: exports.finished }) } })
+  const app = createApp(defineComponent({
+    setup() {
+      provideKnowledgeExports({ jobs: () => state.jobs, packName: id => (state.pack?.pack_id === id ? state.pack.source?.name : undefined), updated: () => state.onUpdated() })
+      return () => {
+        const { exportsOnly: all, ...drawer } = state
+        return [all ? h(AllExports) : h(KnowledgePackDrawer, { ...drawer }), h(KnowledgePublishDialog)]
+      }
+    },
+  }))
   app.use(ElementPlus)
   app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } }))
   app.mount(root)
   cleanup = () => { app.unmount(); root.remove() }
   await flush()
+  if (!exportsOnly && section !== 'settings') await openSection(section)
   return state
 }
 
 beforeEach(() => {
+  // With reduced motion one section gives way to the next at once.
+  vi.stubGlobal('matchMedia', (media: string) => ({ media, matches: media.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
   vi.clearAllMocks()
   mockMarketSession(true)
   vi.stubGlobal('MutationObserver', class extends NativeMutationObserver {
@@ -92,7 +116,6 @@ describe('pack documents, versions and publication', () => {
       { ...jobs[0]!, job_id: 'pending', state: 'queued', result: undefined }, retired,
     ], {}, true)
     expect([...document.querySelectorAll('.artifact-name')].map(row => row.textContent)).toEqual(['Retained 0', 'Retained 1'])
-    expect(document.querySelector('.export-count')!.textContent).toBe('2')
     expect(buttons('Export data package')).toHaveLength(0)
     expect(api.sources).not.toHaveBeenCalled()
   })
@@ -215,7 +238,7 @@ describe('pack documents, versions and publication', () => {
   it.each([null, { pack_id: 'imp.other', source: { name: 'Other' }, sources_managed: true } as KnowledgePack])('does not delete a document after the confirmation target changes (%s)', async nextPack => {
     let confirm!: (value: Awaited<ReturnType<typeof ElMessageBox.confirm>>) => void
     vi.spyOn(ElMessageBox, 'confirm').mockReturnValue(new Promise(resolve => { confirm = resolve }))
-    const state = await mount()
+    const state = await mount([], {}, false, 'documents')
     buttons('Remove')[0]!.click()
     await flush()
     state.pack = nextPack
@@ -279,6 +302,7 @@ describe('pack documents, versions and publication', () => {
   it.each(['builtin', 'market', 'imported'] as const)('opens %s pack exports without requesting absent source provenance', async origin => {
     await mount([], { origin, sources_managed: false })
     expect(api.sources).not.toHaveBeenCalled()
+    expect(document.querySelector('.knowledge-pack-drawer [data-tab="documents"]')).toBeNull()
     expect(buttons('Export data package')).toHaveLength(1)
     expect(document.querySelectorAll('.export-actions button')).toHaveLength(1)
     expect(buttons('Add document')).toHaveLength(0)
@@ -287,7 +311,7 @@ describe('pack documents, versions and publication', () => {
   it('restores a historical document through the same pack without deleting versions', async () => {
     const response = { ok: true, pack_id: 'imp.test', job_id: 'restored-job', state: 'queued' }
     api.restoreSource.mockResolvedValue(response)
-    const state = await mount()
+    const state = await mount([], {}, false, 'documents')
     expect(api.sources).toHaveBeenCalledWith('imp.test')
     buttons('Version history')[0]!.click()
     await flush()
@@ -315,7 +339,7 @@ describe('pack documents, versions and publication', () => {
     api.sourceVersions.mockImplementation(async ({ doc_id }) => ({ ok: true, versions: [
       { version: doc_id === 'doc-1' ? 1 : 3, name: doc_id === 'doc-1' ? 'Notes.txt' : 'Other.txt', chars: 20, sha256: 'old', created_at: '', current: false },
     ] }))
-    const state = await mount()
+    const state = await mount([], {}, false, 'documents')
     buttons('Version history')[0]!.click()
     await flush()
     buttons('Restore')[0]!.click()
@@ -353,7 +377,7 @@ describe('pack documents, versions and publication', () => {
   })
 
   it('requires explicit acknowledgement before restoring history into an enabled pack', async () => {
-    const state = await mount([], { enabled: true })
+    const state = await mount([], { enabled: true }, false, 'documents')
     buttons('Version history')[0]!.click()
     await flush()
     const restore = buttons('Restore')[0]!
@@ -382,7 +406,7 @@ describe('pack documents, versions and publication', () => {
   })
 
   it('clears history acknowledgement after cancelling and reopening', async () => {
-    await mount([], { enabled: true })
+    await mount([], { enabled: true }, false, 'documents')
     buttons('Version history')[0]!.click()
     await flush()
     document.querySelector<HTMLElement>('[data-testid="source-restore-privacy-confirm"]')!.click()
@@ -397,7 +421,7 @@ describe('pack documents, versions and publication', () => {
   })
 
   it('requires fresh history acknowledgement when polling changes the pack switch', async () => {
-    const state = await mount([], { enabled: true })
+    const state = await mount([], { enabled: true }, false, 'documents')
     buttons('Version history')[0]!.click()
     await flush()
     document.querySelector<HTMLElement>('[data-testid="source-restore-privacy-confirm"]')!.click()
@@ -414,7 +438,7 @@ describe('pack documents, versions and publication', () => {
 
   it('keeps removed documents reachable for history recovery without active pack operations', async () => {
     api.sources.mockResolvedValue({ ok: true, sources: [{ doc_id: 'doc-1', name: 'Notes.txt', chars: 30, current_version: null, removed: true, versions_count: 2 }] })
-    await mount([], { retained: true, vector_state: 'none' })
+    await mount([], { retained: true, vector_state: 'none' }, false, 'documents')
     expect(buttons('Add document')).toHaveLength(0)
     expect(buttons('Export data package')).toHaveLength(0)
     expect(buttons('Replace')).toHaveLength(0)
@@ -503,7 +527,6 @@ describe('pack documents, versions and publication', () => {
     expect(time.dateTime).toBe(job.created_at)
     expect(time.textContent).toBe('2026-11-19 07:00:00')
     expect(row.textContent).toContain('1.5 KiB')
-    expect(row.textContent).toContain('Exported')
     expect(row.textContent).not.toContain('private-task-identity')
     expect(row.textContent).not.toContain('auto-private-release')
     buttons('Publish to market')[0]!.click()
@@ -542,7 +565,6 @@ describe('pack documents, versions and publication', () => {
     await flush()
     // Parent props may still hold the old polling snapshot; do not resurrect it.
     expect(document.querySelectorAll('.artifact-row')).toHaveLength(0)
-    expect(document.querySelector('.export-count')!.textContent).toBe('0')
     if (retained) expect(document.body.textContent).toContain('The file was retained because the knowledge base still uses it.')
   })
 
@@ -636,5 +658,57 @@ describe('pack documents, versions and publication', () => {
     buttons('Publish to market').at(-1)!.click()
     await flush()
     expect(api.publish.mock.calls[0]![0].title).toHaveLength(120)
+  })
+
+  it('shows how the pack is used and asks the page for every change', async () => {
+    const state = await mount([], { enabled: true, entries: 40, disabled_entries: 2, local_embedding: true, auto_context: false, chunks_ready: 3, chunks_total: 8, chunks_failed: 1,
+      vector_state: 'partial', declared_material_type: 'knowledge', material_type_override: null,
+      source: { name: 'Notes', homepage: 'https://example.test/notes', license: 'CC0' } }, false, 'settings')
+    const drawer = document.querySelector<HTMLElement>('.knowledge-pack-drawer')!
+    expect([...drawer.querySelectorAll('[role="tab"]')].map(tab => tab.getAttribute('data-tab'))).toEqual(['settings', 'documents', 'exports'])
+    expect(drawer.querySelector('[data-testid="pack-summary-state"]')!.textContent).toBe(enUS.knowledge.packEnabled)
+    expect(drawer.textContent).toContain('40 entries')
+    expect(drawer.textContent).toContain('2 of them off')
+    const index = drawer.querySelector('[data-testid="pack-drawer-index"]')!
+    expect(index.textContent).toContain(enUS.knowledge.vectorPartial)
+    expect(index.textContent).toContain('3 / 8')
+    expect(index.textContent).toContain('1 failed')
+    expect(drawer.querySelector('.pack-facts')!.textContent).toContain('imp.test')
+    expect(drawer.querySelector('.pack-facts')!.textContent).toContain('CC0')
+    for (const [testid, spy, value] of [['pack-drawer-enabled', state.onEnabled, false], ['pack-drawer-vectors', state.onIndexPolicy, false], ['pack-drawer-auto', state.onAutoContext, true]] as const) {
+      drawer.querySelector<HTMLElement>(`[data-testid="${testid}"]`)!.click()
+      await flush()
+      expect(spy, testid).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pack_id: 'imp.test' }), value)
+    }
+    drawer.querySelector<HTMLElement>('[data-testid="pack-drawer-remove"]')!.click()
+    expect(state.onRemovePack).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pack_id: 'imp.test' }))
+  })
+
+  it.each([{ broken: true }, { retained: true }])('changes nothing about a pack that cannot be used (%s)', async extra => {
+    const state = await mount([], { ...extra, vector_state: 'unavailable' }, false, 'settings')
+    const drawer = document.querySelector<HTMLElement>('.knowledge-pack-drawer')!
+    if ('retained' in extra) {
+      // Only its documents and exports are left; they come first.
+      expect([...drawer.querySelectorAll('[role="tab"]')].map(tab => tab.getAttribute('data-tab'))).toEqual(['documents', 'exports'])
+      expect(drawer.querySelector('[data-section="documents"]')).not.toBeNull()
+      return
+    }
+    for (const testid of ['pack-drawer-enabled', 'pack-drawer-vectors', 'pack-drawer-auto']) {
+      expect(drawer.querySelector<HTMLInputElement>(`[data-testid="${testid}"] input`)!.disabled, testid).toBe(true)
+      drawer.querySelector<HTMLElement>(`[data-testid="${testid}"]`)!.click()
+    }
+    await flush()
+    expect([state.onEnabled, state.onIndexPolicy, state.onAutoContext].flatMap(spy => spy.mock.calls)).toEqual([])
+    // It can still be taken out.
+    expect(drawer.querySelector<HTMLButtonElement>('[data-testid="pack-drawer-remove"]')!.disabled).toBe(false)
+  })
+
+  it('opens another pack on its first section again', async () => {
+    const state = await mount()
+    expect(document.querySelector('[data-section="exports"]')).not.toBeNull()
+    state.pack = { ...state.pack!, pack_id: 'imp.other', sources_managed: false }
+    await flush()
+    expect(document.querySelector('.knowledge-pack-drawer [aria-selected="true"]')!.getAttribute('data-tab')).toBe('settings')
+    expect(document.querySelector('[data-section="settings"]')).not.toBeNull()
   })
 })

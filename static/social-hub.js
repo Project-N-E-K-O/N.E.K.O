@@ -1327,8 +1327,96 @@
     }
     target.appendChild(empty);
   }
+  // 读取完的那一下（总纲 3.6「异步换内容」，用样式库现成的三件套）：转圈的卡先淡出（beginSwapLeave），
+  // 再换成新内容：面板高度从转圈时的高度补到新高度、新出现的内容按 .nk-swap-enter 进场（smoothSwap）。
+  // 只在「画着转圈 → 读完」这一次播；好友上下线、邀请、改在线状态这些重画不走这里，不重播。
+  // render() 一直是同步的：调用方画完马上要用新的节点（按方向键打开在线状态菜单后立刻聚焦第一项）。
+  // 所以转圈还在淡出时有人要画，就不等它淡完、马上换成新内容（照样进场）；进场播到一半有人要画，动画直接到位、按最新状态画；
+  // 又回到读取中（重试）也是动画直接到位。
+  // 减少动效、没加载样式库（预览页）、面板没在屏幕上时直接换，内容不会停在透明里。
+  var loadingSwap = null;
+  function swapMotionReady() {
+    var ui = window.NekoUI;
+    if (!ui || typeof ui.beginSwapLeave !== 'function' || typeof ui.smoothSwap !== 'function') return false;
+    return !(typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+  function loadingCardOnScreen() {
+    if (!panel || !panel.isConnected || (layer && layer.hidden)) return null;
+    var card = panel.querySelector('.neko-social-hub-empty.is-loading');
+    if (!card) return null;
+    var rect = card.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? card : null;
+  }
+  function motionMs(name, fallback) {
+    var raw = String(window.getComputedStyle(panel).getPropertyValue(name) || '').trim();
+    var value = Number.parseFloat(raw);
+    if (!Number.isFinite(value)) return fallback;
+    return /ms$/.test(raw) ? value : (/s$/.test(raw) ? value * 1000 : value);
+  }
+  function cancelLoadingSwap() {
+    var swap = loadingSwap;
+    loadingSwap = null;
+    if (!swap) return;
+    clearTimeout(swap.timer);
+    if (swap.leave) swap.leave.cancel();
+    if (swap.slide) swap.slide.cancel();
+    if (panel && typeof panel._nekoHeightDone === 'function') panel._nekoHeightDone();
+  }
+  function startLoadingSwap(card) {
+    var swap = { phase: 'leave', leave: window.NekoUI.beginSwapLeave(card), slide: null, timer: 0 };
+    loadingSwap = swap;
+    (swap.leave ? swap.leave.done : Promise.resolve()).then(function () {
+      if (loadingSwap === swap && swap.phase === 'leave') enterLoadingSwap(swap);
+    });
+  }
+  function enterLoadingSwap(swap) {
+    swap.phase = 'enter';
+    // 转圈时已经在面板上的区块（换账号、重开时的账号区、缓存的推荐）不算新内容，不重播
+    var before = new Set(Array.from(panel.children).map(function (node) { return node.classList[0]; }));
+    var reveal = [];
+    var shift = 0;
+    try {
+      window.NekoUI.smoothSwap(panel, function () {
+        var oldTop = Number.parseFloat(panel.style.top);
+        reveal = renderPanel({ entering: before });
+        // 面板变高时底边会越出屏幕，顶边要往上挪：按新高度先定好位置，再从原来的位置滑过去
+        if (!standalone && state.open) {
+          keepPanelInViewport();
+          var newTop = Number.parseFloat(panel.style.top);
+          if (Number.isFinite(oldTop) && Number.isFinite(newTop)) shift = oldTop - newTop;
+        }
+      }, { content: function () { return reveal; } });
+    } catch (error) {
+      if (loadingSwap === swap) loadingSwap = null;
+      throw error;
+    }
+    var base = motionMs('--nk-t-base', 360);
+    if (Math.abs(shift) >= 1 && typeof panel.animate === 'function') {
+      var ease = String(window.getComputedStyle(panel).getPropertyValue('--nk-ease') || '').trim() || 'ease';
+      try { swap.slide = panel.animate([{ translate: '0 ' + shift + 'px' }, { translate: '0 0' }], { duration: base, easing: ease }); } catch (_) {}
+    }
+    var extra = String(window.getComputedStyle(panel).getPropertyValue('--nk-rise-extra') || '').trim();
+    var longest = Math.max(base, extra && extra !== 'none' ? motionMs('--nk-t-slow', 560) : 0);
+    swap.timer = setTimeout(function () {
+      if (loadingSwap !== swap) return;
+      loadingSwap = null;
+      if (state.open && !standalone) keepPanelInViewport();
+    }, longest + 80);
+  }
   function render() {
     if (!panel) return;
+    var swap = loadingSwap;
+    if (swap) {
+      if (!state.loading && swap.phase === 'leave') { enterLoadingSwap(swap); return; }
+      cancelLoadingSwap();
+    }
+    var card = !state.loading && swapMotionReady() ? loadingCardOnScreen() : null;
+    if (card) startLoadingSwap(card);
+    else renderPanel(null);
+  }
+  // entering：读完那一下的新内容（见上面 startLoadingSwap），值是转圈时面板上已有区块的类名；返回要进场的节点
+  function renderPanel(entering) {
+    entering = entering && entering.entering;
     var oldScroller = panel.querySelector('.neko-social-hub-friend-scroller');
     var oldScrollTop = oldScroller ? oldScroller.scrollTop : 0;
     var active = document.activeElement;
@@ -1409,9 +1497,18 @@
       try { panel.focus({ preventScroll: true }); } catch (_) { panel.focus(); }
     }
     if (state.open) requestAnimationFrame(function () {
-      if (!standalone) keepPanelInViewport();
+      // 读完那一下面板正在长高、滑到新位置，位置已按新高度定好，这里量到的是半路的样子，不再挪
+      if (!standalone && !entering) keepPanelInViewport();
       positionPresenceMenu();
     });
+    if (!entering) return null;
+    // 面板长高的这段时间里好友列表比内容矮，不许闪出滚动条（样式库 .nk-scroll-settle）
+    friendScroller.classList.add('nk-scroll-settle');
+    var reveal = Array.from(friendScroller.children);
+    Array.from(panel.children).forEach(function (node) {
+      if (node !== header && node !== friendScroller && !entering.has(node.classList[0])) reveal.push(node);
+    });
+    return reveal;
   }
 
   function getPanelCropLayout() {
@@ -1641,7 +1738,11 @@
     if (!layer.hidden && panel && window.NekoUI && typeof window.NekoUI.leaveGhost === 'function') {
       window.NekoUI.leaveGhost(panel);
     }
+    // 读完那一下还没播完就关：放弃过渡，隐藏以后按最新状态直接画好
+    var swapPending = !!loadingSwap;
+    cancelLoadingSwap();
     layer.hidden = true;
+    if (swapPending) renderPanel(null);
     markSocialButtons(false);
     notifyOverlayVisibilityChanged();
     if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();

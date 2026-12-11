@@ -23,6 +23,7 @@
    - 胶囊只给能拨、能按的东西（开关、滑块、按钮）。一行设置、一个分组都不是胶囊，行与行之间只用细线。
    - 动效：两个主题是两种动作，不是同一种动作调参数。晴窗是「漫」（光从窗外漫进来：铺过去、浮上来、斜光横穿玻璃，慢、不闪）；
      星辉是「点」（光从她身上点起来：一下就亮、过曝、金光散开、星迸星芒，余辉慢慢收）。变量在第 1 节，动画在第 8.5 节。
+   - 滚动条：加载了样式库的页面自动换成浮动滚动条（浮在内容上、不占宽度、跟主题走，见「浮动滚动条」那一段）；页面不写自己的滚动条样式。
    - 组件都挂在 .nk 容器下面；变量 (--nk-*) 是全局的，别处也能用。
    - 界面文字用系统里的思源系列（没有就回退到系统黑体、宋体），本文件不打包字体。
    ===================================================================== */
@@ -183,6 +184,11 @@
   --nk-primary-ink: #215f97;               /* 调：主色的字（美术是 #3a86c5 / #427fb8）。按浅底按钮在内容卡、冰晶上的底量到 4.5 以上 */
   --nk-primary-ink-base: #215f97;       /* 同上。晴空玻璃里会把 --nk-primary-ink 换成图标色，卡片再用这个换回来 */
   --nk-icon: #3a86c5;                      /* 美术：晴空玻璃上的图标、圆钮里的图标（不是文字，3:1 就够） */
+  /* --nk-hover-ink：鼠标移上去时变色的字（行的名字、折叠组的标题、链接行）和跟着它变的小箭头。悬停规则一律写
+     color: var(--nk-hover-ink, var(--nk-primary-ink))。晴窗在哪块底上都是主色的字 --nk-primary-ink-base：
+     不能落回所在底的 --nk-primary-ink，晴空玻璃把它换成了图标色 #3a86c5，悬停的字反而变浅（对比度 3.18）。
+     规矩：悬停以后的字不能比平时更不显眼，docs/design/ui-overhaul/tools/hover-ink.cjs 在真页面上量 */
+  --nk-hover-ink: var(--nk-primary-ink-base);
   --nk-primary-soft: rgb(64 197 241 / .18);
   --nk-tonal-hover-bg: rgb(64 197 241 / .28);
   --nk-tonal-active-bg: rgb(64 197 241 / .34);
@@ -347,6 +353,9 @@
   --nk-primary-ink: #ffd88a;
   --nk-primary-ink-base: #ffd88a;
   --nk-icon: #c9c4ee;
+  /* 悬停时变色的字（见晴窗那一组的说明）：在哪块底上都是金。晴空里 --nk-primary-ink 被换成了图标色，
+     比夜空上平时的字暗，拿它当悬停的字，名字一悬停反而变暗 */
+  --nk-hover-ink: var(--nk-primary-ink-base);
   --nk-primary-soft: rgb(255 208 116 / .18);
   --nk-tonal-hover-bg: rgb(255 208 116 / .22);
   --nk-tonal-active-bg: rgb(255 208 116 / .26);
@@ -455,6 +464,7 @@
   --nk-primary: #f0c062;
   --nk-primary-ink: #f5d488;
   --nk-primary-ink-base: #f5d488;
+  --nk-hover-ink: var(--nk-primary-ink-base);   /* 引用了主色的字，跟着重写 */
   --nk-icon: #d6c8a6;                      /* 香槟色：晴空那一种玻璃上的图标 */
   --nk-primary-soft: rgb(240 192 98 / .16);
   --nk-tonal-hover-bg: rgb(240 192 98 / .22);
@@ -1162,7 +1172,7 @@ body.nk-standalone-page,
 .nk-select[aria-expanded="true"] .nk-select__arrow { transform: rotate(180deg); }
 .nk-select__menu {
   position: fixed; z-index: 100060; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 6px;
-  max-width: min(360px, calc(100vw - 16px)); overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--nk-line-strong) transparent;
+  max-width: min(360px, calc(100vw - 16px)); overflow: hidden auto;   /* 滚动条是浮动滚动条（「浮动滚动条」那一段） */
   border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-line-strong); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2);
 }
 /* 下拉菜单按展开方向动：从触发框下沿往下垂落（data-nk-placement="down"），向上弹出时再往上浮（up） */
@@ -1239,7 +1249,7 @@ body.nk-standalone-page,
   transition: background-color var(--nk-t-fast) ease, color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
 }
 :root .nk-mutebtn > .nk-icon { width: 18px; height: 18px; }
-:root .nk-mutebtn:hover { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+:root .nk-mutebtn:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 :root .nk-mutebtn:active { transform: scale(var(--nk-press-sm)); }
 :root .nk-mutebtn[aria-pressed="true"] { color: var(--nk-ink-3); }
 :root .nk-mutebtn:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
@@ -1327,8 +1337,7 @@ body.nk-standalone-page,
   background: var(--nk-surface-solid); color: var(--nk-ink);
   font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font); letter-spacing: var(--nk-track);
   resize: none; field-sizing: content; overflow-y: auto;
-  outline: 0; box-shadow: none;
-  scrollbar-width: thin; scrollbar-color: var(--nk-line-strong) transparent;
+  outline: 0; box-shadow: none;   /* 滚动条是浮动滚动条（「浮动滚动条」那一段），右下角给拖柄让开 */
   transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 :root textarea.nk-textarea::placeholder { color: var(--nk-ink-3); opacity: 1; }
@@ -1360,8 +1369,8 @@ body.nk-standalone-page,
   transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
 }
 .nk-disclosure[data-open="true"] > .nk-disclosure__head > .nk-disclosure__arrow { transform: rotate(180deg); }
-:root .nk-disclosure__head:hover > .nk-disclosure__title { color: var(--nk-primary-ink); }
-:root .nk-disclosure__head:hover > .nk-disclosure__arrow { color: var(--nk-primary-ink); opacity: 1; }
+:root .nk-disclosure__head:hover > .nk-disclosure__title { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+:root .nk-disclosure__head:hover > .nk-disclosure__arrow { color: var(--nk-hover-ink, var(--nk-primary-ink)); opacity: 1; }
 :root .nk-disclosure__head:active { background: var(--nk-primary-soft); }
 :root .nk-disclosure__head:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; border-radius: var(--nk-r-row); }
 .nk-disclosure__body[hidden] { display: none; }
@@ -1410,7 +1419,7 @@ body.nk-standalone-page,
   content: ""; width: 12px; height: 12px; background: currentColor;
   -webkit-mask: var(--nk-x-mask) center / contain no-repeat; mask: var(--nk-x-mask) center / contain no-repeat;
 }
-:root .nk-keyrec > .nk-keyrec__clear:hover { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+:root .nk-keyrec > .nk-keyrec__clear:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 :root .nk-keyrec > .nk-keyrec__clear:active { transform: scale(var(--nk-press-sm)); }
 :root .nk-keyrec > .nk-keyrec__clear:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
 /* 键位框、输入框标成有误时，旁边那句说明换成「错在哪」：用警示色。加在说明那个元素上 */
@@ -2262,6 +2271,64 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit {
    门禁：docs/design/ui-overhaul/tools/scroll-flash.cjs 逐帧查每个弹层打开的过程。 */
 .nk-scroll-settle { animation: nk-scroll-settle var(--nk-scroll-settle, 600ms) linear; }
 @keyframes nk-scroll-settle { from, to { overflow: hidden; } }
+
+/* 浮动滚动条：自带的滚动条要占版面的宽度，长短不一的内容来回切换时它一会儿有一会儿没有，整个版面跟着横跳
+   （居中的内容跳半个滚动条宽，贴右的跳一整个），来回切几次就晕。
+   所以在标了 data-nk-scrollbar="float" 的范围里（它自己和里面所有的元素），自带的滚动条全部藏掉：滚轮、键盘、触摸板、读屏照常能滚，
+   换成 neko-ui.js 画的一条细圆头（.nk-floatbar）：浮在可滚动元素的右边（横着滚的在底边），不占宽度，版面就不会跳。
+   加载了样式库的页面自动生效（neko-ui.js 在 <html> 上标 float），页面不用写；页面也不再写自己的 ::-webkit-scrollbar、scrollbar-color、
+   scrollbar-width（藏掉的 none 除外）、scrollbar-gutter（槽不再有东西可放，只剩一条空白），design-lint 查这一条。
+   整页只有一条竖的、一条横的，鼠标在哪一块里、用户正在滚哪一块、正在拖哪一块，就画在哪一块的边上；内容放得下就不显示。
+   平时（鼠标在里面）很淡，用户滚的时候深一点，鼠标移到滑块上、拖着的时候换成「鼠标移上去」的颜色（--nk-hover-ink）、宽一点。
+   颜色只用变量，所有配色都成立。
+   范围里想留着自带滚动条的标 data-nk-scrollbar="native"（整页不要的在模板的 <html> 上写）；
+   页面自己写了 scrollbar-width: none 的滚动区（页签条、靠渐隐提示的列表）就是不要滚动条，浮动滑块也不画；
+   原生下拉 <select> 和 Element Plus 自己画了滚动条的 el-scrollbar 不动。
+   藏的那几条带 !important、权重是两个属性加一个元素：压过夜间 dark-mode.css 给所有元素设的 scrollbar-color（带 !important），
+   也压过各页自己写的 scrollbar-width（独立页 neko-page.css 那条是一个类加一个元素） */
+html :is([data-nk-scrollbar="float"], [data-nk-scrollbar="float"] *):not([data-nk-scrollbar="native"], [data-nk-scrollbar="native"] *, select) {
+  scrollbar-width: none !important;
+}
+html[data-nk-scrollbar="float"] { scrollbar-width: none !important; }
+/* 不认 scrollbar-width 的旧内核（Chromium 121 以前）认这个 */
+html :is([data-nk-scrollbar="float"], [data-nk-scrollbar="float"] *):not([data-nk-scrollbar="native"], [data-nk-scrollbar="native"] *, select)::-webkit-scrollbar,
+html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+
+/* 滚动条本身：脚本把它挂在可滚动元素所在的那一层浮层里（没有就挂 body），position: fixed，位置、长短、z-index 由脚本写。
+   那一溜 14px 宽，自己不接鼠标；只有显示着的滑块接（藏起来时不能只靠透明：透明的东西照样挡住下面的点击，
+   桌面壳的透明窗口也会把它当成「这里能点」）。
+   滑块 6px 宽、离外边 4px；颜色取它所在那块玻璃上「字的第二档」（--nk-floatbar-ink，脚本从那一块上抄过来；没有就用 --nk-ink-2），
+   平时 26%、用户滚的时候 50%；悬停和拖着时是那一块上「鼠标移上去」的颜色（--nk-floatbar-hot，脚本从 --nk-hover-ink 抄过来：
+   晴窗是主色的字 #215f97，星辉是金），宽到 8px */
+.nk-floatbar {
+  position: fixed; left: 0; top: 0; z-index: 1; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none;
+  opacity: 0; visibility: hidden;
+  transition: opacity var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
+}
+.nk-floatbar--y { width: 14px; }
+.nk-floatbar--x { height: 14px; }
+.nk-floatbar.is-on { opacity: 1; visibility: visible; transition-delay: 0s; }
+.nk-floatbar__thumb {
+  position: absolute; box-sizing: border-box; border-radius: var(--nk-r-pill); pointer-events: none; cursor: default; touch-action: none;
+  background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 26%, transparent);
+  transition: background-color var(--nk-t-fast) var(--nk-ease), width var(--nk-t-fast) var(--nk-ease), height var(--nk-t-fast) var(--nk-ease),
+    right var(--nk-t-fast) var(--nk-ease), bottom var(--nk-t-fast) var(--nk-ease);
+}
+.nk-floatbar--y .nk-floatbar__thumb { top: 0; right: 4px; width: 6px; }
+.nk-floatbar--x .nk-floatbar__thumb { left: 0; bottom: 4px; height: 6px; }
+.nk-floatbar.is-on .nk-floatbar__thumb { pointer-events: auto; }
+/* 好抓一点：能按住的范围比看得见的宽，往里多 6px、往外到边 */
+.nk-floatbar__thumb::before { content: ""; position: absolute; }
+.nk-floatbar--y .nk-floatbar__thumb::before { inset: 0 -4px 0 -6px; }
+.nk-floatbar--x .nk-floatbar__thumb::before { inset: -6px 0 -4px 0; }
+.nk-floatbar.is-active .nk-floatbar__thumb { background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 50%, transparent); }
+.nk-floatbar.is-on .nk-floatbar__thumb:hover,
+.nk-floatbar.is-dragging .nk-floatbar__thumb { background: var(--nk-floatbar-hot, var(--nk-hover-ink, var(--nk-primary))); }
+.nk-floatbar--y.is-on .nk-floatbar__thumb:hover, .nk-floatbar--y.is-dragging .nk-floatbar__thumb { right: 3px; width: 8px; }
+.nk-floatbar--x.is-on .nk-floatbar__thumb:hover, .nk-floatbar--x.is-dragging .nk-floatbar__thumb { bottom: 3px; height: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .nk-floatbar, .nk-floatbar__thumb { transition: none !important; }
+}
 
 /* 没滚到底的提示：滚动区域底部一层渐隐，中间一个往下指的小三角，滚到底就消失。
    用 NekoUI.attachScrollHint(可滚动的元素) 挂上；渐隐的底色用 --nk-scrollhint-bg 指定（默认是面板底色）。

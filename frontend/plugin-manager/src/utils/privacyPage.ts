@@ -8,6 +8,7 @@
  */
 import type {
   PanelRow,
+  PendingPermissions,
   PermissionState,
   PermissionCondition,
   PrivacyGroupDetail,
@@ -53,10 +54,18 @@ export function pendingParts(overview: PrivacyOverview): Array<{ key: PendingKey
   return PENDING_ORDER.map((key) => ({ key, n: overview.pending?.[key] ?? 0 })).filter((part) => part.n > 0)
 }
 
-/** The group shown on the right: the chosen one while it exists, else the first. */
-export function selectedGroup(overview: PrivacyOverview, chosen: string | null): string | null {
-  if (chosen && overview.groups.some((group) => group.group === chosen)) return chosen
-  return overview.groups[0]?.group ?? null
+/**
+ * The plugins that wait for the user: never decided, with more to decide after an update, or that
+ * used something while it was undecided. What the scan only inferred for plugins that declare
+ * nothing is left out: it is asked about before such a plugin is started.
+ */
+export function pendingPlugins(pending: PendingPermissions): string[] {
+  const ids = [
+    ...(Array.isArray(pending.to_confirm) ? pending.to_confirm : []),
+    ...(Array.isArray(pending.upgraded) ? pending.upgraded : []),
+    ...pending.first_use,
+  ].map((entry) => entry?.plugin_id)
+  return [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))]
 }
 
 export interface PluginLine {

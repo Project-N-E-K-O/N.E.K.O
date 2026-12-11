@@ -1,45 +1,42 @@
 <template>
+  <!-- The knowledge base: three tabs of its entry (the head and the row of tabs are the console's,
+       KnowledgeHeadActions the head's buttons), and what opens over them. -->
   <div class="knowledge-manager">
-    <header class="page-heading">
-      <div class="page-heading__main">
-        <h1>
-          <span class="nk-capbox">{{ t('knowledge.title') }}</span>
-        </h1>
-        <p class="page-heading__subtitle">{{ t('knowledge.subtitle') }}</p>
-      </div>
-      <el-button class="page-heading__refresh" :loading="headerRefreshing" @click="refreshAll">{{ t('common.refresh') }}</el-button>
-    </header>
-
-    <el-tabs v-model="activeTab" class="knowledge-tabs">
-      <el-tab-pane :label="t('knowledge.tabOverview')" name="overview">
-        <KnowledgeOverview :status="status" :packs="packs" :loading="loading" :saving-enabled="savingEnabled" @enabled="setGlobalEnabled" />
-      </el-tab-pane>
-      <el-tab-pane :label="t('knowledge.tabCatalog')" name="catalog">
-        <KnowledgeCatalog
+    <MotionTransition preset="page" :side="side" @before-leave="rememberFrame" @leave="backToTopKeepingFrame">
+      <div :key="activeTab" class="knowledge-tab" :data-tab-panel="activeTab">
+        <KnowledgeOverview
+          v-if="activeTab === 'overview'"
+          :status="status" :packs="packs" :loading="loading" :packs-loaded="packsLoaded" :saving-enabled="savingEnabled" :pending-packs="pendingPacks"
+          @enabled="setGlobalEnabled" @pack-enabled="setPackEnabled" @open-pack="openPack" @retry="refreshAll"
+        />
+        <KnowledgeEntries
+          v-else-if="activeTab === 'entries'"
           v-model:query="query" v-model:pack-filter="packFilter"
           :packs="packs" :entries="entries" :entries-loading="entriesLoading" :offset="offset"
-          :total-entries="totalEntries" :has-more="hasMore" :pending-entries="pendingEntries"
+          :total-entries="totalEntries" :has-more="hasMore" :narrowed="Boolean(query.trim() || packFilter)" :not-ready="notReady"
           @search="loadEntries(true)" @previous="previousPage" @next="nextPage"
-          @open-entry="openEntry" @toggle-entry="toggleEntry"
+          @open-entry="openEntry"
         />
-      </el-tab-pane>
-      <el-tab-pane :label="t('knowledge.tabPacks')" name="packs">
         <KnowledgePacks
-          :packs="packs" :packs-loading="packsLoading" :jobs="packJobs" :retried-jobs="retriedJobs"
-          :pending-jobs="pendingJobs" :pending-packs="pendingPacks" :importing="importing" :market-opening="marketOpening"
-          @import="importSelectedPack" @open-market="openKnowledgeMarket" @open-exports="openCompletedExports"
+          v-else
+          :packs="packs" :packs-loaded="packsLoaded" :packs-loading="packsLoading" :not-ready="notReady" :jobs="packJobs" :retried-jobs="retriedJobs"
+          :pending-jobs="pendingJobs" :pending-packs="pendingPacks"
           @cancel-job="cancelJob" @retry-job="retryJob" @discard-job="discardJob"
-          @enabled="setPackEnabled" @material-type="setPackMaterialType" @index-policy="setPackIndexPolicy"
-          @auto-context="setPackAuto" @open-pack="openPack" @remove-pack="removePack"
+          @enabled="setPackEnabled" @open-pack="openPack" @retry="refreshAll"
         />
-      </el-tab-pane>
-      <el-tab-pane :label="t('knowledge.tabDiagnostics')" name="diagnostics">
-        <KnowledgeDiagnostics :queries="queries" :index-batches="indexBatches" :diagnostics-loading="diagnosticsLoading" />
-      </el-tab-pane>
-    </el-tabs>
+      </div>
+    </MotionTransition>
 
-    <KnowledgeEntryDrawer v-model="drawerOpen" :selected-entry="selectedEntry" />
-    <KnowledgePackDrawer v-model="packDrawerOpen" :pack="selectedPack" :jobs="packJobs" :exports-only="exportsOnly" @updated="sourceCommitted" />
+    <KnowledgeEntryDrawer
+      v-model="drawerOpen" :selected-entry="selectedEntry"
+      :pending="Boolean(selectedEntry && pendingEntries.has(knowledgeEntryKey(selectedEntry)))" @toggle="toggleEntry"
+    />
+    <KnowledgePackDrawer
+      v-model="packDrawerOpen" :pack="selectedPack" :jobs="packJobs" :busy="pendingPacks.has(selectedPackId)"
+      @updated="sourceCommitted" @enabled="setPackEnabled" @material-type="setPackMaterialType" @index-policy="setPackIndexPolicy"
+      @auto-context="setPackAuto" @remove-pack="removePack"
+    />
+    <KnowledgePublishDialog />
     <KnowledgeSourceImport v-model="sourceDialogOpen" :file="sourceFile" :packs="packs" @committed="sourceCommitted" />
   </div>
 </template>
@@ -53,6 +50,9 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
+import { KNOWLEDGE_TABS, useConsoleHead, useConsolePlace } from '@/components/layout/consoleNav'
+import { backToTopKeepingFrame, rememberFrame } from '@/components/layout/tabScroll'
+import MotionTransition from '@/motion/MotionTransition.vue'
 import {
   createMarketPairing,
   isKnownKnowledgeReason,
@@ -70,6 +70,7 @@ import { createOverviewRequestGate, type OverviewRequestTicket } from '@/utils/o
 import {
   finishedJobTransitions,
   jobStateSnapshot,
+  knowledgeEntryKey,
   nextKnowledgePollDelay,
 } from '@/utils/knowledgeDisplay'
 import { prepareExternalWindow } from '@/utils/openExternal'
@@ -77,20 +78,35 @@ import { getMarketUrl } from '@/api/market'
 import KnowledgePackDrawer from '@/components/knowledge/KnowledgePackDrawer.vue'
 import KnowledgeSourceImport from '@/components/knowledge/KnowledgeSourceImport.vue'
 import KnowledgeEntryDrawer from '@/components/knowledge/KnowledgeEntryDrawer.vue'
-import KnowledgeDiagnostics from '@/components/knowledge/KnowledgeDiagnostics.vue'
+import KnowledgePublishDialog from '@/components/knowledge/KnowledgePublishDialog.vue'
 import KnowledgePacks from '@/components/knowledge/KnowledgePacks.vue'
-import KnowledgeCatalog from '@/components/knowledge/KnowledgeCatalog.vue'
+import KnowledgeEntries from '@/components/knowledge/KnowledgeEntries.vue'
 import KnowledgeOverview from '@/components/knowledge/KnowledgeOverview.vue'
+import { claimKnowledgeHead, knowledgeView } from '@/components/knowledge/knowledgeView'
+import { useKnowledgeWords } from '@/components/knowledge/words'
 import { useKnowledgeCatalog } from '@/composables/useKnowledgeCatalog'
-import { useKnowledgeDiagnostics } from '@/composables/useKnowledgeDiagnostics'
+import { provideKnowledgeExports } from '@/composables/useKnowledgeExports'
 
 // Load failures caused by the service not being ready are already explained
 // by the status card; do not stack a toast on top of it.
 const QUIET_LOAD_REASONS = new Set(['knowledge_starting', 'knowledge_unavailable'])
 
 const { t } = useI18n()
+const { w } = useKnowledgeWords()
 
-const activeTab = ref('overview')
+// The head's tabs choose what is shown (`?tab=`). Once the head moved on to another entry this page
+// is on its way out: it keeps the tab it had.
+const place = useConsolePlace()
+const TAB_IDS: readonly string[] = KNOWLEDGE_TABS.map(({ id }) => id)
+const activeTab = ref<string>(TAB_IDS[0]!)
+/** Which side the next tab's page comes in from. */
+const side = ref(0)
+watch(() => place?.value.tab, (tab) => {
+  if (!tab || !TAB_IDS.includes(tab)) return
+  side.value = Math.sign(TAB_IDS.indexOf(tab) - TAB_IDS.indexOf(activeTab.value))
+  activeTab.value = tab
+}, { immediate: true, flush: 'sync' })
+
 const loading = ref(false)
 const status = ref<KnowledgeStatus | null>(null)
 const savingEnabled = ref(false)
@@ -108,6 +124,8 @@ const {
 
 const packs = ref<KnowledgePack[]>([])
 const packsLoading = ref(false)
+/** The packs were read at least once: an empty list means there are none. */
+const packsLoaded = ref(false)
 const pendingPacks = reactive(new Set<string>())
 const packJobs = ref<KnowledgePackJob[]>([])
 const pendingJobs = reactive(new Set<string>())
@@ -121,15 +139,15 @@ const marketOpening = ref(false)
 const sourceFile = ref<File | null>(null)
 const sourceDialogOpen = ref(false)
 const packDrawerOpen = ref(false)
-const exportsOnly = ref(false)
 const selectedPackId = ref('')
 const selectedPack = computed(() => packs.value.find(row => row.pack_id === selectedPackId.value) ?? null)
 
-// Diagnostic reads have their own epoch; this page decides when tabs enter/leave.
-const {
-  queries, indexBatches, diagnosticsLoading, loadDiagnostics,
-  invalidate: invalidateDiagnostics, dispose: disposeDiagnostics,
-} = useKnowledgeDiagnostics(reportLoadFailure)
+// One instance of the exported files and their publication, for the packs tab and a pack's drawer.
+provideKnowledgeExports({
+  jobs: () => packJobs.value,
+  packName: (packId) => packs.value.find(row => row.pack_id === packId)?.source?.name,
+  updated: () => { if (!disposed) refreshAfterMutation() },
+})
 
 const overviewGate = createOverviewRequestGate()
 const jobsGate = createLatestRequestGate()
@@ -142,9 +160,18 @@ let disposed = false
 
 // ── derived state ────────────────────────────────────────────────────
 
-const headerRefreshing = computed(() =>
-  loading.value || (activeTab.value === 'diagnostics' && diagnosticsLoading.value),
-)
+/** How many entries she can look up now, said in the head; nothing while that is not known. */
+const statusLine = computed(() => {
+  if (status.value?.state !== 'ready' || status.value.enabled !== true || !packsLoaded.value || !packs.value.length) return ''
+  const count = packs.value.reduce((sum, row) => sum + (row.enabled === false ? 0 : Math.max(0, (row.entries ?? 0) - (row.disabled_entries ?? 0))), 0)
+  return w('status', { count }, count)
+})
+
+/** Why there is nothing to list yet: the knowledge base is still starting, or could not. */
+const notReady = computed(() => {
+  if (status.value?.state === 'starting') return t('knowledge.startingHint')
+  return status.value?.state === 'unavailable' ? t('knowledge.unavailableHint') : ''
+})
 
 const hasBackgroundProgress = computed(() => {
   const current = status.value
@@ -209,6 +236,10 @@ async function loadPacks(options: { silent?: boolean } = {}) {
     const response = await knowledgeApi.packs()
     if (!isCurrent('packs', ticket)) return
     packs.value = response.packs ?? []
+    packsLoaded.value = true
+    // Its pack gone (removed here, or in another window): nothing left to show. Not while the list
+    // could not be read, where it comes back.
+    if (!selectedPack.value) packDrawerOpen.value = false
   } catch (error) {
     if (!isCurrent('packs', ticket)) return
     if (QUIET_LOAD_REASONS.has(knowledgeFailureReason(error))) packs.value = []
@@ -240,7 +271,7 @@ function applyJobs(jobs: KnowledgePackJob[]) {
     void Promise.allSettled([loadStatus({ silent: true }), loadPacks({ silent: true })])
     // A finished import changes the catalog too; the open page would
     // otherwise keep showing the rows from before it.
-    if (activeTab.value === 'catalog' && transitions.some(({ outcome }) => outcome === 'active')) {
+    if (activeTab.value === 'entries' && transitions.some(({ outcome }) => outcome === 'active')) {
       void loadEntries()
     }
   }
@@ -263,8 +294,7 @@ async function refreshOverview(options: { silent?: boolean } = {}) {
 
 async function refreshAll() {
   await refreshOverview()
-  if (activeTab.value === 'catalog') await loadEntries()
-  if (activeTab.value === 'diagnostics') await loadDiagnostics()
+  if (activeTab.value === 'entries') await loadEntries()
 }
 
 /** After a successful write: drop in-flight reads that predate it, then reload quietly. */
@@ -300,7 +330,7 @@ function sourceCommitted(response?: KnowledgeImportResponse) {
   // source) and be admitted as `active`; no later job transition would then
   // reload a catalog the user opened meanwhile. loadEntries() supersedes any
   // catalog read that predates the change.
-  if (response?.state === 'active' && !response.unchanged && activeTab.value === 'catalog') void loadEntries()
+  if (response?.state === 'active' && !response.unchanged && activeTab.value === 'entries') void loadEntries()
 }
 
 // ── polling ──────────────────────────────────────────────────────────
@@ -385,11 +415,8 @@ async function openKnowledgeMarket() {
   }
 }
 
-async function importSelectedPack(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file || importing.value) return
+async function importSelectedPack(file: File) {
+  if (importing.value) return
   // JSON and ZIP already describe a pack. Documents require an explicit local
   // preview and retrieval/privacy choice before they join the shared index.
   if (!/\.(json|zip)$/i.test(file.name)) {
@@ -417,11 +444,13 @@ async function importSelectedPack(event: Event) {
 
 async function cancelJob(job: KnowledgePackJob) {
   if (pendingJobs.has(job.job_id)) return
+  const name = job.pack_id || job.job_id
+  const exporting = job.kind === 'pack_export'
   try {
     await ElMessageBox.confirm(
-      t('knowledge.cancelJobConfirm', { name: job.pack_id || job.job_id }),
+      exporting ? w('packs.cancelExportConfirm', { name }) : t('knowledge.cancelJobConfirm', { name }),
       t('common.warning'),
-      { type: 'warning', confirmButtonText: t('knowledge.cancelJob'), cancelButtonText: t('common.cancel') },
+      { type: 'warning', confirmButtonText: exporting ? w('packs.cancelExport') : t('knowledge.cancelJob'), cancelButtonText: t('common.cancel') },
     )
   } catch {
     return
@@ -495,16 +524,7 @@ async function mutatePack(row: KnowledgePack, mutation: () => Promise<void>) {
 }
 
 function openPack(row: KnowledgePack) {
-  exportsOnly.value = false
   selectedPackId.value = row.pack_id
-  packDrawerOpen.value = true
-}
-
-function openCompletedExports() {
-  // Use retained task/artifact facts, never a fabricated installed pack. The
-  // same drawer preserves uncertain publication requests across both entries.
-  selectedPackId.value = ''
-  exportsOnly.value = true
   packDrawerOpen.value = true
 }
 
@@ -575,26 +595,30 @@ function removePack(row: KnowledgePack) {
     )
     await knowledgeApi.removePack({ pack_id: row.pack_id })
     packs.value = packs.value.filter((pack) => pack.pack_id !== row.pack_id)
+    if (selectedPackId.value === row.pack_id) packDrawerOpen.value = false
     if (packFilter.value === row.pack_id) packFilter.value = ''
-    if (!disposed && activeTab.value === 'catalog') void loadEntries(true)
+    if (!disposed && activeTab.value === 'entries') void loadEntries(true)
     ElMessage.success(t('knowledge.removed', { name: row.source?.name || row.pack_id }))
   })
 }
 
 // ── lifecycle ────────────────────────────────────────────────────────
 
-watch(activeTab, (tab, previousTab) => {
-  if (previousTab === 'diagnostics' && tab !== 'diagnostics') {
-    // A load still in flight belongs to a tab the user has left.
-    invalidateDiagnostics()
-  }
-  if (tab === 'catalog') void loadEntries(true)
+watch(activeTab, (tab) => {
+  if (tab === 'entries') void loadEntries(true)
   if (tab === 'packs') {
     void loadPacks({ silent: packs.value.length > 0 })
     void loadJobs({ silent: true })
   }
-  if (tab === 'diagnostics') void loadDiagnostics()
 })
+
+// The head: its buttons act through this page, its line says what this page knows.
+let releaseHead = () => {}
+watch([importing, marketOpening, () => loading.value || packsLoading.value, () => packDrawerOpen.value || drawerOpen.value], ([busy, opening, refreshing, open]) => {
+  if (!disposed) Object.assign(knowledgeView, { importing: busy, marketOpening: opening, refreshing, drawerOpen: open })
+})
+const consoleHead = useConsoleHead()
+watch(statusLine, (line) => { if (consoleHead && !disposed) consoleHead.status.value = line || null })
 
 watch([packJobs, hasBackgroundProgress, activeTab], schedulePoll)
 
@@ -604,13 +628,19 @@ watch(
   () => status.value?.state,
   (state, previous) => {
     if (state !== 'ready' || previous === 'ready' || previous === undefined) return
-    if (activeTab.value === 'catalog') void loadEntries()
-    if (activeTab.value === 'diagnostics') void loadDiagnostics()
+    if (activeTab.value === 'entries') void loadEntries()
   },
 )
 
 onMounted(() => {
+  releaseHead = claimKnowledgeHead({
+    importFile: (file) => void importSelectedPack(file),
+    openMarket: () => void openKnowledgeMarket(),
+    refresh: () => void refreshAll(),
+  })
   void refreshOverview()
+  // Opened straight on the entries (a link): the watch above only sees the head move on.
+  if (activeTab.value === 'entries') void loadEntries(true)
 })
 
 onUnmounted(() => {
@@ -619,200 +649,12 @@ onUnmounted(() => {
   overviewGate.invalidate()
   jobsGate.invalidate()
   disposeCatalog()
-  disposeDiagnostics()
+  releaseHead()
 })
 </script>
 
 <style scoped>
-.knowledge-manager {
-  --knowledge-surface: var(--nk-card);
-  --knowledge-surface-muted: var(--nk-surface-sunken);
-  --knowledge-line: var(--nk-line);
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-4);
-  width: 100%;
-  max-width: 1240px;
-  min-width: 0;
-  margin: 0 auto;
-  box-sizing: border-box;
-  padding: var(--content-padding);
-  padding-bottom: var(--nk-s-8);
-  overflow-x: clip;
-}
-
-.page-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--nk-s-3) var(--nk-s-4);
-  padding: var(--nk-s-1) var(--nk-s-1) 0;
-}
-
-.page-heading__main {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-1);
-  min-width: 0;
-  flex: 1 1 260px;
-}
-
-.page-heading h1 {
-  margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-  font: var(--nk-type-page-title);
-  letter-spacing: var(--nk-type-page-title-track);
-  color: var(--nk-ink);
-}
-
-.page-heading__subtitle {
-  margin: 0;
-  color: var(--nk-ink-2);
-  font: var(--nk-type-hint);
-  letter-spacing: var(--nk-type-hint-track);
-}
-
-.page-heading__refresh {
-  flex-shrink: 0;
-}
-
-/* Frameless underline navigation — sits directly on the ice glass canvas so each tab owns top-level .nk-card surfaces without card-in-card nesting. */
-.knowledge-tabs {
-  min-width: 0;
-}
-
-.knowledge-tabs :deep(.el-tabs__header) {
-  margin: 0;
-  border-bottom: 1px solid var(--nk-line);
-  background: transparent;
-}
-
-.knowledge-tabs :deep(.el-tabs__nav-wrap) {
-  min-width: 0;
-  margin-bottom: -1px;
-}
-
-.knowledge-tabs :deep(.el-tabs__nav-wrap::after),
-.knowledge-tabs :deep(.el-tabs__active-bar) {
-  display: none;
-}
-
-.knowledge-tabs :deep(.el-tabs__nav-scroll) {
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.knowledge-tabs :deep(.el-tabs__nav) {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: var(--nk-s-1);
-  min-width: max-content;
-}
-
-.knowledge-tabs :deep(.el-tabs__item),
-.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top),
-.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:nth-child(2)),
-.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:last-child) {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 40px;
-  padding: 0 var(--nk-s-4);
-  border-radius: var(--nk-r-row) var(--nk-r-row) 0 0;
-  color: var(--nk-ink-2);
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
-  letter-spacing: calc(var(--nk-ls, 1) * .08em);
-  transition:
-    color var(--nk-t-fast) var(--nk-ease),
-    background-color var(--nk-t-fast) var(--nk-ease);
-}
-
-.knowledge-tabs :deep(.el-tabs__item::after) {
-  content: '';
-  position: absolute;
-  right: var(--nk-s-3);
-  bottom: 0;
-  left: var(--nk-s-3);
-  height: 2.5px;
-  border-radius: 2px 2px 0 0;
-  background: var(--nk-primary);
-  opacity: 0;
-  transform: scaleX(0.45);
-  transition:
-    opacity var(--nk-t-base) var(--nk-ease),
-    transform var(--nk-t-base) var(--nk-ease);
-}
-
-.knowledge-tabs :deep(.el-tabs__item:hover) {
-  color: var(--nk-ink);
-  background: var(--nk-primary-soft);
-}
-
-.knowledge-tabs :deep(.el-tabs__item.is-active) {
-  color: var(--nk-primary-ink);
-  background: transparent;
-}
-
-.knowledge-tabs :deep(.el-tabs__item.is-active:hover) {
-  background: var(--nk-primary-soft);
-}
-
-.knowledge-tabs :deep(.el-tabs__item.is-active::after) {
-  opacity: 1;
-  transform: scaleX(1);
-}
-
-.knowledge-tabs :deep(.el-tabs__content) {
-  min-width: 0;
-  padding: var(--nk-s-4) 0 0;
-  overflow: visible;
-}
-
-.knowledge-tabs :deep(.el-tab-pane) {
-  animation: knowledge-tab-enter var(--nk-t-base) var(--nk-ease) backwards;
-}
-
-@keyframes knowledge-tab-enter {
-  from {
-    opacity: 0;
-    transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.5));
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@media (max-width: 768px) {
-  .knowledge-manager {
-    padding: var(--content-padding-compact);
-    padding-bottom: calc(var(--nk-s-8) + env(safe-area-inset-bottom));
-    gap: var(--nk-s-3);
-  }
-
-  .knowledge-tabs :deep(.el-tabs__item),
-  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top),
-  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:nth-child(2)),
-  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:last-child) {
-    height: 36px;
-    padding: 0 var(--nk-s-3);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .knowledge-tabs :deep(.el-tabs__item),
-  .knowledge-tabs :deep(.el-tabs__item::after) {
-    transition: none;
-  }
-
-  .knowledge-tabs :deep(.el-tab-pane) {
-    animation: none;
-  }
-}
+/* The stage sets the width and the margins; one tab's page fades out over the next one's here. */
+.knowledge-manager { position: relative; width: 100%; min-width: 0; box-sizing: border-box; padding-bottom: 72px; }
+.knowledge-tab { min-width: 0; }
 </style>

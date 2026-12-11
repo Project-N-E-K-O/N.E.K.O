@@ -6009,7 +6009,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
             cross_server.run_sync_connector(
                 queue,
                 "Lan",
-                config={"monitor": False, "bullet": False},
+                config={"bullet": False},
                 user_language_provider=lambda: "zh",
                 agent_enabled_provider=lambda: False,
                 conversation_id_provider=lambda: "conv-live-1",

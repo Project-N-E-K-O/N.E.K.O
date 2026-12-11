@@ -2829,7 +2829,7 @@ async def _init_character_resources(
                 cross_server.run_sync_connector(
                     rs.sync_message_queue,
                     k,
-                    config={"bullet": False, "monitor": True},
+                    config={"bullet": False},
                     status_callback=_status_cb,
                     user_language_provider=(
                         lambda _name=k: _get_explicit_session_user_language(_name)

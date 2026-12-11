@@ -78,9 +78,25 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // pack stays eager), and to 972_000 after #4664 (~966.8 KB measured, +3.0 KB
   // from 5 new @element-plus/icons-vue icons in PluginList.vue landing in the
   // single shared icons module while all 30 dual-mode card motifs remain
-  // lazy-loaded off the initial route), while RemoteUnlockCard, ChannelsTab,
+  // lazy-loaded off the initial route), and to 985_000 with the floating
+  // scrollbars (~979.0 KB measured, +13.1 KB over main at 965.9 KB after
+  // #4734: the floating scrollbar section of static/neko-ui.js, sliced at
+  // build time into virtual:neko-floatbar.js and loaded as its own ~13.0 KB
+  // chunk right after mount, so the entry above only grows by the import
+  // itself), and to 995_000 / 138_000 with the colony canvas on the home page
+  // (~992.1 KB JS / ~135.0 KB CSS measured, +14.2 KB / +8.1 KB over main at
+  // 977.9 / 126.9 KB after #4742: the layout that draws the colony standing
+  // still on the first screen (hexagonal cells, relaxation, pads), its words
+  // in the two packs, and the canvas's and the question bubble's styles; the
+  // frame loop that moves it (~25 KB) loads after the first screen, and so does
+  // the familiars' artwork (~96 KB), also where an empty colony shows a sleeper:
+  // a plain stand-in first), and to 998_000 with the knowledge base's redesign
+  // (~994.5 KB measured, +2.4 KB over main at 992.1 KB after #4744: its three
+  // tabs in the console's nav, and the list of chunks its page, its buttons in
+  // the head and its diagnostics load; all of those stay lazy-loaded), while
+  // RemoteUnlockCard, ChannelsTab,
   // SettingChangesTab, AskBox, and the authoring dependency page stay
   // lazy-loaded.
-  expect(scriptBytes).toBeLessThan(972_000)
-  expect(stylesheetBytes).toBeLessThan(130_000)
+  expect(scriptBytes).toBeLessThan(998_000)
+  expect(stylesheetBytes).toBeLessThan(138_000)
 })

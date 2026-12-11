@@ -1,5 +1,6 @@
 <!DOCTYPE html>
-<html lang="en">
+<!-- data-nk-scrollbar="native"：聊天窗自己画滑块；桌面端的紧凑聊天窗只认它上报的点击范围，样式库的浮动滚动条不在其中，整页不用 -->
+<html lang="en" data-nk-scrollbar="native">
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -10,6 +11,10 @@
     <script>window.VRM_DEFAULT_LIGHTING=Object.freeze({{ vrm_defaults | tojson }});</script>
     <!-- 诊断观测：必须最早加载（与 index.html 同序）。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
+    <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
+         未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
+    <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
     <!-- 与 index.html 相同的基础 CSS/JS -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>

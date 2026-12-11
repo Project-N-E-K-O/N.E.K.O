@@ -579,8 +579,8 @@
                 return;
             }
 
-            const overlay = createElement('div', 'character-personality-overlay');
-            overlay.className = 'character-personality-overlay';
+            const overlay = createElement('div', 'character-personality-overlay nk');
+            overlay.className = 'character-personality-overlay nk';
             overlay.dataset.testid = 'character-personality-overlay';
             overlay.hidden = true;
 
@@ -749,17 +749,17 @@
 
         getEyebrowText() {
             if (this.openReason === 'manual_reselect') {
-                return translate('memory.characterSelection.manualEyebrow', '当前角色人格重选');
+                return translate('memory.characterSelection.manualEyebrow', '当前角色风格重选');
             }
             if (this.openReason === 'settings') {
-                return translate('memory.characterSelection.settingsEyebrow', '角色人格设置');
+                return translate('memory.characterSelection.settingsEyebrow', '角色风格设置');
             }
-            return translate('memory.characterSelection.onboardingEyebrow', '初始人格选择');
+            return translate('memory.characterSelection.onboardingEyebrow', '初始风格选择');
         }
 
         getTitleText() {
             if (this.openReason === 'manual_reselect') {
-                return translate('memory.characterSelection.manualTitle', '这一次，想让我用哪种性格陪着你呀喵？');
+                return translate('memory.characterSelection.manualTitle', '这一次，想让我用哪种风格陪着你呀喵？');
             }
             if (this.openReason === 'settings') {
                 return translate('memory.characterSelection.settingsTitle', '来帮我换一种陪着你的语气吧喵');
@@ -771,13 +771,13 @@
             if (this.openReason === 'manual_reselect') {
                 return translate(
                     'memory.characterSelection.manualHint',
-                    '这是当前角色的人格重选喵，确认后会立刻写回这只角色现在生效的人格。'
+                    '这是当前角色的风格重选喵，确认后会立刻写回这只角色现在生效的风格。'
                 );
             }
             if (this.openReason === 'settings') {
                 return translate(
                     'memory.characterSelection.settingsHint',
-                    '不用担心喵，这里不会改坏角色卡原本设定，只会覆盖当前角色现在生效的人格。'
+                    '不用担心喵，这里不会改坏角色卡原本设定，只会覆盖当前角色现在生效的风格。'
                 );
             }
             return translate('memory.characterSelection.chooseHint', '先挑现在最喜欢的感觉就好喵，之后也能在设置里再改。');
@@ -790,7 +790,7 @@
         getContextWarningText() {
             return translate(
                 'memory.characterSelection.contextWarning',
-                '小提醒喵，切换人格后，我会先清空当前角色最近这段聊天上下文，再用新的语气继续陪你。'
+                '切换风格不会改动角色卡原本设定，但会清空当前角色近期聊天上下文。'
             );
         }
 
@@ -991,7 +991,7 @@
 
             const quote = createElement(
                 'div',
-                'cpc-quote character-personality-card-quote',
+                'cpc-quote character-personality-card-quote nk-voice',
                 this.getPresetPreviewLine(preset)
             );
             card.appendChild(quote);
@@ -1030,24 +1030,11 @@
             const title = createElement('h2', 'cph-title character-personality-title', this.getTitleText());
             title.dataset.role = 'title';
             header.appendChild(title);
-
-            const hint = createElement('p', 'character-personality-hint', this.getHintText());
-            hint.dataset.role = 'hint';
-            header.appendChild(hint);
             stageOne.appendChild(header);
 
-            const intro = createElement(
-                'div',
-                'character-personality-intro',
-                translate(
-                    'memory.characterSelection.stageOneIntro',
-                    '先挑一个最对味的气质喵，再听听我开口是不是你想要的感觉。'
-                )
-            );
             if (this.shouldShowContextWarning()) {
                 stageOne.appendChild(this.createContextWarning());
             }
-            stageOne.appendChild(intro);
 
             const featuredPresets = this.presets.filter((preset) => preset && preset.display_tier === 'featured');
             const collapsedPresets = this.presets.filter((preset) => preset && preset.display_tier === 'collapsed');
@@ -1087,7 +1074,7 @@
                     const tierLabel = createElement(
                         'div',
                         'character-personality-tier-label',
-                        translate('memory.characterSelection.tierStandardLabel', '特色人设')
+                        translate('memory.characterSelection.tierStandardLabel', '特色风格')
                     );
                     standardSection.appendChild(tierLabel);
 
@@ -1104,7 +1091,7 @@
                     collapsedSection.dataset.tier = 'collapsed';
                     const isExpanded = Boolean(this.morePresetsExpanded);
 
-                    const toggleButton = createElement('button', 'character-personality-more-toggle');
+                    const toggleButton = createElement('button', 'character-personality-more-toggle nk-btn nk-btn--secondary');
                     toggleButton.type = 'button';
                     toggleButton.dataset.testid = 'character-personality-more-toggle';
                     toggleButton.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
@@ -1144,11 +1131,12 @@
             const actions = createElement('div', 'character-personality-actions');
             const skipButton = createElement(
                 'button',
-                'character-personality-button btn-ghost-jelly',
+                'character-personality-button btn-ghost-jelly nk-btn nk-btn--ghost',
                 translate('memory.characterSelection.skip', '先跳过喵')
             );
             skipButton.type = 'button';
             skipButton.dataset.testid = 'character-personality-skip';
+            skipButton.setAttribute('data-nk-ghost-exit', 'true');
             skipButton.addEventListener('click', async () => {
                 if (this.openReason === 'manual_reselect') {
                     await requestJson('/api/characters/persona-reselect-current', {
@@ -1184,12 +1172,13 @@
             stageTwo.replaceChildren();
 
             const header = createElement('div', 'stage-two-header');
-            const iconBack = createElement('button', 'btn-back-icon');
+            const iconBack = createElement('button', 'btn-back-icon nk-btn nk-btn--ghost');
             iconBack.type = 'button';
+            iconBack.setAttribute('data-nk-ghost-exit', 'true');
             iconBack.setAttribute('aria-label', translate('memory.characterSelection.back', '返回重选'));
             iconBack.innerHTML = (
-                '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
-                + 'stroke="currentColor" stroke-width="3" stroke-linecap="round" '
+                '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
+                + 'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
                 + 'stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>'
             );
             iconBack.addEventListener('click', () => this.renderStageOne());
@@ -1228,7 +1217,7 @@
             bubbleWrapper.appendChild(avatar);
 
             const bubble = createElement('div', 'preview-bubble');
-            const stream = createElement('span', 'character-personality-preview-stream');
+            const stream = createElement('span', 'character-personality-preview-stream nk-voice');
             stream.dataset.testid = 'character-personality-preview-stream';
             bubble.appendChild(stream);
             bubbleWrapper.appendChild(bubble);
@@ -1296,17 +1285,18 @@
             const actions = createElement('div', 'character-personality-actions');
             const backButton = createElement(
                 'button',
-                'character-personality-button btn-ghost-jelly',
+                'character-personality-button btn-ghost-jelly nk-btn nk-btn--ghost',
                 translate('memory.characterSelection.back', '再挑挑看喵')
             );
             backButton.type = 'button';
             backButton.dataset.testid = 'character-personality-back';
+            backButton.setAttribute('data-nk-ghost-exit', 'true');
             backButton.addEventListener('click', () => this.renderStageOne());
             actions.appendChild(backButton);
 
             const confirmButton = createElement(
                 'button',
-                'character-personality-button btn-primary-jelly',
+                'character-personality-button btn-primary-jelly nk-btn nk-btn--primary',
                 translate('memory.characterSelection.confirmGreeting', '就用这个喵')
             );
             confirmButton.type = 'button';
@@ -1320,6 +1310,7 @@
                 const currentCharacterName = this.currentCharacterName;
                 const openReason = this.openReason;
                 confirmButton.disabled = true;
+                confirmButton.setAttribute('aria-busy', 'true');
                 confirmButton.classList.add('success');
                 try {
                     await requestJson(
@@ -1349,6 +1340,8 @@
                     confirmButton.disabled = false;
                     confirmButton.classList.remove('success');
                     throw error;
+                } finally {
+                    confirmButton.removeAttribute('aria-busy');
                 }
             });
             actions.appendChild(confirmButton);

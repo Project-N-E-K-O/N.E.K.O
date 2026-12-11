@@ -37,13 +37,20 @@ try:
 except ImportError:  # pragma: no cover
     zmq = None
 
-from plugin.core.rpc import RpcPeer
-from plugin.settings import (
-    EXPORT_INLINE_BINARY_MAX_BYTES,
-    PLUGIN_LOG_CTX_STATUS_UPDATE,
-    PLUGIN_LOG_SYNC_CALL_WARNINGS,
-    SYNC_CALL_IN_HANDLER_POLICY,
+from plugin.core.child_settings import (
+    get_export_inline_binary_max_bytes,
+    get_message_plane_payload_max_bytes,
+    get_message_plane_validate_payload_bytes,
+    get_plugin_log_ctx_status_update,
+    get_plugin_log_sync_call_warnings,
+    get_sync_call_in_handler_policy,
 )
+from plugin.core.rpc import RpcPeer
+
+EXPORT_INLINE_BINARY_MAX_BYTES = get_export_inline_binary_max_bytes()
+PLUGIN_LOG_CTX_STATUS_UPDATE = get_plugin_log_ctx_status_update()
+PLUGIN_LOG_SYNC_CALL_WARNINGS = get_plugin_log_sync_call_warnings()
+SYNC_CALL_IN_HANDLER_POLICY = get_sync_call_in_handler_policy()
 
 if TYPE_CHECKING:
     # Used only for type annotations on PluginContext.app; importing at runtime would pull all of fastapi/starlette into every plugin subprocess.
@@ -600,13 +607,31 @@ class PluginContext:
             models.close()
 
     def _register_conversation_watcher(self, sub_id: str, watcher: object) -> None:
-        from plugin.core.bus.rev import _watcher_set
+        from plugin.core.bus.rev import _close_watcher_sink_best_effort, _watcher_set
 
+        rejected = False
         with self._runtime_lock:
             if self._rpc_closed:
                 raise RuntimeError("Plugin context is closed")
-            _watcher_set(sub_id, watcher)
-            self._conversation_watchers[sub_id] = watcher
+            raw_gen = getattr(self, "_shared_watcher_gen", None)
+            watcher_gen = raw_gen if isinstance(raw_gen, int) and raw_gen > 0 else None
+            registered = _watcher_set(
+                sub_id,
+                watcher,
+                plugin_id=self.plugin_id,
+                generation=watcher_gen,
+                close_on_reject=False,
+            )
+            if not registered:
+                rejected = True
+            else:
+                self._conversation_watchers[sub_id] = watcher
+        if rejected:
+            # Close outside _runtime_lock so _on_host_closed() -> unregister_watcher()
+            # never deadlocks on the non-reentrant _runtime_lock, then raise so the
+            # SDK's rollback path unsubscribes on the host.
+            _close_watcher_sink_best_effort(watcher)
+            raise RuntimeError("Plugin tenant watcher registration fenced during teardown")
 
     def _unregister_conversation_watcher(self, sub_id: str) -> None:
         from plugin.core.bus.rev import _watcher_pop
@@ -1492,8 +1517,11 @@ class PluginContext:
             already returned ``{"submitted": True}``, so the author's only trace
             is a throttled line in someone else's log.  Measuring the same
             expression here turns that into a synchronous verdict the caller can
-            branch on.  Both processes import the constant from plugin.settings,
-            so the CONSTANT cannot drift apart -- but the OBJECT being measured
+            branch on.  The host reads the limit from plugin.settings and spawned
+            child processes resolve the same env-backed default via
+            plugin.core.child_settings (verified in lockstep by
+            test_child_import_hygiene.py), so the CONSTANT cannot drift apart --
+            but the OBJECT being measured
             can, and does: the host normalizes the record before it writes the
             plane (``_forward_message`` fills ``message_id`` / rewrites a
             non-string ``time``, and ``fast_mode`` sends a float timestamp the
@@ -1535,12 +1563,7 @@ class PluginContext:
             # close a silent-loss hole is not a trade that needs thinking about.
             if ormsgpack is None:
                 return None
-            from plugin.settings import (
-                MESSAGE_PLANE_PAYLOAD_MAX_BYTES,
-                MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES,
-            )
-
-            if not bool(MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES):
+            if not get_message_plane_validate_payload_bytes():
                 return None
             try:
                 size = len(ormsgpack.packb(payload))
@@ -1550,7 +1573,7 @@ class PluginContext:
             # setting the limit below this overhead does not make everything get rejected.
             limit = max(
                 1,
-                int(MESSAGE_PLANE_PAYLOAD_MAX_BYTES) - _HOST_ENVELOPE_HEADROOM_BYTES,
+                get_message_plane_payload_max_bytes() - _HOST_ENVELOPE_HEADROOM_BYTES,
             )
             if size <= limit:
                 return None

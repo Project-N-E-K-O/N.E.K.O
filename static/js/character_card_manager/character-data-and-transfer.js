@@ -1073,6 +1073,9 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
         authorRow.appendChild(authorLabel);
 
         if (origin === 'self' || origin === 'molili') {
+            const authorField = document.createElement('div');
+            authorField.className = 'card-meta-author-field';
+
             const authorInput = document.createElement('input');
             authorInput.type = 'text';
             authorInput.className = 'card-meta-author-input';
@@ -1080,11 +1083,15 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
             authorInput.maxLength = 64;
             authorInput.dataset.i18nPlaceholder = 'character.cardAuthorPlaceholder';
             authorInput.placeholder = window.t ? window.t('character.cardAuthorPlaceholder') : '请输入作者';
+            let savedAuthor = author || '';
             let saving = false;
+            let editSeq = 0;
+            let pendingRestoreOnSaveFinish = false;
             const saveAuthor = async () => {
                 if (saving) return;
                 const newVal = (authorInput.value || '').trim();
-                if (newVal === (author || '').trim()) return;
+                if (newVal === (savedAuthor || '').trim()) return;
+                const requestEditSeq = editSeq;
                 saving = true;
                 try {
                     const resp = await _charTransferMutationFetch('/api/characters/catgirl/' + encodeURIComponent(name) + '/card-meta', {
@@ -1095,19 +1102,65 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
                     });
                     if (!resp.ok) throw new Error('HTTP ' + resp.status);
                     const data = await resp.json();
+                    savedAuthor = newVal;
                     if (window._cardMetas) window._cardMetas[name] = data.meta || { ...m, author: newVal };
                     showMessage(window.t ? window.t('character.cardAuthorUpdated') : '作者已更新', 'success');
                 } catch (e) {
                     const errorMessage = e.message || String(e);
                     showMessage(window.t ? window.t('character.cardAuthorUpdateFailed', { error: errorMessage }) : '更新作者失败: ' + errorMessage, 'error');
-                    authorInput.value = author;
-                } finally { saving = false; }
+                    if (editSeq === requestEditSeq && (authorInput.value || '').trim() === newVal) {
+                        authorInput.value = savedAuthor;
+                    }
+                } finally {
+                    saving = false;
+                    if (pendingRestoreOnSaveFinish) {
+                        pendingRestoreOnSaveFinish = false;
+                        authorInput.value = savedAuthor;
+                    }
+                }
             };
+            authorInput.addEventListener('input', () => {
+                editSeq += 1;
+                pendingRestoreOnSaveFinish = false;
+            });
             authorInput.addEventListener('blur', saveAuthor);
             authorInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') { e.preventDefault(); authorInput.blur(); }
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    authorInput.blur();
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    if (saving) {
+                        pendingRestoreOnSaveFinish = true;
+                    } else {
+                        authorInput.value = savedAuthor;
+                    }
+                    authorInput.blur();
+                }
             });
-            authorRow.appendChild(authorInput);
+
+            const authorEditBtn = document.createElement('button');
+            authorEditBtn.type = 'button';
+            authorEditBtn.className = 'card-meta-edit-btn';
+            authorEditBtn.tabIndex = -1;
+            const editAuthorLabel = window.t ? window.t('common.edit') : '编辑';
+            authorEditBtn.dataset.i18nAria = 'common.edit';
+            authorEditBtn.setAttribute('aria-label', editAuthorLabel);
+            authorEditBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+            authorEditBtn.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+            });
+            authorEditBtn.addEventListener('click', () => {
+                authorInput.focus();
+                const len = String(authorInput.value || '').length;
+                if (typeof authorInput.setSelectionRange === 'function') {
+                    try { authorInput.setSelectionRange(len, len); } catch (_) {}
+                }
+            });
+
+            authorField.appendChild(authorInput);
+            authorField.appendChild(authorEditBtn);
+            authorRow.appendChild(authorField);
         } else {
             const authorValue = document.createElement('span');
             authorValue.className = 'card-meta-value card-meta-readonly';
@@ -1306,10 +1359,9 @@ function _showImportTypeDialog() {
             ? document.activeElement : null;
         const overlay = document.createElement('div');
         overlay.className = 'ccm-modal-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10002;display:flex;align-items:center;justify-content:center;animation:ccmFadeIn 0.18s ease';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;width:440px;max-width:92vw;box-shadow:0 14px 40px rgba(0,0,0,0.25);animation:ccmSlideUp 0.22s ease';
+        dialog.className = 'ccm-modal-dialog ccm-modal-dialog--choice';
         // 读屏器模态语义（CodeRabbit）
         dialog.setAttribute('role', 'dialog');
         dialog.setAttribute('aria-modal', 'true');
@@ -1326,7 +1378,7 @@ function _showImportTypeDialog() {
 
         const title = document.createElement('div');
         title.id = 'import-type-dialog-title';
-        title.style.cssText = 'font-size:16px;font-weight:700;color:#222;margin-bottom:14px';
+        title.className = 'ccm-modal-title';
         title.textContent = _moliliT('character.importTypeTitle', '选择导入类型');
         dialog.appendChild(title);
 
@@ -1345,14 +1397,12 @@ function _showImportTypeDialog() {
         ].forEach(option => {
             const item = document.createElement('button');
             item.type = 'button';
-            item.style.cssText = 'display:block;width:100%;text-align:left;background:#f6f9fc;border:1px solid #d8e2ec;border-radius:10px;padding:12px 16px;margin-bottom:10px;cursor:pointer;font:inherit;transition:border-color 0.15s ease, background 0.15s ease';
-            item.addEventListener('mouseenter', () => { item.style.borderColor = '#5bb0e6'; item.style.background = '#eef6fd'; });
-            item.addEventListener('mouseleave', () => { item.style.borderColor = '#d8e2ec'; item.style.background = '#f6f9fc'; });
+            item.className = 'ccm-choice-btn';
             const optionTitle = document.createElement('div');
-            optionTitle.style.cssText = 'font-size:14px;font-weight:600;color:#222';
+            optionTitle.className = 'ccm-choice-title';
             optionTitle.textContent = option.title;
             const optionDesc = document.createElement('div');
-            optionDesc.style.cssText = 'font-size:12px;color:#7a8794;margin-top:3px';
+            optionDesc.className = 'ccm-choice-desc';
             optionDesc.textContent = option.desc;
             item.appendChild(optionTitle);
             item.appendChild(optionDesc);
@@ -1757,17 +1807,18 @@ async function handleMoliliArchiveImport(file) {
         // 进度面板：底部居中悬浮条（不阻塞页面交互），轮询后端真实计数
         //（persona 按组、逐日按批）刷新进度条与阶段文案。
         const progressPanel = document.createElement('div');
-        progressPanel.style.cssText = 'position:fixed;left:50%;top:96px;transform:translateX(-50%);z-index:10002;background:#fff;border:1px solid #d8e2ec;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,0.18);padding:12px 18px;width:440px;max-width:90vw';
+        progressPanel.className = 'ccm-progress-panel';
         const stageLine = document.createElement('div');
-        stageLine.style.cssText = 'font-size:13px;font-weight:600;color:#222;margin-bottom:8px';
+        stageLine.className = 'ccm-progress-stage';
         stageLine.textContent = _moliliT('character.moliliStageFusion', '融合人格中...');
         const barOuter = document.createElement('div');
-        barOuter.style.cssText = 'height:10px;border-radius:6px;background:#edf1f5;overflow:hidden';
+        barOuter.className = 'ccm-progress-track';
         const barInner = document.createElement('div');
-        barInner.style.cssText = 'height:100%;width:8%;border-radius:6px;background:linear-gradient(135deg,#40C5F1,#5dd4f7);transition:width 0.4s ease';
+        barInner.className = 'ccm-progress-fill';
+        barInner.style.width = '8%';
         barOuter.appendChild(barInner);
         const progressNote = document.createElement('div');
-        progressNote.style.cssText = 'font-size:12px;color:#888;margin-top:8px';
+        progressNote.className = 'ccm-progress-note';
         progressNote.textContent = _moliliT('character.moliliImporting',
             `正在为「${characterName}」导入记忆，可能需要几分钟，请勿关闭页面...`,
             { name: characterName });
@@ -1918,10 +1969,9 @@ function _showMoliliImportDialog(preview, archiveB64) {
 
         const overlay = document.createElement('div');
         overlay.className = 'ccm-modal-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10002;display:flex;align-items:center;justify-content:center;animation:ccmFadeIn 0.18s ease';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;width:480px;max-width:92vw;max-height:86vh;overflow:auto;box-shadow:0 14px 40px rgba(0,0,0,0.25);animation:ccmSlideUp 0.22s ease';
+        dialog.className = 'ccm-modal-dialog ccm-modal-dialog--wide';
 
         const close = (value) => {
             if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
@@ -1934,12 +1984,12 @@ function _showMoliliImportDialog(preview, archiveB64) {
         document.addEventListener('keydown', escHandler);
 
         const title = document.createElement('div');
-        title.style.cssText = 'font-size:16px;font-weight:700;color:#222;margin-bottom:10px';
+        title.className = 'ccm-modal-title';
         title.textContent = _moliliT('character.moliliDialogTitle', '导入 Molili 角色');
         dialog.appendChild(title);
 
         const summary = document.createElement('div');
-        summary.style.cssText = 'font-size:13px;color:#555;line-height:1.7;margin-bottom:12px;white-space:pre-wrap;word-break:break-word';
+        summary.className = 'ccm-modal-desc';
         const summaryLines = [
             _moliliT('character.moliliDetected',
                 `检测到角色「${suggestedName}」· 记忆 ${counts.daily || 0} 条`,
@@ -1988,26 +2038,26 @@ function _showMoliliImportDialog(preview, archiveB64) {
         let masterCurrentLine = null;
         if (hasMasterFields) {
             const section = document.createElement('div');
-            section.style.cssText = 'border:1px solid #e3e8ee;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px;color:#333';
+            section.className = 'ccm-modal-section';
 
             const sectionTitle = document.createElement('div');
-            sectionTitle.style.cssText = 'font-weight:700;margin-bottom:6px';
+            sectionTitle.className = 'ccm-modal-section-title';
             sectionTitle.textContent = _moliliT('character.moliliMasterTitle', '我的身份');
             section.appendChild(sectionTitle);
 
             const detectedFields = Object.entries(masterProfile).map(([k, v]) => `${k} ${v}`).join('，');
             const detected = document.createElement('div');
-            detected.style.cssText = 'color:#555;margin-bottom:4px;line-height:1.5';
+            detected.className = 'ccm-modal-section-line';
             detected.textContent = _moliliT('character.moliliMasterDetected', `Molili 中的你：${detectedFields}`, { fields: detectedFields });
             section.appendChild(detected);
 
             masterCurrentLine = document.createElement('div');
-            masterCurrentLine.style.cssText = 'color:#999;margin-bottom:8px;line-height:1.5';
+            masterCurrentLine.className = 'ccm-modal-section-muted';
             masterCurrentLine.textContent = _moliliT('character.moliliMasterCurrentLoading', '「我的档案」加载中...');
             section.appendChild(masterCurrentLine);
 
             const overwriteLabel = document.createElement('label');
-            overwriteLabel.style.cssText = 'display:flex;align-items:flex-start;gap:6px;cursor:pointer;line-height:1.5';
+            overwriteLabel.className = 'ccm-modal-check-row';
             const overwriteCheck = document.createElement('input');
             overwriteCheck.type = 'checkbox';
             overwriteCheck.addEventListener('change', () => { masterOverwrite = overwriteCheck.checked; });
@@ -2022,10 +2072,10 @@ function _showMoliliImportDialog(preview, archiveB64) {
 
         // 模式选择：新建（默认，预填识别名）或导入现有角色
         const modeWrap = document.createElement('div');
-        modeWrap.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-bottom:12px;font-size:13px;color:#333';
+        modeWrap.className = 'ccm-modal-mode-wrap';
 
         const createLabel = document.createElement('label');
-        createLabel.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer';
+        createLabel.className = 'ccm-modal-radio-row';
         const createRadio = document.createElement('input');
         createRadio.type = 'radio';
         createRadio.name = 'molili-target-mode';
@@ -2037,12 +2087,12 @@ function _showMoliliImportDialog(preview, archiveB64) {
         nameInput.type = 'text';
         nameInput.value = suggestedName;
         nameInput.maxLength = 50;
-        nameInput.style.cssText = 'flex:1;padding:7px 10px;border:1px solid #dde2e8;border-radius:8px;font-size:13px;outline:none';
+        nameInput.className = 'ccm-modal-input nk-input';
         nameInput.addEventListener('focus', () => { createRadio.checked = true; });
         createLabel.appendChild(nameInput);
 
         const existingLabel = document.createElement('label');
-        existingLabel.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer';
+        existingLabel.className = 'ccm-modal-radio-row';
         const existingRadio = document.createElement('input');
         existingRadio.type = 'radio';
         existingRadio.name = 'molili-target-mode';
@@ -2050,7 +2100,7 @@ function _showMoliliImportDialog(preview, archiveB64) {
         existingText.textContent = _moliliT('character.moliliImportExisting', '导入到现有角色：');
         existingLabel.append(existingRadio, existingText);
         const existingSelect = document.createElement('select');
-        existingSelect.style.cssText = 'flex:1;padding:7px 10px;border:1px solid #dde2e8;border-radius:8px;font-size:13px;background:#fff;outline:none';
+        existingSelect.className = 'ccm-modal-select control-select';
         existingSelect.disabled = true;
         existingSelect.appendChild(new Option(_moliliT('character.moliliLoadingCharacters', '加载中...'), ''));
         existingRadio.addEventListener('change', () => {
@@ -2100,22 +2150,22 @@ function _showMoliliImportDialog(preview, archiveB64) {
         });
 
         const footer = document.createElement('div');
-        footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:6px';
+        footer.className = 'ccm-modal-footer';
         const mkBtn = (label, variant) => {
             const b = document.createElement('button');
             b.type = 'button';
             b.textContent = label;
-            const base = 'padding:8px 16px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:none;transition:filter 0.15s,transform 0.1s';
             if (variant === 'primary') {
-                b.style.cssText = base + ';background:linear-gradient(135deg,#40C5F1,#5dd4f7);color:#fff;box-shadow:0 2px 6px rgba(64,197,241,0.3)';
+                b.className = 'nk-btn nk-btn--primary';
+            } else if (variant === 'ghost') {
+                b.className = 'nk-btn nk-btn--ghost';
+                b.setAttribute('data-nk-ghost-exit', 'true');
             } else {
-                b.style.cssText = base + ';background:#f3f5f7;color:#333';
+                b.className = 'nk-btn nk-btn--secondary';
             }
-            b.onmouseenter = () => { b.style.filter = 'brightness(1.06)'; b.style.transform = 'translateY(-1px)'; };
-            b.onmouseleave = () => { b.style.filter = ''; b.style.transform = ''; };
             return b;
         };
-        const cancelBtn = mkBtn(_moliliT('character.moliliCancel', '取消'), 'secondary');
+        const cancelBtn = mkBtn(_moliliT('character.moliliCancel', '取消'), 'ghost');
         cancelBtn.onclick = () => close(null);
         const confirmBtn = mkBtn(_moliliT('character.moliliConfirm', '创建并导入'), 'primary');
         confirmBtn.onclick = () => {
@@ -2230,26 +2280,16 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
     return new Promise(resolve => {
         const overlay = document.createElement('div');
         overlay.className = 'ccm-modal-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10002;display:flex;align-items:center;justify-content:center;animation:ccmFadeIn 0.18s ease';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;min-width:340px;max-width:90vw;box-shadow:0 14px 40px rgba(0,0,0,0.25);font-family:inherit;animation:ccmSlideUp 0.22s ease';
-
-        const accentColor = {
-            info: '#40C5F1',
-            success: '#58c38a',
-            warning: '#f0ad4e',
-            error: '#ff5a5a',
-            danger: '#ff5a5a',
-        }[variant] || '#40C5F1';
+        dialog.className = 'ccm-modal-dialog';
 
         if (title) {
             const t = document.createElement('div');
-            t.style.cssText = 'font-size:16px;font-weight:700;color:#222;margin-bottom:8px;display:flex;align-items:center;gap:8px';
+            t.className = 'ccm-modal-title';
             if (icon) {
                 const i = document.createElement('i');
-                i.className = 'fa ' + icon;
-                i.style.cssText = 'color:' + accentColor + ';font-size:16px';
+                i.className = 'fa ' + icon + ' ccm-modal-icon ccm-modal-icon--' + variant;
                 t.appendChild(i);
             }
             const ts = document.createElement('span');
@@ -2260,28 +2300,28 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
 
         if (message) {
             const d = document.createElement('div');
-            d.style.cssText = 'font-size:13px;color:#555;margin-bottom:18px;line-height:1.5;white-space:pre-wrap;word-break:break-word';
+            d.className = 'ccm-modal-desc';
             d.textContent = message;
             dialog.appendChild(d);
         }
 
         const footer = document.createElement('div');
-        footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap';
+        footer.className = 'ccm-modal-footer';
 
         const mkBtn = (label, btnVariant) => {
             const b = document.createElement('button');
             b.type = 'button';
             b.textContent = label;
-            const base = 'padding:8px 16px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:none;transition:filter 0.15s,transform 0.1s';
             if (btnVariant === 'primary') {
-                b.style.cssText = base + ';background:linear-gradient(135deg,#40C5F1,#5dd4f7);color:#fff;box-shadow:0 2px 6px rgba(64,197,241,0.3)';
+                b.className = 'nk-btn nk-btn--primary';
             } else if (btnVariant === 'danger') {
-                b.style.cssText = base + ';background:linear-gradient(135deg,#ff7a7a,#ff5a5a);color:#fff;box-shadow:0 2px 6px rgba(255,90,90,0.3)';
+                b.className = 'nk-btn nk-btn--danger';
+            } else if (btnVariant === 'ghost') {
+                b.className = 'nk-btn nk-btn--ghost';
+                b.setAttribute('data-nk-ghost-exit', 'true');
             } else {
-                b.style.cssText = base + ';background:#f3f5f7;color:#333';
+                b.className = 'nk-btn nk-btn--secondary';
             }
-            b.onmouseenter = () => { b.style.filter = 'brightness(1.06)'; b.style.transform = 'translateY(-1px)'; };
-            b.onmouseleave = () => { b.style.filter = ''; b.style.transform = ''; };
             return b;
         };
 
@@ -2327,7 +2367,7 @@ function showConfirmDialog(message, options = {}) {
         variant,
         icon,
         buttons: [
-            { label: cancelText, variant: 'secondary', value: false },
+            { label: cancelText, variant: 'ghost', value: false },
             { label: okText, variant: options.danger ? 'danger' : 'primary', value: true },
         ],
     }).then(v => v === true);
@@ -2357,42 +2397,41 @@ function showAlertDialog(message, options = {}) {
 function showExportOptionsModal(catgirlName) {
     return new Promise(resolve => {
         const overlay = document.createElement('div');
-        overlay.className = 'export-options-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10001;display:flex;align-items:center;justify-content:center';
+        overlay.className = 'export-options-overlay ccm-modal-overlay';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;min-width:360px;max-width:90vw;box-shadow:0 14px 40px rgba(0,0,0,0.25);font-family:inherit';
+        dialog.className = 'ccm-modal-dialog';
 
         const title = document.createElement('div');
-        title.style.cssText = 'font-size:16px;font-weight:700;color:#222;margin-bottom:8px';
+        title.className = 'ccm-modal-title';
         title.textContent = (window.t ? window.t('character.exportOptions') : '导出角色卡');
         dialog.appendChild(title);
 
         const desc = document.createElement('div');
-        desc.style.cssText = 'font-size:13px;color:#555;margin-bottom:18px;line-height:1.5';
+        desc.className = 'ccm-modal-desc';
         const descTpl = window.t ? window.t('character.exportOptionsDesc') : '请选择要导出的内容：';
         desc.textContent = descTpl + ' 「' + catgirlName + '」';
         dialog.appendChild(desc);
 
         const footer = document.createElement('div');
-        footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap';
+        footer.className = 'ccm-modal-footer';
 
         const mkBtn = (label, variant) => {
             const b = document.createElement('button');
             b.type = 'button';
             b.textContent = label;
-            const base = 'padding:8px 16px;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer;border:none;transition:filter 0.15s,transform 0.1s';
             if (variant === 'primary') {
-                b.style.cssText = base + ';background:linear-gradient(135deg,#40C5F1,#5dd4f7);color:#fff;box-shadow:0 2px 6px rgba(64,197,241,0.3)';
+                b.className = 'nk-btn nk-btn--primary';
+            } else if (variant === 'ghost') {
+                b.className = 'nk-btn nk-btn--ghost';
+                b.setAttribute('data-nk-ghost-exit', 'true');
             } else {
-                b.style.cssText = base + ';background:#f3f5f7;color:#333';
+                b.className = 'nk-btn nk-btn--secondary';
             }
-            b.onmouseenter = () => { b.style.filter = 'brightness(1.06)'; b.style.transform = 'translateY(-1px)'; };
-            b.onmouseleave = () => { b.style.filter = ''; b.style.transform = ''; };
             return b;
         };
 
-        const cancelBtn = mkBtn(window.t ? window.t('common.cancel') : '取消', 'secondary');
+        const cancelBtn = mkBtn(window.t ? window.t('common.cancel') : '取消', 'ghost');
         cancelBtn.onclick = () => { close(); resolve(null); };
         footer.appendChild(cancelBtn);
 

@@ -19,6 +19,13 @@ html:root {
   --content-padding: var(--nk-s-5);
   --content-padding-compact: var(--nk-s-3);
   --card-gap: var(--nk-s-4);
+  /* The stage the sidebar's entries are laid out on: widest 1120, same margins left and right. */
+  --console-stage-w: 1120px;
+  --console-gutter: var(--nk-s-10);
+  /* Whole-page swaps (PageSwap.vue): out speeding up, in quick at first. Both themes alike; they go
+     to the library with the design-language PR (决定第 22 条), and are read from here until then. */
+  --console-ease-exit: cubic-bezier(.4, 0, 1, 1);
+  --console-ease-enter: cubic-bezier(0, 0, .2, 1);
   --color-background: var(--nk-bg);
   --color-text: var(--nk-ink);
   --color-heading: var(--nk-ink);
@@ -79,4 +86,11 @@ html:root[data-theme="dark"] {
   --code-string: #7ee2b4;
   --code-number: #d8c6ff;
   --code-keyword: #ffa9bf;
+}
+
+@media (max-width: 1180px) {
+  html:root { --console-gutter: var(--nk-s-8); }
+}
+@media (max-width: 640px) {
+  html:root { --console-gutter: var(--nk-s-4); }
 }

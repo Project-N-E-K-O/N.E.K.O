@@ -295,7 +295,7 @@ def test_subtitle_window_dark_mode_keeps_transparent_background():
 def test_standalone_subtitle_page_initializes_theme_before_subtitle_scripts():
     source = SUBTITLE_TEMPLATE_PATH.read_text(encoding="utf-8")
 
-    assert '<script src="/static/theme-manager.js"></script>' in source
+    assert re.search(r'<script\s+src="/static/theme-manager\.js(?:\?[^"]*)?"\s*></script>', source)
     assert source.index('/static/theme-manager.js') < source.index('/static/subtitle/subtitle-shared.js')
 
 

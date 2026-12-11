@@ -92,6 +92,7 @@ from plugin.server.infrastructure import plugin_permissions as _plugin_permissio
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     find_install_by_rel_path_in_doc,
+    forget_runtime_policy_plugin_in_draft,
     get_host_state_store,
     get_install_record_in_doc,
     iter_installs_in_doc,
@@ -1270,6 +1271,8 @@ class PluginInstallationTransaction:
 
                     if _plugin_permissions.forget_permissions_in_draft(draft, key):
                         uninstall_perm_affected_ids.add(key)
+
+                    forget_runtime_policy_plugin_in_draft(draft, key)
 
                     entry = draft["plugins"].get(key)
                     if isinstance(entry, dict) and entry == make_default_plugin_entry():

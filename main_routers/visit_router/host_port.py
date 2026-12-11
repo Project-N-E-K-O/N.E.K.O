@@ -281,7 +281,7 @@ class ManagerHost:
         ws = getattr(self._mgr, "websocket", None)
         if ws is None or not hasattr(ws, "send_json"):
             return False
-        from main_routers.visit_router.display_socket import is_bound
+        from main_routers.visit_router.display_socket import bound_only_write, is_bound
 
         # Validate and write the same connection object, so replacement of mgr.websocket cannot redirect writes after validation.
         if not is_bound(ws):
@@ -290,7 +290,9 @@ class ManagerHost:
         if state is not None and state != state.CONNECTED:
             return False
         try:
-            await asyncio.wait_for(ws.send_json(payload), _FRAME_TIMEOUT_S)
+            # Marked so the read-only copy of this socket skips unbound pages.
+            with bound_only_write():
+                await asyncio.wait_for(ws.send_json(payload), _FRAME_TIMEOUT_S)
             from main_routers.visit_router.display_socket import record_sent
 
             record_sent(ws, payload)

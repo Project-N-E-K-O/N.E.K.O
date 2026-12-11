@@ -1,6 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 
-export const PREVIEW_ORIGIN = 'http://127.0.0.1:4173'
+// Where playwright.boot.config.ts serves the built app (NEKO_E2E_PORT: another port, where two runs share a machine).
+export const PREVIEW_ORIGIN = new URL(`http://127.0.0.1:${Number(process.env.NEKO_E2E_PORT) || 4173}`).origin
+
+// The plugin list's API (GET /plugins?…). Matched on the path: a URL glob ending in "plugins?*"
+// would also answer the page /ui/plugins?tab=… itself with JSON.
+export const PLUGIN_LIST_API = (url: URL) => url.pathname === '/plugins'
 
 export const ADAPTER_ID = 'adapter#appearance'
 export const ADAPTER_NAME = 'Boundary adapter'
@@ -36,7 +41,7 @@ export async function isolateAppearanceApis(page: Page) {
   })
   await page.routeWebSocket('**/*', () => {})
   await stubCorePluginManagerApis(page)
-  await page.route('**/plugins?*', (route) =>
+  await page.route(PLUGIN_LIST_API, (route) =>
     route.fulfill({ json: { plugins: [adapter], message: '' } })
   )
   await page.route('**/plugin/status', (route) =>
@@ -135,7 +140,7 @@ export async function installCardLayoutFixture(page: Page, count = 8) {
     } : { source: 'builtin' },
     list_actions: index % 2 ? [] : [{ id: 'open_ui', kind: 'ui', requires_running: true }],
   }))
-  await page.route('**/plugins?*', route => route.fulfill({ json: { plugins, message: '' } }))
+  await page.route(PLUGIN_LIST_API, route => route.fulfill({ json: { plugins, message: '' } }))
   await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', route =>
     route.fulfill({ json: { items: [{ plugin_id: '42', version: '2.0.0' }] } })
   )
@@ -146,6 +151,42 @@ export async function installCardLayoutFixture(page: Page, count = 8) {
       status: { status: plugin.status },
     }])),
   } }))
+}
+
+/** One page of the market's catalog, in the shape the market sends (zones, downloads, a latest version). */
+export const MARKET_CATALOG = [
+  [101, 'quick_translate', 'Quick translate', 'Translates what you select', 'tool', ['translate'], 12840, true],
+  [102, 'tea_timer', 'Tea timer', 'Tells you when the tea is ready', 'function', ['timer'], 2210, false],
+  [103, 'board_games', 'Board games', 'Plays board games with you', 'game', ['games'], 8800, true],
+  [104, 'bedtime_story', 'Bedtime story', 'Tells a short story every night', 'companion', [], 4410, false],
+  [105, 'radio_cat', 'Cat radio', 'Plays songs she picks and talks about them', 'entertainment', ['music'], 3300, false],
+  [106, 'ledger', 'Ledger', 'Keeps your accounts in one sentence', 'tool', [], 0, false],
+] as const
+
+export function marketCatalogItem([id, slug, name, description, zone, tags, downloads, featured]: (typeof MARKET_CATALOG)[number]) {
+  return {
+    id, slug, name, description, short_description: description, author_name: 'Example author',
+    latest_version: {
+      id: id * 10, version: '1.0.0', channel: 'stable', package_url: `https://market.example.test/p/${slug}.zip`,
+      package_sha256: 'a'.repeat(64), payload_hash: null, created_at: '2026-12-01T00:00:00Z',
+    },
+    repo_url: `https://github.example.test/neko/${slug}`, zone_slug: zone, tags: [...tags], download_count: downloads,
+    likes: 0, rating_average: 4.5, rating_count: 3, is_featured: featured,
+    created_at: '2026-10-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+  }
+}
+
+/** The market's catalog for the Market tab (with `count` plugins: repeated rows get new ids). */
+export async function installMarketCatalogFixture(page: Page, count: number = MARKET_CATALOG.length) {
+  const items = Array.from({ length: count }, (_, index) => {
+    const row = MARKET_CATALOG[index % MARKET_CATALOG.length]!
+    const item = marketCatalogItem(row)
+    return index < MARKET_CATALOG.length ? item : { ...item, id: 1000 + index, slug: `${item.slug}_${index}`, name: `${item.name} ${index}` }
+  })
+  await page.route('**/market/catalog/api/v1/plugins?*', route =>
+    route.fulfill({ json: { items, total: items.length, page: 1, page_size: 100, total_pages: 1 } })
+  )
+  return items
 }
 
 export function collectVueResolutionWarnings(page: Page) {
@@ -160,6 +201,13 @@ export function collectVueResolutionWarnings(page: Page) {
 
 export async function stubCorePluginManagerApis(page: Page) {
   await page.route('**/plugin-consent/notices*', (route) => route.fulfill({ json: [] }))
+  // No plugin was ever refused as a whole, and none has a permission waiting for an answer.
+  await page.route('**/plugin-consent/plugins/*', (route) =>
+    route.fulfill({ json: { plugin_id: new URL(route.request().url()).pathname.split('/').pop(), decision: null, state: 'clear' } })
+  )
+  await page.route('**/plugin-permissions/pending', (route) =>
+    route.fulfill({ json: { to_confirm: [], upgraded: [], inferred_high: [], inferred: [], first_use: [], incomplete: [] } })
+  )
   await page.route('**/security/csrf-token', (route) =>
     route.fulfill({ json: { csrf_token: 'e2e-csrf-token' } })
   )
@@ -186,7 +234,7 @@ export async function stubCorePluginManagerApis(page: Page) {
   await page.route('**/console/timeline/start', (route) =>
     route.fulfill({ json: { success: true, after: '', latest: 'e0.m0' } })
   )
-  await page.route('**/plugins?*', (route) => route.fulfill({ json: { plugins: [], message: '' } }))
+  await page.route(PLUGIN_LIST_API, (route) => route.fulfill({ json: { plugins: [], message: '' } }))
   await page.route('**/plugin/status', (route) => route.fulfill({ json: { plugins: {} } }))
   await page.route('**/server/info', (route) =>
     route.fulfill({
@@ -205,6 +253,33 @@ export async function stubCorePluginManagerApis(page: Page) {
         },
       },
     })
+  )
+}
+
+/**
+ * What a plugin's own page reads besides the plugin and its pages: one setting, no permissions, no
+ * models. The page reads all of it at once, so a test about one part answers for the others too.
+ */
+export async function stubPluginPageApis(page: Page, id: string, config: Record<string, unknown> = { greeting: 'hello' }) {
+  const answers: Record<string, unknown> = {
+    [`/plugin/${id}/config`]: { plugin_id: id, config: { plugin: { id }, ...config }, last_modified: '2026-01-01T00:00:00Z' },
+    [`/plugin/${id}/config/base/effective`]: { plugin_id: id, config: { plugin: { id }, ...config } },
+    [`/plugin/${id}/config/profiles`]: { plugin_id: id, profiles_path: 'profiles', profiles_exists: false, config_profiles: null },
+    [`/plugin/${id}/config/application-state`]: { plugin_id: id, config_state: 'matched' },
+    [`/plugin-permissions/plugins/${id}/panel`]: {
+      plugin_id: id, version: '1.0.0', source: { channel: 'local', fingerprint8: null, confirmed: true }, grants_reset: null,
+      checks_disabled: false, manifest: 'read',
+      analysis: { status: 'completed', analyzer_version: '1', analyzed_at: '2026-01-01T00:00:00Z', declarations: 'declared' },
+      counts: { total: 0, granted: 0, denied: 0, undecided: 0, undeclared_found: 0 }, rows: [], tiers: [],
+      blind_spots: { files: [], counted: 0, not_analyzed_files: 0 },
+      developer: { findings: {}, blind_spots: [], not_analyzed: [], manifest_permissions: null },
+    },
+    [`/api/model-config/plugins/${id}/bindings`]: { plugin_id: id, requirements: {}, bindings: {}, ready: true },
+    '/api/model-config/slots': { schema_version: 1, slots: [] },
+    [`/plugin/metrics/${id}`]: { plugin_id: id, history: [] },
+  }
+  await page.route((url) => url.pathname in answers, (route) =>
+    route.fulfill({ json: answers[new URL(route.request().url()).pathname] }),
   )
 }
 

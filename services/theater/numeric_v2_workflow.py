@@ -29,7 +29,6 @@ from .numeric_v2_actor_output import (
 )
 from .numeric_v2_action_projection import (
     normalize_player_action_projection,
-    performed_player_handoff,
     project_player_action_result,
 )
 from .numeric_v2_cast import NumericV2CastProjection
@@ -280,8 +279,11 @@ async def execute_numeric_v2_turn(
                     # Cancellation, stale revisions, identity and storage failures still propagate.
                     outcome = runtime.prepare_turn(current, turn, (), condition_narrations_enabled=False,
                                                    hold_current_scene=True)
-                    blocked = runtime.engine.blocked_player_handoffs(current.session, turn.message,
-                        input_source=turn.input_source)
+                    blocked = runtime.engine.blocked_player_handoffs(
+                        current.session,
+                        authorized_handoff_keys=tuple(diagnostics.get("authorized_player_handoffs") or ()),
+                        ledger_events=current.ledger_events,
+                    )
                     item = next((names[0] for names in blocked.values() if names), "")
                     performance = safe_pause_performance(outcome.session.dialogue_policy, pending_handoff_item=item)
                     outcome, performance = runtime.engine.finalize_transition_offer_state(

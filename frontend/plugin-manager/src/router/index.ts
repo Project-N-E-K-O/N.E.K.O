@@ -2,9 +2,10 @@
  * 路由配置
  */
 import { createRouter, createWebHistory } from 'vue-router'
-import type { RouteRecordRaw } from 'vue-router'
+import type { RouteLocationNormalized, RouteRecordRaw } from 'vue-router'
 import { ensurePluginConsentMessages, i18n, withinConsentGate } from '@/i18n'
 import { watch } from 'vue'
+import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -16,16 +17,20 @@ const routes: RouteRecordRaw[] = [
         name: 'Home',
         component: () => import('@/views/PowerHome.vue'),
         meta: {
+          section: 'familiars',
           titleKey: 'power.nav.home'
         }
       },
-      // What the plugins have of their own, below "Plugins" in the sidebar.
-      // The underscore keeps them apart from a plugin's id (`plugins/:id`).
+      // `meta.section` is the sidebar entry a page belongs to (components/layout/consoleNav.ts);
+      // `meta.fill` marks the pages bound to the window's height. The paths are kept as they were:
+      // links from the main program and from other pages point at them.
+      // The underscore keeps the plugins' own pages apart from a plugin's id (`plugins/:id`).
       {
         path: 'plugins/_overview',
         name: 'Dashboard',
         component: () => import('@/views/Dashboard.vue'),
         meta: {
+          section: 'developer',
           titleKey: 'power.nav.overview'
         }
       },
@@ -33,19 +38,20 @@ const routes: RouteRecordRaw[] = [
         path: 'plugins/_privacy',
         name: 'PrivacyOverview',
         component: () => import('@/views/PrivacyOverview.vue'),
-        meta: { titleKey: 'nav.privacy', pluginConsent: true },
+        meta: { section: 'plugins', titleKey: 'console.privacyTab', pluginConsent: true },
       },
       {
         path: 'plugins/_forge',
         name: 'PluginAuthoring',
         component: () => import('@/views/PluginAuthoring.vue'),
-        meta: { titleKey: 'authoring.title' },
+        meta: { section: 'developer', titleKey: 'authoring.title' },
       },
       {
         path: 'plugins',
         name: 'PluginList',
         component: () => import('@/views/PluginList.vue'),
         meta: {
+          section: 'plugins',
           titleKey: 'nav.plugins',
           pluginConsent: true
         }
@@ -55,6 +61,7 @@ const routes: RouteRecordRaw[] = [
         name: 'PluginDetail',
         component: () => import('@/views/PluginDetail.vue'),
         meta: {
+          section: 'plugins',
           titleKey: 'plugins.pluginDetail',
           pluginConsent: true
         }
@@ -64,6 +71,7 @@ const routes: RouteRecordRaw[] = [
         name: 'FamiliarSpace',
         component: () => import('@/views/FamiliarSpace.vue'),
         meta: {
+          section: 'familiars',
           titleKey: 'power.space.title'
         }
       },
@@ -72,6 +80,7 @@ const routes: RouteRecordRaw[] = [
         name: 'Commissions',
         component: () => import('@/views/CommissionList.vue'),
         meta: {
+          section: 'familiars',
           titleKey: 'power.commissions.title'
         }
       },
@@ -80,6 +89,7 @@ const routes: RouteRecordRaw[] = [
         name: 'CommissionDetail',
         component: () => import('@/views/CommissionDetail.vue'),
         meta: {
+          section: 'familiars',
           titleKey: 'power.commissions.detail.title'
         }
       },
@@ -88,6 +98,7 @@ const routes: RouteRecordRaw[] = [
         name: 'McpTools',
         component: () => import('@/views/McpTools.vue'),
         meta: {
+          section: 'settings',
           titleKey: 'power.mcp.title'
         }
       },
@@ -96,6 +107,7 @@ const routes: RouteRecordRaw[] = [
         name: 'FamiliarRuntime',
         component: () => import('@/views/FamiliarRuntime.vue'),
         meta: {
+          section: 'settings',
           titleKey: 'power.runtime.title'
         }
       },
@@ -104,6 +116,7 @@ const routes: RouteRecordRaw[] = [
         name: 'ModelApi',
         component: () => import('@/views/ModelApi.vue'),
         meta: {
+          section: 'developer',
           titleKey: 'modelApi.title'
         }
       },
@@ -112,6 +125,7 @@ const routes: RouteRecordRaw[] = [
         name: 'MarketBrowse',
         component: () => import('@/views/MarketBrowse.vue'),
         meta: {
+          section: 'plugins',
           titleKey: 'nav.market'
         }
       },
@@ -124,6 +138,8 @@ const routes: RouteRecordRaw[] = [
         name: 'Runs',
         component: () => import('@/views/Runs.vue'),
         meta: {
+          section: 'developer',
+          fill: true,
           titleKey: 'nav.runs'
         }
       },
@@ -132,6 +148,7 @@ const routes: RouteRecordRaw[] = [
         name: 'PackageManager',
         component: () => import('@/views/PackageManager.vue'),
         meta: {
+          section: 'developer',
           titleKey: 'nav.packageManager',
           pluginConsent: true
         }
@@ -141,14 +158,24 @@ const routes: RouteRecordRaw[] = [
         name: 'KnowledgeManager',
         component: () => import('@/views/KnowledgeManager.vue'),
         meta: {
+          section: 'knowledge',
           titleKey: 'nav.knowledge'
         }
+      },
+      // Until the developer center takes it: the knowledge base's recent lookups and indexing.
+      {
+        path: 'knowledge/diagnostics',
+        name: 'KnowledgeDiagnostics',
+        component: () => import('@/views/KnowledgeDiagnosticsPage.vue'),
+        meta: { section: 'knowledge', titleKey: 'knowledge.tabDiagnostics' }
       },
       {
         path: 'logs/:id',
         name: 'Logs',
         component: () => import('@/views/Logs.vue'),
         meta: {
+          section: 'developer',
+          fill: true,
           titleKey: 'nav.serverLogs'
         }
       },
@@ -157,8 +184,24 @@ const routes: RouteRecordRaw[] = [
         name: 'AdapterUI',
         component: () => import('@/views/AdapterUI.vue'),
         meta: {
+          section: 'developer',
+          fill: true,
           titleKey: 'nav.adapterUI'
         }
+      },
+      // The developer center: where the pages for writing plugins and looking into problems are found.
+      {
+        path: 'dev',
+        name: 'DevCenter',
+        component: () => import('@/views/DevCenter.vue'),
+        meta: { section: 'developer', titleKey: 'nav.developer' },
+      },
+      // One plugin looked into: its own log, entry points, use of the machine, manifest.
+      {
+        path: 'dev/plugin/:id?',
+        name: 'PluginDiagnose',
+        component: () => import('@/views/PluginDiagnose.vue'),
+        meta: { section: 'developer', titleKey: 'console.diagnoseTitle', pluginConsent: true },
       },
       // Where the forge used to be: links and the page's own navigation
       // still point here, with the project they name.
@@ -170,7 +213,7 @@ const routes: RouteRecordRaw[] = [
         path: 'workbench/feedback',
         name: 'MarketFeedback',
         component: () => import('@/views/MarketFeedback.vue'),
-        meta: { titleKey: 'marketFeedback.title' },
+        meta: { section: 'developer', titleKey: 'marketFeedback.title' },
       },
       {
         path: ':pathMatch(.*)*',
@@ -180,10 +223,25 @@ const routes: RouteRecordRaw[] = [
   }
 ]
 
+/**
+ * Packaging was a drawer of the old plugin list (`/plugins?tab=packages`); it is a page of its own
+ * now. Checked on every navigation, so a link that only changes the query while the list is open
+ * leads there too.
+ */
+export function packagesRedirect(to: { name?: RouteLocationNormalized['name'] | null; query: RouteLocationNormalized['query'] }) {
+  if (to.name !== 'PluginList' || to.query.tab !== 'packages') return true
+  const query = { ...to.query }
+  delete query.tab
+  return { path: '/packages', query }
+}
+
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes
 })
+
+router.beforeEach(packagesRedirect)
+router.beforeEach((to) => diagnoseRedirect(to))
 
 // 路由守卫
 router.beforeEach((to, from, next) => {

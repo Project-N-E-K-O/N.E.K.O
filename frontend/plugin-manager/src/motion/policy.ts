@@ -78,3 +78,34 @@ export function motionFrames(preset: MotionPreset, leaving = false): Keyframe[] 
   }
   return leaving ? [to, from] : [from, to]
 }
+
+/**
+ * One tab's page giving way to another under the same head (pr-pitfalls.md「切页签、进出详情时，
+ * 新旧两层叠着反向各挪一截」): the old page fades where it is during the first `out` share of
+ * `--nk-t-base`, faster and faster; the new one is there from the first frame, brightening from
+ * `from` while it slides in from the side of its tab, fast at first and soon still. Only the new
+ * one moves; the shift is `--nk-t-base` / 30, kept within 4 to 12px (晴窗 12, 星辉 5). The curves
+ * are the console's (`--console-ease-exit` / `--console-ease-enter`, shared with PageSwap).
+ */
+export const SIDE_SWAP = { out: 0.3, from: 0.35, shiftDivisor: 30, shiftMin: 4, shiftMax: 12 } as const
+
+export function sideSwapMotion(leaving: boolean, direction: number): { frames: Keyframe[]; timing: { duration: number; easing: string } } {
+  const style = getComputedStyle(document.documentElement)
+  const raw = style.getPropertyValue('--nk-t-base').trim()
+  const base = raw.endsWith('ms') ? parseFloat(raw) : (parseFloat(raw) * 1000 || 300)
+  if (leaving) {
+    return {
+      frames: [{ opacity: 1 }, { opacity: 0 }],
+      timing: { duration: Math.round(base * SIDE_SWAP.out), easing: style.getPropertyValue('--console-ease-exit').trim() || 'ease-in' },
+    }
+  }
+  const shift = Math.min(SIDE_SWAP.shiftMax, Math.max(SIDE_SWAP.shiftMin, base / SIDE_SWAP.shiftDivisor)) * Math.sign(direction)
+  return {
+    frames: [
+      { opacity: SIDE_SWAP.from, transform: `translate3d(${shift}px, 0, 0)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    ],
+    timing: { duration: Math.round(base), easing: style.getPropertyValue('--console-ease-enter').trim() || 'ease-out' },
+  }
+}
+

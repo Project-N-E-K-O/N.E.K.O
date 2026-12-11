@@ -29,6 +29,7 @@ from utils.token_tracker import set_call_type
 
 from memory import facts as _facts_facade
 from ._shared import (
+    awaiting_arbitration,
     _RECHECK_MEM_BOOTSTRAP,
     _fact_scoped_identity,
     _readable_fact_id,
@@ -172,7 +173,7 @@ class RecheckManualMixin:
             if isinstance(f, dict)
             and f.get('id')
             and not f.get('absorbed')
-            and not f.get('_near_dup_pending')
+            and not awaiting_arbitration(f)
             # safe_importance: nonnumeric values in manually edited rows (e.g. "high") would
             # raise TypeError in native comparisons, killing this character's scoped synthesis every tick.
             and safe_importance(f, 0) >= min_importance
@@ -237,6 +238,65 @@ class RecheckManualMixin:
         await _facts_facade.asyncio.to_thread(
             self.mark_synthesis_leftover, name, fact_ids, batch_id,
         )
+
+    async def acheck_synthesis_sources_locked(self, name: str, sources: list, subject: MemorySubject | None,
+                                              *, mark=False, require_unabsorbed=False, scoring_inputs=None,
+                                              used=None, batch_id=None) -> bool:
+        """Called with the persistence lock held, in the same lock order as incoming sync."""
+        from memory._reflection.schema import mobile_batch_sources, synthesis_scoring_inputs
+
+        def matches(rows):
+            return ((scoring_inputs is None or synthesis_scoring_inputs(rows) == scoring_inputs)
+                    and mobile_batch_sources((r.get('entity') or '', r['id'], r['text']) for r in rows) == sources)
+
+        return await self._acheck_synthesis_facts_locked(name, [s[1] for s in sources], subject, matches,
+                                                         mark=mark, require_unabsorbed=require_unabsorbed,
+                                                         used=used, batch_id=batch_id, entities={s[1]: s[0] for s in sources})
+
+    async def amark_partial_synthesis_locked(self, name, ids, marker, subject):
+        from memory.long_term_sync import matches_mobile_partial_synthesis
+        def matches(rows):
+            if not any(not row.get('absorbed') for row in rows):
+                return False
+            chats = {chat for row in rows if len(row.get('source_message_ids') or ()) > 200
+                     for chat in row['source_message_ids']}
+            evidence = self._time_indexed.get_original_source_evidence(name, chats) if chats and self._time_indexed else None
+            return matches_mobile_partial_synthesis(rows, marker, evidence)
+
+        return await self._acheck_synthesis_facts_locked(name, ids, subject, matches, mark=True)
+
+    async def _acheck_synthesis_facts_locked(self, name, source_ids, subject, matches, *, mark, require_unabsorbed=False,
+                                             used=None, batch_id=None, entities=None):
+        ids = set(source_ids)
+
+        def check() -> bool:
+            with self._get_lock(name):
+                rows = [row for row in self._load_facts_locked(name)
+                        if isinstance(row, dict) and _readable_fact_id(row) in ids
+                        and (entities is None or entities[row['id']] == (row.get('entity') or ''))
+                        and entry_matches_subject(row, subject)]
+                if (not ids or len(ids) != len(source_ids) or len(rows) != len(ids)
+                        or any(not isinstance(row.get('text'), str) or (require_unabsorbed and row.get('absorbed'))
+                               or awaiting_arbitration(row) or safe_importance(row, 0) < 5 for row in rows)
+                        or not matches(rows)):
+                    return False
+                if mark:
+                    changed = False
+                    for row in rows:
+                        if row.get('absorbed'):
+                            continue
+                        if used is None or row['id'] in used:
+                            row['absorbed'] = True
+                        elif row.get(SYNTHESIS_CARRIED_KEY):
+                            continue
+                        else:
+                            row[SYNTHESIS_CARRIED_KEY] = batch_id
+                        changed = True
+                    if changed:
+                        self.save_facts(name, _fact_lock_held=True)
+                return True
+
+        return await self._run_shielded_async(lambda: _facts_facade.asyncio.to_thread(check))
 
     def mark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
         """Mark facts as having gone through Stage-2 signal detection.

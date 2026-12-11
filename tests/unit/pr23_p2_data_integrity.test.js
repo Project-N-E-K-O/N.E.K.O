@@ -888,6 +888,7 @@ test('PR3976 #14 & #15: switchModelDisplay aborts stale live2d switch before MMD
         vrmManager: null,
         clearPNGTuberPreviewControls() {},
         stopIdleRotation() {},
+        syncModelTypeTabs() {},
         updateMMDAnimationPlayButtonIcon() {},
         loadLive2DModelOptions() {
             return new Promise(resolve => { resolveLive2dOptions = resolve; });

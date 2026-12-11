@@ -73,10 +73,13 @@
         nodes.devices.replaceChildren();
         for (const row of devices) {
             const li = document.createElement('li'), text = document.createElement('span');
+            li.className = 'feedback-device-row';
+            text.className = 'feedback-device-label';
             text.textContent = (row.display_name || row.registration_id.slice(0, 8)) + (row.is_current ? ' · ' + t('thisDevice') : '') + ' · ' + t(row.active ? 'enabled' : 'removed');
             li.appendChild(text);
             if (row.active) {
                 const button = document.createElement('button'); button.type = 'button'; button.disabled = busy;
+                button.className = 'feedback-device-remove nk-btn nk-btn--danger nk-btn--sm';
                 button.textContent = t('remove');
                 button.addEventListener('click', () => mutate('/devices/' + encodeURIComponent(row.registration_id) + '/remove', {
                     expected_registration_version: row.registration_version, expected_owner_key: ownerKey }, epoch));

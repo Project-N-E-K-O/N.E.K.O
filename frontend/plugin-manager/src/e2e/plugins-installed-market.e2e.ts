@@ -1,0 +1,427 @@
+import { expect, type Page, type Route } from '@playwright/test'
+import {
+  PREVIEW_ORIGIN,
+  appearanceTest,
+  installMarketCatalogFixture,
+} from './plugin-manager-test-helpers'
+
+/**
+ * The plugins' Installed and Market tabs as a user meets them: what a card's switch does, its
+ * "more" menu (a right click opens the same one), what needs a look, the head's "more", the market's
+ * cards, drawer and install progress, and the old links that still have to land somewhere.
+ * Every request is answered here (appearanceTest fails on any other).
+ */
+
+type Mutation = { action: string; body: unknown }
+
+interface InstalledOptions {
+  /** Answers the auto-start preference with this status instead of saving it. */
+  autoStartStatus?: number
+  /** The market's newest version of the market-installed plugin. */
+  latest?: string
+}
+
+function plugin(id: string, name: string, extra: Record<string, unknown> = {}) {
+  return {
+    id, name, description: `${name} does one small thing.`, short_description: `${name} does one small thing`,
+    version: '1.0.0', type: 'plugin', status: 'stopped', runtime_enabled: true, runtime_auto_start: false,
+    entries: [], install_source: { source: 'builtin' }, list_actions: [], ...extra,
+  }
+}
+
+/** Five installed plugins whose state the start / stop / auto-start requests really change. */
+async function installedFixture(page: Page, options: InstalledOptions = {}) {
+  const plugins = [
+    plugin('mail', 'Mail helper', {
+      list_actions: [{ id: 'quiz_now', kind: 'route', target: '/dev', label: 'Quiz me now' }],
+    }),
+    plugin('digest', 'Web digest', { status: 'running', runtime_auto_start: true }),
+    plugin('peek', 'Screen peek', { status: 'crashed', runtime_auto_start: true }),
+    plugin('table', 'Snap table', {
+      status: 'running', runtime_auto_start: true,
+      install_source: { source: 'market', source_detail: { plugin_market_id: '42', version: '1.0.0', channel: 'stable' } },
+    }),
+    plugin('bridge', 'Chat bridge', { type: 'adapter', status: 'running', runtime_auto_start: true }),
+  ]
+  const byId = new Map(plugins.map((entry) => [entry.id, entry]))
+  const mutations: Mutation[] = []
+  const statusOf = (entry: (typeof plugins)[number]) => ({
+    plugin_id: entry.id, source: 'main_process_synthetic', status: { status: entry.status },
+  })
+  // Matched on the path: a URL glob ending in "plugins?*" would also answer the page /ui/plugins?tab=… itself.
+  await page.route((url) => url.pathname === '/plugins', (route) => route.fulfill({ json: { plugins, message: '' } }))
+  await page.route('**/plugin/status', (route) =>
+    route.fulfill({ json: { plugins: Object.fromEntries(plugins.map((entry) => [entry.id, statusOf(entry)])) } })
+  )
+  await page.route('**/plugin/status?*', (route) => {
+    const id = new URL(route.request().url()).searchParams.get('plugin_id') || ''
+    const entry = byId.get(id)
+    return route.fulfill({ json: entry ? statusOf(entry) : { plugins: {} } })
+  })
+  await page.route('**/plugin-permissions/pending', (route) =>
+    route.fulfill({ json: { to_confirm: [], upgraded: [], inferred_high: [], inferred: [], first_use: [], incomplete: [] } })
+  )
+  await page.route('**/plugin/*/python-dependencies', (route) => route.fulfill({ json: { pending: false } }))
+  await page.route('**/plugin/*/config/application-state', (route) => {
+    const id = new URL(route.request().url()).pathname.split('/')[2]!
+    return route.fulfill({ json: { plugin_id: id, config_state: 'matched' } })
+  })
+  await page.route(/\/plugin\/[^/]+\/(start|stop|auto-start)$/, (route: Route) => {
+    const request = route.request()
+    const [, , id, action] = new URL(request.url()).pathname.split('/')
+    const entry = byId.get(id!)!
+    const body = request.postDataJSON()
+    mutations.push({ action: action!, body })
+    if (action === 'auto-start') {
+      if (options.autoStartStatus) return route.fulfill({ status: options.autoStartStatus, json: { detail: 'not now' } })
+      entry.runtime_auto_start = body.auto_start
+      return route.fulfill({ json: { success: true, plugin_id: id, auto_start: body.auto_start, message: '' } })
+    }
+    entry.status = action === 'stop' ? 'stopped' : 'running'
+    return route.fulfill({ json: { success: true, plugin_id: id, message: '' } })
+  })
+  await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', (route) =>
+    route.fulfill({ json: { items: [{ plugin_id: 42, channel: 'stable', version: options.latest ?? '2.0.0' }] } })
+  )
+  return { plugins, mutations }
+}
+
+/** What the server keeps of the download mirrors (asked before every market install). */
+const DOWNLOAD_PREFERENCES = { mode: 'auto', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: null, configured: true }
+
+const card = (page: Page, id: string) => page.locator(`.plugin-tile[data-plugin-id="${id}"]`)
+const visibleMenu = (page: Page) => page.locator('.action-menu__popper:visible')
+const head = (page: Page) => page.locator('.console-page:not([aria-hidden="true"]) .console-head')
+const currentTab = (page: Page) => page.locator('.console-page:not([aria-hidden="true"]) .console-tabs [aria-current="page"]')
+const clickAway = (page: Page) => head(page).locator('.console-head__title').click()
+
+appearanceTest('a card’s switch means using the plugin: on starts it for good, off stops it for good', async ({ page }) => {
+  const { mutations } = await installedFixture(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  const toggle = card(page, 'mail').getByRole('switch', { name: 'Use Mail helper' })
+  const switchControl = card(page, 'mail').getByTestId('plugin-tile-switch')
+  await expect(toggle).not.toBeChecked()
+
+  await switchControl.click()
+  await expect(toggle).toBeChecked()
+  await expect.poll(() => mutations).toEqual([
+    { action: 'start', body: null },
+    { action: 'auto-start', body: { auto_start: true } },
+  ])
+  await expect(page.locator('.el-message--success').last()).toHaveText('Mail helper is on, and starts with N.E.K.O from now on')
+  await expect(card(page, 'mail')).toHaveAttribute('data-state', 'on')
+
+  await switchControl.click()
+  await expect(toggle).not.toBeChecked()
+  await expect.poll(() => mutations.slice(2)).toEqual([
+    { action: 'stop', body: null },
+    { action: 'auto-start', body: { auto_start: false } },
+  ])
+  await expect(card(page, 'mail')).toHaveAttribute('data-state', 'off')
+})
+
+appearanceTest('when the second half of a switch fails, the first half is undone and the user is told', async ({ page }) => {
+  const { mutations } = await installedFixture(page, { autoStartStatus: 500 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  const toggle = card(page, 'mail').getByRole('switch', { name: 'Use Mail helper' })
+  await card(page, 'mail').getByTestId('plugin-tile-switch').click()
+  await expect.poll(() => mutations.map((entry) => entry.action)).toEqual(['start', 'auto-start', 'stop'])
+  await expect(toggle).not.toBeChecked()
+  await expect(page.locator('.el-message--error', { hasText: 'Could not turn on Mail helper; nothing was changed' })).toBeVisible()
+  await expect(card(page, 'mail')).toHaveAttribute('data-state', 'off')
+})
+
+appearanceTest('a card’s "more" and a right click open one menu, with what the plugin itself offers', async ({ page }) => {
+  await installedFixture(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  const mail = card(page, 'mail')
+  await mail.getByTestId('plugin-tile-more').click()
+  const menu = visibleMenu(page)
+  const items = () => menu.locator('.el-dropdown-menu__item').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))
+  await expect(menu.locator('.el-dropdown-menu__item')).toHaveCount(8)
+  const fromButton = await items()
+  // Where to go, the process, what the plugin offers, then packing and removing it (removing last).
+  expect(fromButton).toEqual(['open_detail', 'open_config', 'open_logs', 'start', 'reload', 'quiz_now', 'build', 'delete'])
+  await expect(menu.locator('[data-action="delete"]')).toHaveClass(/action-menu__item--danger/)
+  await clickAway(page)
+  await expect(menu).toBeHidden()
+
+  await mail.click({ button: 'right', position: { x: 60, y: 30 } })
+  await expect(menu.locator('.el-dropdown-menu__item')).toHaveCount(8)
+  expect(await items()).toEqual(fromButton)
+  // Removing asks for a held press, as before.
+  await menu.locator('[data-action="delete"]').click()
+  await expect(page.locator('.danger-dialog').filter({ hasText: /Mail helper/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+  // The plugin's own action does what it declares (here: a page of the app).
+  await mail.getByTestId('plugin-tile-more').click()
+  await visibleMenu(page).locator('[data-action="quiz_now"]').click()
+  await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/dev`)
+})
+
+appearanceTest('what needs a look: a dot on the sidebar and one line, never a list popping up by itself', async ({ page }) => {
+  await installedFixture(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  const plugins = page.locator('[data-yui-guide-id="sidebar-plugins"]')
+  // The boot check found the update: a small dot on the plugins entry, said to screen readers too.
+  await expect(plugins.getByTestId('nav-updates-dot')).toBeVisible({ timeout: 8000 })
+  await expect(plugins).toHaveAccessibleName('Plugins · updates available')
+  await expect(page.locator('.el-drawer:visible')).toHaveCount(0)
+
+  const line = page.getByTestId('installed-attention')
+  await expect(line).toContainText('1 plugin has an update')
+  await expect(line).toContainText('1 plugin stopped by an error')
+  // A plugin stopped by an error says only that, with a way to look into it.
+  await expect(card(page, 'peek').locator('.state-dot')).toHaveText('Stopped')
+  await expect(card(page, 'peek').getByTestId('plugin-tile-diagnose')).toHaveAttribute('href', '/ui/dev/plugin/peek')
+  // An adapter is a card like the others, with a small tag.
+  await expect(card(page, 'bridge').getByTestId('plugin-tile-adapter')).toHaveText('Adapter')
+
+  await page.getByTestId('installed-attention-errors').click()
+  await expect(page.locator('.plugin-tile')).toHaveCount(1)
+  await expect(card(page, 'peek')).toBeVisible()
+  await page.getByTestId('installed-filter').click()
+  await page.locator('.el-select-dropdown:visible [data-filter="all"]').click()
+  await expect(page.locator('.plugin-tile')).toHaveCount(5)
+
+  await page.getByTestId('installed-attention-updates').click()
+  const drawer = page.getByTestId('plugin-update-drawer')
+  await expect(drawer).toBeVisible()
+  await expect(drawer.locator('[data-plugin-id="table"]')).toContainText('Snap table')
+  await expect(drawer.locator('[data-plugin-id="table"]')).toContainText('2.0.0')
+  await page.locator('[data-drawer-close]:visible').click()
+  await expect(drawer).toBeHidden()
+})
+
+appearanceTest('nothing to look at: no dot, no line', async ({ page }) => {
+  await installedFixture(page, { latest: '1.0.0' })
+  await page.route((url) => url.pathname === '/plugins', (route) => route.fulfill({ json: { plugins: [plugin('mail', 'Mail helper')], message: '' } }))
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(card(page, 'mail')).toBeVisible()
+  await expect(page.getByTestId('nav-updates-dot')).toHaveCount(0)
+  await expect(page.getByTestId('installed-attention')).toHaveCount(0)
+})
+
+appearanceTest('the head’s "more" keeps checking for updates, importing, the mirrors and packaging reachable', async ({ page }) => {
+  await installedFixture(page)
+  await page.route('**/market/download-preferences', (route) =>
+    route.fulfill({ json: DOWNLOAD_PREFERENCES })
+  )
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  const more = page.getByTestId('plugin-list-more-actions')
+
+  // Checking for updates opens the list and says what it found.
+  await more.click()
+  await visibleMenu(page).locator('[data-action="checkUpdates"]').click()
+  await expect(page.getByTestId('plugin-update-drawer')).toBeVisible()
+  await page.locator('[data-drawer-close]:visible').click()
+
+  // The mirrors stay here until the settings take them: a drawer with the old panel.
+  await more.click()
+  await expect(visibleMenu(page).locator('[data-action="mirror"]')).toContainText('Temporary')
+  await visibleMenu(page).locator('[data-action="mirror"]').click()
+  await expect(page.locator('.mirror-source-panel')).toBeVisible()
+  await page.locator('.mirror-source-panel').getByRole('button', { name: 'Close' }).first().click()
+  await expect(page.locator('.mirror-source-panel')).toBeHidden()
+
+  // Packaging is the developer center's page; the menu leads there.
+  await more.click()
+  await visibleMenu(page).locator('[data-action="packages"]').click()
+  await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/packages`)
+  await expect(page.locator('.package-manager')).toBeVisible()
+})
+
+appearanceTest('a market card says "installed" in a foot as tall as the others’ with a button', async ({ page }) => {
+  await installedFixture(page)
+  const items = await installMarketCatalogFixture(page)
+  const installed = items[1]!
+  await page.route('**/market/installed*', (route) => route.fulfill({ json: { installed: [{
+    plugin_id: 'tea', effective_source: 'market', effective_version: '1.0.0', market_installed: true,
+    latest_install_source: { plugin_market_id: String(installed.id), channel: 'stable', version: '1.0.0', package_url: 'https://example.test/tea.zip' },
+  }] } }))
+  // What it has to offer an installed plugin is read from its versions.
+  await page.route(`**/market/catalog/api/v1/plugins/${installed.id}/versions?*`, (route) => route.fulfill({ json: [
+    { id: 1, plugin_id: installed.id, version: '1.0.0', channel: 'stable', changelog: '', is_latest: true, yanked_at: null, yanked_reason: null, created_at: '2026-12-01T00:00:00Z' },
+  ] }))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  const withWord = page.locator(`.market-tile[data-market-id="${installed.id}"]`)
+  const withButton = page.locator(`.market-tile[data-market-id="${items[0]!.id}"]`)
+  await expect(withWord.getByTestId('market-tile-action')).toHaveText(/Installed/)
+  await expect(withButton.locator('button[data-testid="market-tile-action"]')).toBeVisible()
+  const foot = async (tile: typeof withWord) => tile.locator('.console-card__foot').evaluate((node) => {
+    const tags = node.querySelector('.market-tile__tags')!.getBoundingClientRect()
+    return { height: node.getBoundingClientRect().height, tagsFromBottom: node.getBoundingClientRect().bottom - tags.top }
+  })
+  // Same row, so the feet share a bottom line: the same height puts the tags at the same height too.
+  expect(await foot(withWord)).toEqual(await foot(withButton))
+})
+
+appearanceTest('old links to the plugins land where their things are now', async ({ page }) => {
+  await installedFixture(page)
+  await installMarketCatalogFixture(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  // The packaging drawer of the old list.
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins?tab=packages`)
+  await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/packages`)
+  await expect(page.locator('.package-manager')).toBeVisible()
+  // The list and the market, each a tab of the plugins' entry.
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(currentTab(page)).toHaveText('Installed')
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  await expect(currentTab(page)).toHaveText('Market')
+  await expect(page.locator('.market-panel')).toBeVisible()
+})
+
+appearanceTest('the market: pages, the head, a card opening its drawer, and an install shown on its card across a reload', async ({ page }) => {
+  await installedFixture(page, { latest: '1.0.0' })
+  const items = await installMarketCatalogFixture(page, 14)
+  const first = items[0]!
+  await page.route(`**/market/catalog/api/v1/plugins/${first.id}`, (route) => route.fulfill({ json: first }))
+  // The versions come back as a plain list.
+  await page.route(`**/market/catalog/api/v1/plugins/${first.id}/versions?*`, (route) => route.fulfill({ json: [
+    { id: 2, plugin_id: first.id, version: '1.0.0', channel: 'stable', changelog: 'First release', is_latest: true, yanked_at: null, yanked_reason: null, created_at: '2026-12-01T00:00:00Z' },
+  ] }))
+  await page.route(`**/market/catalog/api/v1/plugins/${first.id}/readme`, (route) =>
+    route.fulfill({ json: { availability: 'available', content: '## Quick translate\n\nSelect, then read.' } })
+  )
+  let task = { task_id: 'resume-me', status: 'running', stage: 'download', progress: 0.42, downloaded_bytes: 4_200_000, total_bytes: 10_000_000 }
+  await page.route('**/market/tasks/resume-me', (route) => route.fulfill({ json: task }))
+  await page.route('**/market/download-preferences', (route) => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+  const installs: Array<Record<string, unknown>> = []
+  await page.route('**/market/install', (route) => {
+    installs.push(route.request().postDataJSON())
+    return route.fulfill({ json: { task_id: 'resume-me' } })
+  })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+
+  // Twelve to a page, then a pager.
+  await expect(page.locator('.market-tile')).toHaveCount(12)
+  await expect(page.getByTestId('market-count')).toHaveText('14 plugins')
+  await page.locator('.console-pager [data-pager="next"]').click()
+  await expect(page.locator('.market-tile')).toHaveCount(2)
+  await page.locator('.console-pager [data-pager="prev"]').click()
+  // "Downloads" says what the number is.
+  await expect(page.locator(`.market-tile[data-market-id="${first.id}"]`)).toContainText('12.8k downloads')
+  // The account, the channel and the market in a browser sit in the head.
+  await expect(head(page).getByTestId('market-account')).toHaveText(/Sign in/)
+  await expect(head(page).getByTestId('market-channel')).toBeVisible()
+  await expect(head(page).getByTestId('market-open-browser')).toBeVisible()
+
+  // The card opens a drawer: about, versions, comments, feedback.
+  await page.locator(`.market-tile[data-market-id="${first.id}"] [data-card-open]`).click()
+  const drawer = page.locator('.el-drawer.market-plugin-drawer')
+  await expect(drawer.getByRole('tab')).toHaveText(['About', /^Versions/, 'Comments', 'Feedback'])
+  await expect(drawer.locator('[data-section="readme"]')).toContainText('Select, then read.')
+  await drawer.getByRole('tab', { name: /^Versions/ }).click()
+  await expect(drawer.locator('[data-section="versions"]')).toContainText('First release')
+  await drawer.locator('[data-drawer-close]').click()
+  await expect(drawer).toBeHidden()
+
+  // Installing shows its progress on the card it is for, with a way to cancel.
+  const tile = page.locator(`.market-tile[data-market-id="${first.id}"]`)
+  await tile.getByTestId('market-tile-action').click()
+  const progress = tile.getByTestId('market-tile-progress')
+  await expect(progress).toBeVisible()
+  await expect(progress).toContainText('42%')
+  await expect(progress.getByTestId('market-tile-progress-cancel')).toBeVisible()
+  expect(installs).toHaveLength(1)
+  expect(installs[0]).toMatchObject({ plugin_id: String(first.id), mode: 'install', version: '1.0.0' })
+  // A reload of the window does not lose it: the card picks the running install up again.
+  await page.reload()
+  await expect(progress).toBeVisible()
+  await expect(progress).toContainText('42%')
+  expect(installs).toHaveLength(1)
+  // Once it is done the card stops showing it, and nothing is kept for the next reload.
+  task = { ...task, status: 'failed', stage: 'download', progress: 0.42 }
+  await expect(progress).toBeHidden({ timeout: 8000 })
+  expect(await page.evaluate(() => sessionStorage.getItem('neko_market_install_task'))).toBeNull()
+})
+
+appearanceTest('a market that is not set up says so, and offers nothing to search or sign in to', async ({ page }) => {
+  await installedFixture(page, { latest: '1.0.0' })
+  await page.route('**/market/status', (route) => route.fulfill({ json: { market_url: '', market_web_url: '' } }))
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  await expect(page.getByTestId('market-not-configured')).toContainText('The plugin market is not set up')
+  await expect(page.getByTestId('market-not-configured')).toContainText('NEKO_MARKET_API_URL')
+  await expect(head(page).getByTestId('market-head-actions')).toHaveCount(0)
+})
+
+appearanceTest('the market search filters, clears and fits a narrow window', async ({ page }) => {
+  await installedFixture(page, { latest: '1.0.0' })
+  await installMarketCatalogFixture(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  await expect(page.locator('.market-tile')).toHaveCount(6)
+  // Narrowed after the page has loaded, so the live reflow is what gets checked.
+  await page.setViewportSize({ width: 320, height: 1000 })
+  const input = page.getByPlaceholder('Search the market')
+  await expect(input).toBeInViewport()
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+  await input.fill('Tea timer')
+  await expect(page.locator('.market-tile')).toHaveCount(1)
+  await expect(page.getByTestId('market-count')).toHaveText('1 plugin')
+  await input.hover()
+  await page.locator('.market-head__search .el-input__clear').click()
+  await expect(input).toHaveValue('')
+  await expect(page.locator('.market-tile')).toHaveCount(6)
+  // The old search words still narrow the list (`zone:` and friends), with no rules panel to pick them from.
+  await input.fill('zone:game')
+  await expect(page.locator('.market-tile')).toHaveCount(1)
+  await expect(page.locator('.wb-filter-rules-dropdown, .wb-filter-bar__rules-trigger')).toHaveCount(0)
+})
+
+appearanceTest('switching between Installed and Market keeps the head in place and never shows an empty page', async ({ page }) => {
+  await installedFixture(page, { latest: '1.0.0' })
+  await installMarketCatalogFixture(page)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(page.locator('.plugin-tile')).toHaveCount(5)
+  await page.waitForFunction(() => document.getAnimations().every(animation =>
+    animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity,
+  ))
+  for (const [from, to, tabName] of [['.installed', '.market-panel', 'Market'], ['.market-panel', '.installed', 'Installed']] as const) {
+    const samples = await page.evaluate(async ({ from, to, tabName }) => {
+      const headNode = document.querySelector('.console-page:not([aria-hidden="true"]) .console-head')!
+      const tabsNode = document.querySelector('.console-page:not([aria-hidden="true"]) .console-tabs')!
+      const link = [...tabsNode.querySelectorAll('a')].find((a) => a.textContent?.trim() === tabName)!
+      const opacityOf = (element: Element | null) => {
+        if (!element) return 0
+        const box = element.getBoundingClientRect()
+        if (box.width === 0 || box.height === 0) return 0
+        let value = 1
+        for (let node: Element | null = element; node; node = node.parentElement) value *= Number(getComputedStyle(node).opacity)
+        return value
+      }
+      link.click()
+      const frames: { sameHead: boolean; sameTabs: boolean; shown: number; from: number; to: number; path: string }[] = []
+      const start = performance.now()
+      while (performance.now() - start < 700) {
+        await new Promise(requestAnimationFrame)
+        const live = document.querySelector('.console-page:not([aria-hidden="true"])')!
+        frames.push({
+          sameHead: live.querySelector('.console-head') === headNode,
+          sameTabs: live.querySelector('.console-tabs') === tabsNode,
+          shown: Math.max(opacityOf(document.querySelector(from)), opacityOf(document.querySelector(to))),
+          from: Math.round(opacityOf(document.querySelector(from)) * 100) / 100,
+          to: Math.round(opacityOf(document.querySelector(to)) * 100) / 100,
+          path: location.pathname,
+        })
+      }
+      return frames
+    }, { from, to, tabName })
+    expect(samples.length).toBeGreaterThan(10)
+    // The entry's head and its tabs are the same nodes throughout: only the page under them changes.
+    expect(samples.every((frame) => frame.sameHead && frame.sameTabs), `${tabName}: head or tabs rebuilt`).toBe(true)
+    // At no frame is the page under the tabs gone.
+    expect(Math.min(...samples.map((frame) => frame.shown)), `${tabName}: an empty frame ${JSON.stringify(samples.slice(0, 40).map((f) => [f.from, f.to, f.path]))}`).toBeGreaterThan(0.05)
+    await expect(page.locator(to)).toBeVisible()
+  }
+})

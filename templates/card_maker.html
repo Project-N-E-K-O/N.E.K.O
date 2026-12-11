@@ -20,28 +20,31 @@
         window.VRM_DEFAULT_LIGHTING = Object.freeze(JSON.parse(vrmDefaultLightingData?.textContent || '{}'));
     </script>
     {% if not card_maker_embed %}
-    <script src="/static/i18n-i18next.js"></script>
-    <script src="/static/common_dialogs.js"></script>
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/common_dialogs.js?v={{ static_asset_version | default('0') }}"></script>
     {% endif %}
     <script>
         if (new URLSearchParams(window.location.search).get('mode') === 'embed') {
             document.documentElement.classList.add('card-maker-embed');
         }
     </script>
-    <link rel="stylesheet" href="/static/css/base.css">
-    <link rel="stylesheet" href="/static/css/card_maker.css?v={{ static_asset_version | default('0') }}">
     {% if not card_maker_embed %}
-    <link rel="stylesheet" href="/static/css/window_controls.css">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
-    <script src="/static/js/window_controls.js" defer></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/card_maker.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
+    <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
+    {% else %}
+    <link rel="stylesheet" href="/static/css/card_maker.css?v={{ static_asset_version | default('0') }}">
     {% endif %}
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body class="{% if not card_maker_embed %}nk nk-standalone-page {% endif %}card-maker-page">
     <!-- 页面标题栏 - 支持拖动窗口 -->
-    <div class="page-title-bar">
-        <h2 data-i18n="cardExport.title" data-text="卡面制作">卡面制作</h2>
+    <header class="page-title-bar nk-page-header">
+        <h2 class="nk-page-header__title" data-i18n="cardExport.title">卡面制作</h2>
         <div class="neko-window-controls">
             <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
                 <span class="neko-window-minimize-icon"></span>
@@ -49,14 +52,12 @@
             <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
                 <span class="neko-window-maximize-icon"></span>
             </button>
-            <button id="back-btn" class="close-btn" data-i18n-title="cardExport.back" data-i18n-aria="cardExport.back" title="返回" aria-label="返回">
-                <img src="/static/icons/close_button.png" data-i18n-alt="common.close" alt="关闭" draggable="false">
-            </button>
+            <button id="back-btn" type="button" class="close-btn" data-i18n-title="cardExport.back" data-i18n-aria="cardExport.back" title="返回" aria-label="返回"></button>
         </div>
-    </div>
+    </header>
 
     <!-- 主内容区域 -->
-    <div id="main-content">
+    <main id="main-content">
     <!-- 隐藏的模型渲染区域（全屏尺寸，保持正确宽高比） -->
     <div id="model-viewport">
         <div id="live2d-container">
@@ -72,9 +73,9 @@
     </div>
 
     <!-- 左侧：卡片预览与编辑区域 -->
-    <div id="card-edit-area">
+    <section id="card-edit-area" data-i18n-aria="cardExport.preview" aria-label="卡片预览">
         <!-- 图层列表面板 -->
-        <div id="layer-panel">
+        <aside id="layer-panel" class="nk-card">
             <div id="layer-panel-header">
                 <span data-i18n="cardExport.layers">图层</span>
             </div>
@@ -82,120 +83,149 @@
                 <!-- 图层项由 JS 动态生成 -->
             </div>
             <div id="layer-panel-footer">
-                <button id="clear-stickers-btn" class="layer-clear-btn" data-i18n="cardExport.clearStickers">清除全部</button>
+                <button id="clear-stickers-btn" type="button" class="layer-clear-btn nk-btn nk-btn--danger nk-btn--sm" data-i18n="cardExport.clearStickers">清除全部</button>
             </div>
-        </div>
-        <div id="card-preview">
-            <div id="card-portrait-area">
-                <div id="sticker-overlay-below"></div>
-                <canvas id="card-portrait-canvas"></canvas>
-                <div id="sticker-overlay"></div>
-                <div class="sticker-selection-frame" id="sticker-selection-frame"></div>
-                <div class="sticker-rotate-handle" id="sticker-rotate-handle">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"><path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+        </aside>
+        <div class="card-stage-column">
+            <div id="card-preview">
+                <div id="card-portrait-area">
+                    <div id="sticker-overlay-below"></div>
+                    <canvas id="card-portrait-canvas"></canvas>
+                    <div id="sticker-overlay"></div>
+                    <div class="sticker-selection-frame" id="sticker-selection-frame"></div>
+                    <div class="sticker-rotate-handle" id="sticker-rotate-handle">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                    </div>
+                    <div id="portrait-placeholder" data-i18n="cardExport.adjustHint">选择角色后可在此预览和调整构图</div>
                 </div>
-                <div id="portrait-placeholder" data-i18n="cardExport.adjustHint">选择角色后可在此预览和调整构图</div>
+            </div>
+            <div class="card-stage-toolbar" role="toolbar" data-i18n-aria="cardExport.composition" aria-label="构图调整">
+                <button id="reset-composition-btn" type="button" class="btn-secondary nk-btn nk-btn--tonal nk-btn--sm">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+                    <span data-i18n="cardExport.resetComposition">重置构图</span>
+                </button>
+                <button id="refresh-preview-btn" type="button" class="btn-secondary nk-btn nk-btn--tonal nk-btn--sm">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                    <span data-i18n="cardExport.refreshPreview">刷新预览</span>
+                </button>
             </div>
         </div>
         <div id="model-loading-overlay">
             <div class="loading-spinner"></div>
             <div class="loading-text" data-i18n="cardExport.loadingModel">正在加载模型，加载完成后才能保存或关闭</div>
         </div>
-    </div>
+    </section>
 
-    <!-- 右侧：控制面板 -->
-    <div id="control-panel">
-        <!-- 标签页切换 -->
-        <div id="panel-tabs">
-            <button class="panel-tab active" data-tab="model-tab" data-i18n="cardExport.modelTab">模型调整</button>
-            <button class="panel-tab" data-tab="decor-tab" data-i18n="cardExport.decorTab">装饰</button>
-        </div>
+    <!-- 右侧：一体化创作工作台（贴纸库主视觉 + 折叠构图微调 + 唯一主按钮） -->
+    <aside id="control-panel" class="nk-card">
+        <div class="studio-panel-body">
+            <!-- 贴纸装饰（主视野，无需切页签） -->
+            <div id="decor-tab" class="studio-section">
+                <div class="control-section cm-stickers-section">
+                    <div class="cm-section-head">
+                        <label data-i18n="cardExport.stickerPick">选择贴纸</label>
+                    </div>
+                    <div id="sticker-grid"></div>
+                    <p class="sticker-selection-hint" data-i18n="cardExport.stickerOverlapCycleHint">右键重叠贴纸可按图层顺序切换选择</p>
+                </div>
+                <div class="control-section cm-sticker-controls" id="sticker-controls" style="display:none;">
+                    <label data-i18n="cardExport.stickerAdjust">贴纸调整</label>
+                    <div class="cm-slider-grid cm-sticker-grid">
+                        <div class="cm-dial-field">
+                            <div class="cm-dial-head">
+                                <span data-i18n="cardExport.stickerWidth">宽</span>
+                                <span id="sticker-w-val" class="range-val">60px</span>
+                            </div>
+                            <input type="range" class="nk-slider" id="sticker-w" min="10" max="2000" value="60" step="1">
+                        </div>
+                        <div class="cm-dial-field">
+                            <div class="cm-dial-head">
+                                <span data-i18n="cardExport.stickerHeight">高</span>
+                                <span id="sticker-h-val" class="range-val">60px</span>
+                            </div>
+                            <input type="range" class="nk-slider" id="sticker-h" min="10" max="2000" value="60" step="1">
+                        </div>
+                    </div>
+                    <div class="cm-dial-field">
+                        <div class="cm-dial-head">
+                            <span data-i18n="cardExport.stickerRotation">旋转</span>
+                            <span id="sticker-rotation-val" class="range-val">0°</span>
+                        </div>
+                        <input type="range" class="nk-slider" id="sticker-rotation" min="-180" max="180" value="0" step="1">
+                    </div>
+                    <div class="control-row control-row--actions">
+                        <button type="button" id="sticker-lock-ratio" class="lock-ratio-btn nk-btn nk-btn--tonal nk-btn--sm active" aria-pressed="true" data-i18n-title="cardExport.lockRatio" title="锁定比例">
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="3" y="11" width="18" height="11" rx="2"/>
+                                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                            </svg>
+                            <span data-i18n="cardExport.lockRatio">锁定比例</span>
+                        </button>
+                        <div id="sticker-variant-row" class="cm-variant-slot" style="display:none;">
+                            <button type="button" id="sticker-switch-variant-btn" class="sticker-variant-control-btn nk-btn nk-btn--tonal nk-btn--sm" data-i18n-title="cardExport.switchStickerVariant" data-i18n-aria="cardExport.switchStickerVariant" title="切换形态" aria-label="切换形态">
+                                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <polyline points="17 1 21 5 17 9"/>
+                                    <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+                                    <polyline points="7 23 3 19 7 15"/>
+                                    <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+                                </svg>
+                                <span data-i18n="cardExport.switchStickerVariant">切换形态</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
 
-        <!-- 模型调整面板 -->
-        <div id="model-tab" class="tab-content active">
-        <!-- 构图调整控件 -->
-        <div class="control-section">
-            <label data-i18n="cardExport.composition">构图调整</label>
-            <div class="control-row">
-                <span data-i18n="cardExport.offsetX">水平偏移</span>
-                <input type="range" id="offset-x" min="-800" max="800" value="0" step="1">
-                <span id="offset-x-val" class="range-val">0</span>
-            </div>
-            <div class="control-row">
-                <span data-i18n="cardExport.offsetY">垂直偏移</span>
-                <input type="range" id="offset-y" min="-1000" max="1000" value="0" step="1">
-                <span id="offset-y-val" class="range-val">0</span>
-            </div>
-            <div class="control-row">
-                <span data-i18n="cardExport.scale">缩放</span>
-                <input type="range" id="portrait-scale" min="50" max="600" value="100" step="1">
-                <span id="scale-val" class="range-val">100%</span>
-            </div>
-            <div class="control-row">
-                <span data-i18n="cardExport.rotation">旋转</span>
-                <input type="range" id="portrait-rotation" min="-180" max="180" value="0" step="1">
-                <span id="rotation-val" class="range-val">0°</span>
-            </div>
-            <div class="control-row">
-                <button id="reset-composition-btn" class="btn-secondary" data-i18n="cardExport.resetComposition">重置构图</button>
-                <button id="refresh-preview-btn" class="btn-secondary" data-i18n="cardExport.refreshPreview">刷新预览</button>
-            </div>
-        </div>
-        </div>
-
-        <!-- 装饰面板 -->
-        <div id="decor-tab" class="tab-content">
-            <div class="control-section">
-                <label data-i18n="cardExport.stickerPick">选择贴纸</label>
-                <div id="sticker-grid"></div>
-                <div class="sticker-selection-hint" data-i18n="cardExport.stickerOverlapCycleHint">右键重叠贴纸可按图层顺序切换选择</div>
-            </div>
-            <div class="control-section" id="sticker-controls" style="display:none;">
-                <label data-i18n="cardExport.stickerAdjust">贴纸调整</label>
-                <div class="control-row">
-                    <span data-i18n="cardExport.stickerRotation">旋转</span>
-                    <input type="range" id="sticker-rotation" min="-180" max="180" value="0" step="1">
-                    <span id="sticker-rotation-val" class="range-val">0°</span>
-                </div>
-                <div class="control-row">
-                    <span data-i18n="cardExport.stickerWidth">宽</span>
-                    <input type="range" id="sticker-w" min="10" max="2000" value="60" step="1">
-                    <span id="sticker-w-val" class="range-val">60px</span>
-                </div>
-                <div class="control-row">
-                    <span data-i18n="cardExport.stickerHeight">高</span>
-                    <input type="range" id="sticker-h" min="10" max="2000" value="60" step="1">
-                    <span id="sticker-h-val" class="range-val">60px</span>
-                </div>
-                <div class="control-row">
-                    <button type="button" id="sticker-lock-ratio" class="lock-ratio-btn active" data-i18n-title="cardExport.lockRatio" title="锁定比例">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="11" width="18" height="11" rx="2"/>
-                            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                        </svg>
-                        <span data-i18n="cardExport.lockRatio">锁定比例</span>
-                    </button>
-                </div>
-                <div class="control-row" id="sticker-variant-row" style="display:none;">
-                    <button type="button" id="sticker-switch-variant-btn" class="sticker-variant-control-btn" data-i18n-title="cardExport.switchStickerVariant" data-i18n-aria="cardExport.switchStickerVariant" title="切换形态" aria-label="切换形态">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="17 1 21 5 17 9"/>
-                            <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
-                            <polyline points="7 23 3 19 7 15"/>
-                            <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
-                        </svg>
-                        <span data-i18n="cardExport.switchStickerVariant">切换形态</span>
-                    </button>
-                </div>
+            <!-- 构图精确微调（默认优雅折叠，支持画布直接拖拽/滚轮缩放，点开可精确输入） -->
+            <div id="model-tab" class="studio-section">
+                <details id="composition-disclosure" class="cm-tune-disclosure">
+                    <summary class="cm-tune-summary">
+                        <span class="cm-tune-title" data-i18n="cardExport.composition">构图调整</span>
+                        <span id="composition-summary-pill" class="cm-tune-pill nk-num">100% · 0°</span>
+                        <svg class="cm-tune-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                    </summary>
+                    <div class="cm-tune-body">
+                        <div class="cm-slider-grid">
+                            <div class="cm-dial-field">
+                                <div class="cm-dial-head">
+                                    <span data-i18n="cardExport.offsetX">水平偏移</span>
+                                    <span id="offset-x-val" class="range-val">0</span>
+                                </div>
+                                <input type="range" class="nk-slider" id="offset-x" min="-800" max="800" value="0" step="1">
+                            </div>
+                            <div class="cm-dial-field">
+                                <div class="cm-dial-head">
+                                    <span data-i18n="cardExport.offsetY">垂直偏移</span>
+                                    <span id="offset-y-val" class="range-val">0</span>
+                                </div>
+                                <input type="range" class="nk-slider" id="offset-y" min="-1000" max="1000" value="0" step="1">
+                            </div>
+                            <div class="cm-dial-field">
+                                <div class="cm-dial-head">
+                                    <span data-i18n="cardExport.scale">缩放</span>
+                                    <span id="scale-val" class="range-val">100%</span>
+                                </div>
+                                <input type="range" class="nk-slider" id="portrait-scale" min="50" max="600" value="100" step="1">
+                            </div>
+                            <div class="cm-dial-field">
+                                <div class="cm-dial-head">
+                                    <span data-i18n="cardExport.rotation">旋转</span>
+                                    <span id="rotation-val" class="range-val">0°</span>
+                                </div>
+                                <input type="range" class="nk-slider" id="portrait-rotation" min="-180" max="180" value="0" step="1">
+                            </div>
+                        </div>
+                    </div>
+                </details>
             </div>
         </div>
 
         <!-- 导出按钮 -->
         <div class="control-section export-actions">
-            <button id="export-full-btn" class="btn-primary" data-i18n="cardExport.exportFull">导出角色卡</button>
+            <button id="export-full-btn" type="button" class="btn-primary nk-btn nk-btn--primary" data-i18n="cardExport.exportFull">导出角色卡</button>
         </div>
-    </div>
-    </div>
+    </aside>
+    </main>
 
     <script>
         window._cardExportPage = true;

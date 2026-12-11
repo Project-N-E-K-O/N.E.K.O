@@ -593,13 +593,13 @@ def test_call_tracker_counts_what_is_in_flight_and_holds_after_a_rate_limit(tmp_
     assert tracker.busy_reason() == ""
     body = json.dumps({"model": "free-model", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode()
     external = tracker.begin("POST", "https://www.example.invalid/text/v1/chat/completions", body)
-    monitor = tracker.begin("GET", "http://127.0.0.1:47913/sync/x")   # a loopback port that is not ours
+    unmanaged = tracker.begin("GET", "http://127.0.0.1:47916/api/status")   # a loopback port that is not ours
     own = tracker.begin("POST", "http://127.0.0.1:47912/cache/x")     # main -> memory
     assert tracker.busy_reason() == "http"
     tracker.end(external, status=200)
     tracker.end(own, status=200)
-    assert tracker.busy_reason() == ""  # the monitor reconnect does not count
-    tracker.end(monitor, error="ConnectError: refused")
+    assert tracker.busy_reason() == ""  # the unmanaged loopback call does not count
+    tracker.end(unmanaged, error="ConnectError: refused")
     assert tracker.busy_reason() == ""  # a failed loopback call holds nothing
     limited = tracker.begin("POST", "https://www.example.invalid/text/v1/chat/completions", body)
     tracker.end(limited, status=429)
