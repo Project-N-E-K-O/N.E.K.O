@@ -627,15 +627,11 @@ export default {
     quickOpenLogs: 'View server logs'
   },
   mirrorSource: {
-    title: 'Mirror Source',
-    description: 'Choose how plugin packages, tools, and dependencies are downloaded',
-    close: 'Close mirror source',
     sourceMode: 'Download source',
     direct: 'GitHub Direct',
     modeDirect: 'Direct to official sources (GitHub / PyPI)',
     auto: 'Automatic sources and parallel download',
     specified: 'Choose mirrors',
-    source: 'Source',
     autoPending: 'Routes are selected per package and adjusted during download',
     githubSource: 'GitHub proxy',
     pypiSource: 'PyPI mirror (plugin dependencies)',

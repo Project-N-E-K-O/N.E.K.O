@@ -627,15 +627,11 @@ export default {
     quickOpenLogs: '查看服务器日志'
   },
   mirrorSource: {
-    title: '镜像源',
-    description: '选择插件市场、插件工具与依赖下载时使用的连接方式',
-    close: '关闭镜像源',
     sourceMode: '下载来源',
     direct: 'GitHub 直连',
     modeDirect: '直连官方源（GitHub / PyPI）',
     auto: '自动选源与并发下载',
     specified: '指定镜像',
-    source: '镜像源',
     autoPending: '安装时按实际插件包选路，下载中自动调整',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 镜像（插件依赖）',

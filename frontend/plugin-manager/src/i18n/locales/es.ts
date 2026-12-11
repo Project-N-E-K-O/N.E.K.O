@@ -627,15 +627,11 @@ export default {
     quickOpenLogs: 'Ver registros del servidor'
   },
   mirrorSource: {
-    title: 'Fuente espejo',
-    description: 'Elige cómo descargar paquetes, herramientas y dependencias de plugins',
-    close: 'Cerrar fuente espejo',
     sourceMode: 'Origen de descarga',
     direct: 'GitHub directo',
     modeDirect: 'Directo a las fuentes oficiales (GitHub / PyPI)',
     auto: 'Fuentes automáticas y descarga paralela',
     specified: 'Elegir réplicas',
-    source: 'Fuente',
     autoPending: 'Las rutas se eligen según el paquete y se ajustan durante la descarga',
     githubSource: 'Proxy de GitHub',
     pypiSource: 'Réplica de PyPI (dependencias de plugins)',

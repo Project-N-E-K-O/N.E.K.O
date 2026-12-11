@@ -627,15 +627,11 @@ export default {
     quickOpenLogs: '서버 로그 보기'
   },
   mirrorSource: {
-    title: '미러 소스',
-    description: '플러그인 패키지, 도구, 종속성의 다운로드 연결 방식 선택',
-    close: '미러 소스 닫기',
     sourceMode: '다운로드 소스',
     direct: 'GitHub 직접 연결',
     modeDirect: '공식 소스에 직접 연결 (GitHub / PyPI)',
     auto: '자동 경로 선택 및 병렬 다운로드',
     specified: '미러 지정',
-    source: '미러 소스',
     autoPending: '설치 시 실제 패키지에 맞춰 경로를 선택하며 다운로드 중 조정됩니다',
     githubSource: 'GitHub 프록시',
     pypiSource: 'PyPI 미러(플러그인 종속성)',

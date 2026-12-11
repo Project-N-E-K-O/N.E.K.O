@@ -627,15 +627,11 @@ export default {
     quickOpenLogs: 'サーバーログを見る'
   },
   mirrorSource: {
-    title: 'ミラーソース',
-    description: 'プラグインやツール、依存関係のダウンロード経路を選択',
-    close: 'ミラーソースを閉じる',
     sourceMode: 'ダウンロード元',
     direct: 'GitHub 直結',
     modeDirect: '公式に直結（GitHub / PyPI）',
     auto: '自動選択と並列ダウンロード',
     specified: 'ミラーを指定',
-    source: 'ミラーソース',
     autoPending: 'インストール時に最適な経路を選び、ダウンロード中も調整します',
     githubSource: 'GitHub プロキシ',
     pypiSource: 'PyPI ミラー（プラグインの依存関係）',

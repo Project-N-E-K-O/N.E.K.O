@@ -627,15 +627,11 @@ export default {
     quickOpenLogs: '檢視伺服器日誌'
   },
   mirrorSource: {
-    title: '鏡像來源',
-    description: '選擇外掛市集、外掛工具與相依套件下載時使用的連線方式',
-    close: '關閉鏡像來源',
     sourceMode: '下載來源',
     direct: 'GitHub 直連',
     modeDirect: '直連官方來源（GitHub / PyPI）',
     auto: '自動選源與並行下載',
     specified: '指定鏡像',
-    source: '鏡像來源',
     autoPending: '安裝時依實際外掛套件選路，下載中自動調整',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 鏡像（外掛相依套件）',
