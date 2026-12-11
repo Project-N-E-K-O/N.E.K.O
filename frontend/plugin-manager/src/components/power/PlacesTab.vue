@@ -580,6 +580,7 @@ import SettingRow from '@/components/console/SettingRow.vue'
 import { cardElementId } from '@/components/settings/cards'
 import { useWhenSeen } from '@/components/settings/useWhenSeen'
 import { useSettingsWords } from '@/components/settings/words'
+import { announceDiskSpaceChanged } from '@/composables/diskSpaceSignal'
 import MotionTransition from '@/motion/MotionTransition.vue'
 import { describeConsoleError, formatBytes } from './powerFormat'
 
@@ -603,7 +604,6 @@ interface PendingClean {
 }
 
 const PREVIEW_LIMIT = 8
-const LOW_DISK_BYTES = 5 * 1024 * 1024 * 1024
 
 const CATEGORY_COLORS: Record<string, string> = {
   worktrees: 'var(--nk-primary)',
@@ -739,7 +739,8 @@ const diskUsedPercent = computed(() => {
 const diskLow = computed(() => {
   const disk = overview.value?.disk
   if (!disk) return false
-  return disk.free < LOW_DISK_BYTES || diskUsedPercent.value >= 90
+  // How much is too little is the service's to say.
+  return (disk.level ?? 'ok') !== 'ok' || diskUsedPercent.value >= 90
 })
 
 /** How many of the two automatic cleanups are on (as saved). */
@@ -997,6 +998,7 @@ async function load(options: boolean | LoadOptions = false) {
       const prevSettings = overview.value?.settings
       overview.value = data
       places.value = data.places
+      announceDiskSpaceChanged()
       if (opts.forceSyncPolicy || !hasLoadedPolicy || !prevSettings) {
         syncPolicyDraft(data.settings)
         hasLoadedPolicy = true

@@ -6,6 +6,7 @@ const messages: SettingsMessages = {
   listSeparator: ', ',
   nav: { common: 'Основные настройки', advanced: 'Дополнительные настройки' },
   cards: {
+    power: 'Общий выключатель',
     builtin: 'Встроенные возможности',
     permissions: 'Разрешения',
     usage: 'Расход',
@@ -18,6 +19,11 @@ const messages: SettingsMessages = {
     tools: 'Внешние инструменты',
     projects: 'Проекты с кодом',
     mirrors: 'Зеркала',
+  },
+  power: {
+    title: 'NekoPower',
+    name: 'Общий выключатель NekoPower',
+    hint: 'Если выключить, плагины и фамильяры остановятся, начатые дела прервутся; общаться можно как обычно. Это тот же выключатель, что и звезда слева вверху.',
   },
   builtin: {
     keyboard: 'Фамильяры управляют мышью и клавиатурой',

@@ -7,7 +7,7 @@ import type { LocationQuery, RouteLocationRaw } from 'vue-router'
 export const SETTINGS_PATH = '/settings'
 export const SETTINGS_ADVANCED_PATH = '/settings/advanced'
 
-export const COMMON_CARDS = ['builtin', 'permissions', 'usage', 'storage', 'changes'] as const
+export const COMMON_CARDS = ['power', 'builtin', 'permissions', 'usage', 'storage', 'changes'] as const
 export const ADVANCED_CARDS = ['models', 'context', 'channels', 'remote', 'tools', 'projects', 'mirrors'] as const
 export type SettingCardId = (typeof COMMON_CARDS)[number] | (typeof ADVANCED_CARDS)[number]
 

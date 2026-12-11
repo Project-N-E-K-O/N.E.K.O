@@ -1917,6 +1917,22 @@ STORAGE_MAX_ITEMS = 200
 """Most items returned per cleanable section (worktrees, working directories) in
 ``GET /console/storage``; additional items are counted in ``more``."""
 
+DISK_LOW_FREE_BYTES = 5 * 1024**3
+"""The console says that a disk is low when less than this is free on the one
+NekoPower's data is on, or on one a project works on."""
+
+DISK_BLOCK_FREE_BYTES = 3 * 1024**3
+"""Nothing new is begun when less than this is free on either
+(``nekopower/host/disk_space.py``). Above ``WORKTREE_MIN_FREE_BYTES``, so new
+work is held up before it would lose the working copy it is kept apart in."""
+
+DISK_READ_SECONDS = 2.0
+"""How long reading the free space of a disk may take (a network drive that
+does not answer); past it the disk counts as unreadable and holds nothing up."""
+
+DISK_NOTICE_INTERVAL_SECONDS = 24 * 3600.0
+"""While a disk stays full, the user is told on the HUD no more often than this."""
+
 SPACE_UPKEEP_INTERVAL_SECONDS = 6 * 3600.0
 """Least time between two rounds of tidying the space (archiving idle
 projects, removing old transcripts, reviewing failed commissions nobody took

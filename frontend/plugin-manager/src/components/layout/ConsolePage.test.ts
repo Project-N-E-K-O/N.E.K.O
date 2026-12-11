@@ -5,7 +5,7 @@ import type { Ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import router from '@/router'
 import { usePluginStore } from '@/stores/plugin'
-import { powerEnabled } from '@/composables/usePowerState'
+import { flipPower, powerEnabled } from '@/composables/usePowerState'
 import ConsolePage from './ConsolePage.vue'
 import { useConsoleEmbedded, useConsoleHead } from './consoleNav'
 
@@ -20,7 +20,7 @@ vi.mock('vue-i18n', async (original) => ({
 }))
 
 let cleanup = () => {}
-afterEach(() => { cleanup(); cleanup = () => {}; powerEnabled.value = null })
+afterEach(() => { cleanup(); cleanup = () => {}; powerEnabled.value = null; flipPower.value = null })
 
 const embeddedSeen: Ref<boolean | null> = ref(null)
 const OldPage = defineComponent({
@@ -111,6 +111,23 @@ describe('the console page', () => {
   it('says the familiars sleep while NekoPower is off', async () => {
     const root = await mount('/', () => { powerEnabled.value = false })
     expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe('console.familiarsStatusOff')
+  })
+
+  it('offers to wake them while they sleep, and only on their own pages', async () => {
+    const wake = (root: HTMLElement) => root.querySelector<HTMLElement>('[data-testid="console-wake"]')
+    for (const on of [true, null]) {
+      expect(wake(await mount('/', () => { powerEnabled.value = on }))).toBeNull()
+      cleanup()
+    }
+    expect(wake(await mount('/plugins', () => { powerEnabled.value = false }))).toBeNull()
+    cleanup()
+    const flip = vi.fn(async () => { powerEnabled.value = true; return '' })
+    flipPower.value = flip
+    const root = await mount('/familiars/commissions', () => { powerEnabled.value = false })
+    wake(root)!.click()
+    expect(flip).toHaveBeenCalledExactlyOnceWith(true)
+    for (let index = 0; index < 4; index += 1) await nextTick()
+    expect(wake(root)).toBeNull()
   })
 
   it('counts the plugins once both what is installed and what runs were read', async () => {

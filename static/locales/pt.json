@@ -5318,6 +5318,8 @@
             }
         },
         "hudNotice": {
+            "lowDisk": "No disco {{disk}} restam só {{free}}: o NekoPower não aceita tarefas novas nem executa as agendadas por enquanto. Ele volta quando houver {{needed}} livres; dá para limpar em «Armazenamento», nas Configurações do console do NekoPower.",
+            "lowDiskProject": "No disco {{disk}} restam só {{free}}: os projetos desse disco não aceitam tarefas novas nem executam as agendadas por enquanto. Eles voltam quando esse disco tiver {{needed}} livres.",
             "modelWindowReminder": "O modelo «{{model}}» aceita menos contexto do que os {{was}} tokens com que se contava, por isso o NekoPower passou por si mesmo a contar com {{window}} tokens para ele. Mais tarde você terá de definir por conta própria o comprimento de contexto deste modelo; ainda não há tela para alterar esse número.",
             "usageLimitStopped": "Esta tarefa chegou ao limite de gasto definido para uma tarefa ({{used}} tokens gastos) e o usuário não permitiu continuar, por isso foi parada. O familiar não entregou um resultado nos poucos passos que lhe restaram para isso; até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou.",
             "taskFailed": {
