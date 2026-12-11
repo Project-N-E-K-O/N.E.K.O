@@ -8795,6 +8795,8 @@
                 "typingEffectGlowLine": "Glow line",
                 "typingEffectStarburst": "Starburst",
                 "typingEffectCombo": "Combo",
+                "typingEffectPaw": "Paw prints",
+                "typingEffectNotes": "Notes",
                 "language": "Interface language",
                 "languageHint": "She will also switch to speaking this language"
             },

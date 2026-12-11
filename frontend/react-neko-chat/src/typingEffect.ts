@@ -22,7 +22,7 @@ export const TYPING_EFFECT_SEND_EVENT = 'neko-chat-typing-effect-send';
 // 可选的样式。加一种：在这里登记、在 EFFECTS 里给它一个工厂，再在这几处的样式名单里加上同名的一项：
 // 设置窗口（avatar-ui-menu.js 的 TYPING_EFFECT_STYLES）、读写层（app-settings-store.js）、
 // app-settings.js 的 _CHAT_TYPING_EFFECT_STYLES、后端 utils/conversation_settings_constants.py 的 CHAT_TYPING_EFFECT_STYLES。
-export const TYPING_EFFECT_STYLES = ['glow-line', 'starburst', 'combo'] as const;
+export const TYPING_EFFECT_STYLES = ['glow-line', 'starburst', 'combo', 'paw', 'notes'] as const;
 export type TypingEffectStyle = typeof TYPING_EFFECT_STYLES[number];
 export const DEFAULT_TYPING_EFFECT_STYLE: TypingEffectStyle = 'glow-line';
 
@@ -179,10 +179,18 @@ function fadeOutItem(item: HTMLElement, fallbackMs = ITEM_LEAVE_FALLBACK_MS): vo
   item.classList.add(TYPING_EFFECT_LEAVING_CLASS);
   const fallback = window.setTimeout(() => removeItem(item), fallbackMs);
   item.addEventListener('animationend', (event) => {
-    if (event.target !== item) return;
+    if (!isOwnAnimationEnd(event, item)) return;
     window.clearTimeout(fallback);
     removeItem(item);
   });
+}
+
+/**
+ * 是不是元素自己的动画播完了：子元素冒上来的不算，元素的 ::before / ::after 播完的也不算
+ * （伪元素的 animationend 也派发在元素自己身上，只是带着 pseudoElement）。
+ */
+function isOwnAnimationEnd(event: Event, item: HTMLElement): boolean {
+  return event.target === item && !(event as AnimationEvent).pseudoElement;
 }
 
 function createItem(doc: Document, variant: string, x: number, y: number, vars: Record<string, string>): HTMLElement {
@@ -202,8 +210,7 @@ function placeItem(doc: Document, variant: string, x: number, y: number, vars: R
   const item = createItem(doc, variant, x, y, vars);
   const fallback = window.setTimeout(() => removeItem(item), ITEM_FALLBACK_REMOVE_MS);
   item.addEventListener('animationend', (event) => {
-    // 只认元素自己的动画结束（子元素冒上来的不算）。
-    if (event.target !== item) return;
+    if (!isOwnAnimationEnd(event, item)) return;
     window.clearTimeout(fallback);
     removeItem(item);
   });
@@ -844,10 +851,139 @@ export function createComboEffect(): TypingEffectInstance {
   };
 }
 
+// ── 猫爪 ─────────────────────────────────────────────────────────
+// 打字像一只猫踩过键盘：每打完一个词（空白、标点，或输入法上屏），光标所在那一行的下沿落一个小爪印，
+// 左右爪交替（一只偏上、一只偏下，各歪一点，爪尖朝右），一句话打下来是一串往右走的脚印，停一会儿再淡掉。
+// 晴窗是轻轻踩下去、软着陆不回弹；星辉是啪地按上去，按上的那一刻过曝、一圈金光散开。
+// 落下来的量和设计语言 3.3「猫爪记号」用同一套变量（--nk-paw-drop / --nk-paw-tilt / --nk-paw-from），见 styles.css。
+// 删字、换行、组字中不落；长按空格、连打标点时至少隔 PAW_MIN_GAP_MS 才落一个。每个爪印只有一个元素，日夜都看得见。
+export const PAW_MIN_GAP_MS = 160;
+// 左右爪离行的下沿各偏多少（px），和各歪多少。
+const PAW_STAGGER_PX = 2.5;
+const PAW_TILT_DEG = 12;
+// 爪印落在光标左边一点：词尾的空白上，不压后面要打的字。
+const PAW_BACK_PX = 3;
+// 停了这么久再打，或换了一行，重新从左爪迈起。
+const PAW_RESTART_MS = 1500;
+
+export function createPawEffect(): TypingEffectInstance {
+  let lastAt = -Infinity;
+  let leftNext = true;
+  let lastLineTop: number | null = null;
+
+  return {
+    onInsert: (textarea, insert) => {
+      if (!insert.wordEnd) return;
+      const now = Date.now();
+      if (now - lastAt < PAW_MIN_GAP_MS) return;
+      const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+      if (!caret) return;
+      if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
+        leftNext = true;
+      }
+      lastAt = now;
+      lastLineTop = caret.top;
+      const left = leftNext;
+      const placed = placeItem(
+        textarea.ownerDocument,
+        'paw',
+        caret.x - PAW_BACK_PX,
+        caret.top + caret.lineHeight - 1 + (left ? -PAW_STAGGER_PX : PAW_STAGGER_PX),
+        { '--fx-tilt': `${left ? -PAW_TILT_DEG : PAW_TILT_DEG}deg` },
+      );
+      // 层满了没落下去：下一个还是这只爪。
+      if (placed) leftNext = !left;
+    },
+    dispose: () => {
+      lastAt = -Infinity;
+      leftNext = true;
+      lastLineTop = null;
+    },
+  };
+}
+
+// ── 音符 ─────────────────────────────────────────────────────────
+// 只有画面、不出声：打一个字，光标上方飘起一个音符，飘多高由这个字定（同一句话每次飘出来的「旋律」一样），
+// 左右轻轻晃着淡掉。打完一个词那一个是连着的两个八分音符（♫）；打完一句，三个音符一个接一个往上走，像一句旋律收了个尾。
+// 晴窗：蓝到粉的音符慢慢漫上去；星辉：金色的音符一下点亮（过曝）再飘起、余辉收掉。
+// 粘贴、输入法上屏一次出几个字，最多飘 NOTES_PER_INSERT_MAX 个，一个接一个错开。
+// 连着很快地打时至少隔 NOTES_MIN_GAP_MS 才飘一个，不挤成一团（打完一句的那一串不受限）。组字中、删字、换行不飘。
+export const NOTES_MIN_GAP_MS = 70;
+export const NOTES_PER_INSERT_MAX = 3;
+// 一次飘好几个时，相邻两个错开多久、横着错开多远。
+const NOTES_STAGGER_MS = 90;
+const NOTES_STAGGER_PX = 6;
+// 音符飘多高：最低 NOTES_RISE_BASE_PX，按「音高」每级再高 NOTES_RISE_STEP_PX，一共 NOTES_PITCHES 级。
+const NOTES_RISE_BASE_PX = 14;
+const NOTES_RISE_STEP_PX = 4;
+const NOTES_PITCHES = 5;
+export type NoteGlyph = 'quarter' | 'eighth' | 'beamed';
+
+/** 这个字的「音高」（0 起）：只看字本身，所以同一句话每次飘出来一样。 */
+export function notePitch(char: string | undefined): number {
+  const code = char ? char.codePointAt(0) ?? 0 : 0;
+  return code % NOTES_PITCHES;
+}
+
+export function createNotesEffect(): TypingEffectInstance {
+  let lastAt = -Infinity;
+
+  const float = (
+    doc: Document,
+    caret: CaretBox,
+    glyph: NoteGlyph,
+    pitch: number,
+    order: number,
+    sway: number,
+  ) => placeItem(doc, 'note', caret.x + 4 + order * NOTES_STAGGER_PX, caret.top + 2, {
+    '--fx-glyph': `var(--fx-note-${glyph})`,
+    '--fx-rise': `${NOTES_RISE_BASE_PX + pitch * NOTES_RISE_STEP_PX}px`,
+    '--fx-dx': `${sway.toFixed(1)}px`,
+    '--fx-delay': `${order * NOTES_STAGGER_MS}ms`,
+  });
+
+  return {
+    onInsert: (textarea, insert) => {
+      const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+      if (!caret) return;
+      const doc = textarea.ownerDocument;
+      const now = Date.now();
+      if (insert.sentenceEnd) {
+        // 一句收尾：三个音符一级比一级高，最后一个是连着的两个。
+        lastAt = now;
+        float(doc, caret, 'eighth', 1, 0, -4);
+        float(doc, caret, 'eighth', 3, 1, 0);
+        float(doc, caret, 'beamed', NOTES_PITCHES - 1, 2, 4);
+        return;
+      }
+      if (now - lastAt < NOTES_MIN_GAP_MS) return;
+      lastAt = now;
+      const chars = Array.from(insert.text ?? '');
+      const total = Math.min(NOTES_PER_INSERT_MAX, Math.max(1, insert.length));
+      // 一次进来好几个字：取最后几个字各飘一个。
+      const tail = chars.slice(-total);
+      for (let order = 0; order < total; order += 1) {
+        const char = tail[order];
+        const pitch = notePitch(char);
+        const last = order === total - 1;
+        const glyph: NoteGlyph = last && insert.wordEnd ? 'beamed' : (pitch % 2 === 0 ? 'eighth' : 'quarter');
+        // 往哪边晃也跟着音高走，再加一点随机，不排成一条直线。
+        const sway = (pitch - (NOTES_PITCHES - 1) / 2) * 2 + (Math.random() * 4 - 2);
+        float(doc, caret, glyph, pitch, order, sway);
+      }
+    },
+    dispose: () => {
+      lastAt = -Infinity;
+    },
+  };
+}
+
 const EFFECTS: Record<TypingEffectStyle, () => TypingEffectInstance> = {
   'glow-line': createGlowLineEffect,
   starburst: createStarburstEffect,
   combo: createComboEffect,
+  paw: createPawEffect,
+  notes: createNotesEffect,
 };
 
 export function createTypingEffect(style: TypingEffectStyle): TypingEffectInstance {

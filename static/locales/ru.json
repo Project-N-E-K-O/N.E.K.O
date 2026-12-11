@@ -8795,6 +8795,8 @@
                 "typingEffectGlowLine": "Световая линия",
                 "typingEffectStarburst": "Звёздная вспышка",
                 "typingEffectCombo": "Комбо",
+                "typingEffectPaw": "Лапки",
+                "typingEffectNotes": "Ноты",
                 "language": "Язык интерфейса",
                 "languageHint": "Она тоже начнёт говорить на этом языке"
             },

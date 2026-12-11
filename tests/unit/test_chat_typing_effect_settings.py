@@ -47,7 +47,7 @@ def test_backend_validation_keeps_only_known_values() -> None:
     validate = preferences._validate_conversation_settings
     for style in CHAT_TYPING_EFFECT_STYLES:
         assert validate({"chatTypingEffectStyle": style}) == {"chatTypingEffectStyle": style}
-    for bad in ("paw", "", True, 1, None):
+    for bad in ("sparkle-rain", "", True, 1, None):
         assert validate({"chatTypingEffectStyle": bad}) == {}
     assert validate({"chatTypingEffectEnabled": True}) == {"chatTypingEffectEnabled": True}
     assert validate({"chatTypingEffectEnabled": "true"}) == {}

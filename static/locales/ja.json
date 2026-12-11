@@ -8795,6 +8795,8 @@
                 "typingEffectGlowLine": "光のライン",
                 "typingEffectStarburst": "星のきらめき",
                 "typingEffectCombo": "コンボ",
+                "typingEffectPaw": "肉球",
+                "typingEffectNotes": "音符",
                 "language": "表示言語",
                 "languageHint": "変更すると、彼女が話す言語も切り替わります"
             },

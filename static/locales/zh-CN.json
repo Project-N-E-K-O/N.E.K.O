@@ -8795,6 +8795,8 @@
                 "typingEffectGlowLine": "字光",
                 "typingEffectStarburst": "星芒",
                 "typingEffectCombo": "连击",
+                "typingEffectPaw": "猫爪",
+                "typingEffectNotes": "音符",
                 "language": "界面语言",
                 "languageHint": "换了以后，她说话的语言也跟着换"
             },

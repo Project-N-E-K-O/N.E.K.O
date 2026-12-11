@@ -630,7 +630,7 @@
     // 桌面端的完整聊天窗在独立的存储分区里，只有这条（服务端 + WebSocket 广播）够得着它。
     // 样式名单与 typingEffect.ts 的 TYPING_EFFECT_STYLES、utils/conversation_settings_constants.py 的
     // CHAT_TYPING_EFFECT_STYLES 一致，第一项是默认。
-    const _CHAT_TYPING_EFFECT_STYLES = ['glow-line', 'starburst', 'combo'];
+    const _CHAT_TYPING_EFFECT_STYLES = ['glow-line', 'starburst', 'combo', 'paw', 'notes'];
     const _CHAT_TYPING_EFFECT_CHANGED_EVENT = 'neko-chat-typing-effect-changed';
     // 只影响画面、不该让主动搭话重新排时间的共享键
     const _NON_SCHEDULING_SHARED_KEYS = [

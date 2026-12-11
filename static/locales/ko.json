@@ -8795,6 +8795,8 @@
                 "typingEffectGlowLine": "빛줄기",
                 "typingEffectStarburst": "별빛",
                 "typingEffectCombo": "콤보",
+                "typingEffectPaw": "고양이 발자국",
+                "typingEffectNotes": "음표",
                 "language": "인터페이스 언어",
                 "languageHint": "바꾸면 그녀가 말하는 언어도 함께 바뀌어요"
             },

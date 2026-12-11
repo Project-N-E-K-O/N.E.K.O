@@ -1824,7 +1824,9 @@
     const TYPING_EFFECT_STYLES = [
         { value: 'glow-line', labelKey: 'avatarMenu.settings.appearance.typingEffectGlowLine', label: '字光' },
         { value: 'starburst', labelKey: 'avatarMenu.settings.appearance.typingEffectStarburst', label: '星芒' },
-        { value: 'combo', labelKey: 'avatarMenu.settings.appearance.typingEffectCombo', label: '连击' }
+        { value: 'combo', labelKey: 'avatarMenu.settings.appearance.typingEffectCombo', label: '连击' },
+        { value: 'paw', labelKey: 'avatarMenu.settings.appearance.typingEffectPaw', label: '猫爪' },
+        { value: 'notes', labelKey: 'avatarMenu.settings.appearance.typingEffectNotes', label: '音符' }
     ];
 
     // 一行开关；样式不止一种时，下面再跟一行「特效样式」，开关关着时变淡、选不了。

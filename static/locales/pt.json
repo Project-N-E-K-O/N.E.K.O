@@ -8795,6 +8795,8 @@
                 "typingEffectGlowLine": "Linha de luz",
                 "typingEffectStarburst": "Brilho estelar",
                 "typingEffectCombo": "Combo",
+                "typingEffectPaw": "Patinhas",
+                "typingEffectNotes": "Notas",
                 "language": "Idioma da interface",
                 "languageHint": "Ela também passa a falar nesse idioma"
             },

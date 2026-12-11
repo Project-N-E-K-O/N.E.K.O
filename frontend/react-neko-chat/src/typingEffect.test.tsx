@@ -11,6 +11,9 @@ import {
   GLOW_TIP_MIN_GAP_MS,
   GLOW_TRAIL_IDLE_MS,
   GLOW_TRAIL_MAX_PX,
+  NOTES_MIN_GAP_MS,
+  NOTES_PER_INSERT_MAX,
+  PAW_MIN_GAP_MS,
   STARBURST_IDLE_MS,
   TYPING_EFFECT_CHANGED_EVENT,
   TYPING_EFFECT_ITEM_CLASS,
@@ -22,10 +25,13 @@ import {
   comboTier,
   createComboEffect,
   createGlowLineEffect,
+  createNotesEffect,
+  createPawEffect,
   createStarburstEffect,
   endsSentence,
   findSentenceStart,
   isSentenceEndInsert,
+  notePitch,
   notifyTypingEffectSend,
   readTypingEffectEnabled,
   readTypingEffectStyle,
@@ -139,7 +145,7 @@ describe('typing effect settings', () => {
 
   it('falls back to the default style for missing or unknown values', () => {
     expect(readTypingEffectStyle()).toBe(DEFAULT_TYPING_EFFECT_STYLE);
-    setSetting(TYPING_EFFECT_STYLE_SETTING, 'paw');
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'sparkle-rain');
     expect(readTypingEffectStyle()).toBe(DEFAULT_TYPING_EFFECT_STYLE);
     setSetting(TYPING_EFFECT_STYLE_SETTING, 'starburst');
     expect(readTypingEffectStyle()).toBe('starburst');
@@ -861,6 +867,207 @@ describe('combo', () => {
     fillLayer();
     giveSize(hidden);
     for (let i = 0; i < 10; i += 1) effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: false });
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
+    effect.dispose();
+    hidden.remove();
+  });
+});
+
+// 按 style 挂好聊天栏：typeChar 逐字打（光标在末尾），ime 组字后上屏。
+function setupStyle(style: string) {
+  setSetting(TYPING_EFFECT_ENABLED_SETTING, true);
+  setSetting(TYPING_EFFECT_STYLE_SETTING, style);
+  const utils = render(<Harness />);
+  const input = utils.getByTestId('input') as HTMLTextAreaElement;
+  giveSize(input);
+  const typeChar = (ch: string, inputType = 'insertText') => {
+    input.value += ch;
+    input.selectionStart = input.selectionEnd = input.value.length;
+    typeInto(input, inputType, ch);
+  };
+  const ime = (text: string) => {
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: 'ni' }));
+    typeInto(input, 'insertCompositionText', 'ni', true);
+    input.value += text;
+    input.selectionStart = input.selectionEnd = input.value.length;
+    fire(input, new CompositionEvent('compositionend', { bubbles: true, data: text }));
+  };
+  return { ...utils, input, typeChar, ime };
+}
+
+const items = (variant: string) => Array.from(document.querySelectorAll<HTMLElement>(`.${TYPING_EFFECT_ITEM_CLASS}--${variant}`));
+const prop = (element: HTMLElement | undefined, name: string) => element?.style.getPropertyValue(name) ?? '';
+
+describe('paw prints', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('drops a paw at the end of a word or an IME commit, not after every letter', () => {
+    useFakeTimers();
+    const { typeChar, ime } = setupStyle('paw');
+    typeChar('h');
+    typeChar('i');
+    expect(count('paw')).toBe(0);
+    typeChar(' ');
+    expect(count('paw')).toBe(1);
+    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    ime('你好');
+    expect(count('paw')).toBe(2);
+  });
+
+  it('alternates left and right paws along the line', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
+    typeChar('a');
+    typeChar(' ');
+    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    typeChar('b');
+    typeChar(',');
+    const [first, second] = items('paw');
+    expect(prop(first, '--fx-tilt')).toBe('-12deg');
+    expect(prop(second, '--fx-tilt')).toBe('12deg');
+    // 左右爪一只偏上、一只偏下，后一只在前一只右边。
+    expect(px(first, '--fx-y')).toBeLessThan(px(second, '--fx-y'));
+    expect(px(second, '--fx-x')).toBeGreaterThan(px(first, '--fx-x'));
+  });
+
+  it('does not stack paws when space is held down', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
+    typeChar(' ');
+    typeChar(' ');
+    typeChar(' ');
+    expect(count('paw')).toBe(1);
+    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    typeChar(' ');
+    expect(count('paw')).toBe(2);
+  });
+
+  it('drops nothing while composing, deleting or breaking a line', () => {
+    const { input, typeChar } = setupStyle('paw');
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    typeInto(input, 'insertCompositionText', 'n', true);
+    fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: 'n' }));
+    typeInto(input, 'deleteContentBackward', null);
+    typeChar('\n', 'insertLineBreak');
+    expect(count('paw')).toBe(0);
+  });
+
+  it('keeps the paw until its own animation ends, not its glow ring', () => {
+    const { typeChar } = setupStyle('paw');
+    typeChar(' ');
+    const [paw] = items('paw');
+    const ringEnd = new Event('animationend') as AnimationEvent;
+    Object.defineProperty(ringEnd, 'pseudoElement', { value: '::after' });
+    paw.dispatchEvent(ringEnd);
+    expect(paw.isConnected).toBe(true);
+    paw.dispatchEvent(new Event('animationend'));
+    expect(paw.isConnected).toBe(false);
+  });
+
+  it('respects the shared item cap and draws nothing for a hidden input', () => {
+    const hidden = document.createElement('textarea');
+    document.body.appendChild(hidden);
+    const effect = createPawEffect();
+    effect.onInsert(hidden, { length: 1, wordEnd: true, sentenceEnd: false });
+    expect(document.querySelector(`.${TYPING_EFFECT_LAYER_CLASS}`)).toBeNull();
+    fillLayer();
+    giveSize(hidden);
+    effect.onInsert(hidden, { length: 1, wordEnd: true, sentenceEnd: false });
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
+    effect.dispose();
+    hidden.remove();
+  });
+});
+
+describe('music notes', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('floats one note per character, at most one per short gap', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('notes');
+    typeChar('a');
+    expect(count('note')).toBe(1);
+    typeChar('b');
+    expect(count('note')).toBe(1);
+    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
+    typeChar('c');
+    expect(count('note')).toBe(2);
+  });
+
+  it('rises by the pitch of the typed character, the same every time', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('notes');
+    typeChar('a');
+    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
+    typeChar('b');
+    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
+    typeChar('a');
+    const [first, second, third] = items('note');
+    expect(notePitch('a')).not.toBe(notePitch('b'));
+    expect(prop(first, '--fx-rise')).toBe(prop(third, '--fx-rise'));
+    expect(prop(first, '--fx-rise')).not.toBe(prop(second, '--fx-rise'));
+  });
+
+  it('ends a word with a beamed pair of notes', () => {
+    const { typeChar } = setupStyle('notes');
+    typeChar(' ');
+    expect(prop(items('note')[0], '--fx-glyph')).toContain('beamed');
+  });
+
+  it('plays a rising three-note phrase at the end of a sentence, even right after a note', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('notes');
+    typeChar('好');
+    typeChar('。');
+    const phrase = items('note').slice(1);
+    expect(phrase).toHaveLength(3);
+    expect(phrase.map((note) => prop(note, '--fx-delay'))).toEqual(['0ms', '90ms', '180ms']);
+    const rises = phrase.map((note) => px(note, '--fx-rise'));
+    expect(rises[0]).toBeLessThan(rises[1]);
+    expect(rises[1]).toBeLessThan(rises[2]);
+    expect(prop(phrase[2], '--fx-glyph')).toContain('beamed');
+  });
+
+  it('floats a few staggered notes for an IME commit or a paste, not one per character', () => {
+    useFakeTimers();
+    const { input, ime } = setupStyle('notes');
+    ime('你好世界');
+    const committed = items('note');
+    expect(committed).toHaveLength(NOTES_PER_INSERT_MAX);
+    expect(committed.map((note) => prop(note, '--fx-delay'))).toEqual(['0ms', '90ms', '180ms']);
+    expect(prop(committed[NOTES_PER_INSERT_MAX - 1], '--fx-glyph')).toContain('beamed');
+
+    vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
+    input.value += 'hello world';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    typeInto(input, 'insertFromPaste', 'hello world');
+    expect(count('note')).toBe(NOTES_PER_INSERT_MAX * 2);
+  });
+
+  it('floats nothing while composing, deleting or breaking a line', () => {
+    const { input, typeChar } = setupStyle('notes');
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    typeInto(input, 'insertCompositionText', 'n', true);
+    fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: 'n' }));
+    typeInto(input, 'deleteContentBackward', null);
+    typeChar('\n', 'insertLineBreak');
+    expect(count('note')).toBe(0);
+  });
+
+  it('respects the shared item cap and draws nothing for a hidden input', () => {
+    const hidden = document.createElement('textarea');
+    document.body.appendChild(hidden);
+    const effect = createNotesEffect();
+    effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: true });
+    expect(document.querySelector(`.${TYPING_EFFECT_LAYER_CLASS}`)).toBeNull();
+    fillLayer();
+    giveSize(hidden);
+    effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: true });
     expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
     effect.dispose();
     hidden.remove();

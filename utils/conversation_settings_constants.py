@@ -61,7 +61,7 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
 })
 # Accepted values for ``chatTypingEffectStyle``; the first frontend default is "glow-line".
 # Must match TYPING_EFFECT_STYLES in frontend/react-neko-chat/src/typingEffect.ts.
-CHAT_TYPING_EFFECT_STYLES = frozenset({"glow-line", "starburst", "combo"})
+CHAT_TYPING_EFFECT_STYLES = frozenset({"glow-line", "starburst", "combo", "paw", "notes"})
 # Accepted values for ``independentAsrProviderPreference``. "auto" follows the
 # Core route; every other value must be a user-selectable provider key in
 # main_logic/asr_client/_registry_meta.py (kept in sync by a unit test, since
