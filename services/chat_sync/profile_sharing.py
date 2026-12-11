@@ -2,6 +2,7 @@
 from services.chat_sync.recent_protocol import canonical
 
 from memory.user_profile import character_profile_sharing_preference
+from utils.asyncio_retirement import await_retirement
 from utils.character_memory import character_config_mutation_lock
 from utils.config_manager.reserved_schema import get_character_uid, get_reserved, set_reserved
 
@@ -66,7 +67,7 @@ async def sync_profile_sharing(config, binding, request, commit):
             staged = {**(receipt if same_domain else {}), 'owner': owner, 'uid': uid, 'pendingWrite': desired}
             if receipt != staged:
                 set_reserved(role, 'profile_sharing_receipt', staged)
-                await commit(config.save_characters, characters)
+                await await_retirement(commit(config.save_characters, characters))
                 original = desired, staged
                 receipt = staged
         data = canonical({'baseRevision': head['revision'], 'enabled': desired})
@@ -84,4 +85,4 @@ async def sync_profile_sharing(config, binding, request, commit):
         if current == original:
             set_reserved(role, 'share_user_profile', head['enabled'])
         set_reserved(role, 'profile_sharing_receipt', latest)
-        await commit(config.save_characters, characters)
+        await await_retirement(commit(config.save_characters, characters))

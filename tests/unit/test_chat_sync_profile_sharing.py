@@ -121,3 +121,94 @@ async def test_inflight_enable_preserves_newer_opt_out(lost_response):
     await sync()
     assert not is_character_profile_shared(data, 'Cat')
     assert not head['enabled'] and head['revision'] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('staging', [True, False], ids=['pending-write', 'acknowledgement'])
+async def test_cancelled_consent_save_cannot_overwrite_a_queued_opt_out(tmp_path, staging):
+    import asyncio
+    import threading
+    from utils.character_memory import character_config_mutation_lock
+
+    uid = 'a' * 32
+    reserved = {'character_uid': uid, 'share_user_profile': True}
+    if staging:
+        reserved['profile_sharing_receipt'] = {'uid': uid, 'owner': 'owner', 'enabled': False, 'revision': 1}
+    path = tmp_path / 'characters.json'
+    path.write_text(json.dumps({'猫娘': {'Cat': {'_reserved': reserved}}}))
+    loop = asyncio.get_running_loop()
+    started, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    requests = []
+
+    class Config:
+        async def aload_characters(self):
+            return json.loads(path.read_text())
+
+        def save_characters(self, characters):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            path.write_text(json.dumps(characters))
+            loop.call_soon_threadsafe(finished.set)
+
+    async def request(method, route, body):
+        requests.append(method)
+        return dict(ownerId='owner', characterSyncId=uid, revision=1, enabled=not staging)
+
+    async def opt_out():
+        async with character_config_mutation_lock:
+            characters = json.loads(path.read_text())
+            characters['猫娘']['Cat']['_reserved']['share_user_profile'] = False
+            path.write_text(json.dumps(characters))
+
+    poll = asyncio.create_task(sync_profile_sharing(
+        Config(), {'owner_id': 'owner', 'character_uid': uid}, request, asyncio.to_thread))
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        poll.cancel()
+        await asyncio.sleep(0)
+        edit = asyncio.create_task(opt_out())
+        poll.cancel()
+        await asyncio.sleep(0)
+        edit_completed_during_save = edit.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await poll
+    await edit
+    await asyncio.wait_for(finished.wait(), 5)
+    assert not json.loads(path.read_text())['猫娘']['Cat']['_reserved']['share_user_profile']
+    assert not edit_completed_during_save
+    assert requests == ['GET']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('blocked_method', ['GET', 'PUT'])
+async def test_cancelled_sharing_request_keeps_only_the_already_staged_intent(blocked_method):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    uid = 'a' * 32
+    receipt = {'uid': uid, 'owner': 'owner', 'enabled': False, 'revision': 1}
+    data = {'猫娘': {'Cat': {'_reserved': {'character_uid': uid, 'share_user_profile': True,
+                                      'profile_sharing_receipt': receipt}}}}
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: copy.deepcopy(data)),
+                             save_characters=data.update)
+    waiting = asyncio.Event()
+
+    async def request(method, route, body):
+        if method == blocked_method:
+            waiting.set()
+            await asyncio.Future()
+        return dict(ownerId='owner', characterSyncId=uid, revision=1, enabled=False)
+
+    poll = asyncio.create_task(sync_profile_sharing(config, {'owner_id': 'owner', 'character_uid': uid},
+                                                    request, asyncio.to_thread))
+    await asyncio.wait_for(waiting.wait(), 5)
+    poll.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await poll
+    expected = {**receipt, 'pendingWrite': True} if blocked_method == 'PUT' else receipt
+    assert data['猫娘']['Cat']['_reserved']['profile_sharing_receipt'] == expected
+    assert not is_character_profile_shared(data, 'Cat')
