@@ -443,6 +443,8 @@ for (const [width, locale] of [[1440, 'zh-CN'], [1280, 'zh-CN'], [1280, 'en-US']
     // 当前那个下面的线压在栏的底边上
     const ink = (await page.locator('.plugin-bar .section-tabs__ink').boundingBox())!
     expect(Math.abs(ink.y + ink.height - (bar.y + bar.height)), '线没落在栏的底边上').toBeLessThanOrEqual(1)
+    const word = (await page.locator('.plugin-bar [role="tab"][aria-selected="true"] > span').first().boundingBox())!
+    expect([Math.abs(ink.x - word.x), Math.abs(ink.width - word.width)].every((by) => by <= 1), '线和字不一样宽').toBe(true)
 
     // 栏上没有的，「更多」里有
     await page.getByTestId('plugin-detail-more').click()
@@ -476,6 +478,8 @@ for (const width of [1280, 560, 375]) {
     expect(tip, '小尖角没指着状态').toBeLessThan(chip.x + chip.width)
     await page.keyboard.press('Tab')
     await expect(card.getByRole('switch')).toBeFocused()
+    // 键盘停在开关上时，读屏念得出它是管什么的
+    await expect(card.getByRole('switch')).toHaveAccessibleName(await card.locator('.use-card__row > span').innerText())
     await page.keyboard.press('Escape')
     await expect(card).toHaveCount(0)
     await expect(state).toBeFocused()

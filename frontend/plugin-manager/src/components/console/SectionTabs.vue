@@ -76,8 +76,10 @@ function placeInk(instant: boolean) {
   line.classList.toggle('is-off', !now)
   if (!now) return
   if (instant) line.classList.add('is-instant')
-  line.style.width = `${Math.max(0, now.offsetWidth - 24)}px`
-  line.style.transform = `translateX(${now.offsetLeft + 12}px)`
+  // As wide as its word, whatever room there is around it.
+  const inset = parseFloat(getComputedStyle(now).paddingLeft) || 0
+  line.style.width = `${Math.max(0, now.offsetWidth - inset * 2)}px`
+  line.style.transform = `translateX(${now.offsetLeft + inset}px)`
   if (instant) {
     void line.offsetWidth
     line.classList.remove('is-instant')

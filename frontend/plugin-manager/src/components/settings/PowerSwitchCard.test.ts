@@ -103,7 +103,11 @@ describe('the switch for all of NekoPower, in the settings', () => {
     await card()
     byTest('power-card-sleep')!.click()
     await flush()
+    powerWarning.value = 'It did not take.'
+    await flush()
     expect(byTest('power-card-warning')?.textContent).toBe('It did not take.')
+    // Said once: on the card while that is there.
+    expect(byTest('settings-power-warning')).toBeNull()
     expect(on()).toBe('true')
     byTest('power-card-sleep')!.click()
     await noCard()

@@ -7,9 +7,9 @@
       <router-link v-if="diagnoseTo" class="use-card__link" :to="diagnoseTo" data-testid="detail-diagnose">{{ w('installed.diagnose') }}</router-link>
     </p>
     <div class="use-card__row">
-      <span :id="rowId">{{ d('use.row') }}</span>
+      <span>{{ d('use.row') }}</span>
       <!-- Not disabled while it is at it: the keyboard would lose its place on it. -->
-      <el-switch :model-value="used" :aria-labelledby="rowId" :class="{ 'is-busy': busy }" :aria-busy="busy" data-testid="plugin-detail-switch" @update:model-value="flip($event === true)" />
+      <el-switch :model-value="used" :aria-label="d('use.row')" :class="{ 'is-busy': busy }" :aria-busy="busy" data-testid="plugin-detail-switch" @update:model-value="flip($event === true)" />
     </div>
     <p class="use-card__then">{{ d(`use.${then}`) }}</p>
   </PopCard>
@@ -40,7 +40,6 @@ const emit = defineEmits<{ flip: [on: boolean]; close: [back: boolean] }>()
 const { w } = usePluginConsoleWords()
 const { d } = usePluginDetailWords()
 const titleId = useId()
-const rowId = useId()
 
 /** What pressing it does. One in use that does not run (it fell over, or was stopped from its menu) has nothing to stop. */
 const then = computed(() => (props.once ? (props.used ? 'thenOffOnce' : 'thenOnOnce') : !props.used ? 'thenOn' : props.running ? 'thenOff' : 'thenOffIdle'))

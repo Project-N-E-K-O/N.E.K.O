@@ -54,7 +54,7 @@
         data-testid="plugin-detail-sides"
         @update:model-value="emit('update:side', $event as PluginSide)"
       />
-      <div ref="end" class="plugin-bar__end" data-yui-guide-id="plugin-detail-actions">
+      <div ref="end" class="plugin-bar__end">
         <!-- Only the panel is enlarged. On the details it is not seen but keeps its place: nothing on the bar moves. -->
         <button v-if="sides.length && !folds.enlarge" type="button" class="plugin-bar__enlarge" :class="{ 'is-off': side !== 'panel' }" :title="t('plugins.ui.focusHint')" data-testid="focus-enter" @click="emit('enlarge')">
           <ConsoleIcon name="expand" class="plugin-bar__icon" />

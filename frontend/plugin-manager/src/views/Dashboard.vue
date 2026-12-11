@@ -719,7 +719,8 @@ function handleStartTutorial() {
       durationMs: 2400,
     },
     {
-      targetId: 'plugin-detail-actions',
+      // Both ends of the bar: the state beside the name, and what is at the top right.
+      targetId: 'plugin-detail-header',
       title: t('yuiTutorial.steps.pluginDetailActions.title'),
       body: t('yuiTutorial.steps.pluginDetailActions.body'),
       allowMissing: true,

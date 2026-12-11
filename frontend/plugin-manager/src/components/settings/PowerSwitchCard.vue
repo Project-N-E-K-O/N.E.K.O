@@ -1,7 +1,7 @@
 <template>
   <SettingCard :id="cardElementId('power')" class="power-switch-card" :class="{ 'is-asking': asking }" :title="w('power.title')">
     <SettingRow :name="w('power.name')" :hint="w('power.hint')">
-      <template v-if="powerWarning" #below>
+      <template v-if="powerWarning && !asking" #below>
         <p class="warn" role="status" data-testid="settings-power-warning">{{ powerWarning }}</p>
       </template>
       <!-- The same switch as the star in the titlebar: either shows where the other put it. -->
