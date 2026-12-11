@@ -106,6 +106,11 @@ const messages: RuntimeSchedulerMessages = {
     trustOverrideTitle: '確認覆寫信任隔離限制？',
     trustOverrideConfirm: '外掛「{name}」未通過自動合租信任准入（{reasons}）。將其編入共享池「{pool}」後將與同池其他外掛共享行程記憶體空間，確定繼續嗎？',
     trustOverrideProceed: '確認編入共享池',
+    crossTierBadge: '跨信任層級',
+    crossTierHint: '將從預設池「{defaultPool}」跨級遷入「{pool}」',
+    crossTierPoolOption: '{pool}（跨信任層級）',
+    crossTierTitle: '確認跨信任層級編入共享池？',
+    crossTierConfirm: '外掛「{name}」預設歸屬共享池「{defaultPool}」。將其編入「{pool}」後將與不同信任層級的外掛共享行程記憶體空間，確定繼續嗎？',
     saved: '已更新 {name} 的排程策略',
     demotionCleared: '已清除 {name} 的隔離標記',
     modes: {
@@ -148,6 +153,7 @@ const messages: RuntimeSchedulerMessages = {
   },
   advisory: {
     empty: '目前沒有待處理的最佳化建議',
+    loadFailed: '暫時無法讀取最佳化建議',
     savings: '預計省約 {mb} MB',
     dismiss: '先不管',
     restore: '恢復提示',

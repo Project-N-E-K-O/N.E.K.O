@@ -106,6 +106,11 @@ const messages: RuntimeSchedulerMessages = {
     trustOverrideTitle: '신뢰 격리 제한을 재정의할까요?',
     trustOverrideConfirm: '"{name}"은(는) 자동 공유 신뢰 조건을 충족하지 않습니다({reasons}). 공유 풀 "{pool}"에 배치하면 같은 풀의 다른 플러그인과 프로세스 메모리를 공유합니다. 계속할까요?',
     trustOverrideProceed: '공유 풀로 이동',
+    crossTierBadge: '신뢰 계층 교차',
+    crossTierHint: '기본 풀 "{defaultPool}"에서 다른 신뢰 계층 풀 "{pool}"로 이동합니다',
+    crossTierPoolOption: '{pool} (신뢰 계층 교차)',
+    crossTierTitle: '다른 신뢰 계층 풀로 이동할까요?',
+    crossTierConfirm: '"{name}"의 기본 풀은 "{defaultPool}"입니다. "{pool}"로 이동하면 다른 신뢰 계층의 플러그인과 프로세스 메모리를 공유합니다. 계속할까요?',
     saved: '{name} 배치를 저장했습니다',
     demotionCleared: '{name} 격리 표시를 해제했습니다',
     modes: {
@@ -148,6 +153,7 @@ const messages: RuntimeSchedulerMessages = {
   },
   advisory: {
     empty: '현재 처리할 최적화 제안이 없습니다',
+    loadFailed: '런타임 제안을 불러오지 못했습니다',
     savings: '약 {mb} MB 절약',
     dismiss: '무시',
     restore: '복원',

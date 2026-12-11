@@ -20,6 +20,19 @@ from plugin.server.infrastructure.tenant_policy import UNSET_FIELD, TenantPolicy
 from plugin.server.routes import runtime_scheduler as runtime_routes
 
 
+@pytest.fixture(autouse=True)
+def _isolate_advisor_global_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate global autostart approval and consent stores from other xdist tests."""
+    monkeypatch.setattr(
+        "plugin.server.infrastructure.autostart_approvals.get_autostart_pending_snapshot_status",
+        lambda: (frozenset(), True),
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.runtime.lazy_activation_service._get_denied_plugin_ids",
+        lambda _ids: frozenset(),
+    )
+
+
 def _write_plugin(
     root: Path,
     plugin_id: str,
@@ -969,11 +982,6 @@ async def test_advisor_version_filtered_demotions_evidence_threads_and_apply_res
         lifecycle_service=lifecycle,  # type: ignore[arg-type]
     )
 
-    monkeypatch.setattr(
-        "plugin.server.application.runtime.lazy_activation_service.detect_standby_blocking_capabilities",
-        lambda pid, _meta: ("unknown_input_schema",) if pid == "schema_gap" else (),
-    )
-
     with state.acquire_plugins_write_lock():
         saved = {
             pid: state.plugins.get(pid)
@@ -1027,7 +1035,8 @@ async def test_advisor_version_filtered_demotions_evidence_threads_and_apply_res
         )
         assert leak_adv["params"]["leaked_threads_count"] == 3
 
-        # 3) unknown_input_schema blocks USER_ENABLE_ON_DEMAND but still allows DEV_CANDIDATE_ON_DEMAND.
+        # 3) Missing input_schema (real helpers, no monkeypatch) blocks USER_ENABLE_ON_DEMAND
+        #    while preserving DEV_CANDIDATE_ON_DEMAND; adding a concrete input_schema enables USER_ENABLE_ON_DEMAND.
         assert not any(
             a["plugin_id"] == "schema_gap" and a["code"] == "USER_ENABLE_ON_DEMAND"
             for a in advs
@@ -1035,6 +1044,30 @@ async def test_advisor_version_filtered_demotions_evidence_threads_and_apply_res
         assert any(
             a["plugin_id"] == "schema_gap" and a["code"] == "DEV_CANDIDATE_ON_DEMAND"
             for a in advs
+        )
+        with state.acquire_plugins_write_lock():
+            state.plugins["schema_gap"]["entries_preview"] = [
+                {"id": "ping", "input_schema": {"type": "object", "properties": {}}}
+            ]
+        res_with_schema = await service.get_advisories()
+        assert any(
+            a["plugin_id"] == "schema_gap" and a["code"] == "USER_ENABLE_ON_DEMAND"
+            for a in res_with_schema["advisories"]
+        )
+
+        # 3b) Unreadable autostart store suppresses USER_ENABLE_ON_DEMAND.
+        monkeypatch.setattr(
+            "plugin.server.infrastructure.autostart_approvals.get_autostart_pending_snapshot_status",
+            lambda: (frozenset(), False),
+        )
+        res_unreadable = await service.get_advisories()
+        assert not any(
+            a["plugin_id"] == "schema_gap" and a["code"] == "USER_ENABLE_ON_DEMAND"
+            for a in res_unreadable["advisories"]
+        )
+        monkeypatch.setattr(
+            "plugin.server.infrastructure.autostart_approvals.get_autostart_pending_snapshot_status",
+            lambda: (frozenset(), True),
         )
 
         # 4) restart_plugin returning skipped=True preserves existing dismissal.
@@ -1057,6 +1090,249 @@ async def test_advisor_version_filtered_demotions_evidence_threads_and_apply_res
         assert partial_res["success"] is True
         assert partial_res["undismissed"] is False
         assert partial_res["undismiss_error"] == "PLUGIN_OPERATION_BUSY"
+
+        # 6) keep_dedicated adismiss_advisory PluginOperationBusy reports partial success cleanly.
+        async def _busy_dismiss(*_args: Any, **_kwargs: Any) -> str:
+            raise PluginOperationBusy("policy lock busy")
+
+        monkeypatch.setattr(store, "adismiss_advisory", _busy_dismiss)
+        keep_res = await service.apply_advisory(
+            "user:USER_PLUGIN_DEMOTED_THREADS:thread_leaker",
+            action_id="keep_dedicated",
+        )
+        assert keep_res["success"] is True
+        assert keep_res["result"]["dismissed"] is False
+        assert keep_res["result"]["dismiss_error"] == "PLUGIN_OPERATION_BUSY"
+    finally:
+        with state.acquire_plugins_write_lock():
+            for pid, prev in saved.items():
+                if prev is None:
+                    state.plugins.pop(pid, None)
+                else:
+                    state.plugins[pid] = prev
+
+
+@pytest.mark.asyncio
+async def test_advisor_round3_signal_accuracy_and_status_standby_overlay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdir_roommate = _write_plugin(tmp_path, "innocent_roommate")
+    pdir_no_wd = _write_plugin(tmp_path, "dedicated_no_watchdog")
+    pdir_wake = _write_plugin(tmp_path, "scheduled_waker")
+    pdir_timer = _write_plugin(
+        tmp_path,
+        "timer_plugin",
+        py_body=(
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry, timer_interval\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            '    @timer_interval(id="tick", seconds=30)\n'
+            "    async def tick(self):\n"
+            "        return None\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        return {"ok": True}\n'
+        ),
+    )
+    pdir_task = _write_plugin(
+        tmp_path,
+        "create_task_plugin",
+        py_body=(
+            "import asyncio\n"
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            "    def start(self):\n"
+            "        asyncio.create_task(self.ping())\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        return {"ok": True}\n'
+        ),
+    )
+    pdir_future = _write_plugin(
+        tmp_path,
+        "ensure_future_plugin",
+        py_body=(
+            "import asyncio\n"
+            "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+            "@neko_plugin\n"
+            "class DemoPlugin(NekoPluginBase):\n"
+            "    def start(self):\n"
+            "        asyncio.ensure_future(self.ping())\n"
+            '    @plugin_entry(id="ping")\n'
+            "    async def ping(self):\n"
+            '        return {"ok": True}\n'
+        ),
+    )
+    pdir_service = _write_plugin(
+        tmp_path,
+        "svc_plugin",
+        extra_toml="[plugin.service]\nenabled = true\n",
+    )
+    pdir_adapter = tmp_path / "adapter_plugin"
+    pdir_adapter.mkdir(parents=True, exist_ok=True)
+    (pdir_adapter / "plugin.toml").write_text(
+        '[plugin]\nid = "adapter_plugin"\nname = "adapter_plugin"\nversion = "1.0.0"\n'
+        'type = "adapter"\nentry = "plugins.adapter_plugin:DemoPlugin"\n'
+        "[plugin_runtime]\nenabled = true\nauto_start = true\n",
+        encoding="utf-8",
+    )
+    (pdir_adapter / "__init__.py").write_text(
+        "from plugin.sdk.plugin import NekoPluginBase, neko_plugin, plugin_entry\n"
+        "@neko_plugin\nclass DemoPlugin(NekoPluginBase):\n"
+        '    @plugin_entry(id="ping")\n    async def ping(self):\n        return {"ok": True}\n',
+        encoding="utf-8",
+    )
+
+    # Static scanner detects timer_interval, create_task, ensure_future and excludes service/adapter.
+    for bg_dir in (pdir_timer, pdir_task, pdir_future):
+        codes = {a["code"] for a in analyze_plugin_dir_runtime_advisories(bg_dir)}
+        assert "DEV_CANDIDATE_ON_DEMAND" not in codes
+        assert "DEV_IDLE_WAKEUP_HINT" in codes
+
+    assert "DEV_CANDIDATE_ON_DEMAND" not in {
+        a["code"] for a in analyze_plugin_dir_runtime_advisories(pdir_service)
+    }
+    assert "DEV_CANDIDATE_ON_DEMAND" not in {
+        a["code"] for a in analyze_plugin_dir_runtime_advisories(pdir_adapter)
+    }
+
+    store = TenantPolicyStore(path=tmp_path / "host_state.json")
+    overview: dict[str, Any] = {
+        "shared_host_enabled": True,
+        "pools": [],
+        "processes": [],
+        "plugins": [
+            {
+                "plugin_id": "innocent_roommate",
+                "name": "Innocent Roommate",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "shared",
+                "running_pool_id": "market_shared",
+                "eligibility": {"technically_eligible": True, "auto_shared_eligible": True, "findings": []},
+                "user_override": None,
+                "watchdog_profile": {
+                    "blocking_events_count": 0,
+                    "max_blocking_ms": 0.0,
+                    "event_loop_lag_ms_p95": 180.0,
+                    "active_watchers": 0,
+                    "active_tasks": 0,
+                    "spawned_threads": 0,
+                },
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 30.0},
+            },
+            {
+                "plugin_id": "dedicated_no_watchdog",
+                "name": "Dedicated No Watchdog",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "dedicated",
+                "running_pool_id": None,
+                "eligibility": {"technically_eligible": False, "auto_shared_eligible": False, "findings": []},
+                "user_override": None,
+                "watchdog_profile": {},
+                "lazy_activation": {"activation_mode": "always", "idle_seconds": 3600.0},
+            },
+            {
+                "plugin_id": "scheduled_waker",
+                "name": "Scheduled Waker",
+                "version": "1.0.0",
+                "running": True,
+                "running_isolation_mode": "shared",
+                "running_pool_id": "market_shared",
+                "eligibility": {"technically_eligible": True, "auto_shared_eligible": True, "findings": []},
+                "user_override": None,
+                "watchdog_profile": {"active_watchers": 0, "active_tasks": 0, "spawned_threads": 0},
+                "lazy_activation": {
+                    "activation_mode": "on_demand",
+                    "idle_freeze_seconds": 300,
+                    "idle_seconds": 60.0,
+                    "next_wake_at": "2026-12-12T00:00:00+00:00",
+                    "idle_freeze_count": 2,
+                    "last_freeze_veto": {"reason": "busy"},
+                },
+            },
+        ],
+        "watchdog_demotions": {},
+    }
+    scheduler = _FakeScheduler(overview, store)
+    service = RuntimeAdvisorService(
+        scheduler=scheduler,  # type: ignore[arg-type]
+        policy_store=store,
+        lifecycle_service=_FakeLifecycle(),  # type: ignore[arg-type]
+    )
+
+    with state.acquire_plugins_write_lock():
+        saved = {
+            pid: state.plugins.get(pid)
+            for pid in ("innocent_roommate", "dedicated_no_watchdog", "scheduled_waker")
+        }
+        for pid, pdir in (
+            ("innocent_roommate", pdir_roommate),
+            ("dedicated_no_watchdog", pdir_no_wd),
+            ("scheduled_waker", pdir_wake),
+        ):
+            state.plugins[pid] = {
+                "id": pid,
+                "config_path": str(pdir / "plugin.toml"),
+                "entries_preview": [{"id": "ping", "input_schema": {"type": "object", "properties": {}}}],
+                "runtime_enabled": True,
+                "runtime_auto_start": True,
+            }
+    try:
+        res = await service.get_advisories()
+        advs = res["advisories"]
+
+        # Pool-wide lag p95 alone must NOT blame an innocent roommate with 0 per-plugin blocks.
+        assert not any(
+            a["plugin_id"] == "innocent_roommate" and a["code"] == "DEV_SYNC_BLOCKING_IN_ASYNC"
+            for a in advs
+        )
+        # Missing watchdog telemetry must NOT emit USER_ENABLE_ON_DEMAND.
+        assert not any(
+            a["plugin_id"] == "dedicated_no_watchdog" and a["code"] == "USER_ENABLE_ON_DEMAND"
+            for a in advs
+        )
+        # Real telemetry key `next_wake_at` suppresses DEV_IDLE_WAKEUP_HINT.
+        assert not any(
+            a["plugin_id"] == "scheduled_waker" and a["code"] == "DEV_IDLE_WAKEUP_HINT"
+            for a in advs
+        )
+
+        # PluginQueryService.get_plugin_status promotes synthetic stopped -> standby for standby plugins.
+        from plugin.server.application.plugins.query_service import PluginQueryService
+
+        qs = PluginQueryService()
+        monkeypatch.setattr(
+            "plugin.server.application.plugins.query_service.status_manager.get_plugin_status",
+            lambda pid=None: (
+                {"plugin_id": pid, "status": {"status": "stopped"}, "source": "main_process_synthetic"}
+                if pid
+                else {
+                    "scheduled_waker": {
+                        "plugin_id": "scheduled_waker",
+                        "status": {"status": "stopped"},
+                        "source": "main_process_synthetic",
+                    }
+                }
+            ),
+        )
+
+        class _FakeLazy:
+            @staticmethod
+            def is_standby_for_meta(pid: str, *_a: Any, **_kw: Any) -> bool:
+                return pid == "scheduled_waker"
+
+        monkeypatch.setattr(
+            "plugin.server.application.runtime.lazy_activation_service.get_lazy_activation_service",
+            lambda: _FakeLazy(),
+        )
+        all_status = await qs.get_plugin_status(None)
+        assert all_status["plugins"]["scheduled_waker"]["status"]["status"] == "standby"
+        one_status = await qs.get_plugin_status("scheduled_waker")
+        assert one_status["status"]["status"] == "standby"
     finally:
         with state.acquire_plugins_write_lock():
             for pid, prev in saved.items():

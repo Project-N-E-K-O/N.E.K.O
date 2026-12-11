@@ -118,10 +118,19 @@
             >{{ showDismissed ? w('controls.hideDismissed') : w('controls.showDismissed') }}</button>
           </header>
 
-          <p v-if="userAdvisories.length === 0" class="rt-muted" data-testid="user-advisories-empty">
+          <div v-if="advisoriesLoadFailed" class="rt-adv-error" data-testid="user-advisories-error">
+            <span>{{ w('advisory.loadFailed') }}</span>
+            <el-button
+              size="small"
+              :loading="advisoriesLoading"
+              data-testid="user-advisories-retry"
+              @click="retryAdvisories"
+            >{{ w('retry') }}</el-button>
+          </div>
+          <p v-if="!advisoriesLoadFailed && userAdvisories.length === 0" class="rt-muted" data-testid="user-advisories-empty">
             {{ w('advisory.empty') }}
           </p>
-          <ul v-else class="rt-adv-list">
+          <ul v-else-if="userAdvisories.length > 0" class="rt-adv-list">
             <li
               v-for="item in userAdvisories"
               :key="item.id"
@@ -334,6 +343,13 @@
                   >
                     {{ w('assignment.trustRestrictedBadge') }}
                   </span>
+                  <span
+                    v-else-if="draftFor(row).target_mode === 'shared' && isCrossTierPoolOverride(row, draftFor(row).pool_id)"
+                    class="rt-chip rt-chip--warn"
+                    data-testid="cross-tier-pool-badge"
+                  >
+                    {{ w('assignment.crossTierBadge') }}
+                  </span>
                   <span v-if="row.user_override?.lock_assignment" class="rt-chip">
                     {{ w('assignment.lockedBadge') }}
                   </span>
@@ -348,6 +364,18 @@
                       trustBlockedText(row)
                         ? w('assignment.trustBlockedHint', { reasons: trustBlockedText(row) })
                         : w('assignment.trustBlockedHintGeneric')
+                    }}
+                  </span>
+                  <span
+                    v-else-if="draftFor(row).target_mode === 'shared' && isCrossTierPoolOverride(row, draftFor(row).pool_id)"
+                    class="rt-muted"
+                    data-testid="cross-tier-pool-hint"
+                  >
+                    · {{
+                      w('assignment.crossTierHint', {
+                        defaultPool: row.eligibility?.default_pool_id || '',
+                        pool: draftFor(row).pool_id || '',
+                      })
                     }}
                   </span>
                 </p>
@@ -386,7 +414,7 @@
                     v-for="pool in overview.pools"
                     :key="pool.pool_id"
                     :value="pool.pool_id"
-                    :label="pool.pool_id"
+                    :label="isCrossTierPoolOverride(row, pool.pool_id) ? w('assignment.crossTierPoolOption', { pool: pool.pool_id }) : pool.pool_id"
                   />
                 </el-select>
 
@@ -513,9 +541,20 @@
             </div>
           </header>
 
+          <div v-if="advisoriesLoadFailed" class="rt-adv-error" data-testid="dev-advisories-load-error">
+            <span>{{ w('advisory.loadFailed') }}</span>
+            <el-button
+              size="small"
+              :loading="advisoriesLoading"
+              data-testid="dev-advisories-load-retry"
+              @click="retryAdvisories"
+            >{{ w('retry') }}</el-button>
+          </div>
+
           <DeveloperAdvisoryList
+            v-if="!advisoriesLoadFailed || filteredDevAdvisories.length > 0"
             :items="filteredDevAdvisories"
-            :busy-id="busyKey"
+            :busy-id="busyAdvisoryId"
             @dismiss="dismissOne"
             @restore="restoreOne"
           />
@@ -683,6 +722,7 @@ import {
   updateFaultReporting,
   updateRuntimeSettings,
   type AdvisoryAction,
+  type FailedMigration,
   type RuntimeAdvisory,
   type RuntimeAdvisoriesSummary,
   type RuntimeOverviewResponse,
@@ -704,7 +744,7 @@ interface AssignmentDraft {
 
 interface PendingDrainInfo {
   pool_id: string
-  failed_migrations: Record<string, string>
+  failed_migrations: FailedMigration[]
   remaining_plugins: string[]
   pid: number | null
 }
@@ -723,7 +763,16 @@ const overview = ref<RuntimeOverviewResponse | null>(null)
 const advisories = ref<RuntimeAdvisory[]>([])
 const advisorySummary = ref<RuntimeAdvisoriesSummary | null>(null)
 const loading = ref(false)
+const advisoriesLoading = ref(false)
+const advisoriesLoadFailed = ref(false)
 const busyKey = ref<string | null>(null)
+const busyAdvisoryId = computed<string | null>(() => {
+  const key = busyKey.value
+  if (!key) return null
+  if (key.startsWith('dismiss:')) return key.slice('dismiss:'.length)
+  if (key.startsWith('restore:')) return key.slice('restore:'.length)
+  return null
+})
 const showDismissed = ref(false)
 const openedDevRows = reactive(new Set<string>())
 const drafts = reactive<Record<string, AssignmentDraft>>({})
@@ -811,10 +860,12 @@ const drainingPools = computed<PendingDrainInfo[]>(() => {
   for (const proc of overview.value?.processes ?? []) {
     const poolId = (proc.pool_id || '').trim()
     if (!poolId || configuredIds.has(poolId)) continue
-    const prev = pendingDrainByPool[poolId]
+    const prev = Object.prototype.hasOwnProperty.call(pendingDrainByPool, poolId)
+      ? pendingDrainByPool[poolId]
+      : undefined
     byPool.set(poolId, {
       pool_id: poolId,
-      failed_migrations: prev?.failed_migrations ?? {},
+      failed_migrations: prev?.failed_migrations ?? [],
       remaining_plugins:
         prev && prev.remaining_plugins.length > 0 ? prev.remaining_plugins : proc.plugin_ids,
       pid: proc.pid,
@@ -896,6 +947,14 @@ function isAutoSharedEligible(row: RuntimePluginRow): boolean {
   return canShare(row) && !isTrustRestrictedForShared(row)
 }
 
+function isCrossTierPoolOverride(row: RuntimePluginRow, poolId: string | null | undefined): boolean {
+  const selectedPool = (poolId || '').trim()
+  if (!selectedPool) return false
+  const defaultPool = (row.eligibility?.default_pool_id || '').trim()
+  if (!defaultPool) return false
+  return selectedPool !== defaultPool
+}
+
 function hardBlockedText(row: RuntimePluginRow): string {
   const reasons = row.eligibility?.hard_blocked_reasons ?? []
   return reasons.length > 0 ? reasons.join(', ') : ''
@@ -906,10 +965,9 @@ function trustBlockedText(row: RuntimePluginRow): string {
   return reasons.length > 0 ? reasons.join(', ') : ''
 }
 
-function formatFailedMigrations(failed: Record<string, string>): string {
-  const entries = Object.entries(failed)
-  if (entries.length === 0) return ''
-  return entries.map(([pid, reason]) => `${pluginNameOf(pid)}: ${reason}`).join('; ')
+function formatFailedMigrations(failed: FailedMigration[]): string {
+  if (failed.length === 0) return ''
+  return failed.map((item) => `${pluginNameOf(item.plugin_id)}: ${item.error}`).join('; ')
 }
 
 function rowStateKind(row: RuntimePluginRow): StateKind {
@@ -1023,36 +1081,66 @@ function setDevRowOpen(pluginId: string, open: boolean) {
 }
 
 let loadSeq = 0
+let advSeq = 0
 async function loadAll(refreshTelemetry = true, forceDraftIds?: ReadonlySet<string>) {
   const seq = ++loadSeq
+  const myAdvSeq = ++advSeq
   loading.value = true
   try {
-    const [ov, adv] = await Promise.all([
+    const [ovRes, advRes] = await Promise.allSettled([
       getRuntimeOverview(refreshTelemetry),
       getRuntimeAdvisories({ include_dismissed: true, refresh_telemetry: false }),
     ])
     if (seq !== loadSeq) return
-    overview.value = ov
-    advisories.value = Array.isArray(adv?.advisories) ? adv.advisories : []
-    advisorySummary.value = adv?.summary ?? null
-    if (refreshTelemetry) {
-      const livePoolIds = new Set<string>([
-        ...(ov.pools ?? []).map((p) => p.pool_id),
-        ...(ov.processes ?? []).map((p) => p.pool_id).filter((id): id is string => Boolean(id)),
-      ])
-      for (const poolId of Object.keys(pendingDrainByPool)) {
-        if (!livePoolIds.has(poolId)) {
-          delete pendingDrainByPool[poolId]
+    if (ovRes.status === 'fulfilled') {
+      const ov = ovRes.value
+      overview.value = ov
+      if (refreshTelemetry) {
+        const livePoolIds = new Set<string>([
+          ...(ov.pools ?? []).map((p) => p.pool_id),
+          ...(ov.processes ?? []).map((p) => p.pool_id).filter((id): id is string => Boolean(id)),
+        ])
+        for (const poolId of Object.keys(pendingDrainByPool)) {
+          if (!livePoolIds.has(poolId)) {
+            delete pendingDrainByPool[poolId]
+          }
         }
       }
+      syncDrafts(ov.plugins ?? [], ov.pools ?? [], forceDraftIds)
+    } else {
+      console.warn('[runtime-scheduler] overview load failed', ovRes.reason)
     }
-    syncDrafts(ov.plugins ?? [], ov.pools ?? [], forceDraftIds)
-  } catch (error) {
-    if (seq === loadSeq) {
-      console.warn('[runtime-scheduler] load failed', error)
+    if (myAdvSeq === advSeq) {
+      if (advRes.status === 'fulfilled') {
+        advisories.value = Array.isArray(advRes.value?.advisories) ? advRes.value.advisories : []
+        advisorySummary.value = advRes.value?.summary ?? null
+        advisoriesLoadFailed.value = false
+      } else {
+        advisoriesLoadFailed.value = true
+        console.warn('[runtime-scheduler] advisories load failed', advRes.reason)
+      }
     }
   } finally {
     if (seq === loadSeq) loading.value = false
+  }
+}
+
+async function retryAdvisories() {
+  const myAdvSeq = ++advSeq
+  advisoriesLoading.value = true
+  try {
+    const adv = await getRuntimeAdvisories({ include_dismissed: true, refresh_telemetry: false })
+    if (myAdvSeq !== advSeq) return
+    advisories.value = Array.isArray(adv?.advisories) ? adv.advisories : []
+    advisorySummary.value = adv?.summary ?? null
+    advisoriesLoadFailed.value = false
+  } catch (error) {
+    if (myAdvSeq === advSeq) {
+      advisoriesLoadFailed.value = true
+      console.warn('[runtime-scheduler] advisories retry failed', error)
+    }
+  } finally {
+    if (myAdvSeq === advSeq) advisoriesLoading.value = false
   }
 }
 
@@ -1115,13 +1203,18 @@ async function restoreOne(advisoryId: string) {
 async function saveAssignmentFor(row: RuntimePluginRow) {
   if (busyKey.value !== null) return
   const draft = draftFor(row)
-  const needsTrustOverrideConfirm = (
+  const isChangedSharedTarget = (
     draft.target_mode === 'shared'
-    && isTrustRestrictedForShared(row)
     && (
       row.user_override?.target_mode !== 'shared'
       || row.user_override?.pool_id !== draft.pool_id
     )
+  )
+  const needsTrustOverrideConfirm = isChangedSharedTarget && isTrustRestrictedForShared(row)
+  const needsCrossTierConfirm = (
+    isChangedSharedTarget
+    && !isTrustRestrictedForShared(row)
+    && isCrossTierPoolOverride(row, draft.pool_id)
   )
   if (needsTrustOverrideConfirm) {
     const name = row.name || row.plugin_id
@@ -1131,6 +1224,23 @@ async function saveAssignmentFor(row: RuntimePluginRow) {
       await ElMessageBox.confirm(
         w('assignment.trustOverrideConfirm', { name, pool, reasons }),
         w('assignment.trustOverrideTitle'),
+        {
+          type: 'warning',
+          confirmButtonText: w('assignment.trustOverrideProceed'),
+          cancelButtonText: w('pool.cancel'),
+        },
+      )
+    } catch {
+      return
+    }
+  } else if (needsCrossTierConfirm) {
+    const name = row.name || row.plugin_id
+    const pool = draft.pool_id || ''
+    const defaultPool = row.eligibility?.default_pool_id || ''
+    try {
+      await ElMessageBox.confirm(
+        w('assignment.crossTierConfirm', { name, pool, defaultPool }),
+        w('assignment.crossTierTitle'),
         {
           type: 'warning',
           confirmButtonText: w('assignment.trustOverrideProceed'),
@@ -1212,14 +1322,20 @@ async function executeDeleteOrDrainPool(poolId: string) {
     const res = await deleteRuntimePool(poolId, true)
     const incomplete = res?.success === false || res?.pending_drain === true
     if (incomplete) {
-      const failed = (
-        res?.failed_migrations && typeof res.failed_migrations === 'object'
-          ? res.failed_migrations
-          : {}
-      )
+      const failed: FailedMigration[] = Array.isArray(res?.failed_migrations)
+        ? res.failed_migrations.filter(
+            (entry): entry is FailedMigration =>
+              Boolean(
+                entry
+                && typeof entry === 'object'
+                && typeof entry.plugin_id === 'string'
+                && typeof entry.error === 'string',
+              ),
+          )
+        : []
       const remaining = Array.isArray(res?.remaining_plugins)
         ? res.remaining_plugins
-        : Object.keys(failed)
+        : failed.map((entry) => entry.plugin_id)
       pendingDrainByPool[poolId] = {
         pool_id: poolId,
         failed_migrations: failed,
@@ -1513,6 +1629,19 @@ onMounted(() => {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+.rt-adv-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  flex-wrap: wrap;
+  padding: var(--nk-s-3) var(--nk-s-4);
+  margin-bottom: var(--nk-s-3);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-warn-soft);
+  color: var(--nk-ink);
+  font: var(--nk-type-hint);
 }
 .rt-adv {
   display: grid;

@@ -106,6 +106,11 @@ const messages: RuntimeSchedulerMessages = {
     trustOverrideTitle: '确认覆盖信任隔离限制？',
     trustOverrideConfirm: '插件“{name}”未通过自动合租信任准入（{reasons}）。将其编入共享池“{pool}”后将与同池其他插件共享进程内存空间，确定继续吗？',
     trustOverrideProceed: '确认编入共享池',
+    crossTierBadge: '跨信任层级',
+    crossTierHint: '将从默认池“{defaultPool}”跨级迁入“{pool}”',
+    crossTierPoolOption: '{pool}（跨信任层级）',
+    crossTierTitle: '确认跨信任层级编入共享池？',
+    crossTierConfirm: '插件“{name}”默认归属共享池“{defaultPool}”。将其编入“{pool}”后将与不同信任层级的插件共享进程内存空间，确定继续吗？',
     saved: '已更新 {name} 的调度策略',
     demotionCleared: '已清除 {name} 的隔离标记',
     modes: {
@@ -148,6 +153,7 @@ const messages: RuntimeSchedulerMessages = {
   },
   advisory: {
     empty: '当前没有待处理的优化建议',
+    loadFailed: '暂时无法读取优化建议',
     savings: '预计省约 {mb} MB',
     dismiss: '先不管',
     restore: '恢复提示',

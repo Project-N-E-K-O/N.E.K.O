@@ -267,6 +267,7 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
 
         lifecycle_aliases: set[str] = {"lifecycle"}
         entry_aliases: set[str] = {"plugin_entry"}
+        timer_aliases: set[str] = {"timer_interval"}
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 mod = str(node.module or "")
@@ -277,17 +278,28 @@ def _scan_static_plugin_hints_sync(plugin_dir: Path) -> _StaticPluginHints:
                             lifecycle_aliases.add(local)
                         elif alias.name == "plugin_entry":
                             entry_aliases.add(local)
+                        elif alias.name == "timer_interval":
+                            timer_aliases.add(local)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in node.decorator_list:
                     dname = _decorator_name(dec)
                     if dname in entry_aliases:
                         has_entry = True
+                    elif dname in timer_aliases:
+                        has_bg_loop = True
                     elif dname in lifecycle_aliases and isinstance(dec, ast.Call):
                         if _decorator_id_arg(dec) == "can_freeze":
                             has_can_freeze = True
             elif isinstance(node, ast.Call):
                 cname = _decorator_name(node)
-                if cname in {"Thread", "Timer", "start_server", "create_server"}:
+                if cname in {
+                    "Thread",
+                    "Timer",
+                    "start_server",
+                    "create_server",
+                    "create_task",
+                    "ensure_future",
+                } or cname in timer_aliases:
                     has_bg_loop = True
                 elif isinstance(node.func, ast.Attribute) and node.func.attr in {
                     "watch",
@@ -427,11 +439,14 @@ def analyze_plugin_dir_runtime_advisories(
     manifest_auto_start = runtime_tbl.get("auto_start", True)
 
     from plugin.server.application.runtime.lazy_activation_service import (
+        _is_service_enabled,
+        _is_standard_plugin_type,
         detect_standby_blocking_capabilities,
     )
 
     synthetic_meta: dict[str, Any] = {
         "id": resolved_pid,
+        "type": plugin_tbl.get("type") or "plugin",
         "config_path": str(config_path),
         "plugin_ui": plugin_tbl.get("ui") if isinstance(plugin_tbl.get("ui"), Mapping) else {},
         "service": plugin_tbl.get("service") if isinstance(plugin_tbl.get("service"), Mapping) else {},
@@ -441,6 +456,8 @@ def analyze_plugin_dir_runtime_advisories(
     if (
         manifest_activation != "on_demand"
         and manifest_auto_start is not False
+        and _is_standard_plugin_type(synthetic_meta)
+        and not _is_service_enabled(synthetic_meta)
         and hints.has_plugin_entry
         and not hints.scan_incomplete
         and not hints.has_background_loop_hint
@@ -514,6 +531,30 @@ def _pick_target_shared_pool(
         if _pool_has_capacity(pools_by_id[default_pool]):
             return default_pool
     return None
+
+
+def _entries_preview_has_known_input_schema(plugin_meta: Mapping[str, Any]) -> bool:
+    """Return True when every standard ``plugin_entry`` preview declares a concrete ``properties`` schema."""
+    preview = plugin_meta.get("entries_preview")
+    if not isinstance(preview, list) or not preview:
+        return False
+    saw_entry = False
+    for item in preview:
+        if not isinstance(item, Mapping):
+            continue
+        eid = str(item.get("id") or "").strip()
+        if not eid:
+            continue
+        saw_entry = True
+        if eid.startswith("__llm_tool__"):
+            continue
+        etype = item.get("event_type")
+        if isinstance(etype, str) and etype and etype != "plugin_entry":
+            continue
+        schema = item.get("input_schema")
+        if not (isinstance(schema, Mapping) and isinstance(schema.get("properties"), Mapping)):
+            return False
+    return saw_entry
 
 
 def _snapshot_plugin_meta_sync(plugin_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -790,11 +831,23 @@ class RuntimeAdvisorService:
             # 3) Standby / on_demand capability check (reused for user & developer rules)
             activation_mode = str(lazy.get("activation_mode") or "always")
             idle_seconds = _safe_float(lazy.get("idle_seconds"), -1.0)
+            has_watchdog_activity_telemetry = (
+                bool(watchdog)
+                and isinstance(watchdog.get("active_watchers"), int)
+                and not isinstance(watchdog.get("active_watchers"), bool)
+                and isinstance(watchdog.get("active_tasks"), int)
+                and not isinstance(watchdog.get("active_tasks"), bool)
+                and isinstance(watchdog.get("spawned_threads"), int)
+                and not isinstance(watchdog.get("spawned_threads"), bool)
+            )
             active_watchers = _safe_int(watchdog.get("active_watchers"), 0)
             active_tasks = _safe_int(watchdog.get("active_tasks"), 0)
             spawned_threads = _safe_int(watchdog.get("spawned_threads"), 0)
             pending_reqs = _safe_int(proc.get("pending_requests"), 0) if proc else 0
             has_preview = has_static_entries_preview(pmeta) if pmeta else False
+            has_known_preview_schema = (
+                _entries_preview_has_known_input_schema(pmeta) if pmeta else False
+            )
             config_path_raw = pmeta.get("config_path")
             plugin_dir = Path(str(config_path_raw)).parent if config_path_raw else None
             static_hints = (
@@ -820,6 +873,10 @@ class RuntimeAdvisorService:
                 and not static_hints.has_background_loop_hint
                 and pmeta.get("runtime_enabled") is not False
             )
+            is_standard_non_service = (
+                (not pmeta or (_is_standard_plugin_type(pmeta) and not _is_service_enabled(pmeta)))
+                and "managed_local_service" not in hard_reasons
+            )
             user_standby_prereqs = (
                 bool(pmeta)
                 and pmeta.get("source") != PROJECT_SOURCE
@@ -832,6 +889,7 @@ class RuntimeAdvisorService:
                 and pid not in autostart_pending_ids
                 and pid not in denied_ids
                 and has_preview
+                and has_known_preview_schema
             )
 
             # 3a) User: enable on-demand idle freeze for long-idle candidate plugins
@@ -841,6 +899,7 @@ class RuntimeAdvisorService:
                 and user_standby_prereqs
                 and not is_source_only
                 and running
+                and has_watchdog_activity_telemetry
                 and active_watchers == 0
                 and active_tasks == 0
                 and spawned_threads <= 1
@@ -892,12 +951,14 @@ class RuntimeAdvisorService:
             # 3b) Developer: pure request-response plugin candidate for activation = "on_demand"
             if (
                 standby_base_candidate
+                and is_standard_non_service
                 and not dev_standby_blockers
                 and (has_preview or static_hints.has_plugin_entry)
                 and (
                     is_source_only
                     or (
                         running
+                        and has_watchdog_activity_telemetry
                         and active_watchers == 0
                         and active_tasks == 0
                         and spawned_threads <= 1
@@ -965,7 +1026,6 @@ class RuntimeAdvisorService:
             if (
                 blocking_count > 0
                 or max_block_ms >= _DEV_SYNC_BLOCK_MS
-                or lag_p95_ms >= _DEV_SYNC_BLOCK_MS
                 or demoted_for_lag
             ):
                 offending_entry = str(
@@ -1046,7 +1106,7 @@ class RuntimeAdvisorService:
 
             # 7) Developer: idle wakeup / can_freeze hook hint
             idle_freeze_cfg = lazy.get("idle_freeze_seconds")
-            has_scheduled_wake = bool(lazy.get("scheduled_wake_at"))
+            has_scheduled_wake = bool(lazy.get("next_wake_at"))
             last_veto = lazy.get("last_freeze_veto")
             if not static_hints.has_can_freeze_hook and (
                 (static_hints.has_background_loop_hint and not has_scheduled_wake)

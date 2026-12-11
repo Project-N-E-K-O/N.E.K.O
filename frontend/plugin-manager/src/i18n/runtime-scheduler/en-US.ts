@@ -109,6 +109,11 @@ const messages = {
     trustOverrideTitle: 'Override trust isolation?',
     trustOverrideConfirm: '"{name}" is excluded from automatic sharing ({reasons}). Moving it into shared pool "{pool}" shares process memory with other plugins in that pool. Continue?',
     trustOverrideProceed: 'Move to shared pool',
+    crossTierBadge: 'Cross-tier pool',
+    crossTierHint: 'Crosses trust tier from default pool "{defaultPool}" to "{pool}"',
+    crossTierPoolOption: '{pool} (cross-tier override)',
+    crossTierTitle: 'Move plugin across trust tiers?',
+    crossTierConfirm: '"{name}" defaults to pool "{defaultPool}". Moving it into "{pool}" shares process memory with plugins from a different trust tier. Continue?',
     saved: 'Placement updated for {name}',
     demotionCleared: 'Isolation cleared for {name}',
     modes: {
@@ -151,6 +156,7 @@ const messages = {
   },
   advisory: {
     empty: 'No active suggestions right now',
+    loadFailed: 'Could not load runtime advisories',
     savings: 'Save ~{mb} MB',
     dismiss: 'Dismiss',
     restore: 'Restore',

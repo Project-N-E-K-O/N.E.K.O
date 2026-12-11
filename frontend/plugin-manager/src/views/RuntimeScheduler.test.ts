@@ -627,7 +627,7 @@ describe('RuntimeScheduler view', () => {
         success: false,
         pool_id: 'im_bridges',
         pending_drain: true,
-        failed_migrations: { idle_ded: 'worker busy' },
+        failed_migrations: [{ plugin_id: 'idle_ded', error: 'worker busy' }],
         remaining_plugins: ['idle_ded'],
         pool_shutdown: false,
       })
@@ -651,7 +651,8 @@ describe('RuntimeScheduler view', () => {
     expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
     const drainRow = root.querySelector('[data-testid="draining-pool-row"][data-pool-id="im_bridges"]')
     expect(drainRow).not.toBeNull()
-    expect(drainRow?.textContent).toContain('worker busy')
+    expect(drainRow?.textContent).toContain('Idle Dedicated: worker busy')
+    expect(drainRow?.textContent).not.toContain('[object Object]')
 
     root.querySelector<HTMLButtonElement>('[data-testid="retry-drain-pool-btn"]')!.click()
     await flush()
@@ -800,5 +801,96 @@ describe('RuntimeScheduler view', () => {
     expect(swRoot.querySelector('[data-testid="dev-advisories-error"]')).not.toBeNull()
     swApp.unmount()
     swRoot.remove()
+  })
+
+  it('requires explicit confirmation for cross-tier pool overrides, isolates advisory failures, and tolerates constructor pool_id', async () => {
+    const ov = sampleOverview()
+    ov.pools.push({
+      pool_id: 'market_shared',
+      builtin: true,
+      max_plugins: 16,
+      watchdog_sensitivity: 'standard',
+      auto_demote: true,
+      description: 'Market shared pool',
+      alive: true,
+      pid: 4003,
+      plugin_ids: [],
+      plugin_count: 0,
+      event_loop_lag_ms_p95: 4,
+      metrics: null,
+    })
+    ov.plugins[0]!.eligibility!.default_pool_id = 'market_shared'
+    // Orphan process whose pool_id collides with Object.prototype.constructor must render safely.
+    ov.processes.push({
+      pid: 4999,
+      pool_id: 'constructor',
+      isolation_mode: 'shared',
+      plugin_ids: ['idle_ded'],
+      plugin_count: 1,
+      cpu_percent: 0,
+      memory_mb: 32,
+      memory_uss_mb: 25,
+      memory_percent: 0.1,
+      num_threads: 2,
+      pending_requests: 0,
+    })
+
+    // Overview succeeds while advisories fail: page stays usable and shows isolated retry.
+    api.getRuntimeOverview.mockResolvedValue(ov)
+    api.getRuntimeAdvisories
+      .mockRejectedValueOnce(new Error('advisory scan failed'))
+      .mockResolvedValueOnce(sampleAdvisories())
+
+    const root = await mountPage('en-US')
+    expect(root.querySelector('[data-testid="runtime-user-view"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="draining-pool-row"][data-pool-id="constructor"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="user-advisories-error"]')).not.toBeNull()
+
+    // Retry advisories independently and recover.
+    root.querySelector<HTMLButtonElement>('[data-testid="user-advisories-retry"]')!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="user-advisories-error"]')).toBeNull()
+    expect(root.querySelectorAll('[data-testid="user-advisory-item"]').length).toBe(1)
+
+    // Selecting builtin_shared for a plugin whose default_pool_id is market_shared triggers cross-tier warning & confirm.
+    const rowEl = root.querySelector('[data-plugin-id="idle_ded"]')!
+    const modeSelect = rowEl.querySelector<HTMLSelectElement>('[data-testid="assign-mode-select"]')!
+    modeSelect.value = 'shared'
+    modeSelect.dispatchEvent(new Event('change'))
+    await flush()
+    const poolSelect = rowEl.querySelector<HTMLSelectElement>('[data-testid="assign-pool-select"]')!
+    poolSelect.value = 'builtin_shared'
+    poolSelect.dispatchEvent(new Event('change'))
+    await flush()
+    expect(rowEl.querySelector('[data-testid="cross-tier-pool-badge"]')).not.toBeNull()
+
+    uiMocks.confirm.mockRejectedValueOnce('cancel')
+    rowEl.querySelector<HTMLButtonElement>('[data-testid="save-assignment-btn"]')!.click()
+    await flush()
+    expect(uiMocks.confirm).toHaveBeenCalledTimes(1)
+    expect(api.setPluginRuntimeAssignment).not.toHaveBeenCalled()
+
+    uiMocks.confirm.mockResolvedValueOnce('confirm')
+    rowEl.querySelector<HTMLButtonElement>('[data-testid="save-assignment-btn"]')!.click()
+    await flush()
+    expect(uiMocks.confirm).toHaveBeenCalledTimes(2)
+    expect(api.setPluginRuntimeAssignment).toHaveBeenCalledWith(
+      'idle_ded',
+      expect.objectContaining({ target_mode: 'shared', pool_id: 'builtin_shared' }),
+    )
+
+    // Developer view disables dismiss button while its own advisory is busy (unwrapped busyAdvisoryId).
+    root.querySelector<HTMLButtonElement>('[data-view="developer"]')!.click()
+    await flush()
+    let releaseDismiss!: () => void
+    api.dismissRuntimeAdvisory.mockImplementationOnce(
+      () => new Promise((resolve) => { releaseDismiss = () => resolve({ success: true }) }),
+    )
+    const devDismissBtn = root.querySelector<HTMLButtonElement>('[data-testid="dev-advisory-dismiss"]')!
+    devDismissBtn.click()
+    await flush()
+    expect(devDismissBtn.disabled).toBe(true)
+    releaseDismiss()
+    await flush()
   })
 })

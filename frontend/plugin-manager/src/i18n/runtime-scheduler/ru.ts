@@ -106,6 +106,11 @@ const messages: RuntimeSchedulerMessages = {
     trustOverrideTitle: 'Обойти изоляцию по доверию?',
     trustOverrideConfirm: 'Плагин «{name}» не проходит авто-допуск к общему пулу ({reasons}). Размещение в пуле «{pool}» разделит память процесса с другими плагинами. Продолжить?',
     trustOverrideProceed: 'Перенести в общий пул',
+    crossTierBadge: 'Смена уровня доверия',
+    crossTierHint: 'Перенос из пула по умолчанию «{defaultPool}» в пул другого уровня «{pool}»',
+    crossTierPoolOption: '{pool} (другой уровень доверия)',
+    crossTierTitle: 'Перенести плагин между уровнями доверия?',
+    crossTierConfirm: 'Для «{name}» по умолчанию выбран пул «{defaultPool}». Перенос в «{pool}» разделит память процесса с плагинами другого уровня доверия. Продолжить?',
     saved: 'Размещение для {name} сохранено',
     demotionCleared: 'Изоляция для {name} снята',
     modes: {
@@ -148,6 +153,7 @@ const messages: RuntimeSchedulerMessages = {
   },
   advisory: {
     empty: 'Активных рекомендаций сейчас нет',
+    loadFailed: 'Не удалось загрузить рекомендации среды',
     savings: 'Экономия ~{mb} МБ',
     dismiss: 'Скрыть',
     restore: 'Вернуть',

@@ -579,4 +579,30 @@ describe('plugin state ownership and registry cache invalidation', () => {
     expect(store.getPluginById('demo')?.autoStart).toBe(false)
     expect(store.pluginSummariesWithStatus[0]?.autoStart).toBe(false)
   })
+
+  it('preserves standby across synthetic stopped status snapshots and adopts synthetic standby updates', async () => {
+    const store = usePluginStore()
+    vi.mocked(getPluginSummaries).mockResolvedValueOnce({ plugins: [plugin({ status: 'standby' })], message: '' })
+    await store.fetchPluginSummaries()
+    expectVisibleStatus(store, 'standby')
+
+    // Synthetic stopped snapshot must not overwrite metadata standby.
+    vi.mocked(getPluginStatus).mockResolvedValueOnce({ plugins: { demo: runtime('stopped') } })
+    await store.fetchPluginStatus()
+    expectVisibleStatus(store, 'standby')
+
+    // Once woken to running and subsequently stopped, runtime stopped wins.
+    vi.mocked(getPluginStatus).mockResolvedValueOnce(runtime('running'))
+    await store.fetchPluginStatus('demo')
+    expectVisibleStatus(store, 'running')
+
+    vi.mocked(getPluginStatus).mockResolvedValueOnce(runtime('stopped'))
+    await store.fetchPluginStatus('demo')
+    expectVisibleStatus(store, 'stopped')
+
+    // Synthetic standby snapshot from /plugin/status transitions directly to standby.
+    vi.mocked(getPluginStatus).mockResolvedValueOnce(runtime('standby'))
+    await store.fetchPluginStatus('demo')
+    expectVisibleStatus(store, 'standby')
+  })
 })

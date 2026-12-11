@@ -106,6 +106,11 @@ const messages: RuntimeSchedulerMessages = {
     trustOverrideTitle: 'Substituir isolamento de confiança?',
     trustOverrideConfirm: '"{name}" está excluído do compartilhamento automático ({reasons}). Movê-lo para o pool "{pool}" compartilhará memória de processo com outros plugins. Continuar?',
     trustOverrideProceed: 'Mover para pool compartilhado',
+    crossTierBadge: 'Nível de confiança diferente',
+    crossTierHint: 'Muda do pool padrão "{defaultPool}" para "{pool}" em outro nível de confiança',
+    crossTierPoolOption: '{pool} (outro nível de confiança)',
+    crossTierTitle: 'Mover plugin entre níveis de confiança?',
+    crossTierConfirm: '"{name}" tem como padrão o pool "{defaultPool}". Movê-lo para "{pool}" compartilhará memória de processo com plugins de outro nível de confiança. Continuar?',
     saved: 'Alocação salva para {name}',
     demotionCleared: 'Isolamento limpo para {name}',
     modes: {
@@ -148,6 +153,7 @@ const messages: RuntimeSchedulerMessages = {
   },
   advisory: {
     empty: 'Nenhuma sugestão pendente no momento',
+    loadFailed: 'Não foi possível carregar as sugestões de execução',
     savings: 'Economize ~{mb} MB',
     dismiss: 'Ignorar',
     restore: 'Restaurar',

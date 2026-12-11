@@ -140,7 +140,9 @@ export const usePluginStore = defineStore('plugin', () => {
     // Only the server's synthetic snapshot is based on the host's liveness.
     if (data?.source !== 'main_process_synthetic') return
     const status = reportedStatus(data)
-    return status === 'running' || status === 'stopped' || status === 'crashed' ? status : undefined
+    return status === 'running' || status === 'stopped' || status === 'crashed' || status === 'standby'
+      ? status
+      : undefined
   }
 
   function recordMetadataStatus(plugin: PluginListSummary, ticket: number) {
@@ -165,6 +167,17 @@ export const usePluginStore = defineStore('plugin', () => {
         return runtimeIsNewer ? runtime : StatusEnum.STOPPED
       }
       return status
+    }
+    // Standby plugins intentionally have no live host process, so older or
+    // synthetic /plugin/status snapshots may report "stopped". Keep metadata
+    // "standby" until runtime reports running/crashed or fresh metadata clears it.
+    if (status === 'standby') {
+      if ((lastRunningTicket.get(plugin.id) ?? -1) >= (metadata?.ticket ?? 0)) {
+        return runtimeIsNewer ? runtime : StatusEnum.STOPPED
+      }
+      if (runtime === 'stopped') {
+        return status
+      }
     }
     return runtimeIsNewer ? runtime : status
   }

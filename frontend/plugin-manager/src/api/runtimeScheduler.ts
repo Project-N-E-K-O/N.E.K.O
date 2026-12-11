@@ -90,8 +90,8 @@ export interface PluginLazyTelemetry {
   standby_blocked_reasons: string[]
   manually_stopped: boolean
   idle_seconds: number | null
-  scheduled_wake_at?: string | null
-  freeze_count?: number
+  next_wake_at?: string | null
+  idle_freeze_count?: number
   wake_count?: number
   last_freeze_veto?: Record<string, unknown> | null
 }
@@ -267,13 +267,18 @@ export function updateRuntimePool(
   return put(`/plugin/runtime/pools/${encodeURIComponent(poolId)}`, payload)
 }
 
+export interface FailedMigration {
+  plugin_id: string
+  error: string
+}
+
 export interface DeletePoolResponse {
   success: boolean
   pool_id: string
   already_deleted?: boolean
   affected_plugins?: string[]
   migrated_plugins?: string[]
-  failed_migrations?: Record<string, string>
+  failed_migrations?: FailedMigration[]
   remaining_plugins?: string[]
   pool_shutdown?: boolean
   pending_drain?: boolean

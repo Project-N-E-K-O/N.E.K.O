@@ -106,6 +106,11 @@ const messages: RuntimeSchedulerMessages = {
     trustOverrideTitle: '信頼分離の制限を上書きしますか？',
     trustOverrideConfirm: '「{name}」は自動共有の信頼条件を満たしていません（{reasons}）。共有プール「{pool}」へ移動すると同プール内の他プラグインとプロセスメモリを共有します。続行しますか？',
     trustOverrideProceed: '共有プールへ移動',
+    crossTierBadge: '信頼層を横断',
+    crossTierHint: '既定プール「{defaultPool}」から「{pool}」へ信頼層をまたいで移動します',
+    crossTierPoolOption: '{pool}（信頼層横断）',
+    crossTierTitle: '異なる信頼層のプールへ移動しますか？',
+    crossTierConfirm: '「{name}」の既定プールは「{defaultPool}」です。「{pool}」へ移動すると異なる信頼層のプラグインとプロセスメモリを共有します。続行しますか？',
     saved: '{name} の配置を保存しました',
     demotionCleared: '{name} の隔離を解除しました',
     modes: {
@@ -148,6 +153,7 @@ const messages: RuntimeSchedulerMessages = {
   },
   advisory: {
     empty: '現在対応が必要な提案はありません',
+    loadFailed: 'ランタイムの提案を読み込めませんでした',
     savings: '約 {mb} MB 節約',
     dismiss: '無視',
     restore: '元に戻す',
