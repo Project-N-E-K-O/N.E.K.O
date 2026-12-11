@@ -16,6 +16,9 @@ const t = (key: string, fallback: string, vars?: Record<string, string>) => i18n
 const currentText = (material: CanvasMaterial) => new TextDecoder('utf-8', { fatal: true }).decode(material.bytes);
 function encodeText(value: string, material: CanvasMaterial) {
   const original = currentText(material), separator = original.includes('\r\n') ? '\r\n' : '\n';
+  // The editor reads CRLF, LF and lone CR as line breaks. Unchanged text keeps its original bytes
+  // so selection or scroll checkpoints cannot rewrite mixed or CR-only line endings.
+  if (value.replace(/\r\n?/g, '\n') === original.replace(/\r\n?/g, '\n')) return new Uint8Array(material.bytes).slice();
   const encoded = new TextEncoder().encode(value.replace(/\r?\n/g, separator)), originalBytes = new Uint8Array(material.bytes);
   if (originalBytes[0] !== 0xef || originalBytes[1] !== 0xbb || originalBytes[2] !== 0xbf) return encoded;
   const bytes = new Uint8Array(encoded.length + 3); bytes.set([0xef, 0xbb, 0xbf]); bytes.set(encoded, 3); return bytes;

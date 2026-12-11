@@ -288,7 +288,10 @@ export class WorkdeskClient {
     if (writer.claimId) return;
     // The editor still shows the rescued draft, so the next claim must restore the desk content
     // even when the desk revision and last writer did not change.
-    writer.committed = Math.max(writer.committed, version); writer.ready = false; this.notify();
+    writer.committed = Math.max(writer.committed, version); writer.ready = false;
+    // The restored desk content is clean unless input arrived after the exported version.
+    if (version >= writer.edit) writer.edited = false;
+    this.notify();
   }
   activating(id: string) { return (this.activations.get(id)?.pending || 0) > 0; }
   cancelInput() { this.inputGeneration++; }

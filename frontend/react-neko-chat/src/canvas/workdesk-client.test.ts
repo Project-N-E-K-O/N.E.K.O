@@ -81,6 +81,41 @@ it('restores the desk content after a saved rescue copy even when the desk revis
   expect(client.owns('one-material')).toBe(true); client.stop();
 });
 
+it('does not mark restored clean desk content unsaved after a saved rescue copy', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  let text = 'rescued draft';
+  client.register('one-material', { apply: vi.fn(async () => { text = 'original'; }),
+    snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes(text)) }) });
+  await client.claim('one-material');
+  await native.api('b').claim('one-material');
+  client.changed('one-material'); await expect(client.flush('one-material')).rejects.toThrow('draft_conflict');
+  expect(native.state().materials[0].dirty).toBe(false);
+  await client.exportCurrent('one-material'); client.exportSaved('one-material');
+  await client.claim('one-material');
+  const update = vi.mocked(api.updateContent); update.mockClear();
+  client.changed('one-material', false); await client.flush('one-material');
+  expect(update).toHaveBeenCalledOnce(); expect(update.mock.calls[0][1]).toMatchObject({ dirty: false });
+  client.stop();
+});
+
+it('keeps a rescued draft protected when input arrived after the exported version', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  await client.start(api);
+  let typeDuringExport = false;
+  client.register('one-material', { apply: vi.fn(async () => {}), snapshot: async () => {
+    if (typeDuringExport) { typeDuringExport = false; client.changed('one-material'); }
+    return { name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('draft')) };
+  } });
+  await client.claim('one-material');
+  await native.api('b').claim('one-material');
+  client.changed('one-material'); await expect(client.flush('one-material')).rejects.toThrow('draft_conflict');
+  typeDuringExport = true; await client.exportCurrent('one-material');
+  client.exportSaved('one-material');
+  expect(client.pending('one-material')).toBe(true);
+  await expect(client.claim('one-material')).rejects.toThrow('draft_conflict'); client.stop();
+});
+
 it('drops reading-state-only changes on a lost claim instead of raising a draft conflict', async () => {
   const native = fakeNativeDesk(), api = native.api('a'), report = vi.fn(), client = new WorkdeskClient(report);
   await client.start(api);

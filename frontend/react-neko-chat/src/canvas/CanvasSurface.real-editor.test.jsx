@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import CanvasSurface from './CanvasSurface';
-import { fakeNativeDesk, sampleMaterial } from './workdesk.test-support';
+import { fakeNativeDesk, sampleMaterial, textBytes } from './workdesk.test-support';
 
 // Keep real React Flow and CodeMirror: a node hidden during remeasurement loses
 // native browser focus even when no editor DOM is removed or explicitly blurred.
@@ -48,6 +48,25 @@ it('requires keyboard activation before real CodeMirror editing and relocks afte
   await act(async () => { await native.api('other').claim('one-material'); });
   await waitFor(() => expect(editor.view.state.readOnly).toBe(true));
   expect(editor.value).toBe('kept original'); expect(view.container.querySelector('.nk-canvas-edit-gate')).not.toBeNull(); view.unmount();
+});
+
+it.each([['mixed CRLF/LF', 'a\r\nb\nc'], ['CR-only', 'a\rb\rc']])('keeps %s text bytes unchanged after selection checkpoints and export', async (_name, text) => {
+  const material = sampleMaterial({ bytes: textBytes(text) });
+  const native = fakeNativeDesk([material]); window.nekoCanvasDesk = native.api('line-endings');
+  const exportCopy = vi.fn(async () => ({ status: 'cancelled' })); window.nekoCanvasFiles = { exportCopy };
+  const view = render(<CanvasSurface state={{ context: 'viewport', active: true,
+    bounds: { x: 0, y: 0, width: 1000, height: 900 } }} />);
+  await waitFor(() => expect(view.container.querySelector('neko-inline-code')?.view).toBeTruthy());
+  fireEvent.keyDown(view.container.querySelector('.nk-canvas-edit-gate'), { key: 'Enter' });
+  const editor = view.container.querySelector('neko-inline-code');
+  await waitFor(() => expect(editor.view.state.readOnly).toBe(false));
+  const update = vi.mocked(window.nekoCanvasDesk.updateContent); update.mockClear();
+  await act(async () => { editor.view.dispatch({ selection: { anchor: 3 } }); });
+  await waitFor(() => expect(update).toHaveBeenCalled());
+  expect(new TextDecoder().decode(new Uint8Array(native.state().materials[0].bytes))).toBe(text);
+  fireEvent.click(view.getByRole('button', { name: 'Export copy…' }));
+  await waitFor(() => expect(exportCopy).toHaveBeenCalledOnce());
+  expect(new TextDecoder().decode(exportCopy.mock.calls[0][0].bytes)).toBe(text); view.unmount();
 });
 
 it('keeps actual React Flow nodes visible while real editor notifications retain a draft', async () => {
