@@ -75,6 +75,10 @@ INDEXTTS_MIN_SENTENCE_CHARS = 50
 # 处拆，代价是首字稍晚（整段合成完才出第一块音频，热状态下约多等几秒）。
 INDEXTTS_FIRST_SENTENCE_CHARS = 50
 _OUTPUT_RATE = 48000
+# Cold start: the main server is up before the plugin's TTS service listens on its port.
+# 冷启动时主程序先于插件的 TTS 服务就绪：连接被拒最多等这么久再算失败。
+_CONNECT_WAIT_S = 90.0
+_CONNECT_RETRY_S = 3.0
 _RATE_RE = re.compile(r"rate\s*=\s*(\d+)", re.IGNORECASE)
 
 # 情绪 → 语气：合成前按回复文本推一个情绪，直接换算成 IndexTTS 的 8 维情绪向量
@@ -571,40 +575,54 @@ def indextts_tts_worker(
                 "voice": effective_voice,
                 "response_format": "pcm",
             })
-            async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
-                if response.status_code != 200:
-                    await response.aread()
-                    raise RuntimeError(f"IndexTTS HTTP {response.status_code}")
-                _record_tts_telemetry(effective_model, len(text))
-                src_rate = _declared_sample_rate(response.headers.get("content-type", ""))
-                resampler = None
-                if src_rate != _OUTPUT_RATE:
-                    resampler = soxr.ResampleStream(src_rate, _OUTPUT_RATE, 1, dtype="float32")
-                pending = b""
-                received_samples = False
-                async for chunk in response.aiter_bytes(chunk_size=4096):
-                    if not chunk:
-                        continue
-                    pcm = pending + chunk
-                    even_length = len(pcm) - (len(pcm) % 2)
-                    pending = pcm[even_length:]
-                    if not even_length:
-                        continue
-                    received_samples = True
-                    out = _resample_audio(
-                        np.frombuffer(pcm[:even_length], dtype="<i2"),
-                        src_rate, _OUTPUT_RATE, resampler,
-                    )
-                    if len(out):
-                        response_queue.put(out)
-                if not received_samples:
-                    raise RuntimeError("IndexTTS returned an empty PCM response")
-                if resampler is not None:
-                    tail = _resample_audio(
-                        np.empty(0, dtype=np.int16), src_rate, _OUTPUT_RATE, resampler, last=True,
-                    )
-                    if len(tail):
-                        response_queue.put(tail)
+            # 主程序比插件先起来：开机头一两分钟 IndexTTS 服务还没监听端口，连不上就等一等再试，
+            # 不要第一句失败就整场会话回退成别家的声音。
+            deadline = asyncio.get_running_loop().time() + _CONNECT_WAIT_S
+            while True:
+                try:
+                    async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
+                        await _consume(response, text)
+                    return
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise
+                    logger.info("IndexTTS 服务还没起来，%.0f 秒后重试", _CONNECT_RETRY_S)
+                    await asyncio.sleep(_CONNECT_RETRY_S)
+
+        async def _consume(response, text: str) -> None:
+            if response.status_code != 200:
+                await response.aread()
+                raise RuntimeError(f"IndexTTS HTTP {response.status_code}")
+            _record_tts_telemetry(effective_model, len(text))
+            src_rate = _declared_sample_rate(response.headers.get("content-type", ""))
+            resampler = None
+            if src_rate != _OUTPUT_RATE:
+                resampler = soxr.ResampleStream(src_rate, _OUTPUT_RATE, 1, dtype="float32")
+            pending = b""
+            received_samples = False
+            async for chunk in response.aiter_bytes(chunk_size=4096):
+                if not chunk:
+                    continue
+                pcm = pending + chunk
+                even_length = len(pcm) - (len(pcm) % 2)
+                pending = pcm[even_length:]
+                if not even_length:
+                    continue
+                received_samples = True
+                out = _resample_audio(
+                    np.frombuffer(pcm[:even_length], dtype="<i2"),
+                    src_rate, _OUTPUT_RATE, resampler,
+                )
+                if len(out):
+                    response_queue.put(out)
+            if not received_samples:
+                raise RuntimeError("IndexTTS returned an empty PCM response")
+            if resampler is not None:
+                tail = _resample_audio(
+                    np.empty(0, dtype=np.int16), src_rate, _OUTPUT_RATE, resampler, last=True,
+                )
+                if len(tail):
+                    response_queue.put(tail)
 
         return synthesize, client.aclose
 

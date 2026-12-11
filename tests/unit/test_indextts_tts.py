@@ -345,3 +345,47 @@ def test_heart_state_bias_and_fallback_style():
     # 文本自己有场景时，不借心境的语气
     shout = indextts_module.build_request("小心！快跑！", 0, low)
     assert shout["plan"]["phrases"][0]["gain_db"] > 0
+
+
+def test_worker_waits_for_service_on_cold_start(monkeypatch):
+    # 主程序先起来、插件的 TTS 服务还没监听：连接被拒要等一等重试，不能直接判失败回退别家声音。
+    import httpx
+
+    tone = (np.zeros(2400)).astype("<i2").tobytes()
+    attempts = {"n": 0}
+
+    async def handler(request):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, headers={"content-type": "audio/pcm; rate=24000"}, content=tone)
+
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):
+        kwargs.pop("trust_env", None)
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(indextts_module.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(indextts_module, "_CONNECT_RETRY_S", 0.01)
+    req_q, resp_q = queue.Queue(), queue.Queue()
+    t = threading.Thread(target=indextts_module.indextts_tts_worker,
+                         args=(req_q, resp_q, "", ""), daemon=True)
+    t.start()
+    assert resp_q.get(timeout=5) == ("__ready__", True)
+    req_q.put(("s1", "你终于来啦，我等你好久了呢，今天想吃点什么呀？"))
+    req_q.put((None, None))
+    got_audio, errors = False, []
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        item = resp_q.get(timeout=5)
+        if isinstance(item, (bytes, bytearray)):
+            got_audio = True
+        elif isinstance(item, tuple) and item and item[0] == "__audio_done__":
+            break
+        elif isinstance(item, tuple) and item and item[0] == "__error__":
+            errors.append(item)
+    req_q.put((TTS_SHUTDOWN_SENTINEL, None))
+    t.join(timeout=5)
+    assert attempts["n"] == 3
+    assert got_audio and not errors
