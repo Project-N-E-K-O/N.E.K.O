@@ -45,8 +45,9 @@
           />
         </SettingRow>
 
-        <!-- What goes with a browser: the choice of one is shared by both, the rest is the visible one's. -->
-        <div v-if="browser && (usesBrowser || usesHeadless || hasWindow)" class="sub" data-testid="browser-settings">
+        <!-- What goes with a browser: the choice of one is shared by both, the rest is the visible one's.
+             What came of closing the last window is still said once nothing else here is left to show. -->
+        <div v-if="browser && (usesBrowser || usesHeadless || hasWindow || browserNote)" class="sub" data-testid="browser-settings">
           <SettingRow
             v-if="usesBrowser"
             compact
@@ -107,7 +108,7 @@
             </el-button>
           </SettingRow>
           <p v-if="browserNote" class="line" role="status" data-testid="browser-note">{{ browserNote }}</p>
-          <p class="line">{{ w('builtin.changeNote') }}</p>
+          <p v-if="usesBrowser || usesHeadless" class="line">{{ w('builtin.changeNote') }}</p>
         </div>
 
         <!-- A switch of its own: the browser that shows no window works with the other one off. -->

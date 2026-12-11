@@ -21,7 +21,7 @@ const api = vi.hoisted(() => ({
   getPlaces: vi.fn(), openPlace: vi.fn(),
   getStorage: vi.fn(), setStorageSettings: vi.fn(), cleanWorkDirs: vi.fn(), cleanWorktrees: vi.fn(),
   cleanTranscripts: vi.fn(), openStorageItem: vi.fn(), landWorktree: vi.fn(),
-  getSwitches: vi.fn(), setDeviceSwitch: vi.fn(), setPower: vi.fn(), getBrowser: vi.fn(), setBrowser: vi.fn(),
+  getSwitches: vi.fn(), setDeviceSwitch: vi.fn(), setPower: vi.fn(), getBrowser: vi.fn(), setBrowser: vi.fn(), closeVisibleBrowser: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -762,6 +762,19 @@ describe('the built-in abilities tab', () => {
       expect(byTest('switch-headless-browser')).toBeTruthy()
       cleanup?.()
     }
+  })
+
+  it('still says what came of closing a window that was left open with the switches off', async () => {
+    const status = (open: boolean) => ({ open, connected: open, owned: false, attached: false, mode: null, pages: open ? 2 : 0 })
+    api.getSwitches.mockResolvedValue(switches({ flags: { browser_use_enabled: false, headless_browser_enabled: false } }))
+    api.getBrowser.mockResolvedValueOnce({ ...browser(), status: status(true) })
+    await mount(BuiltinTab)
+    expect(byTest('browser-settings')?.textContent).not.toContain(settings.builtin.changeNote)
+    api.closeVisibleBrowser.mockResolvedValueOnce({ success: true, closed: true })
+    api.getBrowser.mockResolvedValueOnce({ ...browser(), status: status(false) })
+    await click(byTest('browser-close-btn'))
+    expect(byTest('browser-close-btn')).toBeNull()
+    expect(byTest('browser-note')?.textContent).toBe(words.runtime.builtin.browserClosedDone)
   })
 
   it('switches the dedicated headless browser independently and shows its readiness reason', async () => {
