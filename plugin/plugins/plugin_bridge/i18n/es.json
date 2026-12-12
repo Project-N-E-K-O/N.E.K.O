@@ -1,0 +1,9 @@
+{
+  "entries.describeFlow.description": "Desglosa cada paso del flujo: qué entrada llama, plantillas de parámetros, tiempo de espera y política de fallos. Consúltalo antes de ejecutar.",
+  "entries.describeFlow.name": "Ver flujo",
+  "entries.getRunReport.description": "Recupera el informe de una ejecución con su run_id sin volver a ejecutar el flujo; se puede paginar o pedir un paso con su salida completa.",   "entries.getRunReport.name": "Leer informe de ejecución",
+  "entries.listFlows.description": "Enumera los flujos de flows.toml, si sus plugins están instalados y los avisos de validación.",
+  "entries.listFlows.name": "Listar flujos",
+  "entries.runFlow.description": "Ejecuta un flujo fijo en el orden de flows.toml; el destino de cada paso viene del archivo del flujo, sin enrutado automático.",
+  "entries.runFlow.name": "Ejecutar flujo"
+}

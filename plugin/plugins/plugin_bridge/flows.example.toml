@@ -1,0 +1,58 @@
+# 插件桥流程表示例。
+#
+# 用法：复制到插件数据目录下的 flows.toml（list_flows 会返回 flows_file 的准确路径），
+# 把 your_*_plugin:xxx 换成你实际装了的插件入口，再调 run_flow。
+#
+# 三条规则先记住：
+#   1. 步骤按书写顺序执行，后面的步骤只能引用前面的步骤；
+#   2. 参数只认 {{args.x}} 和 {{steps.<id>.out.y}}，取不到就报错，不猜；
+#   3. on_error 默认 "stop"；写 "continue" 的步骤失败后，后续任何读它输出的引用都会报错。
+
+version = 1
+
+# ---------------------------------------------------------------- 取数据 → 处理 → 通知
+[flows.daily_digest]
+name = "每日摘要"
+description = "三步写死：取数据 → 处理 → 通知。每次执行都走同一条路。"
+
+[flows.daily_digest.args]
+topic = "今天的消息"
+limit = 20
+
+[[flows.daily_digest.steps]]
+id = "fetch"
+entry = "your_source_plugin:list_items"
+timeout = 20
+params = { limit = "{{args.limit}}", topic = "{{args.topic}}" }
+
+[[flows.daily_digest.steps]]
+id = "digest"
+entry = "your_llm_plugin:summarize"
+timeout = 45
+params = { text = "{{steps.fetch.out.text}}", max_chars = 800 }
+
+# 一对多：同一份文本按固定顺序投给两个插件。
+# 写 continue 是因为「归档失败」不该让「通知已经发出」这件事被回滚，也不该把整轮判失败。
+[[flows.daily_digest.steps]]
+id = "notify"
+entry = ["your_notify_plugin:push_text", "your_archive_plugin:save_note"]
+on_error = "continue"
+params = { text = "{{steps.digest.out.text}}", tag = "digest" }
+
+# ---------------------------------------------------------------- 按条目逐条转发
+[flows.tags_to_each]
+name = "按条目逐条转发"
+description = "一次取回列表，再按条目分别调用同一个入口（each 一对多展开）。"
+
+[[flows.tags_to_each.steps]]
+id = "fetch"
+entry = "your_source_plugin:list_items"
+params = { limit = 10 }
+
+[[flows.tags_to_each.steps]]
+id = "send"
+entry = "your_notify_plugin:push_text"
+each = "{{steps.fetch.out.items}}"
+as = "item"
+timeout = 15
+params = { text = "{{item.title}}" }

@@ -1,0 +1,9 @@
+{
+  "entries.describeFlow.description": "フローの各ステップを展開します：どの入口を呼ぶか、パラメータのテンプレート、タイムアウト、失敗時の扱い。実行前に確認してください。",
+  "entries.describeFlow.name": "フローを見る",
+  "entries.getRunReport.description": "run_flow が返した run_id で、その実行のレポートを再実行せずに読み返します。ページ単位でも、特定ステップの出力全体でも取得できます。",   "entries.getRunReport.name": "実行レポートを読む",
+  "entries.listFlows.description": "flows.toml に書かれたフロー、依存プラグインが入っているか、検証の警告を一覧します。",
+  "entries.listFlows.name": "フロー一覧",
+  "entries.runFlow.description": "flows.toml の順序どおりに固定フローを実行します。各ステップの呼び先はフローファイル由来で、自動ルーティングはしません。",
+  "entries.runFlow.name": "フローを実行"
+}

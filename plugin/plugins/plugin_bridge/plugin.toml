@@ -1,0 +1,48 @@
+[plugin]
+id = "plugin_bridge"
+name = "插件桥"
+type = "plugin"
+version = "0.1.0"
+entry = "plugin.plugins.plugin_bridge:PluginBridgePlugin"
+
+description = """
+把「第几步调哪家插件的哪个入口、参数从哪来、失败怎么办」写成一份 flows.toml，每次按表执行。
+适合你已经想清楚固定流程的场景：取数据 → 处理 → 通知，或者一次把同一份内容同时投给几个插件。
+它不做自动路由、不订阅别的插件的完成事件、不从输出里猜下一跳，也不接管对话——
+跨插件调用仍然是一次一次显式的 call_entry，桥只负责顺序、参数绑定和失败策略。
+0.1.0 提供三个入口：list_flows（看有哪些流程）、describe_flow（看某条流程的每一步）、
+run_flow（执行）。流程文件放插件数据目录下的 flows.toml，改完下次调用即生效。
+"""
+
+short_description = """
+Write a fixed cross-plugin flow once (A → B, parameter mapping, one-to-many fan-out) and run it the same
+way every time: no auto-routing, no event waiting, one explicit call_entry per step.
+"""
+
+keywords = [
+    "bridge", "plugin bridge", "flow", "pipeline", "orchestrate", "workflow",
+    "插件桥", "流程", "编排", "固定流程", "转发", "串联", "多插件",
+]
+
+[plugin.author]
+name = "快门"
+
+[plugin.sdk]
+recommended = ">=0.1.0,<0.2.0"
+supported = ">=0.1.0,<0.3.0"
+
+[plugin.i18n]
+default_locale = "zh-CN"
+locales_dir = "i18n"
+
+[plugin_runtime]
+enabled = true
+auto_start = false
+
+[plugin.store]
+enabled = true
+
+# 读的是插件自己的 flows.toml：数据目录优先，其次插件包内自带的文件。
+# 不读用户的其他目录，也不扫描工作区。
+[permissions.require."system.fs:read"]
+reason = { zh-CN = "读取插件自己的 flows.toml（数据目录或插件包内），不读别的位置。", zh-TW = "讀取外掛自己的 flows.toml（資料目錄或外掛套件內），不讀別的位置。", en = "Read the plugin's own flows.toml (its data directory or package); nothing else.", ja = "プラグイン自身の flows.toml（データディレクトリまたはパッケージ内）だけを読み、他の場所は読みません。", ko = "플러그인 자체의 flows.toml(데이터 디렉터리 또는 패키지 내부)만 읽고 다른 위치는 읽지 않습니다.", ru = "Читает только собственный flows.toml плагина (каталог данных или пакет); другие места не читаются.", es = "Lee solo el flows.toml del propio plugin (su directorio de datos o su paquete); nada más.", pt = "Lê apenas o flows.toml do próprio plugin (seu diretório de dados ou pacote); nada mais." }

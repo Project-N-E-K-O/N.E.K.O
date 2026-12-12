@@ -34,6 +34,8 @@ _EXPECTED = {
     "lifekit": {_NET: ("require", False), _ENV: ("require", False), _FS_READ: ("require", False), _PUSH: ("ask", False)},
     "mcp_adapter": {_NET: ("require", False), _SPAWN: ("require", False), _ENV: ("require", False)},
     "memo_reminder": {_PUSH: ("require", False)},
+    # Reads only its own flows.toml (data dir first, then the package).
+    "plugin_bridge": {_FS_READ: ("require", False)},
     "web_search": {_NET: ("require", False)},
 }
 

@@ -1,0 +1,9 @@
+{
+  "entries.describeFlow.description": "흐름의 각 단계를 펼쳐 봅니다: 어떤 엔트리를 호출하는지, 파라미터 템플릿, 타임아웃, 실패 처리 방식. 실행 전에 먼저 확인하세요.",
+  "entries.describeFlow.name": "흐름 보기",
+  "entries.getRunReport.description": "run_flow가 돌려준 run_id로 해당 실행의 보고서를 다시 실행하지 않고 읽어옵니다. 페이지 단위로 보거나 특정 단계의 전체 출력만 볼 수 있습니다.",   "entries.getRunReport.name": "실행 보고서 읽기",
+  "entries.listFlows.description": "flows.toml에 정의된 흐름, 의존 플러그인 설치 여부, 검증 경고를 나열합니다.",
+  "entries.listFlows.name": "흐름 목록",
+  "entries.runFlow.description": "flows.toml 순서대로 고정 흐름을 실행합니다. 각 단계의 호출 대상은 흐름 파일에서 오며 자동 라우팅은 하지 않습니다.",
+  "entries.runFlow.name": "흐름 실행"
+}

@@ -1,0 +1,786 @@
+{
+  "build_env": {
+    "arch": "AMD64",
+    "os": "win32",
+    "python": "3.11"
+  },
+  "entries": [
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.describeFlow.description",
+        "default": "展开一条流程的每一步：调哪个 entry、参数模板、超时、失败策略。执行前先看这个。"
+      },
+      "event_key": "plugin_bridge.describe_flow",
+      "event_type": "plugin_entry",
+      "id": "describe_flow",
+      "input_schema": {
+        "properties": {
+          "flow_id": {
+            "description": "流程 id，见 list_flows / describe_flow",
+            "type": "string"
+          },
+          "limit": {
+            "description": "这一页最多列几步，默认 5；实际还会按结果长度收敛",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几步开始列；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "param_offset": {
+            "description": "配合 step 用：从这一步参数 JSON 的第几个字符开始读，默认 0；摘要里会给出下一段的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "step": {
+            "description": "只看某一步：填步骤 id；不填则按 offset/limit 分页",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.describeFlow.name",
+        "default": "查看流程"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.getRunReport.description",
+        "default": "用 run_flow 返回的 run_id 读回那次运行的报告，不用重新跑流程；可按页看，也可指定某一步看完整输出。"
+      },
+      "event_key": "plugin_bridge.get_run_report",
+      "event_type": "plugin_entry",
+      "id": "get_run_report",
+      "input_schema": {
+        "properties": {
+          "include_outputs": {
+            "description": "是否带上每步输出；默认带（这是读回报告的主要用途）",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "这一页最多几步，默认 3",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几步开始看；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_offset": {
+            "description": "配合 step 用：从这一步输出的第几个字符开始读，默认 0；摘要里会给出下一段的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run_id": {
+            "description": "run_flow 返回的 run_id；用它可以在不重跑流程的前提下读回这次报告",
+            "type": "string"
+          },
+          "step": {
+            "description": "只看某一步：填步骤 id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.getRunReport.name",
+        "default": "读回运行报告"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.listFlows.description",
+        "default": "列出 flows.toml 里写定的流程、依赖的插件当前是否装了，以及流程表有没有校验告警。"
+      },
+      "event_key": "plugin_bridge.list_flows",
+      "event_type": "plugin_entry",
+      "id": "list_flows",
+      "input_schema": {
+        "properties": {
+          "limit": {
+            "description": "这一页最多列几条，默认 5；实际还会按结果长度收敛",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几条开始列；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.listFlows.name",
+        "default": "列出流程"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.runFlow.description",
+        "default": "严格按 flows.toml 的顺序执行一条写定的流程；每一步调哪家插件的哪个入口都来自流程表，不做自动路由。"
+      },
+      "event_key": "plugin_bridge.run_flow",
+      "event_type": "plugin_entry",
+      "id": "run_flow",
+      "input_schema": {
+        "properties": {
+          "args": {
+            "description": "流程参数：只能填该流程在 [flows.<id>.args] 里声明过的键，没声明的会被拒绝",
+            "type": "object"
+          },
+          "flow_id": {
+            "description": "流程 id，见 list_flows / describe_flow",
+            "type": "string"
+          },
+          "include_outputs": {
+            "description": "返回里是否带上每一步的完整输出；默认只给摘要，避免把大对象灌进对话",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "flow_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.runFlow.name",
+        "default": "执行流程"
+      },
+      "return_message": "",
+      "timeout": 600.0
+    }
+  ],
+  "entries_config_sha256": "",
+  "entry_methods": {
+    "describe_flow": "describe_flow",
+    "get_run_report": "get_run_report",
+    "list_flows": "list_flows",
+    "run_flow": "run_flow"
+  },
+  "handlers": {
+    "plugin_bridge.describe_flow": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.describeFlow.description",
+        "default": "展开一条流程的每一步：调哪个 entry、参数模板、超时、失败策略。执行前先看这个。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "describe_flow",
+      "input_schema": {
+        "properties": {
+          "flow_id": {
+            "description": "流程 id，见 list_flows / describe_flow",
+            "type": "string"
+          },
+          "limit": {
+            "description": "这一页最多列几步，默认 5；实际还会按结果长度收敛",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几步开始列；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "param_offset": {
+            "description": "配合 step 用：从这一步参数 JSON 的第几个字符开始读，默认 0；摘要里会给出下一段的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "step": {
+            "description": "只看某一步：填步骤 id；不填则按 offset/limit 分页",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.describeFlow.name",
+        "default": "查看流程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "plugin_bridge.get_run_report": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.getRunReport.description",
+        "default": "用 run_flow 返回的 run_id 读回那次运行的报告，不用重新跑流程；可按页看，也可指定某一步看完整输出。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "get_run_report",
+      "input_schema": {
+        "properties": {
+          "include_outputs": {
+            "description": "是否带上每步输出；默认带（这是读回报告的主要用途）",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "这一页最多几步，默认 3",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几步开始看；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_offset": {
+            "description": "配合 step 用：从这一步输出的第几个字符开始读，默认 0；摘要里会给出下一段的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run_id": {
+            "description": "run_flow 返回的 run_id；用它可以在不重跑流程的前提下读回这次报告",
+            "type": "string"
+          },
+          "step": {
+            "description": "只看某一步：填步骤 id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.getRunReport.name",
+        "default": "读回运行报告"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "plugin_bridge.list_flows": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.listFlows.description",
+        "default": "列出 flows.toml 里写定的流程、依赖的插件当前是否装了，以及流程表有没有校验告警。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "list_flows",
+      "input_schema": {
+        "properties": {
+          "limit": {
+            "description": "这一页最多列几条，默认 5；实际还会按结果长度收敛",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几条开始列；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.listFlows.name",
+        "default": "列出流程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "plugin_bridge.run_flow": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.runFlow.description",
+        "default": "严格按 flows.toml 的顺序执行一条写定的流程；每一步调哪家插件的哪个入口都来自流程表，不做自动路由。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "run_flow",
+      "input_schema": {
+        "properties": {
+          "args": {
+            "description": "流程参数：只能填该流程在 [flows.<id>.args] 里声明过的键，没声明的会被拒绝",
+            "type": "object"
+          },
+          "flow_id": {
+            "description": "流程 id，见 list_flows / describe_flow",
+            "type": "string"
+          },
+          "include_outputs": {
+            "description": "返回里是否带上每一步的完整输出；默认只给摘要，避免把大对象灌进对话",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "flow_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.runFlow.name",
+        "default": "执行流程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": 600.0
+    },
+    "plugin_bridge:plugin_entry:describe_flow": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.describeFlow.description",
+        "default": "展开一条流程的每一步：调哪个 entry、参数模板、超时、失败策略。执行前先看这个。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "describe_flow",
+      "input_schema": {
+        "properties": {
+          "flow_id": {
+            "description": "流程 id，见 list_flows / describe_flow",
+            "type": "string"
+          },
+          "limit": {
+            "description": "这一页最多列几步，默认 5；实际还会按结果长度收敛",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几步开始列；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "param_offset": {
+            "description": "配合 step 用：从这一步参数 JSON 的第几个字符开始读，默认 0；摘要里会给出下一段的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "step": {
+            "description": "只看某一步：填步骤 id；不填则按 offset/limit 分页",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.describeFlow.name",
+        "default": "查看流程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "plugin_bridge:plugin_entry:get_run_report": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.getRunReport.description",
+        "default": "用 run_flow 返回的 run_id 读回那次运行的报告，不用重新跑流程；可按页看，也可指定某一步看完整输出。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "get_run_report",
+      "input_schema": {
+        "properties": {
+          "include_outputs": {
+            "description": "是否带上每步输出；默认带（这是读回报告的主要用途）",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "这一页最多几步，默认 3",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几步开始看；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_offset": {
+            "description": "配合 step 用：从这一步输出的第几个字符开始读，默认 0；摘要里会给出下一段的值",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run_id": {
+            "description": "run_flow 返回的 run_id；用它可以在不重跑流程的前提下读回这次报告",
+            "type": "string"
+          },
+          "step": {
+            "description": "只看某一步：填步骤 id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.getRunReport.name",
+        "default": "读回运行报告"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "plugin_bridge:plugin_entry:list_flows": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.listFlows.description",
+        "default": "列出 flows.toml 里写定的流程、依赖的插件当前是否装了，以及流程表有没有校验告警。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "list_flows",
+      "input_schema": {
+        "properties": {
+          "limit": {
+            "description": "这一页最多列几条，默认 5；实际还会按结果长度收敛",
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "从第几条开始列；默认 0，摘要里会给出下一页的值",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.listFlows.name",
+        "default": "列出流程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "plugin_bridge:plugin_entry:run_flow": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.runFlow.description",
+        "default": "严格按 flows.toml 的顺序执行一条写定的流程；每一步调哪家插件的哪个入口都来自流程表，不做自动路由。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "run_flow",
+      "input_schema": {
+        "properties": {
+          "args": {
+            "description": "流程参数：只能填该流程在 [flows.<id>.args] 里声明过的键，没声明的会被拒绝",
+            "type": "object"
+          },
+          "flow_id": {
+            "description": "流程 id，见 list_flows / describe_flow",
+            "type": "string"
+          },
+          "include_outputs": {
+            "description": "返回里是否带上每一步的完整输出；默认只给摘要，避免把大对象灌进对话",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "flow_id"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": [
+        "summary"
+      ],
+      "llm_result_schema": {
+        "properties": {
+          "summary": {}
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.runFlow.name",
+        "default": "执行流程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": 600.0
+    }
+  },
+  "schema_version": 5,
+  "sdk_version": "0.1.0",
+  "source_bytes": 127026,
+  "source_files": [
+    "README.md",
+    "__init__.py",
+    "bridge/__init__.py",
+    "bridge/errors.py",
+    "bridge/flows.py",
+    "bridge/runner.py",
+    "bridge/summary.py",
+    "bridge/templating.py",
+    "config.example.toml",
+    "config.schema.json",
+    "docs/flows.md",
+    "flows.example.toml",
+    "i18n/en.json",
+    "i18n/es.json",
+    "i18n/ja.json",
+    "i18n/ko.json",
+    "i18n/pt.json",
+    "i18n/ru.json",
+    "i18n/zh-CN.json",
+    "i18n/zh-TW.json",
+    "plugin.toml",
+    "pyproject.toml"
+  ],
+  "source_sha256": "6257f3270820f458e9f88f1cb4215625a501d903427281169566a528f9bb34e0"
+}

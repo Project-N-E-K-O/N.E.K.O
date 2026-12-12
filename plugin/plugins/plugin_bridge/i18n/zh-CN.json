@@ -1,0 +1,9 @@
+{
+  "entries.describeFlow.description": "展开一条流程的每一步：调哪个入口、参数模板、超时、失败策略。执行前先看这个。",
+  "entries.describeFlow.name": "查看流程",
+  "entries.getRunReport.description": "用 run_flow 返回的 run_id 读回那次运行的报告，不用重新跑流程；可以按页看，也可以只看某一步的完整输出。",   "entries.getRunReport.name": "读回运行报告",
+  "entries.listFlows.description": "列出 flows.toml 里写定的流程、依赖的插件当前是否装了，以及流程表有没有校验告警。",
+  "entries.listFlows.name": "列出流程",
+  "entries.runFlow.description": "严格按 flows.toml 的顺序执行一条写定的流程；每一步调哪家插件的哪个入口都来自流程表，不做自动路由。",
+  "entries.runFlow.name": "执行流程"
+}
