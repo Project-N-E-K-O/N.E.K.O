@@ -939,6 +939,72 @@ def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, 
             browser.close()
 
 
+def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelling(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    model_dir = item / 'Nested'
+    shutil.copytree(ROOT / 'static/mao_pro', model_dir)
+    entry = 'Nested/mao_pro.model3.json'
+    config = json.loads((item / entry).read_text())
+    config.pop('EmotionMapping', None)
+    expression = {'Type': 'Live2D Expression', 'Parameters': [{'Id': 'ParamCheek', 'Value': 0.66, 'Blend': 'Add'}]}
+    raw_name = 'expressions/开心.exp3.json'
+    (model_dir / raw_name).write_text(json.dumps(expression))
+    (item / entry).write_text(json.dumps(config))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='steam_workshop', asset_source_id='200')
+    reserved['avatar']['live2d']['model_path'] = entry
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            encoded_name = 'expressions/' + quote('开心.exp3.json')
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/api/live2d/emotion_mapping/' in r.url) as added:
+                page.locator('#persistent-expression-select').select_option(encoded_name, force=True)
+            assert added.value.ok and added.value.json()['success'], added.value.text()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('#persistent-list .persistent-item span')].some(node => node.textContent === '开心')"
+            )
+            labels = page.evaluate("[...document.querySelectorAll('#persistent-list .persistent-item span')].map(node => node.textContent)")
+            assert '开心' in labels
+            assert '%E5%BC%80%E5%BF%83' not in ''.join(labels)
+            saved = json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
+            assert encoded_name in saved
+
+            mapping = json.loads((item / entry).read_text())
+            mapping['EmotionMapping']['expressions']['常驻'] = [raw_name]
+            (item / entry).write_text(json.dumps(mapping))
+            page.reload()
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('#persistent-list .persistent-item span')].some(node => node.textContent === '开心')"
+            )
+            page.locator('#persistent-expression-select').select_option(encoded_name, force=True)
+            page.wait_for_function(
+                "document.querySelector('#status-text')?.textContent === window.t('live2d.persistentExpressionExists')"
+            )
+            assert json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻'] == [raw_name]
+        finally:
+            browser.close()
+
+
 def test_manager_plays_selected_same_name_shared_expression(full_manager_app, tmp_path, monkeypatch):
     from playwright.sync_api import sync_playwright
     from utils import frontend_utils

@@ -10217,6 +10217,42 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    function workshopPreviewLoaded() {
+        return Boolean(Live2DManager.workshopModelFilesUrl(window.live2dManager?._lastLoadedModelPath));
+    }
+
+    function safeDecodeWorkshopPath(file) {
+        try { return decodeURIComponent(file); } catch (_) { return file; }
+    }
+
+    // Listing names keep filesystem spelling; saved Workshop mappings use the URL spelling.
+    function workshopPersistentSpelling(file) {
+        const files = currentModelFiles && currentModelFiles.expression_files || [];
+        for (const listed of files) {
+            const mapped = Live2DManager.workshopExpressionFile(listed);
+            if (file === mapped) return mapped;
+        }
+        for (const listed of files) {
+            if (file === listed) return Live2DManager.workshopExpressionFile(listed);
+        }
+        return file;
+    }
+
+    function samePersistentExpression(left, right, workshop) {
+        if (left === right) return true;
+        if (!workshop) return false;
+        const leftMapped = workshopPersistentSpelling(left);
+        const rightMapped = workshopPersistentSpelling(right);
+        return leftMapped === rightMapped
+            || safeDecodeWorkshopPath(leftMapped) === safeDecodeWorkshopPath(rightMapped);
+    }
+
+    function persistentExpressionDisplayName(file, workshop) {
+        let shown = String(file || '');
+        if (workshop) shown = safeDecodeWorkshopPath(workshopPersistentSpelling(shown));
+        return shown.split('/').pop().replace(/\.exp3\.json$/i, '');
+    }
+
     // 更新常驻表情选择框
     async function updatePersistentExpressionSelect() {
         const persistentSelect = document.getElementById('persistent-expression-select');
@@ -10240,8 +10276,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const option = document.createElement('option');
             // Scanned names keep a literal percent; the Workshop mapping must store the URL spelling.
             option.value = workshop ? Live2DManager.workshopExpressionFile(file) : file;
-            const displayName = file.split('/').pop().replace('.exp3.json', '');
-            option.textContent = displayName;
+            option.textContent = persistentExpressionDisplayName(file, workshop);
             persistentSelect.appendChild(option);
         });
 
@@ -10282,10 +10317,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const persistentExpressions = data.config.expressions['常驻'];
                 if (persistentExpressions && persistentExpressions.length > 0) {
                     persistentList.innerHTML = '';
+                    const workshop = workshopPreviewLoaded();
                     persistentExpressions.forEach(file => {
                         const item = document.createElement('div');
                         item.className = 'persistent-item';
-                        const fileName = file.split('/').pop().replace('.exp3.json', '');
+                        const fileName = persistentExpressionDisplayName(file, workshop);
                         const nameSpan = document.createElement('span');
                         nameSpan.textContent = fileName;
                         const deleteBtn = document.createElement('button');
@@ -10345,8 +10381,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 currentConfig.expressions['常驻'] = [];
             }
 
-            // 检查是否已存在
-            if (currentConfig.expressions['常驻'].includes(selectedFile)) {
+            // 检查是否已存在。工坊配置可能仍保存原始文件名，选项值则是 URL 拼写。
+            const workshop = workshopPreviewLoaded();
+            if (currentConfig.expressions['常驻'].some(file => samePersistentExpression(file, selectedFile, workshop))) {
                 showStatus(t('live2d.persistentExpressionExists', '该表情已添加为常驻表情'), 2000);
                 persistentSelect.value = '';
                 return; // 注意：这里return后会在finally中恢复disabled状态
