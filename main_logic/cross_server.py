@@ -23,6 +23,7 @@ import ssl
 import uuid
 import inspect
 import functools
+from collections import deque
 from typing import Any
 from urllib.parse import quote
 
@@ -1365,6 +1366,9 @@ async def run_sync_connector(
     # Turn-end messages the memory server did not accept. The next ordinary write resends them,
     # as the loop used to by leaving them past last_synced_index.
     memory_carry: list = []
+    # A capacity refusal leaves ownership here. Keep each settlement separate
+    # from later turns so a retry retains its language and hot-reset boundary.
+    refused_settlements: deque[tuple[str, list, dict]] = deque()
     # Avatar dedupe entries whose /cache failed while a later interaction already held the slot,
     # keyed by id (the tuple keeps the entry alive): {id(entry): (entry, its prior entry)}.
     avatar_unsaved_dedupe_entries: dict[int, tuple] = {}
@@ -1393,13 +1397,55 @@ async def run_sync_connector(
             logger.warning(f"[{lanlan_name}] 记忆写入积压 {backlog} 个，记忆服务可能响应缓慢")
 
     async def _resolve_memory_flush(done) -> None:
+        await _retry_refused_settlements()
         if isinstance(done, asyncio.Future) and not done.done():
             done.set_result(None)
+
+    async def _finish_memory_barrier(message) -> None:
+        if callable(message.get("_after_memory_settlement")):
+            # Even if preparing the terminal write raised, never carry the old
+            # context across a language reset. This must run on the lane.
+            refused_settlements.clear()
+            memory_carry.clear()
+        await _complete_session_end_memory_barrier(message, lanlan_name)
 
     def _take_memory_carry(messages: list) -> list:
         payload = memory_carry + messages
         memory_carry.clear()
         return payload
+
+    async def _retry_refused_settlements() -> None:
+        # Only the ordered memory lane calls this. Stop at the first refusal
+        # instead of spinning while recent.json is still unavailable.
+        while refused_settlements:
+            endpoint, payload, options = refused_settlements[0]
+            try:
+                ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                return  # No request reached the server.
+            except Exception as exc:
+                ok, detail, result = False, type(exc).__name__, {}
+            if not ok and result.get("error_code") == "recent_pending_full":
+                return
+            # Pending, a late index error or an ambiguous timeout may all
+            # follow admission. A second append would duplicate the turn.
+            refused_settlements.popleft()
+            if not ok:
+                logger.warning(f"[{lanlan_name}] 记忆结算重试失败 ({endpoint}): {detail}")
+
+    async def _post_settlement(endpoint, payload, **options):
+        if endpoint == "cache":  # The context-reset barrier forbids later replays.
+            return await _post_memory_server(endpoint, lanlan_name, payload, **options)
+        await _retry_refused_settlements()
+        if refused_settlements:
+            # Older turns still have to be delivered first.
+            if payload or options.get("boundary_id"):
+                refused_settlements.append((endpoint, payload, options))
+            return False, "waiting for earlier settlement", {}
+        ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
+        if not ok and payload and result.get("error_code") == "recent_pending_full":
+            refused_settlements.append((endpoint, payload, options))
+        return ok, detail, result
 
     async def _cache_avatar_turn(messages, language, render_language, dedupe_key, written_entry, prior_entry):
         cache_persist_failed = False
@@ -1460,6 +1506,10 @@ async def run_sync_connector(
             avatar_interaction_memory_cache.pop(dedupe_key, None)
 
     async def _cache_turn_end(messages, language, render_language):
+        await _retry_refused_settlements()
+        if refused_settlements:
+            memory_carry.extend(messages)
+            return
         payload = _take_memory_carry(messages)
         try:
             ok, err_detail, _ = await _post_memory_server(
@@ -1495,15 +1545,13 @@ async def run_sync_connector(
             )
 
     async def _settle_hot_reset(messages, language, render_language, boundary_id):
-        # Failures are logged only: the conversation goes on in the new session, and its
-        # own writes are unaffected by this one.
+        # Hot-reset failures are logged without interrupting the live session.
         payload = _take_memory_carry(messages)
         # Select /renew for new messages, otherwise /settle to complete summaries/timestamps.
         endpoint = "renew" if payload else "settle"
         try:
-            ok, err_detail, result = await _post_memory_server(
+            ok, err_detail, result = await _post_settlement(
                 endpoint,
-                lanlan_name,
                 payload,
                 timeout_s=10.0,
                 language=language,
@@ -1532,15 +1580,19 @@ async def run_sync_connector(
         # summaries destined for deletion; write only unsynced tails through lightweight /cache into
         # the time index/outbox. Without a tail, proceed directly to cleanup callbacks.
         if is_context_reset_barrier:
+            # This is the last permitted write of the old context. Never
+            # resurrect a refused turn after the isolation callback.
+            if refused_settlements:
+                payload = [m for _, batch, _ in refused_settlements for m in batch] + payload
+                refused_settlements.clear()
             endpoint = "cache" if payload else None
         else:
             endpoint = "process" if payload else "settle"
         if endpoint is None:
             return
         try:
-            ok, err_detail, result = await _post_memory_server(
+            ok, err_detail, result = await _post_settlement(
                 endpoint,
-                lanlan_name,
                 payload,
                 timeout_s=10.0,
                 language=language,
@@ -2153,11 +2205,7 @@ async def run_sync_connector(
                         pending_user_images = []
                         # Behind the settlement on the memory lane, so the callback still follows
                         # the terminal memory-server write without the loop waiting for it.
-                        _enqueue_memory_write(functools.partial(
-                            _complete_session_end_memory_barrier,
-                            message,
-                            lanlan_name,
-                        ))
+                        _enqueue_memory_write(functools.partial(_finish_memory_barrier, message))
 
             # WS maintenance lives in independent _slot_maintainer tasks; the main loop no longer inspects it.
 
@@ -2184,7 +2232,11 @@ async def run_sync_connector(
         # is still queued after that is dropped, and a pending barrier falls back to its caller's
         # timeout (_wait_for_session_end_memory_barrier).
         try:
-            await asyncio.wait_for(memory_lane.join(), timeout=MEMORY_LANE_DRAIN_TIMEOUT_S)
+            async with asyncio.timeout(MEMORY_LANE_DRAIN_TIMEOUT_S):
+                await memory_lane.join()
+                # No next turn on this connector. Give a refused final batch
+                # one last attempt within the same bounded drain budget.
+                await _retry_refused_settlements()
         except asyncio.TimeoutError:
             logger.warning(
                 f"[{lanlan_name}] 连接器退出时记忆写入未完成，已放弃："

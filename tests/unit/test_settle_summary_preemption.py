@@ -671,7 +671,7 @@ async def test_empty_settle_cannot_claim_pending_without_a_batch(tmp_path, runti
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["read_recent_text_unlocked", "write_recent_payload_unlocked"])
-@pytest.mark.parametrize("endpoint", ["process_conversation", "cache_conversation"])
+@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "cache_conversation"])
 async def test_pending_overflow_rejects_the_whole_batch_and_keeps_prior_turns(
     tmp_path, runtime, monkeypatch, endpoint, failure,
 ):
@@ -694,6 +694,7 @@ async def test_pending_overflow_rejects_the_whole_batch_and_keeps_prior_turns(
             await manager.update_history([HumanMessage("retained")], "Neko", compress=False, boundary_id="prior")
             reply = await getattr(memory_server, endpoint)(request, "Neko")
         assert reply["status"] == "error"
+        assert reply["error_code"] == "recent_pending_full"
         assert path.read_bytes() == original
         pending = recent_file.get_recent_pending(path)
         assert [m.content for m in pending] == ["retained"]
@@ -701,7 +702,12 @@ async def test_pending_overflow_rejects_the_whole_batch_and_keeps_prior_turns(
         runtime.time_manager.astore_conversation.assert_not_awaited()
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
         # Only the in-memory fallback is capped. A normal retry can write the entire batch.
-        await manager.update_history([HumanMessage(t["content"]) for t in turns], "Neko", compress=False)
+        monkeypatch.setattr(memory_server.review, "_on_compress_done", AsyncMock())
+        retry = await getattr(memory_server, endpoint)(request, "Neko")
+        assert retry["status"] == ("cached" if endpoint == "cache_conversation" else "processed")
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        assert not recent_file.get_recent_pending(path)
         assert [m.content for m in _read_recent(manager)[5:]] == ["retained", *(t["content"] for t in turns)]
 
 

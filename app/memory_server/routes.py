@@ -98,6 +98,7 @@ from ._shared import logger, validate_lanlan_name
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
 from .rows import _extract_ai_response, _has_human_messages
 from memory.recent import (
+    RecentHistoryCapacityError,
     RecentHistoryPendingError,
     TheaterEpisodeRetracted,
     _positive_metadata_int,
@@ -1159,6 +1160,8 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                 locale_admission_order=locale_admission_order,
             )
             return {"status": "cached", "count": len(input_history)}
+        except RecentHistoryCapacityError as exc:
+            return {"status": "error", "error_code": "recent_pending_full", "message": str(exc)}
         except Exception as e:
             logger.error(f"[MemoryServer] cache 失败: {e}", exc_info=True)
             return {"status": "error", "message": str(e)}
@@ -1368,6 +1371,9 @@ async def _record_settlement(
             await _write_settlement_history(
                 request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
             )
+        except RecentHistoryCapacityError as exc:
+            # Only this refusal proves the caller still owns the entire batch.
+            return {"status": "error", "error_code": "recent_pending_full", "message": str(exc)}
         except RecentHistoryPendingError:
             # The batch was admitted. The next recent write restores its text
             # but only indexes and enqueues the new turn, so do both here.

@@ -266,6 +266,112 @@ async def test_stopping_connector_sends_queued_settlement(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_stopping_connector_retries_a_refused_final_batch_during_drain(monkeypatch):
+    from main_logic import cross_server
+
+    refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
+    memory = _Memory(results={"process": [refused, (True, "", {"status": "processed"})]})
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    queue = asyncio.Queue()
+    task = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"bullet": False}))
+    try:
+        queue.put_nowait(_user("last"))
+        queue.put_nowait({"type": "system", "data": "session end"})
+        await _until(lambda: len(memory.posts) == 1)
+    finally:
+        task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
+    assert memory.endpoints() == ["process", "process"]
+    assert memory.posts[1] == memory.posts[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("terminal", "endpoint"), [("session end", "process"), ("renew session", "renew")])
+async def test_capacity_refusal_retries_the_original_settlement_before_the_next_turn(connector, terminal, endpoint):
+    refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
+    memory = _Memory(results={
+        "cache": [httpx.ConnectError("offline")] * 33 + [(True, "", {})],
+        endpoint: [refused, (True, "", {"status": "processed"})],
+    })
+    queue, _ = connector(memory)
+    expected = []
+    for i in range(33):
+        turn = [f"u{i}", f"a{i}"]
+        expected.extend(turn)
+        for item in _turn(*turn):
+            queue.put_nowait(item)
+    queue.put_nowait({"type": "system", "data": terminal, "boundary_id": "old-end"})
+    for item in _turn("later", "answer"):
+        queue.put_nowait(item)
+    done = asyncio.get_running_loop().create_future()
+    queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+    await asyncio.wait_for(done, 5)
+    assert _texts(memory.posts[33][1]) == expected
+    assert memory.endpoints()[33:] == [endpoint, endpoint, "cache"]
+    assert memory.posts[34] == memory.posts[33]
+    assert memory.options[34] == memory.options[33]
+    assert _texts(memory.posts[-1][1]) == ["later", "answer"]
+
+
+@pytest.mark.asyncio
+async def test_flush_retries_only_confirmed_refusals_and_stops_after_an_index_error(connector):
+    refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
+    accepted = (False, "time index unavailable", {"status": "error"})
+    memory = _Memory(results={"process": [refused, refused, accepted]})
+    queue, _ = connector(memory)
+    queue.put_nowait(_user("original"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+    for _ in range(3):
+        done = asyncio.get_running_loop().create_future()
+        queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+        await asyncio.wait_for(done, 1)
+    assert memory.endpoints() == ["process"] * 3
+    assert all(_texts(payload) == ["original"] for _, payload in memory.posts)
+
+
+@pytest.mark.asyncio
+async def test_repeated_refusal_does_not_reorder_or_duplicate_later_turns(connector):
+    refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
+    memory = _Memory(results={"process": [
+        refused, refused, httpx.ConnectError("offline"), (True, "", {"status": "pending"}),
+    ]})
+    queue, _ = connector(memory)
+    queue.put_nowait(_user("first"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+    for item in _turn("second", "reply"):
+        queue.put_nowait(item)
+    queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "second-end"})
+    for item in _turn("third", "answer"):
+        queue.put_nowait(item)
+    done = asyncio.get_running_loop().create_future()
+    queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+    await asyncio.wait_for(done, 2)
+    assert memory.endpoints() == ["process"] * 4 + ["renew", "cache"]
+    assert [_texts(batch) for _, batch in memory.posts] == [["first"]] * 4 + [["second", "reply"], ["third", "answer"]]
+    assert memory.options[-2] == (10.0, True, "second-end")
+
+
+@pytest.mark.asyncio
+async def test_refused_settlement_does_not_cross_a_language_reset(connector):
+    refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
+    memory = _Memory(results={"process": refused, "cache": [refused, (True, "", {})]})
+    queue, _ = connector(memory)
+    queue.put_nowait(_user("old"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+    queue.put_nowait(_user("tail"))
+    reset = asyncio.Event()
+    queue.put_nowait({"type": "system", "data": "session end", "_after_memory_settlement": reset.set})
+    await asyncio.wait_for(reset.wait(), 1)
+    for item in _turn("new", "reply"):
+        queue.put_nowait(item)
+    await _until(lambda: len(memory.posts) >= 3)
+    assert memory.endpoints() == ["process", "cache", "cache"]
+    assert _texts(memory.posts[1][1]) == ["old", "tail"]
+    assert _texts(memory.posts[2][1]) == ["new", "reply"]
+
+
+@pytest.mark.asyncio
 async def test_session_end_reports_queued_write_without_resending_it(connector):
     memory = _Memory(results={"process": (True, "", {"status": "pending"})})
     statuses = []
