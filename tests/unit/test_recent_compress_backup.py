@@ -2028,11 +2028,14 @@ async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_dead_letter_trim_fenced_after_settle_retries_at_saved_boundary(
-    deferred_history, tmp_path, monkeypatch,
+@pytest.mark.parametrize("failure", ["fence", "replace", "direct-replace"])
+async def test_failed_trim_after_settle_retries_at_saved_boundary(
+    deferred_history, tmp_path, monkeypatch, failure,
 ):
+    from pathlib import Path
+
     from app.memory_server import review, routes
-    from utils import recent_file
+    from utils import file_utils, recent_file
     from utils.cloudsave_runtime import MaintenanceModeError, ROOT_MODE_MAINTENANCE_READONLY
 
     name, manager, _ = deferred_history
@@ -2047,16 +2050,32 @@ async def test_dead_letter_trim_fenced_after_settle_retries_at_saved_boundary(
     await manager.update_history(_history(8), name, compress=False)
     path = tmp_path / "recent.json"
     generation = recent_file.capture_recent_generation(path)
-    assert await review._record_compress_backup_failure(name, _history(6), generation) == 1
+    if failure == "direct-replace":
+        manager.max_history_length = 1  # Empty compressible prefix, no backup worker.
+    else:
+        assert await review._record_compress_backup_failure(name, _history(6), generation) == 1
     manager.compress_history = AsyncMock()
     request = routes.HistoryRequest(input_history="[]", summary_in_background=True, boundary_id="retry")
     with monkeypatch.context() as fault:
-        # Admit the boundary write, then fence the trim before its own write.
-        fence = MaintenanceModeError(ROOT_MODE_MAINTENANCE_READONLY, operation="save")
-        writable = MagicMock(side_effect=[None, fence, None, fence])
-        fault.setattr("memory.recent.assert_cloudsave_writable", writable)
+        # Admit the boundary write. Fail only the subsequent trim.
+        if failure == "fence":
+            fence = MaintenanceModeError(ROOT_MODE_MAINTENANCE_READONLY, operation="save")
+            writable = MagicMock(side_effect=[None, fence, None, fence])
+            fault.setattr("memory.recent.assert_cloudsave_writable", writable)
+        else:
+            replace = file_utils._replace_with_busy_retry
+
+            def fail_trim(source, target):
+                if target == path:
+                    rows = json.loads(Path(source).read_text(encoding="utf-8"))
+                    if len(rows) == manager.max_history_length:
+                        raise OSError("recent file busy")
+                replace(source, target)
+
+            fault.setattr(file_utils, "_replace_with_busy_retry", fail_trim)
         reply = await asyncio.wait_for(routes.settle_conversation(request, name), 2)
-        assert writable.call_count == 2
+        if failure == "fence":
+            assert writable.call_count == 2
         saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
         assert len(saved) == 8 and saved[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "retry"
         assert reply == {"status": "pending", "pending_steps": ["summary"]}
@@ -2069,7 +2088,7 @@ async def test_dead_letter_trim_fenced_after_settle_retries_at_saved_boundary(
     assert name not in routes._pending_hot_summaries
     assert name not in review.compress_backup_tasks
     manager.compress_history.assert_not_awaited()
-    assert messages_from_dict(json.loads(path.read_text(encoding="utf-8"))) == saved[-3:]
+    assert messages_from_dict(json.loads(path.read_text(encoding="utf-8"))) == saved[-manager.max_history_length:]
 
 
 @pytest.mark.unit

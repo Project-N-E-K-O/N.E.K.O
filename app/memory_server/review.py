@@ -966,7 +966,7 @@ async def _trim_backup_if_current(lanlan_name, snapshot, admission_generation, *
     pending = (snapshot, trim_gate)
     _pending_backup_trims[lanlan_name] = pending
     try:
-        await runtime.recent_history_manager.enforce_hard_cap(
+        return await runtime.recent_history_manager.enforce_hard_cap(
             lanlan_name, expected_generation=admission_generation, expected_prefix=snapshot,
             trim_gate=trim_gate,
         )
@@ -994,7 +994,11 @@ async def _run_backup_compress(
             # lock. Only its original dead-letter prefix can be trimmed here.
             trim_error = None
             try:
-                await _trim_backup_if_current(lanlan_name, snapshot, admission_generation, dead_letter=True)
+                trim_status = await _trim_backup_if_current(
+                    lanlan_name, snapshot, admission_generation, dead_letter=True,
+                )
+                if trim_status == 'failed':
+                    trim_error = OSError("Could not persist the recent history trim")
             except Exception as exc:
                 trim_error = exc
                 logger.warning(f"[CompressBackup] {lanlan_name} 兜底裁剪失败: {exc}")

@@ -59,6 +59,7 @@ import sys
 import time
 from concurrent.futures import Future
 from contextlib import suppress
+from typing import Literal
 
 from config.prompts.prompts_memory import (
     get_recent_history_manager_prompt, get_detailed_recent_history_manager_prompt,
@@ -2782,10 +2783,12 @@ class CompressedRecentHistoryManager:
                     # (the head shrinks to at most one message, e.g. the memo) or
                     # max_history_length == 1 (the
                     # [:-max_history_length+1] slice is [:0], so the head is empty).
-                    await self.enforce_hard_cap(
+                    trim_status = await self.enforce_hard_cap(
                         lanlan_name,
                         admission_generation,
                     )
+                    if defer_summary and trim_status == 'failed':
+                        raise OSError("Could not persist the recent history trim")
                     return
                 if defer_summary:
                     await self._notify_compress_done(
@@ -3429,13 +3432,14 @@ class CompressedRecentHistoryManager:
 
     async def enforce_hard_cap(
         self, lanlan_name, expected_generation=None, *, expected_prefix=None, trim_gate: Future | None = None,
-    ):
+    ) -> Literal['committed', 'skipped', 'failed']:
         """Keep recent-history prompt size bounded as a final fallback.
 
         When history still exceeds RECENT_HARD_CAP_TOKENS after best-effort
         background compression, discard the oldest uncompressed dialogue text
         while preserving the first memo, when present, and at least the latest
-        max_history_length entries.
+        max_history_length entries. A failed commit needs a retry, whereas
+        a redundant, obsolete or superseded trim can safely be skipped.
         """
         if expected_generation is None:
             file_path, admission_generation = self._capture_recent_operation_admission(
@@ -3528,12 +3532,12 @@ class CompressedRecentHistoryManager:
                     admission_generation,
                 )
             except recent_file.RecentFileDeletedError:
-                return
+                return 'skipped'
             if not history:
-                return
+                return 'skipped'
             new_history = await asyncio.to_thread(_trim, list(history))
             if new_history is None or len(new_history) >= len(history):
-                return
+                return 'skipped'
             await asyncio.to_thread(
                 assert_cloudsave_writable,
                 self._config_manager, operation="save",
@@ -3550,17 +3554,20 @@ class CompressedRecentHistoryManager:
                     trim_gate,
                 )
             except recent_file.RecentFileDeletedError:
-                return
+                return 'skipped'
+            if commit_status == 'failed':
+                return 'failed'
             if commit_status == 'committed':
                 dropped = len(history) - len(new_history)
                 logger.warning(
                     f"[RecentHistory] {lanlan_name} 历史超硬上限 {RECENT_HARD_CAP_TOKENS} token，"
                     f"丢弃最旧 {dropped} 条未压缩原文以保证有界"
                 )
-                return
+                return 'committed'
             if commit_status != 'stale':
-                return
+                return 'skipped'
         logger.info(f"[RecentHistory] {lanlan_name} 硬上限裁剪期间历史持续变化，跳过本轮")
+        return 'skipped'
 
     async def merge_backup_memo(
         self, lanlan_name, snapshot, memo, expected_generation=None,

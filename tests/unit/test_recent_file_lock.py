@@ -2533,7 +2533,8 @@ def test_hard_cap_commits_disk_plus_pending_and_clears_pending(tmp_path, monkeyp
         recent_file.set_recent_pending_unlocked(path, pending)
     monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 20)
 
-    asyncio.run(mgr.enforce_hard_cap(name))
+    assert asyncio.run(mgr.enforce_hard_cap(name)) == "committed"
+    assert asyncio.run(mgr.enforce_hard_cap(name)) == "skipped"
 
     persisted = _read_disk(path)
     assert [message.content for message in persisted[-2:]] == [
@@ -2560,7 +2561,7 @@ def test_hard_cap_write_failure_preserves_pending(tmp_path, monkeypatch):
         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("simulated failure")),
     )
 
-    asyncio.run(mgr.enforce_hard_cap(name))
+    assert asyncio.run(mgr.enforce_hard_cap(name)) == "failed"
 
     assert [message.content for message in _read_disk(path)] == [
         message.content for message in disk
