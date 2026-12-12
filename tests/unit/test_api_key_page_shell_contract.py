@@ -295,6 +295,19 @@ def test_screen_head_sits_outside_the_scroll_area_and_edges_fade_on_demand():
     assert "UI.revealSwap([main, headBox]);" in script
 
 
+def test_no_other_window_borrows_this_stylesheet():
+    """The chat export preview used to link this sheet from a script-built document and broke when it was rewritten."""
+    users = []
+    for folder in ("static", "templates"):
+        for path in sorted((ROOT / folder).rglob("*")):
+            if path.suffix not in (".js", ".html", ".css") or not path.is_file():
+                continue
+            text = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8", errors="ignore"), flags=re.S)
+            if re.search(r"css/api_key_settings\.css", text):
+                users.append(path.relative_to(ROOT).as_posix())
+    assert users == ["templates/api_key_settings.html"]
+
+
 def test_home_script_only_reads_the_form():
     script = HOME_SCRIPT.read_text(encoding="utf-8")
     code = re.sub(r"/\*.*?\*/", "", script, flags=re.S)
