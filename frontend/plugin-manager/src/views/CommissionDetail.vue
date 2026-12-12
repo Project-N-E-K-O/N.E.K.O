@@ -236,7 +236,7 @@
           <div v-else class="markdown-body" data-testid="overview-result-markdown" v-html="renderedFullResult" />
         </div>
 
-        <p v-if="statusReasonText" class="muted section" data-testid="overview-reason">
+        <p v-if="statusReasonText" class="muted section overview-reason" data-testid="overview-reason">
           <strong>{{ t('power.commissions.reason') }}</strong> {{ statusReasonText }}
         </p>
 
@@ -1254,7 +1254,7 @@ onBeforeUnmount(() => {
 .block { margin-bottom: 12px; }
 .pad { padding: 24px 4px; }
 .muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
-[data-testid="overview-reason"] { -webkit-user-select: text; user-select: text; }
+.overview-reason { -webkit-user-select: text; user-select: text; }
 .text { margin: 0 0 8px; line-height: 1.6; overflow-wrap: anywhere; }
 .num { white-space: nowrap; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
 .detail-header { margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: var(--nk-card-shadow); }

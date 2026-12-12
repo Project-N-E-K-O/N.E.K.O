@@ -26,6 +26,9 @@ MEMORY_IMPRINT_CSS = ROOT / "static" / "css" / "memory_browser_imprint.css"
 STORAGE_CSS = ROOT / "static" / "css" / "storage-location.css"
 TOAST_CSS = ROOT / "static" / "css" / "toast_window.css"
 EMOTE_CSS = ROOT / "static" / "css" / "emote_maker.css"
+VOICE_CLONE_CSS = ROOT / "static" / "css" / "voice_clone.css"
+SUBTITLE_CSS = ROOT / "static" / "css" / "subtitle.css"
+WATCH_TOGETHER_CSS = ROOT / "static" / "game" / "games" / "watch-together" / "watch-together.css"
 PLUGIN_MANAGER_BASE_CSS = ROOT / "frontend" / "plugin-manager" / "src" / "assets" / "base.css"
 
 
@@ -566,3 +569,104 @@ def test_plugin_manager_base_blocks_headings_and_button_code_while_allowing_copy
 
     for key in ("standalone_code", "log_pre", "kn_mono", "readme_h3", "readme_p", "el_msg", "el_alert", "alert_text", "pm_input"):
         assert styles[key] == "text", f"{key} should be selectable, got {styles[key]!r}"
+
+
+@pytest.mark.frontend
+def test_voice_clone_and_locked_subtitle_allow_copyable_text(page: Page) -> None:
+    page.set_content(
+        """<!doctype html>
+        <html>
+          <body>
+            <main class="container-content" style="padding: 20px;">
+              <h1 id="vc-heading">Voice Clone</h1>
+              <div id="vc-result" class="result">Voice registered successfully</div>
+              <div id="vc-id" class="voice-id">voice_abc_12345</div>
+              <div id="vc-md5" class="silence-md5">d41d8cd98f00b204e9800998ecf8427e</div>
+              <div id="vc-remote-id" class="remote-voice-id">remote_voice_98765</div>
+            </main>
+            <div id="subtitle-display" data-subtitle-panel-locked="false" data-subtitle-interaction-passthrough="false" style="position: relative; margin: 20px;">
+              <div id="subtitle-scroll"><span id="subtitle-text" class="nk-voice">Translated subtitle line</span></div>
+            </div>
+          </body>
+        </html>"""
+    )
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.add_style_tag(path=str(VOICE_CLONE_CSS))
+    page.add_style_tag(path=str(SUBTITLE_CSS))
+
+    styles = _computed_user_select(
+        page,
+        {
+            "vc_heading": "#vc-heading",
+            "vc_result": "#vc-result",
+            "vc_id": "#vc-id",
+            "vc_md5": "#vc-md5",
+            "vc_remote_id": "#vc-remote-id",
+            "subtitle_unlocked": "#subtitle-text",
+        },
+    )
+    assert styles["vc_heading"] == "none"
+    assert styles["subtitle_unlocked"] == "none"
+    for key in ("vc_result", "vc_id", "vc_md5", "vc_remote_id"):
+        assert styles[key] == "text", f"{key} should be selectable, got {styles[key]!r}"
+
+    assert "voice_abc_12345" in _drag_select_text(page, "#vc-id")
+    assert "remote_voice_98765" in _drag_select_text(page, "#vc-remote-id")
+    assert "d41d8cd98f00b204e9800998ecf8427e" in _drag_select_text(page, "#vc-md5")
+
+    page.evaluate("() => document.getElementById('subtitle-display').setAttribute('data-subtitle-panel-locked', 'true')")
+    locked_styles = _computed_user_select(page, {"subtitle_locked": "#subtitle-text"})
+    assert locked_styles["subtitle_locked"] == "text"
+    assert "Translated subtitle line" in _drag_select_text(page, "#subtitle-text")
+
+
+@pytest.mark.frontend
+def test_watch_together_allows_status_and_history_while_keeping_chrome_and_cue_buttons_non_selectable(page: Page) -> None:
+    page.set_content(
+        """<!doctype html>
+        <html>
+          <body>
+            <main class="wt">
+              <header class="topbar"><h1 id="wt-title">Watch together</h1></header>
+              <section class="stage">
+                <header class="stage-head">
+                  <p class="stage-meta"><span id="status" role="status">Backend preparation failed: timeout</span></p>
+                  <p id="warnings">Audio track warning detail</p>
+                </header>
+              </section>
+              <section class="extras">
+                <details class="panel" open>
+                  <summary id="events-summary">Reaction lines</summary>
+                  <div id="events"><button id="cue-btn" type="button">00:12 Nice shot</button></div>
+                </details>
+                <details class="panel" open>
+                  <summary id="watches-summary">Viewing history</summary>
+                  <div id="watches">BV1xx411c7mD - Demo Video</div>
+                </details>
+              </section>
+            </main>
+          </body>
+        </html>"""
+    )
+    page.add_style_tag(path=str(WATCH_TOGETHER_CSS))
+
+    styles = _computed_user_select(
+        page,
+        {
+            "wt_title": "#wt-title",
+            "events_summary": "#events-summary",
+            "cue_btn": "#cue-btn",
+            "status": "#status",
+            "warnings": "#warnings",
+            "watches": "#watches",
+        },
+    )
+    assert styles["wt_title"] == "none"
+    assert styles["events_summary"] == "none"
+    assert styles["cue_btn"] == "none"
+    for key in ("status", "warnings", "watches"):
+        assert styles[key] == "text", f"{key} should be selectable, got {styles[key]!r}"
+
+    assert _drag_select_text(page, "#wt-title") == ""
+    assert "Backend preparation failed" in _drag_select_text(page, "#status")
+    assert "BV1xx411c7mD" in _drag_select_text(page, "#watches")

@@ -218,6 +218,11 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     pointer-events: auto;
 }
 
+#subtitle-display[data-subtitle-panel-locked="true"] #subtitle-text {
+    -webkit-user-select: text;
+    user-select: text;
+}
+
 #subtitle-display[data-subtitle-interaction-passthrough="true"] #subtitle-text {
     pointer-events: none;
 }

@@ -26,12 +26,6 @@ pytestmark = pytest.mark.frontend_contract
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES_DIR = ROOT / "templates"
 
-KNOWN_PARTIAL_TEMPLATES = {
-    "_click_guide_scripts.html",
-    "emote_template_license.html",
-    "partials/theme_package_assets.html",
-}
-
 CSS_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
 STYLE_TAG_RE = re.compile(r"<style\b[^>]*>([\s\S]*?)</style>", re.IGNORECASE)
 LINK_TAG_RE = re.compile(r"<link\b[^>]*>", re.IGNORECASE)
@@ -236,7 +230,7 @@ def test_every_full_html_template_loads_root_user_select_none_baseline() -> None
     all_templates = sorted(TEMPLATES_DIR.rglob("*.html"))
     assert len(all_templates) >= 35, f"Expected >= 35 templates under templates/, found {len(all_templates)}"
 
-    discovered_partials: set[str] = set()
+    malformed_partials: list[str] = []
     full_docs: list[Path] = []
     missing_baseline: list[str] = []
 
@@ -245,7 +239,8 @@ def test_every_full_html_template_loads_root_user_select_none_baseline() -> None
         raw = tpl.read_text(encoding="utf-8")
         lowered = raw.lower()
         if "<html" not in lowered and "<body" not in lowered:
-            discovered_partials.add(rel)
+            if "<!doctype" in lowered or "<head" in lowered:
+                malformed_partials.append(rel)
             continue
         full_docs.append(tpl)
         chunks = _collect_template_css_chunks(tpl)
@@ -253,8 +248,8 @@ def test_every_full_html_template_loads_root_user_select_none_baseline() -> None
             missing_baseline.append(rel)
 
     assert len(full_docs) >= 30, f"Expected >= 30 full document templates, scanned {len(full_docs)}"
-    assert discovered_partials == KNOWN_PARTIAL_TEMPLATES, (
-        f"Partial template set changed: {sorted(discovered_partials ^ KNOWN_PARTIAL_TEMPLATES)}"
+    assert malformed_partials == [], (
+        f"Templates with <!doctype> or <head> but missing <html>/<body> cannot be skipped as partials: {malformed_partials}"
     )
     assert missing_baseline == [], (
         "Templates missing root html/body `user-select: none` baseline: " + ", ".join(missing_baseline)
@@ -357,8 +352,13 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("static/css/emote_maker.css", ".builtin-license-text", "text"),
         ("static/css/theater_selector.css", ".theater-transcript-modal #theater-modal-body", "text"),
         ("static/css/character_card_manager.css", ".ccm-readonly-box", "text"),
+        ("static/css/voice_clone.css", ".container-content .result", "text"),
+        ("static/css/voice_clone.css", ".voice-id", "text"),
+        ("static/css/voice_clone.css", ".silence-md5", "text"),
+        ("static/css/voice_clone.css", ".remote-voice-id", "text"),
+        ("static/css/subtitle.css", '#subtitle-display[data-subtitle-panel-locked="true"] #subtitle-text', "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".markdown-body", "text"),
-        ("frontend/plugin-manager/src/views/CommissionDetail.vue", '[data-testid="overview-reason"]', "text"),
+        ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".overview-reason", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".meta-grid dd", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".side-answer .text", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".file-chip", "text"),
@@ -366,6 +366,15 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".diff-lines", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".artifact-name", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".artifact-caption", "text"),
+        ("frontend/plugin-manager/src/views/ModelApi.vue", ".slot-model", "text"),
+        ("frontend/plugin-manager/src/views/ModelApi.vue", ".endpoint", "text"),
+        ("frontend/plugin-manager/src/views/ModelApi.vue", ".cell-mono", "text"),
+        ("frontend/plugin-manager/src/views/ModelApi.vue", ".request-id", "text"),
+        ("frontend/plugin-manager/src/components/power/PlacesTab.vue", ".item-path", "text"),
+        ("frontend/plugin-manager/src/components/power/PlacesTab.vue", ".path", "text"),
+        ("frontend/plugin-manager/src/components/power/PlacesTab.vue", ".confirm-list__path", "text"),
+        ("frontend/plugin-manager/src/components/power/RuntimeTab.vue", ".facts dd", "text"),
+        ("frontend/plugin-manager/src/components/plugin/PluginDependencyDialog.vue", ".dependency-table :deep(td.dependency-col--mono .cell)", "text"),
         ("frontend/plugin-manager/src/components/runs/RunOutputReader.vue", ".json-line__tokens", "text"),
         ("frontend/plugin-manager/src/components/runs/RunOutputReader.vue", ".output-text", "text"),
         ("frontend/plugin-manager/src/components/runs/RunOutputReader.vue", ".output-link", "text"),
@@ -423,3 +432,24 @@ def test_expanded_compact_speech_line_disables_pointer_events() -> None:
             f"{target} must set `pointer-events: none !important` so it beats "
             "index.css surface hit-testing rules during expanded speech selection"
         )
+
+
+def test_isolated_game_templates_preserve_status_and_troubleshooting_copy() -> None:
+    wt_css = (ROOT / "static/game/games/watch-together/watch-together.css").read_text(encoding="utf-8")
+    wt_allowlist: set[str] = set()
+    for selector_list, decls in _extract_css_rules(wt_css, include_conditional=False):
+        if not decls.get("user-select", "").startswith("text"):
+            continue
+        for sel in _split_top_level_selectors(selector_list):
+            if sel.startswith(":where(") and sel.endswith(")"):
+                wt_allowlist.update(_split_top_level_selectors(sel[7:-1]))
+            else:
+                wt_allowlist.add(sel)
+    for required in ('[role="status"]', '[role="alert"]', "#warnings", "#watches", "#usage"):
+        assert required in wt_allowlist, f"watch-together.css allowlist missing {required}, got {sorted(wt_allowlist)}"
+
+    dg_html = (ROOT / "templates/drawing_guess.html").read_text(encoding="utf-8")
+    assert re.search(
+        r"""<strong\b[^>]*\bid=["']session-id["'][^>]*\bclass=["'][^"']*\bnk-selectable\b""",
+        dg_html,
+    ), "templates/drawing_guess.html #session-id must carry nk-selectable for troubleshooting copy"
