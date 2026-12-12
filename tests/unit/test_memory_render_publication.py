@@ -35,6 +35,70 @@ async def test_locale_does_not_recreate_a_released_character(character, phase, t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["rollback", "replacement", "republished", "removed", "superseded", "immediate_read"])
+async def test_language_chosen_during_release_only_replays_for_original_character(
+    monkeypatch, character, tmp_path, outcome,
+):
+    from app.memory_server import locale_state, review, routes, runtime
+
+    class ContextReadReached(Exception):
+        pass
+
+    class StopAtRead:
+        async def __aenter__(self):
+            raise ContextReadReached
+
+        async def __aexit__(self, *args):
+            pass
+
+    monkeypatch.setattr(runtime, "_get_settle_lock", lambda name: StopAtRead())
+    monkeypatch.setattr(runtime, "outbox", None)
+    monkeypatch.setattr(review, "_derived_task_admission_claims", {})
+    monkeypatch.setattr(routes, "_new_dialog_locale_generations", {})
+    monkeypatch.setattr(routes, "_held_new_dialog_locales", {})
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    identity = 42
+    monkeypatch.setattr(review, "_capture_character_admission_generation", lambda name: identity)
+
+    async def time_out(name, deadline):
+        nonlocal identity
+        for language in ("en", "zh-TW"):
+            with pytest.raises(ContextReadReached):
+                await routes._new_dialog(name, language)
+        assert not (tmp_path / name).exists()
+        if outcome == "replacement":
+            identity += 1
+        if outcome == "republished":
+            routes._replace_locale_identity(name)
+        if outcome == "removed":
+            runtime._config_manager.aload_characters.return_value = {"猫娘": {}}
+        return False
+
+    monkeypatch.setattr(runtime, "_wait_for_character_requests", time_out)
+    before = set(runtime._BACKGROUND_TASKS)
+    response = await runtime.release_character_resources(
+        character, hold_derived_task_admission=True,
+        derived_task_claim_token=f"release-locale-{outcome}", derived_task_claim_generation=identity,
+    )
+    assert response.status_code == 503
+    if outcome == "superseded":
+        with pytest.raises(ContextReadReached):
+            await routes._new_dialog(character, "ja")
+    if outcome == "immediate_read":
+        with pytest.raises(ContextReadReached):
+            await routes._new_dialog(character, render_language="en")
+        assert locale_state.get_character_prompt_locale(character) == "zh-TW"
+    await asyncio.gather(*(set(runtime._BACKGROUND_TASKS) - before))
+    if outcome in ("removed", "replacement", "republished"):
+        assert not (tmp_path / character).exists()
+        return
+    saved, order = locale_state.get_character_prompt_locale_state(character)
+    assert saved == ("ja" if outcome == "superseded" else "zh-TW")
+    assert routes._new_dialog_locale_generations[character] == order
+    assert (tmp_path / character / "prompt_locale.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_locale_worker_rechecks_admission_after_reservation(monkeypatch, character, tmp_path):
     from app.memory_server import locale_state, review, routes
 
@@ -177,12 +241,13 @@ async def test_settings_keep_existing_content_without_saving_during_publication(
 
 @pytest.mark.asyncio
 async def test_scoped_read_preserves_old_facts_and_does_not_cache_missing_data(
-    character, stores, tmp_path,
+    character, stores, tmp_path, monkeypatch,
 ):
     from app.memory_server import review, runtime
     from memory.render_writes import guard_render_writes
 
     facts = runtime.fact_store
+    monkeypatch.setattr(facts, "_facts_archive_path", lambda name: pytest.fail("would create the archive directory"))
     path = tmp_path / character / "facts.json"
     review._publication_held_derived_task_names.add(character)
     with guard_render_writes(runtime._optional_character_write):

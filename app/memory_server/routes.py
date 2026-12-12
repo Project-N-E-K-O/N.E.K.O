@@ -34,7 +34,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 from uuid import uuid4
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
@@ -504,6 +504,29 @@ _new_dialog_qps_counter: dict[str, int] = {}
 _new_dialog_locale_generations: dict[str, int] = {}
 
 
+class _HeldLocale(NamedTuple):
+    identity: tuple[object | None, int | None]
+    language: str
+    generation: int
+
+
+# During publication even appending an outbox row could recreate a retired
+# directory. Keep just the latest selection until this identity reopens.
+_held_new_dialog_locales: dict[str, _HeldLocale] = {}
+_published_locale_identities: dict[str, object] = {}
+
+
+def _locale_identity(name: str) -> tuple[object | None, int | None]:
+    return _published_locale_identities.get(name), review._capture_character_admission_generation(name)
+
+
+def _replace_locale_identity(name: str) -> None:
+    # Explicit publication can reuse a name even if the recent-file generation
+    # in this process never changed (the rename happened in Main).
+    _published_locale_identities[name] = object()
+    _held_new_dialog_locales.pop(name, None)
+
+
 NEW_DIALOG_QPS_FLUSH_INTERVAL = 60
 
 
@@ -515,6 +538,9 @@ def _promote_new_dialog_locale_generation(
         _new_dialog_locale_generations.get(lanlan_name, 0),
         generation,
     )
+    held = _held_new_dialog_locales.get(lanlan_name)
+    if held and held.generation <= generation:
+        _held_new_dialog_locales.pop(lanlan_name, None)
 
 
 def _format_legacy_settings_as_text(
@@ -2261,9 +2287,11 @@ async def _run_locale_write(name: str, write, *args, order: int):
             return False, None
         return True, write(name, *args, order=order)
 
+    identity = _locale_identity(name)
+
     async def run():
         with runtime._optional_character_write(name) as admitted:
-            if not admitted:
+            if not admitted or identity != _locale_identity(name):
                 return False, None
             return await await_retirement(asyncio.to_thread(checked_write))
 
@@ -2285,12 +2313,13 @@ async def _write_new_dialog_locale(
     locale_admission_order: int,
 ) -> bool:
     """Return False if publication prevents persisting the selection."""
+    identity = _locale_identity(lanlan_name)
     admitted, locale_order = await _run_locale_write(
         lanlan_name,
         locale_state.reserve_character_prompt_locale_order,
         order=locale_admission_order,
     )
-    if not admitted:
+    if not admitted or identity != _locale_identity(lanlan_name):
         return False
     if (
         generation is not None
@@ -2364,17 +2393,47 @@ async def _outbox_new_dialog_locale_handler(
     )
 
 
-async def _defer_new_dialog_locale(lanlan_name: str, language: str, generation: int) -> None:
+async def _resume_held_new_dialog_locale(name: str) -> None:
+    held = _held_new_dialog_locales.get(name)
+    if not held or not review.is_character_periodic_write_admitted(name):
+        return
+    identity, language, generation = held
+    if not await review.ais_character_periodic_write_admitted(name):
+        return
+    if _held_new_dialog_locales.get(name) is not held:
+        return
+    if identity != _locale_identity(name) or generation <= _new_dialog_locale_generations.get(name, 0):
+        _held_new_dialog_locales.pop(name, None)
+        return
+    # A second hold may interrupt the retry. Leave the selection in memory
+    # until the write or a durable enqueue actually succeeds.
+    try:
+        persisted = await _write_new_dialog_locale(name, language, None, locale_admission_order=generation)
+    except (MaintenanceModeError, locale_state.PromptLocalePersistenceError):
+        if identity == _locale_identity(name) and runtime.outbox is not None:
+            try:
+                await _defer_new_dialog_locale(name, language, generation)
+            except HTTPException:
+                # A failed background enqueue must not turn a later read into
+                # a 503. The in-memory intent remains available for retry.
+                return
+    else:
+        if persisted and identity == _locale_identity(name):
+            _promote_new_dialog_locale_generation(name, generation)
+
+
+async def _defer_new_dialog_locale(lanlan_name: str, language: str, generation: int) -> bool:
     """Enqueue a retry only while the original character may still accept writes."""
     payload = {
         'language': language,
         'locale_admission_order': generation,
         'generation': generation,
     }
+    identity = _locale_identity(lanlan_name)
     async with outbox_infra._outbox_enqueue(lanlan_name):
         with runtime._optional_character_write(lanlan_name) as admitted:
-            if not admitted:
-                return
+            if not admitted or identity != _locale_identity(lanlan_name):
+                return False
             try:
                 op_id = await await_retirement(
                     runtime.outbox.aappend_pending(lanlan_name, OP_PERSIST_PROMPT_LOCALE, payload)
@@ -2403,6 +2462,7 @@ async def _defer_new_dialog_locale(lanlan_name: str, language: str, generation: 
                     op_id=op_id,
                 ),
             )
+            return True
 
 
 async def _run_durable_new_dialog_locale_retry(
@@ -2467,6 +2527,7 @@ async def _new_dialog(
     has_explicit_language = is_supported_language_code(language)
     locale_admission_order = None
     if has_explicit_language:
+        identity = _locale_identity(lanlan_name)
         locale_admission_order = (
             locale_state.capture_character_prompt_locale_order(lanlan_name)
         )
@@ -2483,6 +2544,8 @@ async def _new_dialog(
         return PlainTextResponse("")
 
     if not has_explicit_language:
+        # A dialog may arrive before the scheduled rollback replay runs.
+        await _resume_held_new_dialog_locale(lanlan_name)
         # This session speaks its request (UI) language; the habitual-phrase
         # miner follows it. Noted in memory only, never persisted.
         habitual_phrase_loop.note_session_render_language(lanlan_name, render_language)
@@ -2514,6 +2577,8 @@ async def _new_dialog(
         # prevents a slower, older validation from superseding a newer request
         # merely because it reached persistence later.
         generation = locale_admission_order
+        if identity != _locale_identity(lanlan_name):
+            return PlainTextResponse("")
         try:
             persisted = await _write_new_dialog_locale(
                 lanlan_name,
@@ -2533,10 +2598,20 @@ async def _new_dialog(
                 lanlan_name,
                 exc,
             )
-            await _defer_new_dialog_locale(lanlan_name, language, generation)
+            if identity != _locale_identity(lanlan_name):
+                return PlainTextResponse("")
+            persisted = await _defer_new_dialog_locale(lanlan_name, language, generation)
         else:
-            if persisted is not False:
+            if persisted is not False and identity == _locale_identity(lanlan_name):
                 _promote_new_dialog_locale_generation(lanlan_name, generation)
+        if persisted is False and identity == _locale_identity(lanlan_name):
+            previous = _held_new_dialog_locales.get(lanlan_name)
+            if generation > _new_dialog_locale_generations.get(lanlan_name, 0) and (
+                previous is None or generation > previous.generation
+            ):
+                _held_new_dialog_locales[lanlan_name] = _HeldLocale(identity, language, generation)
+                # The release may already have rolled back while a worker exited.
+                await _resume_held_new_dialog_locale(lanlan_name)
 
     # Count valid characters only: QPS observation evaluates C+ cache decisions; invalid requests offer
     # no cacheable opportunities and pollute per_char distribution.

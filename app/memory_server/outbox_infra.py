@@ -352,16 +352,20 @@ def _invalidate_resumed_outbox_replays(name: str) -> None:
 
 
 def _schedule_resumed_outbox_replay(name: str) -> None:
-    if runtime.outbox is None:
-        return
     try:
         name = validate_lanlan_name(name)
     except HTTPException:
         return
 
-    from . import post_turn, review
+    from . import post_turn, review, routes
 
     if not review.is_character_periodic_write_admitted(name):
+        return
+    if name in routes._held_new_dialog_locales:
+        post_turn._track_character_post_turn_task(
+            name, runtime._spawn_background_task(routes._resume_held_new_dialog_locale(name)),
+        )
+    if runtime.outbox is None:
         return
     # Capture the memory server's release boundary when scheduling, before
     # the scan can wait for another task or read the ledger.

@@ -581,6 +581,10 @@ async def reload_memory_components(
     }
     async with _reload_lock:
         logger.info("[MemoryServer] 开始重新加载记忆组件配置...")
+        if requested_resume_names:
+            from . import routes
+            for name in requested_resume_names:
+                routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
             locale_state.invalidate_prompt_locale_caches()
