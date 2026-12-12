@@ -353,6 +353,38 @@ async def test_knowledge_revocation_reaches_the_next_request(tmp_path, provider,
         await service.stop()
 
 
+@pytest.mark.parametrize("revoke", [True, False])
+async def test_cache_downgrade_rechecks_the_resident_blocks_sent_on_this_request(revoke):
+    from main_logic import public_knowledge
+
+    client = _client("openai", handler=_handler())
+    permission = public_knowledge.ResidentKnowledge()
+    permission.card_ids = _context().resident_ids
+    attempts = []
+    sends = []
+
+    async def stream(messages, before_cache_retry=None, **kwargs):
+        attempts.append(messages)
+        sends.append(messages)
+        if len(attempts) == 1:
+            if revoke:
+                public_knowledge.note_availability({"ok": True, "pack_id": "pack", "auto_context": False})
+                # Another reader can prune the live list before provider fallback.
+                client.resident_turn_context_ids()
+            if before_cache_retry and not await before_cache_retry():
+                raise RuntimeError("cache_control rejected before the first token")
+            sends.append(messages)
+        for chunk in _text_step("openai", "Done"):
+            yield chunk
+
+    client.llm.astream = stream
+    await client.stream_text("look up", turn_context=replace(_context(), resident_valid=permission))
+    first, second = [[text for _, text, _ in _view(req, "openai")] for req in sends]
+    assert _KNOWLEDGE in first and _TURN in second
+    assert (_KNOWLEDGE in second) is not revoke
+    assert len(attempts) == (2 if revoke else 1)
+
+
 async def test_disable_during_lookup_drops_stale_knowledge_but_keeps_memory(monkeypatch):
     from main_logic import public_knowledge, turn_context
 
