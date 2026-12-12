@@ -4137,13 +4137,7 @@ class LifecycleMixin:
                 except (asyncio.CancelledError, Exception):
                     pass
 
-            async def _retire_replacement_session(
-                session_to_close,
-                *,
-                stage: str,
-            ) -> None:
-                if session_to_close is None:
-                    return
+            def _start_replacement_close(session_to_close):
                 close_task = _replacement_close_tasks.get(id(session_to_close))
                 if close_task is None:
                     close_task = asyncio.create_task(
@@ -4154,6 +4148,16 @@ class LifecycleMixin:
                     close_task.add_done_callback(
                         _settle_owned_replacement_close
                     )
+                return close_task
+
+            async def _retire_replacement_session(
+                session_to_close,
+                *,
+                stage: str,
+            ) -> None:
+                if session_to_close is None:
+                    return
+                close_task = _start_replacement_close(session_to_close)
                 if voice_handoff_ticket is None:
                     try:
                         # The reaper retains the task until physical close,
@@ -4791,16 +4795,19 @@ class LifecycleMixin:
             if timed_out_audio_generation is not None:
                 # We detached this generation's audio session under the swap
                 # lock. ASR detaches synchronously and owns its shielded cleanup.
+                # Retire the private candidate before the next cancellable
+                # recovery await. Register without waiting so ASR detaches
+                # before a new start can take over.
+                if new_session is not None and new_session is not self.session:
+                    _start_replacement_close(new_session)
                 try:
                     async with asyncio.timeout(FRONTEND_START_SESSION_TIMEOUT_SECONDS):
                         await self._close_independent_asr(next_route_mode="blocked")
                 except Exception as asr_error:
                     logger.warning("Final Swap Sequence: ASR teardown failed: %s", asr_error)
                 if self.session is not None or self._session_generation != timed_out_audio_generation:
-                    # A newer start took over during ASR teardown. Only the
-                    # unpromoted local candidate still belongs to this swap.
-                    if new_session is not self.session:
-                        await _retire_replacement_session(new_session, stage="superseded replacement")
+                    # A newer start took over during ASR teardown. The reaper
+                    # still owns the unpromoted candidate's close.
                     return
                 await self.send_session_ended_by_server()
             await self.send_status(json.dumps({"code": "INTERNAL_UPDATE_FAILED", "details": {"error": str(e)}}))

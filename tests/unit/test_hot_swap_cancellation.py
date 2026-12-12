@@ -257,6 +257,7 @@ async def test_final_swap_promote_aborts_when_session_taken_over():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stalled", [
     "old", "old_cancelled", "old_taken_over", "replacement", "audio", "audio_takeover", "audio_asr_timeout",
+    "audio_asr_cancelled",
 ])
 async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monkeypatch, stalled):
     """A slow physical close must stay owned, without pinning the swap or its lock."""
@@ -276,6 +277,7 @@ async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monke
     started = asyncio.Event()
     release = asyncio.Event()
     slow = replacement if stalled == "replacement" else old
+    asr_started = asyncio.Event()
     winner_listener = asyncio.create_task(winner.handle_messages())
 
     async def close_asr(**kwargs):
@@ -284,7 +286,8 @@ async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monke
             mgr.session = winner
             mgr.is_active = True
             mgr.message_handler_task = winner_listener
-        if stalled == "audio_asr_timeout":
+        if stalled in ("audio_asr_timeout", "audio_asr_cancelled"):
+            asr_started.set()
             await release.wait()
 
     mgr._close_independent_asr = AsyncMock(side_effect=close_asr)
@@ -310,6 +313,15 @@ async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monke
         await asyncio.wait_for(started.wait(), timeout=2)
         if stalled == "old_cancelled":
             swap.cancel()
+        if stalled == "audio_asr_cancelled":
+            await asyncio.wait_for(asr_started.wait(), timeout=2)
+            swap.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await swap
+            assert replacement.closed
+            mgr.send_session_ended_by_server.assert_not_awaited()
+            mgr.send_status.assert_not_awaited()
+            return
         done, _ = await asyncio.wait({swap}, timeout=1)
         assert swap in done, "provider close blocked the swap"
         await swap
