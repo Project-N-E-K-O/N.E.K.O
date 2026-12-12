@@ -3252,6 +3252,15 @@ CLIPPED_SELECT_SETUP = """({ value, gap }) => {
     window.__areaTop = area.scrollTop;
 }"""
 
+# Reads only: is the option that has the focus in sight where the list stands now? CLIPPED_SELECT_STATE
+# below scrolls the list itself, so it cannot tell whether the list followed the keys.
+FOCUSED_OPTION_IN_SIGHT = """() => {
+    const option = document.activeElement;
+    const list = option.closest('.nk-select__menu').getBoundingClientRect();
+    const r = option.getBoundingClientRect();
+    return { focused: option.textContent, inSight: r.top >= list.top - 1 && r.bottom <= list.bottom + 1 };
+}"""
+
 CLIPPED_SELECT_STATE = """() => {
     const menu = document.querySelector('.nk-select__menu:not([inert])');
     if (!menu) return null;
@@ -3287,11 +3296,11 @@ def test_select_list_stays_inside_the_area_that_clips_it(page: Page, value: str,
     page.wait_for_timeout(60)
     page.locator(".nk-select").click()
     page.wait_for_timeout(120)
+    # It opens on the current value, and the keys take the list along, without moving the page.
+    assert page.evaluate(FOCUSED_OPTION_IN_SIGHT) == {"focused": f"Language {value}", "inSight": True}
+    for key, label in (("End", "Language 11"), ("Home", "Language 0"), ("End", "Language 11")):
+        page.keyboard.press(key)
+        page.wait_for_timeout(60)
+        assert page.evaluate(FOCUSED_OPTION_IN_SIGHT) == {"focused": label, "inSight": True}
     state = page.evaluate(CLIPPED_SELECT_STATE)
-    assert state == {"inside": True, "areaMoved": 0, "focused": f"Language {value}", "first": True, "last": True}
-    # Keys walk the list without moving the page either.
-    page.keyboard.press("Home")
-    page.keyboard.press("End")
-    page.wait_for_timeout(60)
-    assert page.evaluate("() => document.activeElement.textContent") == "Language 11"
-    assert page.evaluate("() => document.getElementById('area').scrollTop === window.__areaTop") is True
+    assert state == {"inside": True, "areaMoved": 0, "focused": "Language 11", "first": True, "last": True}
