@@ -355,6 +355,12 @@ async def _periodic_rebuttal_loop():
                         logger.debug(
                             f"[Rebuttal] {name}: 关态 cursor 推进失败: {cursor_e}"
                         )
+                    # The off-mode tick still owns local SQLite recovery. Never
+                    # replay unrelated signals or backfill disabled LLM work.
+                    try:
+                        await outbox_infra._cache_index_ready(name)
+                    except Exception as repair_error:
+                        logger.debug("[Rebuttal] %s: 时间索引补写检查失败: %s", name, repair_error)
             except Exception as e:
                 logger.debug(f"[Rebuttal] 关态 cursor 推进 batch 失败: {e}")
             await asyncio.sleep(REBUTTAL_CHECK_INTERVAL)

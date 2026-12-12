@@ -803,7 +803,10 @@ async def test_cache_does_not_register_signals_twice_if_spawn_fails(tmp_path, ru
 
 
 @pytest.mark.asyncio
-async def test_rebuttal_waits_for_index_repair_before_advancing_cursor(tmp_path, runtime, monkeypatch, cache_outbox):
+@pytest.mark.parametrize("powerful", [True, False])
+async def test_rebuttal_tick_repairs_index_even_when_powerful_memory_is_off(
+    tmp_path, runtime, monkeypatch, cache_outbox, powerful,
+):
     from datetime import datetime, timedelta
 
     from app.memory_server import evidence_loops, gates, outbox_infra, post_turn, review
@@ -817,7 +820,7 @@ async def test_rebuttal_waits_for_index_repair_before_advancing_cursor(tmp_path,
     monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
     monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
     monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
-    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=powerful))
     config = SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}))
     monkeypatch.setattr(runtime, "_config_manager", config)
     reflections = SimpleNamespace(aget_confirmed_reflections=AsyncMock(return_value=[{"id": "r"}]))
@@ -854,12 +857,20 @@ async def test_rebuttal_waits_for_index_repair_before_advancing_cursor(tmp_path,
             other_id = await cache_outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {})
             for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS + 1):
                 await tick()
-            assert cursor <= t1
+            if powerful:
+                assert cursor <= t1
+            else:
+                assert cursor > t2  # Off-mode still deliberately skips the feedback window.
             check.assert_not_awaited()
         await tick()  # A periodic probe can repair the index without a restart.
         [unrelated] = await cache_outbox.apending_ops(name)
         assert unrelated["op_id"] == other_id
+        assert await index.ahas_conversation("old", name)
         await tick()
+        if not powerful:
+            reflections.aget_confirmed_reflections.assert_not_awaited()
+            check.assert_not_awaited()
+            return
         check.assert_awaited_once_with(name, [{"id": "r"}], ["first", "second"])
         assert cursor > t2
         await tick()
