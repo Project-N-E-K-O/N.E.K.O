@@ -8721,11 +8721,11 @@
                 "hint": {
                     "on": "Ativado: ela pode usar plugins e mandar familiares resolverem coisas para você.",
                     "off": "NekoPower está desativado; toque na estrela para acordar todos: plugins e familiares parados",
-                    "notReady": "Ainda não está pronto: falta configurar o modelo dos familiares. Configure em “Serviço de IA”",
+                    "notReady": "Ainda não está pronto: falta configurar o modelo dos familiares. Configure em “Serviço IA”",
                     "unread": "Sem conexão com o NekoPower: não dá para saber se está ativado"
                 },
                 "ask": {
-                    "title": "Colocar todos para dormir?",
+                    "title": "Hora de dormir?",
                     "sleep": "Colocar todos para dormir",
                     "then": "As tarefas em andamento e os plugins vão parar. A conversa continua normalmente.",
                     "waitingOne": "{{name}} espera uma palavra sua",
@@ -8736,7 +8736,7 @@
             "tiles": {
                 "character": "Personagem",
                 "memory": "Memória",
-                "aiService": "Serviço de IA",
+                "aiService": "Serviço IA",
                 "appearance": "Aparência",
                 "settings": "Ajustes"
             }
@@ -8748,8 +8748,8 @@
                 "soundGroup": "Som",
                 "micRow": "Microfone",
                 "speakerRow": "Alto-falante",
-                "asrSlotUnavailable": "O reconhecimento do Serviço de IA ainda não funciona e o chat de voz falhará",
-                "asrSlotActive": "O reconhecimento é definido no Serviço de IA, estes interruptores não o alteram",
+                "asrSlotUnavailable": "O reconhecimento do Serviço IA ainda não funciona e o chat de voz falhará",
+                "asrSlotActive": "O reconhecimento é definido no Serviço IA, estes interruptores não o alteram",
                 "asrPending": "Vale a partir do próximo chat de voz",
                 "asrBlocked": "Nesta chamada o reconhecimento independente parou e não mudará para outro",
                 "callGroup": "Chat de voz",

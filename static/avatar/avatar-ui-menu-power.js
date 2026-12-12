@@ -229,7 +229,7 @@
         }
         if (asking) {
             if (kind === 'off' || kind === 'unread') closeAsk(true);   // 在别处关掉了：没什么可问的了
-            else asking.now.textContent = nowWords();
+            else sayNow(asking.now);
         }
     }
 
@@ -360,6 +360,13 @@
             : tr(`${K}ask.waitingMany`, '{{name}}和另外 {{count}} 只在等你回话', { name, count: counts.waiting - 1 });
     }
 
+    // 使魔的名字可能很长，卡上最多两行：完整的一句留在悬停提示里
+    function sayNow(node) {
+        const said = nowWords();
+        if (node.textContent !== said) node.textContent = said;
+        node.title = said;
+    }
+
     function openAsk(view) {
         const { popup } = view;
         const card = el('section', 'nk nk-powerask nk-surface-enter');
@@ -375,7 +382,8 @@
         const said = el('div', 'nk-powerask__said');
         const title = el('h2', 'nk-powerask__title', tr(`${K}ask.title`, '要让大家睡觉吗？'));
         title.id = `${view.go.id}-ask-title`;
-        const now = el('p', 'nk-powerask__now', nowWords());
+        const now = el('p', 'nk-powerask__now');
+        sayNow(now);
         said.appendChild(title);
         said.appendChild(now);
         top.appendChild(said);

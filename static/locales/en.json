@@ -8725,7 +8725,7 @@
                     "unread": "Cannot reach NekoPower, so whether it is on is unknown"
                 },
                 "ask": {
-                    "title": "Put everyone to sleep?",
+                    "title": "Everyone to bed?",
                     "sleep": "Put everyone to sleep",
                     "then": "Work under way and plugins will stop. Chat works as usual.",
                     "waitingOne": "{{name}} is waiting for a word from you",

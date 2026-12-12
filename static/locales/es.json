@@ -8725,9 +8725,9 @@
                     "unread": "No hay conexión con NekoPower: no se sabe si está activado"
                 },
                 "ask": {
-                    "title": "¿Mandar a todos a dormir?",
+                    "title": "¿Todos a dormir?",
                     "sleep": "Mandar a todos a dormir",
-                    "then": "Las tareas en curso y los plugins se detendrán. La conversación sigue como siempre.",
+                    "then": "Las tareas y los plugins se detendrán. La conversación sigue como siempre.",
                     "waitingOne": "{{name}} espera una palabra tuya",
                     "waitingMany": "{{name}} y {{count}} más esperan tu respuesta"
                 },

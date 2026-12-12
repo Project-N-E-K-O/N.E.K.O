@@ -69,13 +69,13 @@ class Agent:
     """The agent service as far as this page sees it."""
 
     def __init__(self, **state) -> None:
-        self.enabled, self.ready, self.busy, self.waiting = True, True, 0, 0
+        self.enabled, self.ready, self.busy, self.waiting, self.first = True, True, 0, 0, None
         self.commands: list[dict] = []
         self.revision = 1
         self.set(**state)
 
     def set(self, **state) -> None:
-        for name, value in {"enabled": True, "ready": True, "busy": 0, "waiting": 0, **state}.items():
+        for name, value in {"enabled": True, "ready": True, "busy": 0, "waiting": 0, "first": None, **state}.items():
             setattr(self, name, value)
         self.revision += 1
 
@@ -92,7 +92,7 @@ class Agent:
                 "flags": {"agent_enabled": self.enabled}, "capabilities": {}, "gate": {"ready": self.ready, "reasons": []},
             }})
         elif path == "/api/agent/familiars/counts":
-            route.fulfill(json={"success": True, "busy": self.busy, "waiting": self.waiting, "first_waiting": None})
+            route.fulfill(json={"success": True, "busy": self.busy, "waiting": self.waiting, "first_waiting": self.first})
         elif path == "/api/agent/command":
             command = json.loads(route.request.post_data)
             self.commands.append({key: command[key] for key in ("command", "enabled")})
@@ -267,6 +267,53 @@ def test_the_card_stands_within_the_panel_and_points_at_the_star(page: Page, siz
     page.wait_for_function("document.querySelector('.nk-starswitch').getAttribute('aria-checked') === 'false'")
     assert agent.commands == [{"command": "set_agent_enabled", "enabled": False}]
     assert page.locator(".nk-powerask").count() == 0
+
+
+ICONS = """() => {
+    const drawn = (icon) => Math.min(...Array.from(icon.querySelectorAll('path, circle, rect, line, polyline')).map((part) =>
+        part.getBoundingClientRect().top - parseFloat(getComputedStyle(part).strokeWidth) / 2));
+    const icons = Array.from(document.querySelectorAll('.nk-quick__tiles .nk-tile .nk-icon'));
+    const card = document.querySelector('.nk-powerask');
+    return { tops: icons.map((icon) => icon.getBoundingClientRect().top), gap: card && Math.min(...icons.map(drawn)) - card.getBoundingClientRect().bottom };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_card_ends_above_the_icons_of_the_tiles(page: Page, language: str) -> None:
+    agent = Agent()
+    _mount(page, agent, language=language)
+    _open(page)
+    inspector = {"name": "", "preset": "inspector"}  # The longest name of a kind in most languages.
+    for state in (
+        {"busy": 3},
+        {"waiting": 1, "first": inspector},
+        {"waiting": 12, "first": inspector},
+        {"waiting": 2, "first": {"name": "a name the user gave it that goes on and on and on and on and on", "preset": "scout"}},
+    ):
+        agent.set(**state)
+        _ask_again(page)
+        page.locator(".nk-starswitch").click()
+        page.wait_for_selector(".nk-powerask")
+        page.wait_for_timeout(100)
+        assert page.evaluate(ICONS)["gap"] >= 6, f"{language} {state}"
+        # What was cut short is told in full on hover.
+        said = page.locator(".nk-powerask__now")
+        assert said.get_attribute("title") == said.text_content()
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_icons_of_the_tiles_stand_on_one_line(page: Page, language: str) -> None:
+    _mount(page, Agent(), language=language)
+    _open(page)
+    assert len(set(page.evaluate(ICONS)["tops"])) == 1
+    # Also where one of the words takes a second line.
+    page.evaluate("document.querySelector('#live2d-menu-api-keys > span').textContent = 'uma palavra bem mais comprida'")
+    assert page.locator("#live2d-menu-api-keys > span").bounding_box()["height"] > page.locator("#live2d-menu-memory > span").bounding_box()["height"]
+    assert len(set(page.evaluate(ICONS)["tops"])) == 1
 
 
 @pytest.mark.frontend
