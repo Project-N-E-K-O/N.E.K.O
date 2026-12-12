@@ -219,7 +219,7 @@ def test_two_tabs_changing_different_sources_keep_both_changes(tmp_path):
             try:
                 gate.wait()
                 results.append(svc.sources_put(payload))
-            except BaseException as exc:   # a save that dies must fail the test with its reason
+            except Exception as exc:   # a save that dies must fail the test with its reason
                 errors.append(exc)
 
         threads = [threading.Thread(target=save, args=({'image': 'off'},)),
@@ -320,7 +320,7 @@ def test_sources_put_succeeds_while_a_reader_briefly_holds_the_file(tmp_path, mo
                 reader_opened.set()
                 release_reader.wait(5)
                 handle.read()
-        except BaseException as exc:
+        except Exception as exc:
             reader_errors.append(exc)
         finally:
             reader_closed.set()
