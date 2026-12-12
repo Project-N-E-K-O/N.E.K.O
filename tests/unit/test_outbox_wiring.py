@@ -1174,6 +1174,66 @@ async def test_nonholding_release_invalidates_a_resumed_ledger_scan(tmp_path, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["aborted", "still_claimed", "replaced"])
+async def test_nonholding_release_rechecks_volatile_repair_without_another_replay(tmp_path, monkeypatch, outcome):
+    from app.memory_server import outbox_infra, post_turn, review, routes, runtime
+    from memory.outbox import OP_REPAIR_CACHE_INDEX
+
+    _, config = _install_fresh_memory_state(str(tmp_path))
+    name = "小天"
+    token = f"lost-unsubscribe-{outcome}"
+    payload = {"uid": "held-turn"}
+    key = (name, payload["uid"], OP_REPAIR_CACHE_INDEX)
+    work = outbox_infra._VolatileCacheRepair(routes._locale_identity(name), payload)
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", {key: work})
+    monkeypatch.setattr(runtime, "_reload_lock", asyncio.Lock())
+    monkeypatch.setattr(runtime, "_dispose_character_engines_across_generations", lambda _: (0, 0))
+    handler = AsyncMock()
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_REPAIR_CACHE_INDEX, handler)
+    reading, finish_read, read_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def roster():
+        reading.set()
+        await finish_read.wait()
+        read_done.set()
+        return {"猫娘": {name: {}}}
+
+    config.aload_characters.side_effect = roster
+    try:
+        # A worker resumed after a rollback is still checking the original roster.
+        await runtime.replay_character_outbox(name)
+        worker = work.task
+        await asyncio.wait_for(reading.wait(), 3)
+        result = await runtime.release_character_resources(
+            name, derived_task_claim_token=token, derived_task_claim_generation=0,
+        )
+        assert result["status"] == "success"
+        assert not review.is_character_periodic_write_admitted(name)
+        if outcome == "still_claimed":
+            finish_read.set()
+            await asyncio.wait_for(read_done.wait(), 3)
+            handler.assert_not_awaited()
+            assert not worker.done()
+        elif outcome == "replaced":
+            monkeypatch.setattr(review, "_capture_character_admission_generation", lambda _: 12345)
+        # An aborted unsubscribe only releases the claim, without replaying the ledger.
+        await review.release_character_derived_task_admission_claim(name, token)
+        finish_read.set()
+        await asyncio.wait_for(worker, 3)
+        if outcome == "replaced":
+            handler.assert_not_awaited()
+        else:
+            handler.assert_awaited_once_with(name, payload)
+            assert config.aload_characters.await_count >= 2
+        assert key not in outbox_infra._volatile_cache_repairs
+        assert await outbox_infra._cache_index_ready(name)
+    finally:
+        finish_read.set()
+        await review.release_character_derived_task_admission_claim(name, token)
+        await post_turn.cancel_character_post_turn_tasks(name)
+
+
+@pytest.mark.asyncio
 async def test_replay_skips_unknown_op_type(tmp_path):
     """An unregistered op type must not crash replay; silently skip it without calling append_done,
     leaving it pending until an upgraded compatible handler can replay it."""

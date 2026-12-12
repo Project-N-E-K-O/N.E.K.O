@@ -1024,8 +1024,13 @@ async def _retry_cache_repair(
             admitted = review.is_character_periodic_write_admitted(name)
         else:
             admitted = await review.ais_character_periodic_write_admitted(name)
-            if release_fence.is_set() or repairs.get(key) is not work:
+            if repairs.get(key) is not work:
                 return
+            if release_fence.is_set():
+                # A non-holding release invalidates the roster read but can
+                # end without replay. Keep the worker and recheck admission.
+                release_fence = outbox_infra._outbox_release_fence(name)
+                continue
         if work.identity != _locale_identity(name):
             repairs.pop(key, None)
             return
