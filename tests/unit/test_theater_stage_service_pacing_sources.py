@@ -312,6 +312,7 @@ def test_sources_put_succeeds_while_a_reader_briefly_holds_the_file(tmp_path, mo
     Path(svc.prefs_file).write_text('{"image": "api", "music": "off"}', encoding='utf-8')
     reader_opened, release_reader, reader_closed = (threading.Event() for _ in range(3))
     reader_errors = []
+    backoffs = []
 
     def read_slowly():
         try:
@@ -326,6 +327,7 @@ def test_sources_put_succeeds_while_a_reader_briefly_holds_the_file(tmp_path, mo
 
     def release_while_backing_off(seconds):
         # The writer is backing off because the reader still has the file: let it go now.
+        backoffs.append(seconds)
         release_reader.set()
         reader_closed.wait(5)
 
@@ -340,6 +342,10 @@ def test_sources_put_succeeds_while_a_reader_briefly_holds_the_file(tmp_path, mo
         reader.join(10)
     assert not reader.is_alive()
     assert reader_errors == []
+    if os.name == 'nt':
+        # Windows refuses the replace while the reader has the file: the wait really happened.
+        # Elsewhere the replace goes through at once and this test only checks the save.
+        assert backoffs
     assert status == 200
     assert body['image'] == 'off' and body['music'] == 'off'
     monkeypatch.undo()
@@ -379,19 +385,22 @@ def test_sources_put_aborts_on_a_persistent_read_error_without_overwriting_the_f
     os.makedirs(svc.data_dir)
     Path(svc.prefs_file).write_text('{"image": "api", "music": "off"}', encoding='utf-8')
     sleeps = []
+    warnings = []
 
     def always_busy(path, **kwargs):
         raise _busy_error()
 
     monkeypatch.setattr(file_utils, 'read_json', always_busy)
+    monkeypatch.setattr(gen_sources.logger, 'warning', lambda msg, *args, **kwargs: warnings.append(msg % args if args else msg))
     patch_module_clock(monkeypatch, file_utils, sleep=sleeps.append)
     with pytest.raises(PermissionError):
         svc.sources_put({'music': 'plugin'})
     assert len(sleeps) == len(file_utils._REPLACE_RETRY_BACKOFF_S)
-    # The read-only answers do not fail: they fall back to the defaults.
+    # The read-only answers do not fail: they fall back to the defaults, and say so in the log.
     status, body = svc.sources_get()
     assert status == 200 and body['image'] == 'off' and body['music'] == 'off'
     assert svc.source_allows('image') is False
+    assert len(warnings) == 2 and all('sources.json unreadable' in line for line in warnings)
     monkeypatch.undo()
     # The stored choices were not replaced by the defaults.
     assert svc._sources_prefs() == {'image': 'api', 'music': 'off'}

@@ -23,6 +23,7 @@ and the gate in utils.image_generation agree.
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import threading
@@ -30,6 +31,8 @@ import threading
 from utils.file_utils import atomic_write_json, read_json_tolerating_replace
 
 from . import scene_media as GSM
+
+logger = logging.getLogger(__name__)
 
 CHOICES = {'image': ('off', 'api', 'upload'), 'music': ('off', 'plugin', 'upload', 'none')}
 # Both default to off: scene text and lines go to an external, paid image service, and
@@ -66,7 +69,9 @@ class SourcesMixin(object):
         """For read-only answers: a file that cannot be read now counts as the defaults."""
         try:
             return self._sources_prefs()
-        except OSError:
+        except OSError as exc:
+            # The page shows "off" and generation is blocked; say why in the log.
+            logger.warning('theater stage: sources.json unreadable, answering with the defaults: %s', exc)
             return dict(DEFAULTS)
 
     def _image_status(self):
