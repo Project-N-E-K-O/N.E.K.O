@@ -677,10 +677,25 @@ test('a switch that is never answered: both switches stay busy, then show what i
     assert.deepEqual(both(), [false, false]);
     // 命令其实已经生效了，只是答复丢了
     assert.deepEqual([page.spark.state, page.master.checked], ['off', false]);
-    assert.equal(page.toasts.length, 1);
+    assert.deepEqual(page.toasts, [], 'it did take: nothing went wrong');
     page.letGo(COMMAND);
     await page.press();
     assert.equal(page.agent.enabled, true);
+});
+
+test('no answer to the switch nor to where it stands: it is not said that it did not take', async () => {
+    const page = load();
+    await page.open();
+    page.hold(COMMAND);
+    page.hold(STATE);
+    await page.press();
+    await page.run(SWITCH_MS);
+    await page.run(ANSWER_MS);
+    await page.run(RETRY_MS);
+    await page.run(ANSWER_MS);
+    assert.equal(page.spark.state, 'unread');
+    assert.equal(page.toasts.length, 1);
+    assert.match(page.toasts[0], /看不到开没开/);
 });
 
 test('switched off, and where it stands cannot be read after: it is not shown as on again', async () => {

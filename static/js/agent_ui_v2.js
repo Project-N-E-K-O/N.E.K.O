@@ -536,6 +536,8 @@
         // 换的路上又来了一次（换角色、又按了一下）：状态归后来的那次管
         outcome.stale = opSeq !== state.masterOpSeq;
         if (outcome.stale) return outcome;
+        // 答复丢了，或者说没成，但问清楚以后已经是要的样子：就是换成了
+        if (!outcome.ok && isOnline() && !!state.snapshot.analyzer_enabled === enabled) outcome.ok = true;
         state.pending.delete('agent_enabled');
         state.optimistic = {};
         setGlobalBusy(false);

@@ -365,7 +365,8 @@
         if (outcome.ok || outcome.stale) return;
         // 原因（没回应、没接受）后端给的是代码，说给人听没有用：记在控制台里
         console.warn('[QuickPanel] switching NekoPower did not take:', outcome.error && outcome.error.message);
-        const said = tr(`${K}failed`, '没有换成，等一会儿再试');
+        // 连现在开没开都问不到，就不能说没换成：说看不到
+        const said = readPower().known ? tr(`${K}failed`, '没有换成，等一会儿再试') : hintOf('unread');
         if (typeof window.showStatusToast === 'function') window.showStatusToast(said, 4000);
     }
 
