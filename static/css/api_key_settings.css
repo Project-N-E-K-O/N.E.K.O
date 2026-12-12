@@ -19,6 +19,7 @@ body.api-key-settings-page {
   --ai-header-h: 112px;
   --ai-savebar-h: 84px;
   --ai-main-max: 920px;    /* 主区最宽 */
+  --ai-stage-end: 28px;    /* 滚动区自己留的底边（见第 3 节） */
   --ai-pet: 268px;         /* 她的图多宽 */
   --nk-guide-w: var(--ai-side);
   --nk-guide-pet: var(--ai-pet);
@@ -64,9 +65,12 @@ body.api-key-settings-page .nk-page-header .neko-window-controls { align-self: f
 /* container-content 是滚动容器，api_key_settings.js 按这个类名找它 */
 .ai-stage {
   flex: 1 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain;   /* 滚动条是样式库的浮动滚动条，这里不写自己的 */
-  padding: 0 calc(var(--ai-side) + var(--ai-side-gap) + 24px) 0 var(--ai-pad-x);
+  padding: 0 calc(var(--ai-side) + var(--ai-side-gap) + 24px) var(--ai-stage-end) var(--ai-pad-x);
 }
-.ai-main { display: flex; flex-direction: column; gap: 18px; max-width: var(--ai-main-max); min-height: 100%; padding: 8px 0 28px; }
+/* 底边留白放在滚动区上、不放在主区上：换屏时主区整块往下浮几个像素（样式库的 nk-swap-enter / nk-swap-leaving），
+   浮进的是滚动区自己的留白，滚动范围不变。放在主区上的话，那几百毫秒里滚动范围会多出几个像素，刚好放得下的一屏会被当成能滚（浮动滚动条超过 1 像素就算能滚）。
+   --ai-stage-end 不能小于那段位移（--nk-rise-shift 的 0.45 倍）。 */
+.ai-main { display: flex; flex-direction: column; gap: 18px; max-width: var(--ai-main-max); min-height: 100%; padding: 8px 0 0; }
 .ai-main > * { min-width: 0; }   /* 里面的东西再长也不许把主区撑到她那一栏底下 */
 
 /* 一步一屏：每一块用 data-ai-view 写自己属于哪几屏，不属于现在这一屏的不显示 */
@@ -77,7 +81,7 @@ body.api-key-settings-page .nk-page-header .neko-window-controls { align-self: f
 
 /* 首屏：状态胶囊和三张方案卡在页头和「进阶」之间上下居中 */
 .ai-main[data-view="home"] { padding: 0; }
-.ai-home { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(20px, 1fr) auto minmax(20px, 1fr) auto; padding-bottom: 44px; }
+.ai-home { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(20px, 1fr) auto minmax(20px, 1fr) auto; padding-bottom: calc(44px - var(--ai-stage-end)); }
 .ai-home__center { grid-row: 2; display: grid; grid-template-columns: minmax(0, 1fr); gap: 44px; }
 .ai-home__more { grid-row: 4; justify-self: start; padding-inline-start: 8px; }
 /* 脚本拿这个元素记「当前这把 Key」，会往里写字、把内联的 display 改掉；它从来不给人看 */
@@ -578,9 +582,9 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   body.api-key-settings-page .nk-page-header__title { margin-bottom: 14px; font-size: var(--nk-fs-2xl); }
   .ai-stage { padding-right: var(--ai-pad-x); }
   .ai-savebar { margin-right: var(--ai-pad-x); }
-  .ai-home { padding-bottom: 84px; }
+  .ai-home { padding-bottom: calc(84px - var(--ai-stage-end)); }
   .ai-home__center { gap: 18px; }
-  .ai-main:not([data-view="home"]) { padding-bottom: 72px; }
+  .ai-main:not([data-view="home"]) { padding-bottom: calc(72px - var(--ai-stage-end)); }
   /* 只留气泡：贴在窗口底边右侧，让开左下角的「进阶」和保存按钮 */
   .ai-guide { right: 16px; bottom: 14px; width: min(360px, calc(100vw - 220px)); }
   .ai-savebar { justify-content: flex-start; }

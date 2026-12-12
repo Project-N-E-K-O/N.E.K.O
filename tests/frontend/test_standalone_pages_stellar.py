@@ -5213,3 +5213,50 @@ def test_api_key_home_keeps_clear_of_the_guide_and_fits_the_window(page: Page, v
         assert box["bubble"]["top"] >= box["lastCard"]["bottom"]
         assert box["bubble"]["left"] >= box["more"]["right"]
 
+
+@pytest.mark.frontend
+def test_api_key_screen_swap_never_changes_the_scroll_range(page: Page) -> None:
+    """Swapping screens floats the whole column a few pixels (nk-swap-leaving / nk-swap-enter).
+
+    That drift has to land in the scroll area's own bottom padding. If the column carries
+    the padding instead, the scroll range grows by the drift for the length of the animation:
+    a screen that fits counts as scrollable for that moment (the floating scrollbar treats
+    anything over one pixel as scrollable, and the form script reads the range as well).
+    """
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    sample = """async (view) => {
+        const stage = document.querySelector('.container-content');
+        const main = document.getElementById('ai-main');
+        const range = () => stage.scrollHeight - stage.clientHeight;
+        const drift = () => {
+            const match = /^\\S+\\s+(-?[\\d.]+)px/.exec(getComputedStyle(main).translate);
+            return match ? Math.abs(parseFloat(match[1])) : 0;
+        };
+        const before = range();
+        let whileLeaving = before, whileEntering = 0, moved = 0, swapped = false;
+        window.nekoAiServiceHome.show(view);
+        const start = performance.now();
+        while (performance.now() - start < 1500) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            moved = Math.max(moved, drift());
+            if (main.dataset.view === view) {
+                swapped = true;
+                whileEntering = Math.max(whileEntering, range());
+            } else {
+                whileLeaving = Math.max(whileLeaving, range());
+            }
+        }
+        return { before, whileLeaving, whileEntering, settled: range(), moved, swapped };
+    }"""
+    fits = 0
+    for view in ("advanced", "key", "home", "plans"):
+        result = page.evaluate(sample, view)
+        assert result["swapped"] is True, (view, result)
+        # The column really drifted, so the two checks below are not vacuous.
+        assert result["moved"] >= 1, (view, result)
+        assert result["whileLeaving"] == result["before"], (view, result)
+        assert result["whileEntering"] == result["settled"], (view, result)
+        fits += result["settled"] == 0
+    # At least one of the screens fits the window: that is the case a stray range would turn scrollable.
+    assert fits >= 1
