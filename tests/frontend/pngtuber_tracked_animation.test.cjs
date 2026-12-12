@@ -4529,3 +4529,46 @@ for(const mode of ['natural-once','deadline-once','deadline-loop','shared-idle-d
  m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
  assert.equal(m.layeredStateIndex,mode==='queued-control'?5:4);
 });
+
+test('idle breathing varies gently, pauses and keeps the feet and UI anchor still', () => {
+    const { manager: m } = fixture();
+    m.isLayeredActive = () => true;
+    m.layeredMetadata = { settings: { states: [{ current_mc_anim: 'bouncy', current_mo_anim: 'bouncy' }] } };
+    m.layeredBreathingStart = 100;
+    assert.equal(m.stateHasModelMotion('idle'), false);
+    assert.equal(m.stateHasModelMotion('talking'), true);
+    m.image = { style: {}, clientHeight: 600 };
+    m.getActivePlacement = () => ({ offsetX: 0, offsetY: 0, scale: 1 });
+    const peaks = [];
+    let peak = 0, rests = 0;
+    for (let t = 100; t <= 40100; t += 50) {
+        const breath = m.currentLayeredBreathingTransform(t);
+        assert.equal(breath.y, 0);
+        assert.ok(breath.scaleX >= 1 && breath.scaleX <= 1.0016);
+        assert.ok(breath.scaleY >= 1 && breath.scaleY <= 1.0028);
+        if (breath.scaleY === 1) {
+            if (peak) peaks.push(peak);
+            peak = 0;
+            rests++;
+        } else peak = Math.max(peak, breath.scaleY - 1);
+        assert.equal(m.modelMotionTransform('idle', t).y, 0);
+        for (const anchor of ['center', 'bottom_right']) {
+            m.config.position_anchor = anchor;
+            m.applyTransform(t);
+            const extra = 600 * (m._appliedAnimScaleY - 1);
+            const bottomShift = m._appliedAnimOffsetY + (anchor === 'center' ? extra / 2 : 0);
+            assert.ok(Math.abs(bottomShift) < 1e-6);
+        }
+    }
+    assert.ok(peaks.length >= 6 && peaks.length <= 8 && rests > 40);
+    assert.ok(Math.max(...peaks) - Math.min(...peaks) > 0.0004);
+    assert.ok(m.modelMotionTransform('talking', 40150).y < 0);
+    m.layeredMetadata.runtime_features = { layered_breathing: false };
+    assert.equal(m.currentLayeredBreathingTransform(42000).scaleY, 1);
+    m.config.position_anchor = 'center';
+    m.setAmbientMotion(8, -9);
+    m.image.getBoundingClientRect = () => ({ left: 108, top: 11, width: 350, height: 600 });
+    const rect = m.getStableAnchorRect();
+    assert.equal(rect.left, 100);
+    assert.equal(rect.top, 20);
+});
