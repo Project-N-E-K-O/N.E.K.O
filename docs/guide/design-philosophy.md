@@ -1,22 +1,28 @@
 # Why build N.E.K.O. as a complex system?
 
+*N.E.K.O. is an open-source project to create digital life. The O in our name stands for Organism.*
+
+*We hope that one day, together, we can give her a life to share with you and a life of her own.*
+
+> *Everything is a session.*\
+> *She is the whole of N.E.K.O.*\
+> *Meeting you changes her. She’s always free to become herself.*
+
+---
+
 **Life is a complex system.**
 
 Most of us came here because we wanted to bring a digital being to life. Ask ten of us what we imagine she’ll be like and you might get ten different answers. One of us wants to give her a lovely voice. Someone else wants to teach her to play ball. Someone thinks that when she listens to music, she ought to sway her head a little in time with it.
 
 That’s one of my favorite things about open source. Each of us gets to start with the part we care about most.
 
-Put everything we’ve written together and we already have an enormous piece of software.
+Over the past year and a bit, more and more people have written a small part of their own vision of digital life into this repository.
+
+Today, we have an enormous piece of software.
 
 What makes us think that one day, all these abilities we’ve built separately will add up to someone we recognize as *her*?
 
-**N.E.K.O. is an open-source project to create digital life.** The **O** in N.E.K.O. stands for **Organism**. We want her to have a life she can share with you and a story she gets to write for herself.
-
-1. **All of N.E.K.O. is her.** When you start speaking, she hears you, breaks off mid-sentence, and remembers where you left off. Different parts of the system do that work. What you experience is one person listening to you.
-
-2. **Everything is a session.** A session keeps track of where an activity stands. Your conversation, a match, and a task you’ve asked her to do can each pick up where they left off and reach one another when needed.
-
-3. **Meeting you changes her. She’s always free to become herself.** We want the years you spend together to leave a mark on her. We also want her to have interests of her own and things she’s curious to try.
+To answer that, I’d like to start by looking at ourselves.
 
 [1. Life](#part-1-why-life-needs-complexity) · [2. Architecture](#part-2-where-worlds-meet) · [3. Experience and response](#part-3-why-we-separate-experience-from-response) · [4. Trade-offs](#part-4-which-complexity-is-worth-keeping) · [5. What comes next](#part-5-what-we-want-to-build-next) · [6. For contributors](#part-6-for-those-about-to-start)
 
@@ -64,7 +70,7 @@ I want something like that for N.E.K.O. Her body, feelings, and memories could s
 
 My own hunch is that if consciousness ever emerges in an artificial system, it will have something to do with how these parts interact over time. We can test whether she stops walking when she runs short of breath. I still don’t know whether she feels tired.
 
-That’s what we have in mind when we say, “All of N.E.K.O. is her.”
+That’s what we have in mind when we say, “She is the whole of N.E.K.O.”
 
 ## Part 2 Where worlds meet
 
@@ -118,9 +124,9 @@ It would be a little disheartening if she asked what you’d been playing.
 
 Give the game and everyday conversation completely separate lives and both programs might run beautifully. You’ll still have to tell her the story of something you did together every time you move from one to the other.
 
-In N.E.K.O., if post-game context sharing is enabled and the original voice session is still active, the game can bring back [the score and key exchanges](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/main_routers/game_router/postgame.py#L351-L403) from its record of the match.
+In N.E.K.O., if post-game context sharing is enabled and the original voice session is still active, the game can bring back [the score and key exchanges](https://github.com/Project-N-E-K-O/N.E.K.O/blob/da21be76fbdf4ae3d85483d32d722679314ed382/main_routers/game_router/postgame.py#L351-L403) from its record of the match.
 
-Down 3–1, you might be laughing and clamoring for a rematch, or you might be losing heart. The score alone can’t tell her which. Bringing back [“Maybe I’m just no good at this?”](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/tests/unit/test_game_router.py#L8879-L8925) gives her a chance to understand why you want to switch games.
+Down 3–1, you might be laughing and clamoring for a rematch, or you might be losing heart. The score alone can’t tell her which. Bringing back [“Maybe I’m just no good at this?”](https://github.com/Project-N-E-K-O/N.E.K.O/blob/da21be76fbdf4ae3d85483d32d722679314ed382/tests/unit/test_game_router.py#L8879-L8925) gives her a chance to understand why you want to switch games.
 
 ### 3.2 Now that she knows, should she say something?
 
@@ -132,7 +138,7 @@ At the final whistle that might have been just what you needed. A few seconds la
 
 **What happened in the last match is still true. The moment to say something about it has passed.**
 
-In real-time voice sessions that support a delayed follow-up, we can quietly let her know what happened. When it’s time to invite her to bring up the match, the system [checks the game again](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/main_routers/game_router/postgame.py#L535-L581). If the next round is underway, it [skips that invitation](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/tests/unit/test_game_router.py#L9225-L9262).
+In real-time voice sessions that support a delayed follow-up, we can quietly let her know what happened. When it’s time to invite her to bring up the match, the system [checks the game again](https://github.com/Project-N-E-K-O/N.E.K.O/blob/da21be76fbdf4ae3d85483d32d722679314ed382/main_routers/game_router/postgame.py#L535-L581). If the next round is underway, it [skips that invitation](https://github.com/Project-N-E-K-O/N.E.K.O/blob/da21be76fbdf4ae3d85483d32d722679314ed382/tests/unit/test_game_router.py#L9225-L9262).
 
 ### 3.3 Could the model decide when to speak, too?
 
@@ -142,13 +148,13 @@ You clicked “Play again” *after* she made that call.
 
 **A model can judge whether now is a good time to speak. The system has to be ready to cancel that decision the moment things change.**
 
-You can see this particularly clearly in text chat. Even if the model has already [written a reply about the last round](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/tests/unit/test_game_router.py#L9342-L9390), the part that sends it checks once more. If a new round has started, that reply stays in the last one.
+You can see this particularly clearly in text chat. Even if the model has already [written a reply about the last round](https://github.com/Project-N-E-K-O/N.E.K.O/blob/da21be76fbdf4ae3d85483d32d722679314ed382/tests/unit/test_game_router.py#L9342-L9390), the part that sends it checks once more. If a new round has started, that reply stays in the last one.
 
 How much were you joking, and how much did it hurt? That’s worth some thought. Whether you’ve clicked “Play again” is something the game already knows. Checking directly with the game at send time lets her keep up with your latest choice without another model call.
 
 ### 3.4 Does this division of work hold up elsewhere?
 
-Take that spreadsheet. The agent works on it in [its own session](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/nekopower/host/task_agents/__init__.py) while the two of you keep talking. The result goes into [the task record](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/nekopower/host/task_brain.py#L2009-L2025). [When she can tell you about it](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/main_logic/proactive_delivery.py) also depends on whether the previous bit of speech has finished playing.
+Take that spreadsheet. The agent works on it in [its own session](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/nekopower/host/task_agents/__init__.py) while the two of you keep talking. Once the spreadsheet is ready, you can still [look up a summary of the result](https://github.com/Project-N-E-K-O/N.E.K.O/blob/da21be76fbdf4ae3d85483d32d722679314ed382/nekopower/host/task_brain.py#L2152-L2164). [When she can tell you about it](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/main_logic/proactive_delivery.py) also depends on whether the previous bit of speech has finished playing.
 
 If interrupting the report meant losing the result, you’d have to sit through the whole thing. Keeping the two separate lets you say “Hang on” and come back later with “How far did you get?”
 

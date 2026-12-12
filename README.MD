@@ -28,11 +28,9 @@ This README is for developers. If you just want to use N.E.K.O., get it free on 
 
 ---
 
-> **All of N.E.K.O. is her.**
->
-> **Everything is a session.**
->
-> **Meeting you changes her. She’s always free to become herself.**
+> *Everything is a session.*\
+> *She is the whole of N.E.K.O.*\
+> *Meeting you changes her. She’s always free to become herself.*
 
 **For contributors** · [Why build N.E.K.O. as a complex system?](docs/guide/design-philosophy.md)
 
