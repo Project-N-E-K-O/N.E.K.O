@@ -72,6 +72,7 @@ PET_PREFS = {
     "subtitleFontSize": 26,
     "subtitleColorScheme": "default",
     "subtitleDanmakuMode": False,
+    "powerEntryHidden": False,
     "communityEntryHidden": False,
     "forgeDropEffectsEnabled": True,
     "visitEnabled": False,

@@ -67,6 +67,8 @@
     // 画布最小按这么大算（样式表里 .starmap-stage 的最小宽高和它是一对）。
     const STAGE_MIN_WIDTH = 240;
     const STAGE_MIN_HEIGHT = 160;
+    // 外面说要留空的那一块（mount 的 keepClear）四周再让出这么多（像素）：星团的名字不贴着它。
+    const KEEP_CLEAR_GAP = 8;
 
     const SVG_NS = 'http://www.w3.org/2000/svg';
     // 四芒星：和样式库 --nk-star-mask 同一条路径（24 网格，星心在 12,12）。
@@ -394,6 +396,9 @@
     //   onSelectedAt(at)  每画一帧说一次选中的那颗星在画布的哪里：{ x, y, color, focused }（画布左上角起算的像素；
     //                     focused 是镜头有没有对到它的星团，全景时是 false）；它被拖到画布外面、没有选中的星时是 null。
     //                     画布外面要画和它相连的东西时用
+    //   keepClear()       画布上压着别的东西的那一块（比如压在左上角的一组按钮）：每画一帧问一次，交回它在视口里的盒子
+    //                     （getBoundingClientRect 那样的 { left, top, right, bottom }），现在没有就交回 null。
+    //                     星团的名字不画进这一块（星和连线照画），镜头怎么拖、怎么拉近都一样
     // 返回卸载函数（卸的时候交回镜头和选中状态）。它身上还带一个 select(uid)：从外面选中某一颗星，
     // 和在画布上点它一样，镜头跟过去；没有这颗星时返回 false。
     function mount(hostEl, data, opts) {
@@ -513,7 +518,8 @@
         let cameraFrame = null;
         // 每个星团现在有多亮（1 是照常，SPOTLIGHT_DIM 是退后）。换星团时一帧一帧挪过去。
         const clusterLight = {};
-        let lightFrame = null;
+        // 排着的一次重画：刚挂上的第一帧，或者星团的亮暗还没走到位时的下一帧。卸载时取消。
+        let redrawFrame = null;
         let hoveredUid = null;
         let selectedUid = previousView?.selectedUid ?? openingStar?.uid ?? null;
         // 刚打开时默认选中的那一颗不算用户挑的：镜头留在全景，不拉近，也不压暗别的星。
@@ -527,6 +533,7 @@
         let dragStartY = 0;
         let dragOrigOffsetX = 0;
         let dragOrigOffsetY = 0;
+        let dragOrigTracking = false;
 
         function worldToStage(point, w, h) {
             return [
@@ -576,8 +583,9 @@
             const focusUid = hoveredUid || selectedUid;
             const focusPoint = focusUid ? pointByUid[focusUid] : null;
             const selectedCluster = pointByUid[selectedUid]?.cluster_id;
-            // 视角没动过时不摆「重置视角」。
-            resetBtn.hidden = scale === 1 && offsetX === 0 && offsetY === 0;
+            // 镜头在全景、也没对着哪个星团时不摆「重置视角」。对到了星团（别的星团退后了）就一直摆着：
+            // 那个星团正好占满画布、镜头的数和全景一模一样的时候，也得有地方退出去。
+            resetBtn.hidden = !picked && scale === 1 && offsetX === 0 && offsetY === 0;
 
             let lightsMoving = false;
             const lightOf = {};
@@ -631,7 +639,7 @@
             }
 
             // 名字压在连线上面、星的下面：线从字后面过，不把字划花。
-            drawClusterNames(ctx, screen, dark, w, h, selectedCluster);
+            drawClusterNames(ctx, screen, dark, w, h, selectedCluster, reservedBox(w, h));
 
             // Draw stars
             points.forEach(function (p) {
@@ -674,17 +682,36 @@
             }
 
             // 星团的亮暗还没走到位：接着画下一帧（镜头在走的时候它自己每帧都画）。
-            if (lightsMoving && cameraFrame === null && lightFrame === null) {
-                lightFrame = window.requestAnimationFrame(function () {
-                    lightFrame = null;
-                    draw();
-                });
-            }
+            if (lightsMoving && cameraFrame === null) scheduleRedraw();
+        }
+
+        function scheduleRedraw() {
+            if (redrawFrame !== null) return;
+            redrawFrame = window.requestAnimationFrame(function () {
+                redrawFrame = null;
+                draw();
+            });
+        }
+
+        // 外面说要留空的那一块（options.keepClear），换成画布里的坐标、四周各让出一点；没有、不压在画布上时是 null。
+        function reservedBox(w, h) {
+            if (typeof options.keepClear !== 'function') return null;
+            const box = options.keepClear();
+            if (!box || !(box.right > box.left && box.bottom > box.top)) return null;
+            const origin = stage.getBoundingClientRect();
+            const reserved = {
+                left: box.left - origin.left - KEEP_CLEAR_GAP,
+                top: box.top - origin.top - KEEP_CLEAR_GAP,
+                right: box.right - origin.left + KEEP_CLEAR_GAP,
+                bottom: box.bottom - origin.top + KEEP_CLEAR_GAP,
+            };
+            return reserved.right > 0 && reserved.left < w && reserved.bottom > 0 && reserved.top < h ? reserved : null;
         }
 
         // A quiet name by each cluster, at the same strength whatever the zoom and whichever cluster is lit.
-        // Placed in the middle, or just outside when stars already sit there.
-        function drawClusterNames(ctx, screen, dark, w, h, selectedCluster) {
+        // Placed in the middle, or just outside when stars already sit there. Never inside the block the caller
+        // asked to keep clear (reserved): there it takes another of its places, or steps just outside the block.
+        function drawClusterNames(ctx, screen, dark, w, h, selectedCluster, reserved) {
             const spots = Array.from(screen.values());
             // 字体跟着页面走（样式库的正文字体），量不到时退回系统黑体。
             const family = window.getComputedStyle(stage).fontFamily || '"Noto Sans SC", "Microsoft YaHei UI", sans-serif';
@@ -706,18 +733,48 @@
                     return pos[0] > 0 && pos[0] < w && pos[1] > 0 && pos[1] < h;
                 });
                 if (!inView && !(current && partlyInView)) return;
-                ctx.font = '500 ' + (current ? SPOTLIGHT_NAME_SIZE : CLUSTER_NAME_SIZE) + 'px ' + family;
+                const size = current ? SPOTLIGHT_NAME_SIZE : CLUSTER_NAME_SIZE;
+                ctx.font = '500 ' + size + 'px ' + family;
                 const half = ctx.measureText(c.label).width / 2;
-                const x = Math.max(half + EDGE_FADE_X, Math.min(w - half - EDGE_FADE_X, centre));
+                const minX = half + EDGE_FADE_X;
+                const maxX = w - half - EDGE_FADE_X;
+                const minY = EDGE_FADE_Y + 10;
+                const maxY = h - EDGE_FADE_Y - 10;
+                const x = Math.max(minX, Math.min(maxX, centre));
                 const clear = function (y) {
                     return !spots.some(function (pos) {
                         // 当前星团的名字大一档，离星也多让一点
                         return Math.abs(pos[0] - x) < half + 12 && Math.abs(pos[1] - y) < (current ? 24 : 20);
                     });
                 };
-                const y = [middle, Math.min(...ys) - 26, Math.max(...ys) + 26].find(clear) ?? Math.min(...ys) - 26;
+                const settle = function (y) { return Math.max(minY, Math.min(maxY, y)); };
+                // 名字写在 (at, y) 时碰不碰留空的那一块
+                const reservedAt = function (at, y) {
+                    return Boolean(reserved) && at + half > reserved.left && at - half < reserved.right
+                        && y + size / 2 > reserved.top && y - size / 2 < reserved.bottom;
+                };
+                // 三个位置：星团中间、上面、下面。先挑不碰星的；都碰星就写在上面。
+                const above = Math.min(...ys) - 26;
+                const places = [middle, above, Math.max(...ys) + 26];
+                const open = places.filter(function (y) { return !reservedAt(x, settle(y)); });
+                let nameX = x;
+                let nameY = settle(open.find(clear) ?? (open.includes(above) ? above : open[0]) ?? above);
+                if (!open.length) {
+                    // 三个位置都落在留空的那一块里：从它的下、右、上、左挪出去，取挪得最少的一边；哪一边都放不下就不写
+                    const moves = [
+                        [x, reserved.bottom + size / 2], [reserved.right + half, nameY],
+                        [x, reserved.top - size / 2], [reserved.left - half, nameY],
+                    ].filter(function (at) {
+                        return at[0] >= minX && at[0] <= maxX && at[1] >= minY && at[1] <= maxY;
+                    }).sort(function (a, b) {
+                        return (Math.abs(a[0] - x) + Math.abs(a[1] - nameY)) - (Math.abs(b[0] - x) + Math.abs(b[1] - nameY));
+                    });
+                    if (!moves.length) return;
+                    nameX = moves[0][0];
+                    nameY = moves[0][1];
+                }
                 ctx.fillStyle = hexToRgba(colorForCluster(c.id, dark), 0.9);
-                ctx.fillText(c.label, x, Math.max(EDGE_FADE_Y + 10, Math.min(h - EDGE_FADE_Y - 10, y)));
+                ctx.fillText(c.label, nameX, nameY);
             });
         }
 
@@ -853,6 +910,7 @@
                     if (Math.hypot(dx, dy) <= 4) return;
                     // 真拖起来了才接管镜头，只是点一下不打断正在走的动画。
                     dragMoved = true;
+                    dragOrigTracking = tracking;
                     tracking = false;
                     stopCameraAnimation();
                     dragOrigOffsetX = offsetX;
@@ -890,6 +948,24 @@
                 const hit = hitTest(ev.clientX, ev.clientY);
                 if (hit) selectPoint(hit);
             }
+        });
+
+        // 手势被浏览器收走了（窗口窄、星图和清单上下排的时候，手指在画布上竖着滑是滚那一页）：
+        // 这一下不算拖动。镜头原来跟着选中的那颗星的，直接放到它该在的地方（拖动可能打断了正在走的镜头，不停在半路）；
+        // 原来是人自己摆的视角，把跟着手指挪过的那一点放回去。
+        canvas.addEventListener('pointercancel', function () {
+            if (dragMoved) {
+                tracking = dragOrigTracking;
+                if (tracking) {
+                    reframe();
+                } else {
+                    offsetX = dragOrigOffsetX;
+                    offsetY = dragOrigOffsetY;
+                }
+            }
+            isDragging = false;
+            dragMoved = false;
+            draw();
         });
 
         canvas.addEventListener('pointerleave', function () {
@@ -933,7 +1009,7 @@
         });
 
         if (tracking) reframe();
-        window.requestAnimationFrame(draw);
+        scheduleRedraw();
         announceSelection(true);
 
         let ro = null;
@@ -949,7 +1025,11 @@
 
         function unmount() {
             stopCameraAnimation();
-            if (lightFrame !== null) window.cancelAnimationFrame(lightFrame);
+            // 还排着没画的那一帧（挂上以后马上又卸掉时是第一帧）一起取消：卸掉以后不再画，也不再往外说选中的星在哪
+            if (redrawFrame !== null) {
+                window.cancelAnimationFrame(redrawFrame);
+                redrawFrame = null;
+            }
             themeObserver.disconnect();
             if (ro) {
                 ro.disconnect();

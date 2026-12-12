@@ -30,7 +30,7 @@ PROVIDER_HOST_FRAGMENTS = (
     "siliconflow.c", "openrouter.ai", "requesty.ai", "opper.ai", "orcarouter.ai", "atlascloud.ai", "martllm.com",
     "tencentmaas.com", "ollama.com", "opencode.ai", "worldrouter.ai", "kimi.com", "kimi.ai", "volces.com", "stepfun.", "openai.com",
     "x.ai", "minimax.io", "minimaxi.com", "minimax.cn", "xiaomimimo.com", "lanlan.tech", "lanlan.app",
-    "stdcmpt.com", "cheaperinference.com", "baidubce.com", "api.gpt.ge",
+    "stdcmpt.com", "cheaperinference.com", "baidubce.com", "api.gpt.ge", "nodecode.ai",
 )
 _HOST_LIKE = re.compile(r"^[a-z0-9.\-:/@\[\]]+$")
 

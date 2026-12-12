@@ -59,6 +59,13 @@ EXTRA_BODY_OPENAI_NATIVE_THINKING = {"reasoning_effort": "low"}
 EXTRA_BODY_OPENAI_NATIVE_MINIMAL = {"reasoning_effort": "minimal"}
 EXTRA_BODY_OPENAI_NATIVE_MINIMAL_THINKING = {"reasoning_effort": "low"}
 
+# Top-level reasoning_effort none (regular) / low (Focus) for endpoints that, unlike OpenAI Chat
+# Completions, accept tools together with a Focus effort. Kept a distinct object from
+# EXTRA_BODY_OPENAI_NATIVE on purpose: chat_tools_extra_body matches that constant by identity and
+# would pull these models back to none on every request that carries tools, and
+# _THINKING_ENABLE_FORM pairs by id().
+EXTRA_BODY_REASONING_EFFORT_NONE = {"reasoning_effort": "none"}
+
 EXTRA_BODY_CLAUDE = {"thinking": {"type": "disabled"}}
 EXTRA_BODY_CLAUDE_THINKING = {"thinking": {"type": "enabled"}}
 
@@ -314,6 +321,21 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     # OpenRouter reasoning dialect; measured 2026-11-11 (PR #3664): effort none gave 0
     # reasoning tokens, while thinking:{type:disabled} was ignored.
     "StandardCompute": EXTRA_BODY_OPENROUTER,
+    # Nodecode Cyber v1 (api.nodecode.ai/v1). Observed (2026-12-10 and 2026-12-12):
+    #   - thinks by default (18-90 reasoning tokens on short arithmetic/logic prompts);
+    #     top-level reasoning_effort none or minimal gives 0 reasoning tokens, while
+    #     thinking:{type:disabled}, reasoning:{effort:none} and enable_thinking:false are
+    #     ignored (200, still thinks);
+    #   - reasoning_effort=low turns Focus thinking on; streamed thoughts arrive in
+    #     delta.reasoning and content carries no think tags;
+    #   - tools work together with reasoning_effort=low (two round trips, the assistant
+    #     turn sent back without its reasoning), so it must not share OpenAI's constant:
+    #     chat_tools_extra_body would drop Focus to none on every request with tools;
+    #   - image_url vision input and response_format json_object work;
+    #   - max_completion_tokens and max_tokens both cap reasoning + answer together;
+    #   - a one-token cap without reasoning_effort (the settings page probe) answers 200 with
+    #     finish_reason=length, an invalid key answers 401.
+    "nodecode-cyber-v1": EXTRA_BODY_REASONING_EFFORT_NONE,
 }
 
 
@@ -350,6 +372,7 @@ _THINKING_ENABLE_FORM: dict[int, dict] = {
     id(EXTRA_BODY_OPENAI): EXTRA_BODY_OPENAI_THINKING,
     id(EXTRA_BODY_OPENAI_NATIVE): EXTRA_BODY_OPENAI_NATIVE_THINKING,
     id(EXTRA_BODY_OPENAI_NATIVE_MINIMAL): EXTRA_BODY_OPENAI_NATIVE_MINIMAL_THINKING,
+    id(EXTRA_BODY_REASONING_EFFORT_NONE): EXTRA_BODY_OPENAI_NATIVE_THINKING,
     id(EXTRA_BODY_CLAUDE): EXTRA_BODY_CLAUDE_THINKING,
     id(EXTRA_BODY_GEMINI): EXTRA_BODY_GEMINI_THINKING,
     id(EXTRA_BODY_GEMINI_3): EXTRA_BODY_GEMINI_3_THINKING,

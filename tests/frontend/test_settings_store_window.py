@@ -93,6 +93,7 @@ VALUES = {
     "subtitleColorScheme": "default",
     "subtitleDanmakuMode": False,
     "theme": "light",
+    "powerEntryHidden": False,
     "communityEntryHidden": False,
     "forgeDropEffectsEnabled": True,
     "visitEnabled": False,
@@ -412,6 +413,8 @@ def test_advanced_rows_write_their_own_keys_with_the_right_kind_of_value(page: P
     assert card.get_attribute("data-nk-off") == "false"
 
     _cell(page, "弹幕模式").click()
+    # Only a preference of what the panel beside her shows: the master switch of NekoPower is none of these keys.
+    _cell(page, "隐藏喵能力入口").click()
 
     language = _row(page, "字幕语言")
     language.locator(".nk-select").click()
@@ -436,13 +439,14 @@ def test_advanced_rows_write_their_own_keys_with_the_right_kind_of_value(page: P
     assert _writes(page) == [
         ["subtitleEnabled", True],
         ["subtitleDanmakuMode", True],
+        ["powerEntryHidden", True],
         ["userLanguage", "ja"],
         ["subtitleFontSize", 34],
         ["subtitleColorScheme", "blue"],
         ["subtitleOpacity", 50],
     ]
     kinds = page.evaluate("window.__fake.writes.map(([key, value]) => typeof value)")
-    assert kinds == ["boolean", "boolean", "string", "number", "string", "number"]
+    assert kinds == ["boolean", "boolean", "boolean", "string", "number", "string", "number"]
     assert errors == []
 
 

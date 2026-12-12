@@ -62,8 +62,9 @@ const PAGE_CSS = [
   'static/css/character_card_manager.css',
   'static/css/character_personality_onboarding.css',
 ].map((f) => path.join(ROOT, f));
-// 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
-const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
+// 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js；
+// 快捷面板里「喵能力」那一行在 -power.js
+const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-power.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
 const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/app/app-settings-window.js', 'static/avatar/avatar-ui-icons.js', 'static/agent-hud/agent-hud-view.js'].map((f) => path.join(ROOT, f));
 // 原来美术画的图标上的颜色（static/icons/*_on.png、locked_icon.png），也算色板
 const BRAND_ART = ['#4bd4ff', '#3fc0ff', '#48b6fd'];

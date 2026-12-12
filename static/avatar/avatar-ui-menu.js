@@ -2,7 +2,8 @@
  * 她身边的菜单（「星辉」）：快捷面板 + 页面内的「设置」窗口。
  *
  * - 快捷面板：点四芒星圆钮打开，外壳仍是原来的设置弹窗（id、开合、定位都没变），
- *   里面换成三行常用设置加一组磁贴，不再用鼠标悬停展开的多级菜单。
+ *   里面换成喵能力和三行常用设置，下面一组磁贴，不再用鼠标悬停展开的多级菜单。
+ *   喵能力那一行在 avatar-ui-menu-power.js。
  * - 「设置」窗口：其余设置按分区放在一个窗口里，左侧导航。
  *
  * 设置项的读写不在这里另写一套：
@@ -685,7 +686,7 @@
     function buildTile(prefix, anchorId, iconName, key, fallback, onClick) {
         const tile = el('button', 'nk-tile');
         tile.type = 'button';
-        // 「角色」「记忆」沿用旧菜单项的 id，新手教程按这两个 id 找入口
+        // 「记忆」「AI 服务」沿用旧菜单项的 id，新手教程按 id 找入口
         if (anchorId) tile.id = `${prefix}-menu-${anchorId}`;
         tile.setAttribute('data-neko-avatar-popup-action', 'settings-menu');
         tile.appendChild(icon(iconName));
@@ -711,8 +712,11 @@
         head.appendChild(themeButton);
         root.appendChild(head);
 
-        // 三行常用设置
+        // 喵能力在最上面（设置里可以把它收起来），下面三行常用设置
         const rows = el('div', 'nk-quick__rows');
+        if (typeof window.NekoAvatarMenu.buildPowerRow === 'function') {
+            rows.appendChild(window.NekoAvatarMenu.buildPowerRow({ prefix, popup, open: () => openPower(manager, prefix) }));
+        }
         rows.appendChild(legacyToggle(manager, prefix, {
             id: 'proactive-chat',
             label: tr('settings.toggles.proactiveChat', '主动搭话'),
@@ -736,18 +740,12 @@
         divider.appendChild(el('i', 'nk-star'));
         root.appendChild(divider);
 
-        // 磁贴：去别的地方
+        // 磁贴：去别的地方。角色、外观在「设置」里面
         const tiles = el('div', 'nk-quick__tiles');
-        tiles.appendChild(buildTile(prefix, 'character', 'cat', 'avatarMenu.quick.tiles.character', '角色',
-            () => openSettings(manager, prefix, 'character')));
         tiles.appendChild(buildTile(prefix, 'memory', 'book', 'avatarMenu.quick.tiles.memory', '记忆',
             () => openMenuTarget(manager, MENU_TARGETS.memory)));
         tiles.appendChild(buildTile(prefix, 'api-keys', 'signal', 'avatarMenu.quick.tiles.aiService', 'AI 服务',
             () => openMenuTarget(manager, MENU_TARGETS.apiKeys)));
-        tiles.appendChild(buildTile(prefix, 'power', 'bolt', 'buttons.agentTools', '喵能力',
-            () => openPower(manager, prefix)));
-        tiles.appendChild(buildTile(prefix, 'appearance', 'palette', 'avatarMenu.quick.tiles.appearance', '外观',
-            () => openSettings(manager, prefix, 'appearance')));
         tiles.appendChild(buildTile(prefix, 'all-settings', 'gear', 'avatarMenu.quick.tiles.settings', '设置',
             () => openSettings(manager, prefix, 'chat')));
         root.appendChild(tiles);
@@ -2070,6 +2068,18 @@
                 titleKey: 'settings.toggles.yarnMass', title: '毛线球重量',
                 hintKey: 'avatarMenu.settings.advanced.yarnMassHint', hint: '仅在重力猫猫模式下生效',
                 min: 0.2, max: 5, step: 0.05, format: (value) => Number(value).toFixed(2)
+            }));
+        }
+
+        // 喵能力自己的设置在它的控制台里；这里只管她身边那块面板上出不出它那一行
+        if (savailable('powerEntryHidden')) {
+            const power = groupCard('buttons.agentTools', '喵能力');
+            pane.appendChild(power);
+            checkGrid(power).appendChild(checkCell({
+                key: 'powerEntryHidden',
+                titleKey: 'settings.toggles.hidePowerEntry', title: '隐藏喵能力入口',
+                hintKey: 'avatarMenu.settings.advanced.hidePowerEntryHint', hint: '只收起面板里那一行，开着的照常跑',
+                tipKey: 'avatarMenu.settings.advanced.hidePowerEntryTip'
             }));
         }
 
