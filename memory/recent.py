@@ -117,6 +117,12 @@ def _safe_print(*args, **kwargs):
         print(safe, **kwargs)
 
 
+class CompressionSnapshot(list):
+    """Keep the five-argument callback's list API and report the actual foreground splice."""
+
+    merged_prefix: list | None = None
+
+
 class CompressionResult(tuple):
     """What ``compress_history`` returns: ``(memo message, summary text)``.
 
@@ -2613,8 +2619,7 @@ class CompressedRecentHistoryManager:
                     if compressed_ordinary < len(ordinary_indices)
                     else len(history)
                 )
-                to_compress = history[:cutoff]
-                snapshot = list(to_compress)
+                snapshot = CompressionSnapshot(history[:cutoff])
                 preserved_theater = [
                     message
                     for message in snapshot
@@ -2685,6 +2690,9 @@ class CompressedRecentHistoryManager:
                         file_path, lanlan_name, snapshot, compressed_result[0],
                         admission_generation, preserved_theater,
                     )
+                    # Only a committed replacement can shorten another settlement's snapshot.
+                    if splice_status == 'merged':
+                        snapshot.merged_prefix = [compressed_result[0], *preserved_theater]
                     # merged / moot both need no repeat background summary; only read/write failures trigger backup.
                     await self._notify_compress_done(
                         on_compress_done,
@@ -3254,7 +3262,7 @@ class CompressedRecentHistoryManager:
         """Invoke the best-effort compression callback without blocking the main flow.
 
         memory_server injects the callback: ok=False starts background
-        compression, while ok=True cancels any running background task.
+        compression, while ok=True retires only work covered by the splice.
         """
         if callback is None:
             return

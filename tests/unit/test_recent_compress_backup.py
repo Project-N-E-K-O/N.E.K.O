@@ -2,7 +2,7 @@
 """Regression tests for best-effort background compression after main-path failure.
 
 Main-path update_history compression fails (e.g. repeated RPM limits) -> _on_compress_done(ok=False)
-starts one shielded background compression; a successful main-path round -> ok=True cancels running background work. Failure backoff
+starts one shielded background compression; a successful main-path round -> ok=True retires covered background work. Failure backoff
 (reusing review's Gate 6 pattern) avoids futile tasks every round during sustained summary-model failure.
 """
 from __future__ import annotations
@@ -1803,6 +1803,90 @@ def deferred_history(tmp_path, monkeypatch):
         on_compress_done=partial(review._on_compress_done, deferred=True),
     )
     return name, manager, settle
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("work", ["queued", "active", "covered", "moot"])
+async def test_foreground_splice_preserves_uncovered_settlement(
+    tmp_path, monkeypatch, deferred_history, work,
+):
+    from app.memory_server import review, runtime
+    from utils.language_utils import get_global_language_full, language_context
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    name, manager, settle = deferred_history
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    primary_started, finish_primary = asyncio.Event(), asyncio.Event()
+    backup_started, finish_backup = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append(([m.content for m in messages], detailed, get_global_language_full()))
+        if len(calls) == 1:
+            primary_started.set()
+            await finish_primary.wait()
+            return SystemMessage("primary"), "primary"
+        if len(calls) == 2:
+            backup_started.set()
+            await finish_backup.wait()
+            if work == "active":
+                # The obsolete request and its replacement have the same tail fingerprint.
+                return None
+        return SystemMessage("follow-up"), "follow-up"
+
+    manager.compress_history = compress
+    capsule = SystemMessage("episode", metadata={
+        "source": "theater_numeric_v2", "memory_tier": "episode_summary",
+        "story_id": "story", "session_id": "episode",
+    })
+    initial = _history(6)
+    initial.insert(1, capsule)
+    primary = asyncio.create_task(manager.update_history(
+        initial, name, on_compress_done=review._on_compress_done,
+    ))
+    worker = None
+    try:
+        await asyncio.wait_for(primary_started.wait(), 2)
+        if work == "moot":
+            assert await manager.merge_backup_memo(
+                name, initial[:5], SystemMessage("winner"), preserved_messages=[capsule],
+            ) == "merged"
+        if work in {"queued", "covered"}:
+            await settle([])
+            await asyncio.wait_for(backup_started.wait(), 2)
+        with language_context("zh-TW"):
+            await settle([] if work == "covered" else _history(10)[6:], detailed=True, boundary_id="last")
+        worker = review.compress_backup_tasks[name]
+        await asyncio.wait_for(backup_started.wait(), 2)
+        await manager.update_history([HumanMessage("live")], name, compress=False)
+        async with runtime._get_settle_lock(name):
+            finish_primary.set()
+            await asyncio.wait_for(primary, 2)
+        if work == "covered":
+            assert worker.cancelling()
+        else:
+            assert review.compress_backup_tasks.get(name) is worker and not worker.cancelling()
+        finish_backup.set()
+        await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+        assert worker.done()
+    finally:
+        finish_primary.set()
+        finish_backup.set()
+        await _cleanup_task(primary)
+        await _cleanup_task(worker or review.compress_backup_tasks.get(name))
+
+    history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
+    if work == "covered":
+        assert len(calls) == 2
+        assert [m.content for m in history] == ["primary", "episode", "u4", "a5", "live"]
+    else:
+        assert len(calls) == (2 if work == "moot" else 3)
+        memo = "winner" if work == "moot" else "primary"
+        assert calls[-1] == ([memo, "u4", "a5", "u6", "a7"], True, "zh-TW")
+        assert [m.content for m in history] == ["follow-up", "episode", "u8", "a9", "live"]
+    assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "last"
 
 
 @pytest.mark.unit

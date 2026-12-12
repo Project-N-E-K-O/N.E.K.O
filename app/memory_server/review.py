@@ -733,12 +733,13 @@ async def _record_review_output_exhaustion(
 # Root cause: primary LLM compression takes seconds to tens of seconds; rate-limit jitter / occasional failure → #1629 skips,
 # preserves full history, and retries next round. Persistent failure leaves history uncompressed and growing. On primary
 # failure, launch a protected one-shot background compression task (snapshot-based, uninterrupted by conversation; merge afterward
-# using fingerprints). Primary success cancels any running backup. Failure backoff reuses
+# using fingerprints). Primary success cancels only covered work. Failure backoff reuses
 # review Gate 6 to avoid spawning doomed tasks every round during persistent summary-model failure.
 compress_backup_tasks: dict[str, asyncio.Task] = {}
 compress_backup_task_generations: dict[str, tuple[str, int] | None] = {}
-# Coalesce rapid settlements on the existing worker. Key by task so a
-# cancellation before startup or a name reused after release cannot leak work.
+# Retain the latest admitted prefix even while it is in flight: a foreground
+# splice may cover only part of it. Key by task so a cancellation before
+# startup or a name reused after release cannot leak work.
 _queued_summaries: WeakKeyDictionary[asyncio.Task, tuple[list, bool, str]] = WeakKeyDictionary()
 
 
@@ -912,14 +913,19 @@ def _backup_is_current(lanlan_name, admission_generation) -> bool:
     )
 
 
-def _next_queued_summary(snapshot):
-    """A duplicate or delayed shorter prefix needs no additional model call."""
+def _next_queued_summary(task, snapshot, merged_prefix=None):
+    """Carry only the admitted suffix across a foreground or background splice."""
     from memory.recent import history_has_prefix
 
-    queued = _queued_summaries.get(asyncio.current_task())
-    if queued is not None and not history_has_prefix(snapshot, queued[0]):
-        return queued
-    return None
+    queued = _queued_summaries.get(task)
+    if queued is None or queued[0] is snapshot or history_has_prefix(snapshot, queued[0]):
+        return None
+    latest, detailed, language = queued
+    if merged_prefix is not None and history_has_prefix(latest, snapshot):
+        # Reading recent.json again could pull in /cache turns beyond the settlement.
+        queued = (merged_prefix + latest[len(snapshot):], detailed, language)
+        _queued_summaries[task] = queued
+    return queued
 
 
 async def _trim_failed_backup(lanlan_name, snapshot, admission_generation):
@@ -927,7 +933,7 @@ async def _trim_failed_backup(lanlan_name, snapshot, admission_generation):
     # Trimming the head now would make that snapshot impossible to merge.
     async with runtime._get_settle_lock(lanlan_name):
         if (not _backup_is_current(lanlan_name, admission_generation)
-                or _next_queued_summary(snapshot) is not None):
+                or _next_queued_summary(asyncio.current_task(), snapshot) is not None):
             return
         await runtime.recent_history_manager.enforce_hard_cap(
             lanlan_name, expected_generation=admission_generation,
@@ -938,26 +944,20 @@ async def _run_backup_compress(
     lanlan_name: str, snapshot: list, detailed: bool, admission_generation=None,
 ):
     """Keep waiters and release attached to one worker across deferred settlements."""
-    from memory.recent import history_has_prefix
-
     task = asyncio.current_task()
-    language = get_global_language_full()
+    snapshot, detailed, language = _queued_summaries.get(
+        task, (snapshot, detailed, get_global_language_full()),
+    )
     try:
         while True:
             with language_context(language):
                 merged_prefix = await _compress_backup_snapshot(
                     lanlan_name, snapshot, detailed, admission_generation,
                 )
-            queued = _next_queued_summary(snapshot)
+            queued = _next_queued_summary(task, snapshot, merged_prefix)
             if queued is None or not _backup_is_current(lanlan_name, admission_generation):
                 return
-            _queued_summaries.pop(task)
-            latest, detailed, language = queued
-            # Only compress the admitted prefix. Reading all of recent.json
-            # again could pull in /cache turns beyond the latest settlement.
-            if merged_prefix is not None and history_has_prefix(latest, snapshot):
-                latest = merged_prefix + latest[len(snapshot):]
-            snapshot = latest
+            snapshot, detailed, language = queued
     finally:
         _queued_summaries.pop(task, None)
         if compress_backup_tasks.get(lanlan_name) is task:
@@ -1002,6 +1002,13 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_g
             result = None
         if not _backup_is_current(lanlan_name, admission_generation):
             return
+        # A foreground commit can supersede this call while the model runs.
+        # Its failure must not exhaust the new request's identical tail fingerprint.
+        queued = _next_queued_summary(asyncio.current_task(), snapshot)
+        if queued is not None:
+            from memory.recent import history_has_prefix
+            if not history_has_prefix(queued[0], snapshot):
+                return
         if result is None:
             attempts = await _record_compress_backup_failure(
                 lanlan_name, snapshot, admission_generation,
@@ -1064,8 +1071,8 @@ async def _on_compress_done(
 ):
     """Compression-finished callback for update_history (injected into recent.py).
 
-    ok=True (main-path compression succeeded) → cancel any running backup task +
-    clear the backoff counter; ok=False (main-path compression failed or was
+    ok=True (main-path compression succeeded) → retire covered work and clear
+    the backoff counter; ok=False (main-path compression failed or was
     deferred) → start a backup unless backoff blocks it. Deferred settlements
     arriving during compression share the worker and keep one follow-up prefix.
 
@@ -1077,9 +1084,18 @@ async def _on_compress_done(
     if lanlan_name in _retired_derived_task_names:
         return
     if ok:
+        from memory.recent import CompressionSnapshot
+
+        merged_prefix = None
+        if isinstance(snapshot, CompressionSnapshot):
+            merged_prefix = snapshot.merged_prefix
+            if merged_prefix is None:
+                return  # A moot splice did not supersede any other work.
         task = compress_backup_tasks.get(lanlan_name)
         if task is not None and not task.done():
-            task.cancel()
+            if (compress_backup_task_generations.get(lanlan_name) != admission_generation
+                    or _next_queued_summary(task, snapshot, merged_prefix) is None):
+                task.cancel()
         await _clear_compress_backup_failure(lanlan_name, admission_generation)
         from .long_term_sync import queue_capture
         queue_capture(lanlan_name, force=True)
@@ -1140,14 +1156,16 @@ async def _on_compress_done(
                 expected_generation=admission_generation,
             )
             return
+        snapshot = list(snapshot)
         task = runtime._spawn_background_task(
             _run_backup_compress(
                 lanlan_name,
-                list(snapshot),
+                snapshot,
                 detailed,
                 admission_generation,
             )
         )
+        _queued_summaries[task] = (snapshot, detailed, get_global_language_full())
         compress_backup_tasks[lanlan_name] = task
         compress_backup_task_generations[lanlan_name] = admission_generation
     if deferred:
