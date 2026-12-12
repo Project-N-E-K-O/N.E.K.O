@@ -620,9 +620,9 @@ async def ambient_voice_clip(request: Request):
     except Exception:
         # Optional reactions must stay silent when the provider/cache is unavailable.
         return Response(status_code=503)
-    if (not clip or (await asyncio.to_thread(config.load_characters)).get("当前猫娘") != name
-            or manager is not get_session_manager().get(name)
-            or (await config.aget_core_config()).get("DISABLE_TTS")):
+    if (not clip or (await config.aget_core_config()).get("DISABLE_TTS")
+            or (await asyncio.to_thread(config.load_characters)).get("当前猫娘") != name
+            or manager is not get_session_manager().get(name)):
         return Response(status_code=204)
     audio, line = clip
     receipt = ambient_context.issue_receipt(manager, language, scene, group, line)
