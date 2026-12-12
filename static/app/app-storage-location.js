@@ -1049,6 +1049,17 @@
         return !!(migration && migration.can_accept_target === true && migration.transaction_root);
     }
 
+    function maintenanceTransactionPath(migration) {
+        if (migration.transaction_root) return migration.transaction_root;
+        // Older launchers only supply the root and transaction ID. This
+        // fallback is for display only, never for confirming an acceptance.
+        var root = String(migration.target_root || '').trim();
+        var prefix = String(migration.txid || '').slice(0, 12);
+        if (!root || !/^[0-9a-f]{12}$/.test(prefix)) return root;
+        var separator = /^(?:[A-Za-z]:\\|\\\\)/.test(root) ? '\\' : '/';
+        return [root, '.smtx', prefix].join(separator);
+    }
+
     function buildMaintenanceProgressModel(statusPayload) {
         var lifecycleState = String(
             statusPayload && (statusPayload.lifecycle_state || statusPayload.status) || ''
@@ -1142,7 +1153,7 @@
                         label = migrationPayload.error_code === 'migration_stage_unreadable'
                             ? translate('storage.progressStageUnreadable', '迁移暂存的数据无法读取，迁移已暂停，新旧两边的数据都原样保留。暂存数据在下面这个事务目录的 stage 里，请勿删除，检查它的读取权限后重启应用：')
                             : translate('storage.progressPublishConflict', '迁移时目标位置被其他程序重新创建，迁移已暂停，新旧数据都已保留。原来的数据在下面这个事务目录的 backup 里，请勿删除，确认后再手动处理：');
-                        label += ' ' + (migrationPayload.transaction_root || migrationPayload.target_root || '');
+                        label += ' ' + maintenanceTransactionPath(migrationPayload);
                     } else {
                         label = translate('storage.progressFailed', '迁移未能完成，正在等待恢复处理');
                     }
