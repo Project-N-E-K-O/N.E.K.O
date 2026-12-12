@@ -22,8 +22,12 @@
         globalEventsBound: false,
         // 最近一次去问开关状态，问到没有：null 还没问过，false 连不上。连不上时手里的旧状态不能再当真
         reachable: null,
-        // 收下过几份快照。去问之前记一下，答复回来时没变，说明这份答复就是眼下最新的
-        appliedSeq: 0,
+        // 先后：每去问一次、每收到一次推送，clock 走一格。appliedAt 是手里这份快照的那一格
+        //（问来的按去问的时候算，推来的按收到的时候算），比它晚的就是更新的
+        clock: 0,
+        appliedAt: 0,
+        // 版本号上一次变小（喵能力服务重启过）是哪一格。在那之前就去问的，说的是旧服务的事
+        restartedAt: 0,
     };
     
     // 暴露状态供 app.js 等外部脚本使用乐观更新检测
@@ -109,7 +113,7 @@
     const makeSnapshotToken = () => ({
         generation: state.snapshotGeneration,
         expectedCharacter: expectedCharacterName(),
-        appliedSeq: state.appliedSeq,
+        askedAt: (state.clock += 1),
     });
     const isSnapshotTokenCurrent = (token) => {
         if (!token) return true;
@@ -121,7 +125,7 @@
         if (expected && sourceCharacter && sourceCharacter !== expected) return false;
         return true;
     };
-    const setGlobalBusy = (busy, statusText) => {
+    const setGlobalBusy = (busy, statusText, valveMs = 8000) => {
         state.globalBusy = !!busy;
         if (state.busyTimer) {
             clearTimeout(state.busyTimer);
@@ -134,7 +138,7 @@
                 state.globalBusy = false;
                 state.optimistic = {};
                 render('busy-timeout');
-            }, 8000);
+            }, valveMs);
         }
     };
     const capabilityReady = (snapshot, key) => {
@@ -172,12 +176,28 @@
         return reasonText;
     };
 
-    async function fetchSnapshotRaw() {
-        const r = await fetch('/api/agent/state');
-        if (!r.ok) throw new Error(`state status ${r.status}`);
-        const j = await r.json();
-        if (!j || j.success !== true || !j.snapshot) throw new Error('invalid state payload');
-        return j.snapshot;
+    // 到点还没答就不等了（连接断在半路时 fetch 会一直挂着）。run 拿到的 signal 交给 fetch
+    function withDeadline(run, ms) {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        let timer = 0;
+        const late = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                if (controller) controller.abort();
+                reject(new Error('timeout'));
+            }, ms);
+        });
+        return Promise.race([run(controller ? controller.signal : undefined), late]).finally(() => clearTimeout(timer));
+    }
+
+    const STATE_DEADLINE_MS = 4000;
+    function fetchSnapshotRaw() {
+        return withDeadline(async (signal) => {
+            const r = await fetch('/api/agent/state', { signal });
+            if (!r.ok) throw new Error(`state status ${r.status}`);
+            const j = await r.json();
+            if (!j || j.success !== true || !j.snapshot) throw new Error('invalid state payload');
+            return j.snapshot;
+        }, STATE_DEADLINE_MS);
     }
 
     async function fetchSnapshot() {
@@ -191,7 +211,7 @@
     // 两遍都没问到，这期间也没有推送送来新状态，才算连不上。返回问到没有
     const REACH_RETRY_MS = 600;
     async function refreshPower() {
-        const seq = state.appliedSeq;
+        const before = state.appliedAt;
         for (let attempt = 0; attempt < 2; attempt += 1) {
             if (attempt) await new Promise((resolve) => setTimeout(resolve, REACH_RETRY_MS));
             try {
@@ -199,7 +219,7 @@
                 return true;
             } catch (_) { /* 再问一遍，或者下面记成连不上 */ }
         }
-        if (seq === state.appliedSeq && state.reachable !== false) {
+        if (before === state.appliedAt && state.reachable !== false) {
             state.reachable = false;
             render('unreachable');
         }
@@ -236,7 +256,7 @@
         return {};
     }
 
-    async function sendCommand(command, payload) {
+    async function sendCommand(command, payload, signal) {
         const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const t0 = performance.now();
         const body = { request_id: requestId, command, ...(payload || {}) };
@@ -251,6 +271,7 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...csrfHeaders },
                 body: bodyJson,
+                signal,
             });
         }
         let r = await postOnce(false);
@@ -292,7 +313,7 @@
         state.optimistic = {};
         setGlobalBusy(false);
         state.snapshot = snapshot;
-        state.appliedSeq += 1;
+        state.appliedAt = (state.clock += 1);
         // 本地快照只用于立即收起 UI，下一次权威快照必须能覆盖它。
         state.revision = -1;
         window._agentStatusSnapshot = snapshot;
@@ -312,10 +333,14 @@
         if (!snapshot || typeof snapshot !== 'object') return;
         if (!isSnapshotTokenCurrent(token)) return;
         const rev = Number(snapshot.revision ?? -1);
-        // 去问的这段时间里没有收下过别的快照：这份就是最新的，版本号没涨也收下。
-        // 喵能力服务重启以后版本号从头数；使魔模型配好、拆掉（gate）也不涨版本号，只看版本号会一直停在旧状态
-        const newest = !!token && token.appliedSeq !== undefined && token.appliedSeq === state.appliedSeq;
-        if (!newest && Number.isFinite(rev) && rev <= state.revision) {
+        // 问来的：去问得比手里这份晚，就是更新的，版本号没涨也收下。
+        // 喵能力服务重启以后版本号从头数；使魔模型配好、拆掉（gate）也不涨版本号，只看版本号会一直停在旧状态。
+        // 去问得早的才看版本号；服务重启过的话，重启以前去问的版本号和现在的没法比，不收
+        const askedAt = (token && token.askedAt) || 0;
+        const newest = askedAt > state.appliedAt;
+        const outdated = !newest && ((askedAt > 0 && askedAt < state.restartedAt)
+            || (Number.isFinite(rev) && rev <= state.revision));
+        if (outdated) {
             if (state.reachable === false) {
                 state.reachable = true;
                 render(source);
@@ -326,9 +351,12 @@
         // 面板开着时每几秒问一次，多半什么也没变：状态记下，界面不重画（render 会连带重新判断任务悬浮窗要不要开）
         const same = rev <= state.revision && state.reachable === true && sameForUi(state.snapshot, snapshot);
         state.reachable = true;
-        state.appliedSeq += 1;
+        state.appliedAt = askedAt || (state.clock += 1);
         state.snapshot = snapshot;
-        if (Number.isFinite(rev)) state.revision = rev;
+        if (Number.isFinite(rev)) {
+            if (rev < state.revision) state.restartedAt = state.appliedAt;
+            state.revision = rev;
+        }
         window._agentStatusSnapshot = snapshot;
         if (same && !snapshot.notification) return;
         // 悬浮窗显不显示：后端记着的值（喵能力界面里改），同步到本页。
@@ -474,15 +502,22 @@
     // set_agent_enabled。喵能力控制台标题栏上的那颗星经插件服务转的也是这一条
     //（plugin/server/routes/console_proxy.py 的 set_switch），所以三处做的是同一件事。
     // 换的时候先按要换成的样子画，答复回来再按后端说的画。返回 { ok, error, result, stale }
+    // 主服务自己等喵能力服务最多 8 秒，这里多留一点。到点没答不重发（可能已经换成了），问一遍现在停在哪，再让人按
+    const SWITCH_DEADLINE_MS = 10000;
     async function switchMaster(enabled) {
         const opSeq = ++state.masterOpSeq;
         state.pending.add('agent_enabled');
         state.optimistic.agent_enabled = enabled;
-        setGlobalBusy(true, window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...');
+        // 兜底的那道放在「等答复、再问两遍」都到点以后：早了的话小面板先能按、星还在忙，两处对不上
+        setGlobalBusy(
+            true,
+            window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...',
+            SWITCH_DEADLINE_MS + 2 * STATE_DEADLINE_MS + REACH_RETRY_MS + 1000
+        );
         render('command');
         let outcome;
         try {
-            const result = await sendCommand('set_agent_enabled', { enabled });
+            const result = await withDeadline((signal) => sendCommand('set_agent_enabled', { enabled }, signal), SWITCH_DEADLINE_MS);
             if (opSeq === state.masterOpSeq) {
                 const ts = performance.now();
                 await fetchSnapshot().catch(() => { });
@@ -491,6 +526,8 @@
             outcome = { ok: true, error: null, result };
         } catch (error) {
             outcome = { ok: false, error, result: null };
+            // 没换成，或者没等到答复：不知道后端停在哪，先问清楚再放开
+            if (opSeq === state.masterOpSeq) await refreshPower();
         }
         // 换的路上又来了一次（换角色、又按了一下）：状态归后来的那次管
         outcome.stale = opSeq !== state.masterOpSeq;
@@ -499,8 +536,6 @@
         state.optimistic = {};
         setGlobalBusy(false);
         render('command');
-        // 没换成：不知道后端到底停在哪，再问一遍
-        if (!outcome.ok) await refreshPower();
         return outcome;
     }
 

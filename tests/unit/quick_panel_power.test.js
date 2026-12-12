@@ -71,11 +71,12 @@ class FakeNode {
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const settle = async () => { for (let i = 0; i < 12; i += 1) await tick(); };
 
-// agent：假的后端。enabled / ready / busy / waiting 直接改；up、countsUp 关掉就是连不上
+// agent：假的后端。enabled / ready / busy / waiting 直接改；up、countsUp 关掉就是连不上。
+// 每个请求的答复在它到的时候就定好了。hold(地址) 以后，那个地址的答复先扣着，放进 agent.held，由测试决定谁先送到
 function load({ agent: init = {}, stored } = {}) {
     const agent = {
         enabled: true, ready: true, up: true, countsUp: true, revision: 1, busy: 0, waiting: 0, first: null,
-        refuse: false, calls: [], ...init
+        refuse: false, calls: [], held: [], holding: new Set(), ...init
     };
     const timers = [];
     const listeners = new Map();
@@ -99,10 +100,7 @@ function load({ agent: init = {}, stored } = {}) {
         gate: agent.ready ? { ready: true, reasons: [] } : { ready: false, reasons: ['no model'] }
     });
     const reply = (status, body) => ({ ok: status === 200, status, json: async () => body, clone() { return this; } });
-    const fetch = async (url, options = {}) => {
-        const body = options.body ? JSON.parse(options.body) : null;
-        agent.calls.push(body ? `${url} ${body.command} ${body.enabled}` : url);
-        if (agent.hold) await agent.hold;
+    const answer = (url, body) => {
         if (!agent.up) return reply(502, {});
         if (url === '/api/agent/state') return reply(200, { success: true, snapshot: snapshot() });
         if (url === '/api/agent/familiars/counts') {
@@ -117,6 +115,13 @@ function load({ agent: init = {}, stored } = {}) {
             return reply(200, { success: true });
         }
         throw new Error(`nobody should ask for ${url}`);
+    };
+    const fetch = async (url, options = {}) => {
+        const body = options.body ? JSON.parse(options.body) : null;
+        agent.calls.push(body ? `${url} ${body.command} ${body.enabled}` : url);
+        const said = answer(url, body);
+        if (!agent.holding.has(url)) return said;
+        return new Promise((resolve) => agent.held.push({ url, deliver: async () => { resolve(said); await settle(); } }));
     };
 
     const window = {
@@ -210,6 +215,8 @@ function load({ agent: init = {}, stored } = {}) {
             timers.filter((timer) => !timer.dead && timer.ms === ms).forEach((timer) => { timer.dead = true; timer.run(); });
             await settle();
         },
+        hold: (url) => agent.holding.add(url),
+        letGo: (url) => agent.holding.delete(url),
         waits: (ms) => timers.filter((timer) => !timer.dead && timer.ms === ms).length,
         commands: () => agent.calls.filter((call) => call.startsWith('/api/agent/command')),
         asked: (url) => agent.calls.filter((call) => call === url).length,
@@ -219,6 +226,11 @@ function load({ agent: init = {}, stored } = {}) {
 
 const POLL_MS = 5000;
 const RETRY_MS = 600;
+const ANSWER_MS = 4000;   // 问一次最多等这么久
+const SWITCH_MS = 10000;   // 换一次最多等这么久
+const STATE = '/api/agent/state';
+const COUNTS = '/api/agent/familiars/counts';
+const COMMAND = '/api/agent/command';
 
 // ── 现状 ──
 
@@ -242,14 +254,13 @@ for (const [name, agent, spark, words, tone] of [
 test('nothing is asked before the panel is open, nor for how many are busy while it is off', async () => {
     const page = load({ agent: { enabled: false } });
     await settle();
-    const before = page.agent.calls.length;
     assert.equal(page.waits(POLL_MS), 0);
-    assert.equal(page.asked('/api/agent/familiars/counts'), 0);
 
     await page.open();
+    const opened = page.asked(STATE);
     await page.run(POLL_MS);
-    assert.ok(page.agent.calls.length > before);
-    assert.equal(page.asked('/api/agent/familiars/counts'), 0);
+    assert.equal(page.asked(STATE), opened + 1, 'asked again while it is open');
+    assert.equal(page.asked(COUNTS), 0);
 
     await page.close();
     assert.equal(page.waits(POLL_MS), 0, 'asking stops with the panel');
@@ -343,20 +354,71 @@ test('asking again and again repaints nothing of the small panel while nothing c
     assert.deepEqual(repaints, ['render']);
 });
 
+// 卡住这一轮轮询的答复：它说的是被扣下那一刻的事
+async function askAndHold(page) {
+    page.hold(STATE);
+    await page.run(POLL_MS);
+    page.letGo(STATE);
+    return page.agent.held.pop();
+}
+
 test('an answer that was on its way while the switch changed does not bring the old state back', async () => {
     const page = load({ agent: { revision: 5 } });
     await page.open();
-    let release;
-    page.agent.hold = new Promise((resolve) => { release = resolve; });
-    await page.run(POLL_MS);
-    // 这一轮还没答，推送先到了：关掉了
-    page.agent.hold = null;
+    const late = await askAndHold(page);   // 说的是开着
     await page.push({ enabled: false });
     assert.equal(page.spark.state, 'off');
-    Object.assign(page.agent, { enabled: true, revision: 5 });   // 迟到的答复说的是旧的
-    release();
-    await settle();
+    await late.deliver();
     assert.equal(page.spark.state, 'off');
+});
+
+test('nor does one from before the service started anew, though its revision is the higher one', async () => {
+    const page = load({ agent: { revision: 40 } });
+    await page.open();
+    const late = await askAndHold(page);   // 重启以前问的：版本 40，开着
+    Object.assign(page.agent, { enabled: false, revision: 2 });
+    await page.window.nekoAgentPower.refresh();
+    assert.equal(page.spark.state, 'off');
+    await late.deliver();
+    assert.equal(page.spark.state, 'off');
+    // 新服务自己后来的事照常收
+    await page.push({ enabled: true });
+    assert.equal(page.spark.state, 'on');
+});
+
+test('of two answers of one revision the one asked for later holds, whichever comes first', async () => {
+    for (const laterFirst of [false, true]) {
+        const page = load({ agent: { revision: 5 } });
+        await page.open();
+        page.hold(STATE);
+        const first = page.window.nekoAgentPower.refresh();
+        page.agent.ready = false;   // 模型拆掉了：版本号不变
+        const second = page.window.nekoAgentPower.refresh();
+        page.letGo(STATE);
+        const [earlier, later] = page.agent.held;
+        await (laterFirst ? later : earlier).deliver();
+        await (laterFirst ? earlier : later).deliver();
+        await Promise.all([first, second]);
+        assert.equal(page.spark.state, 'warn', laterFirst ? 'the later one came first' : 'the later one came last');
+    }
+});
+
+test('a service that takes the question and never answers is not waited for for ever', async () => {
+    const page = load({ agent: { busy: 1 } });
+    await page.open();
+    page.hold(STATE);
+    await page.run(POLL_MS);
+    assert.equal(page.spark.state, 'on');
+    await page.run(ANSWER_MS);
+    await page.run(RETRY_MS);
+    assert.equal(page.spark.state, 'on', 'one more try before it is given up');
+    await page.run(ANSWER_MS);
+    assert.equal(page.spark.state, 'unread');
+    assert.equal(page.master.disabled, true);
+
+    page.letGo(STATE);
+    await page.run(POLL_MS);
+    assert.equal(page.spark.state, 'on', 'asked on, and there again');
 });
 
 // ── 按下去 ──
@@ -451,6 +513,90 @@ test('where it cannot be told whether something is under way, it asks', async ()
     assert.ok(page.card());
     assert.equal(page.card().find('nk-powerask__now').textContent, '');
     assert.equal(page.agent.enabled, true);
+});
+
+test('no answer about what is under way while the model is not set up either: it asks', async () => {
+    // 模型配置中途掉了，之前派出去的可能还在办：关错了停的是正在办的事，多问一句只多按一下
+    const page = load({ agent: { ready: false, countsUp: false } });
+    await page.open();
+    await page.press();
+    assert.ok(page.card());
+    assert.equal(page.agent.enabled, true);
+});
+
+test('what the panel heard in the meantime counts over the answer to the press', async () => {
+    const page = load();
+    await page.open();
+    page.hold(COUNTS);
+    page.spark.element.fire('click');   // 按下去问的：这时还空闲
+    await settle();
+    const mine = page.agent.held.pop();
+    page.letGo(COUNTS);
+    page.agent.busy = 1;
+    await page.run(POLL_MS);   // 轮询后问的先答：有一只在忙了
+    assert.equal(page.words(), '1 只在忙');
+    await mine.deliver();
+    assert.ok(page.card());
+    assert.equal(page.agent.enabled, true);
+});
+
+test('a press that is still asking comes to nothing once the row is hidden or the panel is gone', async () => {
+    for (const leave of [(page) => page.window.nekoPowerEntry.setHidden(true), (page) => page.close()]) {
+        for (const busy of [0, 1]) {
+            const page = load();
+            await page.open();
+            page.hold(COUNTS);
+            page.agent.busy = busy;
+            page.spark.element.fire('click');
+            await settle();
+            const mine = page.agent.held.pop();
+            await leave(page);
+            await mine.deliver();
+            assert.equal(page.card(), null);
+            assert.deepEqual(page.commands(), []);
+        }
+    }
+});
+
+test('a switch that is never answered: both switches stay busy, then show what is so and can be pressed again', async () => {
+    const page = load();
+    await page.open();
+    page.hold(COMMAND);
+    await page.press();
+    const both = () => [page.spark.busy, page.master.disabled];
+    assert.deepEqual(both(), [true, true]);
+    await page.run(8000);   // 子开关用的那道兜底不管它
+    assert.deepEqual(both(), [true, true]);
+    await page.press();
+    assert.equal(page.commands().length, 1, 'not sent twice');
+
+    page.hold(STATE);
+    await page.run(SWITCH_MS);
+    assert.deepEqual(both(), [true, true], 'not let go of before it is known where it stands');
+    page.letGo(STATE);
+    await page.agent.held.pop().deliver();
+    assert.deepEqual(both(), [false, false]);
+    // 命令其实已经生效了，只是答复丢了
+    assert.deepEqual([page.spark.state, page.master.checked], ['off', false]);
+    assert.equal(page.toasts.length, 1);
+    page.letGo(COMMAND);
+    await page.press();
+    assert.equal(page.agent.enabled, true);
+});
+
+test('what went wrong with the last character is not told once another one is there', async () => {
+    const page = load({ agent: { enabled: false, refuse: true } });
+    await page.open();
+    page.hold(STATE);
+    page.master.checked = true;
+    page.master.fire('change');
+    await settle();
+    page.letGo(STATE);
+    const asking = page.agent.held.pop();   // 没换成，正在问停在哪
+    page.window.lanlan_config.lanlan_name = 'Other';
+    await page.window.resetAgentUiForCharacterSwitch();
+    await asking.deliver();
+    assert.deepEqual(page.toasts, []);
 });
 
 test('a switch that did not take says so and shows where it stands', async () => {

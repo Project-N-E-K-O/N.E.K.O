@@ -324,10 +324,12 @@
             work = await loadCounts();
             view.checking = false;
             paint(true);
-            if (active !== view || !readPower().enabled) return;
+            // 等的这一下里：面板收了、入口被隐藏了、在别处关掉了，就算了
+            if (active !== view || hidden || !readPower().enabled) return;
         }
-        // 没问到有没有事在办，也先问一句
-        if (!work || working(work)) openAsk(view);
+        // 没问到有没有事在办，也先问一句（使魔模型没配好时也一样：配置中途掉了，之前派出去的可能还在办）。
+        // counts 也看一眼：这次问的时候轮询也在问，它的答复可能更新，说的是有事了
+        if (!work || working(work) || working(counts)) openAsk(view);
         else void flip(view, false);
     }
 
