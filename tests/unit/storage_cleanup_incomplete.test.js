@@ -17,6 +17,7 @@ class FakeElement {
     this.children = [];
     this.listeners = {};
     this.attributes = {};
+    this.dataset = {};
     this.style = {};
     this.hidden = false;
     this.disabled = false;
@@ -44,7 +45,7 @@ class FakeElement {
   getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
 }
 
-function loadStorageLocation(cleanupResponse) {
+function loadStorageLocation(cleanupResponse, startupResponses = {}) {
   const created = [];
   const toasts = [];
   const requests = [];
@@ -82,6 +83,7 @@ function loadStorageLocation(cleanupResponse) {
   };
   async function fetch(url, options) {
     requests.push(String(url));
+    if (startupResponses[url]) return { ok: true, status: 200, json: async () => startupResponses[url] };
     if (String(url).endsWith('/retained-source/cleanup')) {
       return { ok: cleanupResponse.status === 200, status: cleanupResponse.status, json: async () => cleanupResponse.body };
     }
@@ -151,3 +153,27 @@ test('cleanup that removes the whole directory keeps the original message', asyn
 
   assert.deepStrictEqual(env.toasts, [messages.storage.cleanupRetainedRootDone]);
 });
+
+for (const fromStatus of [false, true]) {
+  test(`unreadable root during ${fromStatus ? 'maintenance' : 'bootstrap'} offers retry instead of root selection`, async () => {
+    const blocked = { ok: true, ready: false, recovery_required: true, blocking_reason: 'recovery_required',
+      error_code: fromStatus ? 'storage_state_invalid' : 'storage_state_unreadable' };
+    const responses = {
+      '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+      '/api/storage/location/bootstrap': fromStatus ? { migration_pending: true } : blocked,
+      '/api/storage/location/status': blocked,
+    };
+    const env = loadStorageLocation(null, responses);
+    const startup = env.window.appStorageLocation.init();
+    await new Promise(setImmediate);
+    const retry = env.created.find((element) => element.textContent === messages.common.retry);
+    const retryView = env.created.find((element) => element.className === 'storage-location-view'
+      && element.children.some((shell) => shell.children.some((row) => row.children.includes(retry))));
+    assert.strictEqual(retryView.hidden, false);
+    assert.ok(env.created.some((element) => element.textContent ===
+      (fromStatus ? messages.storage.storageStateInvalid : messages.storage.bootstrapError)));
+    responses['/api/system/status'] = { ok: true, ready: true, status: 'ready' };
+    retry.listeners.click[0]();
+    assert.strictEqual((await startup).canContinue, true);
+  });
+}

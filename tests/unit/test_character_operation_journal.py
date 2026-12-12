@@ -2048,7 +2048,7 @@ def test_main_server_puts_its_start_on_record_for_pending_journals():
 
     assert startup.count(call) == 1
     # Before the early return of a blocked storage start-up: requests are served in that mode too.
-    assert startup.index(call) < startup.index("get_storage_startup_blocking_reason(_config_manager)")
+    assert startup.index(call) < startup.index("await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)")
 
 
 @pytest.mark.unit

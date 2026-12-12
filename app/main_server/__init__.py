@@ -627,6 +627,9 @@ async def main_storage_limited_mode_guard(request: Request, call_next):
         return await call_next(request)
 
     if _is_main_limited_mode_allowed_path(request.url.path, request.method):
+        # A repaired file cannot initialize the runtime. The storage page must
+        # still offer confirmation until /select releases the startup barrier.
+        request.state.storage_recovery_pending = _main_runtime_limited_mode_reason == "recovery_required"
         return await call_next(request)
 
     blocking_reason = _main_runtime_limited_mode_reason or "runtime_initializing"
@@ -1424,7 +1427,7 @@ async def on_startup():
         except Exception as _e:
             logger.warning("pending character operation journals could not be noted: %s", _e)
 
-        blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+        blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
         if blocking_reason:
             _enable_main_storage_limited_mode(blocking_reason)
             logger.info(

@@ -217,6 +217,13 @@ def _reject_storage_mutation_when_cloudsave_disabled(response: Response) -> dict
     }
 
 
+def _bootstrap_error(response: Response, payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not payload.get("error_code"):
+        return None
+    response.status_code = 409
+    return {"ok": False, "error_code": payload["error_code"]}
+
+
 def _normalize_optional_path(value: Any) -> str:
     raw_value = str(value or "").strip()
     if not raw_value:
@@ -1128,8 +1135,8 @@ def _open_path_in_file_manager(path: Path | str) -> None:
         ) from exc
 
 
-def _build_status_payload(config_manager) -> dict[str, Any]:
-    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager)
+def _build_status_payload(config_manager, *, recovery_pending: bool = False) -> dict[str, Any]:
+    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager, recovery_pending=recovery_pending)
     blocking_reason = str(bootstrap_payload.get("blocking_reason") or "").strip()
     migration_payload = bootstrap_payload.get("migration") if isinstance(bootstrap_payload.get("migration"), dict) else {}
     completion_notice = _build_completed_migration_notice(config_manager, bootstrap_payload=bootstrap_payload)
@@ -1145,6 +1152,7 @@ def _build_status_payload(config_manager) -> dict[str, Any]:
     return {
         "ok": True,
         "ready": lifecycle_state == "ready",
+        **({"error_code": bootstrap_payload["error_code"]} if bootstrap_payload.get("error_code") else {}),
         "status": lifecycle_state,
         "lifecycle_state": lifecycle_state,
         "migration_stage": str(migration_payload.get("status") or "").strip(),
@@ -1194,8 +1202,8 @@ def _build_runtime_entry_diagnostic(
     }
 
 
-def _build_storage_location_diagnostics_payload(config_manager) -> dict[str, Any]:
-    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager)
+def _build_storage_location_diagnostics_payload(config_manager, *, recovery_pending: bool = False) -> dict[str, Any]:
+    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager, recovery_pending=recovery_pending)
     migration_payload = (
         bootstrap_payload.get("migration")
         if isinstance(bootstrap_payload.get("migration"), dict)
@@ -1374,6 +1382,8 @@ def _build_completed_migration_notice(
             persist_reconcile=persist_reconcile,
         )
     )
+    if bootstrap.get("error_code"):
+        return {"completed": False, "error_code": bootstrap["error_code"]}
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
     anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
     persisted_migration = load_storage_migration(
@@ -1928,19 +1938,25 @@ async def _request_shutdown_or_rollback(
 
 
 @router.get("/bootstrap")
-async def get_storage_location_bootstrap(response: Response):
+async def get_storage_location_bootstrap(request: Request, response: Response):
     _set_no_cache_headers(response)
 
     config_manager = _get_storage_config_manager()
-    return build_storage_location_bootstrap_payload(config_manager)
+    return await asyncio.to_thread(
+        build_storage_location_bootstrap_payload, config_manager,
+        recovery_pending=getattr(request.state, "storage_recovery_pending", False),
+    )
 
 
 @router.get("/status")
-async def get_storage_location_status(response: Response):
+async def get_storage_location_status(request: Request, response: Response):
     _set_no_cache_headers(response)
 
     config_manager = _get_storage_config_manager()
-    return _build_status_payload(config_manager)
+    return await asyncio.to_thread(
+        _build_status_payload, config_manager,
+        recovery_pending=getattr(request.state, "storage_recovery_pending", False),
+    )
 
 
 @router.post("/exit")
@@ -1960,12 +1976,18 @@ async def post_storage_location_exit(request: Request, response: Response):
         return disabled_response
 
     config_manager = _get_storage_config_manager()
-    bootstrap_payload = build_storage_location_bootstrap_payload(config_manager)
+    recovery_pending = getattr(request.state, "storage_recovery_pending", False)
+    bootstrap_payload = await asyncio.to_thread(
+        build_storage_location_bootstrap_payload, config_manager, recovery_pending=recovery_pending,
+    )
+    # Only the server's live startup barrier can independently confirm that
+    # this is a blocked instance when the disk cannot be read.
+    if not recovery_pending and (error := _bootstrap_error(response, bootstrap_payload)):
+        return error
     blocking_reason = str(bootstrap_payload.get("blocking_reason") or "").strip()
-    root_mode = str((config_manager.load_root_state() or {}).get("mode") or "").strip()
     if (
         blocking_reason not in STORAGE_STARTUP_BLOCKING_REASONS
-        and root_mode != ROOT_MODE_MAINTENANCE_READONLY
+        and not bootstrap_payload.get("maintenance_readonly")
     ):
         response.status_code = 409
         return {
@@ -2001,11 +2023,14 @@ async def post_storage_location_exit(request: Request, response: Response):
 
 
 @router.get("/diagnostics")
-async def get_storage_location_diagnostics(response: Response):
+async def get_storage_location_diagnostics(request: Request, response: Response):
     _set_no_cache_headers(response)
 
     config_manager = _get_storage_config_manager()
-    return _build_storage_location_diagnostics_payload(config_manager)
+    return await asyncio.to_thread(
+        _build_storage_location_diagnostics_payload, config_manager,
+        recovery_pending=getattr(request.state, "storage_recovery_pending", False),
+    )
 
 
 @router.get("/retained-source")
@@ -2013,10 +2038,7 @@ async def get_storage_location_retained_source(response: Response):
     _set_no_cache_headers(response)
 
     config_manager = _get_storage_config_manager()
-    notice = _build_completed_migration_notice(
-        config_manager,
-        require_existing_retained_root=False,
-    )
+    notice = await asyncio.to_thread(_build_completed_migration_notice, config_manager)
     return {
         "ok": True,
         **notice,
@@ -2099,11 +2121,16 @@ async def _post_storage_location_retained_source_cleanup_locked(
         return disabled_response
 
     config_manager = _get_storage_config_manager()
-    notice = _build_completed_migration_notice(
-        config_manager,
-        require_existing_retained_root=True,
-        persist_reconcile=True,
+    notice = await _run_locked_storage_job(
+        partial(
+            _build_completed_migration_notice,
+            config_manager,
+            require_existing_retained_root=True,
+            persist_reconcile=True,
+        )
     )
+    if error := _bootstrap_error(response, notice):
+        return error
     if notice.get("completed") is not True:
         # A cleanup that finished but could not record it (a full or
         # read-only disk) left the checkpoint pointing at a root with nothing
@@ -2267,6 +2294,8 @@ async def _post_storage_location_select_locked(
             persist_reconcile=True,
         )
     )
+    if error := _bootstrap_error(response, blocking_bootstrap):
+        return error
     selected_root_missing_recovery = _is_selected_root_missing_recovery(
         config_manager,
         current_root=current_root,
@@ -2431,13 +2460,14 @@ async def post_storage_location_preflight(
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
     anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
 
-    blocking_bootstrap = build_storage_location_bootstrap_payload(config_manager)
+    blocking_bootstrap = await asyncio.to_thread(build_storage_location_bootstrap_payload, config_manager)
+    if error := _bootstrap_error(response, blocking_bootstrap):
+        return error
     blocking_reason = str(blocking_bootstrap.get("blocking_reason") or "").strip()
-    root_state = config_manager.load_root_state()
-    root_mode = str(root_state.get("mode") or ROOT_MODE_NORMAL).strip() or ROOT_MODE_NORMAL
-    if blocking_reason or root_mode == ROOT_MODE_MAINTENANCE_READONLY:
+    maintenance = blocking_bootstrap.get("maintenance_readonly")
+    if blocking_reason or maintenance:
         response.status_code = 409
-        if blocking_reason == "migration_pending" or root_mode == ROOT_MODE_MAINTENANCE_READONLY:
+        if blocking_reason == "migration_pending" or maintenance:
             return {
                 "ok": False,
                 "error_code": "migration_already_pending",
@@ -2628,6 +2658,8 @@ async def _post_storage_location_restart_locked(
             persist_reconcile=True,
         )
     )
+    if error := _bootstrap_error(response, blocking_bootstrap):
+        return error
     if bool(blocking_bootstrap.get("migration_pending")):
         response.status_code = 409
         return {

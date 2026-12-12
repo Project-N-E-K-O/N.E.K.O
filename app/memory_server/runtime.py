@@ -311,7 +311,7 @@ async def storage_limited_mode_guard(request: Request, call_next):
     if request.url.path in _STORAGE_LIMITED_MODE_ALLOWED_PATHS:
         return await call_next(request)
 
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason or _memory_storage_blocked_after_init:
         blocking_reason = blocking_reason or "storage_startup_blocked_after_init"
         logger.info(
@@ -1566,7 +1566,7 @@ async def startup_event_handler():
     enable_on_disk_migration()
     # Logged before the storage gate so limited-mode boots carry it too.
     _log_startup_identity()
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason:
         logger.info(
             "[Memory] 检测到存储启动阻断态，先保持 limited-mode，等待网页端放行: %s",
@@ -1580,7 +1580,7 @@ async def startup_event_handler():
 @app.post("/internal/storage/startup/continue")
 async def continue_storage_startup(payload: ContinueStorageStartupRequest | None = None):
     global _memory_storage_blocked_after_init
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason:
         return JSONResponse(
             status_code=409,

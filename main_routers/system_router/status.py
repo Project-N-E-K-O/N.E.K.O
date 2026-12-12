@@ -18,6 +18,7 @@
 Split out of the former monolithic ``main_routers/system_router.py``.
 """
 
+import asyncio
 from typing import Any
 
 from fastapi import Request
@@ -53,13 +54,16 @@ def _derive_system_lifecycle_state(storage_bootstrap: dict[str, Any]) -> str:
 
 
 @router.get("/system/status")
-async def get_system_status(response: Response):
+async def get_system_status(request: Request, response: Response):
     """Return a lightweight readiness snapshot for the web bootstrap sentinel."""
     _set_no_store_headers(response)
 
     try:
         config_manager = _get_system_config_manager()
-        storage_bootstrap = build_storage_location_bootstrap_payload(config_manager)
+        storage_bootstrap = await asyncio.to_thread(
+            build_storage_location_bootstrap_payload, config_manager,
+            recovery_pending=getattr(request.state, "storage_recovery_pending", False),
+        )
         lifecycle_state = _derive_system_lifecycle_state(storage_bootstrap)
         return {
             "ok": True,

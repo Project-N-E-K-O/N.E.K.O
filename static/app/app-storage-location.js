@@ -1731,6 +1731,10 @@
                     failureCount = 0;
                     pollIntervalMs = Number(statusPayload.poll_interval_ms || 0);
 
+                    if (showRootStateError(statusPayload)) {
+                        state.maintenancePollPromise = null;
+                        return;
+                    }
                     if (statusPayload.ready === true) {
                         setMaintenanceCopy(
                             translate('storage.maintenanceTitle', '正在优化存储布局...'),
@@ -1946,7 +1950,15 @@
         }
     }
 
-    function showError(error) {
+    function showRootStateError(payload) {
+        var code = payload && payload.error_code;
+        if (code !== 'storage_state_invalid' && code !== 'storage_state_unreadable') return false;
+        // A failed state read cannot tell us which root to offer for recovery.
+        showError(null, code);
+        return true;
+    }
+
+    function showError(error, errorCode) {
         if (error) {
             // 运行时透传的错误（fetch / parse 失败等）。文案由调用方/异常自带，
             // 不打 i18n key，rebuild 切语言时按原文回填。
@@ -1954,7 +1966,9 @@
             state.errorTextI18nFallback = '';
             state.errorText.textContent = String(error.message || error);
         } else {
-            state.errorTextI18nKey = 'storage.bootstrapError';
+            state.errorTextI18nKey = errorCode === 'storage_state_invalid'
+                ? 'storage.storageStateInvalid'
+                : 'storage.bootstrapError';
             state.errorTextI18nFallback = '无法读取存储位置初始化信息，请重试。';
             state.errorText.textContent = translate(state.errorTextI18nKey, state.errorTextI18nFallback);
         }
@@ -2540,6 +2554,7 @@
             }
 
             state.bootstrap = await response.json();
+            if (showRootStateError(state.bootstrap)) return;
             if (shouldShowMaintenanceView(state.bootstrap)) {
                 enterMaintenanceMode(state.bootstrap);
                 return;

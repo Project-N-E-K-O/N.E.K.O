@@ -4507,7 +4507,10 @@ def test_storage_location_cleanup_records_its_result_when_the_request_is_cancell
     source_root, _target_root = _migrate_config_and_memory(tmp_path)
 
     async def _worker_finishes_then_request_is_cancelled(job):
-        await asyncio.to_thread(job)
+        result = await asyncio.to_thread(job)
+        # Cancel after the destructive job, not the preliminary state read.
+        if getattr(job, "func", None) is storage_location_router_module._build_completed_migration_notice:
+            return result
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(
@@ -5638,3 +5641,137 @@ def test_retained_cleanup_keeps_ledger_when_nonempty_wal_remains_or_appears(
         response.json()["remaining_entries"]
     )
     assert not list(source_root.glob(".neko-cleanup-*"))
+
+
+@pytest.mark.unit
+def test_storage_status_retries_busy_root_read_in_worker(tmp_path, monkeypatch):
+    manager = _make_real_config_manager(tmp_path)
+    manager.save_root_state({**manager.load_root_state(), "mode": "deferred_init"})
+    original_open = builtins.open
+    reads = []
+
+    def busy_once(path, *args, **kwargs):
+        if path in (manager.root_state_path, str(manager.root_state_path)):
+            reads.append(file_utils_module.running_on_event_loop())
+            if len(reads) == 1:
+                error = PermissionError("sharing violation")
+                error.winerror = 32
+                raise error
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", busy_once)
+    with _build_client(manager) as client:
+        result = client.get("/api/storage/location/status")
+    assert reads == [False, False]
+    assert result.json()["blocking_reason"] == "recovery_required"
+    assert result.json()["last_error_summary"] == ""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad_state", [b"null", b"{truncated", None], ids=["non-object", "corrupt", "denied"])
+def test_storage_bootstrap_blocks_unavailable_root_state_without_actions(tmp_path, monkeypatch, bad_state):
+    source_root, _ = _migrate_config_and_memory(tmp_path)
+    manager = _make_real_config_manager(tmp_path)
+    before = manager.root_state_path.read_bytes()
+    expected = "storage_state_invalid" if bad_state else "storage_state_unreadable"
+    original_open = builtins.open
+
+    def deny_state(path, *args, **kwargs):
+        if path in (manager.root_state_path, str(manager.root_state_path)):
+            raise PermissionError("private-state-path")
+        return original_open(path, *args, **kwargs)
+
+    if bad_state:
+        manager.root_state_path.write_bytes(bad_state)
+    else:
+        monkeypatch.setattr(builtins, "open", deny_state)
+    actions = []
+    base = "/api/storage/location"
+    with _build_client(
+        manager, request_app_shutdown=lambda: actions.append("shutdown"),
+        release_storage_startup_barrier=lambda **kwargs: actions.append("release"),
+    ) as client:
+        bootstrap = client.get(base + "/bootstrap")
+        assert bootstrap.status_code == 200
+        assert "private-state-path" not in bootstrap.text
+        payload = bootstrap.json()
+        assert payload["blocking_reason"] == "recovery_required"
+        assert payload["error_code"] == expected
+        assert payload["selection_required"] is False
+        assert payload["legacy_cleanup_pending"] is False
+        assert payload["last_known_good_root"] == ""
+        assert storage_location_bootstrap_module.is_storage_startup_blocked(manager)
+
+        status = client.get(base + "/status").json()
+        assert status["ready"] is False
+        assert status["error_code"] == expected
+        assert status["completion_notice"]["completed"] is False
+        assert client.get(base + "/diagnostics").json()["storage"]["last_error_summary"] == expected
+        assert client.get(base + "/retained-source").json()["completed"] is False
+
+        target = {"selected_root": str(tmp_path / "another" / "N.E.K.O"), "selection_source": "custom"}
+        current = {"selected_root": str(manager.app_docs_dir), "selection_source": "current"}
+        for endpoint, kwargs in (
+            ("/exit", {"headers": {"X-Neko-Storage-Action": "exit"}}),
+            ("/preflight", {"json": target}),
+            ("/select", {"json": current}),
+            ("/restart", {"json": target}),
+            ("/retained-source/cleanup", {"json": {"retained_root": str(source_root)}}),
+        ):
+            result = client.post(base + endpoint, **kwargs)
+            assert result.status_code == 409, (endpoint, result.text)
+            assert result.json()["error_code"] == expected
+        assert actions == []
+        assert (source_root / "config" / "characters.json").read_text() == "original"
+        assert manager.root_state_path.read_bytes() == (bad_state or before)
+
+        monkeypatch.setattr(builtins, "open", original_open)
+        manager.root_state_path.write_bytes(before)
+        recovered = client.get(base + "/status").json()
+        assert recovered["ready"] is True
+        assert recovered["completion_notice"]["completed"] is True
+
+
+@pytest.mark.unit
+def test_readable_state_after_limited_boot_still_needs_runtime_release(tmp_path, monkeypatch):
+    from app import main_server
+    from main_routers.system_router import status as system_status
+
+    manager = _make_real_config_manager(tmp_path)
+    save_storage_policy(manager, selected_root=manager.app_docs_dir, selection_source="current")
+    manager.save_root_state(manager.load_root_state())
+    good_state = manager.root_state_path.read_bytes()
+    manager.root_state_path.write_bytes(b"{")
+    reason = storage_location_bootstrap_module.get_storage_startup_blocking_reason(manager)
+    assert reason == "recovery_required"
+
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_enabled", True)
+    monkeypatch.setattr(main_server, "_main_runtime_limited_mode_reason", reason)
+    monkeypatch.setattr(main_server, "_runtime_startup_init_completed", False)
+
+    def release(**kwargs):
+        main_server._disable_main_storage_limited_mode()
+
+    shutdown = []
+    client = _build_client(
+        manager, request_app_shutdown=lambda: shutdown.append(True), release_storage_startup_barrier=release,
+    )
+    client.app.middleware("http")(main_server.main_storage_limited_mode_guard)
+    client.app.include_router(system_status.router)
+    with client:
+        assert client.get("/api/system/status").json()["status"] == "migration_required"
+        assert client.post("/api/storage/location/exit").status_code == 403
+        assert not shutdown
+        assert client.post("/api/storage/location/exit", headers={"X-Neko-Storage-Action": "exit"}).is_success
+        assert shutdown == [True]
+        manager.root_state_path.write_bytes(good_state)
+        assert client.get("/api/system/status").json()["ready"] is False
+        assert client.get("/api/storage/location/status").json()["ready"] is False
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["recovery_required"] is True
+        assert not bootstrap.get("error_code")
+        result = client.post("/api/storage/location/select", json={
+            "selected_root": str(manager.app_docs_dir), "selection_source": "current",
+        })
+        assert result.json()["result"] == "continue_current_session"
+        assert client.get("/api/system/status").json()["ready"] is True

@@ -19,6 +19,7 @@ from typing import Any
 
 from utils.cloudsave_runtime import (
     ROOT_MODE_DEFERRED_INIT,
+    ROOT_MODE_MAINTENANCE_READONLY,
     cloudsave_disabled_reason,
     is_cloudsave_disabled_due_to_local_state_unavailable,
 )
@@ -219,12 +220,35 @@ def _should_require_selection(config_manager, *, current_root: Path) -> bool:
     return should_require_storage_selection(config_manager, current_root=current_root)
 
 
+def _load_bootstrap_root_state(config_manager) -> tuple[dict[str, Any] | None, str]:
+    """Keep an unreadable state distinct from a missing file (a legitimate first run)."""
+    try:
+        # Only the paired loader retries a Windows sharing violation and lets
+        # us validate the original JSON before trusting a recovery override.
+        load_pair = getattr(config_manager, "load_root_state_with_raw", None)
+        if callable(load_pair):
+            state, raw = load_pair()
+        else:
+            state = raw = config_manager.load_root_state()
+        if not isinstance(state, dict) or not isinstance(raw, dict):
+            raise ValueError("root_state must be a JSON object")
+        return state, ""
+    except OSError:
+        return None, "storage_state_unreadable"
+    except (ValueError, RecursionError):
+        return None, "storage_state_invalid"
+
+
 def build_storage_location_bootstrap_payload(
     config_manager,
     *,
     persist_reconcile: bool = False,
+    recovery_pending: bool = False,
 ) -> dict[str, Any]:
     """Build the storage-location bootstrap payload.
+
+    Read routes pass the main server's recovery barrier in recovery_pending.
+    Mutations check the disk state itself so a repaired root can be confirmed.
 
     ``persist_reconcile`` decides whether a drifted ``legacy_cleanup_pending``
     flag is written back to root_state.json. It defaults to False so that read
@@ -243,8 +267,11 @@ def build_storage_location_bootstrap_payload(
         getattr(config_manager, "reported_current_root", current_root)
     ).expanduser().resolve(strict=False)
     anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
-    if is_cloudsave_disabled_due_to_local_state_unavailable():
-        migration_payload = _build_migration_payload(None, "")
+    disabled = is_cloudsave_disabled_due_to_local_state_unavailable()
+    root_state, error_code = (None, "") if disabled else _load_bootstrap_root_state(config_manager)
+    if root_state is None:
+        # The explicit cloud-save opt-out permits startup. A failed read
+        # cannot authorize startup, selection, or cleanup from a checkpoint.
         return {
             "current_root": _normalize_path(display_current_root),
             "recommended_root": _normalize_path(anchor_root),
@@ -253,19 +280,18 @@ def build_storage_location_bootstrap_payload(
             "cloudsave_root": _normalize_path(anchor_root / "cloudsave"),
             "selection_required": False,
             "migration_pending": False,
-            "recovery_required": False,
-            "blocking_reason": "",
+            "recovery_required": bool(error_code),
+            "blocking_reason": "recovery_required" if error_code else "",
             "legacy_cleanup_pending": False,
-            "last_known_good_root": _normalize_path(current_root),
-            "last_error_summary": "",
-            "migration": migration_payload,
+            "last_known_good_root": _normalize_path(current_root) if disabled else "",
+            "last_error_summary": error_code,
+            "migration": _build_migration_payload(None, ""),
             "stage": STORAGE_LOCATION_STAGE,
             "poll_interval_ms": STORAGE_STATUS_POLL_INTERVAL_MS,
-            "cloudsave_disabled": True,
-            "cloudsave_disabled_reason": cloudsave_disabled_reason(),
+            **({"cloudsave_disabled": True, "cloudsave_disabled_reason": cloudsave_disabled_reason()}
+               if disabled else {"error_code": error_code}),
         }
 
-    root_state = config_manager.load_root_state()
     root_mode = str(root_state.get("mode") or "")
     last_migration_result = str(root_state.get("last_migration_result") or "")
     migration_checkpoint = load_storage_migration(
@@ -275,7 +301,9 @@ def build_storage_location_bootstrap_payload(
 
     selection_required = _should_require_selection(config_manager, current_root=current_root)
     migration_pending = is_storage_migration_pending(migration_checkpoint)
-    recovery_required = root_mode == ROOT_MODE_DEFERRED_INIT
+    recovery_required = root_mode == ROOT_MODE_DEFERRED_INIT or (
+        recovery_pending and not selection_required and not migration_pending
+    )
     migration_payload = _build_migration_payload(
         migration_checkpoint,
         last_migration_result,
@@ -305,6 +333,7 @@ def build_storage_location_bootstrap_payload(
         ),
         "anchor_root": _normalize_path(anchor_root),
         "cloudsave_root": _normalize_path(anchor_root / "cloudsave"),
+        "maintenance_readonly": root_mode.strip() == ROOT_MODE_MAINTENANCE_READONLY,
         "selection_required": selection_required,
         "migration_pending": migration_pending,
         "recovery_required": recovery_required,
@@ -328,7 +357,9 @@ def get_storage_startup_blocking_reason_readonly(config_manager) -> str:
 
     current_root = Path(config_manager.app_docs_dir).expanduser().resolve(strict=False)
     anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
-    root_state = config_manager.load_root_state()
+    root_state, _ = _load_bootstrap_root_state(config_manager)
+    if root_state is None:
+        return "recovery_required"
     root_mode = str(root_state.get("mode") or "")
     migration_checkpoint = load_storage_migration(
         config_manager,
