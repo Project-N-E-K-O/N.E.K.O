@@ -2329,7 +2329,7 @@ async def _retry_new_dialog_locale(
             if persisted is False:
                 # A released name must not gain a done/attempt row. Keep the
                 # durable intent pending for replay if publication rolls back.
-                raise asyncio.CancelledError
+                raise outbox_infra.OutboxDeferred
             return
         except locale_state.PromptLocaleInvalidatedError:
             await asyncio.sleep(0.25)

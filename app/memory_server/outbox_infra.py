@@ -45,6 +45,11 @@ from ._shared import logger, validate_lanlan_name
 OutboxHandler = Callable[[str, dict], Awaitable[None]]
 _OUTBOX_HANDLERS: dict[str, OutboxHandler] = {}
 
+
+class OutboxDeferred(Exception):
+    """Leave an operation pending without recording a failure or a completion."""
+
+
 # Current durable outbox op_id bound per asyncio task so idempotent side effects
 # can deduplicate replays without altering the OutboxHandler(name, payload) signature.
 _CURRENT_OUTBOX_OP_ID: ContextVar[str | None] = ContextVar(
@@ -179,6 +184,8 @@ async def _run_outbox_op(name: str, op: dict, sem: asyncio.Semaphore | None = No
                 await handler(name, payload)
             finally:
                 _CURRENT_OUTBOX_OP_ID.reset(op_token)
+        except OutboxDeferred:
+            return
         except Exception as e:
             try:
                 await runtime.outbox.aappend_attempt(name, op_id)

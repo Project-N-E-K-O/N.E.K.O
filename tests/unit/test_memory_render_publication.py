@@ -99,10 +99,9 @@ async def test_deferred_locale_stays_pending_while_held(monkeypatch, character):
     monkeypatch.setattr(runtime, "outbox", outbox)
     await routes._defer_new_dialog_locale(character, "en", 42)
     outbox.aappend_pending.assert_not_awaited()
-    with pytest.raises(asyncio.CancelledError):
-        await routes._run_durable_new_dialog_locale_retry(
-            character, "en", 42, locale_admission_order=42, op_id="deferred-locale",
-        )
+    await routes._run_durable_new_dialog_locale_retry(
+        character, "en", 42, locale_admission_order=42, op_id="deferred-locale",
+    )
     outbox.aappend_done.assert_not_awaited()
     outbox.aappend_attempt.assert_not_awaited()
 
