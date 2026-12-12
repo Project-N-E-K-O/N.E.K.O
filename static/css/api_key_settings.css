@@ -123,6 +123,10 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 #status.error::before { background: var(--nk-danger); box-shadow: 0 0 0 4px var(--nk-danger-soft); }
 #status.error { border-color: var(--nk-danger); }
 
+/* 全站默认不让拖选界面上的字（样式库的规矩）；报错、状态和各家的说明要能选中复制出去 */
+#status, .connectivity-error-msg, .subscription-message, .subscription-state, #chatgpt-status, #asrSlotTestResult,
+.api-protocol-migration-notice-text, .tooltip-scroll-content { -webkit-user-select: text; user-select: text; }
+
 /* 读配置时盖住整页的那一层。脚本把它的内联 display 在 flex 和 none 之间换 */
 .ai-loading {
   position: fixed; inset: 0; z-index: calc(var(--nk-z-toast) + 1); display: flex; align-items: center; justify-content: center;
