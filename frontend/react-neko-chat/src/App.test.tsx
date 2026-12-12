@@ -5764,7 +5764,7 @@ describe('App', () => {
       ['jukebox', 'Music', 'Jukebox', 'Jukebox'],
       ['import', 'Image', 'Import test label', 'Import test label'],
       ['export', 'Export', 'Export conversation history', 'Export conversation history'],
-      ['galgame', 'Gal', 'Galgame test label', 'Galgame test label'],
+      ['galgame', 'Ideas', 'Galgame test label', 'Galgame test label'],
     ];
     expected.forEach(([toolId, visible, ariaLabel, fullName]) => {
       const cell = drawer?.querySelector(`.compact-input-tool-cell[data-compact-tool-id="${toolId}"]`);
