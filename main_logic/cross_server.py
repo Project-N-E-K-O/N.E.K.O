@@ -953,6 +953,8 @@ async def _post_memory_server(
     timeout_s: float,
     language: str | None = None,
     render_language: str | None = None,
+    summary_in_background: bool = False,
+    boundary_id: str | None = None,
 ) -> tuple[bool, str, dict]:
     """Post history payload to memory_server and treat only 2xx+valid JSON as success."""
     encoded_name = quote(lanlan_name, safe="")
@@ -969,6 +971,10 @@ async def _post_memory_server(
     request_payload = {
         "input_history": json.dumps(history, indent=2, ensure_ascii=False),
     }
+    if summary_in_background:
+        request_payload["summary_in_background"] = True
+    if boundary_id:
+        request_payload["boundary_id"] = boundary_id
     # Only a live explicit frontend/session locale is durable provenance.
     # A renderer locale is a request-local fallback, never a substitute for the
     # durable ``language`` field.  Keep the two wire fields mutually exclusive
@@ -1488,7 +1494,7 @@ async def run_sync_connector(
                 memory_cache_health_state,
             )
 
-    async def _settle_hot_reset(messages, language, render_language):
+    async def _settle_hot_reset(messages, language, render_language, boundary_id):
         # Failures are logged only: the conversation goes on in the new session, and its
         # own writes are unaffected by this one.
         payload = _take_memory_carry(messages)
@@ -1499,9 +1505,11 @@ async def run_sync_connector(
                 endpoint,
                 lanlan_name,
                 payload,
-                timeout_s=30.0,
+                timeout_s=10.0,
                 language=language,
                 render_language=render_language,
+                summary_in_background=True,
+                boundary_id=boundary_id,
             )
             if not ok:
                 logger.error(f"[{lanlan_name}] 热重置记忆处理失败 ({endpoint}): {err_detail}")
@@ -1532,26 +1540,22 @@ async def run_sync_connector(
                 endpoint,
                 lanlan_name,
                 payload,
-                timeout_s=10.0 if is_context_reset_barrier else 30.0,
+                timeout_s=10.0,
                 language=language,
                 render_language=render_language,
+                summary_in_background=not is_context_reset_barrier,
             )
-            if not ok:
-                logger.warning(f"[{lanlan_name}] session end 记忆结算失败 ({endpoint}): {err_detail}")
-                if status_callback:
-                    try:
-                        status_callback(f"⚠️ 记忆摘要失败: {err_detail}")
-                    except Exception:
-                        pass  # A failed status push must not mask the settlement result logged above.
-            else:
-                logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
         except Exception as e:
-            logger.warning(f"[{lanlan_name}] session end 记忆结算失败 ({endpoint}): {e}")
-            if status_callback:
-                try:
-                    status_callback(f"⚠️ 记忆结算异常: {type(e).__name__}")
-                except Exception:
-                    pass  # A failed status push must not mask the settlement error logged above.
+            ok, err_detail = False, f"{type(e).__name__}: {e}"
+        if ok:
+            logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
+            return
+        logger.warning(f"[{lanlan_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
+        if status_callback:
+            try:
+                status_callback(json.dumps({"code": "MEMORY_WRITE_FAILED"}))
+            except Exception:
+                pass  # A failed status push must not mask the write error logged above.
 
     memory_lane_task = asyncio.create_task(
         _run_memory_lane(),
@@ -1734,11 +1738,12 @@ async def run_sync_connector(
                                     turn_checked_history_len = 0
                                     break
                                 
-                                # Send only remaining messages not covered by /cache, triggering LLM settlement.
+                                # Settle only remaining messages, handing any summary off to the memory server.
                                 remaining = chat_history[last_synced_index:]
                                 logger.info(f"[{lanlan_name}] 热重置：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
                                 _enqueue_memory_write(functools.partial(
                                     _settle_hot_reset, remaining, *_current_memory_languages(),
+                                    boundary_id=message.get("boundary_id"),
                                 ))
                                 chat_history.clear()
                                 turn_checked_history_len = 0

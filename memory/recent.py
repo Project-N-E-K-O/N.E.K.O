@@ -30,6 +30,7 @@ from memory.experiences import (
     span_fingerprint,
 )
 from memory.message_sources import (
+    is_game_archive_tail_message,
     is_theater_episode_summary,
     is_theater_memory_message,
     theater_memory_episode_key,
@@ -1009,6 +1010,34 @@ THEATER_RECENT_EPISODES_TOTAL = 30
 _REVIEW_EDIT_INVALIDATED_KWARGS = frozenset({"anti_repeat_visible_text_length"})
 
 
+def is_summary_boundary_dialogue(message) -> bool:
+    """Identify dialogue that the next session can also receive through its live cache."""
+    return (
+        isinstance(message, (HumanMessage, AIMessage))
+        and not is_game_archive_tail_message(message)
+        and not is_theater_memory_message(message)
+        and not has_keyed_visit_diary((message,))
+    )
+
+
+def _stamp_summary_boundary(history: list, boundary_id: str) -> None:
+    boundary_key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    last_dialogue = None
+    for index, message in enumerate(history):
+        metadata = message_metadata(message)
+        if boundary_key in metadata:
+            history[index] = _copy_message_metadata(
+                message, {key: value for key, value in metadata.items() if key != boundary_key},
+            )
+        if is_summary_boundary_dialogue(message):
+            last_dialogue = index
+    if last_dialogue is not None:
+        message = history[last_dialogue]
+        history[last_dialogue] = _copy_message_metadata(
+            message, {**message_metadata(message), boundary_key: boundary_id},
+        )
+
+
 def _copy_message_metadata(message, metadata, *, additional_kwargs=None):
     """Copy internal messages with replaced metadata without mutating caller objects."""  # noqa: DOCSTRING_CJK
 
@@ -1791,7 +1820,7 @@ class CompressedRecentHistoryManager:
         )
 
     def _append_and_persist_locked(
-        self, file_path, lanlan_name, new_messages, expected_generation=None,
+        self, file_path, lanlan_name, new_messages, expected_generation=None, boundary_id=None,
     ) -> tuple[list, bool]:
         """Read → merge unpersisted batches → append → persist, as one critical section.
 
@@ -1826,6 +1855,8 @@ class CompressedRecentHistoryManager:
                 )
 
             merged = list(history) + list(pending) + list(new_messages)
+            if boundary_id:
+                _stamp_summary_boundary(merged, boundary_id)
             try:
                 recent_file.write_recent_payload_unlocked(
                     file_path, messages_to_dict(merged),
@@ -1956,6 +1987,7 @@ class CompressedRecentHistoryManager:
 
         if not is_theater_episode_summary(message):
             raise ValueError("theater_episode_summary_required")
+        recent_file.strip_summary_boundary_metadata((message,))
         story_id, session_id = theater_memory_episode_key(message)
         if not story_id or not session_id:
             raise ValueError("theater_episode_identity_required")
@@ -2384,6 +2416,7 @@ class CompressedRecentHistoryManager:
         ``'written'``. Never compresses. Raises when the file cannot be read
         or written: the caller must not take that as written.
         """
+        recent_file.strip_summary_boundary_metadata(new_messages)
         file_path, admission_generation = self._capture_recent_operation_admission(
             lanlan_name,
         )
@@ -2404,14 +2437,18 @@ class CompressedRecentHistoryManager:
 
     async def update_history(
         self, new_messages, lanlan_name, detailed=False, compress=True, on_compress_done=None,
-        preempted=None,
+        preempted=None, *, defer_summary=False, boundary_id=None,
     ):
         """``preempted``: optional future; once it resolves, a summary in progress is abandoned
         like a failed one (the messages are already persisted and ``on_compress_done`` hands
         the snapshot to background compression). Callers holding the settle lock pass it so a
-        cold-start /new_dialog does not wait for the summary LLM (#3601)."""
+        cold-start /new_dialog does not wait for the summary LLM (#3601).
+        ``defer_summary`` hands off a persisted snapshot before calling the model.
+        ``boundary_id`` stamps the last dialogue in the same transaction as the append.
+        """
         # Ordinary writes carry no visit-diary idempotency key (only append_keyed stamps it server-side); strip caller-supplied keys.
         recent_file.strip_idempotency_metadata(new_messages)
+        recent_file.strip_summary_boundary_metadata(new_messages)
         file_path, admission_generation = self._capture_recent_operation_admission(
             lanlan_name,
         )
@@ -2439,12 +2476,15 @@ class CompressedRecentHistoryManager:
                 lanlan_name,
                 list(new_messages),
                 admission_generation,
+                boundary_id,
             )
             logger.debug(
                 f"[RecentHistory] {lanlan_name} 添加了 {len(new_messages)} 条新消息，"
                 f"当前共 {len(history)} 条（已落盘={persisted}）"
             )
             if not persisted:
+                if defer_summary:
+                    raise OSError("Recent history could not be persisted")
                 # Like pre-refactor, first persistence failure skips compression (previously exception skipped
                 # the whole section). Batch is in _pending; next update_history writes it together
                 # with disk contents.
@@ -2494,6 +2534,11 @@ class CompressedRecentHistoryManager:
                     await self.enforce_hard_cap(
                         lanlan_name,
                         admission_generation,
+                    )
+                    return
+                if defer_summary:
+                    await self._notify_compress_done(
+                        on_compress_done, lanlan_name, snapshot, False, detailed, admission_generation,
                     )
                     return
                 # Compression LLM runs **outside lock**: seconds to tens of seconds inside critical section would
@@ -2552,6 +2597,8 @@ class CompressedRecentHistoryManager:
             raise
         except Exception as e:
             logger.error(f"[RecentHistory] 更新历史记录时出错: {e}", exc_info=True)
+            if defer_summary:
+                raise
 
 
     # ── Past-block update metadata (prevent days-old events repeatedly resurfacing in summary;
@@ -3526,6 +3573,7 @@ class CompressedRecentHistoryManager:
                 for slot in review_slots if has_keyed_visit_diary([current[slot]])
             }
             range_holds_a_diary = bool(diary_keys)
+            boundary_key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
             retained = []
             retained_sources = []
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
@@ -3555,7 +3603,11 @@ class CompressedRecentHistoryManager:
                     diary_key = diary_keys.pop(source_slot, None)
                     if diary_key is not None:
                         sync_metadata[recent_file.RECENT_IDEMPOTENCY_META_KEY] = diary_key
+                    if boundary_key in source:
+                        sync_metadata[boundary_key] = source[boundary_key]
                     rep_meta = dict(message_metadata(replacement))
+                    had_boundary = boundary_key in rep_meta
+                    rep_meta.pop(boundary_key, None)
                     stripped_untrusted_game = False
                     validated_game = (
                         validate_playing_game(source.get(PLAYING_GAME_KEY))
@@ -3571,15 +3623,15 @@ class CompressedRecentHistoryManager:
                     elif PLAYING_GAME_KEY in rep_meta and source_index not in truncated_set:
                         rep_meta.pop(PLAYING_GAME_KEY, None)
                         stripped_untrusted_game = True
-                    if sync_metadata or stripped_untrusted_game:
+                    if sync_metadata or stripped_untrusted_game or had_boundary:
                         replacement = _copy_message_metadata(
                             replacement, {**rep_meta, **sync_metadata},
                         )
                 else:
                     rep_meta = message_metadata(replacement)
-                    if PLAYING_GAME_KEY in rep_meta:
+                    if PLAYING_GAME_KEY in rep_meta or boundary_key in rep_meta:
                         cleaned_meta = {
-                            k: v for k, v in rep_meta.items() if k != PLAYING_GAME_KEY
+                            k: v for k, v in rep_meta.items() if k not in (PLAYING_GAME_KEY, boundary_key)
                         }
                         replacement = _copy_message_metadata(replacement, cleaned_meta)
                 retained.append(replacement)

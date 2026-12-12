@@ -203,6 +203,7 @@ class LLMSessionManager(
         self.use_tts = False
         self.generation_config = {}  # Currently unused for Qwen.
         self.message_cache_for_new_session = []
+        self._memory_summary_boundary_id = None
         self.next_session_context_messages: list[dict] = []
         self.is_preparing_new_session = False
         self.summary_triggered_time = None

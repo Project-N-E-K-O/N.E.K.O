@@ -34,6 +34,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Annotated, Literal, NamedTuple
 from uuid import uuid4
 from fastapi import Depends, HTTPException, Query, Request
@@ -100,10 +101,12 @@ from memory.recent import (
     TheaterEpisodeRetracted,
     _positive_metadata_int,
     is_retracted_theater_episode,
+    is_summary_boundary_dialogue,
     restored_theater_history,
 )
 from .runtime import app
 from utils.recent_file import KEYED_CACHE_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
+from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
 from contextlib import contextmanager
 
 
@@ -111,6 +114,8 @@ class HistoryRequest(BaseModel):
     input_history: str
     language: str | None = None
     render_language: str | None = None
+    summary_in_background: bool = False
+    boundary_id: str | None = Field(default=None, max_length=128)
     # Theater archive request id; /cache accepts it only on a theater episode write.
     idempotency_key: str | None = None
     # Theater archive attempt number; lets a retraction fence late writes of
@@ -1331,6 +1336,21 @@ from .theater_visit_routes import (  # noqa: F401, E402
 )
 
 
+async def _write_settlement_history(request, lanlan_name, messages, *, detailed=False):
+    if request.summary_in_background:
+        await runtime.recent_history_manager.update_history(
+            messages, lanlan_name, detailed=detailed,
+            on_compress_done=partial(review._on_compress_done, deferred=True),
+            defer_summary=True, boundary_id=request.boundary_id,
+        )
+        return
+    with runtime._summary_preemption(lanlan_name) as preempted:
+        await runtime.recent_history_manager.update_history(
+            messages, lanlan_name, detailed=detailed,
+            on_compress_done=review._on_compress_done, preempted=preempted,
+        )
+
+
 @app.post("/process/{lanlan_name}")
 async def process_conversation(request: HistoryRequest, lanlan_name: str):
     lanlan_name = validate_lanlan_name(lanlan_name)
@@ -1369,13 +1389,7 @@ async def process_conversation(request: HistoryRequest, lanlan_name: str):
             logger.info(f"[MemoryServer] 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
             # Not under the settle lock, but a starting session waits for this request to come
             # back (its memory writes are flushed first), so its summary is preemptible too.
-            with runtime._summary_preemption(lanlan_name) as preempted:
-                await runtime.recent_history_manager.update_history(
-                    input_history,
-                    lanlan_name,
-                    on_compress_done=review._on_compress_done,
-                    preempted=preempted,
-                )
+            await _write_settlement_history(request, lanlan_name, input_history)
             await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
 
             # Asynchronous fact extraction (nonblocking response, silently skip failures).
@@ -1430,17 +1444,9 @@ async def process_conversation_for_renew(request: HistoryRequest, lanlan_name: s
             if _has_human_messages(input_history):
                 await gates._aclear_review_clean(lanlan_name)
             logger.info(f"[MemoryServer] renew: 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
-            # Lock first-turn summary, blocking /new_dialog until summary and timestamp persist.
-            # A cold-start /new_dialog preempts the summary instead (see runtime._preempting_summaries).
+            # Keep the persisted history and time index in the same write order.
             async with runtime._get_settle_lock(lanlan_name):
-                with runtime._summary_preemption(lanlan_name) as preempted:
-                    await runtime.recent_history_manager.update_history(
-                        input_history,
-                        lanlan_name,
-                        detailed=True,
-                        on_compress_done=review._on_compress_done,
-                        preempted=preempted,
-                    )
+                await _write_settlement_history(request, lanlan_name, input_history, detailed=True)
                 await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
 
             # Run the following outside lock, without blocking /new_dialog.
@@ -1491,14 +1497,7 @@ async def settle_conversation(request: HistoryRequest, lanlan_name: str):
             async with runtime._get_settle_lock(lanlan_name):
                 if input_history:
                     await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
-                with runtime._summary_preemption(lanlan_name) as preempted:
-                    await runtime.recent_history_manager.update_history(
-                        [],
-                        lanlan_name,
-                        detailed=True,
-                        on_compress_done=review._on_compress_done,
-                        preempted=preempted,
-                    )
+                await _write_settlement_history(request, lanlan_name, [], detailed=True)
 
             if input_history or is_supported_language_code(request.language):
                 await post_turn._spawn_outbox_post_turn_signals(
@@ -1514,6 +1513,21 @@ async def settle_conversation(request: HistoryRequest, lanlan_name: str):
         except Exception as e:
             logger.error(f"[MemoryServer] settle 失败: {e}", exc_info=True)
             return {"status": "error", "message": str(e)}
+
+
+def _recent_history_until(history, boundary_id: str, lanlan_name: str):
+    boundary = next((
+        index for index, message in enumerate(history)
+        if message_metadata(message).get(RECENT_SUMMARY_BOUNDARY_META_KEY) == boundary_id
+        and is_summary_boundary_dialogue(message)
+    ), None)
+    if boundary is None:
+        logger.info("[MemoryServer] %s: recent summary boundary no longer present", lanlan_name)
+        return history
+    return history[:boundary + 1] + [
+        message for message in history[boundary + 1:]
+        if not is_summary_boundary_dialogue(message)
+    ]
 
 
 def _screen_guarded_recent_history(history):
@@ -2249,6 +2263,8 @@ async def new_dialog(
     render_language: str | None = None,
     preempt_summary: bool = False,
     include_user_profile: bool = True,
+    wait_summary: bool = False,
+    until: Annotated[str | None, Query(max_length=128)] = None,
 ):
     """``preempt_summary``: the caller is starting a conversation and waits for this response
     (#3601), so a summary LLM call holding the settle lock is abandoned to background
@@ -2259,21 +2275,25 @@ async def new_dialog(
     chat passes False so Phase 2 can fetch and revalidate both the shared dialog slice
     and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``."""
     request_language = language if is_supported_language_code(language) else render_language
-    profile_kwargs = {} if include_user_profile else {"include_user_profile": False}
+    read_options = {} if include_user_profile else {"include_user_profile": False}
+    if until is not None:
+        read_options["until"] = until
     with language_context(_activate_request_language(request_language)):
         if not preempt_summary:
+            if wait_summary:
+                await review.wait_for_background_summary(validate_lanlan_name(lanlan_name))
             return await _new_dialog(
                 lanlan_name,
                 language,
                 render_language,
-                **profile_kwargs,
+                **read_options,
             )
         with runtime._preempting_summaries(validate_lanlan_name(lanlan_name)):
             return await _new_dialog(
                 lanlan_name,
                 language,
                 render_language,
-                **profile_kwargs,
+                **read_options,
             )
 
 
@@ -2519,6 +2539,7 @@ async def _new_dialog(
     render_language: str | None = None,
     *,
     include_user_profile: bool = True,
+    until: str | None = None,
 ):
     lanlan_name = validate_lanlan_name(lanlan_name)
     from .long_term_sync import consume_for_name
@@ -2680,9 +2701,10 @@ async def _new_dialog(
             time=get_timestamp(),
         )
 
-        recent_history = _screen_guarded_recent_history(
-            await runtime.recent_history_manager.aget_recent_history(lanlan_name)
-        )
+        recent_history = await runtime.recent_history_manager.aget_recent_history(lanlan_name)
+        if until:
+            recent_history = _recent_history_until(recent_history, until, lanlan_name)
+        recent_history = _screen_guarded_recent_history(recent_history)
         rendered_history = await asyncio.to_thread(lambda: list(_iter_theater_rendered_history(
             recent_history, lang=_lang, name=lanlan_name, master=master_name,
         )))

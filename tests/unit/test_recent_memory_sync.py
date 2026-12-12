@@ -114,8 +114,10 @@ def test_recent_projection_keeps_iso_original_time_usable_for_fact_extraction(de
 
 @pytest.mark.parametrize('reply', ['REPLY_02', 'corrected reply'])
 def test_review_retained_text_keeps_sync_identity_and_send_time(tmp_path, monkeypatch, reply):
+    from dataclasses import replace
     from tests.unit.test_recent_file_lock import _make_manager, _write_disk
     from utils.llm_client import HumanMessage, AIMessage
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
     monkeypatch.setattr('memory.recent.assert_cloudsave_writable', lambda *args, **kwargs: None)
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
     path = tmp_path / 'Role' / 'recent.json'
@@ -124,12 +126,18 @@ def test_review_retained_text_keeps_sync_identity_and_send_time(tmp_path, monkey
     adapter = RecentMemoryAdapter(SimpleNamespace(memory_dir=tmp_path, project_memory_dir=tmp_path))
     original = [HumanMessage('ORDER_02', metadata={'recent_memory_id': 'a' * 32, 'recent_memory_time': '2000'}),
                 AIMessage('REPLY_02', metadata={'recent_memory_id': 'b' * 32, 'recent_memory_time': '2001'})]
-    _write_disk(str(path), original)
+    # Settlement stamped the current row after the review took its snapshot.
+    stamped = replace(original[1], metadata={
+        **original[1].metadata, RECENT_SUMMARY_BOUNDARY_META_KEY: 'renew-1',
+    })
+    _write_disk(str(path), [original[0], stamped])
     manager._commit_review_locked(str(path), name, original, [HumanMessage('ORDER_02'), AIMessage(reply)])
     assert adapter.read(name)['entries'] == [
         {'id': 'a' * 32, 'role': 'user', 'text': 'ORDER_02', 'originalTime': '2000'},
         {'id': 'b' * 32, 'role': 'assistant', 'text': reply, 'originalTime': '2001'},
     ]
+    persisted = json.loads(path.read_text())
+    assert persisted[-1]['data']['metadata'][RECENT_SUMMARY_BOUNDARY_META_KEY] == 'renew-1'
 
 
 def test_review_still_removes_empty_image_message(tmp_path, monkeypatch):

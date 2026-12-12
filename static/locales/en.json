@@ -705,6 +705,7 @@
         "INTERNAL_IMPORT_ERROR": "Internal component failed to load: {{error}}",
         "LOCAL_CONFIG_CLEANUP_FAILED": "Local character config is invalid",
         "MEMORY_SERVER_RELEASE_FAILED": "Failed to release character memory handle, please retry later",
+        "MEMORY_WRITE_FAILED": "The conversation could not be saved to memory.",
         "MINIMAX_API_KEY_MISSING": "MiniMax API Key is not configured. Please add it in settings first.",
         "INVALID_JSON": "Invalid request data.",
         "ELEVENLABS_API_KEY_MISSING": "ElevenLabs API Key is not configured. Please add it in settings first.",

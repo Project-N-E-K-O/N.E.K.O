@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "RECENT_IDEMPOTENCY_META_KEY",
+    "RECENT_SUMMARY_BOUNDARY_META_KEY",
     "RETIRED_KEYS_FILENAME",
     "VISIT_DIARY_KEY_RE",
     "RecentFileDeletedError",
@@ -69,6 +70,7 @@ __all__ = [
     "prune_retired_keys",
     "read_keyed_payload",
     "strip_idempotency_metadata",
+    "strip_summary_boundary_metadata",
     "read_retired_keys",
     "read_retired_keys_unlocked",
     "retire_removed_keyed_entries",
@@ -1006,6 +1008,9 @@ RETIRED_KEYS_FILENAME = "recent.retired_keys.json"
 RECENT_IDEMPOTENCY_META_KEY = "idempotency_key"
 """Message metadata key carrying the idempotency key of a keyed ``/cache`` write."""
 
+RECENT_SUMMARY_BOUNDARY_META_KEY = "summary_boundary_id"
+"""Server-stamped boundary between settled history and the next session's live cache."""
+
 VISIT_DIARY_KEY_RE = re.compile(r"^visit-debrief:[A-Za-z0-9_-]{22}$")
 """Key format for one visit's diary (an assistant message), ``visit-debrief:{visit_id}``."""
 
@@ -1043,6 +1048,15 @@ def strip_idempotency_metadata(messages: Any) -> None:
     caller sent on another write path would otherwise read as "this diary was
     already written" and settle a later real keyed write without storing it.
     """
+    _strip_message_metadata(messages, RECENT_IDEMPOTENCY_META_KEY)
+
+
+def strip_summary_boundary_metadata(messages: Any) -> None:
+    """Remove caller-supplied hot-swap boundary markers before storing messages."""
+    _strip_message_metadata(messages, RECENT_SUMMARY_BOUNDARY_META_KEY)
+
+
+def _strip_message_metadata(messages: Any, key: str) -> None:
     for message in messages or ():
         if isinstance(message, dict):
             # Match _entry_key's accepted shapes: top-level metadata or persisted data.metadata; this leaf module does not import llm_client.
@@ -1052,7 +1066,7 @@ def strip_idempotency_metadata(messages: Any) -> None:
             metas = [getattr(message, "metadata", None)]
         for meta in metas:
             if isinstance(meta, dict):
-                meta.pop(RECENT_IDEMPOTENCY_META_KEY, None)
+                meta.pop(key, None)
 
 
 def keyed_entry_keys(payload: Any) -> set[str]:

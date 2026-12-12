@@ -737,6 +737,13 @@ compress_backup_tasks: dict[str, asyncio.Task] = {}
 compress_backup_task_generations: dict[str, tuple[str, int] | None] = {}
 
 
+async def wait_for_background_summary(lanlan_name: str) -> None:
+    """Wait without cancelling the shared task if this request is cancelled."""
+    task = compress_backup_tasks.get(lanlan_name)
+    if task is not None:
+        await asyncio.wait({task})
+
+
 def _generation_marker(admission_generation):
     return list(admission_generation) if admission_generation is not None else None
 
@@ -902,7 +909,7 @@ async def _run_backup_compress(
             )
             if attempts is None:
                 return
-            logger.info(f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts}")
+            logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts}")
             # Best effort also failed: discard only as a last resort. If history still exceeds the hard cap, trim oldest uncompressed
             # originals as fallback (serialized writes under lock). Temporary failures recover in background and never reach here.
             async with runtime._get_settle_lock(lanlan_name):
@@ -930,7 +937,7 @@ async def _run_backup_compress(
             )
             if attempts is None:
                 return
-            logger.info(f"[CompressBackup] {lanlan_name} 后台压缩合并落盘失败，退避计数 → {attempts}")
+            logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩合并落盘失败，退避计数 → {attempts}")
             return
         # 'merged' and 'moot' both mean backlog handled or obsolete; clear backoff counts.
         await _clear_compress_backup_failure(lanlan_name, admission_generation)
@@ -963,13 +970,15 @@ async def _on_compress_done(
     ok: bool,
     detailed: bool,
     admission_generation=None,
+    *,
+    deferred: bool = False,
 ):
     """Compression-finished callback for update_history (injected into recent.py).
 
     ok=True (main-path compression succeeded) → cancel any running backup task +
-    clear the backoff counter; ok=False (main-path compression failed) → spawn a
-    protected best-effort backup compression (unless one is in flight or the
-    failure backoff blocks it).
+    clear the backoff counter; ok=False (main-path compression failed or was
+    deferred) → spawn a protected best-effort backup compression unless one
+    is in flight or the failure backoff blocks it.
 
     This callback only spawns / cancels tasks and never awaits the background
     LLM — it may be invoked while _get_settle_lock is held (/renew, /settle)
@@ -986,7 +995,6 @@ async def _on_compress_done(
         from .long_term_sync import queue_capture
         queue_capture(lanlan_name, force=True)
         return
-    # ok=False: primary compression failed → launch background fallback.
     if not snapshot:
         return
     existing = compress_backup_tasks.get(lanlan_name)
@@ -1063,7 +1071,10 @@ async def _on_compress_done(
         )
         compress_backup_tasks[lanlan_name] = task
         compress_backup_task_generations[lanlan_name] = admission_generation
-    logger.info(f"[CompressBackup] {lanlan_name} 主路径压缩失败，已起后台兜底压缩任务")
+    if deferred:
+        logger.info(f"[CompressBackup] {lanlan_name} 已登记后台压缩任务")
+    else:
+        logger.info(f"[CompressBackup] {lanlan_name} 主路径压缩失败，已起后台兜底压缩任务")
 
 
 def _mutate_review_patched(

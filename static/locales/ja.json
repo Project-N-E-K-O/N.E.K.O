@@ -705,6 +705,7 @@
         "INTERNAL_IMPORT_ERROR": "内部コンポーネントの読み込みに失敗しました: {{error}}",
         "LOCAL_CONFIG_CLEANUP_FAILED": "ローカルキャラクター設定の構造が無効です",
         "MEMORY_SERVER_RELEASE_FAILED": "キャラクター記憶ハンドルの解放に失敗しました。後ほど再試行してください",
+        "MEMORY_WRITE_FAILED": "今回の会話を記憶に保存できませんでした。",
         "MINIMAX_API_KEY_MISSING": "MiniMax API キーが未設定です。先に設定で入力してください",
         "INVALID_JSON": "リクエストデータが無効です。",
         "ELEVENLABS_API_KEY_MISSING": "ElevenLabs APIキーが設定されていません。先に設定画面で追加してください。",

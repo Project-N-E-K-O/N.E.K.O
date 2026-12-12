@@ -705,6 +705,7 @@
         "INTERNAL_IMPORT_ERROR": "Falha ao carregar componente interno: {{error}}",
         "LOCAL_CONFIG_CLEANUP_FAILED": "Estrutura inválida da configuração local do personagem",
         "MEMORY_SERVER_RELEASE_FAILED": "Falha ao liberar handle de memória do personagem, tente novamente mais tarde",
+        "MEMORY_WRITE_FAILED": "Não foi possível salvar a conversa na memória.",
         "MINIMAX_API_KEY_MISSING": "API Key do MiniMax não configurada. Configure primeiro nas configurações",
         "INVALID_JSON": "Os dados da solicitação são inválidos.",
         "ELEVENLABS_API_KEY_MISSING": "A chave de API da ElevenLabs não está configurada. Adicione-a primeiro nas configurações.",

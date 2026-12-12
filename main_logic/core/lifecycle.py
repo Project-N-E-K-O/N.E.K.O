@@ -609,6 +609,7 @@ class LifecycleMixin:
         self.is_preparing_new_session = False
         self._require_context_append_current_delivery = False
         self.summary_triggered_time = None
+        self._memory_summary_boundary_id = None
         self.initial_cache_snapshot_len = 0
         self._primed_context_snapshot = None
         
@@ -1710,7 +1711,7 @@ class LifecycleMixin:
         A foreground caller (session start, Offline VLM handoff) holds up the conversation
         until /new_dialog returns, so it asks the memory server to preempt a summary running
         under the settle lock (#3601). Hot-swap preparation runs beside the live session: it
-        waits for that summary instead, with a longer timeout, because a failure there only
+        waits for the summary instead, with a longer timeout, because a failure there only
         postpones the swap.
         """
         params = {}
@@ -1720,6 +1721,11 @@ class LifecycleMixin:
             params["render_language"] = self._conversation_render_language
         if foreground:
             params["preempt_summary"] = "true"
+        else:
+            params["wait_summary"] = "true"
+            boundary_id = getattr(self, "_memory_summary_boundary_id", None)
+            if boundary_id:
+                params["until"] = boundary_id
         request_kwargs = {
             "timeout": 5.0 if foreground else _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
         }
@@ -2326,6 +2332,7 @@ class LifecycleMixin:
                 # cannot leave the promoted session paired with stale cache.
                 self._consume_next_session_context_messages(next_context_count)
                 self.message_cache_for_new_session = []
+                self._memory_summary_boundary_id = None
                 self.is_preparing_new_session = False
                 self.summary_triggered_time = None
                 try:
@@ -2659,6 +2666,7 @@ class LifecycleMixin:
         """Reset per-conversation caches when the caller asked for a brand-new
         dialog (``new=True``)."""
         self.message_cache_for_new_session = []
+        self._memory_summary_boundary_id = None
         self.next_session_context_messages = []
         self.last_time = None
         self.is_preparing_new_session = False
@@ -2953,6 +2961,9 @@ class LifecycleMixin:
             )
 
             prompt_parts = await self._build_initial_prompt_parts()
+            if getattr(self, "_memory_summary_boundary_id", None):
+                # Wait for renewal to register the background task before asking to join it.
+                await self._wait_queued_memory_writes(self.lanlan_name)
             next_session_context_messages = list(getattr(self, "next_session_context_messages", []) or [])
             self.initial_next_session_context_snapshot_len = len(next_session_context_messages)
             self.initial_cache_snapshot_len = len(self.message_cache_for_new_session)
@@ -3032,6 +3043,7 @@ class LifecycleMixin:
                 self.is_preparing_new_session = True
                 self.summary_triggered_time = datetime.now()
                 self.message_cache_for_new_session = []
+                self._memory_summary_boundary_id = None
                 self.initial_cache_snapshot_len = 0
                 self._primed_context_snapshot = None
                 self.initial_next_session_context_snapshot_len = 0

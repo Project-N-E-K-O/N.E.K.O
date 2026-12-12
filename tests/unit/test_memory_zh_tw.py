@@ -559,10 +559,15 @@ async def test_new_dialog_request_preserves_locale_provenance(
     # Hot-swap preparation runs beside the live session: it waits for the summary instead.
     from main_logic.core._shared import _HOT_SWAP_NEW_DIALOG_TIMEOUT_S
 
-    hot_swap_kwargs = {"timeout": _HOT_SWAP_NEW_DIALOG_TIMEOUT_S}
-    if expected_params is not None:
-        hot_swap_kwargs["params"] = expected_params
+    hot_swap_kwargs = {
+        "timeout": _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
+        "params": {**(expected_params or {}), "wait_summary": "true"},
+    }
     assert manager._new_dialog_request_kwargs(foreground=False) == hot_swap_kwargs
+    manager._memory_summary_boundary_id = "renewal-boundary"
+    hot_swap_kwargs["params"]["until"] = "renewal-boundary"
+    assert manager._new_dialog_request_kwargs(foreground=False) == hot_swap_kwargs
+    assert manager._new_dialog_request_kwargs() == expected_kwargs
 
 
 def test_sync_connector_omits_seeded_fallback_locale(monkeypatch):

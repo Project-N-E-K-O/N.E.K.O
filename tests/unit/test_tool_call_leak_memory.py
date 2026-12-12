@@ -115,7 +115,10 @@ async def _stored_replies(monkeypatch, chunks, tool_names_provider=None):
 
     posted = []
 
-    async def post_memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def post_memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        summary_in_background=False, boundary_id=None,
+    ):
         posted.append(payload)
         return True, "", {}
 

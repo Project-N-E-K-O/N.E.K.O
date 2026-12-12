@@ -705,6 +705,7 @@
         "INTERNAL_IMPORT_ERROR": "내부 구성 요소 로드 실패: {{error}}",
         "LOCAL_CONFIG_CLEANUP_FAILED": "로컬 캐릭터 설정 구조가 잘못되었습니다",
         "MEMORY_SERVER_RELEASE_FAILED": "캐릭터 메모리 핸들 해제에 실패했습니다. 잠시 후 다시 시도하세요",
+        "MEMORY_WRITE_FAILED": "이번 대화를 기억에 저장하지 못했습니다.",
         "MINIMAX_API_KEY_MISSING": "MiniMax API Key가 설정되지 않았습니다. 먼저 설정에 입력하세요",
         "INVALID_JSON": "요청 데이터 형식이 올바르지 않습니다.",
         "ELEVENLABS_API_KEY_MISSING": "ElevenLabs API 키가 설정되지 않았습니다. 먼저 설정에서 추가해 주세요.",

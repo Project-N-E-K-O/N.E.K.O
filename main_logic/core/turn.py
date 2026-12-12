@@ -1963,10 +1963,14 @@ class TurnMixin:
                         self.is_preparing_new_session = True
                         self.summary_triggered_time = datetime.now()
                         self.message_cache_for_new_session = []
+                        self._memory_summary_boundary_id = uuid4().hex
                         self.initial_cache_snapshot_len = 0
                         self._primed_context_snapshot = None
                         self.initial_next_session_context_snapshot_len = 0
-                        self.sync_message_queue.put({'type': 'system', 'data': 'renew session'})
+                        self.sync_message_queue.put({
+                            'type': 'system', 'data': 'renew session',
+                            'boundary_id': self._memory_summary_boundary_id,
+                        })
 
                 # 2. Agent results trigger immediate warm-up for pending extra prompts, without 40s waits.
                 has_extra = bool(getattr(self, 'pending_extra_replies', None))

@@ -705,6 +705,7 @@
         "INTERNAL_IMPORT_ERROR": "Не удалось загрузить внутренний компонент: {{error}}",
         "LOCAL_CONFIG_CLEANUP_FAILED": "Структура локальной конфигурации персонажа недействительна",
         "MEMORY_SERVER_RELEASE_FAILED": "Не удалось освободить дескриптор памяти персонажа, повторите позже",
+        "MEMORY_WRITE_FAILED": "Не удалось сохранить разговор в памяти.",
         "MINIMAX_API_KEY_MISSING": "MiniMax API Key не настроен. Сначала укажите его в настройках",
         "INVALID_JSON": "Некорректные данные запроса.",
         "ELEVENLABS_API_KEY_MISSING": "API-ключ ElevenLabs не настроен. Сначала добавьте его в настройках.",

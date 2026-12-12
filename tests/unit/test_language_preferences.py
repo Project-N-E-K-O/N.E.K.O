@@ -94,8 +94,12 @@ def run_connector(monkeypatch):
             timeout_s,
             language=None,
             render_language=None,
+            summary_in_background=False,
+            boundary_id=None,
         ):
             assert timeout_s > 0
+            assert summary_in_background is (endpoint != "cache")
+            assert boundary_id is None
             events.append(
                 ("memory", endpoint, name, payload, language, render_language)
             )

@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from memory.recent import CompressedRecentHistoryManager
@@ -279,6 +282,185 @@ async def test_summary_endpoints_are_preemptible(runtime, endpoint, under_settle
 
     assert len(seen) == 1 and isinstance(seen[0], asyncio.Future)
     assert runtime._preemptible_summaries == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint, status", [
+    ("renew", "processed"),
+    ("settle", "settled"),
+    ("process", "processed"),
+])
+async def test_background_settlement_releases_next_cache_write(tmp_path, runtime, monkeypatch, endpoint, status):
+    from app import memory_server
+    from app.memory_server import long_term_sync, routes
+    from main_logic import cross_server
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    name = "测试角色"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 4
+    started, finish_summary = asyncio.Event(), asyncio.Event()
+
+    async def compress(*_args):
+        started.set()
+        await finish_summary.wait()
+        return SystemMessage(content="the summary"), "the summary"
+
+    manager.compress_history = compress
+    manager.acommit_compression_experiences = AsyncMock()
+    monkeypatch.setattr(memory_server.review, "compress_backup_tasks", {})
+    monkeypatch.setattr(memory_server.review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(memory_server.review, "_clear_compress_backup_failure", AsyncMock())
+    monkeypatch.setattr(memory_server.gates, "_maint_view", lambda _: {})
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(routes, "_arender_behavior_notes", AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        "memory.introspection.arender_injected_memory",
+        AsyncMock(return_value=SimpleNamespace(pinned_prefix="", persona="test profile")),
+    )
+    time_writes = []
+
+    async def store(_uid, messages, character):
+        assert character == name
+        time_writes.extend(message.content for message in messages)
+
+    async with AsyncExitStack() as stack:
+        for fixture_patch in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(fixture_patch)
+        client = await stack.enter_async_context(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
+        ))
+        monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+        runtime.recent_history_manager = manager
+        runtime.time_manager.astore_conversation = store
+        runtime.time_manager.aget_last_conversation_time = AsyncMock(return_value=None)
+        runtime._config_manager.aget_character_data = AsyncMock(return_value=(
+            "Master", None, None, None, manager.name_mapping.copy(), None, None, None, {},
+        ))
+        try:
+            ok, error, result = await asyncio.wait_for(cross_server._post_memory_server(
+                endpoint, name, [{"role": "user", "content": "the settled turn"}], timeout_s=10.0,
+                summary_in_background=True, boundary_id="renew-1",
+            ), 1)
+            assert ok, error
+            assert result == {"status": status}
+            boundary_turn = _read_recent(manager, name)[-1]
+            assert boundary_turn.metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "renew-1"
+            backup = memory_server.review.compress_backup_tasks[name]
+            await asyncio.wait_for(started.wait(), 1)
+            assert not backup.done()
+            ok, error, result = await asyncio.wait_for(cross_server._post_memory_server(
+                "cache", name, [{"role": "user", "content": "the next turn"}], timeout_s=10.0,
+            ), 1)
+            assert ok, error
+            assert result == {"status": "cached", "count": 1}
+            assert _read_recent(manager, name)[-1].content == "the next turn"
+            assert time_writes == ["the settled turn", "the next turn"]
+            finish_summary.set()
+            response = await asyncio.wait_for(
+                client.get(f"/new_dialog/{name}", params={"wait_summary": "true", "until": "renew-1"}), 1,
+            )
+            assert response.status_code == 200, response.text
+            assert backup.done()
+            assert "the summary" in response.text
+            assert boundary_turn.content in response.text
+            assert "the next turn" not in response.text
+            history = _read_recent(manager, name)
+            assert history[0].content == "the summary"
+            assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "renew-1"
+            assert history[-1].content == "the next turn"
+        finally:
+            backup = memory_server.review.compress_backup_tasks.get(name)
+            if backup is not None:
+                backup.cancel()
+                await asyncio.gather(backup, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_deferred_summary_requires_a_persisted_snapshot(tmp_path, monkeypatch):
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    done = AsyncMock()
+
+    def disk_failure(*_args):
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", disk_failure)
+    with pytest.raises(OSError, match="Recent history could not be persisted"):
+        await manager.update_history(
+            [HumanMessage("saved on retry")], "Neko", defer_summary=True, on_compress_done=done,
+        )
+    done.assert_not_awaited()
+    assert "saved on retry" not in [m.content for m in _read_recent(manager)]
+
+
+@pytest.mark.asyncio
+async def test_recent_boundary_replaces_prior_marker_and_preserves_non_dialogue(tmp_path):
+    from app.memory_server.routes import _recent_history_until
+    from memory.message_sources import GAME_ARCHIVE_TAIL_SOURCE, THEATER_MEMORY_SOURCE
+    from utils.recent_file import RECENT_IDEMPOTENCY_META_KEY, RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    manager = _make_manager(tmp_path)
+    boundary_key = RECENT_SUMMARY_BOUNDARY_META_KEY
+    await manager.update_history([], "Neko", compress=False, boundary_id="old")
+    await manager.update_history([
+        HumanMessage("boundary turn", metadata={boundary_key: "forged"}),
+        AIMessage("theater note", metadata={"source": THEATER_MEMORY_SOURCE}),
+    ], "Neko", compress=False, boundary_id="current")
+    await manager.update_history([
+        AIMessage("next turn", metadata={boundary_key: "current"}),
+        AIMessage("game note", metadata={"source": GAME_ARCHIVE_TAIL_SOURCE}),
+    ], "Neko", compress=False)
+    diary = AIMessage("visit note", metadata={RECENT_IDEMPOTENCY_META_KEY: "visit-debrief:" + "a" * 22})
+    await manager.append_keyed([diary], "Neko", diary.metadata[RECENT_IDEMPOTENCY_META_KEY])
+
+    history = _read_recent(manager)
+    assert [m.content for m in history if boundary_key in m.metadata] == ["boundary turn"]
+    result = _recent_history_until(history, "current", "Neko")
+    assert [m.content for m in result[-4:]] == ["boundary turn", "theater note", "game note", "visit note"]
+    assert _recent_history_until(history, "old", "Neko") == history
+
+
+@pytest.mark.asyncio
+async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, monkeypatch):
+    from app.memory_server import review, routes
+
+    release = asyncio.Event()
+
+    async def summary():
+        await release.wait()
+        async with runtime._get_settle_lock("Neko"):
+            pass
+
+    task = asyncio.create_task(summary())
+    monkeypatch.setattr(review, "compress_backup_tasks", {"Neko": task})
+    read = AsyncMock(return_value="context")
+    monkeypatch.setattr(routes, "_new_dialog", read)
+    waiting = asyncio.create_task(routes.new_dialog("Neko", wait_summary=True, until="renew-1"))
+    try:
+        await asyncio.sleep(0)
+        read.assert_not_awaited()
+        assert await routes.new_dialog("Neko", preempt_summary=True, wait_summary=True) == "context"
+        read.reset_mock()
+
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert not task.done()
+
+        release.set()
+        assert await asyncio.wait_for(
+            routes.new_dialog("Neko", wait_summary=True, until="renew-1"), 1,
+        ) == "context"
+        assert task.done()
+        read.assert_awaited_once_with("Neko", None, None, until="renew-1")
+    finally:
+        release.set()
+        await asyncio.gather(waiting, task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

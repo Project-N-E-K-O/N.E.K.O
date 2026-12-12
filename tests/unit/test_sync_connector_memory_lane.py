@@ -8,6 +8,7 @@ requests, and must still reach the memory server before the next turn's /cache.
 from __future__ import annotations
 
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import httpx
@@ -43,12 +44,17 @@ class _Memory:
 
     def __init__(self, *, blocked=(), results=None):
         self.posts: list[tuple[str, list]] = []
+        self.options: list[tuple[float, bool, str | None]] = []
         self.blocked = set(blocked)
         self.release = asyncio.Event()
         self.results = dict(results or {})
 
-    async def __call__(self, endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def __call__(
+        self, endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        summary_in_background=False, boundary_id=None,
+    ):
         self.posts.append((endpoint, list(payload)))
+        self.options.append((timeout_s, summary_in_background, boundary_id))
         if endpoint in self.blocked:
             await self.release.wait()
         result = self.results.get(endpoint, (True, "", {}))
@@ -94,8 +100,9 @@ async def test_hot_reset_does_not_hold_up_the_live_conversation(connector):
         queue.put_nowait(item)
     await _until(lambda: memory.endpoints() == ["cache"])
     queue.put_nowait({"type": "user", "data": {"data": "u2", "input_type": "transcript"}})
-    queue.put_nowait({"type": "system", "data": "renew session"})
+    queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "boundary-1"})
     await _until(lambda: memory.endpoints() == ["cache", "renew"])
+    assert memory.options[1] == (10.0, True, "boundary-1")
 
     # The renew summary is still running; the next turn is processed meanwhile.
     for item in _turn("u3", "a3"):
@@ -140,6 +147,7 @@ async def test_rejected_turn_end_cache_is_resent_with_the_next_write(connector):
     await _until(lambda: len(memory.posts) == 3)
     # Everything was accepted, so the hot reset only settles.
     assert memory.posts[2] == ("settle", [])
+    assert memory.options[2] == (10.0, True, None)
 
 
 @pytest.mark.asyncio
@@ -170,6 +178,7 @@ async def test_session_end_barrier_follows_the_settlement_without_blocking_the_l
         "_memory_settlement_done": completion,
     })
     await _until(lambda: memory.endpoints() == ["cache"])
+    assert memory.options[0] == (10.0, False, None)
 
     for item in _turn("u2", "a2"):
         queue.put_nowait(item)
@@ -237,6 +246,20 @@ async def test_stopping_connector_sends_queued_settlement(monkeypatch):
 
     assert memory.endpoints() == ["renew", "process"]
     assert _texts(memory.posts[1][1]) == ["u2", "a2"]
+    assert memory.options[1] == (10.0, True, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [(False, "write refused", {}), httpx.ReadTimeout("write timed out")])
+async def test_session_end_status_reports_write_failure(connector, failure):
+    memory = _Memory(results={"process": failure})
+    statuses = []
+    queue, _ = connector(memory, status_callback=statuses.append)
+    queue.put_nowait(_user("u1"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+
+    await _until(lambda: len(statuses) == 1)
+    assert json.loads(statuses[0]) == {"code": "MEMORY_WRITE_FAILED"}
 
 
 @pytest.mark.asyncio
