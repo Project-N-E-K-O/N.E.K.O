@@ -1927,6 +1927,14 @@
             scheduler.providerRecheckNeeded = false;
         }
 
+        // A hiss retry that lands on a busy slot steps aside: it must not
+        // spend the post-action settle turn or add decision records. The
+        // slot's own terminal path re-queues any deferred user trigger.
+        if (harassHissRetryOnly &&
+            (scheduler.pendingActionRequest || scheduler.activeAction || scheduler.postActionSettle)) {
+            return;
+        }
+
         if (scheduler.pendingActionRequest) {
             deferUserDecisionTriggers(triggerTypes);
             recordDecision({

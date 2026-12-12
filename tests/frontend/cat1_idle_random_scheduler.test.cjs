@@ -688,3 +688,20 @@ test('the hiss retry stops once the harassment has decayed', () => {
   assert.ok(harassLevel(runtime) < 5);
   assert.equal(hissRequests(runtime).length, 0);
 });
+
+test('a hiss retry that lands on a busy slot steps aside without a decision', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 5; index += 1) harassDrag(runtime);
+  runtime.setGate('returnPending', true);
+  harassDrag(runtime);
+  assert.ok(runtime.pendingTimerDelays().includes(400), 'retry armed behind the gate');
+  runtime.setGate('returnPending', false);
+  harassDrag(runtime);
+  assert.equal(hissRequests(runtime).length, 1, 'the next real trigger already took the slot');
+  const lastBefore = runtime.win.nekoCatMind.getDebugSnapshot().lastDecision;
+  runtime.advance(400);
+  const lastAfter = runtime.win.nekoCatMind.getDebugSnapshot().lastDecision;
+  assert.equal(lastAfter.timestamp, lastBefore.timestamp,
+    'the stale retry neither records a decision nor could spend a settle turn');
+  assert.equal(hissRequests(runtime).length, 1);
+});

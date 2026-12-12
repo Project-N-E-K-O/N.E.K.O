@@ -180,10 +180,29 @@ function _reportNekoIdleCat1BodyPoke(button, event) {
     });
     try {
         const mind = window.nekoCatMind;
-        return !!(mind && typeof mind.isCat1HarassHissDue === 'function' && mind.isCat1HarassHissDue(timestamp));
+        const due = !!(mind && typeof mind.isCat1HarassHissDue === 'function' && mind.isCat1HarassHissDue(timestamp));
+        return due && _canNekoIdleCat1HissTakeSlot(button);
     } catch (_) {
         return false;
     }
+}
+
+// Read-only check that the hiss can actually run once the poke stops the
+// current short visual presentation. Anything else (missing hiss art or
+// voice, eat/stretch/play, Cat Mind audio, drag, transition) keeps the
+// ordinary right-click path, so a hiss that cannot start never swallows pokes.
+function _canNekoIdleCat1HissTakeSlot(button) {
+    const providers = window.NekoCatMindActionProviders;
+    if (!providers || typeof providers.dryRun !== 'function') return false;
+    const decision = providers.dryRun('cat1_harass_hiss', { source: 'cat1-body-poke-preflight' }) || {};
+    if (decision.allowed === true) return true;
+    if (decision.reason !== 'active_independent_action') return false;
+    return _isNekoIdleCat1VisualActionActive(button) &&
+        !_isNekoIdleCat1VisualActionActive(button, 'hiss') &&
+        !_isNekoIdleCat1EatActionActive(button) &&
+        !_isNekoIdleCat1StretchActionActive(button) &&
+        !_isNekoIdleCat1PlayActionActive(button) &&
+        !_isNekoCatMindAudioActionActive();
 }
 
 function _handleNekoIdleCat1VisualActionRandomContextMenu(button, event) {

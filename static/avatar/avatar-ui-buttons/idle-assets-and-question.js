@@ -92,8 +92,7 @@ const _nekoIdleCatAppearanceState = { state: '', holding: false, until: 0, timer
 function _getNekoIdleCatAppearanceStateName() {
     const record = _nekoIdleCatAppearanceState;
     if (!record.state) return '';
-    if (record.holding || Date.now() < record.until) return record.state;
-    return '';
+    return Date.now() < record.until ? record.state : '';
 }
 
 function _resolveNekoIdleCatStateAppearanceUrl(tier, pose, getNormalUrl, stateOverride = null) {
@@ -114,12 +113,16 @@ function _clearNekoIdleCatAppearanceStateTimer() {
     }
 }
 
+// Safety bound for a holding state whose owner disappears without its
+// cancel path; normal owners end the state well before this.
+const _NEKO_IDLE_CAT_APPEARANCE_STATE_MAX_HOLD_MS = 60 * 1000;
+
 function _beginNekoIdleCatAppearanceState(state) {
     if (!state) return;
     _clearNekoIdleCatAppearanceStateTimer();
     _nekoIdleCatAppearanceState.state = state;
     _nekoIdleCatAppearanceState.holding = true;
-    _nekoIdleCatAppearanceState.until = 0;
+    _nekoIdleCatAppearanceState.until = Date.now() + _NEKO_IDLE_CAT_APPEARANCE_STATE_MAX_HOLD_MS;
 }
 
 // Ends the state now, or after the hold tail. When the tail expires, any

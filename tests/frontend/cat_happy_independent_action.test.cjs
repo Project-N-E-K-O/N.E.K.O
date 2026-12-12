@@ -1870,10 +1870,22 @@ test('CAT1 right-click reports a body poke and yields to a due hiss', () => {
   let tier = 'cat1';
   let bubble = false;
   let due = false;
+  let provider = { allowed: true, reason: 'allowed' };
+  let visualKey = '';
+  const busy = { eat: false, stretch: false, play: false, audio: false };
+  const dryRuns = [];
   const observations = [];
   const context = {
     Date: { now: () => 4242 },
-    window: { nekoCatMind: { isCat1HarassHissDue: (timestamp) => { assert.equal(timestamp, 4242); return due; } } },
+    window: {
+      nekoCatMind: { isCat1HarassHissDue: (timestamp) => { assert.equal(timestamp, 4242); return due; } },
+      NekoCatMindActionProviders: { dryRun: (actionId) => { dryRuns.push(actionId); return provider; } },
+    },
+    _isNekoIdleCat1VisualActionActive: (_button, key = '') => !!visualKey && (!key || key === visualKey),
+    _isNekoIdleCat1EatActionActive: () => busy.eat,
+    _isNekoIdleCat1StretchActionActive: () => busy.stretch,
+    _isNekoIdleCat1PlayActionActive: () => busy.play,
+    _isNekoCatMindAudioActionActive: () => busy.audio,
     _isNekoIdleThoughtBubbleEventHit: () => bubble,
     _isNekoGoodbyeIdleBallButton: () => false,
     _normalizeNekoIdleReturnTier: (value) => value,
@@ -1896,6 +1908,24 @@ test('CAT1 right-click reports a body poke and yields to a due hiss', () => {
   due = true;
   assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), true);
   assert.equal(observations.length, 2);
+  assert.deepEqual(dryRuns, ['cat1_harass_hiss'], 'only a due poke runs the read-only hiss preflight');
+
+  // A hiss that cannot start never swallows the right-click.
+  provider = { allowed: false, reason: 'appearance_unavailable' };
+  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false);
+  provider = { allowed: false, reason: 'active_independent_action' };
+  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false,
+    'no stoppable visual presentation is what blocks the hiss');
+  visualKey = 'stroke';
+  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), true,
+    'the petting presentation started by earlier pokes yields to the hiss');
+  for (const key of Object.keys(busy)) {
+    busy[key] = true;
+    assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false, key);
+    busy[key] = false;
+  }
+  visualKey = 'hiss';
+  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false);
   assert.deepEqual(JSON.parse(JSON.stringify(observations[0])), {
     type: 'cat1_body_poke',
     detail: { source: 'return-ball-contextmenu', tier: 'cat1', timestamp: 4242, reason: 'cat1-body-poke' },
