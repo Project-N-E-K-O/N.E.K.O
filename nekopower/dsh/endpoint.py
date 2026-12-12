@@ -423,10 +423,11 @@ class LocalEndpoint:
             # Its dsh ended while the body came in.
             await respond_json(send, 401, {"error": "unknown or missing pass"})
             return
-        asked = parse_request(body)
-        if asked is None:
+        try:
+            asked = parse_request(body)
+        except ValueError as exc:
             # Said to the command, which prints it: it is the task agent's to write the command otherwise.
-            await _answer_command(send, (1, "Nothing was done: the directory or an argument holds a line break."))
+            await _answer_command(send, (1, f"Nothing was done: {exc}."))
             return
         work = asyncio.ensure_future(self._plugin_command(*asked))
         gone = asyncio.ensure_future(_wait_disconnect(receive))

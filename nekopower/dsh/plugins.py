@@ -85,6 +85,10 @@ _ADDING_COMMANDS = ("add", "install", "i")
 _UNPLACED = re.compile(
     r"(?:[^\s:]+@)?(?:(?:file|link):)?(?:[A-Za-z]:(?![/\\])|~)|[^\s:]+@(?:(?:file|link):(?![/\\]|[A-Za-z]:[/\\])|\.)"
 )
+# On Windows also one from the root of whatever drive is current: a slash in front, not two (as of a share).
+_ROOTED = re.compile(r"(?:[^\s:]+@)?(?:(?:file|link):)?[/\\](?![/\\])")
+# A name given to what follows it (``mine@file:/x``, ``mine@npm:other``): what the package is installed as.
+_ALIAS = re.compile(r"((?:@[^\s/@]+/)?[^\s/@:]+)@(?![0-9A-Za-z^~*][0-9A-Za-z.^~*+_-]*$)")
 _RELATIVE = re.compile(r"(file:|link:)(?![/\\]|[A-Za-z]:)(.+)|()(\.{1,2}(?:[/\\].*)?)")
 _SKIPPED = re.compile(r'skipping profile bundle ("(?:[^"\\]|\\.)*"): (.*)')
 _LAYER = re.compile(r"# == (.+)")
@@ -933,7 +937,7 @@ class DshPlugins:
         word = given[0].lower() if given else ""
         if not word:
             return 1, "Say what to do: add <package>, remove <plugin>, or list."
-        if any(_UNPLACED.match(argument) for argument in given):
+        if any(_unplaced(argument) for argument in given):
             return 1, "Nothing was done: give a directory by its full path."
         if word in LISTING_COMMANDS:
             return 0, await asyncio.to_thread(self._listed)
@@ -1041,11 +1045,21 @@ def _same_directory(left: str, right: str) -> bool:
     return os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right))
 
 
+def _unplaced(argument: str, *, windows: bool = os.name == "nt") -> bool:
+    """Whether an argument is a path that cannot be told where it leads (``_UNPLACED``, and ``_ROOTED`` on Windows)."""
+    return _UNPLACED.match(argument) is not None or (windows and _ROOTED.match(argument) is not None)
+
+
 def _asked_to_add(arguments: Sequence[str]) -> list[str]:
     """Blocking: return the names of the packages a command asks to add, as far as they can be read from it."""
     words = [re.sub("^(?:link|file):", "", argument) for argument in arguments if not argument.startswith("-")]
     names = []
     for word in words[1:] if words and words[0].lower() in _ADDING_COMMANDS else ():
+        alias = _ALIAS.match(word)
+        if alias is not None and _PACKAGE.fullmatch(alias[1]) is not None:
+            # Installed as the name in front, whatever comes behind it.
+            names.append(alias[1])
+            continue
         with contextlib.suppress(DshPluginError):
             names.append(_parse_package(word)[0])
     return names

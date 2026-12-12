@@ -851,18 +851,25 @@ async def test_an_uninstall_waits_for_dsh_asked_on_the_way_and_none_is_asked_whi
     dsh: Dsh, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager, seen = dsh.plugin_manager, []
-    ask = manager._dsh
+    ask, asked, answer = manager._dsh, asyncio.Event(), asyncio.Event()
 
-    async def slow(*args: Any, **kwargs: Any) -> Any:
+    async def held(*args: Any, **kwargs: Any) -> Any:
         seen.append(("asked", dsh.installed()))
-        await asyncio.sleep(0.3)
+        asked.set()
+        await answer.wait()
         return await ask(*args, **kwargs)
 
-    monkeypatch.setattr(manager, "_dsh", slow)
+    monkeypatch.setattr(manager, "_dsh", held)
     # As ``start`` asks it to make its profile, which is no operation of its own.
     on_the_way = asyncio.ensure_future(manager._ready_profile())
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(asked.wait(), 10)
     removed = asyncio.ensure_future(dsh.uninstall())
+    while not dsh.changing:
+        await asyncio.sleep(0.01)
+    # It is under way, and does not get on while dsh is asked.
+    done, _ = await asyncio.wait({removed}, timeout=0.5)
+    assert not done and dsh.installed()
+    answer.set()
     await asyncio.wait({on_the_way, removed})
     assert on_the_way.exception() is None and removed.exception() is None and not dsh.installed()
     assert seen == [("asked", True)]
@@ -1009,9 +1016,29 @@ async def test_a_path_on_a_drive_but_from_nowhere_in_particular_is_not_taken(dsh
     assert code == 1 and "full path" in said and dsh.calls() == []
 
 
-@pytest.mark.parametrize("argument", ["good", "good@1.2", "@scope/good@^1", "good@latest", "--save-exact", "mine@file:/x"])
-def test_what_says_where_it_is_or_is_no_path_is_taken(argument: str) -> None:
-    assert plugins_module._UNPLACED.match(argument) is None
+@pytest.mark.parametrize("windows", [True, False])
+@pytest.mark.parametrize("argument", [
+    "good", "good@1.2", "@scope/good@^1", "good@latest", "--save-exact", "mine@file:C:/x", "file:\\\\server\\share\\x",
+    "//server/share/x", "github:someone/thing",
+])
+def test_what_says_where_it_is_or_is_no_path_is_taken(argument: str, windows: bool) -> None:
+    assert not plugins_module._unplaced(argument, windows=windows)
+
+
+@pytest.mark.parametrize("argument", ["/mine", "\\mine", "file:/mine", "link:\\mine", "mine@file:/x", "@a/mine@/x"])
+def test_a_path_from_the_root_of_no_drive_in_particular_is_taken_only_where_there_are_no_drives(argument: str) -> None:
+    assert plugins_module._unplaced(argument, windows=True)
+    assert not plugins_module._unplaced(argument, windows=False)
+
+
+@pytest.mark.parametrize(("arguments", "names"), [
+    (["add", "mine@file:/tmp/two"], ["mine"]), (["add", "@a/mine@link:/x", "good@1.2"], ["@a/mine", "good"]),
+    (["i", "mine@npm:other@1"], ["mine"]), (["add", "@scope/good@^1", "good@latest"], ["@scope/good", "good"]),
+    (["add", "github:someone/thing"], []), (["remove", "mine@file:/x"], []),
+])
+def test_a_package_given_a_name_of_its_own_is_known_by_it(arguments: list[str], names: list[str]) -> None:
+    """What is undone after a failure goes by these: a plugin installed anew under its name may say the same of itself."""
+    assert plugins_module._asked_to_add(arguments) == names
 
 
 async def test_the_command_says_why_it_did_not_work(dsh: Dsh) -> None:

@@ -237,20 +237,25 @@ def write_command(root: Path, *, windows: bool | None = None) -> Path:
     return directory
 
 
-def parse_request(body: bytes) -> tuple[str, list[str]] | None:
+def parse_request(body: bytes) -> tuple[str, list[str]]:
     """Return where the command ran and its arguments, from what the script sent.
 
     One to a line, behind the number of arguments and the directory, and a
-    dot last. None when there are more lines or fewer than that: a line
-    break in the name of the directory or in an argument, and where one ends
-    is anybody's guess. (Any such break makes for more lines than the
-    arguments counted; the dot keeps empty arguments at the end from going
-    unnoticed.)
+    dot last. Raises ``ValueError``, saying why, when there are more lines or
+    fewer than that: a line break in the name of the directory or in an
+    argument, and where one ends is anybody's guess. (Any such break makes
+    for more lines than the arguments counted; the dot keeps empty arguments
+    at the end from going unnoticed.) Raises it too for what is no UTF-8:
+    read otherwise, it would name another file than the one meant.
     """
-    text = body.decode("utf-8", errors="replace")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("the directory or an argument is not written in UTF-8") from None
     count, *lines = text.removesuffix("\n").split("\n")
-    if not count.isdecimal() or len(lines) != int(count) + 2 or lines[-1] != ".":
-        return None
+    # Compared as written: the scripts write the number plainly, and a number too long to read is no count.
+    if count != str(len(lines) - 2) or lines[-1:] != ["."]:
+        raise ValueError("the directory or an argument holds a line break")
     return lines[0], lines[1:-1]
 
 

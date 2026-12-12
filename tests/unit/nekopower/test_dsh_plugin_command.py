@@ -201,6 +201,8 @@ async def test_a_command_whose_dsh_ends_while_it_asks_is_not_carried_out(host: H
     b"0\n/work\nremove\ngood\n.", b"2\n/work\nremove\ngood\n\n\n.", b"2\n/work\nremove\ngood",
     # An argument with a line break; one too few; nothing of the kind.
     b"1\n/here\nadd\nx\n.", b"2\n/here\nadd\n.", b"/here\nlist", b"", b"-1\n/here\n.", b"1\n/here\nlist",
+    # A count no shorter than a number Python reads at all, and what is not written plainly.
+    b"9" * 5000 + b"\n/here\n.", b"01\n/here\nlist\n.", b"\xd9\xa1\n/here\nlist\n.",
 ])
 async def test_what_cannot_be_told_apart_is_not_guessed_at(host: Host, body: bytes) -> None:
     variables = await host.start()
@@ -210,6 +212,17 @@ async def test_what_cannot_be_told_apart_is_not_guessed_at(host: Host, body: byt
         )
     # Answered as the script prints it: with why, for the task agent to write the command otherwise.
     assert (answer.status_code, answer.text.split("\n")[0]) == (200, "1") and "line break" in answer.text
+    assert host.asked == []
+
+
+async def test_what_is_no_utf8_is_not_read_as_something_else(host: Host) -> None:
+    variables = await host.start()
+    async with httpx.AsyncClient(trust_env=False) as client:
+        answer = await client.post(
+            variables[PLUGINS_URL_VARIABLE], content=b"2\n/h\xe9re\nadd\nx\n.",
+            headers={"Authorization": f"Bearer {variables[PLUGINS_PASS_VARIABLE]}"},
+        )
+    assert (answer.status_code, answer.text.split("\n")[0]) == (200, "1") and "UTF-8" in answer.text
     assert host.asked == []
 
 
