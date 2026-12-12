@@ -984,7 +984,7 @@ async def _trim_failed_backup(lanlan_name, snapshot, admission_generation, *, de
 
 async def _run_backup_compress(
     lanlan_name: str, snapshot: list, detailed: bool, admission_generation=None,
-    *, initial_trim_done: asyncio.Future | None = None,
+    *, initial_trim_done: asyncio.Future[Exception | None] | None = None,
 ):
     """Keep waiters and release attached to one worker across deferred settlements."""
     task = asyncio.current_task()
@@ -992,14 +992,18 @@ async def _run_backup_compress(
         if initial_trim_done is not None:
             # The submitting /renew or /settle may already hold the settlement
             # lock. Only its original dead-letter prefix can be trimmed here.
+            trim_error = None
             try:
                 await _trim_backup_if_current(lanlan_name, snapshot, admission_generation, dead_letter=True)
             except Exception as exc:
-                # A failed trim must not discard a newer settlement queued during tokenization.
+                trim_error = exc
                 logger.warning(f"[CompressBackup] {lanlan_name} 兜底裁剪失败: {exc}")
-            initial_trim_done.set_result(None)
-            if (_next_queued_summary(task, snapshot) is None
-                    or not _backup_is_current(lanlan_name, admission_generation)):
+            current = _backup_is_current(lanlan_name, admission_generation)
+            has_follow_up = _next_queued_summary(task, snapshot) is not None
+            # A newer prefix takes over the failed trim. Pass errors as values
+            # because the submitting request may already have been cancelled.
+            initial_trim_done.set_result(trim_error if current and not has_follow_up else None)
+            if not current or not has_follow_up:
                 return
         snapshot, detailed, language = _queued_summaries.get(
             task, (snapshot, detailed, get_global_language_full()),
@@ -1227,6 +1231,10 @@ async def _on_compress_done(
         # A release may stop the task before it starts. A newer /process may
         # need a follow-up merge under the settlement lock held by this caller.
         await asyncio.wait((task, trim_done), return_when=asyncio.FIRST_COMPLETED)
+        if deferred and trim_done.done():
+            trim_error = trim_done.result()
+            if trim_error is not None:
+                raise trim_error
         return
     if deferred:
         logger.info(f"[CompressBackup] {lanlan_name} 已登记后台压缩任务")

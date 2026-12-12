@@ -2028,6 +2028,52 @@ async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_dead_letter_trim_fenced_after_settle_retries_at_saved_boundary(
+    deferred_history, tmp_path, monkeypatch,
+):
+    from app.memory_server import review, routes
+    from utils import recent_file
+    from utils.cloudsave_runtime import MaintenanceModeError, ROOT_MODE_MAINTENANCE_READONLY
+
+    name, manager, _ = deferred_history
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    monkeypatch.setattr(review, "maybe_spawn_review", AsyncMock())
+    monkeypatch.setattr(routes.gates, "_touch_activity", MagicMock())
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    monkeypatch.setattr(routes, "_resolve_foreground_memory_language", AsyncMock(return_value="en"))
+    monkeypatch.setattr(routes, "_new_dialog", AsyncMock(return_value="ready"))
+    await manager.update_history(_history(8), name, compress=False)
+    path = tmp_path / "recent.json"
+    generation = recent_file.capture_recent_generation(path)
+    assert await review._record_compress_backup_failure(name, _history(6), generation) == 1
+    manager.compress_history = AsyncMock()
+    request = routes.HistoryRequest(input_history="[]", summary_in_background=True, boundary_id="retry")
+    with monkeypatch.context() as fault:
+        # Admit the boundary write, then fence the trim before its own write.
+        fence = MaintenanceModeError(ROOT_MODE_MAINTENANCE_READONLY, operation="save")
+        writable = MagicMock(side_effect=[None, fence, None, fence])
+        fault.setattr("memory.recent.assert_cloudsave_writable", writable)
+        reply = await asyncio.wait_for(routes.settle_conversation(request, name), 2)
+        assert writable.call_count == 2
+        saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+        assert len(saved) == 8 and saved[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "retry"
+        assert reply == {"status": "pending", "pending_steps": ["summary"]}
+        blocked = await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="retry"), 2)
+        assert blocked.status_code == 503
+        routes._new_dialog.assert_not_awaited()
+        assert routes._pending_hot_summaries[name].boundary_id == "retry"
+
+    assert await asyncio.wait_for(routes.new_dialog(name, wait_summary=True, until="retry"), 2) == "ready"
+    assert name not in routes._pending_hot_summaries
+    assert name not in review.compress_backup_tasks
+    manager.compress_history.assert_not_awaited()
+    assert messages_from_dict(json.loads(path.read_text(encoding="utf-8"))) == saved[-3:]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("arrival", ["release", "commit", "newer", "trim-error", "replaced", "foreground"])
 async def test_dead_letter_trim_allows_release_and_new_settlements(
     deferred_history, tmp_path, monkeypatch, arrival,
