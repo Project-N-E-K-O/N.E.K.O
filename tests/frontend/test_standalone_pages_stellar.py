@@ -5143,6 +5143,27 @@ def test_api_key_home_reports_only_what_is_known(page: Page) -> None:
     _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=free_custom)
     assert pill_now() == {"kind": "idle", "statusKey": "api.ai.status.custom", "action": "api.ai.action.look"}
 
+    # A subscription that has taken over a feature is the same kind of "somewhere else".
+    def with_subscription(**config) -> dict:
+        api = _api_key_page_api(subscriptions=True)
+        api["/api/config/core_api"].update(config)
+        answer = api["/api/config/subscriptions"]
+        plan = answer["plans"][0]["id"]
+        answer["state"]["plans"][plan]["enabled"] = True
+        answer["tiers"]["conversation"] = {"assigned_to": plan, "claimed_by": plan, "effective": plan, "own_setting": False}
+        return api
+
+    subscribed = {"kind": "idle", "statusKey": "api.ai.status.subscription", "action": "api.ai.action.look"}
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=with_subscription())
+    assert pill_now() == subscribed
+    page.click("#ai-state-action")
+    page.wait_for_selector('#ai-main[data-view="plans"]', timeout=5000)
+    # The general key may be empty on purpose then; voice never runs on a subscription, so its key still counts.
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=with_subscription(assistApi="qwen", assistApiKeyQwen=""))
+    assert pill_now() == subscribed
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=with_subscription(api_key="", coreApi="qwen", effectiveCoreApi="qwen", assistApiKeyQwen=""))
+    assert pill_now()["statusKey"] == "api.ai.status.missing"
+
     # With per-feature models switched on, an empty main key can be a complete setup:
     # the page cannot tell, so it does not claim a key is missing.
     _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True, key_missing=True))

@@ -53,6 +53,7 @@
         stSaved: ['api.ai.status.saved', 'Key 已保存，还没测过'],
         stMissing: ['api.ai.status.missing', '还差一把 Key'],
         stCustom: ['api.ai.status.custom', '有功能单独指定了模型'],
+        stSub: ['api.ai.status.subscription', '有功能走的是订阅'],
         stTesting: ['api.ai.status.testing', '正在测试'],
         stOk: ['api.ai.status.ok', '刚测过，连得上'],
         stFailed: ['api.ai.status.failed', '刚测过，没连上'],
@@ -79,6 +80,7 @@
         saySaved: ['api.ai.say.saved', 'Key 存好了，想确认就点测一下'],
         sayMissing: ['api.ai.say.missing', '还差一把 Key，不想填就点免费体验'],
         sayCustom: ['api.ai.say.custom', '有些功能单独指定过模型，去进阶里看看'],
+        saySub: ['api.ai.say.subscription', '有些功能走的是订阅，去订阅套餐里看看'],
         sayTesting: ['api.ai.say.testing', '正在帮你试线路，稍等一下'],
         sayOk: ['api.ai.say.ok', '刚试过，线路是通的'],
         sayFailed: ['api.ai.say.failed', '刚才没连上，去看看 Key 对不对'],
@@ -287,6 +289,11 @@
             // 什么都不用填就能聊（聊天可能指到了别处）：这里判断不了，只说知道的
             return Object.assign(base, { kind: 'idle', statusKind: '', status: 'stCustom', say: 'sayCustom', action: ['actLook', 'secondary', () => show('advanced')] });
         }
+        // 订阅接管了一部分功能时也一样：通用这边没填 Key、或者两边都是免费线路，能不能聊要看订阅，这一屏不知道它好不好。
+        // 语音不走订阅，语音的 Key 空着仍然是缺 Key
+        if (subscriptionOn() && (bothFree || (missing && missing.type === 'assist'))) {
+            return Object.assign(base, { kind: 'idle', statusKind: '', status: 'stSub', say: 'saySub', action: ['actLook', 'secondary', () => show('plans')] });
+        }
         if (missing) {
             return Object.assign(base, {
                 kind: 'wait', statusKind: 'warn', status: 'stMissing', say: 'sayMissing', missing: true,
@@ -301,8 +308,9 @@
             return Object.assign(base, { kind: 'error', statusKind: 'error', status: 'stFailed', say: 'sayFailed', action: ['actLook', 'secondary', () => openKey('own')] });
         }
         if (lights.every((status) => status === 'connected')) {
-            // 测的只是大字里写的那两家。有功能单独指定了模型时，那几处没测过：圆记号不点亮，她也不说都通了
-            const whole = saved.custom ? { kind: 'idle', say: 'sayCustom' } : { kind: 'ok', icon: 'check', say: 'sayOk' };
+            // 测的只是大字里写的那两家。有功能单独指定了模型、或者走的是订阅时，那几处没测过：圆记号不点亮，她也不说都通了
+            const untested = saved.custom ? 'sayCustom' : (subscriptionOn() ? 'saySub' : '');
+            const whole = untested ? { kind: 'idle', say: untested } : { kind: 'ok', icon: 'check', say: 'sayOk' };
             return Object.assign(base, { statusKind: 'ok', status: 'stOk', action: ['actTest', 'secondary', runTest] }, whole);
         }
         if (bothFree) {
