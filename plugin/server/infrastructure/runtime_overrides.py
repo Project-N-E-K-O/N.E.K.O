@@ -3,6 +3,7 @@
 Backed by :class:`HostStateStore` (``plugin_host_state.json``) under
 ``plugins.<plugin_id>.runtime.{enabled, auto_start}``.
 
+Noncanonical copies use a source-specific key in place of the runtime ID.
 Only entries the user actually toggled are stored as non-null fields; untouched
 plugins inherit their manifest defaults. Legacy boolean representations remain
 accepted by the public API and represent an ``enabled`` override only.
@@ -15,6 +16,7 @@ to ``None`` (manifest defaults) while writes fail closed with
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from plugin.logging_config import get_logger
@@ -26,11 +28,24 @@ from plugin.server.infrastructure.host_state_store import (
     make_default_plugin_entry,
     make_default_runtime_entry,
 )
+from utils.plugin_host_state import compute_exec_root_scope
 
 logger = get_logger("server.infrastructure.runtime_overrides")
 
 _cache_lock = threading.Lock()
 RuntimeOverride = bool | dict[str, bool]
+
+
+def runtime_override_key(declared_id: str, manifest: Path) -> str:
+    """Bind a noncanonical copy's toggles to its source, never its transient suffix.
+
+    Canonical installs (including generation switches and user overrides of
+    builtins) keep their existing key. A colon cannot occur in a plugin ID.
+    Only the preferences use this key, never permissions or approval gates.
+    """
+    if manifest.parent.name == declared_id:
+        return declared_id
+    return f"{declared_id}:source:{compute_exec_root_scope(manifest.parent)}"
 
 
 class RuntimeOverridePersistenceError(OSError):

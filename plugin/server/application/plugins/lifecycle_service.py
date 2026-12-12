@@ -609,7 +609,16 @@ def _remaining_step_budget(deadline: float | None) -> float | None:
     (CodeRabbit).
     """
     return None if deadline is None else deadline - time_module.monotonic()
+
+
 plugin_registry_service = PluginRegistryService()
+
+
+def _preference_key(plugin_id: str, meta: Mapping[str, object] | None) -> str:
+    key = (meta or {}).get("runtime_override_key")
+    return key if isinstance(key, str) and key else plugin_id
+
+
 def _persist_user_runtime_intent(
     plugin_id: str,
     enabled: bool,
@@ -625,7 +634,10 @@ def _persist_user_runtime_intent(
         return False
     try:
         auto_start = enabled if PLUGIN_SYNC_AUTO_START_ON_TOGGLE else None
-        if previous_plugin_ids:
+        key = _preference_key(plugin_id, _get_plugin_meta_sync(plugin_id))
+        # An alias can now belong to another manifest. Only the legacy
+        # ID-based path should migrate (and clear) old keys.
+        if previous_plugin_ids and key == plugin_id:
             migrate_runtime_override(
                 previous_plugin_ids,
                 plugin_id,
@@ -634,7 +646,7 @@ def _persist_user_runtime_intent(
             )
         else:
             set_runtime_override(
-                plugin_id,
+                key,
                 enabled,
                 auto_start=auto_start,
             )
@@ -1557,15 +1569,16 @@ class PluginLifecycleService:
                     )
             if startup_timeout_value is not None:
                 _active_startup_timeouts[original_plugin_id] = startup_timeout_value
+            preference_key = _preference_key(current_plugin_id, registered_meta)
             enabled_override = await asyncio.to_thread(
                 get_runtime_override,
-                current_plugin_id,
+                preference_key,
             )
             if enabled_override is not None:
                 enabled_value = enabled_override
             auto_start_override = await asyncio.to_thread(
                 get_runtime_auto_start_override,
-                current_plugin_id,
+                preference_key,
             )
             if auto_start_override is not None:
                 auto_start_value = auto_start_override
@@ -2514,9 +2527,10 @@ class PluginLifecycleService:
                 plugin_id=plugin_id,
                 error_type="PluginNotFound",
             )
+        preference_key = _preference_key(plugin_id, meta)
         restore_enabled = auto_start and (
             meta.get("runtime_enabled") is False
-            or await asyncio.to_thread(get_runtime_override, plugin_id) is False
+            or await asyncio.to_thread(get_runtime_override, preference_key) is False
         )
         try:
             was_pending = auto_start and not await asyncio.to_thread(
@@ -2538,15 +2552,15 @@ class PluginLifecycleService:
         # The pending approval is the gate that keeps unapproved code from
         # running at launch, so it is lifted only after the preference is
         # durable. Every failure below therefore leaves the gate in place.
-        previous_override = await asyncio.to_thread(get_runtime_override_entry, plugin_id)
+        previous_override = await asyncio.to_thread(get_runtime_override_entry, preference_key)
         try:
             if restore_enabled:
                 await asyncio.to_thread(
-                    set_runtime_override, plugin_id, True, auto_start=True
+                    set_runtime_override, preference_key, True, auto_start=True
                 )
             else:
                 await asyncio.to_thread(
-                    set_runtime_auto_start_override, plugin_id, auto_start
+                    set_runtime_auto_start_override, preference_key, auto_start
                 )
         except RuntimeOverridePersistenceError as exc:
             raise ServerDomainError(
@@ -2564,11 +2578,11 @@ class PluginLifecycleService:
         if was_pending and not await asyncio.to_thread(clear_autostart_pending, plugin_id):
             # Undo the preference so the failed request changes nothing. If the
             # undo fails too, the plugin is still pending and cannot autostart.
-            written_override = await asyncio.to_thread(get_runtime_override_entry, plugin_id)
+            written_override = await asyncio.to_thread(get_runtime_override_entry, preference_key)
             try:
                 rolled_back = await asyncio.to_thread(
                     restore_runtime_override,
-                    plugin_id,
+                    preference_key,
                     previous_override,
                     expected_current=written_override,
                 )

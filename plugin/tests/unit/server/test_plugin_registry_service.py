@@ -738,6 +738,75 @@ async def test_refresh_plugin_marks_missing_simple_plugin_dependency_failed(
 
 
 @pytest.mark.asyncio
+async def test_runtime_settings_follow_a_conflicting_source_after_renumbering(monkeypatch, tmp_path):
+    from plugin.server.application.plugins import lifecycle_service
+
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo")
+    copy_dir = root / "demo_copy"
+    shutil.copytree(primary.parent, copy_dir)
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    monkeypatch.setattr(lifecycle_service, "PLUGIN_SYNC_AUTO_START_ON_TOGGLE", True)
+    registry = module.PluginRegistryService()
+    lifecycle = lifecycle_service.PluginLifecycleService()
+
+    async def rebuild():
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        runtime_overrides.reset_cache_for_testing()
+        assert (await registry.refresh_registry())["failed"] == []
+
+    def prefs():
+        with module.state.acquire_plugins_read_lock():
+            return {
+                Path(meta["config_path"]).parent.name: (meta["runtime_enabled"], meta["runtime_auto_start"])
+                for meta in module.state.plugins.values()
+            }
+
+    await rebuild()
+    assert prefs() == {"demo": (True, True), "demo_copy": (True, True)}
+    await lifecycle.set_plugin_auto_start("demo_1", False)
+    await registry.refresh_plugin("demo_1")
+    assert prefs() == {"demo": (True, True), "demo_copy": (True, False)}
+    lifecycle_service._persist_user_runtime_intent("demo_1", False)
+    await registry.refresh_registry()
+    assert prefs() == {"demo": (True, True), "demo_copy": (False, False)}
+    # A third copy takes the old suffix after a cold start.
+    shutil.copytree(primary.parent, root / "demo_b")
+    await rebuild()
+    assert prefs() == {"demo": (True, True), "demo_b": (True, True), "demo_copy": (False, False)}
+    # A failed approval must restore only the source-specific preferences.
+    with monkeypatch.context() as patch:
+        patch.setattr(lifecycle_service, "is_autostart_approved", lambda key, **kw: key != "demo_2")
+        patch.setattr(lifecycle_service, "clear_autostart_pending", lambda key: False)
+        with pytest.raises(module.ServerDomainError) as error:
+            await lifecycle.set_plugin_auto_start("demo_2", True)
+        assert error.value.code == "PLUGIN_AUTOSTART_APPROVAL_PERSIST_FAILED"
+    await rebuild()
+    assert prefs() == {"demo": (True, True), "demo_b": (True, True), "demo_copy": (False, False)}
+    await lifecycle.set_plugin_auto_start("demo_2", True)
+    await lifecycle.set_plugin_auto_start("demo", False)
+    await rebuild()
+    assert prefs() == {"demo": (True, False), "demo_b": (True, True), "demo_copy": (True, True)}
+    # After removing the original the first copy now runs under the base ID.
+    shutil.rmtree(primary.parent)
+    await rebuild()
+    assert prefs() == {"demo_b": (True, True), "demo_copy": (True, True)}
+
+
+def test_runtime_preference_keys_preserve_canonical_install_identity(tmp_path):
+    key = runtime_overrides.runtime_override_key
+    assert key("demo", tmp_path / "builtin" / "demo" / "plugin.toml") == "demo"
+    assert key("demo", tmp_path / ".g" / "1234abcd" / "demo" / "plugin.toml") == "demo"
+    alias = key("demo", tmp_path / "demo_1" / "plugin.toml")
+    assert alias not in {"demo", "demo_1"}
+    assert str(tmp_path) not in alias
+    assert alias != key("different", tmp_path / "demo_1" / "plugin.toml")
+
+
+@pytest.mark.asyncio
 async def test_refresh_registry_registers_duplicate_declared_plugin_ids_with_runtime_suffix(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

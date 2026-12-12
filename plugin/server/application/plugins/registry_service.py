@@ -90,6 +90,7 @@ _MANAGED_META_KEYS = {
     "config_path",
     "entry_point",
     "runtime_enabled",
+    "runtime_override_key",
     "runtime_auto_start",
     "runtime_activation",
     "runtime_idle_freeze_seconds",
@@ -752,6 +753,9 @@ def _project_discovery_record_sync(
         set(),
         logger,
         materialize_runtime_config=False,
+        # Workbench directories may have arbitrary names, but their IDs
+        # cannot be renamed to admit a duplicate.
+        allow_conflict_rename=False,
         read_cache=read_cache,
     )
     if ctx is None or ctx.pid != source.plugin_id:
@@ -978,6 +982,7 @@ def _build_discovery_payload(
     payload["config_path"] = str(ctx.toml_path)
     payload["entry_point"] = ctx.entry
     payload["runtime_enabled"] = bool(ctx.enabled)
+    payload["runtime_override_key"] = ctx.runtime_override_key
     payload["runtime_auto_start"] = bool(ctx.auto_start)
     payload["runtime_activation"] = str(getattr(ctx, "activation", "always") or "always")
     payload["runtime_idle_freeze_seconds"] = getattr(ctx, "idle_freeze_seconds", None)

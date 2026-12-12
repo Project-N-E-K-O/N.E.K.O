@@ -61,6 +61,7 @@ from plugin.server.infrastructure.config_resolver import read_plugin_config_from
 from plugin.server.infrastructure.runtime_overrides import (
     get_runtime_auto_start_override,
     get_runtime_override,
+    runtime_override_key,
 )
 from plugin.core.state import state
 from plugin.core.entry_points import normalize_plugin_entry_point
@@ -126,6 +127,7 @@ class PluginContext:
     runtime_timeout: Optional[float] = None
     python_requirements: List[str] = field(default_factory=list)
     python_requirement_paths: List[Path] = field(default_factory=list)
+    runtime_override_key: str = ""
 
 
 def _extract_plugin_ui_config(conf: Dict[str, Any], *, plugin_id: str, logger: Any) -> Optional[Dict[str, Any]]:
@@ -1466,6 +1468,7 @@ def _parse_single_plugin_config(
     *,
     apply_user_overlays: bool = True,
     materialize_runtime_config: bool = True,
+    allow_conflict_rename: bool = True,
     read_cache: PathResolutionCache | None = None,
 ) -> Optional[PluginContext]:
     """
@@ -1590,10 +1593,12 @@ def _parse_single_plugin_config(
             if 0 < t_float <= 300.0:
                 runtime_timeout_val = t_float
 
-    # Apply plugin_runtime_overrides.json user enablement written by plugin-manager
-    # disable/enable buttons, with precedence manifest -> profile overlay ->
-    # user override, the final authority.
-    override = get_runtime_override(str(pid)) if apply_user_overlays else None
+    # Resolve before building previews or checking dependencies: duplicate
+    # manifests can have different settings even before a runtime ID is picked.
+    preference_key = str(pid)
+    if apply_user_overlays and allow_conflict_rename:
+        preference_key = runtime_override_key(str(pid), toml_path)
+    override = get_runtime_override(preference_key) if apply_user_overlays else None
     if override is not None and override != enabled_val:
         logger.debug(
             "Plugin {} runtime_enabled overridden by user preference: {} -> {}",
@@ -1604,7 +1609,7 @@ def _parse_single_plugin_config(
         enabled_val = override
 
     auto_start_override = (
-        get_runtime_auto_start_override(str(pid)) if apply_user_overlays else None
+        get_runtime_auto_start_override(preference_key) if apply_user_overlays else None
     )
     if auto_start_override is not None and auto_start_override != auto_start_val:
         logger.debug(
@@ -1658,6 +1663,7 @@ def _parse_single_plugin_config(
         runtime_timeout=runtime_timeout_val,
         python_requirements=python_requirements,
         python_requirement_paths=python_requirement_paths,
+        runtime_override_key=preference_key,
     )
 
 
@@ -1907,6 +1913,7 @@ def _load_disabled_plugin(
         with state.acquire_plugins_write_lock():
             meta = state.plugins.get(resolved_id)
             if isinstance(meta, dict):
+                meta["runtime_override_key"] = ctx.runtime_override_key
                 meta["runtime_enabled"] = False
                 meta["runtime_auto_start"] = False
                 meta["entries_preview"] = entries_preview
@@ -1993,6 +2000,7 @@ def _register_failed_plugin(
     with state.acquire_plugins_write_lock():
         meta = state.plugins.get(resolved_id)
         if isinstance(meta, dict):
+            meta["runtime_override_key"] = ctx.runtime_override_key
             meta["runtime_enabled"] = bool(ctx.enabled)
             meta["runtime_auto_start"] = bool(ctx.auto_start)
             meta["runtime_load_state"] = "failed"
@@ -2167,6 +2175,7 @@ def _load_adapter_plugin(
     with state.acquire_plugins_write_lock():
         meta = state.plugins.get(resolved_id)
         if isinstance(meta, dict):
+            meta["runtime_override_key"] = ctx.runtime_override_key
             meta["runtime_enabled"] = ctx.enabled
             meta["runtime_auto_start"] = ctx.auto_start
             # type is authoritative; plugin_type is a compatibility mirror only.
@@ -2636,6 +2645,7 @@ def load_plugins_from_roots(
             with state.acquire_plugins_write_lock():
                 meta = state.plugins.get(resolved_id)
                 if isinstance(meta, dict):
+                    meta["runtime_override_key"] = ctx.runtime_override_key
                     meta["runtime_enabled"] = True
                     meta["runtime_auto_start"] = bool(auto_start_val)
                     state.plugins[resolved_id] = meta
