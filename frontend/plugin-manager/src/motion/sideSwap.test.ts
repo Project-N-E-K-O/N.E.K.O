@@ -40,4 +40,15 @@ describe('the side swap of a tab’s page', () => {
     theme('0.9s')
     expect(sideSwapMotion(false, -1).frames[0]).toMatchObject({ transform: 'translate3d(-12px, 0, 0)' })
   })
+
+  it('omits transform when entering with zero direction (no lateral travel)', () => {
+    theme('360ms')
+    const zero = sideSwapMotion(false, 0)
+    expect(zero).toEqual({
+      frames: [{ opacity: 0.35 }, { opacity: 1 }],
+      timing: { duration: 360, easing: 'cubic-bezier(0, 0, .2, 1)' },
+    })
+    expect(zero.frames.some((frame) => 'transform' in frame)).toBe(false)
+    expect(sideSwapMotion(false, Number.NaN).frames.some((frame) => 'transform' in frame)).toBe(false)
+  })
 })
