@@ -20,7 +20,7 @@ from memory import recent as recent_module
 from memory.recent import CompressedRecentHistoryManager, RecentHistoryPendingError
 from tests.fake_clock import patch_module_clock
 from utils import recent_file
-from utils.llm_client import HumanMessage, messages_from_dict, messages_to_dict
+from utils.llm_client import HumanMessage, SystemMessage, messages_from_dict, messages_to_dict
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 _BOUNDARY = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
@@ -273,6 +273,17 @@ async def test_rename_release_preserves_unreadable_history_and_batch(recent, mon
     assert (await _release("broken")).status_code == 503
     assert recent.read_bytes() == b"[broken"
     assert [m.content for m in recent_file.get_recent_pending(recent)] == ["tail"]
+
+
+@pytest.mark.parametrize("with_memo", [False, True])
+async def test_rename_does_not_wait_for_a_dialogue_that_never_existed(recent, monkeypatch, with_memo):
+    history = [SystemMessage("memo")] if with_memo else []
+    recent_file.write_recent_payload(recent, messages_to_dict(history))
+    await _queue_settlement(monkeypatch, [])
+
+    assert (await _release("no-dialogue")).status_code == 200
+    assert not recent_file.get_recent_pending(recent).replaces_boundary
+    assert json.loads(recent.read_text(encoding="utf-8")) == messages_to_dict(history)
 
 
 async def test_rename_release_cannot_acknowledge_a_boundary_without_its_disk_dialogue(recent, monkeypatch):

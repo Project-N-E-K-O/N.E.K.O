@@ -1937,7 +1937,12 @@ class CompressedRecentHistoryManager:
             pending.extend(new_messages)
             if boundary_id:
                 stamped = _stamp_summary_boundary(pending, boundary_id)
-                pending.disk_boundary_id = None if stamped else boundary_id
+                # Don't queue a marker for a dialogue that never existed. A
+                # failed read is different: the disk may still hold the turn.
+                needs_disk_stamp = not stamped and (
+                    status == RECENT_READ_UNREADABLE or any(map(is_summary_boundary_dialogue, history))
+                )
+                pending.disk_boundary_id = boundary_id if needs_disk_stamp else None
             if status == RECENT_READ_UNREADABLE:
                 # Unreadable disk content is not empty. Writing here would replace
                 # all unreadable history with this new batch (exactly how pre-refactor `except Exception: return []`
