@@ -27,7 +27,12 @@
     }
     function sync(state) {
         if (!state || !state.container) return;
-        global.NekoCatArtInput?.setEdgeAttached?.(state.button, state.phase === 'peeking');
+        const screenEdge = state.mode === 'drag-edge' || state.mode === 'live2d-edge-peek';
+        global.NekoCatArtInput?.setScreenEdgeAttached?.(state.button, screenEdge && state.phase === 'peeking');
+        if (state.locked && isWindowCat(state)) {
+            state.locked = false;
+            clearFade(state);
+        }
         state.container.classList.toggle('is-cat1-edge-peek-active', state.phase !== 'idle');
         state.container.classList.toggle('is-cat1-edge-peek-locked', state.locked === true);
         state.container.toggleAttribute('data-edge-peek-locked', state.locked === true);
@@ -59,6 +64,18 @@
         }
     }
     function cancel(button, options) { return clear(button, options); }
+    function releaseCat(button) {
+        const state = states.get(button);
+        if (state?.phase !== 'peeking') return false;
+        if (state.mode === 'drag-edge') {
+            if (typeof global._clearNekoIdleCat1EdgePeek === 'function') global._clearNekoIdleCat1EdgePeek(button);
+            else button.classList.remove(`is-cat1-edge-peek-${state.edge}`);
+        }
+        state.releaseAnchor?.();
+        global.NekoDesktopWindowInteractions?.releaseCat?.(button);
+        clear(button);
+        return true;
+    }
     function find(button) {
         pruneDetached();
         const exact = states.get(key(button));
@@ -88,7 +105,13 @@
             return !!(manager && (manager.isLocked === true || (manager.interaction && manager.interaction.isLocked === true)));
         });
     }
+    function isWindowCat(state) {
+        return (state?.mode === 'desktop-window' || state?.mode === 'top-edge')
+            && state.container?.getAttribute?.('data-neko-goodbye-idle-appearance') === 'cat';
+    }
+    function isCatOnWindowEdge(target) { return isWindowCat(find(target)); }
     function shouldBlockReturnBallDrag(button, container) {
+        if (isCatOnWindowEdge(button || container)) return false;
         if (global.NekoCatArtInput?.canRedragDuringEdgeEntry?.(container || button)) return false;
         if (isModelEdgePeekLocked()) return true;
         if (button && isLocked(button)) return true;
@@ -169,6 +192,6 @@
         global.document.addEventListener('mousedown', onPointerDown, true);
         global.document.addEventListener('touchstart', onPointerDown, { capture: true, passive: false });
     }
-    global.NekoEdgePeekController = Object.freeze({ begin, setPhase, applyLock, isActive, isLocked, isAnyLocked, isModelInputLocked, shouldBlockReturnBallDrag, getActiveMode, getActiveEdge, getDiagnostics, record: trace, cancel, clear });
+    global.NekoEdgePeekController = Object.freeze({ begin, setPhase, applyLock, isActive, isLocked, isAnyLocked, isModelInputLocked, isCatOnWindowEdge, shouldBlockReturnBallDrag, getActiveMode, getActiveEdge, getDiagnostics, record: trace, cancel, clear, releaseCat });
     global.addEventListener('neko-edge-peek-lock-changed', onLockChanged);
 })(typeof window !== 'undefined' ? window : null);

@@ -904,106 +904,27 @@ body.neko-game-active [id$="-lock-icon"] {
     cursor: grabbing;
 }
 
-@property --neko-cat-hover-angle {
-    syntax: "<angle>";
-    inherits: true;
-    initial-value: 0deg;
+.neko-cat-edge-lift {
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
 }
 
-.neko-cat-hover-cue {
-    --neko-cat-hover-ring: var(--nk-primary, #7bd6f4);
-    position: fixed;
-    left: clamp(20px, var(--neko-cat-hover-x), calc(100% - 20px));
-    top: clamp(20px, var(--neko-cat-hover-y), calc(100% - 20px));
-    width: 32px;
-    height: 32px;
-    translate: -50% -50%;
-    z-index: 100000;
-    border-radius: 50%;
-    color: #fff2f9;
-    background: #263149;
-    box-shadow: 0 2px 7px #141a2b60, 0 0 0 1px #ffffff38;
+.neko-idle-return-button-container[data-neko-cat-lifting] > .neko-cat-edge-lift {
+    z-index: 4;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] > .neko-idle-return-btn {
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--neko-cat-hover-fade) ease-out, --neko-cat-hover-angle 100ms linear;
 }
 
-.neko-cat-hover-cue[data-visible] {
-    opacity: 1;
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-idle-return-art {
+    transition-property: opacity, filter !important;
 }
 
-.neko-cat-hover-cue[data-visible]:not([data-ready]) {
-    animation: neko-cat-hover-emerge 180ms cubic-bezier(0.42, 0.12, 0.34, 1) both;
-}
-
-.neko-cat-hover-cue::before,
-.neko-cat-hover-cue::after {
-    content: "";
-    position: absolute;
-}
-
-.neko-cat-hover-cue::before {
-    inset: 3px;
-    border-radius: inherit;
-    background: conic-gradient(var(--neko-cat-hover-ring) var(--neko-cat-hover-angle), #ffffff40 0deg);
-    mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
-}
-
-.neko-cat-hover-cue::after {
-    inset: 8px;
-    background: currentColor;
-    mask: var(--nk-paw-mask, url("/static/icons/paw_ui.png")) center / contain no-repeat;
-}
-
-.neko-cat-hover-cue[data-ready] {
-    --neko-cat-hover-ring: #fff;
-    color: #263149;
-    background: var(--nk-lit, linear-gradient(90deg, #7bd6f4, #f0c8e4));
-    animation: neko-cat-hover-pop 260ms ease-out both,
-        neko-cat-hover-fade var(--neko-cat-hover-hold) linear both;
-}
-
-.neko-cat-hover-cue[data-ready]::before {
-    --neko-cat-hover-angle: 360deg;
-}
-
-@keyframes neko-cat-hover-emerge {
-    from {
-        transform: translate(var(--neko-cat-hover-from-x, 0px), var(--neko-cat-hover-from-y, 0px)) scale(0.45);
-    }
-
-    to {
-        transform: none;
-    }
-}
-
-@keyframes neko-cat-hover-pop {
-    0% { scale: 0.94; }
-    48% { scale: 1.12; }
-    100% { scale: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .neko-cat-hover-cue {
-        transition: none;
-    }
-
-    .neko-cat-hover-cue[data-visible]:not([data-ready]) {
-        animation: none;
-    }
-
-    .neko-cat-hover-cue:not([data-ready])::before {
-        --neko-cat-hover-angle: 0deg;
-    }
-
-    .neko-cat-hover-cue[data-ready] {
-        animation: neko-cat-hover-fade var(--neko-cat-hover-hold) linear both;
-    }
-}
-
-@keyframes neko-cat-hover-fade {
-    0%, 90% { opacity: 1; }
-    100% { opacity: 0; }
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-cat-art-frame path {
+    pointer-events: none;
 }
 
 .neko-idle-return-art[data-neko-cat-frame-rendered] {
@@ -1325,6 +1246,7 @@ body.neko-game-active [id$="-lock-icon"] {
 .neko-idle-return-btn[data-neko-idle-tier="none"] .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-drag-action-pending .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-drag-action .neko-idle-thought-bubble,
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-walking .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-desktop-window-top-edge-walking .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-desktop-window-edge-peek-walking .neko-idle-thought-bubble,

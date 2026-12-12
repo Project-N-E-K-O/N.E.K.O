@@ -4,13 +4,7 @@
     const overlays = new WeakMap();
     const svgNamespace = 'http://www.w3.org/2000/svg';
     const hoverDelayMs = 500;
-    const hoverHoldMs = 2000;
     const edgeEntryGraceMs = 2000;
-    const cueRevealMs = 180;
-    const cueLingerMs = 420;
-    const cueFadeMs = 140;
-    const cueProgressAngle = '--neko-cat-hover-angle';
-    const cueVisible = 'data-visible';
     const maxHoverDrift = 6;
     const maxSampleGapMs = 250;
     const hoverRequired = 'data-neko-cat-hover-required';
@@ -20,75 +14,13 @@
     let hover = null;
     let previousPointer = null;
 
-    function startHover(layer, x, y, now) {
-        const cue = document.createElement('div');
-        cue.className = 'neko-cat-hover-cue';
-        cue.setAttribute('aria-hidden', 'true');
-        // Anchor to the cat so a new hover attempt keeps the cue in the same place.
-        const bounds = layer.getBoundingClientRect();
-        const left = bounds.left - 22;
-        const right = bounds.right + 22;
-        const cueX = left >= 20 ? left : right;
-        const cueY = bounds.top + bounds.height * 0.3;
-        cue.style.setProperty('--neko-cat-hover-x', `${cueX}px`);
-        cue.style.setProperty('--neko-cat-hover-y', `${cueY}px`);
-        cue.style.setProperty('--neko-cat-hover-hold', `${hoverHoldMs}ms`);
-        cue.style.setProperty('--neko-cat-hover-fade', `${cueFadeMs}ms`);
-        document.body.appendChild(cue);
-        hover = { layer, x, y, since: now, cue };
-    }
-
-    function revealCue(layer, cue) {
-        const bounds = cue.getBoundingClientRect();
-        const centerX = bounds.left + bounds.width / 2;
-        const centerY = bounds.top + bounds.height / 2;
-        const raster = pixelRaster(layer);
-        if (raster) {
-            const { left, top, width, height, rgba } = raster;
-            let nearest = Infinity;
-            let originX = centerX;
-            let originY = centerY;
-            // Start on the painted silhouette, including when the cat is clipped at an edge.
-            for (let row = 0; row < height; row++) {
-                const y = top + row + 0.5;
-                for (let column = 0; column < width; column++) {
-                    if (!rgba[(row * width + column) * 4 + 3]) continue;
-                    const x = left + column + 0.5;
-                    const distance = (x - centerX) ** 2 + (y - centerY) ** 2;
-                    if (distance >= nearest) continue;
-                    nearest = distance;
-                    originX = x;
-                    originY = y;
-                }
-            }
-            cue.style.setProperty('--neko-cat-hover-from-x', `${originX - centerX}px`);
-            cue.style.setProperty('--neko-cat-hover-from-y', `${originY - centerY}px`);
-        }
-        cue.setAttribute(cueVisible, '');
-    }
-
-    function pauseHover(now) {
-        if (!hover || hover.leftAt !== undefined) return;
-        hover.leftAt = now;
-        hover.cue.style.removeProperty(cueProgressAngle);
-    }
-
-    function fadePausedCue(now) {
-        if (hover?.leftAt === undefined || now - hover.leftAt < cueLingerMs) return;
-        if (hover.cue.hasAttribute(cueVisible)) {
-            hover.cue.removeAttribute(cueVisible);
-            hover.fadeStartedAt = now;
-        } else if (hover.fadeStartedAt === undefined || now - hover.fadeStartedAt >= cueFadeMs) {
-            endHover();
-        }
-    }
-
     function endHover() {
         if (!hover) return;
-        const { layer, cue, edgeEntryTimer } = hover;
+        const { layer, edgeEntryTimer, sampleTimer } = hover;
         hover = null;
         clearTimeout(edgeEntryTimer);
-        cue?.remove();
+        clearTimeout(sampleTimer);
+        overlays.get(layer)?.reach?.retreat();
         layer.removeAttribute(edgeEntryReady);
         if (layer.hasAttribute(hoverReady)) {
             layer.removeAttribute(hoverReady);
@@ -97,10 +29,75 @@
     }
 
     function allowsPointerInput(target) {
-        if (target?.closest?.('.neko-idle-thought-bubble')) return true;
         const layer = target?.closest?.('[data-neko-goodbye-idle-appearance="cat"]')
             ?.querySelector('.neko-idle-return-hit-area');
+        if (overlays.get(layer)?.cancelLift) return false;
+        if (target?.closest?.('.neko-idle-thought-bubble')) return true;
         return !layer?.hasAttribute(hoverRequired) || layer.hasAttribute(hoverReady);
+    }
+
+    function isLifting(button) {
+        const layer = button?.querySelector?.('.neko-idle-return-hit-area');
+        return !!overlays.get(layer)?.cancelLift;
+    }
+
+    function cancelLift(overlay) {
+        const cancel = overlay.cancelLift;
+        const reach = overlay.reach;
+        overlay.cancelLift = null;
+        overlay.reach = null;
+        reach?.stop();
+        cancel?.();
+    }
+
+    function reachCat(layer) {
+        const overlay = overlays.get(layer);
+        if (overlay.reach) return overlay.reach;
+        const lift = window.NekoCatEdgeLift;
+        if (!lift) return;
+        const raster = pixelRaster(layer);
+        const button = layer.parentElement;
+        const container = button.parentElement;
+        const controller = window.NekoEdgePeekController;
+        const edge = controller?.getActiveEdge(button);
+        if (!raster || !edge) return;
+        const { frame } = raster;
+        const reach = lift.play({
+            container, raster, edge, reachMs: hoverDelayMs, mode: controller.getActiveMode(button),
+        }, (grip, crown) => {
+            overlay.cancelLift = null;
+            if (controller.releaseCat(button)) {
+                window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
+                    detail: { container, reason: 'return-ball-edge-pull' },
+                }));
+                for (const live of overlay.frames.values()) syncPlacement(live);
+                const liveFrame = frame.svg.isConnected ? frame : overlay.frames.values().next().value;
+                const bounds = container.getBoundingClientRect();
+                let gripX = bounds.left + bounds.width / 2;
+                let gripY = bounds.top + bounds.height * 0.22;
+                if (liveFrame?.svg.isConnected) {
+                    const [a, b, c, d, x, y] = measureFrame(liveFrame);
+                    const crownX = crown.x * liveFrame.canvas.width / frame.canvas.width;
+                    const crownY = crown.y * liveFrame.canvas.height / frame.canvas.height;
+                    gripX = x + a * crownX + c * crownY;
+                    gripY = y + b * crownX + d * crownY;
+                }
+                Object.assign(container.style, {
+                    left: `${bounds.left + grip.x - gripX}px`,
+                    top: `${bounds.top + grip.y - gripY}px`,
+                    right: '', bottom: '', transform: 'none',
+                });
+            }
+            changed();
+        }, () => {
+            if (overlay.reach === reach) overlay.reach = null;
+            if (overlay.cancelLift === reach.stop) {
+                overlay.cancelLift = null;
+                changed();
+            }
+        });
+        overlay.reach = reach;
+        return reach;
     }
 
     function isCatDragActive(layer) {
@@ -130,10 +127,11 @@
                 === layer.closest('.neko-idle-return-button-container');
     }
 
-    function setEdgeAttached(button, attached) {
+    function setScreenEdgeAttached(button, attached) {
         const layer = button.querySelector('.neko-idle-return-hit-area');
         const overlay = overlays.get(layer);
         if (!overlay?.dwellSupported || layer.hasAttribute(hoverRequired) === attached) return;
+        if (!attached) cancelLift(overlay);
         layer.toggleAttribute(hoverRequired, attached);
         if (hover?.layer === layer) endHover();
         overlay.edgeEntryPending = attached;
@@ -156,18 +154,11 @@
 
         const covered = point.overChatWindow || point.overCoveringAppWindow;
         if (hover?.readyUntil) {
-            const { layer, cue, readyUntil } = hover;
+            const { layer, readyUntil } = hover;
             if (layer.isConnected) {
                 // A press that began on the cat keeps ownership until its drag ends.
-                if (!covered && (point.nativeInputCaptureActive || isCatDragActive(layer))) {
-                    cue?.remove();
-                    return;
-                }
-                const overArt = !covered && containsPaintedPixel(layer, point);
-                const stayedOverArt = !hover.edgeEntry && hover.overArt && overArt;
-                hover.overArt = overArt;
-                if (now < readyUntil || stayedOverArt) {
-                    if (covered) cue?.remove();
+                if (!covered && (point.nativeInputCaptureActive || isCatDragActive(layer))) return;
+                if (now < readyUntil) {
                     // App windows keep priority without consuming the cat's remaining grace period.
                     const acceptsInput = !covered;
                     if (layer.hasAttribute(hoverReady) !== acceptsInput) {
@@ -183,41 +174,41 @@
             endHover();
             return;
         }
-        fadePausedCue(now);
-        if (interrupted) pauseHover(now);
+        if (interrupted) endHover();
 
         const layer = hover && containsPaintedPixel(hover.layer, point)
             ? hover.layer
             : [...document.querySelectorAll(`.neko-idle-return-hit-area[${hoverRequired}]`)]
-                .find(candidate => candidate !== hover?.layer && containsPaintedPixel(candidate, point));
+                .find(candidate => candidate !== hover?.layer && !overlays.get(candidate)?.cancelLift
+                    && containsPaintedPixel(candidate, point));
         if (!layer) {
-            pauseHover(now);
+            endHover();
             return;
         }
+        let restart = false;
         if (layer !== hover?.layer) {
             endHover();
             // A roaming cat can pass under an idle mouse without arming itself.
-            if (moved) startHover(layer, x, y, now);
-            return;
+            if (!moved) return;
+            hover = { layer, x, y, since: now };
+            restart = true;
+        } else if (Math.hypot(x - hover.x, y - hover.y) > maxHoverDrift) {
+            Object.assign(hover, { x, y, since: now });
+            restart = true;
         }
-        if (hover.leftAt !== undefined && !moved) return;
-        if (hover.leftAt !== undefined || Math.hypot(x - hover.x, y - hover.y) > maxHoverDrift) {
-            Object.assign(hover, { x, y, since: now, leftAt: undefined, fadeStartedAt: undefined });
-            hover.cue.style.removeProperty(cueProgressAngle);
-            return;
-        }
-        const elapsed = now - hover.since;
-        if (elapsed >= hoverDelayMs) {
-            hover.readyUntil = now + hoverHoldMs;
-            hover.overArt = true;
-            layer.setAttribute(hoverReady, '');
-            hover.cue.setAttribute('data-ready', '');
+        const reach = reachCat(layer);
+        if (restart) reach?.resume();
+        const entry = hover;
+        clearTimeout(entry.sampleTimer);
+        entry.sampleTimer = setTimeout(() => {
+            if (hover === entry) endHover();
+        }, maxSampleGapMs);
+        if (now - entry.since >= hoverDelayMs && reach?.grabCat()) {
+            const overlay = overlays.get(layer);
+            overlay.reach = null;
+            overlay.cancelLift = reach.stop;
+            endHover();
             changed();
-        } else if (elapsed >= cueRevealMs) {
-            if (!hover.cue.hasAttribute(cueVisible)) revealCue(layer, hover.cue);
-            // Leave a visible gap until the input gate actually opens.
-            const progress = (elapsed - cueRevealMs) / (hoverDelayMs - cueRevealMs);
-            hover.cue.style.setProperty(cueProgressAngle, `${344 * progress}deg`);
         }
     }
 
@@ -422,13 +413,9 @@
         overlays.set(layer, overlay);
         container.setAttribute('data-neko-cat-art-input', '');
         if (dwellSupported) {
+            window.NekoCatEdgeLift?.prepare();
             const guard = event => {
-                if ((event.type === 'click' && event.detail === 0) || allowsPointerInput(event.target)) {
-                    if (event.type === 'pointerdown' && hover?.layer === layer && layer.hasAttribute(hoverReady)) {
-                        hover.cue?.remove();
-                    }
-                    return;
-                }
+                if ((event.type === 'click' && event.detail === 0) || allowsPointerInput(event.target)) return;
                 event.preventDefault();
                 event.stopImmediatePropagation();
             };
@@ -452,6 +439,10 @@
             const active = button.isConnected && getComputedStyle(layer).display !== 'none'
                 && getComputedStyle(container).visibility === 'visible';
             if (!active && hover?.layer === layer) endHover();
+            if (!active && (overlay.cancelLift || overlay.reach)) {
+                cancelLift(overlay);
+                changed();
+            }
             if (active) beginEdgeEntryGrace(layer, overlay);
             const images = active ? [...button.querySelectorAll('img.neko-idle-return-art')] : [];
             for (const [art, frame] of frames) {
@@ -486,6 +477,26 @@
         schedule();
     }
 
+    function measureFrame(frame) {
+        const [origin, xAxis, yAxis] = frame.anchors.map(anchor => {
+            const rect = anchor.getBoundingClientRect();
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        });
+        return [(xAxis.x - origin.x) / frame.canvas.width, (xAxis.y - origin.y) / frame.canvas.width,
+            (yAxis.x - origin.x) / frame.canvas.height, (yAxis.y - origin.y) / frame.canvas.height, origin.x, origin.y];
+    }
+
+    function clipPoints(clip, bounds) {
+        if (!clip.startsWith('polygon(')) return null;
+        const points = clip.slice(8, -1).split(',').map(point => point.trim().split(/\s+/));
+        if (!points.every(point => point.length === 2)) return null;
+        const pixels = (value, size) => parseFloat(value) * (value.endsWith('%') ? size / 100 : 1);
+        return points.map(([x, y]) => ({
+            x: bounds.left + pixels(x, bounds.width),
+            y: bounds.top + pixels(y, bounds.height),
+        }));
+    }
+
     function pixelRaster(layer, point) {
         const overlay = overlays.get(layer);
         if (!overlay || !layer.isConnected || getComputedStyle(layer).display === 'none') return null;
@@ -502,38 +513,23 @@
         if (point && (point.x < left || point.x >= right || point.y < top || point.y >= bottom)) return null;
 
         const button = layer.parentElement;
-        const clip = getComputedStyle(button).clipPath;
-        // Measure the transformed SVG axes in window coordinates, including HTML ancestor transforms.
-        const matrices = frames.map(frame => {
-            const [origin, xAxis, yAxis] = frame.anchors.map(anchor => {
-                const rect = anchor.getBoundingClientRect();
-                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-            });
-            return [(xAxis.x - origin.x) / frame.canvas.width, (xAxis.y - origin.y) / frame.canvas.width,
-                (yAxis.x - origin.x) / frame.canvas.height, (yAxis.y - origin.y) / frame.canvas.height, origin.x, origin.y];
-        });
+        const clip = clipPoints(getComputedStyle(button).clipPath, button.getBoundingClientRect());
+        const matrices = frames.map(measureFrame);
         const key = JSON.stringify([left, top, right, bottom, clip,
-            button.getBoundingClientRect().toJSON(), matrices, frames.map(frame => [frame.url, frame.revision])]);
+            matrices, frames.map(frame => [frame.url, frame.revision])]);
         if (overlay.raster?.key === key) return overlay.raster;
         const mask = document.createElement('canvas');
         mask.width = right - left;
         mask.height = bottom - top;
         const context = mask.getContext('2d', { willReadFrequently: true });
-        // The window-edge clip paths are polygons in button coordinates.
-        if (clip.startsWith('polygon(')) {
-            const bounds = button.getBoundingClientRect();
-            const points = clip.slice(8, -1).split(',').map(point => point.trim().split(/\s+/));
-            if (points.every(point => point.length === 2)) {
-                context.beginPath();
-                points.forEach(([x, y], index) => {
-                    const px = (x.endsWith('%') ? parseFloat(x) * bounds.width / 100 : parseFloat(x)) + bounds.left - left;
-                    const py = (y.endsWith('%') ? parseFloat(y) * bounds.height / 100 : parseFloat(y)) + bounds.top - top;
-                    if (index) context.lineTo(px, py);
-                    else context.moveTo(px, py);
-                });
-                context.closePath();
-                context.clip();
-            }
+        if (clip) {
+            context.beginPath();
+            clip.forEach(({ x, y }, index) => {
+                if (index) context.lineTo(x - left, y - top);
+                else context.moveTo(x - left, y - top);
+            });
+            context.closePath();
+            context.clip();
         }
         frames.forEach((frame, index) => {
             const [a, b, c, d, x, y] = matrices[index];
@@ -541,7 +537,7 @@
             context.drawImage(frame.canvas, 0, 0);
         });
         const { width, height, data: rgba } = context.getImageData(0, 0, mask.width, mask.height);
-        overlay.raster = { key, left, top, width, height, rgba, nativeRects: new Map() };
+        overlay.raster = { key, left, top, width, height, rgba, frame: frames[0], matrix: matrices[0], clip, nativeRects: new Map() };
         return overlay.raster;
     }
 
@@ -554,7 +550,8 @@
     }
 
     function nativeRects(layer, budget = 96) {
-        if (budget < 1 || (layer.hasAttribute(hoverRequired) && !layer.hasAttribute(hoverReady))) return [];
+        if (budget < 1 || overlays.get(layer)?.cancelLift
+            || (layer.hasAttribute(hoverRequired) && !layer.hasAttribute(hoverReady))) return [];
         const raster = pixelRaster(layer);
         if (!raster) return [];
         const cached = raster.nativeRects.get(budget);
@@ -570,6 +567,6 @@
     }
 
     window.NekoCatArtInput = Object.freeze({
-        attach, nativeRects, sampleDesktopPointer, allowsPointerInput, canRedragDuringEdgeEntry, setEdgeAttached,
+        attach, nativeRects, sampleDesktopPointer, allowsPointerInput, canRedragDuringEdgeEntry, setScreenEdgeAttached, isLifting,
     });
 })();

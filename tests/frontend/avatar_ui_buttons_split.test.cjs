@@ -22,6 +22,7 @@ const PART_NAMES = [
 ];
 const STANDALONE_PART_NAMES = [
     'cat-art-input.js',
+    'cat-edge-lift.js',
     'collision-deformation.js',
     'edge-peek-controller.js',
     'idle-desktop-window-edge-peek.js',

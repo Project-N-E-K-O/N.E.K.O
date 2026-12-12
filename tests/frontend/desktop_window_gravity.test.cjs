@@ -2919,6 +2919,46 @@ test('a fresh edge attachment lets all avatar providers start a second cat drag 
   }
 });
 
+test('a cat on a window edge can start a direct mouse or touch drag with edge locking enabled', () => {
+  for (const model of ['live2d', 'vrm', 'mmd', 'pngtuber']) {
+    for (const [mode, edge, visualClass] of [
+      ['desktop-window', 'left', 'is-cat1-desktop-window-edge-peeking'],
+      ['top-edge', 'top', 'is-cat1-desktop-window-top-edge-active'],
+    ]) {
+      for (const input of ['mouse', 'touch']) {
+        const r = runtime({ model });
+        r.window.__NEKO_DESKTOP_RUNTIME__ = { platform: 'win32' };
+        r.window.edgePeekLockEnabled = true;
+        r.sample();
+        const drag = installDragProducer(r, model, { fromCreation: true });
+        r.container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
+        r.container.toggleAttribute = (name, force) => {
+          if (force) r.container.setAttribute(name, '');
+          else r.container.removeAttribute(name);
+        };
+        vm.runInContext(fs.readFileSync(path.join(avatar, 'edge-peek-controller.js'), 'utf8'), r.context);
+        r.window.NekoEdgePeekController.begin({
+          button: r.button, container: r.container, mode, edge, phase: 'peeking',
+        });
+        r.button.classList.add(visualClass);
+        const label = `${model}/${mode}/${input}`;
+        if (input === 'mouse') drag.down(360, 260);
+        else drag.touchDown(360, 260);
+        assert.equal(r.container.style.cursor, 'grabbing', label);
+        r.advance(20);
+        if (input === 'mouse') drag.move(380, 240);
+        else drag.touchMove(380, 240);
+        r.frame(16);
+        assert.equal(r.container.getAttribute('data-dragging'), 'true', label);
+        if (input === 'mouse') drag.up();
+        else drag.touchUp();
+        if (model !== 'vrm') { r.frame(100); r.frame(100); }
+        assert.equal(r.container.getAttribute('data-dragging'), 'false', label);
+      }
+    }
+  }
+});
+
 test('actual return transitions still interrupt a throw even while drag clicks are suppressed', () => {
   const r = runtime();
   r.window.__NEKO_DESKTOP_RUNTIME__ = { platform: 'win32' };

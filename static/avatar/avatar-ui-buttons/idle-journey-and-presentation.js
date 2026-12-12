@@ -2304,6 +2304,7 @@ function _refreshNekoIdleCat1Observer(button) {
 
 function _syncNekoIdleCat1Journey(button, tier) {
     if (!button) return;
+    if (window.NekoCatArtInput?.isLifting?.(button)) return;
     if (_isNekoIdleCat1PlaygroundDropActive(button)) {
         _syncNekoIdleCat1PlaygroundJourney(button);
         return;
@@ -3084,6 +3085,10 @@ function _ensureNekoIdleReturnPresentationBridge() {
         }
         if (detail.reason === 'return-ball-drag-motion') {
             _handleNekoIdleCat1RapidDragMotionForContainer(detail.container, detail);
+            return;
+        }
+        if (detail.reason === 'return-ball-edge-pull') {
+            _cancelNekoIdleCat1JourneyForContainer(detail.container, { resetArt: false, preserveObservers: true });
             return;
         }
         if (!playgroundGesture) _cancelNekoIdleCat1JourneyForContainer(detail.container);

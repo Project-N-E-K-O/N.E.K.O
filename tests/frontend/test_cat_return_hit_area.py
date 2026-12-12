@@ -1,5 +1,6 @@
 import base64
 from io import BytesIO
+from math import hypot
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,9 @@ INDEX_CSS = ROOT / "static" / "css" / "index.css"
 THEME_CSS = INDEX_CSS.with_name("neko-ui.css")
 HIT_AREA_JS = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "cat-art-input.js"
 EDGE_CONTROLLER_JS = HIT_AREA_JS.with_name("edge-peek-controller.js")
+LIFT_JS = HIT_AREA_JS.with_name("cat-edge-lift.js")
+HAND_ASSET = ROOT / "static/assets/neko-idle/cat-grab-hand.png"
+EXPRESSION_ASSET = ROOT / "static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-2.webp"
 
 
 def _image_url(images: list[Image.Image], format: str, **options) -> str:
@@ -21,6 +25,10 @@ def _image_url(images: list[Image.Image], format: str, **options) -> str:
 
 
 def _mount(page: Page, url: str, *, dwell: bool = False) -> None:
+    page.route(f"http://localhost/{HAND_ASSET.relative_to(ROOT).as_posix()}",
+               lambda route: route.fulfill(path=str(HAND_ASSET)))
+    page.route(f"http://localhost/{EXPRESSION_ASSET.relative_to(ROOT).as_posix()}",
+               lambda route: route.fulfill(path=str(EXPRESSION_ASSET)))
     page.route("http://localhost/cat-input", lambda route: route.fulfill(
         status=200, content_type="text/html", body="<html></html>"
     ))
@@ -46,6 +54,7 @@ def _mount(page: Page, url: str, *, dwell: bool = False) -> None:
     """)
     css = "\n".join(line for line in INDEX_CSS.read_text(encoding="utf8").splitlines() if not line.startswith("@import "))
     page.add_style_tag(content=css)
+    page.add_script_tag(path=str(LIFT_JS))
     page.add_script_tag(path=str(HIT_AREA_JS))
     page.evaluate("""(dwell) => {
         const button = document.querySelector('.neko-idle-return-btn');
@@ -57,6 +66,8 @@ def _mount(page: Page, url: str, *, dwell: bool = False) -> None:
             .some(r => x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height);
     }""", dwell)
     page.wait_for_function("document.querySelector('.neko-cat-art-frame path[d]')")
+    if dwell:
+        page.evaluate("() => window.NekoCatEdgeLift.prepare()")
 
 
 def test_cat_hit_testing_uses_alpha_and_follows_the_art_transform(page: Page) -> None:
@@ -82,204 +93,288 @@ def test_cat_hit_testing_uses_alpha_and_follows_the_art_transform(page: Page) ->
     assert page.evaluate("[catAt(188, 150), nativeCatAt(188, 150)]") == [False, False]
 
 
-def test_desktop_cat_requires_a_fresh_hover_only_when_attached_to_an_edge(page: Page) -> None:
-    image = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+@pytest.mark.parametrize(("mode", "edge", "angle", "left", "top"), [
+    ("drag-edge", "top", 180, 150, -40),
+    ("drag-edge", "left", 60, -40, 100),
+    ("drag-edge", "right", -60, 340, 100),
+    ("drag-edge", "top-left", 120, -40, -40),
+    ("live2d-edge-peek", "top-left", 120, -40, -40),
+])
+def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
+    page: Page, mode: str, edge: str, angle: int, left: int, top: int,
+) -> None:
+    image = Image.new("RGBA", (100, 100))
     draw = ImageDraw.Draw(image)
-    draw.rectangle((1, 2, 9, 17), fill="red")
-    draw.rectangle((4, 6, 6, 13), fill=(0, 0, 0, 0))
+    draw.ellipse((16, 20, 84, 56), fill="red")
+    draw.ellipse((23, 50, 77, 95), fill="red")
+    page.set_viewport_size({"width": 400, "height": 280})
     _mount(page, _image_url([image], "PNG"), dwell=True)
-    page.add_style_tag(path=str(THEME_CSS))
+    if mode == "drag-edge" and edge == "left":
+        page.evaluate("localStorage.setItem('nekoCatLiftStyle', 'nape-outline')")
     page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
-    cue = page.locator(".neko-cat-hover-cue")
-    page.evaluate("""() => {
-        let now = 0;
+    page.evaluate("""async ({mode, edge, left, top}) => {
         const container = document.querySelector('#cat');
         const button = container.querySelector('.neko-idle-return-btn');
+        const layer = button.querySelector('.neko-idle-return-hit-area');
         const controller = window.NekoEdgePeekController;
-        window.beginEdge = (mode, phase) => controller.begin({button, container, mode, phase, edge: 'left'});
-        window.setEdgePhase = (phase, time = now) => {
-            now = time;
-            controller.setPhase(button, phase);
-        };
-        window.clearEdge = () => controller.clear(button);
+        const art = button.querySelector('.neko-idle-return-art');
+        const edgeClass = 'is-cat1-edge-peek-' + edge;
+        const realNow = performance.now.bind(performance);
+        let now = realNow();
         performance.now = () => now;
-        window.sample = (x, time, extra) => {
+        Object.assign(container.style, {left: left + 'px', top: top + 'px'});
+        button.classList.add(edgeClass);
+        controller.begin({button, container, mode, phase: 'peeking', edge,
+            releaseAnchor: () => button.classList.remove(edgeClass)});
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        // Match the transition installed on the actual desktop return button.
+        art.style.transition = 'transform 180ms ease, filter 180ms ease, opacity 180ms ease';
+        const regions = window.NekoCatArtInput.nativeRects(layer);
+        const hit = {x: regions[0].x + 0.5, y: regions[0].y + 0.5};
+        const blank = {x: 110, y: 12};
+        const sample = (point, time, details) => {
             now = time;
-            window.NekoCatArtInput.sampleDesktopPointer({x, y: 150, ...extra});
+            window.NekoCatArtInput.sampleDesktopPointer({...point, ...details});
         };
+        const entered = now + 2100;
+
+        // A stationary cursor and a held game button both leave the cat attached.
+        for (let t = 0; t <= 600; t += 100) sample(hit, entered + t);
+        for (let t = 700; t <= 1400; t += 100) sample(hit, entered + t, {mouseButtonDown: true});
+        if (window.NekoCatArtInput.nativeRects(layer).length || container.querySelector('.neko-cat-edge-lift')) {
+            throw new Error('Idle or pressed cursor could arm a lift');
+        }
+
+        window.paintFrames = [];
+        window.reachFrames = [];
+        window.landedAngles = [];
+        const handoff = new MutationObserver(() => {
+            if (container.hasAttribute('data-neko-cat-lifting')) return;
+            handoff.disconnect();
+            const record = () => {
+                const surface = layer.querySelector('.neko-cat-art-frame');
+                const matrix = new DOMMatrix(getComputedStyle(surface).transform);
+                landedAngles.push(Math.atan2(-matrix.c, matrix.d) * 180 / Math.PI);
+                if (landedAngles.length < 16) requestAnimationFrame(record);
+            };
+            record();
+        });
+        handoff.observe(container, {attributes: true, attributeFilter: ['data-neko-cat-lifting']});
+        const draw = CanvasRenderingContext2D.prototype.drawImage;
+        const clear = CanvasRenderingContext2D.prototype.clearRect;
+        const fill = CanvasRenderingContext2D.prototype.fill;
+        const stroke = CanvasRenderingContext2D.prototype.stroke;
+        const sleeveCanvases = new WeakSet();
+        const blends = new WeakMap();
+        window.expressionFrames = new Set();
+        let scene, handDraw;
+        CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+            if (this.canvas.classList.contains('neko-cat-edge-lift')) {
+                scene = this.getTransform();
+                handDraw = null;
+            }
+            return clear.apply(this, args);
+        };
+        CanvasRenderingContext2D.prototype.fill = function (...args) {
+            if (this.fillStyle instanceof CanvasGradient) sleeveCanvases.add(this.canvas);
+            return fill.apply(this, args);
+        };
+        CanvasRenderingContext2D.prototype.stroke = function (...args) {
+            if (this.strokeStyle instanceof CanvasGradient) sleeveCanvases.add(this.canvas);
+            return stroke.apply(this, args);
+        };
+        CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+            if (this.globalCompositeOperation === 'lighter') blends.set(this.canvas, this.globalAlpha);
+            if (this.canvas.classList.contains('neko-cat-edge-lift')) {
+                const matrix = this.getTransform();
+                if (source instanceof HTMLCanvasElement) {
+                    if (source.width === 256) expressionFrames.add(source);
+                    const crown = matrix.transformPoint(new DOMPoint(50 + args[0], 22 + args[1]));
+                    const handMatrix = handDraw.matrix;
+                    paintFrames.push({
+                        time: performance.now(),
+                        angle: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI,
+                        shared: handDraw.canvas === this.canvas,
+                        x: crown.x, y: crown.y, gripY: -args[1],
+                        gripError: Math.hypot(handMatrix.e - matrix.e, handMatrix.f - matrix.f),
+                        handX: (handMatrix.e - scene.e) / scene.a, handY: (handMatrix.f - scene.f) / scene.d,
+                        closed: handDraw.closed, sleeve: sleeveCanvases.has(this.canvas),
+                        expression: source.width === 256 ? 1 : blends.get(source) || 0,
+                    });
+                } else {
+                    if (handDraw) throw new Error('The hand must be drawn only once, behind the cat');
+                    handDraw = {canvas: this.canvas, matrix, closed: args[0] > 0};
+                    if (!container.hasAttribute('data-neko-cat-lifting')) {
+                        reachFrames.push({
+                            handX: (matrix.e - scene.e) / scene.a, handY: (matrix.f - scene.f) / scene.d,
+                        });
+                    }
+                }
+            }
+            return draw.call(this, source, ...args);
+        };
+
+        const nextFrames = (count) => new Promise(resolve => {
+            const next = () => --count ? requestAnimationFrame(next) : resolve();
+            requestAnimationFrame(next);
+        });
+        const distanceFromEntry = () => {
+            const start = reachFrames[0];
+            const current = reachFrames.at(-1);
+            return Math.hypot(current.handX - start.handX, current.handY - start.handY);
+        };
+        const stillPeeking = () => !container.hasAttribute('data-neko-cat-lifting')
+            && window.NekoCatArtInput.nativeRects(layer).length === 0
+            && getComputedStyle(button).opacity === '1';
+        sample(blank, entered + 1500);
+        sample(hit, entered + 1550);
+        const reaching = container.querySelector('.neko-cat-edge-lift');
+        if (!reaching || !stillPeeking()) throw new Error('Hover should show a hand while keeping the cat attached');
+        const handBehindCat = () => {
+            const handLayer = Number(getComputedStyle(reaching).zIndex) || 0;
+            const catLayer = Number(getComputedStyle(button).zIndex) || 0;
+            return handLayer < catLayer || (handLayer === catLayer
+                && Boolean(reaching.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING));
+        };
+        if (!handBehindCat()) throw new Error('The approaching hand should stay behind the cat');
+        await new Promise(resolve => setTimeout(resolve, 110));
+        sample(hit, entered + 1650);
+        const extension = distanceFromEntry();
+        if (extension <= 0) throw new Error('The hand should move before the dwell completes');
+        if (mode === 'drag-edge' && ['left', 'right', 'top'].includes(edge)) {
+            const pixels = reaching.getContext('2d').getImageData(0, 0, reaching.width, reaching.height).data;
+            if (!pixels.some((alpha, i) => i % 4 === 3 && alpha > 128)) {
+                throw new Error('The hand should already be visible while approaching');
+            }
+        }
+        sample(blank, entered + 1700);
+        await nextFrames(4);
+        if (!stillPeeking() || distanceFromEntry() >= extension) throw new Error('Leaving early should retract the hand');
+        if (!handBehindCat()) throw new Error('The retracting hand should stay behind the cat');
+
+        sample(hit, entered + 1800);
+        if (container.querySelector('.neko-cat-edge-lift') !== reaching) throw new Error('Re-entering should reuse the retracting hand');
+        for (let t = 1900; t <= 2200; t += 100) sample(hit, entered + t);
+        sample(hit, entered + 2299);
+        if (!stillPeeking()) throw new Error('The hand should stay open just before the dwell deadline');
+        sample(hit, entered + 2300);
+        if (edge === 'top') {
+            const border = reaching.getContext('2d').getImageData(0, 0, reaching.width, 1).data;
+            if (!border.some((alpha, i) => i % 4 === 3 && alpha > 200
+                && border[i - 2] - border[i - 3] > 15 && border[i - 1] - border[i - 2] > 15)) {
+                throw new Error('The top sleeve must reach the screen border while grabbing');
+            }
+        }
+        performance.now = realNow;
+        if (!container.hasAttribute('data-neko-cat-lifting') || window.NekoCatArtInput.nativeRects(layer).length) {
+            throw new Error('Canvas should own the visual while the cat is transparent to the pointer');
+        }
+    }""", {"mode": mode, "edge": edge, "left": left, "top": top})
+    assert page.locator(".neko-idle-return-btn").evaluate("(el) => getComputedStyle(el).opacity") == "0"
+    assert page.locator(".neko-cat-edge-lift").evaluate("(el) => getComputedStyle(el).zIndex") == "4"
+    page.wait_for_function("!document.querySelector('.neko-cat-edge-lift')")
+    frames = page.evaluate("paintFrames")
+    reach = page.evaluate("reachFrames")
+    entry = reach[0]
+    assert abs(frames[0]["angle"]) == pytest.approx(abs(angle), abs=0.1)
+    start, end = frames[0], frames[-1]
+    assert hypot(end["x"] - start["x"], end["y"] - start["y"]) <= 23
+    assert all(frame["shared"] and frame["sleeve"] for frame in frames)
+    assert 13 < start["gripY"] < 34
+    if edge == "left":
+        assert entry["handX"] < 0
+    elif edge == "right":
+        assert entry["handX"] > 400
+    elif edge == "top":
+        assert entry["handY"] < 0
+        assert any(frame["handY"] > 0 for frame in reach)
+        retreat = [frame["handY"] for frame in frames if not frame["closed"]]
+        assert retreat == sorted(retreat, reverse=True)
+    else:
+        assert entry["handX"] < 0 or entry["handY"] < 0
+    assert end["handX"] == pytest.approx(entry["handX"], abs=0.01)
+    assert end["handY"] == pytest.approx(entry["handY"], abs=0.01)
+    held = [frame for frame in frames if frame["closed"]]
+    assert start["expression"] == end["expression"] == 0
+    assert any(0 < frame["expression"] < 1 for frame in held)
+    assert any(frame["expression"] == 1 for frame in held)
+    assert page.evaluate("expressionFrames.size") == 1
+    assert held[-1]["time"] - held[0]["time"] < 1400
+    assert any(0 < frame["expression"] < 1 and not frame["closed"] for frame in frames)
+    turns = [frame for frame in held if 2 < abs(frame["angle"]) < abs(angle) - 2]
+    assert len(turns) >= 3
+    assert all(abs(first["angle"]) >= abs(second["angle"]) - 0.1 for first, second in zip(turns, turns[1:]))
+    assert all(frame["gripError"] < 1 for frame in held)
+    assert held[-1]["angle"] == pytest.approx(0, abs=0.1)
+    page.wait_for_function("landedAngles.length === 16")
+    assert page.evaluate("landedAngles") == pytest.approx([0] * 16, abs=0.1)
+    assert page.evaluate("""() => {
+        const cat = document.querySelector('#cat');
+        const button = cat.querySelector('.neko-idle-return-btn');
+        const {left, top} = cat.getBoundingClientRect();
+        return !window.NekoEdgePeekController.isActive(button)
+            && getComputedStyle(button).opacity === '1'
+            && catAt(left + 50, top + 45) && nativeCatAt(left + 50, top + 45);
     }""")
 
-    # Ordinary cat input works immediately, including while walking toward an edge.
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.evaluate("beginEdge('desktop-window', 'walking')")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.mouse.click(112, 150)
-    assert page.evaluate("window.received.splice(0)") == [["cat", "pointerdown"], ["cat", "click"]]
-    page.evaluate("setEdgePhase('peeking', -2100)")
 
-    # A stationary cursor over the cat cannot arm the input.
-    page.evaluate("for (let t = 0; t <= 600; t += 100) sample(112, t)")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [False, False]
+@pytest.mark.parametrize(("mode", "edge", "visual_class"), [
+    ("desktop-window", "left", "is-cat1-desktop-window-edge-peek-left"),
+    ("top-edge", "top", "is-cat1-desktop-window-top-edge-active"),
+])
+def test_window_edge_cat_accepts_a_press_without_hover(
+    page: Page, mode: str, edge: str, visual_class: str,
+) -> None:
+    image = Image.new("RGBA", (100, 100))
+    ImageDraw.Draw(image).rectangle((20, 20, 80, 80), fill="red")
+    _mount(page, _image_url([image], "PNG"), dwell=True)
+    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
+    point = page.evaluate("""async ({mode, edge, visualClass}) => {
+        const container = document.querySelector('#cat');
+        const button = container.querySelector('.neko-idle-return-btn');
+        const layer = button.querySelector('.neko-idle-return-hit-area');
+        const input = window.NekoCatArtInput;
+        const controller = window.NekoEdgePeekController;
+        const center = () => {
+            const rect = input.nativeRects(layer).sort((a, b) => b.width - a.width)[0];
+            return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+        };
+        const realNow = performance.now;
+        let now = realNow.call(performance);
+        performance.now = () => now;
+        try {
+            window.edgePeekLockEnabled = true;
+            controller.begin({button, container, mode: 'drag-edge', phase: 'peeking', edge: 'left'});
+            const screenPoint = center();
+            now += 2100;
+            input.sampleDesktopPointer({x: 1, y: 1});
+            now += 50;
+            input.sampleDesktopPointer(screenPoint);
+            if (!container.querySelector('.neko-cat-edge-lift')) throw new Error('Expected the screen hover hand');
 
-    # Time over the transparent hole does not count.
-    page.evaluate("for (let t = 700; t <= 1300; t += 100) sample(125, t)")
-    assert page.evaluate("[catAt(125, 150), nativeCatAt(125, 150)]") == [False, False]
-    assert cue.count() == 0
-
-    page.evaluate("sample(112, 1325); window.hoverBadge = document.querySelector('.neko-cat-hover-cue')")
-    assert cue.evaluate("(badge) => getComputedStyle(badge).opacity") == "0"
-    fixed_position = cue.bounding_box()
-    page.evaluate("sample(112, 1375, { y: 160 })")
-    assert cue.bounding_box() == fixed_position
-    assert cue.evaluate("""(badge) => {
-        const rect = badge.getBoundingClientRect();
-        const cat = document.querySelector('#cat').getBoundingClientRect();
-        const x = rect.x + rect.width / 2;
-        const y = rect.y + rect.height / 2;
-        return rect.right < cat.left && document.elementFromPoint(x, y)?.id === 'under-cat' && !nativeCatAt(x, y);
-    }""")
-    # Repeated crossings keep the badge invisible, even if they span an entire dwell interval.
-    page.evaluate("for (let t = 1400; t <= 1850; t += 50) sample(t % 100 === 0 ? 112 : 78, t)")
-    assert cue.evaluate("""(badge) =>
-        badge === window.hoverBadge && getComputedStyle(badge).opacity === '0'
-            && !badge.style.getPropertyValue('--neko-cat-hover-angle')
-    """)
-    assert cue.bounding_box() == fixed_position
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [False, False]
-
-    # Breaking a partial dwell reverses the progress on the same badge.
-    page.evaluate("sample(112, 1900); sample(112, 2150)")
-    assert cue.get_attribute("data-visible") == ""
-    assert cue.evaluate("""(badge) => {
-        const entrance = badge.getAnimations().find(a => a.animationName === 'neko-cat-hover-emerge');
-        entrance.pause();
-        entrance.currentTime = 0;
-        const start = badge.getBoundingClientRect();
-        const originX = start.left + start.width / 2;
-        const originY = start.top + start.height / 2;
-        entrance.finish();
-        const end = badge.getBoundingClientRect();
-        const cat = document.querySelector('#cat').getBoundingClientRect();
-        return originX >= 102 && originX < 120 && originY >= 110 && originY < 190
-            && start.width < end.width && end.right < cat.left;
-    }""")
-    assert cue.evaluate("""(badge) => {
-        getComputedStyle(badge).getPropertyValue('--neko-cat-hover-angle');
-        const transition = badge.getAnimations().find(a => a.transitionProperty === '--neko-cat-hover-angle');
-        transition?.finish();
-        return getComputedStyle(badge, '::before').getPropertyValue('--neko-cat-hover-angle').trim();
-    }""") == "75.25deg"
-    page.evaluate("sample(125, 2175)")
-    assert cue.evaluate("""(badge) => {
-        getComputedStyle(badge).getPropertyValue('--neko-cat-hover-angle');
-        const transition = badge.getAnimations().find(a => a.transitionProperty === '--neko-cat-hover-angle');
-        return badge === window.hoverBadge && transition?.effect.getKeyframes().at(-1)['--neko-cat-hover-angle'] === '0deg';
-    }""")
-    page.evaluate("for (let t = 2200; t <= 2600; t += 100) sample(112, t); sample(112, 2699)")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [False, False]
-    assert cue.get_attribute("data-ready") is None
-    page.mouse.move(112, 150)
-    page.mouse.down()
-    page.mouse.move(115, 150)
-    page.mouse.up()
-    assert page.evaluate("window.received") == [["under-cat", "pointerdown"], ["under-cat", "click"]]
-
-    page.evaluate("sample(112, 2700)")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    assert cue.get_attribute("data-ready") == ""
-    assert page.evaluate("getComputedStyle(document.elementFromPoint(112, 150)).cursor") == "grab"
-    page.evaluate("sample(125, 2750)")
-    assert page.evaluate("[catAt(125, 150), nativeCatAt(125, 150), nativeCatAt(112, 150)]") == [False, False, True]
-    assert cue.count() == 1
-    page.evaluate("sample(112, 2800)")
-    page.mouse.click(112, 150)
-    assert page.evaluate("window.received.slice(-2)") == [["cat", "pointerdown"], ["cat", "click"]]
-    assert cue.count() == 0
-
-    # Returning after the two-second grace period starts a fresh dwell.
-    page.evaluate("sample(125, 2850); sample(125, 4699)")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.evaluate("sample(112, 4700)")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [False, False]
-
-    # Entering with a game button pressed cannot arm a new gesture.
-    page.evaluate("for (let t = 4800; t <= 5400; t += 100) sample(112, t, { mouseButtonDown: true })")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [False, False]
-    page.evaluate("for (let t = 5500; t <= 6000; t += 100) sample(113, t)")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.evaluate("sample(113, 6050, { overChatWindow: true })")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [False, False]
-    assert cue.count() == 0
-    page.evaluate("sample(113, 6100)")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-
-    # An accepted press keeps the drag alive past the end of the grace period.
-    page.mouse.down()
-    page.locator("#cat").evaluate("(e) => e.dataset.dragging = 'pending'")
-    page.evaluate("sample(125, 8050, { mouseButtonDown: true })")
-    assert page.evaluate("nativeCatAt(112, 150)")
-    page.mouse.up()
-    page.locator("#cat").evaluate("(e) => e.dataset.dragging = 'false'")
-    page.evaluate("sample(125, 8100)")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [False, False]
-
-    # Walking away restores ordinary input. Every attached mode starts with a regrab window.
-    page.evaluate("setEdgePhase('leaving')")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.evaluate("beginEdge('drag-edge', 'peeking')")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.evaluate("beginEdge('top-edge', 'peeking')")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.evaluate("setEdgePhase('dropping')")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.evaluate("beginEdge('live2d-edge-peek', 'peeking')")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-    page.evaluate("clearEdge()")
-    assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150)]") == [True, True]
-
-    page.emulate_media(reduced_motion="reduce")
-    page.locator("#cat").evaluate("(cat) => cat.style.left = '0px'")
-    page.evaluate("beginEdge('drag-edge', 'peeking'); sample(25, 10100); sample(12, 10150)")
-    assert cue.evaluate("""(badge) =>
-        badge.getBoundingClientRect().left > document.querySelector('#cat').getBoundingClientRect().right
-            && getComputedStyle(badge).transitionProperty === 'none'
-    """)
-    page.evaluate("for (let t = 10250; t <= 10650; t += 100) sample(12, t)")
-    assert cue.evaluate("(badge) => getComputedStyle(badge).animationName") == "neko-cat-hover-fade"
-    assert page.evaluate("[catAt(12, 150), nativeCatAt(12, 150)]") == [True, True]
-    page.evaluate("sample(12, 12700)")
-    assert page.evaluate("nativeCatAt(12, 150)")
-    page.evaluate("sample(25, 12800)")
-    assert not page.evaluate("nativeCatAt(12, 150)")
-    page.emulate_media(reduced_motion="no-preference")
-    page.evaluate("sample(12, 12900); sample(12, 13075)")
-    assert cue.evaluate("(badge) => getComputedStyle(badge).opacity") == "0"
-    page.evaluate("sample(12, 13080)")
-    assert cue.evaluate("""(badge) => {
-        getComputedStyle(badge).opacity;
-        window.hoverEntrance = badge.getAnimations().find(a => a.animationName === 'neko-cat-hover-emerge');
-        window.hoverEntrance.finish();
-        badge.getAnimations().find(a => a.transitionProperty === 'opacity')?.finish();
-        return getComputedStyle(badge).opacity;
-    }""") == "1"
-
-    # A brief trip through blank space leaves the shown badge at full opacity.
-    page.evaluate("sample(25, 13100); sample(25, 13300); sample(25, 13500); sample(12, 13510)")
-    assert cue.evaluate("""(badge) =>
-        getComputedStyle(badge).opacity === '1' && badge.getAnimations().includes(window.hoverEntrance)
-    """)
-    page.evaluate("sample(25, 13550); sample(25, 13750); sample(25, 13969)")
-    assert cue.evaluate("(badge) => getComputedStyle(badge).opacity") == "1"
-    page.evaluate("sample(25, 13970)")
-    assert cue.evaluate("""(badge) => {
-        getComputedStyle(badge).opacity;
-        return badge.getAnimations().some(a =>
-            a.transitionProperty === 'opacity' && a.effect.getKeyframes().at(-1).opacity === '0');
-    }""")
-    page.evaluate("sample(25, 14109)")
-    assert cue.count() == 1
-    page.evaluate("sample(25, 14110)")
-    assert cue.count() == 0
+            button.classList.add(visualClass);
+            controller.begin({button, container, mode, phase: 'walking', edge});
+            controller.setPhase(button, 'peeking');
+            controller.applyLock(button, true);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const windowPoint = center();
+            if (controller.shouldBlockReturnBallDrag(button, container)
+                || !window.catAt(windowPoint.x, windowPoint.y)
+                || !input.allowsPointerInput(layer)) throw new Error('Window edge should accept input immediately');
+            now += 2100;
+            input.sampleDesktopPointer({x: 1, y: 1});
+            for (let i = 0; i < 7; i++) {
+                now += 100;
+                input.sampleDesktopPointer(windowPoint);
+                if (container.querySelector('.neko-cat-edge-lift')) throw new Error('Window edges must never show the hover hand');
+            }
+            return windowPoint;
+        } finally {
+            performance.now = realNow;
+        }
+    }""", {"mode": mode, "edge": edge, "visualClass": visual_class})
+    page.mouse.click(point["x"], point["y"])
+    assert page.evaluate("window.received") == [["cat", "pointerdown"], ["cat", "click"]]
 
 
 def test_freshly_docked_cat_can_be_grabbed_again_before_hover_is_required(page: Page) -> None:
@@ -308,7 +403,7 @@ def test_freshly_docked_cat_can_be_grabbed_again_before_hover_is_required(page: 
     page.mouse.down()
     assert page.evaluate("window.received[0]") == ["cat", "pointerdown"]
     page.mouse.up()
-    assert page.locator(".neko-cat-hover-cue").count() == 0
+    assert page.locator(".neko-cat-edge-lift").count() == 0
 
     page.evaluate("sample(112, 1999)")
     assert page.evaluate("[catAt(112, 150), nativeCatAt(112, 150), dragBlocked()]") == [True, True, False]

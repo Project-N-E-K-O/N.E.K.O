@@ -693,6 +693,7 @@ function _isAnyNekoIdleReturnDragActionBlocking() {
     return blocking;
 }
 function _isNekoIdlePresentationTransitionActive(button) {
+    if (window.NekoCatArtInput?.isLifting?.(button)) return true;
     const container = button && _getNekoIdleReturnContainerFromButton(button);
     const shell = typeof document !== 'undefined' && typeof document.getElementById === 'function'
         ? document.getElementById('react-chat-window-shell') : null;

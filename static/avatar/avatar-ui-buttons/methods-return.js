@@ -1042,8 +1042,12 @@ Object.assign(AvatarButtonMixin.methods, {
                 scheduleDragCursorPollFrame();
             };
 
+            const canBypassEdgePeekLock = (button, containerNode) =>
+                window.NekoEdgePeekController?.isCatOnWindowEdge?.(button)
+                || window.NekoCatArtInput?.canRedragDuringEdgeEntry?.(containerNode);
+
             const isEdgePeekLockedForDrag = (button, containerNode = container) => {
-                if (window.NekoCatArtInput?.canRedragDuringEdgeEntry?.(containerNode)) return false;
+                if (canBypassEdgePeekLock(button, containerNode)) return false;
                 const controller = typeof window !== 'undefined' ? window.NekoEdgePeekController : null;
                 if (controller && typeof controller.shouldBlockReturnBallDrag === 'function' && controller.shouldBlockReturnBallDrag(button, containerNode)) return true;
                 if (containerNode && containerNode.getAttribute('data-edge-peek-locked') === 'true') return true;
@@ -1209,7 +1213,7 @@ Object.assign(AvatarButtonMixin.methods, {
                 const edgeLocked = container.getAttribute('data-edge-peek-locked') === 'true'
                     || (window.edgePeekLockEnabled === true
                         && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual));
-                if (edgeLocked && !window.NekoCatArtInput?.canRedragDuringEdgeEntry?.(container)) {
+                if (edgeLocked && !canBypassEdgePeekLock(button, container)) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
                     return;
@@ -1338,7 +1342,7 @@ Object.assign(AvatarButtonMixin.methods, {
                 const edgeLocked = container.getAttribute('data-edge-peek-locked') === 'true'
                     || (window.edgePeekLockEnabled === true
                         && (edgeVisual || edgeContainerVisual || legacyEdgePeekVisual));
-                if (edgeLocked && !window.NekoCatArtInput?.canRedragDuringEdgeEntry?.(container)) {
+                if (edgeLocked && !canBypassEdgePeekLock(button, container)) {
                     e.stopImmediatePropagation();
                     return;
                 }
