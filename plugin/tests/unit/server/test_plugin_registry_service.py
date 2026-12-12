@@ -797,6 +797,53 @@ async def test_first_conflict_keeps_existing_noncanonical_install_preference(mon
 
 
 @pytest.mark.asyncio
+async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plugins(monkeypatch, tmp_path):
+    from plugin.server.application.plugins import lifecycle_service
+
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo_x")
+    original = primary.parent.rename(root / "demo-x")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+    monkeypatch.setattr(lifecycle_service, "PLUGIN_SYNC_AUTO_START_ON_TOGGLE", True)
+    lifecycle_service._persist_user_runtime_intent("demo_x", False)
+    assert (await registry.refresh_registry())["failed"] == []
+    assert runtime_overrides.get_runtime_override("demo_x") is False
+    shutil.copytree(original, primary.parent)
+    _write_ordered_plugin_fixture(root, "independent")
+
+    def unwritable(_apply):
+        raise runtime_overrides.RuntimeOverrideWriteError("disk full")
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(runtime_overrides, "_mutate_host_state", unwritable)
+        result = await registry.refresh_registry()
+        assert [failure["plugin_id"] for failure in result["failed"]] == ["demo_x"]
+        assert "disk full" in result["failed"][0]["error"]
+        assert "independent" in module._build_ordered_plugin_ids_sync()
+        with pytest.raises(module.ServerDomainError) as exc:
+            await registry.refresh_plugin("demo_x")
+        assert exc.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
+        await registry.refresh_plugin("independent")
+        with module.state.acquire_plugins_read_lock():
+            assert set(module.state.plugins) == {"demo_x", "independent"}
+            old = module.state.plugins["demo_x"]
+            assert Path(old["config_path"]).parent == original
+            assert old["runtime_enabled"] is False
+        assert runtime_overrides.get_runtime_override("demo_x") is False
+
+    assert (await registry.refresh_registry())["failed"] == []
+    with module.state.acquire_plugins_read_lock():
+        assert {
+            Path(meta["config_path"]).parent.name: meta["runtime_enabled"]
+            for meta in module.state.plugins.values()
+        } == {"demo-x": False, "demo_x": True, "independent": True}
+
+
+@pytest.mark.asyncio
 async def test_kebab_copy_does_not_inherit_another_installs_preferences(monkeypatch, tmp_path):
     root = tmp_path / "plugins"
     primary = _write_ordered_plugin_fixture(root, "demo_x")
