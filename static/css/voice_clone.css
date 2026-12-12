@@ -829,6 +829,8 @@ body {
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .container-content .result:empty {
@@ -1047,6 +1049,8 @@ body {
   font: 400 var(--nk-fs-xs)/1.5 var(--nk-font-mono);
   letter-spacing: 0;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .voice-date {
@@ -1439,6 +1443,8 @@ body {
   letter-spacing: 0;
   color: var(--nk-ink-3);
   word-break: break-all;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .silence-modal-footer {
@@ -1923,6 +1929,8 @@ body {
   font: 400 var(--nk-fs-xs)/1.5 var(--nk-font-mono);
   letter-spacing: 0;
   color: var(--nk-ink-2);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .remote-voice-table .remote-voice-id,

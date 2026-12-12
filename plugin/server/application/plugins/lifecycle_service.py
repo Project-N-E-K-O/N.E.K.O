@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import inspect
 import math
 import re
@@ -133,10 +134,110 @@ def create_plugin_host(
     *, plugin_id: str, entry_point: str, config_path: Path, source_only: bool = False
 ) -> PluginHostContract:
     from plugin.core.host import PluginProcessHost
+    from plugin.core.shared_host import SharedPluginHost, get_shared_host_manager
+    from plugin.server.application.runtime.tenant_planner import (
+        get_cached_capability_report_sync,
+        get_tenant_planner,
+        resolve_effective_plugin_config_sync,
+    )
 
+    bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
+    effective_conf: dict[str, Any] | None = None
+    config_resolution_failed = False
+    try:
+        effective_conf = resolve_effective_plugin_config_sync(plugin_id, config_path)
+    except Exception as exc:
+        logger.warning(
+            "Failed to resolve effective runtime config for '{}' during placement ({}); failing closed to dedicated",
+            plugin_id,
+            type(exc).__name__,
+        )
+        config_resolution_failed = True
+    capability_report = get_cached_capability_report_sync(
+        plugin_id,
+        config_path,
+        verify_revision=True,
+    )
+    placement = get_tenant_planner().resolve_placement(
+        plugin_id,
+        config_path,
+        source_only=source_only,
+        conf=effective_conf,
+        config_resolution_failed=config_resolution_failed,
+        vendor_key=bound_vendor_key,
+        capability_report=capability_report,
+        pool_member_counts=get_shared_host_manager().pool_member_counts(),
+    )
+    if placement.isolation_mode == "shared" and placement.pool_id:
+        return SharedPluginHost(
+            plugin_id,
+            entry_point,
+            config_path,
+            pool_id=placement.pool_id,
+            pool_instance_id=placement.pool_instance_id,
+            plugin_version=placement.eligibility.plugin_version,
+            install_channel=placement.eligibility.install_channel,
+            planned_reason_code=placement.reason_code,
+        )
     return PluginProcessHost(
         plugin_id, entry_point, config_path, source_only=source_only
     )
+
+
+async def _configure_plugin_host_before_start(
+    host: PluginHostContract,
+    *,
+    plugin_id: str,
+    bound_vendor_key: str | None,
+    conf: Mapping[str, Any],
+    pdata: Mapping[str, Any],
+) -> None:
+    """Apply vendor key, initial permissions, manifest entries, and service config before ``start()``."""
+    if bound_vendor_key is not None:
+        set_vendor_key = getattr(host, "set_vendor_key", None)
+        if callable(set_vendor_key):
+            set_vendor_key(bound_vendor_key)
+        else:
+            startup_options = getattr(host, "_startup_options", None)
+            if isinstance(startup_options, dict):
+                startup_options["vendor_key"] = bound_vendor_key
+    # The child starts with its permission snapshot, so ctx.permissions
+    # is filled before plugin code runs.
+    set_initial_permissions = getattr(host, "set_initial_permissions", None)
+    if callable(set_initial_permissions):
+        set_initial_permissions(
+            await asyncio.to_thread(permission_snapshot, plugin_id)
+        )
+    # The plugin_entry ids the effective manifest declares: the child
+    # resolves plain methods only for these (see EntryExecutor).
+    set_manifest_entry_ids = getattr(host, "set_manifest_entry_ids", None)
+    if callable(set_manifest_entry_ids):
+        set_manifest_entry_ids(_manifest_entry_ids(conf, pdata))
+    set_service_config = getattr(host, "set_service_config", None)
+    if callable(set_service_config):
+        svc_cfg = _extract_plugin_service_config(conf, pdata)
+        set_service_config(
+            enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+            websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+        )
+    set_allow_standby = getattr(host, "set_allow_standby_shell_claim", None)
+    if callable(set_allow_standby):
+        from plugin.server.application.runtime.lazy_activation_service import (
+            resolve_activation_config,
+        )
+
+        runtime_sec = conf.get("plugin_runtime")
+        manifest_act = (
+            runtime_sec.get("activation")
+            if isinstance(runtime_sec, Mapping)
+            else None
+        )
+        effective_act, _ = await asyncio.to_thread(
+            resolve_activation_config,
+            plugin_id,
+            {"runtime_activation": manifest_act},
+        )
+        set_allow_standby(effective_act == "on_demand")
 
 
 def scan_plugin_metadata_isolated(
@@ -1139,6 +1240,10 @@ async def _start_host_with_timeout(
 # Env: NEKO_PLUGIN_RELOAD_ALL_BUDGET
 
 _RELOAD_ALL_BUDGET_SECONDS = env_seconds("NEKO_PLUGIN_RELOAD_ALL_BUDGET", 20.0)
+_SUPPRESS_MANUAL_STOP: ContextVar[bool] = ContextVar(
+    "plugin_suppress_manual_stop",
+    default=False,
+)
 
 
 class PluginLifecycleService:
@@ -1160,6 +1265,69 @@ class PluginLifecycleService:
             start_deadline=start_deadline,
         )
 
+    @serialized_plugin_operation
+    async def start_standby_plugin(
+        self,
+        plugin_id: str,
+        *,
+        expected_stop_generation: int,
+        restore_state: bool = True,
+        refresh_registry: bool = False,
+    ) -> dict[str, object]:
+        """Wake a standby plugin under the operation lock while verifying stop generation."""
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        lazy_service = get_lazy_activation_service()
+        if (
+            lazy_service.is_manually_stopped(plugin_id)
+            or lazy_service.get_stop_generation(plugin_id) != expected_stop_generation
+        ):
+            raise _to_domain_error(
+                code="PLUGIN_STOPPED",
+                message=f"Plugin '{plugin_id}' was manually stopped while wake was pending",
+                status_code=409,
+                plugin_id=plugin_id,
+                error_type="PluginManuallyStopped",
+            )
+        from plugin.server.application.plugins.consent_service import denied_plugin_ids
+
+        if plugin_id in await asyncio.to_thread(denied_plugin_ids, (plugin_id,)):
+            raise _to_domain_error(
+                code="PLUGIN_CONSENT_DENIED",
+                message=f"Plugin '{plugin_id}' consent is denied and cannot be lazily woken",
+                status_code=403,
+                plugin_id=plugin_id,
+                error_type="PluginConsentDenied",
+            )
+        existing_host = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
+        if isinstance(existing_host, PluginHostContract) and existing_host.is_alive():
+            if not bool(getattr(existing_host, "is_freezing", False)):
+                return await self.start_plugin(
+                    plugin_id,
+                    restore_state,
+                    refresh_registry=refresh_registry,
+                )
+        still_standby = await asyncio.to_thread(
+            lazy_service.is_standby_sync,
+            plugin_id,
+            allow_freezing_host=True,
+        )
+        if not still_standby:
+            raise _to_domain_error(
+                code="PLUGIN_NOT_STANDBY",
+                message=f"Plugin '{plugin_id}' is no longer eligible for standby wake",
+                status_code=409,
+                plugin_id=plugin_id,
+                error_type="PluginNotStandby",
+            )
+        return await self.start_plugin(
+            plugin_id,
+            restore_state,
+            refresh_registry=refresh_registry,
+        )
+
     async def _start_plugin_under_lock(
         self,
         plugin_id: str,
@@ -1169,6 +1337,8 @@ class PluginLifecycleService:
         persist_user_intent: bool = False,
         start_deadline: float | None = None,
         operation_scope: _HeldPluginOperationLock | None = None,
+        _waking_chain: frozenset[str] = frozenset(),
+        _attempted_standby_providers: set[str] | None = None,
     ) -> dict[str, object]:
         """Start under a caller-owned operation lock without reacquiring it.
 
@@ -1212,6 +1382,11 @@ class PluginLifecycleService:
                         True,
                         runtime_state_changed=False,
                     )
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                get_lazy_activation_service().clear_manually_stopped(current_plugin_id)
                 _emit_lifecycle_event(event_type="plugin_start_skipped", plugin_id=current_plugin_id)
                 return {
                     "success": True,
@@ -1533,45 +1708,111 @@ class PluginLifecycleService:
                 current_plugin_id,
                 config_path,
             )
-            if bound_vendor_key is not None:
-                set_vendor_key = getattr(created_host, "set_vendor_key", None)
-                if callable(set_vendor_key):
-                    set_vendor_key(bound_vendor_key)
-                else:
-                    startup_options = getattr(created_host, "_startup_options", None)
-                    if isinstance(startup_options, dict):
-                        startup_options["vendor_key"] = bound_vendor_key
-            # The child starts with its permission snapshot, so ctx.permissions
-            # is filled before plugin code runs.
-            set_initial_permissions = getattr(created_host, "set_initial_permissions", None)
-            if callable(set_initial_permissions):
-                set_initial_permissions(
-                    await asyncio.to_thread(permission_snapshot, current_plugin_id)
-                )
-            # The plugin_entry ids the effective manifest declares: the child
-            # resolves plain methods only for these (see EntryExecutor).
-            set_manifest_entry_ids = getattr(created_host, "set_manifest_entry_ids", None)
-            if callable(set_manifest_entry_ids):
-                set_manifest_entry_ids(_manifest_entry_ids(conf, pdata))
-            set_service_config = getattr(created_host, "set_service_config", None)
-            if callable(set_service_config):
-                svc_cfg = _extract_plugin_service_config(conf, pdata)
-                set_service_config(
-                    enabled=bool(svc_cfg and svc_cfg.get("enabled")),
-                    websocket=bool(svc_cfg and svc_cfg.get("websocket")),
-                )
+            await _configure_plugin_host_before_start(
+                created_host,
+                plugin_id=current_plugin_id,
+                bound_vendor_key=bound_vendor_key,
+                conf=conf,
+                pdata=pdata,
+            )
 
             dependencies = _parse_plugin_dependencies(conf, logger, current_plugin_id)
+            unsatisfied_dependencies: list[tuple[Any, str]] = []
             for dep in dependencies:
                 satisfied, error_message = _check_plugin_dependency(dep, logger, current_plugin_id)
                 if not satisfied:
-                    raise _to_domain_error(
-                        code="PLUGIN_DEPENDENCY_CHECK_FAILED",
-                        message=f"Plugin dependency check failed for plugin '{current_plugin_id}': {error_message}",
-                        status_code=400,
-                        plugin_id=current_plugin_id,
-                        error_type="DependencyCheckFailed",
+                    unsatisfied_dependencies.append((dep, error_message))
+
+            if unsatisfied_dependencies:
+                from plugin.server.application.plugins.consent_service import denied_plugin_ids
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                lazy_service = get_lazy_activation_service()
+                unsatisfied_only = [dep for dep, _msg in unsatisfied_dependencies]
+                standby_dep_providers = await asyncio.to_thread(
+                    lazy_service._resolve_standby_dependency_providers_sync,
+                    current_plugin_id,
+                    root_dependencies=unsatisfied_only,
+                )
+                next_waking_chain = _waking_chain | {current_plugin_id}
+                attempted_providers = (
+                    _attempted_standby_providers
+                    if _attempted_standby_providers is not None
+                    else set()
+                )
+                woke_any_provider = False
+                for prov_id in standby_dep_providers:
+                    if prov_id in next_waking_chain or prov_id in attempted_providers:
+                        continue
+                    prov_host = await asyncio.to_thread(_get_plugin_host_sync, prov_id)
+                    if (
+                        isinstance(prov_host, PluginHostContract)
+                        and prov_host.is_alive()
+                        and not bool(getattr(prov_host, "is_freezing", False))
+                    ):
+                        continue
+                    if lazy_service.is_manually_stopped(prov_id):
+                        continue
+                    if prov_id in await asyncio.to_thread(denied_plugin_ids, (prov_id,)):
+                        continue
+                    if not await asyncio.to_thread(
+                        lazy_service.is_standby_sync,
+                        prov_id,
+                        allow_freezing_host=True,
+                    ):
+                        continue
+                    attempted_providers.add(prov_id)
+                    logger.info(
+                        "Waking standby dependency '{}' while starting '{}'",
+                        prov_id,
+                        current_plugin_id,
                     )
+                    try:
+                        await self._start_plugin_under_lock(
+                            prov_id,
+                            restore_state=True,
+                            refresh_registry=False,
+                            start_deadline=start_deadline,
+                            operation_scope=operation_scope,
+                            _waking_chain=next_waking_chain,
+                            _attempted_standby_providers=attempted_providers,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as dep_wake_exc:
+                        logger.warning(
+                            "Failed to wake standby dependency '{}' for '{}': {}",
+                            prov_id,
+                            current_plugin_id,
+                            dep_wake_exc,
+                        )
+                    else:
+                        lazy_service.record_standby_wake_completed(prov_id)
+                        woke_any_provider = True
+                        remaining_unsatisfied: list[tuple[Any, str]] = []
+                        for dep, _prev_err in unsatisfied_dependencies:
+                            dep_ok, dep_err = _check_plugin_dependency(dep, logger, current_plugin_id)
+                            if not dep_ok:
+                                remaining_unsatisfied.append((dep, dep_err))
+                        unsatisfied_dependencies = remaining_unsatisfied
+                        if not unsatisfied_dependencies:
+                            break
+
+                for dep, initial_error in unsatisfied_dependencies:
+                    if woke_any_provider:
+                        satisfied, error_message = _check_plugin_dependency(dep, logger, current_plugin_id)
+                    else:
+                        satisfied, error_message = False, initial_error
+                    if not satisfied:
+                        raise _to_domain_error(
+                            code="PLUGIN_DEPENDENCY_CHECK_FAILED",
+                            message=f"Plugin dependency check failed for plugin '{current_plugin_id}': {error_message}",
+                            status_code=400,
+                            plugin_id=current_plugin_id,
+                            error_type="DependencyCheckFailed",
+                        )
 
             # Obtain metadata **before** starting the host: read packaged metadata directly when present;
             # otherwise spawn an isolated worker to import it.
@@ -1665,12 +1906,123 @@ class PluginLifecycleService:
                     floor=_MIN_CLAMPED_START_TIMEOUT,
                 )
 
-            startup_result = await _start_host_with_timeout(
-                plugin_id=current_plugin_id,
-                host_obj=host_obj,
-                startup_timeout=startup_timeout_value,
-                startup_failure=startup_failure_policy,
-            )
+            try:
+                startup_result = await _start_host_with_timeout(
+                    plugin_id=current_plugin_id,
+                    host_obj=host_obj,
+                    startup_timeout=startup_timeout_value,
+                    startup_failure=startup_failure_policy,
+                )
+            except PluginLifecycleError as exc:
+                from plugin.core.shared_host import (
+                    PoolCapacityFullError,
+                    PoolUnavailableError,
+                    SharedPluginHost,
+                )
+
+                if not isinstance(exc, (PoolCapacityFullError, PoolUnavailableError)):
+                    raise
+                if isinstance(host_obj, SharedPluginHost) and not host_obj._local_resources_cleaned:
+                    try:
+                        await host_obj._shutdown_with_result(timeout=1.0)
+                    except Exception:
+                        # Retained in SharedHostManager._pending_cleanup_hosts for retry.
+                        pass
+                if isinstance(exc, PoolCapacityFullError):
+                    logger.info(
+                        "Shared pool '{}' reached capacity during concurrent startup; "
+                        "falling back plugin '{}' to dedicated host",
+                        exc.pool_id,
+                        current_plugin_id,
+                    )
+                else:
+                    logger.info(
+                        "Shared pool '{}' became unavailable ({}) during concurrent startup; "
+                        "reconciling host placement for plugin '{}'",
+                        exc.pool_id,
+                        exc.unavailable_reason,
+                        current_plugin_id,
+                    )
+                from plugin.core.host import PluginProcessHost
+
+                replanned_host: PluginHostContract | None = None
+                if (
+                    isinstance(exc, PoolUnavailableError)
+                    and exc.unavailable_reason
+                    in {
+                        "assignment_pool_changed",
+                        "assignment_override_cleared",
+                        "pool_policy_deleted",
+                        "pool_generation_changed",
+                    }
+                ):
+                    replanned_host = await asyncio.to_thread(
+                        create_plugin_host,
+                        plugin_id=current_plugin_id,
+                        entry_point=entry,
+                        config_path=config_path,
+                        source_only=project_dir is not None,
+                    )
+                if replanned_host is not None:
+                    await _configure_plugin_host_before_start(
+                        replanned_host,
+                        plugin_id=current_plugin_id,
+                        bound_vendor_key=bound_vendor_key,
+                        conf=conf,
+                        pdata=pdata,
+                    )
+                    host_obj = replanned_host
+                    created_host = replanned_host
+                    if start_deadline is not None and startup_timeout_value is not None:
+                        startup_timeout_value = _clamp_step_timeout(
+                            startup_timeout_value,
+                            _remaining_step_budget(start_deadline),
+                            floor=_MIN_CLAMPED_START_TIMEOUT,
+                        )
+                    try:
+                        startup_result = await _start_host_with_timeout(
+                            plugin_id=current_plugin_id,
+                            host_obj=host_obj,
+                            startup_timeout=startup_timeout_value,
+                            startup_failure=startup_failure_policy,
+                        )
+                    except PluginLifecycleError as replan_exc:
+                        if not isinstance(replan_exc, (PoolCapacityFullError, PoolUnavailableError)):
+                            raise
+                        if isinstance(host_obj, SharedPluginHost) and not host_obj._local_resources_cleaned:
+                            try:
+                                await host_obj._shutdown_with_result(timeout=1.0)
+                            except Exception:
+                                pass
+                        replanned_host = None
+                if replanned_host is None:
+                    fallback_host: PluginHostContract = PluginProcessHost(
+                        current_plugin_id,
+                        entry,
+                        config_path,
+                        source_only=project_dir is not None,
+                    )
+                    await _configure_plugin_host_before_start(
+                        fallback_host,
+                        plugin_id=current_plugin_id,
+                        bound_vendor_key=bound_vendor_key,
+                        conf=conf,
+                        pdata=pdata,
+                    )
+                    host_obj = fallback_host
+                    created_host = fallback_host
+                    if start_deadline is not None and startup_timeout_value is not None:
+                        startup_timeout_value = _clamp_step_timeout(
+                            startup_timeout_value,
+                            _remaining_step_budget(start_deadline),
+                            floor=_MIN_CLAMPED_START_TIMEOUT,
+                        )
+                    startup_result = await _start_host_with_timeout(
+                        plugin_id=current_plugin_id,
+                        host_obj=host_obj,
+                        startup_timeout=startup_timeout_value,
+                        startup_failure=startup_failure_policy,
+                    )
             startup_error = _extract_startup_error(startup_result)
             startup_degraded = bool(startup_error) and startup_failure_policy == "warn"
 
@@ -1716,6 +2068,14 @@ class PluginLifecycleService:
             # retry a failed push either, which only happens before startup).
             if not permission_push_service.push_soon(current_plugin_id):
                 await push_permissions(current_plugin_id, host_obj)
+
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+
+            lazy_service = get_lazy_activation_service()
+            lazy_service.clear_manually_stopped(current_plugin_id)
+            lazy_service.cancel_scheduled_wake(current_plugin_id)
 
             _emit_lifecycle_event(event_type="plugin_started", plugin_id=current_plugin_id)
             response: dict[str, object] = {
@@ -1949,10 +2309,33 @@ class PluginLifecycleService:
         *,
         persist_user_intent: bool = False,
         stop_deadline: float | None = None,
+        mark_manual_stop: bool = True,
     ) -> dict[str, object]:
         _hot_reload_failed.discard(plugin_id)
         host_obj = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
         if host_obj is None:
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+
+            lazy_service = get_lazy_activation_service()
+            if await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id):
+                if mark_manual_stop and not _SUPPRESS_MANUAL_STOP.get():
+                    lazy_service.mark_manually_stopped(plugin_id)
+                _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
+                standby_response: dict[str, object] = {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "was_standby": True,
+                    "message": "Standby plugin stopped successfully",
+                }
+                if persist_user_intent:
+                    await _persist_changed_runtime_intent(
+                        standby_response,
+                        plugin_id,
+                        False,
+                    )
+                return standby_response
             raise _to_domain_error(
                 code="PLUGIN_NOT_RUNNING",
                 message=f"Plugin '{plugin_id}' is not running",
@@ -2063,6 +2446,12 @@ class PluginLifecycleService:
                     type(exc).__name__,
                     str(exc),
                 )
+            if mark_manual_stop and not _SUPPRESS_MANUAL_STOP.get():
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                get_lazy_activation_service().mark_manually_stopped(plugin_id)
             _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
             response: dict[str, object] = {
                 "success": True,
@@ -2220,6 +2609,8 @@ class PluginLifecycleService:
         *,
         only_if_running: bool = False,
         skip_in_development: bool = False,
+        only_if_in_pool: str | None = None,
+        expected_host_instance_id: str | None = None,
     ) -> dict[str, object]:
         """Restart a plugin (stop + start). When ``only_if_running`` is set, a
         plugin that is no longer running is left stopped instead of started.
@@ -2232,7 +2623,32 @@ class PluginLifecycleService:
         but a user may have stopped the plugin before this recheck. Without the parameter,
         reload's start phase would restart it and persist autostart intent, silently turning a code change into
         a change to the user's startup intent.
+
+        ``only_if_in_pool`` serves shared-pool deletion: re-verifies under the
+        plugin lifecycle lock that the running plugin is still hosted in the
+        deleted pool, skipping reload if a concurrent migration already moved it.
+
+        ``expected_host_instance_id`` serves shared-host crash/recycle/demotion
+        recovery callbacks: skips reloading if the faulting host instance has
+        already been replaced before the recovery callback acquired the lock.
         """
+        return await self._reload_plugin_locked(
+            plugin_id,
+            only_if_running=only_if_running,
+            skip_in_development=skip_in_development,
+            only_if_in_pool=only_if_in_pool,
+            expected_host_instance_id=expected_host_instance_id,
+        )
+
+    async def _reload_plugin_locked(
+        self,
+        plugin_id: str,
+        *,
+        only_if_running: bool = False,
+        skip_in_development: bool = False,
+        only_if_in_pool: str | None = None,
+        expected_host_instance_id: str | None = None,
+    ) -> dict[str, object]:
         from plugin.server.application.plugin_project_commands import require_plugin_project_available
 
         await asyncio.to_thread(require_plugin_project_available, plugin_id)
@@ -2253,12 +2669,62 @@ class PluginLifecycleService:
         await _preflight_project_source(plugin_id)
 
         is_running = await asyncio.to_thread(_plugin_is_running_sync, plugin_id)
+        if expected_host_instance_id is not None:
+            if not is_running:
+                _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+                return {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "skipped": True,
+                    "reason": "host_replaced",
+                    "message": "Plugin host was already stopped or replaced before recovery ran",
+                }
+
+            def _host_matches_instance_sync() -> bool:
+                with state.acquire_plugin_hosts_read_lock():
+                    cur_host = state.plugin_hosts.get(plugin_id)
+                if cur_host is None:
+                    return False
+                return getattr(cur_host, "_host_instance_id", None) == expected_host_instance_id
+
+            if not await asyncio.to_thread(_host_matches_instance_sync):
+                _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+                return {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "skipped": True,
+                    "reason": "host_replaced",
+                    "message": "Plugin host was already replaced before recovery ran",
+                }
+        if only_if_in_pool is not None and is_running:
+            def _host_in_pool_sync() -> bool:
+                with state.acquire_plugin_hosts_read_lock():
+                    cur_host = state.plugin_hosts.get(plugin_id)
+                if cur_host is None:
+                    return True
+                return (
+                    getattr(cur_host, "isolation_mode", None) == "shared"
+                    and getattr(cur_host, "pool_id", None) == only_if_in_pool
+                )
+
+            if not await asyncio.to_thread(_host_in_pool_sync):
+                _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+                return {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "skipped": True,
+                    "reason": "pool_changed",
+                    "message": f"Plugin is no longer hosted in pool '{only_if_in_pool}'",
+                }
         if is_running:
+            suppress_token = _SUPPRESS_MANUAL_STOP.set(True)
             try:
                 await self.stop_plugin(plugin_id)
             except ServerDomainError as error:
                 if error.status_code != 404:
                     raise
+            finally:
+                _SUPPRESS_MANUAL_STOP.reset(suppress_token)
         elif only_if_running and not plugin_needs_hot_reload_recovery(plugin_id):
             # Rechecking finds the plugin already stopped (the user clicked Stop after the watcher's unlocked check):
             # do not start it or persist autostart intent. Return skipped so the caller knows this pass did nothing.
@@ -2542,6 +3008,7 @@ class PluginLifecycleService:
     async def _safe_stop_for_reload(
         self, plugin_id: str, *, stop_deadline: float | None = None,
     ) -> _ReloadOutcome:
+        suppress_token = _SUPPRESS_MANUAL_STOP.set(True)
         try:
             await self.stop_plugin(plugin_id, stop_deadline=stop_deadline)
             return _ReloadOutcome(plugin_id=plugin_id, success=True)
@@ -2551,6 +3018,8 @@ class PluginLifecycleService:
             if error.status_code == 404:
                 return _ReloadOutcome(plugin_id=plugin_id, success=True)
             return _ReloadOutcome(plugin_id=plugin_id, success=False, error=error.message)
+        finally:
+            _SUPPRESS_MANUAL_STOP.reset(suppress_token)
 
     async def _safe_start_for_reload(
         self, plugin_id: str, *, start_deadline: float | None = None

@@ -28,11 +28,15 @@ from utils.config_manager import _as_bool, get_config_manager
 from utils.gptsovits_config import gsv_ws_url_from_http_base, is_valid_http_url, redact_url_for_log, resolve_worker_gsv_api_url
 
 from .._infra import AudioDoneEmitter, TTS_SHUTDOWN_SENTINEL, _resample_audio, _enqueue_error
+from .._registry_meta import TTS_PROVIDER_REGISTRY
 from .._telemetry import _record_tts_telemetry
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
-GPTSOVITS_END_TIMEOUT_SECONDS = 30.0
+_GPTSOVITS_END_TIMEOUT_SECONDS = TTS_PROVIDER_REGISTRY["gptsovits"].end_timeout_seconds
+if _GPTSOVITS_END_TIMEOUT_SECONDS is None:
+    raise RuntimeError("TTS_PROVIDER_REGISTRY['gptsovits'].end_timeout_seconds must be configured")
+GPTSOVITS_END_TIMEOUT_SECONDS = float(_GPTSOVITS_END_TIMEOUT_SECONDS)
 
 class CustomTTSVoiceFetchError(Exception):
     """Raised when custom TTS voice list cannot be fetched from provider."""

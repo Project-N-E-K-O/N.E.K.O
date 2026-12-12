@@ -6000,16 +6000,27 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
         done_events.append(asyncio.Event())
 
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    # Starting the local check must not raise: the turn-end handler only logs
+    # an exception at debug level, so a failure there is otherwise invisible.
+    turn_check_failures: list[str] = []
+    real_debug = cross_server.logger.debug
+
+    def _record_turn_check_failure(msg: Any, *args: Any, **kwargs: Any) -> None:
+        if "轮次核对请求失败" in str(msg):
+            turn_check_failures.append(str(msg))
+        real_debug(msg, *args, **kwargs)
+
     with monkeypatch.context() as patch:
         patch.setattr(cross_server, "_post_memory_server", AsyncMock(return_value=(True, "", {})))
         patch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
         patch.setattr(cross_server, "_run_local_self_settings_turn_check", _spy_local_turn_check)
+        patch.setattr(cross_server.logger, "debug", _record_turn_check_failure)
 
         connector = asyncio.create_task(
             cross_server.run_sync_connector(
                 queue,
                 "Lan",
-                config={"monitor": False, "bullet": False},
+                config={"bullet": False},
                 user_language_provider=lambda: "zh",
                 agent_enabled_provider=lambda: False,
                 conversation_id_provider=lambda: "conv-live-1",
@@ -6059,6 +6070,7 @@ async def test_r15_1_cross_server_local_turn_check_lifecycle_and_tool_card_preem
             assert cancelled == []
             assert completed == [0, 1, 2]
             assert "30 秒" in calls[2]["user_text"]
+            assert turn_check_failures == []
         finally:
             for ev in release_events:
                 ev.set()

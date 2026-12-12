@@ -12,6 +12,15 @@
   width: 54px;
   height: 54px;
 }
+/* Drawn at a size of its own (the colony's canvas): the artwork as registered, no enlargement;
+   while it hops, its shadow stays on the ground and shrinks (--cc-lift, --cc-shade from the canvas). */
+.figure--sized .visual-stack {
+  transform: none;
+}
+.figure--sized .ground-shadow {
+  translate: 0 var(--cc-lift, 0px);
+  scale: var(--cc-shade, 1);
+}
 .visual-stack {
   position: absolute;
   inset: 0;

@@ -183,8 +183,9 @@ function requestPath(url: unknown): string {
  * plugin-cli package build/import (including legacy aliases), one plugin
  * permission decision (allow / refuse / back to undecided), a consent
  * decision (approve / deny / revoke), plugin project routes that set the
- * development state (create, register, in-development), and the project
- * Python package writes (save requirements, start / cancel a task).
+ * development state (create, register, in-development), project Python
+ * package writes (save requirements, start / cancel a task), and runtime
+ * scheduler / advisory mutations (/plugin/runtime/*).
  * Without a token the server rejects these, so a failed bootstrap stops them
  * before the request (and any package body) is sent.
  */
@@ -198,6 +199,7 @@ function requiresCsrfToken(config: Pick<AxiosRequestConfig, 'method' | 'url'>): 
   if (!isMutationMethod(config.method)) return false
   const path = requestPath(config.url)
   const method = config.method?.toLowerCase()
+  if (path.startsWith('/plugin/runtime/')) return true
   if (PERMISSION_DECISION_PATH.test(path)) return method === 'put' || method === 'delete'
   if (CONSENT_DECISION_PATH.test(path)) return method === 'post' || method === 'delete'
   if (PROJECT_DEVELOPMENT_PATH.test(path)) return method === 'put'

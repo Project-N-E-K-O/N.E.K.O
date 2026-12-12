@@ -69,6 +69,8 @@ _BESIDE_CHOICES: tuple[str, ...] = ("ask", "open", "queue")
 _UNSET = object()
 # No setting of a page is a number beyond this; the largest number a row of the ledger is counted by.
 _NUMBER_MAX = 10**15
+# Why dsh's plugins cannot be changed right now, rather than as asked.
+_PLUGIN_CONFLICTS = frozenset({"dsh_plugin_busy", "dsh_plugin_locked", "dsh_plugin_profile", "dsh_not_installed"})
 _ROW_MAX = 2**63 - 1
 # The longest text a page may send for one field (rules, an entry): what
 # is kept is a file a person wrote, not a store of documents.
@@ -267,7 +269,8 @@ def build_console_router(
         return {
             "success": True,
             "dsh": {**status, "last_error": error, "last_error_code": _error_code(error)},
-            "plugins": await host.dsh_plugins(),
+            # ``plugins``, and what else there is to show of them (``nekopower.dsh.plugins.DshPlugins.overview``).
+            **await host.dsh_plugins(),
         }
 
     @router.get("/runtime")
@@ -318,6 +321,58 @@ def build_console_router(
             raise _refuse(409, _error_code(str(exc)) or "dsh_install") from None
         install["error"] = None
         return await runtime_view(host)
+
+    # A change of dsh's plugins takes as long as fetching them does: each
+    # route starts it and answers with where things stand, and
+    # ``plugin_operation`` of ``GET /console/runtime`` says how it goes.
+
+    async def change_plugins(action: str, package: Any = "", *, confirmed: bool = False) -> dict[str, Any]:
+        from nekopower.dsh.profile import DshPluginError
+
+        host = await get_host()
+        try:
+            await host.dsh.plugin_manager.start(action, package if isinstance(package, str) else "", confirmed=confirmed)
+        except DshPluginError as exc:
+            status = 409 if exc.code in _PLUGIN_CONFLICTS else 400
+            raise _refuse(status, exc.code, message=str(exc)) from None
+        return await runtime_view(host)
+
+    @router.post("/runtime/dsh/plugins/install")
+    async def install_dsh_plugin(payload: dict[str, Any]) -> dict[str, Any]:
+        """Add a plugin to dsh and switch it on: ``package`` is a package of the npm registry or a directory here.
+
+        ``confirmed`` has to be ``true``: the user was told that a plugin
+        runs inside dsh with all its rights and no sandbox, and agreed.
+        """
+        return await change_plugins("install", payload.get("package"), confirmed=payload.get("confirmed") is True)
+
+    @router.post("/runtime/dsh/plugins/remove")
+    async def remove_dsh_plugin(payload: dict[str, Any]) -> dict[str, Any]:
+        """Remove the plugin ``name`` from dsh."""
+        return await change_plugins("remove", payload.get("name"))
+
+    @router.post("/runtime/dsh/plugins/enable")
+    async def enable_dsh_plugin(payload: dict[str, Any]) -> dict[str, Any]:
+        """Switch the plugin ``name`` on; one the user has not confirmed yet needs ``confirmed``, as for an install."""
+        return await change_plugins("enable", payload.get("name"), confirmed=payload.get("confirmed") is True)
+
+    @router.post("/runtime/dsh/plugins/disable")
+    async def disable_dsh_plugin(payload: dict[str, Any]) -> dict[str, Any]:
+        """Switch the plugin ``name`` off; it stays installed."""
+        return await change_plugins("disable", payload.get("name"))
+
+    @router.post("/runtime/dsh/plugins/cancel")
+    async def cancel_dsh_plugin() -> dict[str, Any]:
+        """Stop the change of the plugins that is under way; what it had done is undone."""
+        host = await get_host()
+        if not host.dsh.plugin_manager.cancel():
+            raise _refuse(409, "dsh_plugin_not_stoppable")
+        return await runtime_view(host)
+
+    @router.post("/runtime/dsh/restart")
+    async def restart_dsh() -> dict[str, Any]:
+        """End dsh now, so that the next commission has its plugins as they are; stops what is at work in it."""
+        return await change_plugins("restart")
 
     # -- permissions ------------------------------------------------------
 
@@ -513,6 +568,12 @@ def build_console_router(
         """Return the disk space breakdown, cleanable items, and automatic cleanup settings."""
         host = await get_host()
         return {"success": True, **(await host.storage_overview())}
+
+    @router.get("/storage/space")
+    async def get_disk_space() -> dict[str, Any]:
+        """Return how the disks NekoPower works on stand: the worst level, and those that are low."""
+        host = await get_host()
+        return {"success": True, **(await host.disk_overview())}
 
     @router.post("/storage/settings")
     async def set_storage_settings(payload: dict[str, Any]) -> dict[str, Any]:

@@ -329,8 +329,8 @@ class CoreConfigMixin:
         The read-modify-write goes through ``update_json_config``, the same per-file
         lock every other core_config.json writer takes, so neither a concurrent
         migration nor a /core_api save or memory toggle can be lost in between.
-        That guarantee is in-process only: a second entry point (app/monitor.py has
-        its own __main__) running as a separate process is not covered.
+        That guarantee is in-process only: a second entry point running as a
+        separate process is not covered.
 
         A config that exists but cannot be parsed is left untouched (no retry: the
         retry budget is for transient Windows write failures, not for bad content).

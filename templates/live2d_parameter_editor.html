@@ -6,70 +6,86 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="live2d.parameterEditor.title">Live2D 参数编辑器（捏脸系统）</title>
-    <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/common_dialogs.js"></script>
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version|default('0', true) }}"></script>
+    <script src="/static/common_dialogs.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/js/model_manager/named-window-registration.js?v={{ static_asset_version | default('0') }}"></script>
-    <link rel="stylesheet" href="/static/css/live2d_parameter_editor.css">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version|default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version|default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version|default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/live2d_parameter_editor.css?v={{ static_asset_version|default('0', true) }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version|default('0', true) }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version|default('0', true) }}"></script>
+    <script src="/static/js/window_controls.js?v={{ static_asset_version|default('0', true) }}" defer></script>
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version|default('0', true) }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 
-<body>
-
-    <div id="sidebar">
-        <div class="control-group">
-            <button id="backToMainBtn" class="btn btn-primary" data-i18n-title="live2d.parameterEditor.backToL2DManager">
-                <img src="/static/icons/back_to_main_button.png?v=1" data-i18n-alt="live2d.parameterEditor.backToL2DManager" class="back-icon" draggable="false" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                <span class="round-stroke-text" id="back-text" data-i18n="live2d.parameterEditor.backToL2DManager" data-text="返回模型管理">返回模型管理</span>
-                <img src="/static/icons/paw_ui.png?v=1" alt="" class="paw-icon" draggable="false" style="height: 70px; width: auto; max-width: 60px; image-rendering: crisp-edges; margin-left: auto; flex-shrink: 0; object-fit: contain; display: inline-block;">
+<body class="nk nk-standalone-page live2d-params-page">
+    <header class="nk-page-header l2d-page-header">
+        <h2 class="nk-page-header__title" data-i18n="live2d.parameterEditor.title">捏脸</h2>
+        <div class="neko-window-actions">
+            <button type="button" id="backToMainBtn" class="nk-btn nk-btn--ghost nk-btn--sm l2d-back-btn" data-i18n-title="live2d.parameterEditor.backToL2DManager">
+                <span class="l2d-back-icon" aria-hidden="true"></span>
+                <span id="back-text" data-i18n="live2d.parameterEditor.backToL2DManager">返回</span>
             </button>
-        </div>
-
-        <div class="control-group">
-            <div id="model-select-wrapper" style="position: relative;">
-                <button id="model-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.parameterEditor.selectModel">
-                    <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.parameterEditor.selectModel" class="model-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                    <span class="round-stroke-text" id="model-select-text" data-i18n="live2d.parameterEditor.selectModel" data-text="选择模型">选择模型</span>
+            <div class="neko-window-controls">
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
+                    <span class="neko-window-pin-icon" aria-hidden="true"></span>
                 </button>
-                <select id="model-select" class="control-select" style="display: none;">
-                    <option data-i18n="live2d.parameterEditor.loading">加载中...</option>
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
+                    <span class="neko-window-minimize-icon"></span>
+                </button>
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
+                    <span class="neko-window-maximize-icon"></span>
+                </button>
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"></button>
+            </div>
+        </div>
+    </header>
+
+    <aside id="sidebar" class="l2d-dock">
+        <div class="control-group l2d-dock-top">
+            <div id="model-select-wrapper" class="model-select-wrapper">
+                <button id="model-select-btn" class="nk-select model-select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" data-i18n-title="live2d.parameterEditor.selectModel">
+                    <span class="nk-select__value" id="model-select-text" data-i18n="live2d.parameterEditor.selectModel">选择模型</span>
+                    <i class="nk-select__arrow" aria-hidden="true"></i>
+                </button>
+                <select id="model-select" class="control-select" tabindex="-1" aria-hidden="true">
+                    <option value="" data-i18n="live2d.parameterEditor.loading">加载中...</option>
                 </select>
-                <div id="model-dropdown" class="model-dropdown" style="display: none;">
-                    <!-- 下拉菜单项将动态生成 -->
-                </div>
+                <div id="model-dropdown" class="model-dropdown nk-scrollbar" role="listbox" hidden></div>
+            </div>
+
+            <div id="status" class="l2d-status" role="status" aria-live="polite" data-tone="idle">
+                <span class="nk-status-dot nk-status-dot--primary l2d-status-dot" aria-hidden="true"></span>
+                <span id="status-text" data-i18n="live2d.parameterEditor.pleaseSelectModel">选择模型</span>
             </div>
         </div>
 
-        <div class="control-group">
-            <div style="display:flex; gap: 0;">
-                <button id="reset-all-btn" class="btn btn-secondary btn-icon" disabled style="width: 135px; flex: 0 0 135px;" data-i18n-title="live2d.parameterEditor.resetAll">
-                    <span class="round-stroke-text round-stroke-text-center" id="reset-all-text" data-i18n="live2d.parameterEditor.resetAll" data-text="重置全部">重置全部</span>
-                </button>
-                <button id="save-btn" class="btn btn-success btn-icon" disabled style="width: 135px; flex: 0 0 135px;" data-i18n-title="live2d.parameterEditor.saveParameters">
-                    <span class="round-stroke-text round-stroke-text-center" id="save-text" data-i18n="live2d.parameterEditor.saveParameters" data-text="保存参数">保存参数</span>
-                </button>
-            </div>
-        </div>
-
-        <div class="control-group" style="flex: 1; min-height: 0; display: flex; flex-direction: column;">
+        <div class="control-group l2d-dock-body">
             <div id="parameters-list-wrapper" class="parameters-list-wrapper">
                 <div class="parameters-list-header">
-                    <span class="parameters-list-header-text" data-i18n="live2d.parameterEditor.parameterList" data-text="参数列表">参数列表</span>
+                    <span class="parameters-list-header-text" data-i18n="live2d.parameterEditor.parameterList">参数列表</span>
+                    <div id="parameter-category-bar" class="l2d-category-bar" role="tablist" data-i18n-aria="live2d.parameterEditor.parameterList" aria-label="参数列表" hidden>
+                        <div id="parameter-category-tabs" class="l2d-category-tabs"></div>
+                        <span class="l2d-category-divider" aria-hidden="true"></span>
+                        <button type="button" id="parameter-category-all" class="l2d-category-chip l2d-category-chip--all" role="tab" aria-selected="false" data-category-mode="all" data-i18n="live2d.parameterEditor.allGroups">全部</button>
+                    </div>
                 </div>
                 <div id="parameters-list" class="parameters-list">
                     <div class="parameter-group parameter-group-empty">
                         <div class="group-header group-header-empty" role="button" tabindex="0" aria-expanded="false" aria-controls="group-content-empty">
                             <span class="group-header-text" data-i18n="live2d.parameterEditor.pleaseSelectAndLoadModel">请先选择并加载模型</span>
-                            <div style="display: flex; align-items: center;">
-                                <span class="group-arrow"></span>
+                            <div class="group-header-right">
+                                <span class="group-arrow" aria-hidden="true"></span>
                             </div>
                         </div>
                         <div id="group-content-empty" class="group-content group-content-empty">
-                            <div class="confetti-container"></div>
-                            <img src="/static/icons/small_easter_egg.png" alt="" class="easter-egg-img">
+                            <div class="group-content-inner group-content-empty-inner">
+                                <div class="confetti-container"></div>
+                                <img src="/static/icons/small_easter_egg.png" alt="" class="easter-egg-img">
+                            </div>
                         </div>
                     </div>
                     <span class="empty-hint-text" data-i18n="live2d.parameterEditor.emptyHint">里面什么也没有！</span>
@@ -77,9 +93,21 @@
             </div>
         </div>
 
-        <div id="status">
-            <img src="/static/icons/reminder_icon.png?v=1" alt="" aria-hidden="true" class="reminder-icon" style="height: 16px; width: 16px; vertical-align: middle; margin-right: 6px; display: inline-block; image-rendering: crisp-edges;">
-            <span id="status-text" data-i18n="live2d.parameterEditor.pleaseSelectModel">选择模型</span>
+        <div class="control-group l2d-dock-footer">
+            <div class="l2d-action-bar">
+                <button type="button" id="reset-all-btn" class="nk-btn nk-btn--secondary" disabled data-i18n-title="live2d.parameterEditor.resetAll">
+                    <span id="reset-all-text" data-i18n="live2d.parameterEditor.resetAll">重置全部</span>
+                </button>
+                <button type="button" id="save-btn" class="nk-btn nk-btn--primary" disabled data-i18n-title="live2d.parameterEditor.saveParameters">
+                    <span id="save-text" data-i18n="live2d.parameterEditor.saveParameters">保存参数</span>
+                </button>
+            </div>
+        </div>
+    </aside>
+
+    <div class="l2d-stage-backdrop" aria-hidden="true">
+        <div class="l2d-stage-frame">
+            <span class="l2d-stage-star"></span>
         </div>
     </div>
 
@@ -114,8 +142,7 @@
     <script src="/static/avatar/avatar-ui-drag.js"></script>
     <script src="/static/live2d/live2d-init.js"></script>
 
-    <script src="/static/js/live2d_parameter_editor.js"></script>
-
+    <script src="/static/js/live2d_parameter_editor.js?v={{ static_asset_version|default('0', true) }}"></script>
 
     <!-- 通用教程管理器 -->
     <script src="/static/libs/driver.min.js?v={{ static_asset_version|default('0', true) }}"></script>

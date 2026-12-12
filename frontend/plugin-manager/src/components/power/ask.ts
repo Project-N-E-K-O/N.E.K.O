@@ -618,7 +618,7 @@ export function isGovernanceApprovalAsk(ask: BoardAsk | null | undefined): boole
 }
 
 /**
- * Whether the 2-line AskBubble must hide direct quick-approve and require
+ * Whether the bubble beside a familiar on the colony (ColonyAsk) must hide direct quick-approve and require
  * opening AskBox via "More" so the user sees the full payload and warnings.
  */
 export function blocksBubbleQuickApprove(ask: BoardAsk | null | undefined): boolean {
@@ -718,7 +718,7 @@ export function formatSettingValue(
   return formatRawSettingValue(value, t, te, options?.field)
 }
 
-/** Concise frontend-localized summary for a structured self-settings ask (used by AskBubble and lists). */
+/** Concise frontend-localized summary for a structured self-settings ask (used by the colony's bubble and lists). */
 export function settingSummaryLine(change: SettingChangeDetail, t: Translate, te: Exists): string {
   const keyLabel = change.setting_key ? settingKeyLabel(change.setting_key, t, te) : ''
   const head = keyLabel && change.target_name ? `${keyLabel} · ${change.target_name}` : keyLabel

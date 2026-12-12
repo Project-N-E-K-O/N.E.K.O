@@ -169,6 +169,7 @@ class PluginCommunicationResourceManager:
     _shutdown_event: Optional[asyncio.Event] = None
     _owner_loop: Optional[asyncio.AbstractEventLoop] = None
     _startup_result: Optional[dict] = field(default=None, init=False, repr=False)
+    _startup_cancelled: bool = field(default=False, init=False, repr=False)
     _last_forward_log_key: Optional[tuple] = field(default=None, init=False, repr=False)
     _last_forward_log_time: float = field(default=0.0, init=False, repr=False)
     _last_forward_log_repeat_count: int = field(default=0, init=False, repr=False)
@@ -258,8 +259,25 @@ class PluginCommunicationResourceManager:
         await self._run_on_owner_loop(self._start_local())
 
     async def _prepare_startup_wait_local(self) -> None:
+        self._startup_cancelled = False
         self._startup_result = None
         self._startup_ready = asyncio.Event()
+
+    def reject_startup_results(self) -> None:
+        """Reject any subsequent late ``STARTUP_RESULT_REQ_ID`` frames (e.g. during abort/shutdown)."""
+        self._startup_cancelled = True
+        self._startup_result = None
+        ev = self._startup_ready
+        if ev is not None:
+            owner_loop = self._owner_loop
+            try:
+                cur_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                cur_loop = None
+            if owner_loop is not None and owner_loop is not cur_loop and owner_loop.is_running() and not owner_loop.is_closed():
+                owner_loop.call_soon_threadsafe(ev.set)
+            else:
+                ev.set()
 
     async def prepare_startup_wait(self) -> None:
         await self._run_on_owner_loop(self._prepare_startup_wait_local())
@@ -268,7 +286,8 @@ class PluginCommunicationResourceManager:
         if self._startup_result is None:
             if self._startup_ready is None:
                 self._startup_ready = asyncio.Event()
-            await asyncio.wait_for(self._startup_ready.wait(), timeout=timeout)
+            async with asyncio.timeout(timeout):
+                await self._startup_ready.wait()
         result, self._startup_result = self._startup_result, None
         self._startup_ready = None
         if not isinstance(result, dict):
@@ -542,6 +561,31 @@ class PluginCommunicationResourceManager:
             req_id, msg, timeout, f"custom event {event_type}.{event_id}",
             event_type=event_type, event_id=event_id, call_link=call_link,
         )
+
+    async def send_can_freeze_command(self, timeout: float = 5.0) -> Dict[str, Any]:
+        return await self._run_on_owner_loop(self._send_can_freeze_command_local(timeout))
+
+    async def _send_can_freeze_command_local(self, timeout: float = 5.0) -> Dict[str, Any]:
+        req_id = str(uuid.uuid4())
+        try:
+            result = await self._send_command_and_wait_local(
+                req_id,
+                {"type": "CAN_FREEZE", "req_id": req_id, "timeout": float(timeout)},
+                timeout,
+                "can_freeze",
+            )
+        except Exception as e:
+            return {"allow": False, "reason": str(e) or type(e).__name__, "wake_at": None}
+        if isinstance(result, dict):
+            if "allow" in result:
+                return result
+            nested = result.get("data")
+            if isinstance(nested, dict) and "allow" in nested:
+                return nested
+            return result
+        if isinstance(result, bool):
+            return {"allow": result, "reason": None, "wake_at": None}
+        return {"allow": False, "reason": "invalid can_freeze reply", "wake_at": None}
 
     async def send_freeze_command(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> Dict[str, Any]:
         return await self._run_on_owner_loop(self._send_freeze_command_local(timeout))
@@ -858,6 +902,8 @@ class PluginCommunicationResourceManager:
     def _dispatch_result(self, res: dict) -> None:
         req_id = res.get("req_id")
         if req_id == STARTUP_RESULT_REQ_ID:
+            if self._startup_cancelled or self._closed:
+                return
             self._startup_result = res
             if self._startup_ready is not None:
                 self._startup_ready.set()
@@ -1035,14 +1081,30 @@ class PluginCommunicationResourceManager:
 
     # ── plugin-to-plugin comm routing ────────────────────────────
 
+    def _make_reply_sender(self) -> Callable[[dict], Any]:
+        """Return a connection-bound reply sender without exposing manager repr."""
+        from plugin.core.rpc import RpcClosedError
+
+        async def _send_reply(response: dict) -> None:
+            if self._closed:
+                raise RpcClosedError(
+                    f"Plugin {self.plugin_id} connection {self._connection_id} is closed"
+                )
+            await self.send_plugin_response(response)
+
+        return _send_reply
+
     async def _route_comm(self, msg: dict) -> None:
         """Forward a plugin-to-plugin request to the central comm queue."""
         try:
             from plugin.core.state import state
             from plugin.core.rpc import RpcClosedError, rpc_reply
             trusted_msg = dict(msg)
+            trusted_msg.pop("_rpc_reply_sender", None)
             trusted_msg["from_plugin"] = self.plugin_id
             trusted_msg["_rpc_connection_id"] = self._connection_id
+            if trusted_msg.get("type") not in {"RPC_CANCEL", "RPC_DISCONNECT"}:
+                trusted_msg["_rpc_reply_sender"] = self._make_reply_sender()
             try:
                 ingress = state.plugin_control_ingress
                 if ingress is None:

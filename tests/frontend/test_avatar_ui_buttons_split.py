@@ -61,7 +61,6 @@ AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/live2d_parameter_editor.html",
     PROJECT_ROOT / "templates/model_manager.html",
     PROJECT_ROOT / "templates/soccer_demo.html",
-    PROJECT_ROOT / "templates/viewer.html",
 )
 
 
@@ -1401,3 +1400,96 @@ def test_animated_webp_appearance_assets_decode_and_advance_in_chromium(page: Pa
                 advanced = True
                 break
         assert advanced, f"animated WebP did not advance in Chromium: {relative}"
+
+
+def _install_cat_mind_for_harassment(page: Page, audio: bool):
+    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-cat-mind.js"))
+    page.evaluate("""audio => {
+        window.audioPlays = [];
+        window.Audio = class extends EventTarget {
+            constructor(src) { super(); this.src = src; this.paused = true; this.volume = 1; this.duration = 1; }
+            play() { this.paused = false; audioPlays.push(this.src); return Promise.resolve(); }
+            pause() { this.paused = true; }
+        };
+        setNekoIdleCatAudioEnabled(audio);
+        window.hissRequests = [];
+        window.hissResults = [];
+        window.addEventListener('neko:cat-mind:action-request', event => {
+            if (event.detail.actionId === 'cat1_harass_hiss') hissRequests.push(event.detail.requestId);
+        });
+        window.addEventListener('neko:cat-mind:action-result', event => {
+            if (event.detail.actionId === 'cat1_harass_hiss') hissResults.push([event.detail.result, event.detail.reason]);
+        });
+        window.dispatchEvent(new CustomEvent('neko:cat-local-active-change', {
+            detail: {active: true, source: 'manual-goodbye', timestamp: Date.now()}
+        }));
+    }""", audio)
+
+
+def _cat_center(page: Page):
+    rect = page.locator("#live2d-btn-return").bounding_box()
+    assert rect is not None
+    return rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+
+
+def _drag_cat_back_and_forth(page: Page):
+    x, y = _cat_center(page)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 60, y + 10, steps=6)
+    page.mouse.move(x, y, steps=6)
+    page.mouse.up()
+
+
+@pytest.mark.parametrize("audio", (True, False))
+def test_repeated_right_click_pokes_make_cat1_hiss_on_the_actual_page(
+    playground_lifecycle_page: Page, audio: bool
+):
+    page = playground_lifecycle_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    _install_cat_mind_for_harassment(page, audio)
+    x, y = _cat_center(page)
+    for _ in range(5):
+        page.mouse.click(x, y, button="right")
+        page.wait_for_timeout(120)
+    assert page.evaluate("hissRequests.length") == 0, "five quick pokes stay under the threshold"
+    page.mouse.click(x, y, button="right")
+    page.wait_for_function("cat.getAttribute('data-neko-cat1-visual-action') === 'hiss'", timeout=3000)
+    assert page.evaluate("hissRequests.length") == 1
+    assert page.evaluate("art.getAttribute('src')").split("?", 1)[0].endswith("/movement/cat-idle-cat4-2.gif")
+    page.wait_for_timeout(200)
+    hiss_plays = page.evaluate("audioPlays.filter(src => src.includes('cat1-voice-chat-angry')).length")
+    assert hiss_plays == (1 if audio else 0)
+    assert page.evaluate("nekoCatMind.getState().cat1HarassmentLevel") == 0
+    assert errors == []
+
+
+def test_repeated_drags_make_cat1_hiss_and_a_drag_interrupts_it_on_the_actual_page(
+    playground_lifecycle_page: Page
+):
+    page = playground_lifecycle_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    _install_cat_mind_for_harassment(page, True)
+    for _ in range(5):
+        _drag_cat_back_and_forth(page)
+        page.wait_for_timeout(150)
+    page.wait_for_timeout(600)
+    assert page.evaluate("hissRequests.length") == 0, "five drags stay under the threshold"
+    _drag_cat_back_and_forth(page)
+    page.wait_for_function("cat.getAttribute('data-neko-cat1-visual-action') === 'hiss'", timeout=3000)
+    assert page.evaluate("hissRequests.length") == 1
+
+    x, y = _cat_center(page)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 80, y, steps=8)
+    assert page.evaluate("hissResults") == [["interrupted", "return-ball-drag-active"]]
+    assert page.evaluate("cat.getAttribute('data-neko-cat1-visual-action')") is None
+    page.mouse.up()
+    page.wait_for_timeout(800)
+    assert page.evaluate("art.getAttribute('src')").split("?", 1)[0].endswith("/idle/cat-idle-cat1.webp")
+    assert page.evaluate("nekoCatMind.getState().activeAction") is None
+    assert page.evaluate("hissRequests.length") == 1, "the cooldown keeps the interrupting drag from re-hissing"
+    assert errors == []

@@ -521,9 +521,9 @@ def test_placeholder_promotes_same_provider_key_when_core_key_is_empty(
 @pytest.mark.unit
 @pytest.mark.parametrize(('assist_provider', 'key_field', 'endpoint', 'model'), [
     ('standardcompute', 'assistApiKeyStandardcompute', 'https://api.stdcmpt.com/v1', 'StandardCompute'),
-    ('cheaperinference', 'assistApiKeyCheaperinference', 'https://api.cheaperinference.com/v1', 'gpt-5.6-luna'),
+    ('cheaperinference', 'assistApiKeyCheaperinference', 'https://api.cheaperinference.com/v1', 'gpt-6-luna'),
     ('martllm', 'assistApiKeyMartllm', 'https://api.martllm.com/v1', 'google/gemini-3.1-flash-lite'),
-    ('worldrouter', 'assistApiKeyWorldrouter', 'https://inference-api.worldrouter.ai/v1', 'claude-sonnet-4-6:value-lite'),
+    ('worldrouter', 'assistApiKeyWorldrouter', 'https://inference-api.worldrouter.ai/v1', 'claude-sonnet-5-5:value-lite'),
     ('nodecode', 'assistApiKeyNodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'),
 ])
 def test_assist_only_gateway_key_survives_save_and_placeholder_resave(

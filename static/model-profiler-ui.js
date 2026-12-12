@@ -13,6 +13,13 @@
  */
 
 class ModelProfilerUI {
+    // 刚体调试按钮图例色点与 3D 线框共用单一颜色来源，确保激活/未激活态都与场景线框一一对应
+    static PHYSICS_DEBUG_COLORS = Object.freeze({
+        'physics-kinematic': Object.freeze({ hex: 0xFF6B35, css: '#FF6B35' }),
+        'physics-dynamic': Object.freeze({ hex: 0xE040FB, css: '#E040FB' }),
+        'physics-mixed': Object.freeze({ hex: 0x448AFF, css: '#448AFF' }),
+    });
+
     /**
      * @param {object} opts
      * @param {HTMLElement} opts.container - 挂载容器
@@ -38,6 +45,7 @@ class ModelProfilerUI {
         this._lastSnapshot = null;
         this._lastAssessment = null;
         this._onLocaleChange = () => this._refreshI18n();
+        this._themeObserver = null;
     }
 
     // i18n helper：window.t 不可用时回退到中文
@@ -62,6 +70,17 @@ class ModelProfilerUI {
         if (window.i18n && typeof window.i18n.on === 'function') {
             window.i18n.on('languageChanged', this._onLocaleChange);
         }
+        if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+            this._themeObserver = new MutationObserver(() => {
+                if (this._mounted && this.profiler.fpsHistory.length >= 2) {
+                    this._drawChart();
+                }
+            });
+            this._themeObserver.observe(document.documentElement, {
+                attributes: true,
+                attributeFilter: ['data-theme', 'data-nk-palette']
+            });
+        }
     }
 
     unmount() {
@@ -74,6 +93,10 @@ class ModelProfilerUI {
         if (this._resizeObserver) {
             this._resizeObserver.disconnect();
             this._resizeObserver = null;
+        }
+        if (this._themeObserver) {
+            this._themeObserver.disconnect();
+            this._themeObserver = null;
         }
         window.removeEventListener('localechange', this._onLocaleChange);
         if (window.i18n && typeof window.i18n.off === 'function') {
@@ -93,58 +116,55 @@ class ModelProfilerUI {
         panel.className = 'profiler-panel' + (this.collapsed ? ' collapsed' : '');
         panel.innerHTML = `
             <div class="profiler-header">
-                <span class="profiler-title" data-i18n-key="profiler.title">📊 ${t('profiler.title','性能分析器')}</span>
+                <span class="profiler-title" data-i18n-key="profiler.title">${t('profiler.title','性能分析器')}</span>
                 <div class="profiler-header-right">
                     <span class="profiler-badge profiler-badge-idle" data-i18n-key="profiler.badge.idle">${t('profiler.badge.idle','待机')}</span>
-                    <button class="profiler-toggle-btn"
+                    <button type="button" class="profiler-toggle-btn"
+                            aria-expanded="${this.collapsed ? 'false' : 'true'}"
                             data-i18n-title-key="profiler.toggle.title"
                             data-i18n-aria-key="profiler.toggle.aria"
                             title="${t('profiler.toggle.title','展开/折叠')}"
-                            aria-label="${t('profiler.toggle.aria','展开/折叠性能分析器')}">▼</button>
+                            aria-label="${t('profiler.toggle.aria','展开/折叠性能分析器')}"></button>
                 </div>
             </div>
             <div class="profiler-body">
                 <div class="profiler-controls">
-                    <button class="profiler-btn profiler-start-btn" data-i18n-key="profiler.btn.start" data-i18n-prefix="▶ ">▶ ${t('profiler.btn.start','开始采集')}</button>
-                    <button class="profiler-btn profiler-stop-btn" disabled data-i18n-key="profiler.btn.stop" data-i18n-prefix="⏹ ">⏹ ${t('profiler.btn.stop','停止')}</button>
-                    <button class="profiler-btn profiler-snapshot-btn" data-i18n-key="profiler.btn.snapshot" data-i18n-prefix="📷 ">📷 ${t('profiler.btn.snapshot','快照')}</button>
-                    <button class="profiler-btn profiler-reset-btn" data-i18n-key="profiler.btn.reset" data-i18n-prefix="🔄 ">🔄 ${t('profiler.btn.reset','重置')}</button>
+                    <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-start-btn" data-i18n-key="profiler.btn.start">${t('profiler.btn.start','开始采集')}</button>
+                    <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-stop-btn" disabled data-i18n-key="profiler.btn.stop">${t('profiler.btn.stop','停止')}</button>
+                    <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-snapshot-btn" data-i18n-key="profiler.btn.snapshot">${t('profiler.btn.snapshot','快照')}</button>
+                    <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-reset-btn" data-i18n-key="profiler.btn.reset">${t('profiler.btn.reset','重置')}</button>
                 </div>
 
                 <!-- 调试可视化 -->
                 <div class="profiler-section">
                     <div class="profiler-section-title" data-i18n-key="profiler.debug.title">${t('profiler.debug.title','调试可视化')}</div>
                     <div class="profiler-controls">
-                        <button class="profiler-btn profiler-toggle-physics" data-debug="physics-kinematic"
-                                data-i18n-key="profiler.debug.physicsKinematic" data-i18n-prefix="⬤ "
+                        <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-debug-btn profiler-toggle-physics" data-debug="physics-kinematic"
+                                data-i18n-key="profiler.debug.physicsKinematic"
                                 data-i18n-title-key="profiler.debug.physicsKinematicTip"
-                                title="${t('profiler.debug.physicsKinematicTip','Kinematic 刚体 (Mode 0)：跟随骨骼动画，不受物理影响')}"
-                                style="border-color:#FF6B35;color:#FF6B35;">⬤ ${t('profiler.debug.physicsKinematic','骨骼刚体')}</button>
-                        <button class="profiler-btn profiler-toggle-physics" data-debug="physics-dynamic"
-                                data-i18n-key="profiler.debug.physicsDynamic" data-i18n-prefix="⬤ "
+                                title="${t('profiler.debug.physicsKinematicTip','Kinematic 刚体 (Mode 0)：跟随骨骼动画，不受物理影响')}">${t('profiler.debug.physicsKinematic','骨骼刚体')}</button>
+                        <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-debug-btn profiler-toggle-physics" data-debug="physics-dynamic"
+                                data-i18n-key="profiler.debug.physicsDynamic"
                                 data-i18n-title-key="profiler.debug.physicsDynamicTip"
-                                title="${t('profiler.debug.physicsDynamicTip','Dynamic 刚体 (Mode 1)：纯物理驱动，受重力和碰撞影响')}"
-                                style="border-color:#E040FB;color:#E040FB;">⬤ ${t('profiler.debug.physicsDynamic','物理刚体')}</button>
-                        <button class="profiler-btn profiler-toggle-physics" data-debug="physics-mixed"
-                                data-i18n-key="profiler.debug.physicsMixed" data-i18n-prefix="⬤ "
+                                title="${t('profiler.debug.physicsDynamicTip','Dynamic 刚体 (Mode 1)：纯物理驱动，受重力和碰撞影响')}">${t('profiler.debug.physicsDynamic','物理刚体')}</button>
+                        <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-debug-btn profiler-toggle-physics" data-debug="physics-mixed"
+                                data-i18n-key="profiler.debug.physicsMixed"
                                 data-i18n-title-key="profiler.debug.physicsMixedTip"
-                                title="${t('profiler.debug.physicsMixedTip','Mixed 刚体 (Mode 2)：物理+骨骼混合，位置锚定到骨骼')}"
-                                style="border-color:#448AFF;color:#448AFF;">⬤ ${t('profiler.debug.physicsMixed','混合刚体')}</button>
+                                title="${t('profiler.debug.physicsMixedTip','Mixed 刚体 (Mode 2)：物理+骨骼混合，位置锚定到骨骼')}">${t('profiler.debug.physicsMixed','混合刚体')}</button>
                     </div>
-                    <div class="profiler-controls" style="margin-top:4px;">
-                        <button class="profiler-btn" data-debug="physics-solid"
-                                data-i18n-key="profiler.debug.physicsSolid" data-i18n-prefix="🔲 "
+                    <div class="profiler-controls">
+                        <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-debug-btn" data-debug="physics-solid"
+                                data-i18n-key="profiler.debug.physicsSolid"
                                 data-i18n-title-key="profiler.debug.physicsSolidTip"
-                                title="${t('profiler.debug.physicsSolidTip','切换线框/半透明面：半透明面模式可观察刚体堆叠关系和重叠程度')}"
-                                style="border-color:#999;color:#999;">🔲 ${t('profiler.debug.physicsSolid','半透明面')}</button>
-                        <button class="profiler-btn profiler-toggle-ik" data-debug="ik"
-                                data-i18n-key="profiler.debug.ik" data-i18n-prefix="🦴 "
+                                title="${t('profiler.debug.physicsSolidTip','切换线框/半透明面：半透明面模式可观察刚体堆叠关系和重叠程度')}">${t('profiler.debug.physicsSolid','半透明面')}</button>
+                        <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-debug-btn profiler-toggle-ik" data-debug="ik"
+                                data-i18n-key="profiler.debug.ik"
                                 data-i18n-title-key="profiler.debug.ikTip"
-                                title="${t('profiler.debug.ikTip','IK 求解器：显示 IK 目标、效应器和链节点')}">🦴 ${t('profiler.debug.ik','IK 链')}</button>
-                        <button class="profiler-btn profiler-toggle-skeleton" data-debug="skeleton"
-                                data-i18n-key="profiler.debug.skeleton" data-i18n-prefix="🩻 "
+                                title="${t('profiler.debug.ikTip','IK 求解器：显示 IK 目标、效应器和链节点')}">${t('profiler.debug.ik','IK 链')}</button>
+                        <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm profiler-btn profiler-debug-btn profiler-toggle-skeleton" data-debug="skeleton"
+                                data-i18n-key="profiler.debug.skeleton"
                                 data-i18n-title-key="profiler.debug.skeletonTip"
-                                title="${t('profiler.debug.skeletonTip','骨骼线框：显示完整骨骼层级结构')}">🩻 ${t('profiler.debug.skeleton','骨骼')}</button>
+                                title="${t('profiler.debug.skeletonTip','骨骼线框：显示完整骨骼层级结构')}">${t('profiler.debug.skeleton','骨骼')}</button>
                     </div>
                 </div>
 
@@ -275,6 +295,10 @@ class ModelProfilerUI {
         `;
 
         this.container.appendChild(panel);
+        Object.entries(ModelProfilerUI.PHYSICS_DEBUG_COLORS).forEach(([debugType, entry]) => {
+            const btn = panel.querySelector(`[data-debug="${debugType}"]`);
+            if (btn) btn.style.setProperty('--profiler-dot', entry.css);
+        });
         this._elements.panel = panel;
         this._elements.badge = panel.querySelector('.profiler-badge');
         this._elements.toggleBtn = panel.querySelector('.profiler-toggle-btn');
@@ -337,7 +361,7 @@ class ModelProfilerUI {
         panel.querySelector('.profiler-header').addEventListener('click', () => {
             this.collapsed = !this.collapsed;
             panel.classList.toggle('collapsed', this.collapsed);
-            this._elements.toggleBtn.textContent = this.collapsed ? '▼' : '▲';
+            this._elements.toggleBtn?.setAttribute('aria-expanded', this.collapsed ? 'false' : 'true');
             if (!this.collapsed) this._resizeChart();
         });
 
@@ -402,8 +426,8 @@ class ModelProfilerUI {
                     return;
                 }
                 const modeMap = { 'physics-kinematic': 0, 'physics-dynamic': 1, 'physics-mixed': 2 };
-                const colorMap = { 'physics-kinematic': 0xFF6B35, 'physics-dynamic': 0xE040FB, 'physics-mixed': 0x448AFF };
-                helper = this._createPhysicsWireframes(mmd, modeMap[type], colorMap[type]);
+                const colorEntry = ModelProfilerUI.PHYSICS_DEBUG_COLORS[type];
+                helper = this._createPhysicsWireframes(mmd, modeMap[type], colorEntry ? colorEntry.hex : 0x448AFF);
             } else if (type === 'ik') {
                 const anim = manager.animationModule;
                 if (anim?.ikSolver?.createHelper) {
@@ -717,13 +741,22 @@ class ModelProfilerUI {
         const maxFPS = Math.max(Math.ceil(Math.max(...fpsValues) / 10) * 10, 60);
         const minFPS = 0;
 
+        // 从设计系统 CSS 变量取图表主题色（晴窗 / 星辉 / 黑金同步联动）
+        const rootStyle = getComputedStyle(document.documentElement);
+        const cssVar = (name, fb) => rootStyle.getPropertyValue(name).trim() || fb;
+        const chartBg = cssVar('--nk-surface-sunken', 'rgba(128, 128, 128, 0.08)');
+        const gridColor = cssVar('--nk-line', 'rgba(128, 128, 128, 0.22)');
+        const axisInk = cssVar('--nk-ink-3', 'rgba(128, 128, 128, 0.75)');
+        const fpsColor = cssVar('--nk-primary', '#40c5f1');
+        const avgColor = cssVar('--nk-ok', '#0f7550');
+
         // 背景区域
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.02)';
+        ctx.fillStyle = chartBg;
         ctx.fillRect(padding.left, padding.top, plotW, plotH);
 
         // 参考线
         const refLines = [15, 30, 45, 60];
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.08)';
+        ctx.strokeStyle = gridColor;
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         for (const ref of refLines) {
@@ -734,8 +767,8 @@ class ModelProfilerUI {
             ctx.lineTo(padding.left + plotW, y);
             ctx.stroke();
 
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-            ctx.font = '10px sans-serif';
+            ctx.fillStyle = axisInk;
+            ctx.font = '12px sans-serif';
             ctx.textAlign = 'right';
             ctx.fillText(ref.toString(), padding.left - 4, y + 3);
         }
@@ -745,17 +778,17 @@ class ModelProfilerUI {
         const timeRange = history[history.length - 1].time - history[0].time;
 
         // 当前 FPS 线
-        this._drawLine(ctx, history, padding, plotW, plotH, maxFPS, timeRange, 'rgba(64, 197, 241, 0.9)', 2);
+        this._drawLine(ctx, history, padding, plotW, plotH, maxFPS, timeRange, fpsColor, 2);
 
         // 滑动平均线（窗口 = 10）
         if (history.length > 10) {
             const smoothed = this._movingAverage(history, 10);
-            this._drawLine(ctx, smoothed, padding, plotW, plotH, maxFPS, timeRange, 'rgba(76, 175, 80, 0.7)', 1.5);
+            this._drawLine(ctx, smoothed, padding, plotW, plotH, maxFPS, timeRange, avgColor, 1.5);
         }
 
         // X 轴标签
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-        ctx.font = '10px sans-serif';
+        ctx.fillStyle = axisInk;
+        ctx.font = '12px sans-serif';
         ctx.textAlign = 'center';
         const totalSec = Math.round(timeRange / 1000);
         ctx.fillText('0s', padding.left, H - 4);
@@ -803,9 +836,14 @@ class ModelProfilerUI {
         if (!this._chartCanvas) return;
         const container = this._chartCanvas.parentElement;
         if (!container) return;
-        const rect = container.getBoundingClientRect();
+        const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(container) : null;
+        const padLeft = style ? (parseFloat(style.paddingLeft) || 0) : 0;
+        const padRight = style ? (parseFloat(style.paddingRight) || 0) : 0;
+        const contentWidth = container.clientWidth > 0
+            ? (container.clientWidth - padLeft - padRight)
+            : (container.getBoundingClientRect().width - padLeft - padRight);
         const dpr = window.devicePixelRatio || 1;
-        const w = Math.floor(rect.width - 8); // 减去 padding
+        const w = Math.floor(contentWidth);
         const h = 120;
         if (w > 0) {
             this._chartCanvas.width = w * dpr;
@@ -929,7 +967,7 @@ class ModelProfilerUI {
         }
 
         html += `</div>`;
-        html += `<div class="profiler-rating-note">${t('profiler.rating.noteHtml','评级参考 <a href="https://wiki.vrchat.com/wiki/Guides:Avatar_Performance_Ranking" target="_blank" rel="noopener noreferrer" style="color:#40C5F1;">VRChat Avatar Performance Ranking</a> (PC 端)，因 N.E.K.O 为单模型场景已适当放宽。')}</div>`;
+        html += `<div class="profiler-rating-note">${t('profiler.rating.noteHtml','评级参考 <a href="https://wiki.vrchat.com/wiki/Guides:Avatar_Performance_Ranking" target="_blank" rel="noopener noreferrer">VRChat Avatar Performance Ranking</a> (PC 端)，因 N.E.K.O 为单模型场景已适当放宽。')}</div>`;
         el.innerHTML = html;
     }
 

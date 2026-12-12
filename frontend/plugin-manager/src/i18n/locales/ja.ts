@@ -63,29 +63,38 @@ export default {
   nav: {
     collapseSidebar: 'サイドバーを折りたたむ',
     expandSidebar: 'サイドバーを展開',
-    moreGroup: 'その他',
-    expandSubmenu: '{name} のサブメニューを展開',
-    collapseSubmenu: '{name} のサブメニューを折りたたむ',
-    customizeSidebar: 'カスタマイズ',
-    customizeDone: '完了',
-    customizeReset: 'リセット',
-    customizeMoreGroup: '「その他」に収納',
-    customizeMoveToMore: '{name} を「その他」へ移動',
-    customizeMoveToMain: '{name} をメインへ戻す',
-    customizeMinOneHint: 'メイン項目は1つ以上残してください',
-    customizeLoadFailed: 'カスタマイズ画面を読み込めませんでした',
-    dashboard: 'ダッシュボード',
+    familiars: '使い魔',
+    pluginsSection: 'プラグイン',
+    settings: '設定',
+    developer: '開発者センター',
     plugins: 'プラグイン管理',
     privacy: 'プライバシー',
-    metrics: 'パフォーマンス',
-    logs: 'ログ',
     runs: '実行履歴',
     serverLogs: 'サーバーログ',
-    adapters: 'アダプター',
     adapterUI: 'アダプターUI',
     packageManager: 'パッケージ作成',
     market: 'プラグインマーケット',
     knowledge: "ナレッジベース",
+  },
+  console: {
+    now: 'いま',
+    rules: 'ルールと経験',
+    installed: 'インストール済み',
+    marketTab: 'マーケット',
+    privacyTab: '権限の一覧',
+    runtimeTab: 'ランタイム',
+    diagnoseTitle: 'プラグイン診断',
+    familiarsStatus: '代わりに用事を片づけ、迷ったら聞きに来ます',
+    familiarsStatusOff: 'みんな眠っています',
+    powerWake: 'みんなを起こす',
+    pluginsStatus: '{count} 個インストール済み、{running} 個が実行中',
+    pluginsStatusFailed: '{count} 個インストール済み、{running} 個が実行中、{failed} 個がエラーで停止',
+    pluginsHaveUpdates: '更新があります',
+    knowledgeStatus: '会話中に彼女が調べられる資料',
+    settingsCommon: 'よく使う設定',
+    settingsAdvanced: '詳細設定',
+    settingsStatus: '使い魔とプラグインの働き方',
+    developerStatus: 'プラグイン作りと問題の調査に使うページ',
   },
   knowledge: {
     title: "ナレッジベース",
@@ -544,7 +553,7 @@ export default {
     updateAll: 'すべて更新',
     updateAllProgress: '更新中 {done}/{total}',
     updateSucceeded: '更新しました：{name}',
-    manualRequired: 'このプラグインはマーケットページから更新してください',
+    manualRequired: 'このプラグインは「マーケット」タブから更新してください',
     bundleUpgradeUnavailable: 'マーケットで上書き更新できるのは、プラグインが1つのパッケージだけです。',
     previewTitle: 'アップグレードのプレビュー',
     previewVersions: 'バージョン {from} → {to}',
@@ -563,7 +572,7 @@ export default {
     previewPythonMismatch: '新しいバージョンの Python 要件は {required} です。この端末の N.E.K.O は {current} を使用しています。',
     previewLockPythonUnknown: '依存関係のロックファイルにある Python の要件を確認できませんでした。',
     previewConfirm: 'アップグレードを確定',
-    previewUnavailable: 'このアップグレードはプレビューできません。マーケットページでリリースを確認できます。',
+    previewUnavailable: 'このアップグレードはプレビューできません。「マーケット」タブでリリースを確認できます。',
     previewExpired: 'プレビューの有効期限が切れました。もう一度更新を開始してください。',
     previewConfirmFailed: 'アップグレードを確定できませんでした。状態を確認してから再試行してください。',
   },
@@ -619,15 +628,11 @@ export default {
     quickOpenLogs: 'サーバーログを見る'
   },
   mirrorSource: {
-    title: 'ミラーソース',
-    description: 'プラグインやツール、依存関係のダウンロード経路を選択',
-    close: 'ミラーソースを閉じる',
     sourceMode: 'ダウンロード元',
     direct: 'GitHub 直結',
     modeDirect: '公式に直結（GitHub / PyPI）',
     auto: '自動選択と並列ダウンロード',
     specified: 'ミラーを指定',
-    source: 'ミラーソース',
     autoPending: 'インストール時に最適な経路を選び、ダウンロード中も調整します',
     githubSource: 'GitHub プロキシ',
     pypiSource: 'PyPI ミラー（プラグインの依存関係）',
@@ -761,10 +766,6 @@ export default {
     disabled: '無効',
     autoStart: '自動起動',
     manualStart: '手動起動',
-    autoStartHint: 'N.E.K.O の起動時にこのプラグインを自動で起動します。手動で起動・停止してもこの設定は変わりません。',
-    autoStartDisabledHint: 'このプラグインは無効です。自動起動をオンにすると次回起動時に実行できるよう有効化されますが、今すぐ起動することはありません。',
-    autoStartBlockedHint: '設定はオンですが、プラグインが無効または承認待ちのため、次回は自動起動しません。オフにしてからオンにすると、有効化と自動起動の承認が行われます。',
-    autoStartUnsupportedProject: 'ワークベンチのプロジェクトは自動起動されません。手動で起動してください。',
     fetchFailed: 'プラグイン一覧の取得に失敗しました',
     pluginType: 'タイプ',
     pluginTypeNormal: 'プラグイン',
@@ -1288,8 +1289,6 @@ export default {
     pluginDeletedPermissionsNotCleared: 'プラグイン {plugin} は削除されましたが、権限記録ファイルが破損しているか新しいバージョンのものであるため、残っている可能性のある許可を消去できませんでした。ファイルが再び読み取れるようになると、それらの許可が有効なままになる可能性があります。',
     pluginsDeletedPermissionsNotCleared: 'プラグイン {plugins} は削除されましたが、権限記録ファイルが破損しているか新しいバージョンのものであるため、残っている可能性のある許可を消去できませんでした。ファイルが再び読み取れるようになると、それらの許可が有効なままになる可能性があります。',
     startFailed: '起動に失敗しました',
-    autoStartEnabled: '自動起動を有効にしました',
-    autoStartDisabled: '自動起動を無効にしました',
     autoStartUpdateFailed: '自動起動の設定を更新できませんでした',
     stopFailed: '停止に失敗しました',
     reloadFailed: 'リロードに失敗しました',
@@ -1403,28 +1402,24 @@ export default {
         body: 'SDK バージョン、プラグイン数、更新時間を見て、サービスが正常か確認できるよ。'
       },
       plugins: {
-        title: 'プラグイン一覧',
-        body: '起動、停止、設定、ログ確認は左側のプラグイン管理から入ってね。'
+        title: 'プラグイン',
+        body: 'プラグインの起動、停止、設定、ログの確認は、左側の「プラグイン」から入ってね。'
       },
       pluginWorkbench: {
-        title: 'プラグイン管理ワークベンチ',
-        body: 'ここではプラグインとアダプターをまとめて確認できるよ。'
+        title: 'インストール済みのプラグイン',
+        body: 'プラグインごとにカードが1枚。スイッチで使うかどうかを決めて、カードを押すと詳細が開くよ。'
       },
       pluginFilters: {
         title: '検索とフィルター',
-        body: '名前、状態、種類、詳細ルールでプラグインを絞り込めるよ。'
-      },
-      pluginLayout: {
-        title: '表示レイアウト',
-        body: 'リスト、1列、2列、コンパクト表示を画面に合わせて切り替えられるよ。'
+        body: '名前でプラグインを検索できて、その横で状態ごとに絞り込めるよ。数が増えてきたときに便利だにゃ。'
       },
       pluginContextMenu: {
-        title: '右クリック操作',
-        body: '右クリックで詳細、設定、ログを開いたり、起動・停止・再読み込みができるよ。'
+        title: 'その他の操作',
+        body: 'カードの「その他」ボタン（またはカードを右クリック）で、詳細・設定・ログを開いたり、起動・停止・リロードができるよ。'
       },
       packageManager: {
-        title: 'パッケージ作成',
-        body: 'パッケージ作成では現在の絞り込みや選択を使って、ビルド、検査、検証、インストールができるよ。'
+        title: 'パッケージング',
+        body: 'ここでプラグインを選んで、プラグインパッケージのビルド、検査、検証、インストールができるよ。'
       },
       packageOperations: {
         title: 'パッケージ作成操作',
@@ -1432,11 +1427,11 @@ export default {
       },
       pluginDetail: {
         title: 'プラグイン詳細',
-        body: '詳細ページではメタ情報、エントリー、性能、設定、ログを確認できるよ。'
+        body: 'パネルのあるプラグインは、動いていればまずパネルが開くよ。紹介、設定、権限は「詳細」にあるよ。'
       },
       pluginDetailActions: {
         title: '詳細ページの操作',
-        body: '右上の操作は現在のプラグインに対するショートカットだよ。'
+        body: 'プラグイン名の横の状態を押すとオン・オフできるよ。拡大表示と「その他」は右上。どれもこのプラグイン用だよ。'
       },
       runs: {
         title: '実行記録',

@@ -158,12 +158,12 @@ const messages: PluginConsentMessages = {
     first: {
       title: "Antes de iniciar «{name}»",
       reviewTitle: "Permisos que necesita «{name}»",
-      intro: "Necesita los permisos de abajo. Decide cada uno. Puedes cambiarlos en cualquier momento en la pestaña Permisos.",
+      intro: "Necesita los permisos de abajo. Decide cada uno. Puedes cambiarlos en cualquier momento en Permisos, dentro de los detalles del plugin.",
       later: "Cuando los use, aparecerán en «Pendiente»: {names}",
       notStart: "No iniciar",
     },
     inferred: {
-      intro: "Este plugin no tiene una declaración de permisos utilizable. El análisis indica que usa los permisos de alto riesgo de abajo. Decide cada uno. Puedes cambiarlos en cualquier momento en la pestaña Permisos.",
+      intro: "Este plugin no tiene una declaración de permisos utilizable. El análisis indica que usa los permisos de alto riesgo de abajo. Decide cada uno. Puedes cambiarlos en cualquier momento en Permisos, dentro de los detalles del plugin.",
     },
     upgrade: {
       title: "«{name}» tiene permisos sin decidir",

@@ -681,13 +681,7 @@ function handleStartTutorial() {
       route: '/plugins',
       durationMs: 2200,
     },
-    {
-      targetId: 'plugin-list-layout-mode',
-      title: t('yuiTutorial.steps.pluginLayout.title'),
-      body: t('yuiTutorial.steps.pluginLayout.body'),
-      route: '/plugins',
-      durationMs: 2200,
-    },
+    // The list has no layouts to choose any more; a card's "more" menu took over its right-click menu.
     {
       targetId: 'plugin-list-context-menu',
       title: t('yuiTutorial.steps.pluginContextMenu.title'),
@@ -698,12 +692,12 @@ function handleStartTutorial() {
       allowMissing: true,
       durationMs: 2600,
     },
+    // Packaging is a page of its own now (the developer center's), no drawer of the list.
     {
       targetId: 'package-manager-root',
       title: t('yuiTutorial.steps.packageManager.title'),
       body: t('yuiTutorial.steps.packageManager.body'),
-      route: '/plugins',
-      action: 'open-package-panel',
+      route: '/packages',
       waitMs: 420,
       durationMs: 2600,
     },
@@ -711,7 +705,7 @@ function handleStartTutorial() {
       targetId: 'package-manager-operations',
       title: t('yuiTutorial.steps.packageOperations.title'),
       body: t('yuiTutorial.steps.packageOperations.body'),
-      route: '/plugins?tab=packages',
+      route: '/packages',
       durationMs: 2400,
     },
     {
@@ -725,17 +719,19 @@ function handleStartTutorial() {
       durationMs: 2400,
     },
     {
-      targetId: 'plugin-detail-actions',
+      // Both ends of the bar: the state beside the name, and what is at the top right.
+      targetId: 'plugin-detail-header',
       title: t('yuiTutorial.steps.pluginDetailActions.title'),
       body: t('yuiTutorial.steps.pluginDetailActions.body'),
       allowMissing: true,
       durationMs: 2200,
     },
+    // Runs and the server logs are no entries of the sidebar any more: the developer center's rows lead there.
     {
-      targetId: 'sidebar-runs',
+      targetId: 'dev-center-runs',
       title: t('yuiTutorial.steps.runs.title'),
       body: t('yuiTutorial.steps.runs.body'),
-      route: '/runs',
+      route: '/dev',
       motion: 'click',
       durationMs: 2200,
     },
@@ -754,10 +750,10 @@ function handleStartTutorial() {
       durationMs: 2400,
     },
     {
-      targetId: 'sidebar-server-logs',
+      targetId: 'dev-center-server-logs',
       title: t('yuiTutorial.steps.logs.title'),
       body: t('yuiTutorial.steps.logs.body'),
-      route: '/logs/_server',
+      route: '/dev',
       motion: 'click',
       durationMs: 2200,
     },

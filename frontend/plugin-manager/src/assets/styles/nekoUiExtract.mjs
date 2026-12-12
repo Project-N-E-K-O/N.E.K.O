@@ -11,6 +11,10 @@
  * - `extractNekoUiPaw`: `--nk-paw-mask`, `--nk-paw-shadow-mask`, and `@keyframes nk-paw-*`
  *   from the same source, loaded via `virtual:neko-ui-paw.css` alongside switch / checkbox /
  *   `.nk-pawmark` so routes without paw controls pay zero cold-start CSS overhead.
+ * - `extractNekoUiFloatbarScript`: the floating-scrollbar section of `static/neko-ui.js`
+ *   (「浮动滚动条」up to「弹层的离场」), wrapped in its own strict IIFE and served as
+ *   `virtual:neko-floatbar.js`. The console does not load the whole library, so it runs the
+ *   very same code as the main app instead of a second copy that could drift.
  *
  * Fail-fast: any missing section anchor or required contract symbol throws
  * during Vite build/dev and unit tests so upstream edits never silently drop styles.
@@ -63,6 +67,12 @@ export const NEKO_UI_CORE_SECTIONS = [
     end: '/* 一行放不下的文字',
   },
   {
+    // 浮动滚动条：藏掉自带的滚动条、.nk-floatbar 的样子。画它的脚本是 virtual:neko-floatbar.js
+    id: 'floatbar',
+    start: '/* 浮动滚动条：自带的滚动条要占版面的宽度',
+    end: '/* 没滚到底的提示',
+  },
+  {
     id: 'lang-fonts',
     start: '/* ---------- 10. 各语言的字体 ---------- */',
     end: null,
@@ -104,6 +114,7 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '--nk-danger-hover-bg:',
   '.nk-starcorner',
   '.nk-capbox',
+  '.nk-selectable',
   ':where(.nk-btn,',
   '.nk-winbtn',
   '@property --nk-wash',
@@ -111,7 +122,23 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '@keyframes nk-flare',
   '@keyframes nk-bloom',
   '@keyframes nk-star-blink',
+  '[data-nk-scrollbar="float"]',
+  '.nk-floatbar',
   ':lang(en), :lang(ru), :lang(es), :lang(pt)',
+]
+
+// The section only uses DOM APIs and its own functions (nekoUiFloatbarScript.test.ts checks
+// that no name from elsewhere in neko-ui.js leaks in); it ends by calling installFloatbars().
+export const NEKO_UI_FLOATBAR_SCRIPT_SECTION = {
+  id: 'floatbar-script',
+  start: '// ── 浮动滚动条 ──',
+  end: '// ── 弹层的离场 ──',
+}
+
+export const REQUIRED_FLOATBAR_SCRIPT_TOKENS = [
+  'function installFloatbars()',
+  "html.setAttribute('data-nk-scrollbar', 'float')",
+  'installFloatbars();',
 ]
 
 export const REQUIRED_BLACKGOLD_TOKENS = [
@@ -135,12 +162,13 @@ const RELATIVE_UI_ASSET_RE = /url\(\s*(['"]?)\.\.\/assets\/ui\/([^)'"]+)\1\s*\)/
 const PAW_MASK_DECL_RE = /^\s*--nk-paw(?:-shadow)?-mask:[^\n]+$/gm
 
 // Main-window-only / standalone-page-only / deprecated rules unused by plugin-manager.
+// (`--nk-sheen-a`, `--nk-r-panel` and `--nk-type-label` are kept: the colony canvas on the home page uses them.)
 const PRUNED_MAIN_WINDOW_TOKEN_RES = [
   /^\s*--nk-paw-knob:[^\n]+$/gm,
   /^\s*--nk-font-voice-(?:hand|round):[^\n]+$/gm,
   /^\s*--nk-gold(?:-[a-z]+)?:\s*[^;\n]+;?/gm,
   /^\s*--nk-on-gold:[^\n]+$/gm,
-  /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-a|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|fw-thin|track-wide|type-title(?:-track)?|type-label(?:-track)?|r-panel|lit-stroke|z-dock|z-toast|fs-3xl|ink-inverse|nudge-(?:fx|star-fx)|t-nudge):\s*[^;\n]+;/g,
+  /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|track-wide|type-title(?:-track)?|lit-stroke|z-dock|z-toast|fs-3xl|ink-inverse|nudge-(?:fx|star-fx)|t-nudge):\s*[^;\n]+;/g,
   /^@property --nk-nudge-wash[^\n]*$/gm,
   /^@keyframes nk-sheen\s*\{[^\n]*$/gm,
   /@keyframes nk-(?:edge-ignite|nudge-[a-z]+)\s*\{[\s\S]*?\n\}/g,
@@ -150,17 +178,17 @@ const PRUNED_MAIN_WINDOW_TOKEN_RES = [
   /\.nk-swap-(?:leaving|enter)\s*\{[\s\S]*?\n\}/g,
 ]
 
-function sliceSection(source, spec) {
+function sliceSection(source, spec, label = 'neko-ui-core') {
   const startIndex = source.indexOf(spec.start)
   if (startIndex < 0) {
     throw new Error(
-      `[neko-ui-core] Missing start anchor for section "${spec.id}": ${spec.start}`,
+      `[${label}] Missing start anchor for section "${spec.id}": ${spec.start}`,
     )
   }
   const secondStart = source.indexOf(spec.start, startIndex + spec.start.length)
   if (secondStart >= 0) {
     throw new Error(
-      `[neko-ui-core] Ambiguous start anchor for section "${spec.id}": matched multiple times`,
+      `[${label}] Ambiguous start anchor for section "${spec.id}": matched multiple times`,
     )
   }
   if (spec.end === null) {
@@ -169,7 +197,7 @@ function sliceSection(source, spec) {
   const endIndex = source.indexOf(spec.end, startIndex + spec.start.length)
   if (endIndex < 0) {
     throw new Error(
-      `[neko-ui-core] Missing end anchor for section "${spec.id}": ${spec.end}`,
+      `[${label}] Missing end anchor for section "${spec.id}": ${spec.end}`,
     )
   }
   return source.slice(startIndex, endIndex)
@@ -252,4 +280,17 @@ export function extractNekoUiPaw(sourceCss) {
     }
   }
   return result
+}
+
+export function extractNekoUiFloatbarScript(sourceJs) {
+  const body = sliceSection(sourceJs, NEKO_UI_FLOATBAR_SCRIPT_SECTION, 'neko-floatbar')
+  for (const token of REQUIRED_FLOATBAR_SCRIPT_TOKENS) {
+    if (!body.includes(token)) {
+      throw new Error(`[neko-floatbar] Extracted script is missing required symbol: ${token}`)
+    }
+  }
+  return (
+    '// Sliced from static/neko-ui.js (「浮动滚动条」) at build time: edit it there, not here.\n' +
+    `(function () {\n'use strict';\n\n${body}})();\n`
+  )
 }

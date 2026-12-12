@@ -568,6 +568,12 @@ class FactsMixin:
                 )
                 return False
 
+            from memory.evidence import capture_fact_vote_sources, fact_vote_covered, fact_vote_receipt, recorded_fact_votes, remember_fact_vote
+            if delta.get('source_fact_id') and 'source_message_ids' not in delta:
+                delta = await capture_fact_vote_sources(delta, os.path.join(self._config_manager.memory_dir, name))
+            if delta.get('source_fact_id') and fact_vote_covered(recorded_fact_votes(entry), delta.get('source_fact_subject'),
+                                                                delta['source_fact_id'], delta.get('source_message_ids')):
+                return True
             now_iso = datetime.now().isoformat()
             snapshot = self._compute_evidence_after_delta(
                 entry, delta, now_iso, source,
@@ -583,12 +589,16 @@ class FactsMixin:
                 'user_fact_reinforce_count': snapshot['user_fact_reinforce_count'],
                 'source': source,
             }
+            vote = fact_vote_receipt(entry, snapshot, delta, now_iso)
+            if vote:
+                payload['fact_vote'] = vote
 
             def _sync_load(_n: str):
                 # Async lock is already held and memory cache is current; reuse it directly.
                 return persona
 
             def _sync_mutate(_view):
+                remember_fact_vote(entry, vote)
                 entry['reinforcement'] = snapshot['reinforcement']
                 entry['disputation'] = snapshot['disputation']
                 entry['rein_last_signal_at'] = snapshot['rein_last_signal_at']

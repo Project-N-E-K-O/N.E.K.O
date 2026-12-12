@@ -783,8 +783,7 @@ def get_model_config(model_name: str):
         # triggering Windows PermissionError(WinError 5). POST owns persistence.
         #
         # Defaults are empty; all consumers already read optionally (get_emotion_mapping here,
-        # app/monitor.py's `.get('FileReferences', {}) or {}`, POST setdefault),
-        # none requires disk presence; docs/api/rest/live2d.md also declares GET read-only.
+        # POST setdefault), none requires disk presence; docs/api/rest/live2d.md also declares GET read-only.
         file_refs = config_data.setdefault('FileReferences', {})
         file_refs.setdefault('Motions', {})
         file_refs.setdefault('Expressions', [])

@@ -552,7 +552,8 @@
 .nk.nk-quick .nk-quick__theme:hover { color: var(--nk-orb-hover-ink); background: var(--nk-orb-glass); border-color: var(--nk-orb-hover-edge); filter: var(--nk-hover, brightness(1.04)); }
 .nk.nk-quick .nk-quick__theme:active { transform: scale(var(--nk-press-sm, .92)); }
 /* 行与行之间只用细线：一行不再套一圈胶囊，右边的开关、滑块是这一行里唯一的胶囊 */
-.nk-quick__rows { display: grid; border-top: 1px solid var(--nk-line); }
+/* 列宽写死成一整格：不写的话某一行的内容比面板宽时，会把别的行一起撑宽，行尾的开关被裁掉 */
+.nk-quick__rows { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--nk-line); }
 .nk-quick .nk-divider { margin: 0 6px; }
 .nk-quick .nk-divider .nk-star { width: 11px; height: 11px; }
 .nk-quick__tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
@@ -562,6 +563,9 @@
   width: 100%; cursor: pointer; overflow-wrap: anywhere; text-align: center;
 }
 .nk.nk-quick .nk-tile .nk-icon { width: 24px; height: 24px; stroke-width: 1.4; color: var(--nk-menu-icon); }
+/* 面板两边都放不下、被收窄时（data-narrowed 由 positionPopup 写）：磁贴的留白让给字，免得最后一个字母单独折到下一行 */
+[data-narrowed="true"] > .nk-quick .nk-quick__tiles { column-gap: 0; }
+[data-narrowed="true"] > .nk.nk-quick .nk-tile { padding-inline: 0; }
 
 /* 一行一个设置（音量那一行） */
 .nk.nk-quick .nk-pillrow { min-height: 50px; padding: 0 6px; gap: 10px; box-sizing: border-box; }
@@ -571,7 +575,7 @@
 .nk.nk-quick .nk-pillrow > .nk-mutebtn > .nk-icon { width: 20px; height: 20px; }
 .nk.nk-quick .nk-pillrow > .nk-mutebtn[aria-pressed="true"] { color: var(--nk-ink-3); }
 .nk.nk-quick .nk-pillrow__label { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
-.nk.nk-quick .nk-pillrow input[type="range"].nk-slider { width: 132px; }
+.nk.nk-quick .nk-pillrow input[type="range"].nk-slider { width: 132px; min-width: 64px; }   /* 手机上面板会收窄：放不下时滑块先缩短 */
 
 /* 旧开关项套上「行」的样子：结构是 [隐藏的 checkbox][图标][文字][开关]，点哪里都能切换。行下面一条细线 */
 /* display 不能加 !important：有些旧开关会被原来的代码用内联样式隐藏（比如「保存截图到本地」在远程部署下不显示） */
@@ -773,11 +777,12 @@
   color: var(--nk-on-lit, var(--nk-on-primary)); background: var(--nk-lit, var(--nk-primary)) border-box; filter: var(--nk-hover, brightness(1.04));
   box-shadow: var(--nk-hover-ring, 0 0 0 0 transparent), var(--nk-lit-shadow, var(--nk-shadow-1)), var(--nk-lit-glow, 0 0 0 0 transparent);
 }
-.nk-set__pane { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: hidden auto; padding: 12px 28px 16px 14px; scrollbar-gutter: stable; }
+/* 右边 38px：滚动条浮在内容上、不再占宽度，原来给它留的 10px 槽并进右内边距，内容的位置和宽度和以前一样 */
+.nk-set__pane { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: hidden auto; padding: 12px 38px 16px 14px; }
 /* 内容区是冰晶玻璃；上面的卡片（.nk-groupcard）是六成白、一圈淡边、一道淡影子，样子在样式库里 */
 .nk-set__pane .nk-groupcard + .nk-groupcard { margin-top: 12px; }
 .nk-set__pane .nk-groupcard__head { min-height: 46px; }
-/* 内容区、导航、快捷面板的滚动条：脚本建它们时加了 .nk-scrollbar，样子在样式库（neko-ui.css「滚动条」那一节），日夜一样宽 */
+/* 设置窗口、快捷面板的滚动条都是样式库的浮动滚动条（加载了样式库就自动生效，「浮动滚动条」那一段），不在这里写 */
 /* 内容区顶上的大标题：这一屏唯一的大字。规范原则 8「大字轻，小字清楚」：细的宋体、30px，和 15px 的设置名差一倍 */
 .nk-set__title {
   margin: 2px 20px 14px; color: var(--nk-ink);   /* 左边和卡片里的字对在同一条线上 */
@@ -1050,7 +1055,7 @@
   .nk-set__nav { grid-row: 2; width: 100%; max-width: none; flex-direction: row; padding: 0 12px 10px; overflow: auto hidden; }
   .nk-set__pane { grid-column: 1; grid-row: 3; }
   .nk-set__navsep { width: 1px; height: auto; margin: 8px 4px; }
-  .nk-set__pane { padding: 0 16px 24px; }
+  .nk-set__pane { padding: 0 26px 24px 16px; }   /* 右边同样并进原来那 10px 槽 */
   .nk-set__cards { grid-template-columns: minmax(0, 1fr); }
   .nk-set .nk-setrow__ctl input[type="range"].nk-slider { width: 120px; }
 }

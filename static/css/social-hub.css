@@ -117,8 +117,8 @@ body.neko-social-hub-standalone {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* 滚动条的样子：脚本给它加了样式库的 .nk-scrollbar（neko-ui.css「滚动条」那一节） */
-  scrollbar-gutter: stable;
+  /* 滚动条是样式库的浮动滚动条，不占宽度；原来给它留的 10px 槽改成右内边距，好友卡的位置不变，滑块浮在这条留白里 */
+  padding-right: 10px;
 }
 
 .neko-social-hub-header,

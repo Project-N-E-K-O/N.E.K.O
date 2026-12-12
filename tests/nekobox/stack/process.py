@@ -49,7 +49,6 @@ DEAD_LOOPBACK_URL = "http://127.0.0.1:9"
 _PORT_ENV = {
     "main": "NEKO_MAIN_SERVER_PORT",
     "memory": "NEKO_MEMORY_SERVER_PORT",
-    "monitor": "NEKO_MONITOR_SERVER_PORT",
     "commenter": "NEKO_COMMENTER_SERVER_PORT",
     "tool": "NEKO_TOOL_SERVER_PORT",
     "user_plugin": "NEKO_USER_PLUGIN_SERVER_PORT",

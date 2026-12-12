@@ -22,6 +22,7 @@ plus the evidence-signal dispatch helper and the negative-keyword hook.
 """
 
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 
 from config import (
@@ -299,6 +300,11 @@ async def _adispatch_evidence_signals(
         else:
             continue
 
+        if source == EVIDENCE_SOURCE_USER_FACT and s.get('_track_fact_vote'):
+            delta['source_fact_id'] = s['source_fact_id']
+            delta['source_fact_subject'] = s.get('source_fact_subject')
+            if 'source_message_ids' in s:
+                delta['source_message_ids'] = s['source_message_ids']
         target_type = s.get('target_type')
         target_id = s.get('target_id')
         if not target_id:
@@ -348,6 +354,35 @@ def _organizes(name: str) -> bool:
     return organizer.allowed(name)
 
 
+async def _commit_fact_judgments(name, signals, batch_ids):
+    from .long_term_sync import _published_organizer
+    from memory.facts._shared import awaiting_arbitration
+    if not signals and not batch_ids:
+        return True
+    try:
+        linked = _published_organizer(name) is not None
+    except Exception:
+        linked = True  # Preserve attribution while the sync state is temporarily unreadable.
+    # Snapshot application uses this lock. No model request runs inside it.
+    guard = runtime._get_settle_lock(name) if linked else nullcontext()
+    async with guard:
+        if linked:
+            if not _organizes(name):
+                return False
+            ready = {f['id'] for f in await runtime.fact_store.aload_facts(name) if isinstance(f, dict)
+                     and f.get('id') and not f.get('signal_processed', True) and not awaiting_arbitration(f)}
+            if not set(batch_ids) <= ready or any(s.get('source_fact_id') not in batch_ids for s in signals):
+                return False
+        # A standalone character can bind later. Its judged messages must survive the first upload too.
+        signals = [dict(s, _track_fact_vote=True) if linked or (
+            s.get('source_fact_id') in batch_ids and 'source_message_ids' in s) else s for s in signals]
+        if signals and not await _adispatch_evidence_signals(name, signals, source=EVIDENCE_SOURCE_USER_FACT):
+            return False
+        if batch_ids:
+            await runtime.fact_store.amark_signal_processed(name, batch_ids)
+        return True
+
+
 async def _judge_pending(name: str) -> None:
     """Judge facts still waiting, without needing a conversation on this device.
 
@@ -364,12 +399,8 @@ async def _judge_pending(name: str) -> None:
         )
         if not batch_fact_ids:
             return
-        if signals and not await _adispatch_evidence_signals(
-            name, signals, source=EVIDENCE_SOURCE_USER_FACT,
-        ):
-            # Left unjudged: the same batch is retried on the next tick.
+        if not await _commit_fact_judgments(name, signals, batch_fact_ids):
             return
-        await runtime.fact_store.amark_signal_processed(name, batch_fact_ids)
         # The scores and the judged marks leave in one snapshot.
         _publish_extraction(name)
         try:
@@ -829,31 +860,14 @@ async def _periodic_signal_extraction_loop():
                         )
                     return
 
-                # The facts and the progress over this window are saved; other devices
-                # learn of both from the next snapshot instead of reading the window again.
-                _publish_extraction(name)
-
                 # Dispatch before mark_done: any intermediate aapply failure keeps
                 # cursor unchanged so next Stage-1 retries the same window; Stage-1
                 # dedup prevents duplicate facts and Stage-2 regenerates signals
                 # for retry. CodeRabbit PR #929 fix: dispatch previously swallowed errors
                 # while mark_done still ran, permanently losing evidence after one aapply failure.
-                dispatch_ok = True
-                if signals:
-                    dispatch_ok = await _adispatch_evidence_signals(
-                        name, signals, source=EVIDENCE_SOURCE_USER_FACT,
-                    )
-                    logger.info(
-                        f"[SignalLoop] {name}: dispatch {len(signals)} 个 evidence 信号"
-                    )
-
-                # Drain checkpoint: mark processed only after every dispatch succeeds, including signals=[]
-                # when the LLM saw no relation. Any aapply failure preserves
-                # signal_processed=False for next idle retry, preventing permanently skipping
-                # unpersisted signals (CodeRabbit fingerprint c755101c).
-                if dispatch_ok and batch_fact_ids:
-                    await runtime.fact_store.amark_signal_processed(name, batch_fact_ids)
-
+                dispatch_ok = await _commit_fact_judgments(name, signals, batch_fact_ids)
+                # Share extraction progress even when judging must be retried.
+                _publish_extraction(name)
                 if not dispatch_ok:
                     logger.warning(
                         f"[SignalLoop] {name}: dispatch 有失败，保留 cursor 下轮重试"

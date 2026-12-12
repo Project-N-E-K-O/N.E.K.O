@@ -1004,7 +1004,7 @@ def connector(monkeypatch):
         queue: asyncio.Queue = asyncio.Queue()
         started.append(
             asyncio.create_task(
-                cross_server.run_sync_connector(queue, "Lan", config={"monitor": False, "bullet": False})
+                cross_server.run_sync_connector(queue, "Lan", config={"bullet": False})
             )
         )
         return queue, triggers
@@ -1487,7 +1487,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         cross_server.run_sync_connector(
             queue,
             "Lan",
-            config={"monitor": False, "bullet": False},
+            config={"bullet": False},
             agent_enabled_provider=lambda: False,
             conversation_id_provider=lambda: "conv-off-1",
         )
@@ -1598,7 +1598,7 @@ async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(m
     queue: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(
         cross_server.run_sync_connector(
-            queue, "Lan", config={"monitor": False, "bullet": False},
+            queue, "Lan", config={"bullet": False},
             agent_enabled_provider=lambda: agent_on,
             conversation_id_provider=lambda: "conv-b",
         )
@@ -1737,7 +1737,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         cross_server.run_sync_connector(
             queue,
             "Lan",
-            config={"monitor": False, "bullet": False},
+            config={"bullet": False},
             agent_enabled_provider=lambda: agent_enabled[0],
             conversation_id_provider=lambda: f"conv-r2-4-{conv_seq[0]}",
         )
@@ -1835,7 +1835,7 @@ async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_c
         cross_server.run_sync_connector(
             queue,
             "Lan",
-            config={"monitor": False, "bullet": False},
+            config={"bullet": False},
             agent_enabled_provider=lambda: False,
             conversation_id_provider=lambda: "conv-r3-3",
         )

@@ -537,6 +537,8 @@ onBeforeUnmount(() => {
 .feedback-item-body p {
   margin: 8px 0;
   white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .feedback-actions :deep(.el-button) {

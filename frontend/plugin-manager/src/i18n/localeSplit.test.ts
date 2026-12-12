@@ -24,7 +24,7 @@ type Messages = Record<string, unknown>
 
 const packs = import.meta.glob<{ default: Messages }>('./locales/*.ts', { eager: true })
 const pieces = import.meta.glob<{ default: Messages }>(
-  ['./{authoring,model-api,model-bindings,market-feedback,model-binding-errors,python-packages}/*.ts', '!./**/index.ts'],
+  ['./{authoring,model-api,model-bindings,market-feedback,model-binding-errors,python-packages,plugin-detail}/*.ts', '!./**/index.ts'],
   { eager: true },
 )
 
@@ -64,7 +64,7 @@ describe('per-language message modules', () => {
       expect(piece(dir, locale).bindingErrors).toBe(piece('model-binding-errors', locale))
   })
 
-  it.each([...Object.values(SPLIT_MODULES), 'model-binding-errors'])(
+  it.each([...Object.values(SPLIT_MODULES), 'model-binding-errors', 'plugin-detail'])(
     'every language of %s has the en-US key set',
     (dir) => {
       const reference = keyPaths(piece(dir, 'en-US')).sort()

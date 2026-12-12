@@ -19,6 +19,7 @@ from starlette.responses import RedirectResponse, Response
 
 from plugin.logging_config import get_logger, setup_plugin_logging, ensure_plugin_log_collection
 from utils.host_origin_guard import HostOriginGuardMiddleware
+from utils.static_assets import register_stylesheet_mime_type
 from plugin.server.infrastructure.exceptions import register_exception_handlers
 from plugin.server.lifecycle import shutdown as lifecycle_shutdown
 from plugin.server.lifecycle import startup as lifecycle_startup
@@ -47,6 +48,7 @@ from plugin.server.routes import (
     plugin_ui_router,
     plugins_router,
     runs_router,
+    runtime_scheduler_router,
     websocket_router,
 )
 from plugin.server.application.plugins import capability_analysis_service
@@ -387,6 +389,7 @@ def build_plugin_server_app(
     )
 
     register_exception_handlers(app)
+    register_stylesheet_mime_type()
     mount_static_files(app)
 
     class _FrontendCacheHeadersMiddleware:
@@ -447,6 +450,7 @@ def build_plugin_server_app(
     app.include_router(runs_router)
     app.include_router(messages_router)
     app.include_router(metrics_router)
+    app.include_router(runtime_scheduler_router)
     app.include_router(config_router)
     app.include_router(model_config_router)
     app.include_router(model_gateway_router)

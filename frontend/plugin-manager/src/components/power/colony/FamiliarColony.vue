@@ -1,73 +1,48 @@
 <template>
   <section class="colony" data-testid="familiar-colony">
-    <p v-if="error" class="notice notice--warn nk-accent-card nk-accent-card--warn" role="status" data-testid="board-error">{{ error }}</p>
-    <div v-else-if="loaded && !lands.length" class="notice" data-testid="board-empty">
+    <p v-if="said" class="notice notice--warn" role="status" data-testid="colony-ask-notice">{{ said }}</p>
+    <p v-if="error" class="notice notice--warn" role="status" data-testid="board-error">{{ error }}</p>
+    <!-- Whether another is to be opened for a project the board does not show yet: answered from here meanwhile. -->
+    <p v-for="item in besidesUndrawn" :key="item.id" class="notice notice--warn" :data-beside="item.id">
+      {{ item.leader ? item.project : t('power.colony.besideWho', { name: nameOf(item.beside) }) }} · {{ askSummary(item.ask, t, te) }}
+      <el-button size="small" type="primary" plain @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
+    </p>
+
+    <ColonyCanvas
+      v-if="lands.length"
+      :lands="lands" :ask-id="askId" :answering="answering" :failed="failed" :replaying="position !== null" :links="links"
+      :opened-team="shownTeamId" :success-enabled="position === null"
+      @open="open" @open-land="openLand" @ask="asking = $event" @pick-ask="pickedAsk = $event" @answer="answerAbove"
+      @team="toggleTeam" @holding="onHolding" @part="parting = $event"
+    />
+    <!-- Nobody there: one asleep, and a word on how they come. -->
+    <div v-else-if="loaded && !error" class="empty" data-testid="board-empty">
+      <span class="empty__cat" aria-hidden="true">
+        <FamiliarAvatar v-if="sleeperArt" avatar="general" look="asleep" :leader="false" :size="96" />
+        <FamiliarPlaceholder v-else avatar="general" look="asleep" :leader="false" :size="96" />
+      </span>
       <strong>{{ t('power.home.empty') }}</strong>
       <span class="muted">{{ t('power.home.emptyHint') }}</span>
     </div>
 
-    <p v-if="said" class="notice notice--warn nk-accent-card nk-accent-card--warn" role="status" data-testid="colony-ask-notice">{{ said }}</p>
-    <!-- Whoever waits for the user is said first, and answered from here. -->
-    <ul v-if="position === null && (waiting.length || besides.length)" class="waiting" data-testid="colony-waiting">
-      <li v-for="card in waiting" :key="card.id" class="nk-accent-card nk-accent-card--warn" :data-waiting="card.id">
-        <span class="who">{{ nameOfCard(card) }}</span>
-        <span class="what">{{ card.commission?.ask ? askSummary(card.commission.ask, t, te) : card.commission?.title }}</span>
-        <el-button type="primary" plain size="small" @click="asking = card.id">{{ t('power.colony.answer') }}</el-button>
-      </li>
-      <!-- Whether another is to do what waits for a busy one: at no familiar yet, said by the busy one. -->
-      <li v-for="item in besides" :key="item.id" class="nk-accent-card nk-accent-card--warn" :data-beside="item.id">
-        <span class="who">{{ item.leader ? item.project : t('power.colony.besideWho', { name: nameOf(item.beside) }) }}</span>
-        <span class="what">{{ askSummary(item.ask, t, te) }}</span>
-        <el-button type="primary" plain size="small" @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
-      </li>
-    </ul>
+    <!-- What happened last, a line or two; how the familiars are shown beside it. -->
+    <div class="recent" data-testid="colony-recent">
+      <span class="recent__label">{{ t('power.colony.recent') }}</span>
+      <p class="recent__text">
+        <span v-for="(line, index) in recent" :key="index" class="recent__item" :class="{ 'recent__item--older': index > 0 }">{{ line }}</span>
+      </p>
+      <button v-if="entries.length" type="button" class="recent__all" data-testid="colony-recent-all" @click="toFeed">{{ t('power.colony.allActivity') }}</button>
+      <slot name="trail" />
+    </div>
 
-    <template v-if="lands.length">
-      <div class="tools">
-        <span class="tally" data-testid="board-tally">
-          <span>{{ t('power.home.working', { count: tally.working }) }}</span>
-          <span :class="{ loud: tally.waiting > 0 }">{{ t('power.home.waiting', { count: tally.waiting }) }}</span>
-        </span>
-        <span class="grow" />
-        <el-button size="small" data-testid="colony-tidy" @click="tidy += 1">{{ t('power.colony.tidy') }}</el-button>
-      </div>
-
-      <div class="field nk-card" data-testid="colony-field" :style="{ paddingTop: `${askSpace.top}px`, paddingBottom: `${askSpace.bottom}px` }">
-        <ColonyTerritory
-          v-for="land in lands"
-          :key="land.key"
-          :territory="land"
-          :links="links"
-          :can-dismiss="!land.loose && position === null"
-          :success-enabled="position === null"
-          :tidy="tidy"
-          :answering="answering"
-          :failed="failed"
-          :host-positions="hostLayoutLoaded ? hostPositions : undefined"
-          :opened-ask="openedAsk"
-          :opened-team="shownTeamId"
-          @open-ask="openedAsk = $event"
-          @team="toggleTeam"
-          @ask-space="reserveAskSpace"
-          @open="open(land, $event)"
-          @answer="answerAbove"
-          @ask="asking = $event"
-          @dismiss="parting = land.name"
-          @holding="onHolding"
-          @layout-changed="onLayoutChanged"
-        />
-        <div class="gate" :class="{ on: holding && position === null }" data-colony-gate data-testid="colony-gate">{{ t('power.colony.gate') }}</div>
-      </div>
-      <p class="muted hint">{{ t('power.colony.hint') }}</p>
-      <!-- Below the colony, where the name of a team was pressed: the list it shares, as it stands now. -->
-      <Transition name="team-tasks">
-        <TeamTaskPanel
-          v-if="teamLeader"
-          :leader="teamLeader" :members="teamMembers" :member-commissions="teamMemberCommissions" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
-          @close="shownLeader = null"
-        />
-      </Transition>
-    </template>
+    <!-- Below the colony, where a team's list was asked for: the list it shares, as it stands now. -->
+    <Transition name="team-tasks">
+      <TeamTaskPanel
+        v-if="teamLeader"
+        :leader="teamLeader" :members="teamMembers" :member-commissions="teamMemberCommissions" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
+        @close="shownLeader = null"
+      />
+    </Transition>
 
     <!-- What happened can be looked at with nobody left as well: those who took part come back while it is replayed. -->
     <!-- Said with nobody there and nothing read as well: nothing to replay is not the same as nothing that could be read. -->
@@ -92,7 +67,7 @@
       <p v-if="dropped || !wholeFits" class="muted" data-testid="timeline-capped">{{ t('power.activity.onlyLatest', { count: KEPT_ENTRIES }) }}</p>
       <p v-if="gone && position !== null" class="muted" role="status" data-testid="replay-gone">{{ t('power.colony.momentGone') }}</p>
 
-      <h2 class="feed-title">{{ t('power.activity.title') }}</h2>
+      <h2 ref="feedTitle" class="feed-title" tabindex="-1">{{ t('power.activity.title') }}</h2>
       <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :team-now="teamNow" :loading="timelineLoading" @pick="seek" />
     </template>
 
@@ -105,25 +80,34 @@
   </section>
 </template>
 
+<script lang="ts">
+/** How many times the page was set up: the newest one says the line beside the page's title. */
+let headTurns = 0
+/** The first screen is long drawn: an empty colony's sleeper is drawn by its artwork at once from then on. */
+let firstScreenPast = false
+</script>
+
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { archiveProject, getColonyLayout, getWaits, saveColonyLayout } from '@/api/console'
-import type { BoardAsk, BoardCard, ColonyLayoutPosition } from '@/api/console'
-import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
-import { askSummary } from '../ask'
+import { archiveProject, getWaits } from '@/api/console'
+import type { BoardAsk, BoardCard } from '@/api/console'
+import { useConsoleHead } from '@/components/layout/consoleNav'
+import { answeringAs, askSummary, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import type { GivenAnswer } from '../ask'
 import { sendAnswer, useAskAnswers } from '../useAskAnswers'
 import { describeConsoleError, familiarLook, familiarName } from '../powerFormat'
 import ActivityFeed from './ActivityFeed.vue'
-import { SAID_SECONDS, clockTime, firstSeen, ghostsOf, sceneAt } from './activity'
+import { SAID_SECONDS, clockTime, describeEntry, firstSeen, ghostsOf, sceneAt, toldInFeed } from './activity'
 import { useDeliveryCues } from './useDeliveryCues'
+import FamiliarPlaceholder from './figure/FamiliarPlaceholder.vue'
 import { originalProfession, professionOf, sourceProfession } from './figure/familiarIdentity'
-import ColonyTerritory from './ColonyTerritory.vue'
-import type { ColonyMember, Territory } from './ColonyTerritory.vue'
-import { createPendingEditToken, enqueueHostLayoutSave, readPendingHostEdits, writePendingHostEdits } from './layout'
-import type { PendingHostEdit, Spot } from './layout'
+import ColonyCanvas from './ColonyCanvas.vue'
+import FamiliarAvatar from './FamiliarAvatar.vue'
+import { narrate } from './canvas/narrate'
+import { moodOf } from './members'
+import type { ColonyMember, Territory } from './members'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
 import { TeamTaskPanel } from './teamLazy'
 import { teamCommissions } from './teamScope'
@@ -133,16 +117,19 @@ import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 const ColonyDialogs = defineAsyncComponent(() => import('./ColonyDialogs.vue'))
 
 /**
- * The familiars as a colony: each project a territory they stand about in,
- * who belongs to whom told by where they stand. What happened among them is
- * listed below and can be replayed.
+ * The familiars as a colony: each project a group on a pad of its own (`ColonyCanvas.vue`), who
+ * belongs to whom told by where they stand. What one asks is answered beside it; what happened
+ * among them is said below, listed in full further down, and can be replayed. The line beside
+ * the page's title says where things stand.
  */
+/** `asking`: whether a question is shown on the canvas (its "allow" is then the one lit button). */
+const emit = defineEmits<{ asking: [on: boolean] }>()
 const { t, te } = useI18n()
 const router = useRouter()
 const describe = (failure: unknown) => describeConsoleError(failure, t, te)
 const { board, loaded, error, load } = useBoard(() => t('power.home.unavailable'), describe)
 const { asks: besides, load: loadBesides } = useBesideAsks(board)
-// What is answered above a familiar's head: each apart, another can be answered meanwhile.
+// What is answered beside a familiar: each apart, another can be answered meanwhile.
 // The card is gone once its question is answered: that the sentence added to it was not taken is said above the colony.
 const { answering, failed, answer: answerOne } = useAskAnswers(() => Promise.all([load(), loadBesides()]), lost => { said.value = lost })
 const {
@@ -153,19 +140,11 @@ const {
 const position = ref<number | null>(null)
 const successCues = useDeliveryCues(entries, () => timelineInitialized.value && !timelineLoading.value && position.value === null, () => historicalThrough.value)
 const playing = ref(false)
-const tidy = ref(0)
-const holding = ref(false)
 const links = ref<Record<string, string[]>>({})
-const hostPositions = ref<Record<string, Spot>>({})
-let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null
 let waitsTurn = 0
 const asking = ref('')
-const openedAsk = ref('')
-const askSpace = ref({ top: 18, bottom: 18 })
-watch(openedAsk, () => { askSpace.value = { top: 18, bottom: 18 } })
-function reserveAskSpace(id: string, top: number, bottom: number) {
-  if (id === openedAsk.value) askSpace.value = { top, bottom }
-}
+// The question the user chose to look at; the earliest that waits otherwise.
+const pickedAsk = ref('')
 const parting = ref('')
 const busy = ref('')
 const actionError = ref('')
@@ -204,12 +183,16 @@ function nameOf(sessionId: string | null | undefined): string {
 
 function member(card: BoardCard): ColonyMember {
   const at = scene.value.get(card.id)
-  const base = { id: card.id, name: nameOfCard(card), avatar: card.avatar, profession: originalProfession(card, costumes.value), leader: card.leader, parent: card.parent, team: card.team ?? null }
+  const base = {
+    id: card.id, name: nameOfCard(card), avatar: card.avatar, profession: originalProfession(card, costumes.value), leader: card.leader,
+    parent: card.parent, team: card.team ?? null,
+  }
   if (position.value === null) {
     // As it stands now; what it said lately stays above it for a while.
     const fresh = at && clock.value - at.saidAt <= SAID_SECONDS ? at.said : ''
     const waits = card.commission?.status === 'waiting_user' ? card.commission : null
-    return { ...base, look: familiarLook(card), successCue: successCues.value[card.id], said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
+    // What it is at now: only as things stand now, not at a moment replayed.
+    return { ...base, doing: card.doing, look: familiarLook(card), successCue: successCues.value[card.id], said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
   }
   // Replayed: as the entries up to the moment leave it. One that comes in later was not
   // there yet; one the entries never name stood by all along, and so does one from the
@@ -267,21 +250,65 @@ const lands = computed<Territory[]>(() => {
   }
   return made
 })
-const tally = computed(() => ({
-  working: cards.value.filter(card => card.state === 'working').length,
-  waiting: cards.value.filter(card => card.state === 'waiting_user').length + besides.value.length,
-}))
 const waiting = computed(() => cards.value.filter(card => card.state === 'waiting_user' && card.commission))
-watch(waiting, cards => { if (openedAsk.value && !cards.some(card => card.id === openedAsk.value)) openedAsk.value = '' })
-watch(asking, id => { if (id) openedAsk.value = '' })
-/** What the user is answering: of a familiar that waits, or whether another is to be opened. Gone once it is not asked any more. */
-const asked = computed<{ name: string; title: string; ask: BoardAsk | null; commission: string } | null>(() => {
+/** Of those whether another is to be opened, the ones whose project the colony does not draw (yet): no familiar of theirs to press. */
+const besidesUndrawn = computed(() => (position.value === null
+  ? besides.value.filter(item => !lands.value.some(land => land.key === `project:${item.project}`))
+  : []))
+/**
+ * Whose question the bubble shows: the one the user picked while it still waits, or else the first that waits in
+ * the board's order (the board says nothing of when each asked). None while replaying.
+ */
+const askId = computed(() => {
+  if (position.value !== null) return null
+  const asks = waiting.value.filter(card => card.commission?.ask)
+  return (asks.find(card => card.id === pickedAsk.value) ?? asks[0])?.id ?? null
+})
+watch(waiting, list => { if (pickedAsk.value && !list.some(card => card.id === pickedAsk.value)) pickedAsk.value = '' })
+watch(askId, id => emit('asking', !!id), { immediate: true })
+/** What the user is answering in full: of a familiar that waits, or whether another is to be opened. Gone once it is not asked any more. */
+const asked = computed<{ name: string; title: string; ask: BoardAsk; commission: string } | null>(() => {
+  // A familiar that waits with no question is answered in its talk (its mark opens that), not here.
   const card = waiting.value.find(each => each.id === asking.value)
-  if (card?.commission) return { name: nameOfCard(card), title: card.commission.title, ask: card.commission.ask ?? null, commission: card.commission.id }
+  if (card?.commission?.ask) return { name: nameOfCard(card), title: card.commission.title, ask: card.commission.ask, commission: card.commission.id }
   const item = besides.value.find(each => BESIDE_KEY + each.id === asking.value)
   // What came is among what the question says: not said above it once more.
   return item ? { name: item.leader ? item.project : t('power.colony.besideTitle'), title: '', ask: item.ask, commission: item.id } : null
 })
+
+// The line beside the page's title, as things stand now.
+const head = useConsoleHead()
+const stateWord = (look: string) => (te(`power.home.states.${look}`) ? t(`power.home.states.${look}`) : look)
+const status = computed(() => {
+  if (!loaded.value || error.value) return null
+  const live = cards.value.map(card => ({ card, look: familiarLook(card) }))
+  const waits = [
+    ...live.filter(({ look }) => moodOf(look) === 'waiting').map(({ card }) => nameOfCard(card)),
+    // Whether another is to be opened (or a leader given): the project waits for that word.
+    ...besides.value.map(item => item.project),
+  ]
+  const only = live.length === 1 && !besides.value.length ? live[0]! : null
+  return narrate({
+    waiting: waits,
+    busy: live.filter(({ look }) => moodOf(look) === 'busy').length,
+    idle: live.filter(({ look }) => moodOf(look) === 'idle').length,
+    sleeping: live.filter(({ look }) => moodOf(look) === 'sleeping').length,
+    total: live.length + besides.value.length,
+    only: only ? { name: nameOfCard(only.card), doing: only.card.doing || stateWord(only.look) } : null,
+  }, t) || null
+})
+// Written by the newest of this page only: while switching tabs the one leaving neither writes nor clears it.
+const headTurn = ++headTurns
+watchEffect(() => { if (head && headTurn === headTurns) head.status.value = status.value })
+
+// What happened last, newest first.
+const recent = computed(() => entries.value.filter(toldInFeed).slice(-2).reverse().map(entry => describeEntry(entry, nameOf, t, te)))
+const feedTitle = ref<HTMLElement | null>(null)
+function toFeed() {
+  feedTitle.value?.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
+  feedTitle.value?.focus({ preventScroll: true })
+}
+
 // The moment shown is an entry, kept by where it is among those held: when the oldest are let go to
 // make room for new ones, it is that many places further to the front.
 // Whether the moment that was shown went with them: said until another moment is asked for, since
@@ -336,19 +363,24 @@ function toggleTeam(_team: string, leader: string) {
 /** The commission a leader is at now: its list is that commission's, and a team formed for another is over. */
 const teamNow = (sessionId: string | null | undefined) => byId.value.get(sessionId ?? '')?.commission?.id ?? null
 
-function open(land: Territory, id: string) {
+function open(landKey: string, id: string) {
   // The one that would be opened is no familiar yet: what is asked of it is answered.
   if (id.startsWith(BESIDE_KEY)) {
     asking.value = id
     return
   }
+  const land = lands.value.find(each => each.key === landKey)
   // To what was said in it: its session, as the user asks for a familiar that is pressed.
-  void router.push({ path: '/familiars/space', query: { project: land.loose ? undefined : land.name, familiar: id, view: 'talk' } })
+  void router.push({ path: '/familiars/space', query: { project: land && !land.loose ? land.name : undefined, familiar: id, view: 'talk' } })
+}
+/** A project's name was pressed: the project in the familiar space. */
+function openLand(landKey: string) {
+  const land = lands.value.find(each => each.key === landKey)
+  if (land && !land.loose) void router.push({ path: '/familiars/space', query: { project: land.name } })
 }
 
 /** Whom each familiar waits for is read when one is picked up: the lines are drawn only then. */
 async function onHolding(held: boolean) {
-  holding.value = held
   if (!held) return
   // Of two reads the one asked for last holds, whichever answers first.
   const mine = ++waitsTurn
@@ -411,7 +443,7 @@ async function answer(given: GivenAnswer) {
   await Promise.all([load(), loadBesides()])
 }
 
-/** Answer what a familiar asks from the card above its head. */
+/** Answer what a familiar asks from the bubble beside it. */
 function answerAbove(id: string, given: GivenAnswer) {
   const commission = byId.value.get(id)?.commission
   // What was said of the last answer is not about this one.
@@ -434,271 +466,53 @@ async function part() {
   await load()
 }
 
-interface TrackedHostEdit extends PendingHostEdit {
-  local: boolean
-  persisted: boolean
-  confirmed?: boolean
-}
-
-let mounted = true
-let hostLayoutLoading = false
-const hostLayoutLoaded = ref(false)
-const hostLayoutDirty = ref(false)
-// Tracks uncommitted user edits (spot = moved, null = cleared by tidy) with per-edit tokens,
-// persisted across page leaves until a host PUT carrying that exact edit token succeeds.
-const pendingHostEdits = new Map<string, TrackedHostEdit>(
-  Object.entries(readPendingHostEdits()).map(([id, edit]) => [id, { ...edit, local: false, persisted: true }]),
-)
-
-function mergePendingHostEditsToStorage(entries: Array<[string, TrackedHostEdit]>) {
-  if (!entries.length) return
-  const stored = readPendingHostEdits()
-  for (const [id, edit] of entries) stored[id] = { spot: edit.spot, token: edit.token }
-  if (writePendingHostEdits(stored)) {
-    for (const [, edit] of entries) edit.persisted = true
-  }
-}
-
-function reconcileRecoveredPendingEdits(): boolean {
-  const stored = readPendingHostEdits()
-  let dropped = false
-  for (const [id, edit] of Array.from(pendingHostEdits.entries())) {
-    if (edit.local) continue
-    if (stored[id]?.token !== edit.token) {
-      pendingHostEdits.delete(id)
-      dropped = true
-    }
-  }
-  return dropped
-}
-
-function parseHostPositions(raw: Record<string, ColonyLayoutPosition> | undefined | null): Record<string, Spot> {
-  const parsed: Record<string, Spot> = {}
-  for (const [id, pos] of Object.entries(raw ?? {})) {
-    if (pos && typeof pos.x === 'number' && typeof pos.y === 'number' && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-      parsed[id] = { x: Math.min(1, Math.max(0, pos.x / 100)), y: Math.min(1, Math.max(0, pos.y / 100)) }
-    }
-  }
-  return parsed
-}
-
-function flushHostLayoutSave(options: { silent?: boolean } = {}) {
-  if (layoutSaveTimer) {
-    clearTimeout(layoutSaveTimer)
-    layoutSaveTimer = null
-  }
-  if (!hostLayoutLoaded.value) return
-  try {
-    if (typeof saveColonyLayout !== 'function') return
-    reconcileRecoveredPendingEdits()
-    const savedEdits = new Map(pendingHostEdits)
-    if (!savedEdits.size) {
-      hostLayoutDirty.value = false
-      return
-    }
-    hostLayoutDirty.value = false
-    // Serialize PUT calls through a tab-wide queue so earlier or unmounted deltas never overtake
-    // newer drags from another mount, and revalidate tokens right before sending.
-    void enqueueHostLayoutSave(async () => {
-      const storedBefore = readPendingHostEdits()
-      const activeEdits = new Map<string, TrackedHostEdit>()
-      for (const [id, edit] of savedEdits.entries()) {
-        if (edit.confirmed || (mounted && pendingHostEdits.get(id)?.token !== edit.token)) {
-          continue
-        }
-        if (edit.persisted && storedBefore[id]?.token !== edit.token) {
-          if (mounted && pendingHostEdits.get(id)?.token === edit.token) {
-            pendingHostEdits.delete(id)
-          }
-          continue
-        }
-        activeEdits.set(id, edit)
-      }
-      if (!activeEdits.size) return
-      // Send only changed IDs (with null deletion markers) using server-side merge so concurrent tabs
-      // never overwrite each other's already-confirmed coordinates.
-      const payload: Record<string, ColonyLayoutPosition | null> = {}
-      for (const [id, edit] of activeEdits.entries()) {
-        payload[id] = edit.spot === null
-          ? null
-          : { x: Math.round(edit.spot.x * 10000) / 100, y: Math.round(edit.spot.y * 10000) / 100 }
-      }
-      const res = await saveColonyLayout(payload, { merge: true })
-      // Remove only entries whose exact edit token was confirmed by this PUT,
-      // preventing ABA races (P -> Q -> P) and preserving other tabs' uncommitted edits.
-      const storedAfter = readPendingHostEdits()
-      let storedChanged = false
-      for (const [id, sent] of activeEdits.entries()) {
-        sent.confirmed = true
-        if (mounted && pendingHostEdits.get(id)?.token === sent.token) {
-          pendingHostEdits.delete(id)
-        }
-        if (storedAfter[id]?.token === sent.token) {
-          delete storedAfter[id]
-          storedChanged = true
-        }
-      }
-      if (storedChanged) writePendingHostEdits(storedAfter)
-      if (mounted && res?.positions && typeof res.positions === 'object') {
-        const merged = parseHostPositions(res.positions)
-        for (const [id, edit] of pendingHostEdits.entries()) {
-          if (edit.spot === null) delete merged[id]
-          else merged[id] = edit.spot
-        }
-        hostPositions.value = merged
-      }
-    }).catch((failure) => {
-      if (!mounted) return
-      hostLayoutDirty.value = true
-      if (!options.silent) actionError.value = describe(failure)
-    })
-  } catch {
-    // Ignore when layout API is unavailable.
-  }
-}
-
-function scheduleHostLayoutSave() {
-  if (!hostLayoutLoaded.value) return
-  try {
-    if (typeof saveColonyLayout !== 'function') return
-  } catch {
-    return
-  }
-  hostLayoutDirty.value = true
-  if (layoutSaveTimer) clearTimeout(layoutSaveTimer)
-  layoutSaveTimer = setTimeout(() => {
-    flushHostLayoutSave()
-  }, 400)
-}
-
-function onOnline() {
-  if (!hostLayoutLoaded.value) {
-    void loadHostLayout()
-  } else if (hostLayoutDirty.value) {
-    scheduleHostLayoutSave()
-  }
-}
-
-async function loadHostLayout() {
-  if (hostLayoutLoading || hostLayoutLoaded.value) return
-  hostLayoutLoading = true
-  try {
-    if (typeof getColonyLayout !== 'function') return
-    let res = await getColonyLayout()
-    if (!mounted) return
-    if (reconcileRecoveredPendingEdits()) {
-      // Another tab confirmed or replaced a recovered edit while our GET was in flight;
-      // refresh once so the UI reflects the post-confirmation server layout.
-      try {
-        const fresh = await getColonyLayout()
-        if (!mounted) return
-        if (fresh?.positions) res = fresh
-      } catch {
-        // Keep the initial response if the follow-up refresh fails.
-      }
-      reconcileRecoveredPendingEdits()
-    }
-    const parsed = parseHostPositions(res?.positions)
-    const hadPending = pendingHostEdits.size > 0
-    for (const [id, edit] of pendingHostEdits.entries()) {
-      if (edit.spot === null) delete parsed[id]
-      else parsed[id] = edit.spot
-    }
-    hostPositions.value = parsed
-    hostLayoutLoaded.value = true
-    if (hadPending) scheduleHostLayoutSave()
-  } catch {
-    // localStorage remains the fast local fallback when the host layout route is unavailable;
-    // hostLayoutLoaded stays false so later drags will not overwrite persisted entries of other sessions.
-  } finally {
-    hostLayoutLoading = false
-  }
-}
-
-function onLayoutChanged(
-  _territory: string,
-  spots: Record<string, Spot>,
-  present: string[],
-  cleared = false,
-  changedIds?: string[],
-) {
-  const next: Record<string, Spot> = { ...hostPositions.value }
-  const targetIds = changedIds ?? (cleared ? present : Object.keys(spots))
-  const editedEntries: Array<[string, TrackedHostEdit]> = []
-  if (cleared) {
-    for (const id of present) {
-      delete next[id]
-      const edit: TrackedHostEdit = { spot: null, token: createPendingEditToken(), local: true, persisted: false }
-      pendingHostEdits.set(id, edit)
-      editedEntries.push([id, edit])
-    }
-  }
-  for (const id of targetIds) {
-    if (!present.includes(id)) continue
-    const spot = spots[id]
-    if (spot) {
-      const copy = { x: spot.x, y: spot.y }
-      next[id] = copy
-      const edit: TrackedHostEdit = { spot: copy, token: createPendingEditToken(), local: true, persisted: false }
-      pendingHostEdits.set(id, edit)
-      editedEntries.push([id, edit])
-    } else if (cleared) {
-      delete next[id]
-      const edit: TrackedHostEdit = { spot: null, token: createPendingEditToken(), local: true, persisted: false }
-      pendingHostEdits.set(id, edit)
-      editedEntries.push([id, edit])
-    }
-  }
-  if (!editedEntries.length) return
-  mergePendingHostEditsToStorage(editedEntries)
-  hostPositions.value = next
-  scheduleHostLayoutSave()
-}
+// With nobody there, the sleeper is drawn by its plain stand-in at first: the familiars' artwork (~96 KB) is not
+// part of the first screen of a colony that shows no other familiar.
+const SLEEPER_ART_AFTER_MS = 1200
+const sleeperArt = ref(firstScreenPast)
+let sleeperTimer: ReturnType<typeof setTimeout> | null = null
 
 onMounted(() => {
-  mounted = true
-  ticking = setInterval(() => {
-    clock.value = Date.now() / 1000
-    if (!hostLayoutLoaded.value) {
-      void loadHostLayout()
-    } else if (hostLayoutDirty.value && !layoutSaveTimer) {
-      flushHostLayoutSave({ silent: true })
-    }
-  }, 5000)
-  window.addEventListener('online', onOnline)
-  void loadHostLayout()
+  ticking = setInterval(() => { clock.value = Date.now() / 1000 }, 5000)
+  if (!firstScreenPast) sleeperTimer = setTimeout(() => { sleeperArt.value = firstScreenPast = true }, SLEEPER_ART_AFTER_MS)
 })
 onBeforeUnmount(() => {
-  mounted = false
-  window.removeEventListener('online', onOnline)
   if (ticking) clearInterval(ticking)
-  if (layoutSaveTimer || hostLayoutDirty.value) flushHostLayoutSave({ silent: true })
+  if (sleeperTimer) clearTimeout(sleeperTimer)
   stopPlaying()
+  if (head && headTurn === headTurns) head.status.value = null
+  emit('asking', false)
 })
 defineExpose({ load })
 </script>
 
 <style scoped>
-.colony, .notice, .waiting { display: flex; flex-direction: column; }
-.colony { gap: 10px; min-height: 240px; }
-.notice { align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--nk-line); border-radius: var(--nk-r-card); color: var(--nk-ink-2); }
-.notice--warn { padding: 14px 20px; border: 0; color: var(--nk-warn); }
+.colony { display: flex; flex-direction: column; gap: 10px; min-height: 240px; }
+.notice { margin: 0; padding: 10px 14px; border-radius: var(--nk-r-ctl); color: var(--nk-ink-2); }
+.notice--warn { color: var(--nk-warn); }
 .muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; }
-.waiting { margin: 0; padding: 0; list-style: none; gap: 6px; }
-.waiting li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--nk-r-ctl); }
-.who { flex: none; font-weight: 500; }
-.what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tools, .replay { display: flex; align-items: center; gap: 10px; }
-.tally { display: flex; gap: 18px; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); font-variant-numeric: tabular-nums; }
-.tally .loud { color: var(--nk-warn); font-weight: 500; }
-.grow { flex: 1; }
-.field { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 18px; padding: 18px 12px; overflow: hidden; }
-.gate { position: fixed; z-index: 5; right: 32px; bottom: 28px; padding: 6px 12px; font-size: var(--nk-fs-xs); color: var(--nk-danger); border: 1.5px dashed var(--nk-danger); border-radius: var(--nk-r-ctl); background: var(--nk-surface-solid); opacity: 0; pointer-events: none; transition: opacity var(--nk-t-fast); }
-.gate.on { opacity: 1; }
+.empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 320px; padding: 32px 20px;
+  border-radius: var(--nk-r-panel); background: color-mix(in srgb, var(--nk-sky-a) 30%, transparent); color: var(--nk-ink-2); text-align: center;
+}
+.empty strong { color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.empty__cat { display: block; width: 96px; height: 96px; }
+.recent { display: flex; align-items: center; gap: var(--nk-s-3); min-height: 40px; padding: var(--nk-s-1) var(--nk-s-2) 0; }
+.recent__label { flex: none; color: var(--nk-ink-3); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
+.recent__text { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--nk-ink); font-size: var(--nk-fs-md); letter-spacing: var(--nk-track); }
+.recent__item--older { color: var(--nk-ink-2); }
+.recent__item + .recent__item::before { content: "·"; margin: 0 var(--nk-s-2); color: var(--nk-ink-3); }
+.recent__all {
+  flex: none; padding: 2px 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink);
+  font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track);
+}
+.recent__all:hover { text-decoration: underline; }
+.recent__all:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; border-radius: var(--nk-r-row); }
+.replay { display: flex; align-items: center; gap: 10px; }
 .replay input { flex: 1; min-width: 80px; appearance: none; accent-color: var(--nk-primary); height: 6px; border-radius: var(--nk-r-pill); background: var(--nk-groove); cursor: pointer; }
 .replay input:disabled { opacity: .45; cursor: not-allowed; }
 .replay input::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--nk-knob); border: 2px solid var(--nk-primary); box-shadow: var(--nk-lit-glow); }
 .replay input:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; }
 .moment { flex: none; min-width: 70px; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
-.feed-title { margin: 6px 0 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.feed-title { margin: 6px 0 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); outline: none; }
 </style>

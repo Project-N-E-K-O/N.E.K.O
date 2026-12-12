@@ -75,6 +75,12 @@
         "media_type": "image/gif"
       }]
     },
+    "action.cat1.hiss": {
+      "resources": [{
+        "path": "/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif",
+        "media_type": "image/gif"
+      }]
+    },
     "movement.cat1.interactive": {
       "resources": [{
         "path": "/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-3.gif",

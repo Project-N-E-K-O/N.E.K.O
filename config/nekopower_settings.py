@@ -316,11 +316,22 @@ request for approval chose (``LexicalDecisionModel._read_choice``). The small mo
 task brain; the decision model may take it over (its answer is a few labels
 and numbers)."""
 
-UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 256
-"""What that model may write: one line of JSON (what the sentence does, the
-numbers of the items, a choice, and an optional short ``also_new`` unrelated
-task tacked onto an answer), with headroom for a code fence, a longer CJK
-``also_new`` phrase, or a stop of a dozen items."""
+UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 128
+"""What that model may write for ``read_under_way``: one line of closed-set JSON
+(what the sentence does, the numbers of the items, and an optional boolean
+``also_new`` flag), with headroom for a code fence or a stop across all
+``UNDER_WAY_READ_ROWS`` items."""
+
+ANSWER_CHOICE_OUTPUT_MAX_TOKENS = 256
+"""What that model may write for ``_read_choice``: one line of JSON carrying
+``answers``, ``relation`` (``bare`` / ``condition_for_waiting`` /
+``independent_new_task``), ``choice``, ``has_note``, a short ``split_reason``,
+and an optional ``also_new_task`` clause, with headroom for CJK text and a
+code fence."""
+
+ANSWER_SPLIT_REASON_MAX_TOKENS = 80
+"""Cap on the small-model ``split_reason`` forwarded to the waiting task agent
+and to downstream Target 2 verification prompts."""
 
 UNDER_WAY_READ_SECONDS = 6.0
 """How long it is read for. A reading that does not come by then, like one
@@ -1906,6 +1917,22 @@ STORAGE_MAX_ITEMS = 200
 """Most items returned per cleanable section (worktrees, working directories) in
 ``GET /console/storage``; additional items are counted in ``more``."""
 
+DISK_LOW_FREE_BYTES = 5 * 1024**3
+"""The console says that a disk is low when less than this is free on the one
+NekoPower's data is on, or on one a project works on."""
+
+DISK_BLOCK_FREE_BYTES = 3 * 1024**3
+"""Nothing new is begun when less than this is free on either
+(``nekopower/host/disk_space.py``). Above ``WORKTREE_MIN_FREE_BYTES``, so new
+work is held up before it would lose the working copy it is kept apart in."""
+
+DISK_READ_SECONDS = 2.0
+"""How long reading the free space of a disk may take (a network drive that
+does not answer); past it the disk counts as unreadable and holds nothing up."""
+
+DISK_NOTICE_INTERVAL_SECONDS = 24 * 3600.0
+"""While a disk stays full, the user is told on the HUD no more often than this."""
+
 SPACE_UPKEEP_INTERVAL_SECONDS = 6 * 3600.0
 """Least time between two rounds of tidying the space (archiving idle
 projects, removing old transcripts, reviewing failed commissions nobody took
@@ -2610,6 +2637,65 @@ DSH_PNPM_REGISTRIES: tuple[str, ...] = (
 )
 """Where pnpm, and then the plugins, are fetched from: the npm registry, then
 a mirror of it reachable where it is slow. The first that answers is used."""
+
+DSH_OFFICIAL_PLUGINS: tuple[str, ...] = (
+    "@deepseek-ai/dsh-experimental-tool-worktree",
+    "@deepseek-ai/dsh-experimental-session-search",
+    "@deepseek-ai/dsh-experimental-ralph-bundle",
+    "@deepseek-ai/dsh-experimental-terminal-bundle",
+    "@deepseek-ai/dsh-experimental-badge-skill-bundle",
+    "@deepseek-ai/dsh-experimental-session-titles-bundle",
+    "@deepseek-ai/dsh-experimental-voice-input-bundle",
+    "@deepseek-ai/dsh-experimental-cot-translation-bundle",
+    "@deepseek-ai/dsh-experimental-auto-review",
+    "@deepseek-ai/dsh-experimental-inspector-profile",
+    "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+    "@deepseek-ai/dsh-experimental-agent-team-profile",
+    "@deepseek-ai/dsh-experimental-schedule-bundle",
+)
+"""The optional plugins that are inside dsh's own program: switching one on
+fetches nothing. dsh keeps no list of them on the disk; these are the names
+``DSH_VERSION`` resolved when each was tried, so they are tried again when
+that version changes. That a name is here says only that dsh finds it:
+several add nothing to a dsh that serves ACP (pages of dsh's own interface)
+or work against the host (``agent-team`` needs the subagent tools the host
+switches off)."""
+
+DSH_PLUGIN_SECONDS = 900.0
+"""How long adding or removing a dsh plugin may take, fetching pnpm the first
+time (some 45 MB) and the look at what dsh loads included. Then it is stopped
+and what it had changed is put back. Putting it back
+(``DSH_PLUGIN_REPAIR_SECONDS``) and ending dsh afterwards are not part of it."""
+
+DSH_PLUGIN_CHECK_SECONDS = 30.0
+"""How long dsh gets to say which of its plugins it loads
+(``--dump-config``). It takes a fraction of a second; the first start after
+a download reads 270 MB."""
+
+DSH_PLUGIN_REPAIR_SECONDS = 60.0
+"""How long pnpm gets to put the plugins back as they were after one was to
+be replaced and that failed. Then those that are not are switched off."""
+
+DSH_PLUGIN_LOOK_AGAIN_SECONDS = 60.0
+"""How long after dsh gave no answer in time it is asked again, when a page
+shows its plugins."""
+
+DSH_PLUGIN_LOCK_SECONDS = 10.0
+"""How long the host waits for dsh to let go of the lock of its profile's
+``package.json`` before it gives a change of the plugin list up."""
+
+DSH_PLUGIN_LOGS_KEPT = 5
+"""How many of the logs dsh writes for each plugin operation are kept; it
+never removes one itself."""
+
+DSH_PLUGIN_APPROVAL_SECONDS = 600.0
+"""How long after the user allowed a command that adds a dsh plugin the host
+carries that command out. It asks for it within a second or two, unless the
+commands in front of it on the same line take their time."""
+
+DSH_PLUGIN_OUTPUT_BYTES = 65536
+"""How much of the end of what dsh and pnpm wrote is kept of one plugin
+operation."""
 
 DSH_DOWNLOAD_CONNECT_SECONDS = 15.0
 DSH_DOWNLOAD_READ_SECONDS = 60.0

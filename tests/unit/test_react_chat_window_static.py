@@ -295,7 +295,7 @@ def test_subtitle_window_dark_mode_keeps_transparent_background():
 def test_standalone_subtitle_page_initializes_theme_before_subtitle_scripts():
     source = SUBTITLE_TEMPLATE_PATH.read_text(encoding="utf-8")
 
-    assert '<script src="/static/theme-manager.js"></script>' in source
+    assert re.search(r'<script\s+src="/static/theme-manager\.js(?:\?[^"]*)?"\s*></script>', source)
     assert source.index('/static/theme-manager.js') < source.index('/static/subtitle/subtitle-shared.js')
 
 
@@ -3436,3 +3436,24 @@ def test_legacy_full_ball_mark_position_outranks_the_default_mark_position():
     assert default and legacy
     for sel in default + legacy:
         assert sel.endswith('.react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])'), sel
+
+
+def test_compact_drawer_names_the_galgame_toggle_inspiration_in_every_locale():
+    # The drawer cell of the GalGame toggle carries a short word for what it gives (ideas for a
+    # reply); the hover hint keeps the full "GalGame Mode". The cell fits about 49px of text, so a
+    # new word has to be measured in the real page before it goes in here.
+    locales_dir = Path(__file__).resolve().parents[2] / "static" / "locales"
+    names = {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))["chat"]["toolDrawerChoices"]
+        for path in sorted(locales_dir.glob("*.json"))
+    }
+    assert names == {
+        "en": "Ideas",
+        "es": "Ideas",
+        "ja": "着想",
+        "ko": "영감",
+        "pt": "Ideias",
+        "ru": "Идеи",
+        "zh-CN": "灵感",
+        "zh-TW": "靈感",
+    }

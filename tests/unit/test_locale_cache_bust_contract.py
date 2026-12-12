@@ -66,7 +66,27 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-12-chat-drawer-inspiration-name",
+        "2026-12-10-nodecode-assist-provider",
+        "2026-12-12-ambient-reactions-chat-merge",
+        "2026-12-12-ambient-reactions",
+        "2026-12-11-chat-drawer-short-names",
+        "2026-12-11-nekopower-low-disk-merge",
+        "2026-12-11-console-settings-memory-merge",
+        "2026-12-11-memory-browser-chat-history",
+        "2026-12-11-nekopower-low-disk",
+        "2026-12-11-chara-card-stellar-overhaul",
+        "2026-11-29-memory-browser",
+        "2026-12-11-console-settings-places",
+        "2026-12-11-memory-browser-takeover",
+        "2026-12-10-live2d-params-emotion-mgrs-merge",
+        "2026-12-10-live2d-params-main-merge",
+        "2026-12-10-stellar-emotion-mgrs-main-merge",
+        "2026-12-10-live2d-params-all-groups",
+        "2026-12-10-stellar-emotion-mgrs-i18n",
+        "2026-12-10-remove-monitor-viewer",
         "2026-12-10-terminal-control-i18n-audit-merge",
+        "2026-12-10-emotion-mgrs-i18n-localization",
         # Both sides of the second 2026-12-10 terminal-control main merge.
         "2026-12-10-terminal-control-visit-denied",
         "2026-12-10-i18n-audit-missing-keys-and-aria",
@@ -848,7 +868,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "d4a5aac5cee8377ab65f2fe5bcece88169d4bb92796df570713e2d71d8ec611f"
+LOCALE_KEY_SIGNATURE = "df5a5c3b52bf12fc0b1ed064bcf903e5f6723e9152a1e32a35b4775a23d6b7c1"
 
 
 _BUMP_INSTRUCTIONS = (

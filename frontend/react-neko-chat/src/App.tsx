@@ -201,6 +201,17 @@ function getCompactPreviewTurnKey(preview: { turnId?: string; turnStartId?: stri
 }
 
 // 读样式库的时长变量（晴窗、星辉各一套），读不到用兜底值
+// 紧凑打字框里字多到在里面滚、光标在最末尾（正在往后打，或者刚粘贴完）：滚到最底。
+// 浏览器自己跟光标只滚到「光标那一行刚好露出来」，那样正在打的那一行贴着下沿（被下沿的渐隐吃掉一半），
+// 各行也不落在整行的位置上。滚到最底时最后一行落在球和圆钮那一行上，最上面露出来的是一整行。
+// 光标在中间（回头改前面的字）时不动，跟浏览器走
+// data-scroll-bottom 是滚动渐隐用的标记：上一次滚动时不在最底才有。它在的话说明是人把字翻上去看了
+function pinCompactInputToEnd(input: HTMLTextAreaElement) {
+  const end = input.value.length;
+  const bottom = input.scrollHeight - input.clientHeight;
+  if (bottom > 1 && input.selectionStart === end && input.selectionEnd === end) input.scrollTop = bottom;
+}
+
 function readCompactMotionMs(name: string, fallback: number): number {
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return fallback;
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return 0;
@@ -711,8 +722,8 @@ function CompactChatApp({
   screenshotButtonAriaLabel,
   removeAttachmentButtonAriaLabel = i18n('chat.removePendingImage', 'Remove image'),
   failedStatusLabel = i18n('chat.messageFailed', 'Failed'),
-  // 抽屉里点歌的名字用更短的 chat.toolDrawerJukebox；这个留给宿主接口兼容
-  jukeboxButtonLabel: _jukeboxButtonLabel = i18n('chat.jukeboxLabel', 'Jukebox'),
+  // 抽屉格子里点歌的名字用更短的 chat.toolDrawerJukebox；这个是完整的名字，给悬停提示
+  jukeboxButtonLabel = i18n('chat.jukeboxLabel', 'Jukebox'),
   jukeboxButtonAriaLabel = i18n('chat.jukebox', 'Jukebox'),
   translateEnabled = false,
   translateButtonLabel = i18n('subtitle.enable', 'Subtitle Translation'),
@@ -769,9 +780,12 @@ function CompactChatApp({
   const theaterActive = theaterPresentation.active === true;
   const visibleDraft = theaterActive ? theaterDraft : (catLocalTextOnly ? catDraft : draft);
   const guideChatButtonsLocked = useGuideChatButtonLock();
-  const compactTextEntryLocked = composerDisabled || compactInputLocked || guideChatButtonsLocked
+  // 「输入区被禁用」以外的锁：宿主锁住紧凑输入、新手引导、剧场。录语音消息时宿主也会把输入区标成禁用，
+  // 那一项单独算（见外壳的 data-compact-locked）
+  const compactEntryLockedBeyondComposer = compactInputLocked || guideChatButtonsLocked
     || (theaterActive && (theaterPresentation.sessionEnded === true
       || !['awaiting_player', 'performing'].includes(theaterPresentation.phase)));
+  const compactTextEntryLocked = composerDisabled || compactEntryLockedBeyondComposer;
   const theaterReplyPending = theaterActive
     && ['loading', 'evaluating'].includes(theaterPresentation.phase);
   const theaterFreeInputHint = theaterActive && !compactTextEntryLocked
@@ -1227,6 +1241,9 @@ function CompactChatApp({
     const rows = Math.round((input.scrollHeight - padding) / lineHeight);
     input.style.height = height;
     input.scrollTop = scrollTop;
+    // 能放字的宽度变了（小加号挪出来时右内边距在过渡）行数会变多：光标在末尾的话跟到最底。
+    // 这一步也会被字体加载完、换字体、窗口改宽触发：人用滚轮把草稿翻上去看的时候（不在最底）不拽回来
+    if (!input.hasAttribute('data-scroll-bottom')) pinCompactInputToEnd(input);
     setCompactInputRows(Math.max(1, Math.min(5, rows)));
   }, []);
 
@@ -4455,22 +4472,30 @@ function CompactChatApp({
   const compactSpeechExpandedRef = useRef(false);
   const compactSpeechExpandableRef = useRef(false);
   const compactSpeechKeyboardExpandRef = useRef(false);
+  // 「她还在说」也走 ref：展开回调只在真展开、收回的那一下才读它。放进回调的依赖里的话，她说完的那一刻回调换了身份，
+  // 下面悬停监听的 effect 跟着重挂，会把还没到点的展开、收回计时器清掉（鼠标停着不动就再也不触发）
+  const compactSpeechSpeakingRef = useRef(false);
   compactSpeechExpandedRef.current = compactSpeechExpanded;
   compactSpeechExpandableRef.current = compactSpeechExpandable;
+  compactSpeechSpeakingRef.current = compactSpeechSpeaking;
   const setCompactSpeechExpandedState = useCallback((expanded: boolean, options?: { quiet?: boolean }) => {
     if (expanded === compactSpeechExpandedRef.current) return;
     if (expanded && !compactSpeechExpandableRef.current) return;
+    // 收放途中（字藏着的那一段）不展开：点球那一下已经把全文收回了（见毛线球的 onClick），之后鼠标扫过她那一行
+    // 也不再长高。收到头时桌面壳要量条的位置和大小，量到的得是条再放回来时的样子
+    if (expanded && compactContentHiddenRef.current) return;
     compactSpeechExpandedRef.current = expanded;
     setCompactSpeechExpanded(expanded);
     const scroll = compactSpeechRef.current?.querySelector<HTMLElement>('.compact-chat-speech-scroll');
     if (scroll) {
       window.requestAnimationFrame(() => {
-        scroll.scrollTop = expanded && compactSpeechLive ? scroll.scrollHeight : 0;
+        // 她还在说：跟着最新一行；说完了（包括刚说完那 3 秒）：从开头看起
+        scroll.scrollTop = expanded && compactSpeechSpeakingRef.current ? scroll.scrollHeight : 0;
       });
     }
     // 收回时玻璃变矮、上方的选项和历史往下落：鼠标底下可能换成别的东西（只拦换上来的新东西）
     if (!expanded && !options?.quiet) guardCompactPointerSoft();
-  }, [compactSpeechLive, guardCompactPointerSoft]);
+  }, [guardCompactPointerSoft]);
   useEffect(() => {
     if (compactSpeechExpanded && !compactSpeechExpandable) setCompactSpeechExpandedState(false, { quiet: true });
   }, [compactSpeechExpandable, compactSpeechExpanded, setCompactSpeechExpandedState]);
@@ -4769,9 +4794,12 @@ function CompactChatApp({
     input.toggleAttribute('data-scroll-top', over && input.scrollTop > 1);
     input.toggleAttribute('data-scroll-bottom', over && input.scrollTop + input.clientHeight < input.scrollHeight - 1);
   }, []);
+  // 字变了、行数变了（打字框换了高度）：光标在末尾的话跟到最底（见 pinCompactInputToEnd）
   useLayoutEffect(() => {
+    const input = compactInputRef.current;
+    if (input && compactTextInputVisible) pinCompactInputToEnd(input);
     updateCompactInputScrollMask();
-  }, [compactInputRows, updateCompactInputScrollMask, visibleDraft]);
+  }, [compactInputRows, compactTextInputVisible, updateCompactInputScrollMask, visibleDraft]);
 
   // ── 工具抽屉里的七样工具 ───────────────────────────────────────────────
   // 一次性的工具点完抽屉收回（鼠标底下换成了附件或文字区：动过之前不收第二下）；开关型的不收；「道具」翻到道具那一排
@@ -4814,6 +4842,7 @@ function CompactChatApp({
       id: 'screenshot',
       icon: 'screenshot',
       label: i18n('chat.toolDrawerScreenshot', 'Screenshot'),
+      fullName: screenshotButtonLabel,
       ariaLabel: resolvedScreenshotAriaLabel,
       disabled: composerDisabled,
       onClick: runCompactDrawerTool('screenshot', onComposerScreenshot),
@@ -4822,6 +4851,7 @@ function CompactChatApp({
       id: 'avatar',
       icon: 'props',
       label: i18n('chat.toolDrawerProps', 'Props'),
+      fullName: i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools'),
       ariaLabel: i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools'),
       pressed: !!activeToolItem,
       disabled: composerDisabled,
@@ -4851,6 +4881,7 @@ function CompactChatApp({
       id: 'translate',
       icon: 'translate',
       label: i18n('chat.toolDrawerTranslate', 'Translate'),
+      fullName: translateButtonLabel,
       ariaLabel: resolvedTranslateAriaLabel,
       pressed: translateEnabled,
       disabled: composerDisabled,
@@ -4861,6 +4892,7 @@ function CompactChatApp({
       id: 'jukebox',
       icon: 'music',
       label: i18n('chat.toolDrawerJukebox', 'Music'),
+      fullName: jukeboxButtonLabel,
       ariaLabel: jukeboxButtonAriaLabel,
       disabled: composerDisabled,
       onClick: runCompactDrawerTool('jukebox', onJukeboxClick),
@@ -4868,7 +4900,8 @@ function CompactChatApp({
     {
       id: 'import',
       icon: 'image-add',
-      label: i18n('chat.toolDrawerImport', 'Import image'),
+      label: i18n('chat.toolDrawerImport', 'Image'),
+      fullName: importImageButtonLabel,
       ariaLabel: resolvedImportImageAriaLabel,
       disabled: composerDisabled,
       onClick: runCompactDrawerTool('import', onComposerImportImage),
@@ -4876,7 +4909,8 @@ function CompactChatApp({
     {
       id: 'export',
       icon: 'export',
-      label: i18n('chat.toolDrawerExport', 'Export chat'),
+      label: i18n('chat.toolDrawerExport', 'Export'),
+      fullName: compactExportControlsButtonLabel,
       ariaLabel: compactExportControlsButtonLabel,
       pressed: compactExportControlsVisible,
       disabled: composerDisabled,
@@ -4885,7 +4919,8 @@ function CompactChatApp({
     {
       id: 'galgame',
       icon: 'choices',
-      label: i18n('chat.toolDrawerChoices', 'Reply options'),
+      label: i18n('chat.toolDrawerChoices', 'Ideas'),
+      fullName: galgameToggleButtonLabel,
       ariaLabel: resolvedGalgameAriaLabel,
       pressed: galgameModeEnabled,
       disabled: composerDisabled,
@@ -5083,10 +5118,12 @@ function CompactChatApp({
         if (!onCompactMinimizeRequest) {
           return;
         }
-        // 真要开始收时才收工具、收历史区：被当成双击第二下丢掉的那一下什么都不动
+        // 真要开始收时才收工具、收她的全文、收历史区：被当成双击第二下丢掉的那一下什么都不动。
+        // 这几样一收外框就该变矮，但收放期间外框钉在点球这一刻的样子（compactYarnFold），由控制器自己从整块收到一行
         compactYarnFold.toggle(() => {
           clearActiveAvatarToolSelection();
           closeCompactToolDrawer();
+          setCompactSpeechExpandedState(false, { quiet: true });
           // #3 折叠时若历史区已开，触发其收回动画（与折叠并行，不阻塞）。
           // 用 persist:false：只播收回动画、不把「关闭」写进偏好；并记下恢复后重开。
           if (compactExportHistoryOpen) {
@@ -5713,12 +5750,15 @@ function CompactChatApp({
                   data-compact-tool-layer-open={compactDrawerShown ? 'true' : 'false'}
                   data-compact-grow-direction={compactGrowDirection}
                   data-compact-tall={compactGeometry.tall ? 'true' : undefined}
+                  data-compact-row-single={compactGeometry.singleRow ? 'true' : undefined}
                   data-compact-focused={compactInputFocused ? 'true' : undefined}
                   data-compact-keyboard-focus={compactInputFocused && compactKeyboardModality ? 'true' : undefined}
                   data-compact-has-mic={compactMicShown ? 'true' : undefined}
                   data-compact-narrow={compactNarrow ? 'true' : undefined}
                   data-compact-guarded={compactPointerGuarded ? 'true' : undefined}
-                  data-compact-locked={compactTextEntryLocked ? 'true' : undefined}
+                  // 录语音消息时输入区也算禁用（ChatWindowRoot 传下来的），但这一条正在用（计时、取消、停止并发送），
+                  // 这一项不挂「被锁住」的样子：那个样子会把整条压成半透明。别的来源的锁（引导、剧场、宿主锁输入）照旧挂
+                  data-compact-locked={(audioMessageActive ? compactEntryLockedBeyondComposer : compactTextEntryLocked) ? 'true' : undefined}
                   data-compact-voice={composerHidden ? 'true' : undefined}
                   style={{ ...compactSurfaceShellStyle, ...compactSurfaceGeometryStyle }}
                   onFocusCapture={() => setCompactFocusWithin(true)}

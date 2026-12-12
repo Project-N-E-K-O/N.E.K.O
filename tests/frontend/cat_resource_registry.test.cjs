@@ -21,7 +21,6 @@ const RESOURCE_GROUPS = ['dev_neko', 'yui_neko'];
 const REGISTRY_TEMPLATES = [
   'templates/index.html',
   'templates/chat.html',
-  'templates/viewer.html',
   'templates/card_maker.html',
   'templates/character_card_manager.html',
   'templates/drawing_guess.html',
@@ -217,6 +216,8 @@ test('static cat manifests and registry stay slot-compatible', () => {
     'cat2_idle_random',
     'cat3_idle_random',
     'cat1_inactive_sad',
+    'cat1_harass_hiss',
+    'cat1_hiss',
     'cat2_nap_feedback',
     'cat3_sleep_feedback',
     'cat1_hiss_stretch',
@@ -491,6 +492,8 @@ test('every registered action exposes the design dependency matrix', () => {
     cat2_nap_feedback: { appearance: ['idle.cat2'], voice: ['cat2.sleep'] },
     cat3_sleep_feedback: { appearance: ['idle.cat3'], voice: ['cat3.sleep'] },
     cat1_hiss_stretch: { appearance: ['movement.cat1.stretch'], voice: ['cat1.hiss'] },
+    cat1_harass_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
+    cat1_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
     cat1_oiia: { appearance: ['action.cat1.oiia'], voice: ['cat1.oiia'] },
   };
   for (const entry of VISUAL_ACTION_ASSETS) {
@@ -580,6 +583,9 @@ test('missing action resources are rejected with a stable dependency reason', ()
     ['cat2_nap_feedback', 'idle.cat2', 'appearance_unavailable'],
     ['cat3_sleep_feedback', 'cat3.sleep', 'voice_unavailable'],
     ['cat1_hiss_stretch', 'cat1.hiss', 'voice_unavailable'],
+    ['cat1_harass_hiss', 'action.cat1.hiss', 'appearance_unavailable'],
+    ['cat1_harass_hiss', 'cat1.hiss', 'voice_unavailable'],
+    ['cat1_hiss', 'action.cat1.hiss', 'appearance_unavailable'],
     ['cat1_oiia', 'action.cat1.oiia', 'appearance_unavailable'],
     ['cat1_oiia', 'cat1.oiia', 'voice_unavailable'],
     ...VISUAL_ACTION_ASSETS.map((entry) => [entry.actionId, entry.slot, 'appearance_unavailable']),

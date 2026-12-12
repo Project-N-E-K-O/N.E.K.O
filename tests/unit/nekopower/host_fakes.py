@@ -94,7 +94,7 @@ def _choose_like_a_model(messages: list[dict[str, Any]]) -> dict[str, Any]:
     said = next(line for line in lines if line.startswith("REQUEST: "))[len("REQUEST: ") :].strip().lower()
     marked = next((mark for mark in _ANSWER_MARKS if said.startswith(mark)), None)
     said = said[len(marked) :].strip() if marked else said
-    return {"answers": 1, "choice": _BARE_ANSWERS.get(said, "unclear")}
+    return {"answers": 1, "choice": _BARE_ANSWERS.get(said, "unclear"), "has_note": False}
 
 
 class FakeDecisionLLM:
@@ -333,6 +333,49 @@ def scripted_runtime(pick: Callable[[Any], ScriptedLLM]) -> Callable[[Any, Any],
 
     factory.created = created  # type: ignore[attr-defined]
     return factory
+
+
+class FakeDshPlugins:
+    """The plugins of a stand-in for a dsh installation (``DshPlugins``), as far as the host uses them."""
+
+    def __init__(self, plugins: tuple[dict[str, Any], ...] = ()) -> None:
+        self.plugins = list(plugins)
+        # What the host set to end dsh with, the command lines the user allowed, and what each look was told runs.
+        self.end_dsh: Any = None
+        self.approved: list[str] = []
+        self.approved_in: list[str] = []
+        self.running: list[Any] = []
+        self.looked = 0
+        self.closed = False
+        # What the console asked for, and what it is refused with.
+        self.started: list[tuple[str, str, bool]] = []
+        self.refusal: Exception | None = None
+        self.stoppable = False
+
+    def bind(self, end_dsh: Any) -> None:
+        self.end_dsh = end_dsh
+
+    def approve(self, command: str, directory: str) -> None:
+        self.approved.append(command)
+        self.approved_in.append(directory)
+
+    async def look(self) -> None:
+        self.looked += 1
+
+    def overview(self, running: Any = ()) -> dict[str, Any]:
+        self.running = list(running)
+        return {"plugins": self.plugins, "plugin_operation": None}
+
+    async def start(self, action: str, package: str = "", *, confirmed: bool = False) -> None:
+        if self.refusal is not None:
+            raise self.refusal
+        self.started.append((action, package, confirmed))
+
+    def cancel(self) -> bool:
+        return self.stoppable
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 def make_host(tmp_path: Path, server: Any = None, **kwargs: Any) -> Any:

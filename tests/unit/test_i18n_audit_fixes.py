@@ -348,13 +348,15 @@ def test_main_frontend_audited_keys_and_templates_are_localized():
             '<script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>',
         ],
         "templates/live2d_parameter_editor.html": [
-            'src="/static/icons/reminder_icon.png?v=1" alt="" aria-hidden="true"',
+            'class="nk-status-dot nk-status-dot--primary l2d-status-dot" aria-hidden="true"',
         ],
     }
     for rel_path, needles in template_assertions.items():
         text = (ROOT / rel_path).read_text(encoding="utf-8")
         for needle in needles:
             assert needle in text, f"Expected {needle!r} in {rel_path}"
+    live2d_editor_html = (ROOT / "templates/live2d_parameter_editor.html").read_text(encoding="utf-8")
+    assert 'alt="提示"' not in live2d_editor_html
 
 
 def test_plugin_manager_audited_keys_and_dead_file_cleanup():

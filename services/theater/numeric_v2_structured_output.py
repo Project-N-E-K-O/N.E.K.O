@@ -139,6 +139,8 @@ def actor_output_schema(*, opening_required: bool = False, transition_required: 
             "scene_complete": {"type": "boolean"},
             "metric_changes": _object(changes, optional=combined_metric_ids),
             "fact_candidates": _fact_candidates(),
+            "departure_attempt_quote": {"type": "string"},
+            "player_departure_state": {"type": "string", "enum": ["none", "approaching_exit", "left_scene"]},
             **({"history_query": {"type": "string"}} if combined_history_lookup else {}),
         }, optional=("history_query",))
     return _object(properties, optional=("scene_update",))

@@ -63,29 +63,38 @@ export default {
   nav: {
     collapseSidebar: '收合側邊欄',
     expandSidebar: '展開側邊欄',
-    moreGroup: '更多',
-    expandSubmenu: '展開 {name} 子選單',
-    collapseSubmenu: '收合 {name} 子選單',
-    customizeSidebar: '自訂導覽',
-    customizeDone: '完成',
-    customizeReset: '恢復預設',
-    customizeMoreGroup: '收納在「更多」中',
-    customizeMoveToMore: '收納 {name} 至「更多」',
-    customizeMoveToMain: '將 {name} 移回主導覽',
-    customizeMinOneHint: '主導覽至少保留一個模組',
-    customizeLoadFailed: '自訂面板載入失敗，已恢復常規導覽',
-    dashboard: '儀表板',
+    familiars: '使魔',
+    pluginsSection: '外掛',
+    settings: '設定',
+    developer: '開發者中心',
     plugins: '外掛管理',
     privacy: '隱私',
-    metrics: '效能指標',
-    logs: '日誌',
     runs: '執行記錄',
     serverLogs: '伺服器日誌',
-    adapters: '適配器',
     adapterUI: '適配器介面',
     packageManager: '外掛打包',
     market: '外掛市集',
     knowledge: "知識庫",
+  },
+  console: {
+    now: '現在',
+    rules: '守則與經驗',
+    installed: '已安裝',
+    marketTab: '市集',
+    privacyTab: '權限總覽',
+    runtimeTab: '執行與租戶',
+    diagnoseTitle: '外掛診斷',
+    familiarsStatus: '它們替你辦事，拿不準的會來問你',
+    familiarsStatusOff: '大家都在睡覺',
+    powerWake: '叫醒大家',
+    pluginsStatus: '已安裝 {count} 個，{running} 個執行中',
+    pluginsStatusFailed: '已安裝 {count} 個，{running} 個執行中，{failed} 個出錯停下了',
+    pluginsHaveUpdates: '有外掛可以更新',
+    knowledgeStatus: '她聊天時能翻的資料',
+    settingsCommon: '常用',
+    settingsAdvanced: '進階',
+    settingsStatus: '使魔和外掛怎麼做事',
+    developerStatus: '面向外掛開發與問題診斷',
   },
   knowledge: {
     title: "知識庫",
@@ -544,7 +553,7 @@ export default {
     updateAll: '全部更新',
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
-    manualRequired: '請至外掛市集頁面更新此外掛',
+    manualRequired: '請至「市集」分頁更新此外掛',
     bundleUpgradeUnavailable: '外掛市集目前僅支援單一外掛套件就地升級。',
     previewTitle: '升級預覽',
     previewVersions: '版本 {from} → {to}',
@@ -563,7 +572,7 @@ export default {
     previewPythonMismatch: '新版本需要 Python {required}，本機 N.E.K.O 使用 {current}。',
     previewLockPythonUnknown: '無法檢查相依性鎖定檔中的 Python 版本需求。',
     previewConfirm: '確認升級',
-    previewUnavailable: '目前無法預覽這次升級，可至外掛市集頁面查看。',
+    previewUnavailable: '目前無法預覽這次升級，可至「市集」分頁查看。',
     previewExpired: '升級預覽已過期，請重新發起更新。',
     previewConfirmFailed: '無法確認這次升級，請檢查工作狀態後重試。',
   },
@@ -619,15 +628,11 @@ export default {
     quickOpenLogs: '檢視伺服器日誌'
   },
   mirrorSource: {
-    title: '鏡像來源',
-    description: '選擇外掛市集、外掛工具與相依套件下載時使用的連線方式',
-    close: '關閉鏡像來源',
     sourceMode: '下載來源',
     direct: 'GitHub 直連',
     modeDirect: '直連官方來源（GitHub / PyPI）',
     auto: '自動選源與並行下載',
     specified: '指定鏡像',
-    source: '鏡像來源',
     autoPending: '安裝時依實際外掛套件選路，下載中自動調整',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 鏡像（外掛相依套件）',
@@ -761,10 +766,6 @@ export default {
     disabled: '已停用',
     autoStart: '自動啟動',
     manualStart: '手動啟動',
-    autoStartHint: 'N.E.K.O 啟動時自動啟動此外掛。手動啟動或停止不會改變此設定。',
-    autoStartDisabledHint: '此外掛目前已停用。開啟自動啟動會同時啟用它，讓它下次啟動時執行，但不會立即啟動。',
-    autoStartBlockedHint: '偏好已開啟，但外掛被停用或仍待核准，下次不會自動啟動。關閉再開啟可啟用並核准自動啟動。',
-    autoStartUnsupportedProject: '工作台專案不會自動啟動，請手動啟動。',
     fetchFailed: '取得外掛列表失敗',
     pluginType: '類型',
     pluginTypeNormal: '外掛',
@@ -1288,8 +1289,6 @@ export default {
     pluginDeletedPermissionsNotCleared: '外掛 {plugin} 已刪除，但權限記錄檔已損壞或版本不相容，未能清除它可能留有的授權；記錄檔恢復可讀後，這些授權可能仍然有效。',
     pluginsDeletedPermissionsNotCleared: '外掛 {plugins} 已刪除，但權限記錄檔已損壞或版本不相容，未能清除它們可能留有的授權；記錄檔恢復可讀後，這些授權可能仍然有效。',
     startFailed: '啟動失敗',
-    autoStartEnabled: '已開啟自動啟動',
-    autoStartDisabled: '已關閉自動啟動',
     autoStartUpdateFailed: '更新自動啟動設定失敗',
     stopFailed: '停止失敗',
     reloadFailed: '重新載入失敗',
@@ -1403,28 +1402,24 @@ export default {
         body: '這裡可以看到 SDK 版本、外掛數量和更新時間，用來確認目前外掛服務是否正常。'
       },
       plugins: {
-        title: '外掛列表入口',
-        body: '要啟動、停止、配置外掛，或者查看單個外掛日誌，就從左側的外掛管理進入。'
+        title: '外掛',
+        body: '要啟動、停止、設定外掛，或者查看單一外掛的日誌，就從左側的「外掛」進入。'
       },
       pluginWorkbench: {
-        title: '外掛管理工作台',
-        body: '這裡集中展示外掛和適配器，是日常管理外掛的主要頁面。'
+        title: '已安裝的外掛',
+        body: '每個外掛一張卡片：開關決定用不用它，點卡片看詳情。'
       },
       pluginFilters: {
         title: '篩選和搜尋',
-        body: '可以按名稱、狀態、類型或進階規則篩選外掛，外掛很多時會特別好用。'
-      },
-      pluginLayout: {
-        title: '視圖佈局',
-        body: '這裡可以切換列表、單排、雙排和緊湊佈局，按你的螢幕空間調整顯示方式。'
+        body: '按名稱搜尋外掛，旁邊還能按狀態篩選，外掛很多時會特別好用。'
       },
       pluginContextMenu: {
-        title: '右鍵操作',
-        body: '對外掛右鍵可以快速開啟詳情、配置、日誌，也能執行啟停、重載等常用操作。'
+        title: '更多操作',
+        body: '卡片上的「更多」（或在卡片上按右鍵）可以開啟詳情、設定、日誌，也能啟動、停止、重新載入。'
       },
       packageManager: {
-        title: '外掛打包側欄',
-        body: '外掛打包會複用目前篩選和選擇結果，用來構建、檢查、校驗或安裝外掛包。'
+        title: '打包',
+        body: '在這裡選好外掛，用來建置、檢查、驗證或安裝外掛套件。'
       },
       packageOperations: {
         title: '外掛打包操作區',
@@ -1432,11 +1427,11 @@ export default {
       },
       pluginDetail: {
         title: '外掛詳情頁',
-        body: '進入詳情頁後可以查看外掛元資訊、入口點、效能、配置和日誌。'
+        body: '有面板的外掛，執行時先看到的就是它的面板；介紹、設定、權限在「詳情」裡。'
       },
       pluginDetailActions: {
         title: '詳情頁操作',
-        body: '右上角保留了針對目前外掛的快捷操作，適合在確認詳情後再啟動、停止或重載。'
+        body: '點外掛名稱旁邊的狀態，就能開關它；右上角是放大檢視和「更多」。都只管目前這個外掛。'
       },
       runs: {
         title: '運行記錄',

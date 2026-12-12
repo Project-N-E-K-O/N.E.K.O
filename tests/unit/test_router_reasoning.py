@@ -293,6 +293,7 @@ def test_anthropic_dotted_ids_untouched_off_orcarouter(endpoint):
     ('gemini-2.5-flash-lite', 'none', 'none'),
     ('gpt-5-nano', 'none', 'minimal'),
     ('gpt-5.6-luna', 'none', 'none'),
+    ('google/gemini-4-hydrogen', 'none', 'low'),
     ('gemini-3.8-flash', 'high', 'high'),
     ('gemini-3.8-flash', 'auto', 'auto'),
 ])
@@ -409,10 +410,10 @@ def test_atlascloud_deepseek_keeps_the_reasoning_object():
 
 
 @pytest.mark.unit
-def test_martllm_deepseek_sends_top_level_effort_both_ways():
+@pytest.mark.parametrize('model', ['deepseek/deepseek-v4-flash', 'deepseek/deepseek-v4.1-flash'])
+def test_martllm_deepseek_sends_top_level_effort_both_ways(model):
     """MartLLM treats any thinking / enable_thinking value as off, so DeepSeek gets reasoning_effort."""
-    model = 'deepseek/deepseek-v4-flash'
-    assert P.resolve_router_model(model, _dialect(MARTLLM)) == 'deepseek-v4-flash'
+    assert P.resolve_router_model(model, _dialect(MARTLLM)) == model.removeprefix('deepseek/')
     focus = focus_extra_body(model, _dialect(MARTLLM))
     bodies, _ = _wire_bodies(model, MARTLLM, ({}, {'extra_body': focus}))
     assert bodies[0]['reasoning_effort'] == 'none'
@@ -503,11 +504,12 @@ def test_standardcompute_routed_id_turns_thinking_off_and_focus_on():
 
 
 @pytest.mark.unit
-def test_worldrouter_claude_value_lite_sends_native_thinking_block():
+@pytest.mark.parametrize('native', ['claude-sonnet-5-5', 'claude-sonnet-4-6'])
+def test_worldrouter_claude_value_lite_sends_native_thinking_block(native):
     """WorldRouter's Claude route id maps onto native Claude: regular and Focus both send the registered body."""
-    model = 'claude-sonnet-4-6:value-lite'
-    assert P.resolve_router_model(model, _dialect(WORLDROUTER)) == 'claude-sonnet-4-6'
-    expected = P.MODELS_EXTRA_BODY_MAP['claude-sonnet-4-6']
+    model = f'{native}:value-lite'
+    assert P.resolve_router_model(model, _dialect(WORLDROUTER)) == native
+    expected = P.MODELS_EXTRA_BODY_MAP[native]
     bodies, instance_extra = _wire_bodies(model, WORLDROUTER, (
         {}, {'extra_body': focus_extra_body(model, _dialect(WORLDROUTER))},
     ))

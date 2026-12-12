@@ -53,18 +53,9 @@ from main_logic.tts_client import (
     TTS_SOFT_FLUSH_SENTINEL,
     TTS_PRECONNECT_SENTINEL,
     TTS_PROVIDER_REGISTRY,
-    VLLM_OMNI_DEFAULT_BASE_URL,
     worker_supports_preconnect,
-    VLLM_OMNI_DEFAULT_MODEL,
 )
-from main_logic.tts_client.workers.gptsovits import GPTSOVITS_END_TIMEOUT_SECONDS
-from utils.gptsovits_config import is_gsv_disabled_voice_id
-from utils.qwen_token_plan_tts import (
-    QWEN_TOKEN_PLAN_TTS_DEFAULT_BASE_URL,
-    QWEN_TOKEN_PLAN_TTS_DEFAULT_MODEL,
-)
-from utils.config_manager import _as_bool, get_reserved
-from utils.tts import provider_registry
+from utils.config_manager import get_reserved
 from utils.tts.native_voice_registry import (
     is_free_lanlan_tech_route,
     is_free_preset_voice_id,
@@ -715,50 +706,7 @@ class TtsRuntimeMixin:
 
     @staticmethod
     def resolve_tts_api_key(provider_key: str | None, api_key_override: str | None, tts_config: dict) -> str:
-        if provider_key == 'vllm_omni':
-            return api_key_override or ''
-        if provider_key == 'qwen' and api_key_override is not None:
-            # Qwen fallback owns its credential explicitly. An empty override
-            # must stay empty instead of leaking the failed custom provider key.
-            return api_key_override
-        return api_key_override or tts_config.get('api_key', '')
-
-    @staticmethod
-    def _is_vllm_omni_tts_enabled(core_config: dict) -> bool:
-        return _as_bool(core_config.get('ENABLE_CUSTOM_API'), False) and (
-            str(core_config.get('ttsModelProvider') or '').strip() == 'vllm_omni'
-        )
-
-    @classmethod
-    def _resolve_vllm_omni_runtime_config(cls, core_config: dict) -> tuple[str, str, str]:
-        if not cls._is_vllm_omni_tts_enabled(core_config):
-            return ('', '', '')
-        return (
-            str(core_config.get('ttsModelUrl') or '').strip()
-            or VLLM_OMNI_DEFAULT_BASE_URL,
-            str(core_config.get('ttsModelId') or '').strip()
-            or VLLM_OMNI_DEFAULT_MODEL,
-            str(core_config.get('ttsVoiceId') or '').strip()
-            or 'default',
-        )
-
-    @staticmethod
-    def _resolve_qwen_token_plan_runtime_config(core_config: dict) -> tuple[str, str]:
-        # The Token Plan worker reads its slot from core_config.json, not tts_custom,
-        # so its endpoint and model must be part of the runtime identity explicitly.
-        # Same selection fields as the worker's is_selected (TTS_PROVIDER / ttsProvider
-        # or ttsModelProvider).
-        if not any(
-            str(core_config.get(field) or '').strip().lower() == 'qwen_token_plan'
-            for field in ('TTS_PROVIDER', 'ttsProvider', 'ttsModelProvider')
-        ):
-            return ('', '')
-        return (
-            str(core_config.get('ttsModelUrl') or '').strip()
-            or QWEN_TOKEN_PLAN_TTS_DEFAULT_BASE_URL,
-            str(core_config.get('ttsModelId') or '').strip()
-            or QWEN_TOKEN_PLAN_TTS_DEFAULT_MODEL,
-        )
+        return _core_facade.resolve_tts_api_key(provider_key, api_key_override, tts_config)
 
     def _build_tts_runtime_key(self) -> tuple:
         """Return the effective TTS worker identity for ready-state reuse."""
@@ -779,14 +727,17 @@ class TtsRuntimeMixin:
                 'tts_custom' if has_custom else 'tts_default'
             )
             api_key = self.resolve_tts_api_key(provider_key, api_key_override, tts_config)
-            provider = provider_registry.get(provider_key)
+            endpoint_identity = _core_facade.tts_provider_endpoint_runtime_identity(
+                provider_key,
+                core_config,
+                cm=self._config_manager,
+            )
             # Workers that read the settings-page fallback voice bind it at start,
             # so a changed fallback voice must restart them.
-            hosted_default_voice = (
-                (core_config.get('TTS_VOICE_ID', ''), core_config.get('ttsVoiceId', ''))
-                if provider and provider.uses_configured_default_voice
-                and not (provider.preset_catalog and provider.preset_catalog.is_voice(route_voice_id))
-                else ''
+            hosted_default_voice = _core_facade.tts_provider_default_voice_identity(
+                provider_key,
+                core_config,
+                voice_id=route_voice_id,
             )
             return (
                 provider_key,
@@ -796,8 +747,7 @@ class TtsRuntimeMixin:
                 bool(has_custom),
                 tts_config.get('base_url', ''),
                 tts_config.get('model', ''),
-                self._resolve_vllm_omni_runtime_config(core_config),
-                self._resolve_qwen_token_plan_runtime_config(core_config),
+                endpoint_identity,
                 hosted_default_voice,
                 api_key,
                 tuple(sorted(getattr(self, "_tts_excluded_provider_keys", frozenset()))),
@@ -1583,12 +1533,7 @@ class TtsRuntimeMixin:
         )
         if uses_provider_native_voice:
             return False
-        gsv_voice_id = str(core_config.get('TTS_VOICE_ID') or '')
-        gsv_enabled = (
-            _as_bool(core_config.get('GPTSOVITS_ENABLED'), False)
-            and not is_gsv_disabled_voice_id(gsv_voice_id)
-        )
-        if gsv_enabled:
+        if _core_facade.has_configured_local_custom_tts(core_config):
             return True
         # Cloned voices always use the custom path.
         if bool(self.voice_id) and not self._is_free_preset_voice:
@@ -1610,12 +1555,11 @@ class TtsRuntimeMixin:
         provider_key: str | None,
         tts_config: dict | None,
     ) -> bool:
-        if tts_worker is dummy_tts_worker:
-            return False
-        if provider_key != "local_cosyvoice":
-            return True
-        local_base_url = str((tts_config or {}).get("base_url") or "").strip().lower()
-        return local_base_url.startswith(("ws://", "wss://"))
+        return _core_facade.tts_worker_supports_completion(
+            tts_worker,
+            provider_key,
+            tts_config,
+        )
 
     def _start_tts_thread(self, *, preserve_provider_exclusions: bool = False):
         """Create and start the TTS worker thread.
@@ -1695,11 +1639,11 @@ class TtsRuntimeMixin:
             self.tts_thread, self.tts_request_queue, self.tts_response_queue,
             supports_runtime_overlap=bool(getattr(tts_worker, "supports_runtime_overlap", True)),
         )
-        if provider_key == "gptsovits":
-            # The browser may drain its local buffers while the worker is
-            # still waiting for GSV, with one frame write in flight.
+        if meta and meta.end_timeout_seconds is not None:
+            # Some local synthesis backends need a larger browser drain budget
+            # while the worker waits for its end signal plus one frame write.
             runtime.audio_done_timeout_ms = int(
-                1000 * (GPTSOVITS_END_TIMEOUT_SECONDS + TTS_FRAME_WRITE_TIMEOUT_SECONDS)
+                1000 * (meta.end_timeout_seconds + TTS_FRAME_WRITE_TIMEOUT_SECONDS)
             )
         self._tts_runtimes.append(runtime)
         self._tts_runtime = runtime
@@ -2172,9 +2116,8 @@ class TtsRuntimeMixin:
         log_prefix: str = "",
     ) -> bool:
         """Resolve whether this session should use the external TTS pipeline."""
-        has_custom_tts_config = (
-            bool(core_config_snapshot.get('GPTSOVITS_ENABLED'))
-            and not is_gsv_disabled_voice_id(core_config_snapshot.get('TTS_VOICE_ID', ''))
+        has_custom_tts_config = _core_facade.has_configured_local_custom_tts(
+            core_config_snapshot
         )
 
         if input_mode == 'text':
@@ -2220,9 +2163,6 @@ class TtsRuntimeMixin:
                 return True
             logger.info("%s🔊 语音模式：TTS provider=%s 不可用（如缺少 API Key），使用原生语音", log_prefix, hosted_provider)
             return False
-        if self._is_vllm_omni_tts_enabled(core_config_snapshot):
-            logger.info(f"{log_prefix}🔊 语音模式：检测到 vLLM-Omni TTS provider，将使用外部 TTS")
-            return True
         base_url = realtime_config.get('base_url', '')
         _, uses_provider_native_voice = resolve_native_voice_for_routing(
             self.core_api_type,
@@ -2427,7 +2367,6 @@ class TtsRuntimeMixin:
                 except Exception:
                     logger.warning("Failed to close stalled TTS audio transport", exc_info=True)
                 raise WebSocketDisconnect(code=1011) from None
-            self.sync_message_queue.put({"type": "binary", "data": tts_audio})
 
         writing = asyncio.create_task(write_frame())
         cancelled = False
@@ -2584,9 +2523,8 @@ class TtsRuntimeMixin:
 
         Best-effort by design: a dropped signal only costs the frontend its
         fast path (it still has its own give-up timer plus a watchdog), so any
-        failure is swallowed instead of propagating to the caller. Unlike
-        ``send_speech`` this is not mirrored to ``sync_message_queue``: no
-        monitor/viewer surface consumes audio.
+        failure is swallowed instead of propagating to the caller. It is not
+        mirrored to ``sync_message_queue``.
         """
         if not speech_id or not self._tts_output_is_current():
             # Ownerless signals would finalize the wrong frontend turn; prefer not sending.

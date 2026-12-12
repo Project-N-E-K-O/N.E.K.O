@@ -1,0 +1,1464 @@
+/* =====================================================================
+   独立点歌窗（/jukebox）：晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   依赖 static/css/neko-ui.css（设计变量与通用控件）与
+   static/css/window_controls.css（置顶窗口控制）。
+   材质按总纲 00-design-language.md 规矩 5：
+   - 紧凑独立播放器窗：整块采用晴空 / 夜空玻璃（上蓝下粉 + 两成折光，
+     夜间深靛到紫，黑金墨黑暖金），不用 backdrop-filter；
+   - 曲目表与底部播放控制坞：六成白内容卡（--nk-card）并恢复冰晶字色组；
+   - 窗控钮统一无胶囊透明 30×30 圆形，主播放按钮为全屏唯一点亮主角；
+   - 全走 --nk-* 变量，不写 [data-theme="dark"] 颜色覆写，零硬编码色。
+   ===================================================================== */
+
+:root,
+[data-theme] {
+  --nk-jb-refract-opacity: calc(var(--nk-refract-opacity, 0) * .26);
+  --nk-jb-sky-veil: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--nk-sky-a, var(--nk-surface-solid)) calc((1 - var(--nk-jb-refract-opacity)) * 100%), transparent) 20%,
+    color-mix(in srgb, var(--nk-sky-b, var(--nk-surface-solid)) calc((1 - var(--nk-jb-refract-opacity)) * 100%), transparent) 90%
+  );
+  --nk-jb-sky-layers:
+    var(--nk-jb-sky-veil),
+    var(--nk-refract, none) center / cover no-repeat,
+    var(--nk-glass-sky);
+}
+
+/* ---------- 1. 窗口宿主与加载遮罩 ---------- */
+html:has(> body.nk-jukebox-window),
+html.neko-jukebox-standalone-host,
+html.neko-jukebox-standalone-host body.nk-jukebox-window,
+body.nk-jukebox-window {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--nk-glass-sky) !important;
+  color: var(--nk-ink-sky);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.nk-jukebox-window,
+body.nk-jukebox-window *,
+body.nk-jukebox-window *::before,
+body.nk-jukebox-window *::after {
+  box-sizing: border-box;
+}
+
+body.nk-jukebox-window :focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+body.nk-jukebox-window .jukebox-loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--nk-z-dialog);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--nk-s-3);
+  color: var(--nk-ink-sky);
+  background: var(--nk-jb-sky-layers);
+  background-blend-mode: normal, multiply, normal;
+  opacity: 1;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+  pointer-events: none;
+}
+
+body.nk-jukebox-window .jukebox-loading-overlay.hidden {
+  opacity: 0;
+}
+
+body.nk-jukebox-window .jukebox-loading-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid var(--nk-primary-soft);
+  border-top-color: var(--nk-primary);
+  animation: jukebox-loading-spin 800ms linear infinite;
+}
+
+body.nk-jukebox-window .jukebox-loading-text {
+  max-width: min(320px, calc(100vw - 48px));
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink-sky-2);
+  text-align: center;
+}
+
+body.nk-jukebox-window .jukebox-loading-overlay.error .jukebox-loading-spinner {
+  display: none;
+}
+
+body.nk-jukebox-window .jukebox-loading-overlay.error .jukebox-loading-text {
+  color: var(--nk-danger);
+}
+
+@keyframes jukebox-loading-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- 2. 晴空 / 夜空玻璃外壳 ---------- */
+html body.nk-jukebox-window .jukebox-container {
+  position: relative;
+  isolation: isolate;
+  width: 100% !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  margin: 0;
+  padding: 0;
+  border-radius: 0 !important;
+  border: 1px solid var(--nk-line-strong);
+  background: var(--nk-jb-sky-layers);
+  background-blend-mode: normal, multiply, normal;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--nk-ink-sky);
+  font-family: var(--nk-font);
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+  overflow: hidden;
+  /* 晴空玻璃文字与图标重绑定 */
+  --nk-ink: var(--nk-ink-sky);
+  --nk-ink-2: var(--nk-ink-sky-2);
+  --nk-ink-3: var(--nk-ink-sky-2);
+  --nk-primary-ink: var(--nk-icon);
+  --nk-tonal-ink: var(--nk-ink-sky);
+  --nk-surface-1: var(--nk-glass-raise);
+}
+
+/* 独立窗外壳星辉/晴窗入场光效（内收贴边，避免溢出被系统裁切） */
+html body.nk-jukebox-window .jukebox-container::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 0%, color-mix(in srgb, var(--nk-surface-solid) calc(var(--nk-sheen-a, 0) * 100%), transparent) 50%, transparent 100%)
+    calc((var(--nk-sheen) * (1 + var(--nk-sheen-w, .6)) - var(--nk-sheen-w, .6)) / (1 - var(--nk-sheen-w, .6)) * 100%) 0 / calc(var(--nk-sheen-w, .6) * 100%) 100% no-repeat;
+  animation-name: var(--nk-shell-inset-fx, var(--nk-shell-fx, nk-sheen));
+  animation-duration: var(--nk-t-shell, 1300ms);
+  animation-timing-function: cubic-bezier(.45, 0, .35, 1);
+  animation-fill-mode: both;
+}
+
+/* ---------- 3. 顶部晴空标题栏与无胶囊窗控钮 ---------- */
+html body.nk-jukebox-window .jukebox-header {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  min-height: 54px;
+  margin: 0;
+  padding: 12px 14px 10px 16px;
+  border-bottom: 1px solid var(--nk-line);
+  background: transparent;
+}
+
+/* 星辉进场标题流光 */
+html body.nk-jukebox-window .jukebox-header::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--nk-glint, none) calc(var(--nk-sheen) * 186% - 43%) 0 / 30% 100% no-repeat;
+  animation-name: var(--nk-title-fx, none);
+  animation-duration: var(--nk-t-title, 350ms);
+  animation-timing-function: cubic-bezier(.3, .6, .4, 1);
+  animation-delay: calc(var(--nk-rise-delay, 0ms) + 120ms);
+  animation-fill-mode: both;
+}
+
+html body.nk-jukebox-window .jukebox-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+html body.nk-jukebox-window .jukebox-header h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  text-box: trim-both cap alphabetic;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+html body.nk-jukebox-window .jukebox-header h3::before {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: var(--nk-star);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim));
+  animation-name: var(--nk-star-idle, none);
+  animation-duration: var(--nk-t-star-idle, 14s);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-delay: 2.5s;
+}
+
+html body.nk-jukebox-window .jukebox-status-text {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 10px;
+  border-radius: var(--nk-r-pill);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-glass-raise);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html body.nk-jukebox-window .jukebox-status-text.is-error {
+  border-color: var(--nk-danger);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+html body.nk-jukebox-window .jukebox-header-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+/* 顶栏「管理/导入」工具钮：标题栏内的幽灵按钮（合规 4.2） */
+html body.nk-jukebox-window .jukebox-settings {
+  height: 30px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--nk-r-pill);
+  background: transparent;
+  box-shadow: none;
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  text-indent: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-jukebox-window .jukebox-settings:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  transform: none;
+  box-shadow: none;
+  filter: none;
+}
+
+html body.nk-jukebox-window .jukebox-settings:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+html body.nk-jukebox-window .jukebox-settings-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  color: var(--nk-icon);
+}
+
+html body.nk-jukebox-window .jukebox-settings-icon svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+html body.nk-jukebox-window .jukebox-settings-label {
+  text-box: trim-both cap alphabetic;
+}
+
+/* 窗口控制钮：全仓统一无外框胶囊、无底色、无阴影，30×30 圆形（对齐 neko-page.css / .nk-winbtn） */
+html body.nk-jukebox-window .jukebox-pin,
+html body.nk-jukebox-window .jukebox-minimize,
+html body.nk-jukebox-window .jukebox-close {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  color: var(--nts-topbar-text, var(--nk-ink-2));
+  font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-jukebox-window .jukebox-pin[hidden] {
+  display: none;
+}
+
+html body.nk-jukebox-window .jukebox-pin:hover,
+html body.nk-jukebox-window .jukebox-minimize:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  transform: none;
+  box-shadow: none;
+}
+
+html body.nk-jukebox-window .jukebox-pin.is-pinned {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  border: 0;
+  box-shadow: none;
+}
+
+html body.nk-jukebox-window .jukebox-pin.is-pinned:hover {
+  background: color-mix(in srgb, var(--nk-primary) 26%, transparent);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
+}
+
+html body.nk-jukebox-window .jukebox-close:hover {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  transform: none;
+  box-shadow: none;
+}
+
+html body.nk-jukebox-window .jukebox-pin:active,
+html body.nk-jukebox-window .jukebox-minimize:active,
+html body.nk-jukebox-window .jukebox-close:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+html body.nk-jukebox-window .jukebox-minimize svg,
+html body.nk-jukebox-window .jukebox-close svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+/* ---------- 4. 动画校准折叠区 ---------- */
+html body.nk-jukebox-window .jukebox-calibration-section {
+  margin: 0 var(--nk-s-4);
+  flex: 0 0 auto;
+}
+
+html body.nk-jukebox-window .jukebox-calibration-toggle {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  box-shadow: none;
+  transition: filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-jukebox-window .jukebox-calibration-toggle:hover {
+  transform: none;
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+html body.nk-jukebox-window .jukebox-calibration-toggle:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+html body.nk-jukebox-window .jukebox-calibration-panel {
+  margin-top: var(--nk-s-2);
+  padding: var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-card-edge);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  --nk-ink: var(--nk-ink-ice);
+  --nk-ink-2: var(--nk-ink-ice-2);
+  --nk-ink-3: var(--nk-ink-ice-3);
+  --nk-primary-ink: var(--nk-primary-ink-base);
+  color: var(--nk-ink);
+}
+
+html body.nk-jukebox-window .jukebox-calibration-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--nk-s-2);
+}
+
+html body.nk-jukebox-window .jukebox-calibration-title {
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  color: var(--nk-ink);
+}
+
+html body.nk-jukebox-window .jukebox-calibration-fps {
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.3 var(--nk-font-num);
+  letter-spacing: 0;
+  color: var(--nk-ink-3);
+  margin-left: 6px;
+}
+
+html body.nk-jukebox-window .jukebox-calibration-close {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--nk-r-pill);
+  background: transparent;
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  cursor: pointer;
+}
+
+html body.nk-jukebox-window .jukebox-calibration-close:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+}
+
+html body.nk-jukebox-window .jukebox-calibration-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+html body.nk-jukebox-window .jukebox-calibration-btn {
+  height: 28px;
+  min-width: 30px;
+  padding: 0 8px;
+  border-radius: var(--nk-r-row);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+  letter-spacing: 0;
+  cursor: pointer;
+}
+
+html body.nk-jukebox-window .jukebox-calibration-btn:hover {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-line-strong);
+  color: var(--nk-primary-ink-base);
+}
+
+html body.nk-jukebox-window .jukebox-calibration-value {
+  font: 500 var(--nk-fs-sm)/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-primary-ink-base);
+  min-width: 52px;
+  text-align: center;
+}
+
+html body.nk-jukebox-window .jukebox-calibration-reset {
+  height: 28px;
+  padding: 0 10px;
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  cursor: pointer;
+}
+
+html body.nk-jukebox-window .jukebox-calibration-reset:hover {
+  background: var(--nk-danger-hover-bg);
+}
+
+/* ---------- 5. 反平铺折叠提示条（默认收起，把曲库列表抬入首屏） ---------- */
+html body.nk-jukebox-window .jukebox-notice-disclosure {
+  flex: 0 0 auto;
+  margin: 0 var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-card-edge);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  overflow: hidden;
+  --nk-ink: var(--nk-ink-ice);
+  --nk-ink-2: var(--nk-ink-ice-2);
+  --nk-ink-3: var(--nk-ink-ice-3);
+  --nk-primary-ink: var(--nk-primary-ink-base);
+  color: var(--nk-ink-2);
+}
+
+html body.nk-jukebox-window .jukebox-notice-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  min-height: 34px;
+  padding: 6px 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-jukebox-window .jukebox-notice-summary::-webkit-details-marker {
+  display: none;
+}
+
+html body.nk-jukebox-window .jukebox-notice-summary:hover {
+  background: var(--nk-primary-soft);
+}
+
+html body.nk-jukebox-window .jukebox-notice-summary:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--nk-r-ctl);
+}
+
+html body.nk-jukebox-window .jukebox-notice-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--nk-primary);
+}
+
+html body.nk-jukebox-window .jukebox-notice-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+html body.nk-jukebox-window .jukebox-notice-summary::after {
+  content: "";
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-inline-start: auto;
+  background: var(--nk-ink-3);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+}
+
+html body.nk-jukebox-window .jukebox-notice-disclosure[open] > .jukebox-notice-summary::after {
+  transform: rotate(180deg);
+}
+
+html body.nk-jukebox-window .jukebox-notice-disclosure .jukebox-notice {
+  margin: 0;
+  max-width: none;
+  padding: 8px 12px 10px;
+  border: 0;
+  border-top: 1px solid var(--nk-line);
+  border-radius: 0;
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.55;
+}
+
+html body.nk-jukebox-window .jukebox-notice-item {
+  padding: 2px 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* ---------- 6. 曲库列表主舞台（六成白内容卡 + 细线行，零碎盒） ---------- */
+html body.nk-jukebox-window .jukebox-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 var(--nk-s-4);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--nk-r-card);
+  border: 1px solid var(--nk-card-edge);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  /* 卡片内恢复冰晶字色组，保证文字对比度 >= 4.5 */
+  --nk-ink: var(--nk-ink-ice);
+  --nk-ink-2: var(--nk-ink-ice-2);
+  --nk-ink-3: var(--nk-ink-ice-3);
+  --nk-primary-ink: var(--nk-primary-ink-base);
+  --nk-tonal-ink: var(--nk-primary-ink-base);
+  color: var(--nk-ink);
+}
+
+/* 曲库卡顶条：曲目计数 + 显式文字语义排序切换（替代序号旁难懂的孤立小锁） */
+html body.nk-jukebox-window .jukebox-list-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  padding: 6px 14px;
+  background: var(--nk-surface-2);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+html body.nk-jukebox-window .jukebox-list-toolbar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+html body.nk-jukebox-window .jukebox-list-toolbar-label {
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  color: var(--nk-ink-2);
+}
+
+html body.nk-jukebox-window .jukebox-list-toolbar-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: var(--nk-r-pill);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-3);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+html body.nk-jukebox-window .jukebox-table-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nk-line-strong) transparent;
+}
+
+html body.nk-jukebox-window .jukebox-table-scroll::-webkit-scrollbar,
+html body.nk-jukebox-window .jukebox-content::-webkit-scrollbar {
+  display: block;
+  width: 6px;
+}
+
+html body.nk-jukebox-window .jukebox-table-scroll::-webkit-scrollbar-track,
+html body.nk-jukebox-window .jukebox-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html body.nk-jukebox-window .jukebox-table-scroll::-webkit-scrollbar-thumb,
+html body.nk-jukebox-window .jukebox-content::-webkit-scrollbar-thumb {
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-line-strong);
+}
+
+html body.nk-jukebox-window .jukebox-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  table-layout: fixed;
+}
+
+html body.nk-jukebox-window .jukebox-table col.jukebox-col-sequence {
+  width: 56px;
+}
+
+html body.nk-jukebox-window .jukebox-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--nk-surface-solid);
+}
+
+html body.nk-jukebox-window .jukebox-table th,
+html body.nk-jukebox-window .jukebox-table th:not(:last-child) {
+  padding: 6px 10px;
+  text-align: left;
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  color: var(--nk-ink-3);
+  border-bottom: 1px solid var(--nk-line);
+  background-image: none !important;
+}
+
+html body.nk-jukebox-window .jukebox-table th.jukebox-sequence-th {
+  padding-left: 8px;
+  padding-right: 8px;
+  text-align: center;
+}
+
+html body.nk-jukebox-window .jukebox-table th:last-child {
+  text-align: center;
+}
+
+/* 排序切换纯图标微钮：26×24 纤巧胶囊，锁定态显示 ⇅ 双向排序箭头，解锁态柔和点亮为细勾并配合行首六点摇晃 */
+html body.nk-jukebox-window .jukebox-sort-lock-btn {
+  width: 26px;
+  height: 24px;
+  flex: 0 0 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-jukebox-window .jukebox-sort-lock-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  display: block;
+}
+
+html body.nk-jukebox-window .jukebox-sort-lock-btn:hover {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-line-strong);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
+  transform: none;
+}
+
+html body.nk-jukebox-window .jukebox-sort-lock-btn.unlocked {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
+  transform: none;
+}
+
+html body.nk-jukebox-window .jukebox-sort-lock-btn:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+html body.nk-jukebox-window .jukebox-sort-lock-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+html body.nk-jukebox-window .jukebox-table td,
+html body.nk-jukebox-window .jukebox-table td:not(:last-child) {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--nk-line);
+  background-image: none !important;
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  color: var(--nk-ink);
+  vertical-align: middle;
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+@keyframes jukebox-drag-wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  15%      { transform: rotate(-8deg); }
+  30%      { transform: rotate(8deg); }
+  45%      { transform: rotate(-6deg); }
+  60%      { transform: rotate(5deg); }
+  72%      { transform: rotate(0deg); }
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked {
+  cursor: grab;
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked td.song-index {
+  white-space: nowrap;
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked td.song-index::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: middle;
+  background: var(--nk-primary-ink-base);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14'%3E%3Ccircle cx='2.6' cy='2.5' r='1.45'/%3E%3Ccircle cx='7.4' cy='2.5' r='1.45'/%3E%3Ccircle cx='2.6' cy='7' r='1.45'/%3E%3Ccircle cx='7.4' cy='7' r='1.45'/%3E%3Ccircle cx='2.6' cy='11.5' r='1.45'/%3E%3Ccircle cx='7.4' cy='11.5' r='1.45'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14'%3E%3Ccircle cx='2.6' cy='2.5' r='1.45'/%3E%3Ccircle cx='7.4' cy='2.5' r='1.45'/%3E%3Ccircle cx='2.6' cy='7' r='1.45'/%3E%3Ccircle cx='7.4' cy='7' r='1.45'/%3E%3Ccircle cx='2.6' cy='11.5' r='1.45'/%3E%3Ccircle cx='7.4' cy='11.5' r='1.45'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform-origin: center center;
+  animation: jukebox-drag-wiggle 1.8s ease-in-out infinite;
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked:nth-child(even) td.song-index::before {
+  animation-delay: 0.14s;
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked:hover td.song-index::before {
+  animation-play-state: paused;
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-dragging td.song-index::before {
+  animation: none;
+}
+
+html body.nk-jukebox-window .jukebox-table td.song-index {
+  padding-left: 8px;
+  padding-right: 8px;
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.3 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-3);
+  text-align: center;
+}
+
+html body.nk-jukebox-window .jukebox-table td.song-name {
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  color: var(--nk-ink);
+}
+
+html body.nk-jukebox-window .jukebox-table td.song-artist {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr {
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr:hover {
+  background: var(--nk-primary-soft);
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr:has(.play-btn.playing) {
+  background: color-mix(in srgb, var(--nk-primary-soft) 72%, transparent);
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr:has(.play-btn.playing) td.song-name {
+  color: var(--nk-primary-ink-base);
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-dragging {
+  background: var(--nk-primary-soft);
+  opacity: 0.65;
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-drop-before td {
+  box-shadow: inset 0 2px 0 var(--nk-primary);
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-drop-after td {
+  box-shadow: inset 0 -2px 0 var(--nk-primary);
+}
+
+html body.nk-jukebox-window .jukebox-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+html body.nk-jukebox-window .jukebox-container .loading {
+  padding: var(--nk-s-6);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 列表行内操作钮：浅底 tonal 语义（一屏只亮底部唯一主播放钮），停止钮用柔和 danger */
+html body.nk-jukebox-window .jukebox-table td.song-action .play-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-jukebox-window .jukebox-table td.song-action .play-btn:hover {
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-hover-filter, var(--nk-hover));
+  transform: none;
+  box-shadow: var(--nk-hover-ring);
+}
+
+html body.nk-jukebox-window .jukebox-table td.song-action .play-btn:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+html body.nk-jukebox-window .jukebox-table td.song-action .play-btn.pause-btn,
+html body.nk-jukebox-window .jukebox-table td.song-action .play-btn.resume-btn {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  margin-right: 0;
+}
+
+html body.nk-jukebox-window .jukebox-table td.song-action .play-btn.playing {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  border: 0;
+  box-shadow: none;
+}
+
+html body.nk-jukebox-window .jukebox-table td.song-action .play-btn.playing:hover {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  box-shadow: none;
+}
+
+/* ---------- 7. 底部播放控制坞（细腻音律封面 + 点亮进度 + 唯一主播放钮） ---------- */
+html body.nk-jukebox-window .jukebox-controls-row {
+  flex: 0 0 auto;
+  margin: 0 var(--nk-s-4) var(--nk-s-4);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-radius: var(--nk-r-card);
+  border: 1px solid var(--nk-card-edge);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  --nk-ink: var(--nk-ink-ice);
+  --nk-ink-2: var(--nk-ink-ice-2);
+  --nk-ink-3: var(--nk-ink-ice-3);
+  --nk-primary-ink: var(--nk-primary-ink-base);
+  color: var(--nk-ink);
+}
+
+/* 音律封面 + 当前曲目摘要条（与首页页内点歌机一脉相承） */
+html body.nk-jukebox-window .jukebox-now-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+html body.nk-jukebox-window .jukebox-now-cover {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html body.nk-jukebox-window .jukebox-now-eq {
+  height: 14px;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2.5px;
+}
+
+html body.nk-jukebox-window .jukebox-now-eq-bar {
+  width: 2.5px;
+  height: 7px;
+  border-radius: var(--nk-r-pill);
+  background: currentColor;
+  transform-origin: center bottom;
+}
+
+html body.nk-jukebox-window .jukebox-now-eq-bar:nth-child(2) {
+  height: 13px;
+}
+
+html body.nk-jukebox-window .jukebox-now-eq-bar:nth-child(3) {
+  height: 9px;
+}
+
+html body.nk-jukebox-window .jukebox-controls-row.is-playing .jukebox-now-eq-bar {
+  animation: jukeboxNowEq 780ms ease-in-out infinite alternate;
+}
+
+html body.nk-jukebox-window .jukebox-controls-row.is-playing .jukebox-now-eq-bar:nth-child(2) {
+  animation-delay: -310ms;
+}
+
+html body.nk-jukebox-window .jukebox-controls-row.is-playing .jukebox-now-eq-bar:nth-child(3) {
+  animation-delay: -530ms;
+}
+
+@keyframes jukeboxNowEq {
+  from { transform: scaleY(0.38); }
+  to { transform: scaleY(1); }
+}
+
+html body.nk-jukebox-window .jukebox-now-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+html body.nk-jukebox-window .jukebox-now-title {
+  font: 500 var(--nk-fs-sm)/1.3 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  color: var(--nk-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html body.nk-jukebox-window .jukebox-now-artist {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html body.nk-jukebox-window .jukebox-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  letter-spacing: 0;
+}
+
+html body.nk-jukebox-window #jukebox-time-current,
+html body.nk-jukebox-window #jukebox-time-total {
+  min-width: 34px;
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-3);
+}
+
+html body.nk-jukebox-window #jukebox-progress-slider {
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  background: transparent;
+}
+
+html body.nk-jukebox-window #jukebox-progress-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--nk-r-pill);
+  background: linear-gradient(
+    90deg,
+    var(--nk-lit-a) 0%,
+    var(--nk-lit-b) var(--jb-progress, 0%),
+    var(--nk-groove) var(--jb-progress, 0%),
+    var(--nk-groove) 100%
+  );
+}
+
+html body.nk-jukebox-window #jukebox-progress-slider::-moz-range-track {
+  height: 4px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-groove);
+}
+
+html body.nk-jukebox-window #jukebox-progress-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-lit);
+}
+
+html body.nk-jukebox-window #jukebox-progress-slider::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--nk-primary);
+  background: var(--nk-knob);
+  box-shadow: var(--nk-shadow-1);
+  transition: transform var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+html body.nk-jukebox-window #jukebox-progress-slider.seekable::-webkit-slider-thumb {
+  background: var(--nk-knob);
+  border-color: var(--nk-primary);
+}
+
+html body.nk-jukebox-window #jukebox-progress-slider.seekable:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-1);
+}
+
+html body.nk-jukebox-window #jukebox-progress-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--nk-primary);
+  background: var(--nk-knob);
+  box-shadow: var(--nk-shadow-1);
+}
+
+html body.nk-jukebox-window .jukebox-playback-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+html body.nk-jukebox-window .jukebox-mode-controls,
+html body.nk-jukebox-window .jukebox-transport-controls {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+html body.nk-jukebox-window .jukebox-control-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--nk-line);
+  margin: 0 2px;
+}
+
+/* 模式钮、上一首、下一首、喇叭钮：统一柔和圆形次要控件 */
+html body.nk-jukebox-window .play-btn.jukebox-mode-btn,
+html body.nk-jukebox-window .play-btn.jukebox-mode-btn.active,
+html body.nk-jukebox-window .play-btn.jukebox-transport-btn,
+html body.nk-jukebox-window .jukebox-speaker-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--nk-line);
+  border-radius: 50%;
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+html body.nk-jukebox-window .play-btn.jukebox-mode-btn.active {
+  background: var(--nk-primary-soft);
+  border-color: transparent;
+  color: var(--nk-primary-ink-base);
+}
+
+html body.nk-jukebox-window .play-btn.jukebox-mode-btn:hover,
+html body.nk-jukebox-window .play-btn.jukebox-mode-btn.active:hover,
+html body.nk-jukebox-window .play-btn.jukebox-transport-btn:hover,
+html body.nk-jukebox-window .jukebox-speaker-btn:hover {
+  background: var(--nk-tonal-hover-bg);
+  border-color: var(--nk-line-strong);
+  color: var(--nk-ink);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+  transform: none;
+}
+
+html body.nk-jukebox-window .play-btn.jukebox-mode-btn:active,
+html body.nk-jukebox-window .play-btn.jukebox-transport-btn:active,
+html body.nk-jukebox-window .jukebox-speaker-btn:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+/* 底部播放/暂停按钮：全屏唯一点亮主角（--nk-lit + --nk-on-lit + --nk-lit-glow） */
+html body.nk-jukebox-window .play-btn.jukebox-play-pause-btn,
+html body.nk-jukebox-window .play-btn.jukebox-play-pause-btn.pause-btn,
+html body.nk-jukebox-window .play-btn.jukebox-play-pause-btn.resume-btn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+html body.nk-jukebox-window .play-btn.jukebox-play-pause-btn:hover {
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+  transform: none;
+}
+
+html body.nk-jukebox-window .play-btn.jukebox-play-pause-btn:active {
+  transform: scale(var(--nk-press-sm));
+  box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+/* 音量弹层 */
+html body.nk-jukebox-window .jukebox-volume-popup {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+  padding: 12px 10px;
+}
+
+html body.nk-jukebox-window .jukebox-volume-track {
+  background: linear-gradient(
+    to top,
+    var(--nk-lit-a) 0%,
+    var(--nk-lit-b) var(--jb-volume, 100%),
+    var(--nk-groove) var(--jb-volume, 100%),
+    var(--nk-groove) 100%
+  );
+  border-radius: var(--nk-r-pill);
+}
+
+html body.nk-jukebox-window #jukebox-volume-slider::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--nk-primary);
+  background: var(--nk-knob);
+  box-shadow: var(--nk-shadow-1);
+}
+
+html body.nk-jukebox-window #jukebox-volume-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--nk-primary);
+  background: var(--nk-knob);
+  box-shadow: var(--nk-shadow-1);
+}
+
+html body.nk-jukebox-window #jukebox-volume-value {
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+html body.nk-jukebox-window .jukebox-volume-value-editable:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+}
+
+html body.nk-jukebox-window .jukebox-volume-input {
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  letter-spacing: 0;
+  color: var(--nk-ink);
+  background: var(--nk-surface-2);
+  border: 1px solid var(--nk-edge);
+  border-radius: var(--nk-r-mark);
+}
+
+html body.nk-jukebox-window .jukebox-volume-input:focus {
+  border-color: var(--nk-primary);
+  background: var(--nk-surface-solid);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+/* ---------- 8. APlayer 遗留硬编码色全面覆盖 ---------- */
+html body.nk-jukebox-window .aplayer {
+  margin: 0;
+  border-radius: var(--nk-r-ctl) !important;
+  border: 1px solid var(--nk-card-edge) !important;
+  background: var(--nk-card) !important;
+  color: var(--nk-ink-ice) !important;
+  box-shadow: var(--nk-card-shadow) !important;
+  font-family: var(--nk-font) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-body {
+  background: transparent !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-pic {
+  border-radius: var(--nk-r-row);
+  background-color: var(--nk-primary-soft) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-pic .aplayer-button {
+  border-color: var(--nk-on-lit) !important;
+  background: var(--nk-lit) !important;
+  color: var(--nk-on-lit) !important;
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-pic .aplayer-button path {
+  fill: var(--nk-on-lit) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info {
+  border-bottom-color: var(--nk-line) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info .aplayer-music .aplayer-title {
+  color: var(--nk-ink-ice) !important;
+  font: 500 var(--nk-fs-sm)/1.35 var(--nk-font) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info .aplayer-music .aplayer-author {
+  color: var(--nk-ink-ice-2) !important;
+  font: var(--nk-type-note) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info .aplayer-controller .aplayer-bar-wrap .aplayer-bar {
+  background: var(--nk-groove) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info .aplayer-controller .aplayer-bar-wrap .aplayer-bar .aplayer-loaded {
+  background: var(--nk-primary-soft) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info .aplayer-controller .aplayer-bar-wrap .aplayer-bar .aplayer-played {
+  background: var(--nk-lit) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info .aplayer-controller .aplayer-bar-wrap .aplayer-bar .aplayer-played .aplayer-thumb {
+  border-color: var(--nk-primary) !important;
+  background: var(--nk-knob) !important;
+  box-shadow: var(--nk-shadow-1) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info .aplayer-controller .aplayer-time {
+  color: var(--nk-ink-ice-3) !important;
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.2 var(--nk-font-num) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-info .aplayer-controller .aplayer-time .aplayer-icon path {
+  fill: var(--nk-ink-ice-2) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-list ol li {
+  border-top-color: var(--nk-line) !important;
+  color: var(--nk-ink-ice) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-list ol li:hover,
+html body.nk-jukebox-window .aplayer .aplayer-list ol li.aplayer-list-light {
+  background: var(--nk-primary-soft) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-list ol li .aplayer-list-cur {
+  background: var(--nk-primary) !important;
+}
+
+html body.nk-jukebox-window .aplayer .aplayer-list ol li .aplayer-list-author,
+html body.nk-jukebox-window .aplayer .aplayer-list ol li .aplayer-list-index {
+  color: var(--nk-ink-ice-3) !important;
+}
+
+/* ---------- 9. Tooltip 与辅助交互 ---------- */
+html body.nk-jukebox-window .jukebox-tooltip {
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-ice);
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-row);
+  box-shadow: var(--nk-shadow-2);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+html body.nk-jukebox-window .jukebox-resize-handle:hover {
+  background: var(--nk-primary-soft);
+}
+
+@media (max-width: 520px) {
+  html body.nk-jukebox-window .jukebox-header {
+    padding: 10px 12px 9px 14px;
+  }
+
+  html body.nk-jukebox-window .jukebox-header h3 {
+    font-size: var(--nk-fs-lg);
+  }
+
+  html body.nk-jukebox-window .jukebox-content,
+  html body.nk-jukebox-window .jukebox-notice-disclosure,
+  html body.nk-jukebox-window .jukebox-calibration-section {
+    margin-left: var(--nk-s-3);
+    margin-right: var(--nk-s-3);
+  }
+
+  html body.nk-jukebox-window .jukebox-controls-row {
+    margin: 0 var(--nk-s-3) var(--nk-s-3);
+    padding: 10px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html body.nk-jukebox-window .jukebox-container::after,
+  html body.nk-jukebox-window .jukebox-header::after,
+  html body.nk-jukebox-window .jukebox-header h3::before,
+  html body.nk-jukebox-window .jukebox-controls-row.is-playing .jukebox-now-eq-bar,
+  html body.nk-jukebox-window .jukebox-table tbody tr.jukebox-row-sort-unlocked td.song-index::before,
+  body.nk-jukebox-window .jukebox-loading-spinner {
+    animation: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  html body.nk-jukebox-window #jukebox-progress-slider::-webkit-slider-runnable-track,
+  html body.nk-jukebox-window .jukebox-volume-track {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  html body.nk-jukebox-window #jukebox-progress-slider::-webkit-slider-thumb,
+  html body.nk-jukebox-window #jukebox-volume-slider::-webkit-slider-thumb,
+  html body.nk-jukebox-window .play-btn.jukebox-play-pause-btn {
+    forced-color-adjust: none;
+    background: Highlight;
+    border: 1px solid HighlightText;
+    color: HighlightText;
+  }
+}

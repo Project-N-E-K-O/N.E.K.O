@@ -4,14 +4,13 @@
     :class="{
       'app-root--sidebar-collapsed': sidebarCollapsed,
       'app-root--focused': workspaceFocused,
+      'app-root--staged': !!placeOf(route).tab,
     }"
   >
     <component :is="displayDialogComponent" v-if="displayDialogComponent" />
     <header class="window-titlebar nk-titlebar nk-streak-enter">
-      <div class="titlebar-left">
-        <span class="nk-star nk-star--mark nk-star--idle titlebar-star" aria-hidden="true"></span>
-        <span class="titlebar-text nk-capbox" :title="t('app.brand')">{{ t('app.brand') }}</span>
-      </div>
+      <!-- The brand, with the switch for all of NekoPower in it: it can be put off from every page. -->
+      <TitlebarPower><span class="titlebar-text nk-capbox" :title="t('app.brand')">{{ t('app.brand') }}</span></TitlebarPower>
       <div class="titlebar-actions">
         <Header />
         <div class="titlebar-controls">
@@ -80,17 +79,25 @@
           </div>
         </div>
 
-        <!-- A zero-height anchor keeps updates below the connection banner
-             without reserving a separate row above the page. -->
-        <div class="update-float-anchor">
-          <PluginUpdateFloatWindow v-if="updateFloatWindowLoaded" />
-        </div>
+        <!-- A disk that is nearly full. Loaded once NekoPower is on, which is when it has something to say. -->
+        <DiskSpaceNotice v-if="diskNoticeWanted" />
+
+        <!-- The list of updates, a drawer: loaded the first time it is opened, then kept. -->
+        <PluginUpdateDrawer v-if="updateDrawerLoaded" />
 
         <main class="app-main" data-yui-guide-id="plugin-main">
+          <!-- One entry gives way to another as whole pages (PageSwap); its tabs swap under its head.
+               Under the head the leaving tab's parent does not scroll: `@before-leave` notes where the main
+               area and the tab stood, `@leave` (after the motion's own, which pins it) sends the main area back
+               to the top, holding the leaving tab where it was seen (tabScroll.ts). -->
           <router-view v-slot="{ Component, route: currentRoute }">
-            <MotionTransition preset="page">
-              <component :is="Component" :key="currentRoute.path" />
-            </MotionTransition>
+            <PageSwap>
+              <ConsolePage :key="pageKeyOf(currentRoute)" :route="currentRoute">
+                <MotionTransition preset="page" :side="tabSide" @before-leave="rememberFrame" @leave="backToTopKeepingFrame">
+                  <component :is="Component" :key="currentRoute.path" />
+                </MotionTransition>
+              </ConsolePage>
+            </PageSwap>
           </router-view>
         </main>
       </div>
@@ -103,16 +110,39 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallo
 import MotionTransition from '@/motion/MotionTransition.vue'
 import Sidebar from './Sidebar.vue'
 import Header from './Header.vue'
+import TitlebarPower from './TitlebarPower.vue'
+import ConsolePage from './ConsolePage.vue'
+import PageSwap from './PageSwap.vue'
+import { pageKeyOf, placeOf, sectionById } from './consoleNav'
+import { pendingPluginUpdates } from './pluginUpdateSignal'
+import { backToTopKeepingFrame, rememberFrame } from './tabScroll'
+import { useReconnectRefresh } from '@/composables/useReconnectRefresh'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { useConnectionStore } from '@/stores/connection'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
+import { powerEnabled } from '@/composables/usePowerState'
 import { retryableModule } from '@/utils/retryableModule'
 import { ElMessage } from 'element-plus'
 
 const { t } = useI18n()
 const connectionStore = useConnectionStore()
+
+// Which way one tab's page gives way to another under its entry's head: the new page comes in
+// from the side its tab is on (the head and the row of tabs stay; the line under the tabs slides).
+const route = useRoute()
+const tabSide = ref(0)
+let lastPlace = placeOf(route)
+watch(() => placeOf(route), (place) => {
+  const before = lastPlace
+  lastPlace = place
+  if (!place.section || place.section !== before.section || !place.tab || !before.tab) return
+  const tabs = sectionById(place.section).tabs
+  tabSide.value = Math.sign(tabs.findIndex((tab) => tab.id === place.tab) - tabs.findIndex((tab) => tab.id === before.tab))
+}, { flush: 'sync' })
+useReconnectRefresh()
 const { focused: workspaceFocused } = useWorkspaceFocus()
 const sidebarCollapsed = ref(false)
 
@@ -134,14 +164,21 @@ watch(displayConfirmation, (confirmation) => {
   )
 }, { immediate: true })
 
-// The update check, its popup and the install-progress UI stay off the
+// The update check, its list and the install-progress UI stay off the
 // cold-start path (payload-budget e2e): the store is imported when the boot
-// check fires, and the popup is fetched the first time it opens, then kept
-// mounted so its close-time cleanup still runs on every later close.
-const PluginUpdateFloatWindow = defineAsyncComponent(
-  () => import('@/components/plugin/PluginUpdateFloatWindow.vue'),
+// check fires, and the list is fetched the first time it opens, then kept
+// mounted so its close-time cleanup still runs on every later close. The check
+// opens nothing: what it finds shows as a dot on the sidebar's plugins entry
+// and a line on the Installed tab.
+const PluginUpdateDrawer = defineAsyncComponent(
+  () => import('@/components/plugin/PluginUpdateDrawer.vue'),
 )
-const updateFloatWindowLoaded = ref(false)
+const updateDrawerLoaded = ref(false)
+// Kept once loaded: it goes away by itself when NekoPower is switched off.
+const DiskSpaceNotice = defineAsyncComponent(() => import('./DiskSpaceNotice.vue'))
+const diskNoticeWanted = ref(false)
+watch(powerEnabled, (enabled) => { if (enabled) diskNoticeWanted.value = true }, { immediate: true })
+let stopUpdateCountWatch: WatchStopHandle | null = null
 let stopUpdatePopupWatch: WatchStopHandle | null = null
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
 let updateCheckDisposed = false
@@ -150,10 +187,12 @@ async function startUpdateCheck(): Promise<void> {
   const { usePluginUpdatesStore } = await import('@/stores/pluginUpdates')
   if (updateCheckDisposed) return
   const pluginUpdatesStore = usePluginUpdatesStore()
-  // `immediate` also catches a popup the plugin list's toolbar button opened
-  // before this module finished loading.
+  // `immediate` also catches a list the Installed tab opened before this module finished loading.
   stopUpdatePopupWatch = watch(() => pluginUpdatesStore.popupOpen, (open) => {
-    if (open) updateFloatWindowLoaded.value = true
+    if (open) updateDrawerLoaded.value = true
+  }, { immediate: true })
+  stopUpdateCountWatch = watch(() => pluginUpdatesStore.candidates.length, (count) => {
+    pendingPluginUpdates.value = count
   }, { immediate: true })
   await pluginUpdatesStore.checkOnBoot()
 }
@@ -305,6 +344,7 @@ onBeforeUnmount(() => {
   updateCheckDisposed = true
   if (updateCheckTimer !== null) clearTimeout(updateCheckTimer)
   stopUpdatePopupWatch?.()
+  stopUpdateCountWatch?.()
 })
 </script>
 
@@ -316,14 +356,14 @@ onBeforeUnmount(() => {
 .app-root--focused::before { display: none; }
 .app-root--focused::after { background: var(--nk-refract, none) center / cover no-repeat; }
 
-.window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 0; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; }
-.titlebar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; color: var(--nk-ink-sky); transition: width var(--nk-t-base) var(--nk-ease), padding var(--nk-t-base) var(--nk-ease); }
-.app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { width: var(--sidebar-width); padding: 0 14px 0 22px; }
-.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
+.window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 0; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; color: var(--nk-ink-sky); }
+/* The brand's part is as wide as the sidebar under it (`--side`). What is said over the pages begins at their own
+   left edge, so far from there (`--line`; on an entry's tabs that of ConsolePage's stage). */
+.window-titlebar { --side: var(--sidebar-width); --line: var(--console-gutter); }
+.app-root--staged .window-titlebar { --line: calc(var(--console-gutter) + max(0px, (100vw - var(--side) - var(--console-stage-w)) / 2)); }
+.app-root--sidebar-collapsed .window-titlebar { --side: var(--sidebar-collapsed-width); --lead-pad: 7px; }
+.app-root--focused .window-titlebar { --side: var(--sidebar-width); --lead-pad: 16px; color: var(--nk-ink); }
 .app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { display: none; }
-.app-root--focused .titlebar-left { width: auto; flex-shrink: 1; min-width: 0; padding: 0 12px 0 20px; color: var(--nk-ink); }
-.app-root--focused .titlebar-star { color: var(--nk-icon); }
-.titlebar-star { width: 20px; height: 20px; flex-shrink: 0; }
 .titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) calc(var(--nk-fs-lg) * 1.2) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 .titlebar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; -webkit-app-region: no-drag; }
 .titlebar-controls { display: flex; align-items: center; gap: 6px; padding-left: 8px; position: relative; -webkit-app-region: no-drag; }
@@ -346,19 +386,21 @@ onBeforeUnmount(() => {
 .app-sidebar { grid-column: 1; grid-row: 2; position: relative; z-index: 10; width: var(--sidebar-width); min-height: 0; transition: width var(--nk-t-base) var(--nk-ease); --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky); }
 .app-sidebar--collapsed { width: var(--sidebar-collapsed-width); }
 .app-body { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.update-float-anchor { position: relative; z-index: 900; flex-shrink: 0; }
+/* Pages of all lengths come and go here. Its scrollbar is the library's floating one (main.ts loads
+   virtual:neko-floatbar.js): it floats over the content padding and takes no width, so nothing
+   shifts sideways when a page starts or stops scrolling, and no gutter is kept for it. */
 .app-main { position: relative; flex: 1; min-height: 0; overflow-y: auto; }
 .connection-banner { flex-shrink: 0; padding: var(--nk-s-2) var(--content-padding) 0; }
 .connection-banner__inner { padding: 9px 14px; border-radius: var(--nk-r-ctl); color: var(--nk-danger); font: 500 var(--nk-fs-sm) / 1.4 var(--nk-font); }
 
 @media (max-width: 640px) {
   .app-sidebar { width: var(--sidebar-collapsed-width); }
-  .app-root:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
+  .app-root:not(.app-root--focused) .window-titlebar { --side: var(--sidebar-collapsed-width); }
   .app-root:not(.app-root--focused) .titlebar-text { display: none; }
   .connection-banner { padding-inline: var(--nk-s-2); }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-root::after, .titlebar-control--pin.is-pinned .titlebar-pin-icon { animation: none !important; }
-  .app-sidebar, .titlebar-left, .titlebar-pin-icon { transition: none; }
+  .app-sidebar, .titlebar-pin-icon { transition: none; }
 }
 </style>

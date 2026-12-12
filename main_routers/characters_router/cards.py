@@ -73,6 +73,7 @@ from utils.config_manager import (
     get_reserved,
     set_reserved,
 )
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.file_utils import atomic_write_json_async, read_json_async
 from utils.frontend_utils import (
     is_user_imported_model,
@@ -129,6 +130,73 @@ def _is_live2d_search_root(model_dir: str | os.PathLike, config_mgr) -> bool:
     return False
 
 
+def _card_mmd_folder_name(name: str) -> str:
+    """Return an archive folder name for an MMD model that survives card import.
+
+    The card importer skips ``model/pngtuber/`` (PNGTuber assets), and the MMD
+    router keeps its own files in ``animation/`` and ``emotion_config/`` and
+    hides models placed there, so those names get an ``_mmd`` suffix. They are
+    matched casefolded because macOS and Windows treat them case-insensitively.
+    A name made only of dots (the stem of ``..pmx`` or ``...pmx``) would be
+    collapsed out of the archive path, so it gets a plain fallback name.
+    """
+    if not name.strip('.'):
+        name = 'mmd_model'
+    from ..mmd_router import RESERVED_DIRS as mmd_reserved_dirs
+
+    reserved = {_PNGTUBER_CARD_MODEL_DIR.casefold(), *(d.casefold() for d in mmd_reserved_dirs)}
+    return f"{name}_mmd" if name.casefold() in reserved else name
+
+
+def _add_mmd_model_to_card_zip(zf, model_full_path: Path, mmd_dir: str | os.PathLike) -> bool:
+    """Pack one user MMD model into a character card archive.
+
+    A model imported as a folder ships with that folder, which also holds its
+    textures. A model uploaded as a single file lives directly in the MMD root,
+    and that parent is the whole user MMD directory (other models, animations,
+    emotion configs), so only the model file itself is packed, under a folder
+    named after it so the card importer still recognizes it as an MMD folder.
+
+    The paths are compared lexically, so a model folder that is a link to
+    another drive still exports. Returns False, packing nothing, when the
+    model path points outside the MMD directory.
+    """
+    root_abs = os.path.normcase(os.path.abspath(mmd_dir))
+    model_parent_dir = model_full_path.parent
+    parent_abs = os.path.normcase(os.path.abspath(model_parent_dir))
+    try:
+        inside_root = os.path.commonpath([root_abs, parent_abs]) == root_abs
+    except ValueError:  # Different drives on Windows.
+        inside_root = False
+    if not inside_root:
+        logger.warning(f'MMD模型不在用户MMD目录内，跳过打包: {model_full_path}')
+        return False
+
+    if not model_full_path.is_file():
+        logger.warning(f'MMD模型路径不是文件，跳过打包: {model_full_path}')
+        return False
+
+    if parent_abs == root_abs:
+        folder_name = _card_mmd_folder_name(model_full_path.stem)
+        zf.write(model_full_path, f"model/{folder_name}/{model_full_path.name}")
+        logger.info(
+            f'已添加MMD模型文件 {model_full_path.name} 到压缩包'
+            '（单文件模型：MMD根目录里的其他文件，包括贴图，不会一起打包）'
+        )
+        return True
+
+    model_folder_name = _card_mmd_folder_name(model_parent_dir.name)
+    model_files_added = 0
+    for root, _dirs, files in os.walk(model_parent_dir):
+        for file in files:
+            file_path = Path(root) / file
+            arc_name = f"model/{model_folder_name}/{file_path.relative_to(model_parent_dir)}"
+            zf.write(file_path, arc_name)
+            model_files_added += 1
+    logger.info(f'已添加MMD模型文件夹 {model_folder_name} 的 {model_files_added} 个文件到压缩包')
+    return True
+
+
 def _strip_local_character_identity(character_payload: dict) -> dict:
     """Drop the stable local character id from an exported character payload.
 
@@ -156,6 +224,56 @@ def _is_bound_to_builtin_live2d(catgirl_data: dict, live2d_name: str, live2d_pat
         return True
     normalized_path = str(live2d_path or '').strip().replace('\\', '/')
     return not normalized_path.startswith(('/user_live2d/', '/user_live2d_local/'))
+
+
+# Key repeats per XOR chunk; keeps peak memory near a small multiple of the
+# chunk (about 850 KB with the 13-byte .nekocfg key), not of the whole input.
+_XOR_CHUNK_KEY_REPEATS = 1 << 16
+
+
+def _xor_obfuscate(data: bytes, key: bytes) -> bytes:
+    """XOR ``data`` with a repeating ``key``; the same call obfuscates and restores.
+
+    This only keeps users from editing a .nekocfg by accident; it is not
+    encryption. Each chunk is XORed as one big integer instead of byte by byte:
+    an uploaded card can be up to MAX_UPLOAD_SIZE, and a Python loop over that
+    many bytes takes seconds. Chunks are whole multiples of the key, so the key
+    stays aligned across chunk boundaries.
+    """
+    if not data:
+        return b''
+    chunk_size = len(key) * _XOR_CHUNK_KEY_REPEATS
+    key_stream = int.from_bytes(key * _XOR_CHUNK_KEY_REPEATS, 'big')
+    out = bytearray()
+    for start in range(0, len(data), chunk_size):
+        piece = data[start:start + chunk_size]
+        size = len(piece)
+        # The first ``size`` bytes of the key stream, as an integer.
+        piece_key = key_stream >> (8 * (chunk_size - size))
+        out += (int.from_bytes(piece, 'big') ^ piece_key).to_bytes(size, 'big')
+    return bytes(out)
+
+
+def _load_obfuscated_json(path, key: bytes):
+    """Read an XOR-obfuscated JSON file and parse it.
+
+    Blocking (file read, XOR, decode, parse); callers run it in a worker thread.
+    Raises ``UnicodeDecodeError`` / ``json.JSONDecodeError`` on bad content.
+    """
+    with open(path, 'rb') as f:
+        data = f.read()
+    return json.loads(_xor_obfuscate(data, key).decode('utf-8'))
+
+
+def _embed_zip_file_in_png(png_data: bytes, zip_path) -> bytes:
+    """Read a finished card archive from disk and embed it into the card PNG.
+
+    Blocking (file read plus a CRC over the whole archive); callers run it in a
+    worker thread.
+    """
+    with open(zip_path, 'rb') as f:
+        zip_data = f.read()
+    return _embed_zip_in_png_chunk(png_data, zip_data)
 
 
 def _embed_zip_in_png_chunk(png_data: bytes, zip_data: bytes) -> bytes:
@@ -549,175 +667,176 @@ async def export_catgirl_card(name: str):
             temp_path = Path(temp_dir)
             zip_path = temp_path / 'character_data.zip'
 
-            # Create an archive with UTF-8 support for Chinese filenames
-            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-                # 1. Add character-setting JSON containing every field except explicit omissions
-                # Define omitted fields
-                FIELDS_TO_EXCLUDE = {'cursor_follow', 'physics', 'voice_id'}
+            # Pack the profile and model files in a worker thread: compressing a large
+            # model takes seconds and would otherwise stall every other request on the
+            # shared event loop.
+            def _write_card_archive() -> tuple[bool, str]:
+                with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                    # 1. Add character-setting JSON containing every field except explicit omissions
+                    # Define omitted fields
+                    FIELDS_TO_EXCLUDE = {'cursor_follow', 'physics', 'voice_id'}
 
-                def filter_excluded_fields(data):
-                    """Recursively filter out the specified fields."""
-                    if isinstance(data, dict):
-                        return {
-                            k: filter_excluded_fields(v)
-                            for k, v in data.items()
-                            if k not in FIELDS_TO_EXCLUDE
-                        }
-                    elif isinstance(data, list):
-                        return [filter_excluded_fields(item) for item in data]
-                    else:
-                        return data
-
-                chara_json = _strip_local_character_identity({
-                    '档案名': name,
-                    **filter_excluded_fields(catgirl_data)
-                })
-                zf.writestr('character.json', json.dumps(chara_json, ensure_ascii=False, indent=2))
-
-                # 2. Check and add model files
-                model_type = get_reserved(catgirl_data, 'avatar', 'model_type', default='live2d', legacy_keys=('model_type',))
-                model_added = False
-
-                if model_type == 'live2d':
-                    # Get the Live2D model path
-                    live2d_path = get_reserved(
-                        catgirl_data,
-                        'avatar',
-                        'live2d',
-                        'model_path',
-                        default='',
-                        legacy_keys=('live2d',)
-                    )
-
-                    if live2d_path and live2d_path.strip():
-                        # Parse the model name
-                        live2d_name = live2d_path.replace('\\', '/').rstrip('/')
-                        if live2d_name.endswith('.model3.json'):
-                            live2d_name = live2d_name.split('/')[-2] if '/' in live2d_name else live2d_name.replace('.model3.json', '')
+                    def filter_excluded_fields(data):
+                        """Recursively filter out the specified fields."""
+                        if isinstance(data, dict):
+                            return {
+                                k: filter_excluded_fields(v)
+                                for k, v in data.items()
+                                if k not in FIELDS_TO_EXCLUDE
+                            }
+                        elif isinstance(data, list):
+                            return [filter_excluded_fields(item) for item in data]
                         else:
-                            live2d_name = live2d_name.split('/')[-1]
+                            return data
 
-                        # Check bundled built-ins, which recipients already have and need not include
-                        if _is_bound_to_builtin_live2d(catgirl_data, live2d_name, live2d_path):
-                            logger.info(
-                                f'猫娘 {name} 使用的是内置模型 '
-                                f'{live2d_name}，跳过模型打包'
-                            )
-                        else:
-                            # Locate the model directory
-                            if not _is_valid_live2d_model_name(live2d_name):
-                                logger.warning(f'非法模型名称，跳过打包: {live2d_name}')
-                                model_dir = None
+                    chara_json = _strip_local_character_identity({
+                        '档案名': name,
+                        **filter_excluded_fields(catgirl_data)
+                    })
+                    zf.writestr('character.json', json.dumps(chara_json, ensure_ascii=False, indent=2))
+
+                    # 2. Check and add model files
+                    model_type = get_reserved(catgirl_data, 'avatar', 'model_type', default='live2d', legacy_keys=('model_type',))
+                    model_added = False
+
+                    if model_type == 'live2d':
+                        # Get the Live2D model path
+                        live2d_path = get_reserved(
+                            catgirl_data,
+                            'avatar',
+                            'live2d',
+                            'model_path',
+                            default='',
+                            legacy_keys=('live2d',)
+                        )
+
+                        if live2d_path and live2d_path.strip():
+                            # Parse the model name
+                            live2d_name = live2d_path.replace('\\', '/').rstrip('/')
+                            if live2d_name.endswith('.model3.json'):
+                                live2d_name = live2d_name.split('/')[-2] if '/' in live2d_name else live2d_name.replace('.model3.json', '')
                             else:
-                                model_dir, _ = find_model_directory(live2d_name)
-                            if (
-                                model_dir
-                                and not _is_live2d_search_root(model_dir, _config_manager)
-                                and os.path.exists(model_dir)
-                            ):
-                                # Check whether this is a user-imported model
-                                if is_user_imported_model(model_dir, _config_manager):
-                                    # Add model files to the archive
-                                    model_files_added = 0
-                                    for root, _dirs, files in os.walk(model_dir):
-                                        for file in files:
-                                            file_path = Path(root) / file
-                                            arc_name = f"model/{live2d_name}/{file_path.relative_to(model_dir)}"
-                                            zf.write(file_path, arc_name)
-                                            model_files_added += 1
-                                    logger.info(f'已添加模型 {live2d_name} 的 {model_files_added} 个文件到压缩包')
+                                live2d_name = live2d_name.split('/')[-1]
+
+                            # Check bundled built-ins, which recipients already have and need not include
+                            if _is_bound_to_builtin_live2d(catgirl_data, live2d_name, live2d_path):
+                                logger.info(
+                                    f'猫娘 {name} 使用的是内置模型 '
+                                    f'{live2d_name}，跳过模型打包'
+                                )
+                            else:
+                                # Locate the model directory
+                                if not _is_valid_live2d_model_name(live2d_name):
+                                    logger.warning(f'非法模型名称，跳过打包: {live2d_name}')
+                                    model_dir = None
+                                else:
+                                    model_dir, _ = find_model_directory(live2d_name)
+                                if (
+                                    model_dir
+                                    and not _is_live2d_search_root(model_dir, _config_manager)
+                                    and os.path.exists(model_dir)
+                                ):
+                                    # Check whether this is a user-imported model
+                                    if is_user_imported_model(model_dir, _config_manager):
+                                        # Add model files to the archive
+                                        model_files_added = 0
+                                        for root, _dirs, files in os.walk(model_dir):
+                                            for file in files:
+                                                file_path = Path(root) / file
+                                                arc_name = f"model/{live2d_name}/{file_path.relative_to(model_dir)}"
+                                                zf.write(file_path, arc_name)
+                                                model_files_added += 1
+                                        logger.info(f'已添加模型 {live2d_name} 的 {model_files_added} 个文件到压缩包')
+                                        model_added = True
+                                    else:
+                                        logger.warning(f'模型 {live2d_name} 不是用户导入的模型，跳过打包')
+                                else:
+                                    logger.warning(f'找不到模型目录: {live2d_name}')
+
+                    elif model_type in ('vrm', 'live3d'):
+                        # Handle VRM/MMD models
+                        vrm_path = get_reserved(catgirl_data, 'avatar', 'vrm', 'model_path', default='')
+                        mmd_path = get_reserved(catgirl_data, 'avatar', 'mmd', 'model_path', default='')
+
+                        # Handle MMD first, requiring whole-folder export
+                        if mmd_path and mmd_path.strip():
+                            # Resolve the MMD model path
+                            mmd_path = mmd_path.replace('\\', '/')
+                            if mmd_path.startswith('/user_mmd/'):
+                                model_file_name = mmd_path.replace('/user_mmd/', '')
+                                model_full_path = _config_manager.mmd_dir / model_file_name
+
+                                if model_full_path and model_full_path.exists():
+                                    # Export the model's folder (textures and other dependencies);
+                                    # a single-file upload in the MMD root ships the file alone.
+                                    if _add_mmd_model_to_card_zip(zf, model_full_path, _config_manager.mmd_dir):
+                                        model_added = True
+                                else:
+                                    logger.warning(f'找不到MMD模型文件: {mmd_path}')
+
+                        # Handle VRM models as single files
+                        elif vrm_path and vrm_path.strip():
+                            vrm_path = vrm_path.replace('\\', '/')
+                            if vrm_path.startswith('/user_vrm/'):
+                                model_file_name = vrm_path.replace('/user_vrm/', '')
+                                model_full_path = _config_manager.vrm_dir / model_file_name
+
+                                if model_full_path and model_full_path.exists():
+                                    arc_name = f"model/{model_full_path.name}"
+                                    zf.write(model_full_path, arc_name)
+                                    logger.info(f'已添加VRM模型到压缩包: {model_full_path.name}')
                                     model_added = True
                                 else:
-                                    logger.warning(f'模型 {live2d_name} 不是用户导入的模型，跳过打包')
-                            else:
-                                logger.warning(f'找不到模型目录: {live2d_name}')
+                                    logger.warning(f'找不到VRM模型文件: {vrm_path}')
 
-                elif model_type in ('vrm', 'live3d'):
-                    # Handle VRM/MMD models
-                    vrm_path = get_reserved(catgirl_data, 'avatar', 'vrm', 'model_path', default='')
-                    mmd_path = get_reserved(catgirl_data, 'avatar', 'mmd', 'model_path', default='')
+                    elif model_type == 'pngtuber':
+                        if _add_pngtuber_assets_to_character_zip(zf, catgirl_data, _config_manager):
+                            model_added = True
+                return model_added, model_type
 
-                    # Handle MMD first, requiring whole-folder export
-                    if mmd_path and mmd_path.strip():
-                        # Resolve the MMD model path
-                        mmd_path = mmd_path.replace('\\', '/')
-                        if mmd_path.startswith('/user_mmd/'):
-                            model_file_name = mmd_path.replace('/user_mmd/', '')
-                            model_full_path = _config_manager.mmd_dir / model_file_name
+            model_added, model_type = await to_thread_through_cancellation(_write_card_archive)
 
-                            if model_full_path and model_full_path.exists():
-                                # Export entire MMD folders, including textures and other dependencies
-                                model_parent_dir = model_full_path.parent
-                                model_folder_name = model_parent_dir.name
+            # 3. Read card-face metadata sidecar (author / creation time)
+            _sidecar_meta_path = _config_manager.card_face_meta_path(name)
+            _sidecar_existed = await asyncio.to_thread(_sidecar_meta_path.exists)
+            _sidecar_meta = await asyncio.to_thread(_read_card_meta, _sidecar_meta_path)
+            now_iso = datetime.now().isoformat(timespec='seconds')
+            # Prefer existing creation time; if absent, use current time and persist it in the sidecar,
+            # preventing repeated refreshes on subsequent exports.
+            _author = str(_sidecar_meta.get('author') or '').strip()[:64]
+            _existing_created_at = str(_sidecar_meta.get('created_at') or '').strip()
+            _created_at = _existing_created_at or now_iso
+            if not _existing_created_at:
+                try:
+                    _config_manager.ensure_card_faces_directory()
+                    _new_meta = dict(_sidecar_meta)
+                    _new_meta['created_at'] = _created_at
+                    if not _new_meta.get('updated_at'):
+                        _new_meta['updated_at'] = now_iso
+                    # Infer origin only when the sidecar was absent and origin is default (None/empty/'self'),
+                    # preserving existing self defaults or user choices.
+                    if not _sidecar_existed and _new_meta.get('origin') in (None, '', 'self'):
+                        _new_meta['origin'] = _detect_card_origin_from_character(catgirl_data or {})
+                    await asyncio.to_thread(_write_card_meta, _sidecar_meta_path, _new_meta)
+                except Exception as _meta_persist_err:
+                    logger.warning(f"[导出角色卡] 回写创建时间到 sidecar 失败: {_meta_persist_err}")
 
-                                # Add the complete model folder to the archive
-                                model_files_added = 0
-                                for root, _dirs, files in os.walk(model_parent_dir):
-                                    for file in files:
-                                        file_path = Path(root) / file
-                                        arc_name = f"model/{model_folder_name}/{file_path.relative_to(model_parent_dir)}"
-                                        zf.write(file_path, arc_name)
-                                        model_files_added += 1
-                                logger.info(f'已添加MMD模型文件夹 {model_folder_name} 的 {model_files_added} 个文件到压缩包')
-                                model_added = True
-                            else:
-                                logger.warning(f'找不到MMD模型文件: {mmd_path}')
+            # 4. Add metadata file
+            metadata = {
+                'version': '1.0',
+                'export_time': now_iso,
+                'character_name': name,
+                'author': _author,
+                'created_at': _created_at,
+                'model_included': model_added,
+                'model_type': model_type
+            }
 
-                    # Handle VRM models as single files
-                    elif vrm_path and vrm_path.strip():
-                        vrm_path = vrm_path.replace('\\', '/')
-                        if vrm_path.startswith('/user_vrm/'):
-                            model_file_name = vrm_path.replace('/user_vrm/', '')
-                            model_full_path = _config_manager.vrm_dir / model_file_name
+            def _append_metadata() -> None:
+                with zipfile.ZipFile(zip_path, 'a', zipfile.ZIP_DEFLATED) as zf:
+                    zf.writestr('metadata.json', json.dumps(metadata, ensure_ascii=False, indent=2))
 
-                            if model_full_path and model_full_path.exists():
-                                arc_name = f"model/{model_full_path.name}"
-                                zf.write(model_full_path, arc_name)
-                                logger.info(f'已添加VRM模型到压缩包: {model_full_path.name}')
-                                model_added = True
-                            else:
-                                logger.warning(f'找不到VRM模型文件: {vrm_path}')
-
-                elif model_type == 'pngtuber':
-                    if _add_pngtuber_assets_to_character_zip(zf, catgirl_data, _config_manager):
-                        model_added = True
-
-                # 3. Read card-face metadata sidecar (author / creation time)
-                _sidecar_meta_path = _config_manager.card_face_meta_path(name)
-                _sidecar_existed = await asyncio.to_thread(_sidecar_meta_path.exists)
-                _sidecar_meta = await asyncio.to_thread(_read_card_meta, _sidecar_meta_path)
-                now_iso = datetime.now().isoformat(timespec='seconds')
-                # Prefer existing creation time; if absent, use current time and persist it in the sidecar,
-                # preventing repeated refreshes on subsequent exports.
-                _author = str(_sidecar_meta.get('author') or '').strip()[:64]
-                _existing_created_at = str(_sidecar_meta.get('created_at') or '').strip()
-                _created_at = _existing_created_at or now_iso
-                if not _existing_created_at:
-                    try:
-                        _config_manager.ensure_card_faces_directory()
-                        _new_meta = dict(_sidecar_meta)
-                        _new_meta['created_at'] = _created_at
-                        if not _new_meta.get('updated_at'):
-                            _new_meta['updated_at'] = now_iso
-                        # Infer origin only when the sidecar was absent and origin is default (None/empty/'self'),
-                        # preserving existing self defaults or user choices.
-                        if not _sidecar_existed and _new_meta.get('origin') in (None, '', 'self'):
-                            _new_meta['origin'] = _detect_card_origin_from_character(catgirl_data or {})
-                        await asyncio.to_thread(_write_card_meta, _sidecar_meta_path, _new_meta)
-                    except Exception as _meta_persist_err:
-                        logger.warning(f"[导出角色卡] 回写创建时间到 sidecar 失败: {_meta_persist_err}")
-
-                # 4. Add metadata file
-                metadata = {
-                    'version': '1.0',
-                    'export_time': now_iso,
-                    'character_name': name,
-                    'author': _author,
-                    'created_at': _created_at,
-                    'model_included': model_added,
-                    'model_type': model_type
-                }
-                zf.writestr('metadata.json', json.dumps(metadata, ensure_ascii=False, indent=2))
+            await to_thread_through_cancellation(_append_metadata)
 
             # 5. Get card artwork: prefer saved card_faces/{name}.png,
             #    falling back to generated artwork only when absent.
@@ -759,10 +878,7 @@ async def export_catgirl_card(name: str):
                     png_data = f.read()
 
             # 6. Embed archive bytes in PNG neKo chunks, valid PNG chunks previewable in Electron
-            with open(zip_path, 'rb') as f:
-                zip_data = f.read()
-
-            combined_data = _embed_zip_in_png_chunk(png_data, zip_data)
+            combined_data = await to_thread_through_cancellation(_embed_zip_file_in_png, png_data, zip_path)
 
             # 7. Return a file download
             from urllib.parse import quote
@@ -810,15 +926,6 @@ async def export_catgirl_settings_only(name: str):
     # XOR obfuscation key, preventing accidental editing rather than providing secure encryption
     XOR_KEY = b'NEKOCHARA2024'
 
-    def xor_obfuscate(data: bytes, key: bytes) -> bytes:
-        """Simple XOR data obfuscation/restoration (only to prevent accidental edits; not secure encryption).
-
-        Note: this is not real encryption, just simple reversible obfuscation to
-        keep users from accidentally editing the data. Use a proper encryption
-        scheme if real security protection is needed.
-        """
-        return bytes(data[i] ^ key[i % len(key)] for i in range(len(data)))
-
     try:
         _config_manager = get_config_manager()
         characters = await _config_manager.aload_characters()
@@ -852,7 +959,7 @@ async def export_catgirl_settings_only(name: str):
         json_data = json.dumps(chara_json, ensure_ascii=False, indent=2).encode('utf-8')
 
         # Encrypt JSON data
-        encrypted_data = xor_obfuscate(json_data, XOR_KEY)
+        encrypted_data = _xor_obfuscate(json_data, XOR_KEY)
 
         # Build filename
         safe_name = "".join(c for c in name if c.isalnum() or c in (' ', '-', '_', '·', '•') or '\u4e00' <= c <= '\u9fff').strip()
@@ -901,13 +1008,6 @@ async def import_character_card(
     # XOR obfuscation key, matching export, to prevent accidental editing
     XOR_KEY = b'NEKOCHARA2024'
 
-    def xor_deobfuscate(data: bytes, key: bytes) -> bytes:
-        """XOR data restoration (the same operation as xor_obfuscate; named for consistency).
-
-        Note: this is not real decryption, just reversal of the simple reversible obfuscation.
-        """
-        return bytes(data[i] ^ key[i % len(key)] for i in range(len(data)))
-
     temp_dir = None
     try:
         # Create a temporary directory
@@ -929,11 +1029,8 @@ async def import_character_card(
 
         if is_neko_file:
             # Decrypt .nekocfg directly
-            with open(zip_path, 'rb') as f:
-                encrypted_data = f.read()
             try:
-                decrypted_data = xor_deobfuscate(encrypted_data, XOR_KEY)
-                character_data = json.loads(decrypted_data.decode('utf-8'))
+                character_data = await to_thread_through_cancellation(_load_obfuscated_json, zip_path, XOR_KEY)
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 logger.warning(f"[导入角色卡] 解析 .nekocfg 文件失败: {e}")
                 return JSONResponse({'success': False, 'error': f'角色卡解析失败: {str(e)}'}, status_code=400)
@@ -1014,10 +1111,9 @@ async def import_character_card(
             elif character_json_encrypted_path.exists():
                 # Encrypted format requires decryption
                 try:
-                    with open(character_json_encrypted_path, 'rb') as f:
-                        encrypted_data = f.read()
-                    decrypted_data = xor_deobfuscate(encrypted_data, XOR_KEY)
-                    character_data = json.loads(decrypted_data.decode('utf-8'))
+                    character_data = await to_thread_through_cancellation(
+                        _load_obfuscated_json, character_json_encrypted_path, XOR_KEY,
+                    )
                 except (json.JSONDecodeError, UnicodeDecodeError) as e:
                     logger.warning(f"[导入角色卡] 解析加密 character.json 失败: {e}")
                     return JSONResponse({'success': False, 'error': f'角色卡解析失败: {str(e)}'}, status_code=400)
@@ -1735,124 +1831,120 @@ async def export_catgirl_with_portrait(
         temp_path = Path(temp_dir)
         zip_path = temp_path / 'character_data.zip'
 
-        # 1. Create ZIP containing character settings and models
-        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-            # Prepare character-setting JSON
-            export_data = {'档案名': name, **catgirl_data}
+        # 1. Create ZIP containing character settings and models.
+        # Built in a worker thread: compressing a large model takes seconds and
+        # would otherwise stall every other request on the shared event loop.
+        def _write_card_archive() -> None:
+            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+                # Prepare character-setting JSON
+                export_data = {'档案名': name, **catgirl_data}
 
-            # Filter runtime fields
-            def _filter_export_fields(data, keep_model_paths=False):
-                """Filter fields on export."""
-                result = {}
-                for key, value in data.items():
-                    if key in ('cursor_follow', 'physics', 'voice_id'):
-                        continue
-                    if key == '_reserved' and isinstance(value, dict):
-                        reserved_copy = copy.deepcopy(value)
-                        avatar = reserved_copy.get('avatar', {})
-                        if not keep_model_paths:
-                            for model_type in ('live2d', 'vrm', 'mmd', 'live3d'):
-                                if model_type in avatar and isinstance(avatar[model_type], dict):
-                                    avatar[model_type].pop('model_path', None)
-                        result[key] = _filter_export_fields(reserved_copy, keep_model_paths)
-                    elif isinstance(value, dict):
-                        result[key] = _filter_export_fields(value, keep_model_paths)
-                    elif isinstance(value, list):
-                        result[key] = [
-                            _filter_export_fields(item, keep_model_paths) if isinstance(item, dict) else item
-                            for item in value
-                        ]
-                    else:
-                        result[key] = value
-                return result
+                # Filter runtime fields
+                def _filter_export_fields(data, keep_model_paths=False):
+                    """Filter fields on export."""
+                    result = {}
+                    for key, value in data.items():
+                        if key in ('cursor_follow', 'physics', 'voice_id'):
+                            continue
+                        if key == '_reserved' and isinstance(value, dict):
+                            reserved_copy = copy.deepcopy(value)
+                            avatar = reserved_copy.get('avatar', {})
+                            if not keep_model_paths:
+                                for model_type in ('live2d', 'vrm', 'mmd', 'live3d'):
+                                    if model_type in avatar and isinstance(avatar[model_type], dict):
+                                        avatar[model_type].pop('model_path', None)
+                            result[key] = _filter_export_fields(reserved_copy, keep_model_paths)
+                        elif isinstance(value, dict):
+                            result[key] = _filter_export_fields(value, keep_model_paths)
+                        elif isinstance(value, list):
+                            result[key] = [
+                                _filter_export_fields(item, keep_model_paths) if isinstance(item, dict) else item
+                                for item in value
+                            ]
+                        else:
+                            result[key] = value
+                    return result
 
-            chara_json = _strip_local_character_identity(
-                _filter_export_fields(export_data, keep_model_paths=include_model)
-            )
-            zf.writestr('character.json', json.dumps(chara_json, ensure_ascii=False, indent=2))
+                chara_json = _strip_local_character_identity(
+                    _filter_export_fields(export_data, keep_model_paths=include_model)
+                )
+                zf.writestr('character.json', json.dumps(chara_json, ensure_ascii=False, indent=2))
 
-            # Add model files when requested
-            model_added = False
-            model_type = get_reserved(catgirl_data, 'avatar', 'model_type', default='live2d')
+                # Add model files when requested
+                model_added = False
+                model_type = get_reserved(catgirl_data, 'avatar', 'model_type', default='live2d')
 
-            if include_model:
-                if model_type == 'live2d':
-                    live2d_path = get_reserved(catgirl_data, 'avatar', 'live2d', 'model_path', default='')
-                    if live2d_path and live2d_path.strip():
-                        relative_path = live2d_path.strip().replace('\\', '/')
-                        for user_prefix in ('/user_live2d_local/', '/user_live2d/'):
-                            if relative_path.startswith(user_prefix):
-                                relative_path = relative_path[len(user_prefix):]
-                                break
-                        live2d_name = relative_path.split('/')[0] if '/' in relative_path else relative_path.replace('.model3.json', '')
-                        if (
-                            _is_valid_live2d_model_name(live2d_name)
-                            and not _is_bound_to_builtin_live2d(catgirl_data, live2d_name, live2d_path)
-                        ):
-                            model_dir, _ = find_model_directory(live2d_name)
+                if include_model:
+                    if model_type == 'live2d':
+                        live2d_path = get_reserved(catgirl_data, 'avatar', 'live2d', 'model_path', default='')
+                        if live2d_path and live2d_path.strip():
+                            relative_path = live2d_path.strip().replace('\\', '/')
+                            for user_prefix in ('/user_live2d_local/', '/user_live2d/'):
+                                if relative_path.startswith(user_prefix):
+                                    relative_path = relative_path[len(user_prefix):]
+                                    break
+                            live2d_name = relative_path.split('/')[0] if '/' in relative_path else relative_path.replace('.model3.json', '')
                             if (
-                                model_dir
-                                and not _is_live2d_search_root(model_dir, _config_manager)
-                                and os.path.exists(model_dir)
+                                _is_valid_live2d_model_name(live2d_name)
+                                and not _is_bound_to_builtin_live2d(catgirl_data, live2d_name, live2d_path)
                             ):
-                                if is_user_imported_model(model_dir, _config_manager):
-                                    model_files_added = 0
-                                    for root, _dirs, files in os.walk(model_dir):
-                                        for file in files:
-                                            file_path = Path(root) / file
-                                            arc_name = f"model/{live2d_name}/{file_path.relative_to(model_dir)}"
-                                            zf.write(file_path, arc_name)
-                                            model_files_added += 1
-                                    logger.info(f'已添加模型 {live2d_name} 的 {model_files_added} 个文件到压缩包')
+                                model_dir, _ = find_model_directory(live2d_name)
+                                if (
+                                    model_dir
+                                    and not _is_live2d_search_root(model_dir, _config_manager)
+                                    and os.path.exists(model_dir)
+                                ):
+                                    if is_user_imported_model(model_dir, _config_manager):
+                                        model_files_added = 0
+                                        for root, _dirs, files in os.walk(model_dir):
+                                            for file in files:
+                                                file_path = Path(root) / file
+                                                arc_name = f"model/{live2d_name}/{file_path.relative_to(model_dir)}"
+                                                zf.write(file_path, arc_name)
+                                                model_files_added += 1
+                                        logger.info(f'已添加模型 {live2d_name} 的 {model_files_added} 个文件到压缩包')
+                                        model_added = True
+
+                    elif model_type in ('vrm', 'live3d'):
+                        vrm_path = get_reserved(catgirl_data, 'avatar', 'vrm', 'model_path', default='')
+                        mmd_path = get_reserved(catgirl_data, 'avatar', 'mmd', 'model_path', default='')
+
+                        if mmd_path and mmd_path.strip():
+                            mmd_path = mmd_path.replace('\\', '/')
+                            if mmd_path.startswith('/user_mmd/'):
+                                model_file_name = mmd_path.replace('/user_mmd/', '')
+                                model_full_path = _config_manager.mmd_dir / model_file_name
+                                if model_full_path and model_full_path.exists():
+                                    if _add_mmd_model_to_card_zip(zf, model_full_path, _config_manager.mmd_dir):
+                                        model_added = True
+
+                        elif vrm_path and vrm_path.strip():
+                            vrm_path = vrm_path.replace('\\', '/')
+                            if vrm_path.startswith('/user_vrm/'):
+                                model_file_name = vrm_path.replace('/user_vrm/', '')
+                                model_full_path = _config_manager.vrm_dir / model_file_name
+                                if model_full_path and model_full_path.exists():
+                                    arc_name = f"model/{model_full_path.name}"
+                                    zf.write(model_full_path, arc_name)
+                                    logger.info(f'已添加VRM模型到压缩包: {model_full_path.name}')
                                     model_added = True
 
-                elif model_type in ('vrm', 'live3d'):
-                    vrm_path = get_reserved(catgirl_data, 'avatar', 'vrm', 'model_path', default='')
-                    mmd_path = get_reserved(catgirl_data, 'avatar', 'mmd', 'model_path', default='')
+                    elif model_type == 'pngtuber':
+                        if _add_pngtuber_assets_to_character_zip(zf, catgirl_data, _config_manager):
+                            model_added = True
 
-                    if mmd_path and mmd_path.strip():
-                        mmd_path = mmd_path.replace('\\', '/')
-                        if mmd_path.startswith('/user_mmd/'):
-                            model_file_name = mmd_path.replace('/user_mmd/', '')
-                            model_full_path = _config_manager.mmd_dir / model_file_name
-                            if model_full_path and model_full_path.exists():
-                                model_parent_dir = model_full_path.parent
-                                model_folder_name = model_parent_dir.name
-                                model_files_added = 0
-                                for root, _dirs, files in os.walk(model_parent_dir):
-                                    for file in files:
-                                        file_path = Path(root) / file
-                                        arc_name = f"model/{model_folder_name}/{file_path.relative_to(model_parent_dir)}"
-                                        zf.write(file_path, arc_name)
-                                        model_files_added += 1
-                                logger.info(f'已添加MMD模型文件夹 {model_folder_name} 的 {model_files_added} 个文件到压缩包')
-                                model_added = True
+                # Add metadata file
+                metadata = {
+                    'version': '1.0',
+                    'export_time': datetime.now().isoformat(),
+                    'character_name': name,
+                    'model_included': model_added,
+                    'model_type': model_type,
+                    'has_portrait': True
+                }
+                zf.writestr('metadata.json', json.dumps(metadata, ensure_ascii=False, indent=2))
 
-                    elif vrm_path and vrm_path.strip():
-                        vrm_path = vrm_path.replace('\\', '/')
-                        if vrm_path.startswith('/user_vrm/'):
-                            model_file_name = vrm_path.replace('/user_vrm/', '')
-                            model_full_path = _config_manager.vrm_dir / model_file_name
-                            if model_full_path and model_full_path.exists():
-                                arc_name = f"model/{model_full_path.name}"
-                                zf.write(model_full_path, arc_name)
-                                logger.info(f'已添加VRM模型到压缩包: {model_full_path.name}')
-                                model_added = True
-
-                elif model_type == 'pngtuber':
-                    if _add_pngtuber_assets_to_character_zip(zf, catgirl_data, _config_manager):
-                        model_added = True
-
-            # Add metadata file
-            metadata = {
-                'version': '1.0',
-                'export_time': datetime.now().isoformat(),
-                'character_name': name,
-                'model_included': model_added,
-                'model_type': model_type,
-                'has_portrait': True
-            }
-            zf.writestr('metadata.json', json.dumps(metadata, ensure_ascii=False, indent=2))
+        await to_thread_through_cancellation(_write_card_archive)
 
         # 2. Read portrait artwork with size limits and validation
         MAX_PORTRAIT_SIZE = 50 * 1024 * 1024  # 50 MB
@@ -1912,7 +2004,7 @@ async def export_catgirl_with_portrait(
                 portrait_img.close()
 
         try:
-            await asyncio.to_thread(_render_card_png, portrait_data, name, png_path)
+            await to_thread_through_cancellation(_render_card_png, portrait_data, name, png_path)
         except _InvalidPortraitError as e:
             logger.warning(f"[导出角色卡] 图片验证失败: {e}")
             return JSONResponse({'success': False, 'error': f'无效的图片文件: {str(e)}'}, status_code=400)
@@ -1921,10 +2013,7 @@ async def export_catgirl_with_portrait(
         with open(png_path, 'rb') as f:
             png_data = f.read()
 
-        with open(zip_path, 'rb') as f:
-            zip_data = f.read()
-
-        combined_data = _embed_zip_in_png_chunk(png_data, zip_data)
+        combined_data = await to_thread_through_cancellation(_embed_zip_file_in_png, png_data, zip_path)
 
         # 7. Return the image file
         safe_name = "".join(c for c in name if c.isalnum() or c in (' ', '-', '_', '·', '•') or '\u4e00' <= c <= '\u9fff').strip()

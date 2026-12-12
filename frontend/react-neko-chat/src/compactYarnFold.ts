@@ -7,6 +7,9 @@
 // 整段只由一个进度数 m 决定（0 = 条，1 = 小球），画面上每样东西都是 m 的函数，所以中途再点就是 m 掉头往回走。
 // 每帧直接写 DOM（不经 React 渲染）：玻璃的形状靠 clip-path 裁它的几层底（::before、::after、折光图），
 // 描边画在一层 SVG 上，线、圈、球的转动和大小都是 transform —— 都不引起重排。
+// 开始收（或从小球放线）时量一次外框，之后每帧照这份快照画；快照在的时候外框的盒子钉在量到的样子（见 ensureSnapshot），
+// 条这时候该变高变矮（她的全文收回、抽屉收起）也不跟着变，不然线和玻璃跟不上球。收到头、或者收到一半掉头时，
+// 玻璃已经收进一行以内，这时把快照和钉子换到条眼下的样子（见 resnap）；放回到头才把钉子拔掉。
 // 线头的形状和网页上收起后的小球、桌面壳读的序列帧是同一条曲线：static/app/app-react-chat-window/yarn-ball.js（window.NekoYarnBall）。
 
 type Point = [number, number];
@@ -399,6 +402,9 @@ export class CompactYarnFold {
     if (!this.snap || (!this.dir && this.m === 0)) this.ensureSnapshot(false);
     if (target === 1) this.setContentHidden(true);
     else if (this.m >= 1) this.sq.v -= 3.2;            // 展开前球先轻轻弹一下
+    // 往小球收到一半掉头：点球那一下该收的（她的全文、工具抽屉）已经收了，条放回来就是那以后的样子，
+    // 不先长回点球前那么高再缩回去。还在「先收成一行」那一段里就掉头的，原样放回去，钉子拔掉后外框自己走过去
+    if (target === 0 && this.dir > 0 && this.snap && this.m >= this.snap.a) this.resnap();
     // 球还在滚回条里的路上就掉头：从眼下的位置接着连续地滚回条里那颗的位置。往小球收就在收到头时到，
     // 宿主按条里那颗球摆小球，交接时不跳；往条放就按原来的节奏，再放三成到
     if (this.travelSeg && this.dir && (target ? 1 : -1) !== this.dir) {
@@ -422,6 +428,10 @@ export class CompactYarnFold {
     const { shell, frame, ball, orb } = els;
     // 量之前把上一段留下的变量清掉，量到的是条本来的样子
     this.clear({ keepRolling: options?.keepRolling });
+    // 外框这一刻实际多高、往下伸多少（上一次变高变矮的过渡可能还没走完，取的是走到一半的数）
+    const shellStyle = getComputedStyle(shell);
+    const pinFrameH = shellStyle.getPropertyValue('--compact-frame-h').trim();
+    const pinDown = shellStyle.getPropertyValue('--compact-down').trim();
     const fr = frame.getBoundingClientRect();
     const br = ball.getBoundingClientRect();
     const or = orb?.getBoundingClientRect();
@@ -477,7 +487,29 @@ export class CompactYarnFold {
       endOff,
       endLen: desktop ? 0 : 1,
     };
+    // 从这一刻到 clear()：外框的盒子归这里管，钉在刚量到的数上（styles.css 的 data-compact-yarn-pinned）。
+    // 快照里的 frameH、rowC、under 都是相对这个盒子量的，之后每一帧照着它画；这期间 App.tsx 写上来的新几何
+    // （她的全文收回、抽屉收起、行数变了）不改外框，等钉子换位置（resnap）或者拔掉时才生效。
+    // 不钉的话外框中途变矮、上沿下移，同一段位移就被算了两遍：线和玻璃掉到球下面。
+    if (pinFrameH && pinDown) {
+      shell.style.setProperty('--compact-fold-frame-h', pinFrameH);
+      shell.style.setProperty('--compact-fold-down', pinDown);
+      shell.setAttribute('data-compact-yarn-pinned', '');
+    }
     if (fromBall) this.ang.t = spec?.pose.hang.angle ?? 52;
+  }
+
+  /** 收放途中把快照连同外框的钉子换到条眼下的样子，画面不动。只在玻璃已经收进一行以内时用：这时球、线、圈
+   *  都只跟文字那一行有关，那一行不随外框的高矮挪位置。收放期间外框的几何不走过渡（styles.css），拔掉旧钉子的
+   *  那一下量到的就是 App.tsx 眼下的数。 */
+  private resnap() {
+    const old = this.snap;
+    if (!old) return;
+    const u = seg(this.m, old.a, 1);
+    this.ensureSnapshot(false, { keepRolling: true });
+    // 多行的条比一行的多一段「先收成一行」，时长和分段都不一样：进度按「一行 → 线 → 球」那一段对上
+    if (this.snap) this.m = u >= 1 ? 1 : this.snap.a + u * (1 - this.snap.a);
+    this.render(performance.now());
   }
 
   private wake() {
@@ -563,6 +595,10 @@ export class CompactYarnFold {
   private done(target: 0 | 1) {
     this.dir = 0;
     if (target === 1) {
+      // 交给宿主之前把快照和钉子换到条眼下的样子（只剩一颗球，看不出来）：桌面壳在交接这一刻量聊天条的位置和大小，
+      // 量到的得是条再放回来时的样子，不是点球前她的全文还展开着、抽屉还开着的样子；
+      // 宿主没接、条留在小球的样子时，之后放线也照这份快照放
+      this.resnap();
       // 宿主接了就把聊天窗换成小球（这一层随即卸掉或进入交接等待）；没接时条留在静态小球的样子，点它照样展开。
       // 这里把 phase 切回 idle（移除 data-compact-yarn-phase 解除几何冻结），但保留 data-compact-yarn-rolling，
       // 让 styles.css 继续隐藏外框并按 --compact-fold-clip 裁剪玻璃背景，避免退化为空白聊天条。
@@ -589,8 +625,11 @@ export class CompactYarnFold {
     if (!els) return;
     const { shell, icon, under, tail } = els;
     ['--compact-fold-clip', '--compact-fold-glass-a', '--compact-fold-orb-a', '--compact-fold-orb-t', '--compact-fold-plus-a',
-      '--compact-fold-plus-t', '--compact-fold-ostar-a', '--compact-fold-ostar-s', '--compact-fold-sheen-a', '--compact-fold-sheen-x']
+      '--compact-fold-plus-t', '--compact-fold-ostar-a', '--compact-fold-ostar-s', '--compact-fold-sheen-a', '--compact-fold-sheen-x',
+      '--compact-fold-frame-h', '--compact-fold-down']
       .forEach((p) => shell.style.removeProperty(p));
+    // 外框的钉子和快照同生同灭（重新量之前也先拔掉，量到的是条眼下真实的盒子）
+    shell.removeAttribute('data-compact-yarn-pinned');
     if (!options?.keepRolling) {
       shell.removeAttribute('data-compact-yarn-rolling');
       shell.removeAttribute('data-compact-yarn-handoff');
