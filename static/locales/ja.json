@@ -1731,6 +1731,7 @@
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
+            "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni",
             "gptsovits": "GPT-SoVITS"
         },
@@ -1821,6 +1822,7 @@
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
+            "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni"
         },
         "freeVersionNoApiKey": "無料版はAPIキー不要です",
