@@ -40,6 +40,7 @@
     let noteGenerating = false;
     let clusterLabeling = false;
     let relatedCheckContext = null;
+    let relatedRequestId = 0;
     let snapshotsList = [];
     let snapshotsLoading = false;
     let snapshotsRequestId = 0;
@@ -771,6 +772,8 @@
     async function checkRelatedMemoriesAfterMutation(kind, entryId, text, expectedChar, scopeMeta, anchor) {
         const targetChar = expectedChar || activeCharacter;
         if (!targetChar || targetChar !== activeCharacter || !text) return;
+        // 先改的那一条回来得晚，不盖掉后改的那一条已经列出来的
+        const reqId = ++relatedRequestId;
         const scope = scopeMeta || {};
         try {
             const resp = await postJsonWithCsrf(
@@ -786,7 +789,7 @@
                 }
             );
             const data = await resp.json();
-            if (targetChar !== activeCharacter) return;
+            if (targetChar !== activeCharacter || reqId !== relatedRequestId) return;
             if (resp.ok && data && data.success && Array.isArray(data.related) && data.related.length > 0) {
                 relatedCheckContext = {
                     sourceText: text,
@@ -2403,22 +2406,25 @@
     // 成了：重取回来的那一次重画里这一件记成答过（见 settleAskAnswer），下一件换上来。没成：放开按钮。
     async function answerAsk(item, action, url, payload, successToast) {
         if (askState.answering) return false;
-        const mine = { key: item.key, action: action, accepted: false };
+        const mine = { key: item.key, action: action, accepted: false, returned: false };
         askState.answering = mine;
         paintProfile();
         const ok = await postMutation(url, payload, successToast, function () { mine.accepted = true; });
-        if (askState.answering === mine) {
-            askState.answering = null;
-            paintProfile();
-        }
+        mine.returned = true;
+        // 写入成了、清单却没取回来（停在出错那一页）：先记着，按「重试」取到以后再算进去
+        if (askState.answering === mine && !(mine.accepted && overviewError)) paintProfile();
         return ok;
     }
 
-    // 正在提交的那一件自己的写入成了，才算答过，进度上多一枚猫爪。
-    // 别处的写入也会引来重画（清单里改了一条、边窗里撤回了一次），那不是它的结果。
-    function settleAskAnswer() {
-        if (!askState.answering || !askState.answering.accepted) return;
+    // 正在提交的那一件自己的写入成了、也已经不在队里了，才算答过，进度上多一枚猫爪。
+    // 在那以前引来的重画（窗口变窄、别处的写入）什么都不改：它还在台上，按钮照旧点不动。没成：走完了就放开按钮。
+    function settleAskAnswer(queue) {
+        const mine = askState.answering;
+        if (!mine) return;
+        const gone = !queue.some(function (item) { return item.key === mine.key; });
+        if (!mine.returned && !(mine.accepted && gone)) return;
         askState.answering = null;
+        if (!mine.accepted) return;
         askState.done += 1;
         askState.editingKey = '';
         askState.forgettingKey = '';
@@ -2796,9 +2802,9 @@
         const pinned = live.filter(function (m) { return m.user_pinned; });
         const picks = pinned.concat(live.filter(function (m) { return !m.user_pinned && Number(m.strength || 1) >= 3; }))
             .slice(0, KEEPSAKE_ROWS);
-        // 「看全部」去的是清单里的一类（第一个有东西的），写的就是那一类的条数
+        // 「看全部」去的是清单里的一类（这几条里第一条住的那一类），写的就是那一类的条数
         const seeAllKey = ['about_you', 'relationship', 'growth'].find(function (key) {
-            return ((memories.groups || {})[key] || []).length;
+            return ((memories.groups || {})[key] || []).indexOf(picks[0]) >= 0;
         }) || 'about_you';
         const seeAllCount = ((memories.groups || {})[seeAllKey] || []).length;
         const cleared = askState.done > 0;
@@ -2913,13 +2919,14 @@
     }
 
     // 同一时间只让一个写入在路上：连着点第二下不再发一次。
+    // work 拿到一个 held()：锁还在不在它手里。中间换过角色就不在了（换走又换回来也一样），那时页面上的事不归它管。
     async function runEntryWrite(work) {
         if (listState.busy) return false;
         // 锁认得是谁上的：换了角色锁会被清掉，上一位没走完的那次写入回来时，不能把新角色正拿着的锁放开
         const mine = {};
         listState.busy = mine;
         try {
-            return await work();
+            return await work(function () { return listState.busy === mine; });
         } finally {
             if (listState.busy === mine) listState.busy = null;
         }
@@ -2935,7 +2942,7 @@
 
     function saveEntryEdit(item, nextText, anchor) {
         if (!nextText) return Promise.resolve(false);
-        return runEntryWrite(async function () {
+        return runEntryWrite(async function (held) {
             const targetChar = activeCharacter;
             let ok = false;
             if (item.kind === 'persona') {
@@ -2959,7 +2966,7 @@
                     text: nextText,
                 }, tr('memory.savedToast', '已保存修改'));
             }
-            if (ok && targetChar === activeCharacter) {
+            if (ok && held()) {
                 if (listState.openKey === entryKeyOf(item)) listState.mode = '';
                 paintProfile();
                 checkRelatedMemoriesAfterMutation(item.kind, item.id, item.text || nextText, targetChar, entryScope(item), anchor);
@@ -2969,7 +2976,7 @@
     }
 
     function forgetEntry(item, anchor) {
-        return runEntryWrite(async function () {
+        return runEntryWrite(async function (held) {
             const targetChar = activeCharacter;
             let ok = false;
             if (item.kind === 'persona') {
@@ -2990,7 +2997,7 @@
                     fact_id: item.id,
                 }, tr('memory.forgottenToast', '已遗忘该条记忆'));
             }
-            if (targetChar !== activeCharacter) return ok;
+            if (!held()) return ok;
             if (listState.openKey === entryKeyOf(item)) {
                 listState.mode = '';
                 if (ok) listState.openKey = '';
@@ -3467,10 +3474,12 @@
     // ``reveal`` brings the results into view: the search came from elsewhere on the page.
     async function runSearch(query, reveal) {
         const targetChar = activeCharacter;
-        searchQuery = (query || '').trim();
+        const words = (query || '').trim();
+        // 同一个词再查一次是刷新（改完一条以后整份数据重取）：结果回来以前照旧摆着，展开的那一行、改到一半的字都留着
+        const refresh = !reveal && Boolean(words) && words === searchQuery && Array.isArray(searchResults);
+        searchQuery = words;
         const reqId = ++searchRequestId;
-        searchPending = Boolean(searchQuery && targetChar);
-        searchResults = null;
+        searchPending = Boolean(searchQuery && targetChar) && !refresh;
         searchError = '';
         if (reveal) {
             // 带着词从别处过来：停在清单上，搜索框填上这个词并拿到焦点。
@@ -3481,10 +3490,13 @@
             profileSearchOpen = true;
             profileSearchReveal = true;
         }
-        listState.openKey = '';
-        listState.mode = '';
+        if (!refresh) {
+            searchResults = null;
+            listState.openKey = '';
+            listState.mode = '';
+        }
         paintProfile();
-        if (!searchPending) return;
+        if (!searchQuery || !targetChar) return;
         try {
             const resp = await postJsonWithCsrf(
                 '/api/memory/search/' + encodeURIComponent(targetChar),
@@ -3501,6 +3513,7 @@
             if (targetChar !== activeCharacter || reqId !== searchRequestId) return;
             searchError = (err && err.message) || tr('memory.searchFailed', '搜索失败');
         }
+        if (searchError) searchResults = null;
         searchPending = false;
         paintProfile();
     }
@@ -3770,7 +3783,7 @@
                 type: 'button',
                 className: 'nk-iconbtn nk-iconbtn--sm profile-health-fold',
                 'aria-expanded': open ? 'true' : 'false',
-                'aria-controls': 'memory-health-body',
+                'aria-controls': 'memory-health-card',
                 'aria-label': foldLabel,
                 title: foldLabel,
                 'data-profile-focus': 'health-fold',
@@ -4286,8 +4299,8 @@
             renderActiveToastIntoHost();
         }
         const memories = overviewData.memories;
-        settleAskAnswer();
         const queue = askQueue(memories);
+        settleAskAnswer(queue);
         if (!queue.length) {
             askState.editingKey = '';
             askState.forgettingKey = '';
@@ -4332,7 +4345,11 @@
     // 这一页签自己要听的几件事。要排在 init 里换角色的那个监听前面：它重画之前这里先把记着的东西清掉。
     function initProfileTab() {
         healthCardFolded = readHealthCardFolded();
-        window.addEventListener('neko:memory-character-selected', resetProfileState);
+        window.addEventListener('neko:memory-character-selected', function (event) {
+            // 再选一次同一位是刷新：答到第几件、跳过的顺序、看着哪一类都留着
+            const name = event && event.detail && event.detail.catName ? String(event.detail.catName) : '';
+            if (name !== activeCharacter) resetProfileState();
+        });
         // 从别的页签切进来（点页签、印记那一页的「去看看」）：停在目录第一项。
         window.addEventListener('neko:memory-tab-changed', function (event) {
             const detail = (event && event.detail) || {};
@@ -4755,18 +4772,19 @@
                 letterReading.at = 0;
                 letterReading.section = '';
                 mapReadingAt = 0;
+                relatedCheckContext = null;
+                relatedRequestId += 1;
+                searchRequestId += 1;
+                searchQuery = '';
+                searchResults = null;
+                searchPending = false;
+                searchError = '';
             }
             activeCharacter = catName;
             overviewData = null;
             starMapData = null;
             starMapFailed = false;
             snapshotsList = [];
-            relatedCheckContext = null;
-            searchRequestId += 1;
-            searchQuery = '';
-            searchResults = null;
-            searchPending = false;
-            searchError = '';
             dagData = null;
             dagExpanded = false;
             dagLoading = false;

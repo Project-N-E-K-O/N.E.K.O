@@ -9503,6 +9503,8 @@ def _install_profile_writes(page: Page, overview: dict, calls: list, hold: dict 
                 for entry in groups[key]:
                     if entry["id"] == body.get("entry_id"):
                         entry["text"] = body.get("expected_text")
+        elif endpoint == "directive/add":
+            memories["directives"].append({"term": body.get("term")})
         elif endpoint == "persona/flags":
             for key in ("about_you", "relationship", "growth"):
                 for entry in groups[key]:
@@ -10117,15 +10119,22 @@ def test_memory_browser_profile_writes_keep_to_themselves(
     row.get_by_role("button", name="最近别提").click()
     _wait_until_parked(mock_page, hold, 2)
     assert [body["character_name"] for _endpoint, body in calls] == ["测试猫娘", "备用猫娘"]
-    with mock_page.expect_response("**/api/memory/persona/flags"):
-        hold["parked"].pop(0)()
-    mock_page.wait_for_timeout(150)
+    mock_page.evaluate(
+        """() => {
+            window.editedRoles = [];
+            const ears = new BroadcastChannel('neko_page_channel');
+            ears.onmessage = event => { if (event.data.action === 'memory_edited') window.editedRoles.push(event.data.catgirl_name); };
+        }"""
+    )
+    hold["parked"].pop(0)()
+    # the page says that the first role's write is through, in the same breath as it lets go of its lock
+    mock_page.wait_for_function("() => window.editedRoles.includes('测试猫娘')")
     row.get_by_role("button", name="最近别提").click()
-    mock_page.wait_for_timeout(150)
-    assert len(calls) == 2
     hold["on"] = False
     hold["parked"].pop(0)()
     expect(row.get_by_role("button", name="恢复提及")).to_be_visible()
+    # the click in between was turned away: it would have been a third write, and have turned the flag back
+    assert [(body["character_name"], body.get("suppress")) for _endpoint, body in calls] == [("测试猫娘", None), ("备用猫娘", True)]
 
 
 @pytest.mark.frontend
@@ -10180,13 +10189,19 @@ def test_memory_browser_profile_late_results_do_not_reach_into_what_came_after(
     add.click()
     _wait_until_parked(mock_page, hold)
     field.fill("工作压力")
-    with mock_page.expect_response("**/api/memory/overview/**"):
-        hold["parked"].pop()()
-    mock_page.wait_for_timeout(200)
-    expect(field).to_have_value("工作压力")
     hold["on"] = False
-    add.click()
+    hold["parked"].pop()()
+    topics = mock_page.locator(f"{PROFILE} .profile-topics-term")
+    expect(topics).to_have_text(["相亲话题"])
+    # a click is turned away while the first write is still letting go of its lock: click until one goes through
+    for _ in range(50):
+        add.click()
+        if field.input_value() == "" or len(calls) > 2:
+            break
+        mock_page.wait_for_timeout(50)
+    expect(topics).to_have_text(["相亲话题", "工作压力"])
     expect(field).to_have_value("")
+    memories["directives"].clear()
 
     # The last muted memory is forgotten: its related ones are still listed, until they are dismissed.
     quiet = _expand_profile_row(mock_page, "论文被拒过一次")
@@ -10221,6 +10236,173 @@ def test_memory_browser_profile_late_results_do_not_reach_into_what_came_after(
     mock_page.keyboard.press("Enter")
     expect(row.locator(".profile-row-text")).to_have_text("最近改喝热可可")
     expect(row.locator(".profile-row")).to_be_focused()
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_answer_is_counted_once_when_it_has_left_the_queue(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Accepted but not reloaded yet, the answered thing is still on the stage and locked; a reload that fails loses nothing."""
+    overview = _profile_overview(corrections=0, reflections=2, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    reload = {"mode": "serve", "parked": []}
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls)
+
+    def serve_overview(route):
+        if reload["mode"] == "hold":
+            reload["parked"].append(route)
+        elif reload["mode"] == "fail":
+            route.fulfill(status=503, json={"success": False, "error": "暂时取不到"})
+        else:
+            route.fulfill(json=overview)
+
+    mock_page.route("**/api/memory/overview/**", serve_overview)
+    mock_page.set_viewport_size({"width": 1240, "height": 800})
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    yes = _ask_actions(mock_page).get_by_role("button", name="确实如此")
+    edit = _ask_actions(mock_page).get_by_role("button", name="不太对，改一下")
+    expect(_ask_progress(mock_page)).to_have_text("第 1 件，共 2 件", timeout=10_000)
+
+    # Repainted between the write and the reload (the window got narrow): nothing is counted, nothing can be sent again.
+    reload["mode"] = "hold"
+    yes.click()
+    _wait_until_parked(mock_page, reload)
+    mock_page.set_viewport_size({"width": 900, "height": 800})
+    expect(mock_page.locator(f"{PROFILE} .profile-health-chip")).to_be_visible()
+    expect(_ask_progress(mock_page)).to_have_text("第 1 件，共 2 件")
+    expect(edit).to_be_disabled()
+    reload["mode"] = "serve"
+    reload["parked"].pop().fulfill(json=overview)
+    expect(_ask_progress(mock_page)).to_have_text("第 2 件，共 2 件")
+    expect(edit).to_be_enabled()
+
+    # The write goes through, the reload fails: "retry" brings the page back with the answer counted.
+    reload["mode"] = "fail"
+    yes.click()
+    retry = mock_page.locator(PROFILE).get_by_role("button", name="重试")
+    expect(retry).to_be_visible()
+    reload["mode"] = "serve"
+    retry.click()
+    expect(mock_page.locator("#memory-attention-title")).to_have_text("2 件都确认好了")
+    assert [endpoint for endpoint, _body in calls] == ["reflection/review"] * 2
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_refresh_is_not_a_new_start(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The same role picked again, or the same words searched again after a write, leave everything where it was."""
+    overview = _profile_overview(corrections=0, reflections=3, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls)
+    mock_page.route("**/api/memory/search/**", lambda route: route.fulfill(json={
+        "success": True, "results": [dict(overview["memories"]["groups"]["about_you"][0])],
+    }))
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    title = mock_page.locator(f"{PROFILE} .profile-ask-text").first
+    expect(title).to_contain_text("猜想 0", timeout=10_000)
+    _ask_actions(mock_page).get_by_role("button", name="确实如此").click()
+    expect(title).to_contain_text("猜想 1")
+    mock_page.locator(PROFILE).get_by_role("button", name="先跳过这一件").click()
+    expect(title).to_contain_text("猜想 2")
+
+    _open_role_list(mock_page)
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        mock_page.locator("#memory-file-list .cat-btn", has_text="测试猫娘").click()
+    expect(_ask_progress(mock_page)).to_have_text("第 2 件，共 3 件")
+    expect(title).to_contain_text("猜想 2")
+
+    # A found memory is unpinned: the search runs again, its row stays open.
+    _open_profile_list(mock_page, "about_you")
+    search = mock_page.locator("#memory-search-input")
+    search.fill("燕麦")
+    search.press("Enter")
+    row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    with mock_page.expect_response("**/api/memory/search/**"):
+        row.get_by_role("button", name="取消牢记").click()
+    expect(row.get_by_role("button", name="牢记", exact=True)).to_be_visible()
+    expect(row).to_have_class(re.compile(r"\bis-current\b"))
+
+    # The save is refused because the memory has changed meanwhile: the words typed are still there to be sent again.
+    mock_page.route("**/api/memory/persona/edit", lambda route: route.fulfill(status=409, json={"success": False, "error": "这条刚在别处改过"}))
+    row.get_by_role("button", name="修改", exact=True).click()
+    row.locator("textarea").fill("还没保存的新写法")
+    with mock_page.expect_response("**/api/memory/search/**"):
+        row.get_by_role("button", name="保存", exact=True).click()
+    expect(mock_page.locator(f"{PROFILE} .memory-profile-toast")).to_contain_text("这条刚在别处改过")
+    mock_page.wait_for_load_state("networkidle")
+    expect(row.locator("textarea")).to_have_value("还没保存的新写法")
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_older_requests_give_way(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Related memories of an earlier edit do not replace those of a later one; a save from before a role switch does not close a new edit."""
+    overview = _profile_overview(corrections=0, reflections=0, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    hold: dict = {"on": False}
+    asked: list = []
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, overview_data=overview,
+        recent_files=["recent_测试猫娘.json", "recent_备用猫娘.json"], current_catgirl="测试猫娘",
+    )
+    _install_profile_writes(mock_page, overview, calls, hold)
+    mock_page.route("**/api/memory/related/**", lambda route: asked.append(route))
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear", timeout=10_000)
+
+    def edit(key: str, text: str, new_text: str):
+        _open_profile_list(mock_page, key)
+        row = _expand_profile_row(mock_page, text)
+        row.get_by_role("button", name="修改", exact=True).click()
+        row.locator("textarea").fill(new_text)
+        row.get_by_role("button", name="保存", exact=True).click()
+        return row
+
+    def answer(route, text: str) -> None:
+        route.fulfill(json={"success": True, "related": [{"kind": "fact", "id": f"fact_{text}", "entity": "master", "text": text}]})
+
+    def wait_asked(count: int) -> None:
+        for _ in range(100):
+            if len(asked) >= count:
+                return
+            mock_page.wait_for_timeout(20)
+        pytest.fail(f"{count} related queries expected, got {len(asked)}")
+
+    edit("about_you", "最近改喝燕麦拿铁", "最近改喝热可可")
+    wait_asked(1)
+    edit("relationship", "约定每周五晚上一起看电影", "约定每周六晚上一起看电影")
+    wait_asked(2)
+    banner = mock_page.locator("#memory-related-check-banner")
+    answer(asked[1], "后改的那一条带出来的")
+    expect(banner).to_contain_text("后改的那一条带出来的")
+    with mock_page.expect_response("**/api/memory/related/**"):
+        answer(asked[0], "先改的那一条带出来的")
+    mock_page.evaluate("() => new Promise(done => setTimeout(done, 50))")
+    expect(banner).to_contain_text("后改的那一条带出来的")
+
+    # Saved, then away to another role and back, and the same row opened for another edit: the old save leaves it alone.
+    hold["on"] = True
+    edit("about_you", "最近改喝热可可", "第一次的写法")
+    _wait_until_parked(mock_page, hold)
+    for role in ("备用猫娘", "测试猫娘"):
+        _open_role_list(mock_page)
+        mock_page.locator("#memory-file-list .cat-btn", has_text=role).click()
+        expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text(role)
+        expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear", timeout=10_000)
+    _open_profile_list(mock_page, "about_you")
+    row = _expand_profile_row(mock_page, "最近改喝热可可")
+    row.get_by_role("button", name="修改", exact=True).click()
+    row.locator("textarea").fill("第二次还没写完")
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        hold["parked"].pop()()
+    # give the old save the time to finish its last steps, which follow the reload
+    mock_page.wait_for_load_state("networkidle")
+    mock_page.evaluate("() => new Promise(done => setTimeout(done, 200))")
+    expect(row.locator("textarea")).to_have_value("第二次还没写完")
 
 
 @pytest.mark.frontend
