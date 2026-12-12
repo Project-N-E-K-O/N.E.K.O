@@ -565,7 +565,7 @@ class _KnowledgePacksMixin:
             try:
                 # An empty schema-v1 pack is invalid. Removing its last source
                 # uses the existing pack-removal ordering and keeps revisions.
-                await self._remove(pack_id, None, decide, retain_sources=True, arrived_at=arrived_at)
+                removal = await self._remove(pack_id, None, decide, retain_sources=True, arrived_at=arrived_at)
                 break
             except _svc._SelectionChanged:
                 continue  # Another document became active; remove only this one.
@@ -576,7 +576,9 @@ class _KnowledgePacksMixin:
         self._remember_job(job)
         with contextlib.suppress(OSError):
             await self._persist_job(job)
-        return {"ok": True, **job.to_json()}
+        # The import job describes completion. Main also needs the removal
+        # signal to revoke this pack even while other packs remain available.
+        return {"ok": True, **job.to_json(), "removed_entries": removal["removed_entries"]}
 
     async def restore_source(
         self, pack_id: str, doc_id: str, version: int, *, enabled_confirmed: bool = False,

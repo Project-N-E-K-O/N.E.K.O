@@ -59,6 +59,8 @@ async def test_sources_share_existing_pack_search_and_retain_all_versions(tmp_pa
         assert len(list((tmp_path / "sources").rglob("original"))) == 2
         removed = await service.remove_source(pack["pack_id"], value["doc_id"])
         assert removed["state"] == "active"
+        assert removed["ok"] and removed["pack_id"] == pack["pack_id"]
+        assert removed["removed_entries"] > 0 and removed["job_id"]
         retained = (await service.list_packs())[0]
         assert retained["retained"] is True and retained["enabled"] is False and retained["sources_managed"] is True
         source = (await service.list_sources(pack["pack_id"]))["sources"][0]
@@ -160,6 +162,7 @@ async def test_last_source_removal_that_finds_a_committed_append_removes_only_th
 
         service._remove = append_lands_first
         result = await service.remove_source(pack_id, first["doc_id"])
+        assert "removed_entries" not in result
         assert (await _finished(service, result))["state"] == "active"
         sources = {row["name"]: row for row in (await service.list_sources(pack_id))["sources"]}
         assert sources["a.txt"]["removed"] is True and sources["b.txt"]["removed"] is False
