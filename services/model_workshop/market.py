@@ -14,19 +14,27 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from utils.config_manager import get_reserved
 
 from .bundle import BundleLimits
 from .paths import WorkshopError, identity, read_json
 
+if TYPE_CHECKING:
+    from .steam import Install
+
+
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 REQUEST = re.compile(r"[A-Za-z0-9_-]{32}\Z")
 OPERATION = re.compile(r"[0-9a-f]{32}\Z")
 TTL = 30 * 60
+# The Market may spend 120 seconds checking the package before sending headers.
+PACKAGE_HEADER_TIMEOUT = 150
+DESCRIPTOR_TIMEOUT = 25
 MAX_LAUNCHES = 32
 MAX_OPERATIONS = 64
-ACTIVE = {"downloading", "installing", "applying"}
+ACTIVE = {"waiting_steam", "waiting_subscription", "downloading", "installing", "applying"}
 _ACCOUNT_FILE = Path.home() / ".neko" / "market_auth.json"
 
 
@@ -92,6 +100,12 @@ class Launch:
     operation_id: str | None = None
     connection: Connection = field(default_factory=Connection)
 
+    steam_install: Install | None = None  # Private filesystem/session evidence, never in the public receipt.
+
+    @property
+    def steam_id(self):
+        return self.selection[1] if self.selection and self.selection[0] == "steam_workshop" else None
+
     def check(self, config, characters=None):
         """Called again inside the original role-save lock, before any mutation."""
         if self.cancel.is_set():
@@ -102,14 +116,15 @@ class Launch:
         """Cancellation ends an operation; role/edit conflicts revoke its whole pairing."""
         if self.connection.error:
             raise WorkshopError(self.connection.error)
+        # A temporarily unreadable login file must not keep a Steam selection alive past its deadline.
+        if time.monotonic() >= self.expires:
+            raise WorkshopError("model_market_expired")
         account = _account_witness()  # Unreadable is transient, never proof of logout.
         if self.connection.account is None:
             self.connection.account = account  # Bind the first login across all operations.
         elif account != self.connection.account:
             self.connection.error = "market_auth_required"
             raise WorkshopError("market_auth_required")
-        if time.monotonic() >= self.expires:
-            raise WorkshopError("model_market_expired")
         if self.operation_id != self.connection.current:
             # A stale local ready request must not revoke a newer valid operation.
             raise WorkshopError("model_market_selection_changed")
@@ -134,7 +149,9 @@ class Launch:
                 "phase": self.phase, "task_id": self.task_id,
                 "error_code": self.error, "result": self.result,
                 "operation_id": self.operation_id,
-                "model_id": self.selection[0] if self.selection else None,
+                "model_id": self.selection[0] if self.selection and not self.steam_id else None,
+                "supports_steam_workshop_selection": True, "publishedfileid": self.steam_id,
+                "source": ("steam_workshop" if self.steam_id else "neko_workshop") if self.selection else None,
                 "connection_error": self.connection.error,
                 "can_select": (self.connection.ready and not self.connection.error
                                and not self.connection.running
@@ -191,13 +208,22 @@ class Launches:
 
     def select(self, config, request_id, model_id, package_hash, size, operation_id):
         """Deduplicate a choice, then serialize new choices without deleting old receipts."""
-        row = self.get(request_id)
         if (not isinstance(operation_id, str) or not OPERATION.fullmatch(operation_id)
                 or type(model_id) is not int or not 0 < model_id < 2**63
                 or not isinstance(package_hash, str) or not HASH.fullmatch(package_hash)
                 or type(size) is not int or not 0 < size <= BundleLimits().archive_bytes):
             raise WorkshopError("model_market_invalid_selection")
-        selection = (model_id, package_hash, size)
+        return self._admit(config, request_id, (model_id, package_hash, size), operation_id)
+
+    def select_steam(self, config, request_id, publishedfileid, operation_id):
+        if (not isinstance(publishedfileid, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", publishedfileid)
+                or int(publishedfileid) >= 2**64 or not isinstance(operation_id, str) or not OPERATION.fullmatch(operation_id)):
+            raise WorkshopError("model_market_invalid_selection")
+        return self._admit(config, request_id, ("steam_workshop", publishedfileid), operation_id)
+
+    def _admit(self, config, request_id, selection, operation_id):
+        # One admission gate prevents a Steam wait and a native download racing for the same role.
+        row = self.get(request_id)
         previous = row.connection.operations.get(operation_id)
         if previous is not None:
             if previous.selection != selection:
@@ -214,8 +240,9 @@ class Launches:
                     or (other.phase == "installed" and other.expires > now and other.witness == row.witness))
                for other in self.items.values()):
             raise WorkshopError("model_market_busy")
-        if sum(item.phase in {"downloading", "installing", "applying"}
-               for item in self.items.values()) >= 2:
+        if selection[0] != "steam_workshop" and sum(
+            not item.steam_id and item.phase in ACTIVE for item in self.items.values()
+        ) >= 2:
             raise WorkshopError("model_market_busy")
         if row.operation_id is not None:
             # Each worker keeps its own object; late completion cannot overwrite its successor.
@@ -226,7 +253,8 @@ class Launches:
         row.connection.ready = False
         row.connection.operations[operation_id] = row
         self.items[request_id] = row
-        row.selection, row.phase = selection, "downloading"
+        row.selection = selection
+        row.phase = "waiting_steam" if row.steam_id else "downloading"
         return row, True
 
 

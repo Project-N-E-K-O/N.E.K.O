@@ -532,3 +532,37 @@ async def test_workshop_unsubscribe_holds_its_characters_until_the_config_is_wri
     assert result["success"] is True, result
     assert seen and all(seen)
     assert not registry.is_external_route_locked("Lan")
+
+
+@pytest.mark.asyncio
+async def test_borrowed_workshop_avatar_preserves_local_character_and_theater(tmp_path, monkeypatch):
+    binding = _binding()
+    session, store = await _seed_theater(tmp_path / "theater", binding)
+    local = {"_reserved": {"character_id": binding["character_id"], "character_origin": {"source": "local"},
+                           "avatar": {"asset_source": "steam_workshop", "asset_source_id": str(ITEM_ID)}}}
+    config = _Config(tmp_path, {"当前猫娘": "Other", "猫娘": {"Lan": local, "Other": {}}})
+    unsubscribe, steam_calls = _install_unsubscribe(monkeypatch, config, candidate="Lan")
+    monkeypatch.setattr(unsubscribe, "_release_workshop_character_handles",
+                        lambda *args: pytest.fail("a borrowed avatar must not release local role resources"))
+    result = await unsubscribe._unsubscribe_workshop_item(_DummyRequest({"item_id": str(ITEM_ID)}), asyncio.Event())
+    assert result["success"] and steam_calls == [ITEM_ID]
+    assert not result["cleanup_summary"]["cleaned_characters"]
+    assert config.characters["猫娘"]["Lan"] == local
+    assert session.is_file() and store.list_public_archives(character_id=binding["character_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch_on_recheck", [False, True])
+async def test_worn_item_blocks_unsubscribe_without_card_candidates(tmp_path, monkeypatch, switch_on_recheck):
+    local = {"_reserved": {"avatar": {"asset_source": "steam_workshop", "asset_source_id": str(ITEM_ID)}}}
+    config = _Config(tmp_path, {"当前猫娘": "Lan", "猫娘": {"Lan": local, "Other": {}}})
+    unsubscribe, calls = _install_unsubscribe(monkeypatch, config, candidate="Lan")
+    monkeypatch.setattr(unsubscribe, "_collect_character_names_by_workshop_item_id", lambda *_: [])
+    if switch_on_recheck:
+        snapshots = iter([dict(config.characters, 当前猫娘="Other"), config.characters])
+        async def load():
+            return next(snapshots)
+        monkeypatch.setattr(config, "aload_characters", load)
+    result = await unsubscribe._unsubscribe_workshop_item(_DummyRequest({"item_id": str(ITEM_ID)}), asyncio.Event())
+    assert result.status_code == 400 and json.loads(result.body)["code"] == "CURRENT_CATGIRL_IN_USE"
+    assert not calls and not config.saved

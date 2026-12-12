@@ -1872,8 +1872,10 @@ I.mod = window.appInterpage;
                 hasExplicitIdleAnimation = true;
             }
             const live2dModelName = charData?.live2d;
+            // One Workshop item can contain several models with different shared motions.
+            const workshopFilesUrl = window.Live2DManager?.workshopModelFilesUrl?.(expectedManager?._lastLoadedModelPath);
 
-            if (!live2dModelName) {
+            if (!workshopFilesUrl && !live2dModelName) {
                 console.log('[Live2D Main] 没有模型名称');
                 return;
             }
@@ -1881,7 +1883,7 @@ I.mod = window.appInterpage;
             // 3. 从 API 获取模型的动作文件列表（主页没有初始化 PreviewAll 组）
             let modelFilesData;
             try {
-                const filesResponse = await fetch('/api/live2d/model_files/' + encodeURIComponent(live2dModelName));
+                const filesResponse = await fetch(workshopFilesUrl || '/api/live2d/model_files/' + encodeURIComponent(live2dModelName));
                 modelFilesData = await filesResponse.json();
             } catch (e) {
                 console.warn('[Live2D Main] 获取模型文件列表失败:', e);

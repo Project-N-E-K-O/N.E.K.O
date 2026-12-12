@@ -482,17 +482,10 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
 
         target_item_id_str = str(item_id_int)
 
-        def _is_confirmed_workshop_character(snapshot, name: str) -> bool:
-            """
-            Determine whether character `name` in `snapshot` (a snapshot of
-            characters.json) is **explicitly bound** to the current `item_id_int`.
-            The decision only looks at character_origin.source_id /
-            avatar.asset_source_id in the config, never at the .chara.json files on disk.
+        def _is_confirmed_workshop_character(snapshot, name: str, *, include_worn_model=False) -> bool:
+            """Use role provenance for deletion. The active-role precheck may also protect a worn model.
 
-            Used to intercept the scenario where "a same-named .chara.json on disk
-            drags an innocent local character into the candidates and wrongly blocks
-            the current neko from unsubscribing": only block when the current
-            neko genuinely originates from this Workshop item.
+            A .chara.json filename is only a candidate hint: another role can have the same name.
             """
             if not isinstance(snapshot, dict):
                 return False
@@ -508,6 +501,8 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             origin_source_id = str(
                 get_reserved(payload, 'character_origin', 'source_id', default='') or ''
             ).strip()
+            # Wearing an item may block removal while active. Keep legacy avatar-only roles:
+            # without character provenance they are indistinguishable from local roles wearing the item.
             asset_source = str(
                 get_reserved(payload, 'avatar', 'asset_source', default='') or ''
             ).strip()
@@ -517,10 +512,10 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             return (
                 origin_source == 'steam_workshop' and origin_source_id == target_item_id_str
             ) or (
-                asset_source == 'steam_workshop' and asset_source_id == target_item_id_str
+                include_worn_model and asset_source == 'steam_workshop' and asset_source_id == target_item_id_str
             )
 
-        # Precheck: candidates include current neko → block unsubscribe and prompt character switch.
+        # Inspect the active role independently of the names exported by the Workshop card.
         try:
             current_characters = await config_mgr.aload_characters()
         except Exception as exc:
@@ -539,8 +534,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
         # matches (another same-name .chara.json) must not block unrelated local characters.
         if (
             current_catgirl
-            and current_catgirl in candidate_names
-            and _is_confirmed_workshop_character(current_characters, current_catgirl)
+            and _is_confirmed_workshop_character(current_characters, current_catgirl, include_worn_model=True)
         ):
             logger.warning(
                 f"取消订阅被阻止: item_id={item_id_int} 对应角色 {current_catgirl} 正是当前猫娘"
@@ -583,7 +577,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
         # Parallel budget: 2.5s per call, 3s total, matching main_server shutdown.
         # Multiple candidates reduce O(N×RT) to O(max(RT)); single candidate unchanged.
         release_warnings: list[str] = []
-        if candidate_names:
+        if confirmed_names:
             try:
                 from ..characters_router import (
                     create_derived_task_claim_token,
@@ -601,7 +595,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 }, status_code=500)
 
             release_results = await _release_workshop_character_handles(
-                candidate_names,
+                confirmed_names,
                 item_id_int,
                 release_memory_server_character,
                 create_derived_task_claim_token,
@@ -638,6 +632,46 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             "release_warnings": list(release_warnings),
         }
 
+        characters_mut = await config_mgr.aload_characters()
+        # Even with no character deletion candidates, the current role may wear this item.
+        # An unreadable role map cannot establish that its files are safe to remove.
+        if (
+            not isinstance(characters_mut, dict)
+            or not isinstance(characters_mut.get('猫娘'), dict)
+        ):
+            logger.error(
+                f"取消订阅同步清理被阻止: characters.json 结构无效 "
+                f"(root={type(characters_mut).__name__}, "
+                f"猫娘={type(characters_mut.get('猫娘')).__name__ if isinstance(characters_mut, dict) else 'N/A'})"
+            )
+            return JSONResponse({
+                "success": False,
+                "code": "LOCAL_CONFIG_CLEANUP_FAILED",
+                "error": "本地角色配置结构无效，已取消本次 Steam 退订请求，请修复 characters.json 后重试。",
+                "cleanup_summary": cleanup_summary,
+            }, status_code=500)
+        current_catgirl_now = str(characters_mut.get('当前猫娘', '') or '')
+        # Recheck: user may switch to candidate between precheck and cleanup;
+        # continue alone skips character deletion but still unsubscribes/deletes folders,
+        # leaving current configuration pointing to missing assets. Abort instead.
+        # Reuse _is_confirmed_workshop_character: block only when current neko genuinely binds
+        # this item_id, avoiding same-name disk false positives.
+        if (
+            current_catgirl_now
+            and _is_confirmed_workshop_character(characters_mut, current_catgirl_now, include_worn_model=True)
+        ):
+            logger.warning(
+                f"取消订阅同步清理被阻止: item_id={item_id_int} 对应角色 "
+                f"{current_catgirl_now} 已切换为当前猫娘"
+            )
+            return JSONResponse({
+                "success": False,
+                "code": "CURRENT_CATGIRL_IN_USE",
+                "error": f"不能取消订阅当前正在使用的猫娘「{current_catgirl_now}」，请先切换到其他角色后再取消订阅。",
+                "character_name": current_catgirl_now,
+                "details": {"character_name": current_catgirl_now},
+            }, status_code=400)
+
         if candidate_names:
             try:
                 from ..characters_router import (
@@ -670,48 +704,6 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                     "error": f"内部组件加载失败: {exc}",
                     "details": {"error": str(exc)},
                 }, status_code=500)
-
-            characters_mut = await config_mgr.aload_characters()
-            # Cleanup deletes characters_mut['猫娘']; malformed root or 猫娘 field
-            # aborts with LOCAL_CONFIG_CLEANUP_FAILED, avoiding
-            # unsubscribe 500 via TypeError/AttributeError.
-            if (
-                not isinstance(characters_mut, dict)
-                or not isinstance(characters_mut.get('猫娘'), dict)
-            ):
-                logger.error(
-                    f"取消订阅同步清理被阻止: characters.json 结构无效 "
-                    f"(root={type(characters_mut).__name__}, "
-                    f"猫娘={type(characters_mut.get('猫娘')).__name__ if isinstance(characters_mut, dict) else 'N/A'})"
-                )
-                return JSONResponse({
-                    "success": False,
-                    "code": "LOCAL_CONFIG_CLEANUP_FAILED",
-                    "error": "本地角色配置结构无效，已取消本次 Steam 退订请求，请修复 characters.json 后重试。",
-                    "cleanup_summary": cleanup_summary,
-                }, status_code=500)
-            current_catgirl_now = str(characters_mut.get('当前猫娘', '') or '')
-            # Recheck: user may switch to candidate between precheck and cleanup;
-            # continue alone skips character deletion but still unsubscribes/deletes folders,
-            # leaving current configuration pointing to missing assets. Abort instead.
-            # Reuse _is_confirmed_workshop_character: block only when current neko genuinely binds
-            # this item_id, avoiding same-name disk false positives.
-            if (
-                current_catgirl_now
-                and current_catgirl_now in candidate_names
-                and _is_confirmed_workshop_character(characters_mut, current_catgirl_now)
-            ):
-                logger.warning(
-                    f"取消订阅同步清理被阻止: item_id={item_id_int} 对应角色 "
-                    f"{current_catgirl_now} 已切换为当前猫娘"
-                )
-                return JSONResponse({
-                    "success": False,
-                    "code": "CURRENT_CATGIRL_IN_USE",
-                    "error": f"不能取消订阅当前正在使用的猫娘「{current_catgirl_now}」，请先切换到其他角色后再取消订阅。",
-                    "character_name": current_catgirl_now,
-                    "details": {"character_name": current_catgirl_now},
-                }, status_code=400)
 
             def _delete_memory_with_retry_sync(name: str) -> list:
                 """Windows file locks → one retry after 300ms as a safety net."""
@@ -792,7 +784,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
                 # snapshot loaded under the guard: an origin-index hit can have
                 # been deleted/replaced while this request waited, just like a
                 # disk-only same-name candidate can be unrelated from the start.
-                if not _is_confirmed_workshop_character(characters_mut, name):
+                if name not in confirmed_names or not _is_confirmed_workshop_character(characters_mut, name):
                     logger.warning(
                         f"取消订阅同步清理: 跳过锁内未确认来源的候选角色 '{name}' "
                         f"(item_id={item_id_int})"

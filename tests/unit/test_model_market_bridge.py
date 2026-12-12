@@ -92,6 +92,12 @@ async def test_local_reader_strips_projection_and_never_reveals_oauth(connected)
     assert b'desktop-secret' not in response.content and b'must-not-be-forwarded' not in response.content
     response = await c.client.get('/market/models/package/7', headers=c.headers, params=c.params)
     assert response.status_code == 200 and response.content == b'abc'
+    descriptor, package = c.state.calls[-2:]
+    assert descriptor.extensions['timeout']['read'] == 20
+    assert package.extensions['timeout']['read'] == bridge.PACKAGE_HEADER_TIMEOUT > 120
+    from services.model_workshop.download import _client
+    with _client(LOCAL) as reader:
+        assert reader.timeout.read > bridge.DESCRIPTOR_TIMEOUT + bridge.PACKAGE_HEADER_TIMEOUT
     assert response.headers['cache-control'] == 'private, no-store'
     assert c.state.bodies[0].closed and bridge._slots._value == 2
 

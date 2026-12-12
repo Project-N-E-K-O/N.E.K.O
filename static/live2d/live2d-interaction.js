@@ -5024,7 +5024,7 @@ Live2DManager.prototype._playTouchSetAnimation = async function(hitAreaId, optio
                 console.log(`[TouchSet] 尝试播放表情: ${faceInfo.File}`);
                 try {
                     const touchExpressionModel = this.currentModel;
-                    const expressionTask = this.playExpression(randomExpressionName, faceInfo.File);
+                    const expressionTask = this.playExpression(randomExpressionName, faceInfo.File, { expressionName: randomExpressionName });
                     const touchExpressionGeneration = this._transientExpressionGeneration;
                     const expressionResult = await expressionTask;
                     if (expressionResult !== false) {

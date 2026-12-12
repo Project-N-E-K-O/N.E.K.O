@@ -17,6 +17,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI, Request
@@ -116,6 +117,8 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
                                            config_manager=cfg, init_one_catgirl=apply)
             yield
     app = FastAPI(lifespan=lifespan)
+    from main_routers.pages_router import live2d_emotion_manager
+    app.add_api_route('/live2d_emotion_manager', live2d_emotion_manager)
     for router in (api.router, config_router.router, characters_router.router,
                    live2d_router.router, vrm_router.router, mmd_router.router):
         app.include_router(router)
@@ -125,6 +128,9 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
         getattr(cfg, 'ensure_' + kind + '_directory')()
         app.mount('/user_' + kind, ReadOnlyWorkshopStaticFiles(
             directory=getattr(cfg, kind + '_dir'), config_manager=cfg, maintain_main=True))
+    workshop = tmp_path / "4099310"
+    workshop.mkdir()
+    app.mount("/workshop", StaticFiles(directory=workshop))
     app.mount('/static/vrm/configs', StaticFiles(directory=project / 'static/vrm/configs'))
     app.mount('/static', StaticFiles(directory=ROOT / 'static'))
     @app.get('/model_manager')
@@ -309,6 +315,756 @@ def test_full_manager_renders_imported_model_and_reopens_saved_binding(full_mana
                 page.screenshot(path=str(tmp_path / 'last-page.png'), timeout=10000)
             finally:
                 browser.close()
+
+
+def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    entry = '模型 B%20/mao_pro.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    (item / 'Shared').mkdir()
+    shared_motion = '../Shared/wave.motion3.json'
+    shutil.copyfile((item / entry).parent / 'motions/mtn_02.motion3.json', item / 'Shared/wave.motion3.json')
+    config = json.loads((item / entry).read_text())
+    shared_expression = '../Shared/workshop-smile.exp3.json'
+    shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', item / 'Shared/workshop-smile.exp3.json')
+    config['FileReferences']['Expressions'].append({'Name': 'smile', 'File': shared_expression})
+    config['FileReferences']['Motions']['shared'] = [{'File': shared_motion}]
+    (item / entry).write_text(json.dumps(config))
+    (item / 'A.model3.json').write_text('{}')  # Discovery stops at this root model.
+    (item / 'role.chara.json').write_text(json.dumps({'live2d': entry}))
+    unavailable = root / '201/Unavailable.model3.json'
+    unavailable.parent.mkdir()
+    unavailable.write_text('{}')
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(asset_source='steam_workshop', asset_source_id=item.name)
+    avatar['live2d']['model_path'] = entry
+    cfg.save_characters(roles)
+    selected = {'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg=selected, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.locator('#motion-select').select_option(shared_motion, force=True)
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/characters/catgirl/l2d/' in r.url) as write:
+                page.locator('#save-position-btn').click()
+            assert write.value.ok and write.value.json()['success'], write.value.text()
+            page.wait_for_function('window._modelManagerHasSaved === true')
+            saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
+            assert saved['live2d']['model_path'] == entry
+            assert saved['asset_source_id'] == item.name
+            assert saved['live2d']['idle_animation'] == shared_motion
+            # Persistent expressions are written to the selected Steam file itself.
+            def mapping_write(response):
+                return response.request.method == 'POST' and '/api/live2d/emotion_mapping/' in response.url
+
+            with page.expect_response(mapping_write) as added:
+                page.locator('#persistent-expression-select').select_option(shared_expression, force=True)
+            assert added.value.ok and added.value.json()['success'], added.value.text()
+            assert shared_expression in json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
+            assert (item / 'A.model3.json').read_text() == '{}'
+            # A later change to the card default must not replace the role's saved B on reopen.
+            (item / 'role.chara.json').write_text(json.dumps({'live2d': 'A.model3.json'}))
+            page.reload()
+            page.wait_for_function(MODEL_READY, arg=selected, timeout=60000)
+            assert shared_expression in page.evaluate("window.live2dManager.emotionMapping.expressions['常驻']")
+            preview = page.evaluate_handle('window.live2dManager.currentModel')
+            assert shared_expression in page.evaluate('window.live2dManager.persistentExpressionNames')
+            row = page.locator('#persistent-list .persistent-item').filter(has_text='workshop-smile')
+            with page.expect_response(mapping_write) as removed:
+                row.locator('button').click()
+            assert removed.value.ok and removed.value.json()['success'], removed.value.text()
+            assert shared_expression not in json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
+            assert (item / 'A.model3.json').read_text() == '{}'
+            # The list has been saved. Verify that the same live preview also releases the last expression.
+            page.wait_for_function("window.live2dManager.emotionMapping.expressions['常驻']?.length === 0")
+            assert page.evaluate('window.live2dManager.collectPersistentExpressionFiles()') == []
+            page.wait_for_function('''() => window.live2dManager.persistentExpressionNames.length === 0
+                && Object.keys(window.live2dManager.persistentExpressionParamsByName).length === 0''')
+            assert page.evaluate('model => window.live2dManager.currentModel === model', preview)
+            # The character profile updates only the idle motion against the saved entry.
+            endpoint = url + '/api/characters/catgirl/l2d/' + quote(NAME)
+            partial = page.request.put(endpoint, data={'live2d_idle_animation': shared_motion, 'apply_runtime': False})
+            assert partial.ok and partial.json()['idle_animation_updated'], partial.text()
+            missing = page.request.put(endpoint, data={'live2d_idle_animation': '../Shared/missing.motion3.json'})
+            assert missing.status == 400
+            assert cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']['live2d']['idle_animation'] == shared_motion
+            assert page.evaluate('Live2DManager.workshopModelFilesUrl("/workshop/200/50% off/表情.model3.json")') == (
+                '/api/live2d/model_files_by_id/200?entry=50%25+off%2F%E8%A1%A8%E6%83%85.model3.json')
+            missing_model = page.request.put(endpoint, data={
+                'model_type': 'live2d', 'item_id': '200', 'live2d': '/workshop/200/Removed.model3.json',
+                'apply_runtime': False,
+            })
+            assert not missing_model.json()['success']
+            assert cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']['live2d']['model_path'] == entry
+            # Steam removed another model after the selector was populated. The old preview cannot be saved for it.
+            unavailable.unlink()
+            value = page.locator('#model-select option[data-item-id="201"]').first.get_attribute('value')
+            with page.expect_console_message(lambda msg: msg.type == 'error' and 'Error:' in msg.text):
+                page.locator('#model-select').select_option(value, force=True)
+            assert page.locator('#save-position-btn').is_disabled()
+            assert page.locator('#persistent-expression-select').is_disabled()
+        finally:
+            browser.close()
+
+
+def test_manager_positions_belong_to_the_rendered_workshop_entry(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils, preferences
+
+    url, cfg, _ = full_manager_app
+    item = tmp_path / '4099310/200'
+    entry = 'B/mao_pro.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    (item / 'A.model3.json').write_text('{}')
+    (item / 'role.chara.json').write_text(json.dumps({'live2d': entry}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(item.parent))
+    monkeypatch.setattr(cfg, 'workshop_dir', item.parent)
+    # Separate preferences for the catalog row and the model actually selected by the card.
+    catalog_path = '/workshop/200/A.model3.json'
+    preview_path = '/workshop/200/' + entry
+    prefs = tmp_path / 'user_preferences.json'
+    monkeypatch.setattr(preferences, 'PREFERENCES_FILE', str(prefs))
+    monkeypatch.setattr(preferences, '_get_preferences_read_path', lambda: str(prefs))
+    monkeypatch.setattr(preferences, '_get_preferences_write_path', lambda: str(prefs))
+    prefs.write_text(json.dumps([
+        {'model_path': path, 'position': {'x': x, 'y': 350}, 'scale': {'x': scale, 'y': scale}}
+        for path, x, scale in [(catalog_path, 400, 0.2), (preview_path, 600, 0.3)]
+    ]))
+    selected = {'kind': 'live2d', 'url': preview_path}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/static/mao_pro/mao_pro.model3.json'})
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            value = page.locator('#model-select option[data-item-id="200"]').first.get_attribute('value')
+            page.locator('#model-select').select_option(value, force=True)
+            page.wait_for_function(MODEL_READY, arg=selected)
+            transform = '() => {const m = live2dManager.getCurrentModel(); return [m.x, m.y, m.scale.x]}'
+            assert page.evaluate(transform) == pytest.approx([600, 350, 0.3])
+            page.evaluate('''() => {const m = live2dManager.getCurrentModel(); m.position.set(650, 375); m.scale.set(0.4)}''')
+            assert page.evaluate('window.reloadCurrentLive2DModelInModelManager()')
+            assert page.evaluate(transform) == pytest.approx([650, 375, 0.4])
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/catgirl/l2d/' in r.url) as saved:
+                page.locator('#save-position-btn').click()
+            assert saved.value.ok and saved.value.json()['success']
+            rows = {row['model_path']: row for row in json.loads(prefs.read_text())}
+            assert rows[catalog_path]['position'] == {'x': 400, 'y': 350}
+            assert rows[catalog_path]['scale'] == {'x': 0.2, 'y': 0.2}
+            assert rows[preview_path]['position'] == {'x': 650, 'y': 375}
+            assert rows[preview_path]['scale'] == {'x': 0.4, 'y': 0.4}
+            page.reload()
+            page.wait_for_function(MODEL_READY, arg=selected)
+            assert page.evaluate(transform) == pytest.approx([650, 375, 0.4])
+        finally:
+            browser.close()
+
+
+def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, _, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    entry = item / 'Selected%20/Selected%20.model3.json'
+    entry.parent.mkdir(parents=True)
+    (item / 'Other.model3.json').write_text('{}')
+    (item / 'Shared').mkdir()
+    motion = '../idle.motion3.json'
+    smile = '../Shared/smile.exp3.json'
+    saved_motion = '%2e%2e/Shared//../../idle.motion3.json'
+    saved_smile = '.%2E/Shared/smile%2520wide.exp3.json'
+    for ref in [motion, smile]:
+        (entry.parent / ref).write_text('{}')
+    (item / 'Shared/smile%20wide.exp3.json').write_text('{}')
+    (item / 'Shared/smile wide.exp3.json').write_text('{}')
+    (entry.parent / 'motions').mkdir()
+    for name in ['wave hi', 'wave%20hi']:
+        (entry.parent / 'motions' / (name + '.motion3.json')).write_text('{}')
+    (entry.parent / 'expressions').mkdir()
+    new_expressions = ['开心', 'smile wide', 'smile%20wide']
+    for name in new_expressions:
+        (entry.parent / 'expressions' / (name + '.exp3.json')).write_text('{}')
+    local_motion = 'motions/wave%20hi.motion3.json'
+    motion_record = {'File': saved_motion, 'FadeInTime': 0.8}
+    local_record = {'File': './motions//wave hi.motion3.json', 'FadeInTime': 0.2}
+    alternate_record = {'File': '../Shared/spare//../../../idle.motion3.json', 'FadeInTime': 0.5}
+    motion_records = [motion_record, local_record, alternate_record]
+    smile_record = {'File': saved_smile, 'Name': 'sad_original', 'FadeInTime': 0.4}
+    smile_records = [smile_record, {'File': '../Shared/smile%2520wide.exp3.json', 'Name': 'sad_quick', 'FadeInTime': 0.1}]
+    mapped_motions = [saved_motion, local_motion, alternate_record['File']]
+    # Reserve the exact second choice before matching the first choice by resource.
+    mapped_smiles = ['../Shared/./smile%2520wide.exp3.json', saved_smile]
+    rewritten_motion = 'unused/%2e%2e/../idle.motion3.json'
+    repeated = [{'File': rewritten_motion, 'FadeInTime': 0.8}, {'File': motion, 'FadeInTime': 0.2}]
+    authored_motions = [motion_record, dict(local_record, File=r'.\motions\\wave hi.motion3.json'), alternate_record]
+    entry.write_text(json.dumps({
+        'FileReferences': {'Motions': {'sad': authored_motions, 'wave': repeated}, 'Expressions': smile_records},
+        'EmotionMapping': {
+            'sad': {'motion': motion, 'expression': smile_records[1]['File']},
+            'motions': {'sad': mapped_motions, 'wave': [rewritten_motion, motion]},
+            'expressions': {'sad': mapped_smiles, '常驻': [smile, '../Shared/smile%20wide.exp3.json']},
+        },
+    }))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(live2d_router, 'get_subscribed_workshop_items', AsyncMock(return_value={
+        'success': True, 'items': [{'installedFolder': str(item), 'publishedFileId': '200'}],
+    }))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            page.goto(url + '/live2d_emotion_manager')
+            page.locator('#model-singleselect .singleselect-header').click()
+            page.locator('.singleselect-item[data-info*="Selected%2520.model3.json"]').first.click()
+            group = page.locator('.emotion-motion-select[data-emotion="happy"]')
+            group.locator('.multiselect-header').click(timeout=6000)
+            sad_motions = page.locator('.emotion-motion-select[data-emotion="sad"] input:checked')
+            assert sorted(sad_motions.evaluate_all("(inputs) => inputs.map(i => i.getAttribute('aria-label'))")) == ['idle', 'wave hi']
+            selected = page.locator('.emotion-expression-select[data-emotion="sad"] input:checked')
+            assert selected.count() == 1 and selected.get_attribute('aria-label') == 'smile%2520wide'
+            # The redesigned pawmark sits over the checkbox, so force the native control.
+            group.locator(f'input[value="{motion}"]').check(timeout=6000, force=True)
+            group.get_by_role('checkbox', name='wave%20hi', exact=True).check(force=True)
+            group.locator('.multiselect-header').click()
+            happy_expressions = page.locator('.emotion-expression-select[data-emotion="happy"]')
+            happy_expressions.locator('.multiselect-header').click()
+            for name in new_expressions:
+                happy_expressions.locator(f'input[value="expressions/{quote(name)}.exp3.json"]').check(timeout=6000, force=True)
+            happy_expressions.locator('.multiselect-header').click()
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as saved:
+                page.locator('#save-btn').click()
+            assert saved.value.ok and saved.value.json()['success'], saved.value.text()
+            model = json.loads(entry.read_text())
+            mapping = model['EmotionMapping']
+            generated = {r['File']: r['Name'] for r in model['FileReferences']['Expressions'] if r['Name'].startswith('happy_')}
+            assert generated == {f'expressions/{quote(name)}.exp3.json': f'happy_{name}' for name in new_expressions}
+            assert sorted(mapping['motions']['happy']) == [motion, 'motions/wave%2520hi.motion3.json']
+            assert mapping['motions']['sad'] == mapped_motions
+            assert mapping['expressions']['sad'] == mapped_smiles
+            assert mapping['expressions']['常驻'] == [smile, '../Shared/smile%20wide.exp3.json']
+            assert model['FileReferences']['Motions']['sad'] == motion_records
+            assert [r for r in model['FileReferences']['Expressions'] if r['Name'].startswith('sad_')] == list(reversed(smile_records))
+            assert (item / 'Other.model3.json').read_text() == '{}'
+            # Both native paths become identical on disk. Further saves must retain both fades in order.
+            for _ in range(2):
+                with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as again:
+                    page.locator('#save-btn').click()
+                assert again.value.ok
+                wave = json.loads(entry.read_text())['FileReferences']['Motions']['wave']
+                assert wave == [dict(record, File=motion) for record in repeated]
+            sad = page.locator('.emotion-motion-select[data-emotion="sad"]')
+            sad.locator('.multiselect-header').click()
+            sad.get_by_role('checkbox', name='idle', exact=True).uncheck(force=True)
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as cleared:
+                page.locator('#save-btn').click()
+            assert cleared.value.ok and cleared.value.json()['success']
+            assert json.loads(entry.read_text())['FileReferences']['Motions']['sad'] == [local_record]
+            # Add a third spelling and a duplicate occurrence, then submit the same mapping again.
+            expanded = [motion, rewritten_motion, '.././idle.motion3.json', '.././idle.motion3.json']
+            mapping['motions']['wave'] = expanded
+            for attempt in range(2):
+                assert page.request.post(saved.value.url, data=mapping).ok
+                wave = json.loads(entry.read_text())['FileReferences']['Motions']['wave']
+                if attempt == 0:
+                    first_save = wave
+                    assert [r.get('FadeInTime') for r in wave[:2]] == [0.2, 0.8]
+                else:
+                    assert wave == first_save
+        finally:
+            browser.close()
+
+
+def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    entry = '已保存 A/mao_pro.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    # Give A a distinct emotion mapping so the regression catches it being filtered against B.
+    model = json.loads((item / entry).read_text())
+    expression_names = {'joy': '开心', 'surprise': 'smile wide', 'sad': 'smile%20wide'}
+    for name in expression_names.values():
+        directory = (item / entry).parent / 'expressions'
+        shutil.copyfile(directory / 'exp_01.exp3.json', directory / (name + '.exp3.json'))
+    # PIXI resolves literal parents before Chromium receives the remaining URL.
+    texture = model['FileReferences']['Textures'][0]
+    texture_dir, filename = texture.rsplit('/', 1)
+    model['FileReferences']['Textures'] = [f'{texture_dir}/%2E%2E/../{filename}']
+    (item / 'Shared/expressions').mkdir(parents=True)
+    shared_expression = '../Shared/expressions/happy.exp3.json'
+    shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', (item / entry).parent / shared_expression)
+    # The emotion manager fetches its URL directly, without PIXI's preliminary dot resolution.
+    declared_expression = 'unused/%2e%2e/../Shared/expressions//../happy.exp3.json'
+    model['EmotionMapping']['expressions']['happy'] = [declared_expression]
+    shared_motion = '../Shared/wave.motion3.json'
+    shutil.copyfile((item / entry).parent / 'motions/mtn_02.motion3.json', item / 'Shared/wave.motion3.json')
+    model['FileReferences']['Motions']['shared'] = [{'File': shared_motion}]
+    (item / entry).write_text(json.dumps(model))
+    (item / 'B').mkdir()
+    (item / 'B/B.model3.json').write_text('{}')
+    (item / 'B/default.exp3.json').write_text('{}')
+    (item / 'Cards').mkdir()
+    (item / 'Cards/default.chara.json').write_text(json.dumps({'live2d': 'B/B.model3.json'}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(asset_source='steam_workshop', asset_source_id=item.name)
+    avatar['live2d']['model_path'] = entry
+    avatar['live2d']['idle_animation'] = shared_motion
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 800, 'height': 600})
+            texture_url = url + '/workshop/200/' + quote((Path(entry).parent / texture).as_posix())
+            with page.expect_response(lambda r: r.url == texture_url and r.ok):
+                page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}, timeout=60000)
+            refs = page.evaluate('window.live2dManager.fileReferences')
+            assert 'expressions/exp_01.exp3.json' in [exp['File'] for exp in refs['Expressions']]
+            assert 'motions/mtn_02.motion3.json' in [motion['File'] for motion in refs['Motions']['PreviewAll']]
+            assert shared_expression in [exp['File'] for exp in refs['Expressions']]
+            assert page.evaluate('window.live2dManager.emotionMapping.expressions.happy') == [declared_expression]
+            assert page.evaluate('async ref => (await fetch(window.live2dManager.resolveAssetPath(ref))).ok', declared_expression)
+            page.evaluate('window.restoreLive2DIdleAnimationOnMainPage()')
+            assert page.evaluate('window.live2dManager._userIdleAnimations') == [shared_motion]
+            assert page.evaluate('''ref => {
+                const manager = window.live2dManager.getCurrentModel().internalModel.motionManager;
+                const index = manager.definitions.PreviewAll.findIndex(motion => motion.File === ref);
+                return Boolean(manager.motionGroups.PreviewAll?.[index]);
+            }''', shared_motion)
+            # Saving keeps the editor spelling and points both native loaders at the same shared files.
+            declared_motion = 'unused/%2e%2e/../Shared/wave.motion3.json'
+            mapping_url = url + '/api/live2d/emotion_mapping/200'
+            mapping = page.request.get(mapping_url, params={'entry': entry}).json()['config']
+            mapping.setdefault('motions', {})['wave'] = [declared_motion]
+            for emotion, name in expression_names.items():
+                mapping['expressions'][emotion] = [f'expressions/{quote(name)}.exp3.json']
+            for invalid in ['%FE', '%FF']:
+                bad = {'expressions': {'joy': [f'expressions/{invalid}.exp3.json']}}
+                assert page.request.post(mapping_url, params={'entry': entry}, data=bad).status == 400
+            mapping['expressions']['delight'] = [mapping['expressions']['joy'][0].replace('expressions/', './expressions/')]
+            mapping['expressions']['legacy'] = ['EXP_01.EXP3.JSON']
+            mapping['expressions']['missing'] = ['other/exp_01.exp3.json']
+            saved = page.request.post(mapping_url, params={'entry': entry}, data=mapping)
+            assert saved.ok and saved.json()['success']
+            assert json.loads((item / entry).read_text())['EmotionMapping']['motions']['wave'] == [declared_motion]
+            page.reload()
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}, timeout=60000)
+            assert page.evaluate("window.live2dManager.emotionMapping.expressions.missing") == []
+            assert page.evaluate("window.live2dManager.emotionMapping.expressions.legacy") == ['EXP_01.EXP3.JSON']
+            for emotion, name in expression_names.items():
+                ref = f'expressions/{quote(name)}.exp3.json'
+                assert page.evaluate('key => window.live2dManager.emotionMapping.expressions[key]', emotion) == [ref]
+                expected = url + '/workshop/200/' + quote(Path(entry).parent.as_posix()) + '/' + ref
+                # The stock startup motion holds the expression channel until playback finishes.
+                page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+                with page.expect_response(lambda r: r.url == expected and r.ok, timeout=5000):
+                    assert page.evaluate('emotion => window.live2dManager.playExpression(emotion)', emotion)
+            assert page.evaluate("window.live2dManager.playExpression('delight')")
+            assert page.evaluate("""() => {
+                const manager = window.live2dManager.getCurrentModel().internalModel.motionManager.expressionManager;
+                return manager.getExpressionIndex('delight_开心') >= 0 &&
+                    manager.currentExpression === manager.expressions[manager.getExpressionIndex('delight_开心')];
+            }""")
+            assert page.evaluate("""async () => Boolean(await window.live2dManager.getCurrentModel()
+                .internalModel.motionManager.loadMotion('wave', 0))""")
+            assert page.evaluate("""async () => {
+                const manager = window.live2dManager.getCurrentModel().internalModel.motionManager.expressionManager;
+                return Boolean(await manager.loadExpression(manager.getExpressionIndex('happy_happy')));
+            }""")
+            mapping['expressions']['常驻'] = ['EXP_01.EXP3.JSON']
+            assert page.request.post(mapping_url, params={'entry': entry}, data=mapping).ok
+            page.evaluate('window.live2dManager.syncEmotionMappingWithServer()')
+            page.evaluate('window.live2dManager.setupPersistentExpressions()')
+            resident = json.loads(((item / entry).parent / 'expressions/exp_01.exp3.json').read_text())['Parameters']
+            assert resident in page.evaluate('Object.values(window.live2dManager.persistentExpressionParamsByName)')
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('scenario', ['home-touch', 'manager-touch', 'native'])
+def test_workshop_expression_bindings_on_first_load(full_manager_app, tmp_path, monkeypatch, scenario):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    model_dir = item / 'Nested'
+    shutil.copytree(ROOT / 'static/mao_pro', model_dir)
+    entry = 'Nested/mao_pro.model3.json'
+    config = json.loads((item / entry).read_text())
+    config.pop('EmotionMapping', None)
+    direct_ref = 'unused/%2e%2e/../Shared/mixed.exp3.json'
+    expression = {'Type': 'Live2D Expression', 'Parameters': [{'Id': 'ParamCheek', 'Value': 0.73, 'Blend': 'Add'}]}
+    for file in ['../Shared/mixed.exp3.json', 'expressions/loose.exp3.json', 'expressions/开心.exp3.json']:
+        path = model_dir / file
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(expression))
+    # Both URLs succeed, so a wrong native selection would silently display different parameters.
+    native_file = model_dir / 'unused/Shared/mixed.exp3.json'
+    native_file.parent.mkdir(parents=True)
+    shutil.copyfile(model_dir / 'expressions/exp_02.exp3.json', native_file)
+    config['FileReferences']['Expressions'] += [
+        {'Name': 'happy_custom', 'File': direct_ref},
+        {'Name': 'loose', 'File': 'expressions/exp_02.exp3.json'},
+        {'Name': 'joy', 'File': 'expressions/开心.exp3.json'},
+        {'Name': 'joy_开心', 'File': 'expressions/开心.exp3.json'},
+    ]
+    (item / entry).write_text(json.dumps(config))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='steam_workshop', asset_source_id='200')
+    reserved['avatar']['live2d']['model_path'] = entry
+    reserved['touch_set'] = {'Nested': {'default': {'motions': [], 'expressions': ['开心']}}}
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            route = '/model_manager' if scenario == 'manager-touch' else '/workshop-host'
+            page.goto(url + route + '?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+            if scenario.endswith('-touch'):
+                skip = page.locator('#neko-page-tutorial-skip-btn')
+                if skip.is_visible():
+                    skip.click()
+                page.evaluate('touchPage_open()')
+                select = page.locator('.touch-config-overlay [data-hit-area-id="default"][data-type="expression"]')
+                legacy = select.locator('input[value="开心"]')
+                assert legacy.count() == 1 and legacy.is_checked()
+                assert select.locator('input[value="loose"]').count() == 1
+                select.locator('.multiselect-header').click()
+                legacy.uncheck()
+                select.locator('input[value="joy_开心"]').check()
+                assert page.evaluate('saveTouchSetToServer()')
+                assert cfg.load_characters()['猫娘'][NAME]['_reserved']['touch_set']['Nested']['default']['expressions'] == ['joy_开心']
+                assert page.evaluate("window.live2dManager._playTouchSetAnimation('default')")
+                assert page.evaluate("""() => {
+                    const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                    return sdk.currentExpression === sdk.expressions[sdk.getExpressionIndex('joy_开心')];
+                }""")
+            else:
+                for file in [direct_ref, 'expressions/loose.exp3.json']:
+                    assert page.evaluate("file => window.live2dManager.playExpression('happy', file)", file)
+                    assert page.evaluate("window.live2dManager._manualExpressionParams") == expression['Parameters']
+                assert page.evaluate("window.live2dManager.emotionMapping.expressions.joy") == ['expressions/开心.exp3.json']
+                assert page.evaluate("window.live2dManager.playExpression('joy')")
+                assert page.evaluate("""() => {
+                    const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                    return sdk.currentExpression === sdk.expressions[sdk.getExpressionIndex('joy_开心')];
+                }""")
+        finally:
+            browser.close()
+
+
+def test_manager_uploads_motion_to_previewed_workshop_entry(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    entry = 'Nested/mao_pro.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    (item / 'A.model3.json').write_text('{}')
+    (item / 'role.chara.json').write_text(json.dumps({'live2d': entry}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='builtin', asset_source_id='')
+    reserved['avatar']['live2d']['model_path'] = '/static/mao_pro/mao_pro.model3.json'
+    cfg.save_characters(roles)
+    upload = tmp_path / 'previewed.motion3.json'
+    upload.write_text('{"Version":3,"Meta":{"Duration":0.1},"Curves":[]}')
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/static/mao_pro/mao_pro.model3.json'}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            value = page.locator('#model-select option[data-item-id="200"]').first.get_attribute('value')
+            page.locator('#model-select').select_option(value, force=True)
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            assert page.evaluate('window.live2dManager._lastLoadedModelPath') == '/workshop/200/' + entry
+            assert page.evaluate('''() => {
+                const path = window.live2dManager._lastLoadedModelPath;
+                return Live2DManager.workshopUploadFileUrl(path)
+                    === '/api/live2d/upload_file/200?entry=' + encodeURIComponent('Nested/mao_pro.model3.json');
+            }''')
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/api/live2d/upload_file/' in r.url) as posted:
+                page.set_input_files('#motion-file-upload', str(upload))
+            response = posted.value
+            assert response.ok and response.json()['success'], response.text()
+            assert 'entry=Nested' in response.request.url or 'entry=Nested%2Fmao_pro.model3.json' in response.request.url
+            assert (item / 'Nested' / 'motions' / 'previewed.motion3.json').is_file()
+            assert not (item / 'motions').exists()
+            page.wait_for_function(
+                'document.querySelector(\'#motion-select option[value="motions/previewed.motion3.json"]\')',
+                timeout=15000,
+            )
+        finally:
+            browser.close()
+
+
+def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    model_dir = item / 'Nested'
+    shutil.copytree(ROOT / 'static/mao_pro', model_dir)
+    entry = 'Nested/mao_pro.model3.json'
+    config = json.loads((item / entry).read_text())
+    config.pop('EmotionMapping', None)
+    expression = {'Type': 'Live2D Expression', 'Parameters': [{'Id': 'ParamCheek', 'Value': 0.81, 'Blend': 'Add'}]}
+    shared_encoded = '../Shared/happy%20face.exp3.json'
+    shared_file = item / 'Shared' / 'happy face.exp3.json'
+    shared_file.parent.mkdir(parents=True)
+    shared_file.write_text(json.dumps(expression))
+    for name in ('smile wide', 'smile%20wide'):
+        shutil.copyfile(model_dir / 'expressions/exp_01.exp3.json', model_dir / 'expressions' / (name + '.exp3.json'))
+    config['FileReferences']['Expressions'] = [
+        {'Name': 'shared_happy', 'File': shared_encoded},
+    ]
+    (item / entry).write_text(json.dumps(config))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='steam_workshop', asset_source_id='200')
+    reserved['avatar']['live2d']['model_path'] = entry
+    reserved['touch_set'] = {'Nested': {'default': {'motions': [], 'expressions': []}}}
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            encoded_local = 'expressions/smile%2520wide.exp3.json'
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/api/live2d/emotion_mapping/' in r.url) as added:
+                page.locator('#persistent-expression-select').select_option(encoded_local, force=True)
+            assert added.value.ok and added.value.json()['success'], added.value.text()
+            assert encoded_local in json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
+            page.locator('#expression-select').select_option(shared_encoded, force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === '../Shared/happy%20face.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
+            page.locator('#expression-select').select_option('expressions/smile%20wide.exp3.json', force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === 'expressions/smile%2520wide.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
+            page.locator('#expression-select').select_option('expressions/smile wide.exp3.json', force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === 'expressions/smile%20wide.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
+            page.evaluate('touchPage_open()')
+            select = page.locator('.touch-config-overlay [data-hit-area-id="default"][data-type="expression"]')
+            assert select.locator('input[value="happy%20face"]').count() == 0
+            assert select.locator('input[value="happy face"]').count() == 1
+            assert select.locator('input[value="shared_happy"]').count() == 1
+            select.locator('.multiselect-header').click()
+            select.locator('input[value="happy face"]').check()
+            assert page.evaluate('saveTouchSetToServer()')
+            assert cfg.load_characters()['猫娘'][NAME]['_reserved']['touch_set']['Nested']['default']['expressions'] == ['happy face']
+            assert page.evaluate("window.live2dManager._playTouchSetAnimation('default')")
+            assert page.evaluate("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                return sdk.currentExpression && !sdk.currentExpression._destroyed;
+            }""")
+
+            page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+            assert page.evaluate("window.live2dManager._playTouchSetAnimation('default')")
+            assert page.evaluate("""() => {
+                const names = (window.live2dManager.fileReferences?.Expressions || []).map(item => item.Name);
+                return names.includes('happy face') && !names.includes('happy%20face');
+            }""")
+            assert page.evaluate("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                return sdk.currentExpression && !sdk.currentExpression._destroyed;
+            }""")
+        finally:
+            browser.close()
+
+
+def test_manager_persistent_expression_shows_decoded_name_and_dedupes_raw_spelling(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    model_dir = item / 'Nested'
+    shutil.copytree(ROOT / 'static/mao_pro', model_dir)
+    entry = 'Nested/mao_pro.model3.json'
+    config = json.loads((item / entry).read_text())
+    config.pop('EmotionMapping', None)
+    expression = {'Type': 'Live2D Expression', 'Parameters': [{'Id': 'ParamCheek', 'Value': 0.66, 'Blend': 'Add'}]}
+    raw_name = 'expressions/开心.exp3.json'
+    (model_dir / raw_name).write_text(json.dumps(expression))
+    (item / entry).write_text(json.dumps(config))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='steam_workshop', asset_source_id='200')
+    reserved['avatar']['live2d']['model_path'] = entry
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            encoded_name = 'expressions/' + quote('开心.exp3.json')
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/api/live2d/emotion_mapping/' in r.url) as added:
+                page.locator('#persistent-expression-select').select_option(encoded_name, force=True)
+            assert added.value.ok and added.value.json()['success'], added.value.text()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('#persistent-list .persistent-item span')].some(node => node.textContent === '开心')"
+            )
+            labels = page.evaluate("[...document.querySelectorAll('#persistent-list .persistent-item span')].map(node => node.textContent)")
+            assert '开心' in labels
+            assert '%E5%BC%80%E5%BF%83' not in ''.join(labels)
+            saved = json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
+            assert encoded_name in saved
+
+            mapping = json.loads((item / entry).read_text())
+            mapping['EmotionMapping']['expressions']['常驻'] = [raw_name]
+            (item / entry).write_text(json.dumps(mapping))
+            page.reload()
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.wait_for_function(
+                "() => [...document.querySelectorAll('#persistent-list .persistent-item span')].some(node => node.textContent === '开心')"
+            )
+            page.locator('#persistent-expression-select').select_option(encoded_name, force=True)
+            page.wait_for_function(
+                "document.querySelector('#status-text')?.textContent === window.t('live2d.persistentExpressionExists')"
+            )
+            assert json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻'] == [raw_name]
+        finally:
+            browser.close()
+
+
+def test_manager_plays_selected_same_name_shared_expression(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    model_dir = item / 'Nested'
+    shutil.copytree(ROOT / 'static/mao_pro', model_dir)
+    entry = 'Nested/mao_pro.model3.json'
+    config = json.loads((item / entry).read_text())
+    config.pop('EmotionMapping', None)
+    shared_file = item / 'Shared' / 'happy face.exp3.json'
+    shared_file.parent.mkdir(parents=True)
+    shared_file.write_text(json.dumps({
+        'Type': 'Live2D Expression',
+        'Parameters': [{'Id': 'ParamCheek', 'Value': 0.81, 'Blend': 'Add'}],
+    }))
+    (model_dir / 'expressions' / 'happy face.exp3.json').write_text(json.dumps({
+        'Type': 'Live2D Expression',
+        'Parameters': [{'Id': 'ParamCheek', 'Value': 0.11, 'Blend': 'Add'}],
+    }))
+    config['FileReferences']['Expressions'] = [
+        {'Name': 'shared_happy', 'File': '../Shared/happy%20face.exp3.json'},
+    ]
+    (item / entry).write_text(json.dumps(config))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='steam_workshop', asset_source_id='200')
+    reserved['avatar']['live2d']['model_path'] = entry
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.locator('#expression-select').select_option('../Shared/happy%20face.exp3.json', force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === '../Shared/happy%20face.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
+            page.locator('#expression-select').select_option('expressions/happy face.exp3.json', force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === 'expressions/happy%20face.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
+        finally:
+            browser.close()
 
 
 @pytest.mark.parametrize('full_manager_app', ['audio'], indirect=True)

@@ -232,6 +232,58 @@ def test_connected_native_owner_reloads_and_continues_a_b_a_without_manual_save(
             assert reserved['avatar']['asset_source'] == 'local_imported'
             assert reserved['character_origin']['source'] == 'steam_workshop'
             host.screenshot(path=str(tmp_path/'connected-host.png'))
+
+            # Exercise both sources on the same pairing. Keep the manager behind a separate tab
+            # while the simulated subscription changes; real HTTP, asset loading and rendering run below.
+            import shutil
+            from unittest.mock import AsyncMock
+            from services.model_workshop import steam
+            from tests.frontend.test_model_workshop_apply_browser import ROOT
+            from utils import frontend_utils
+            item = "990000000000000001"
+            root = tmp_path / "4099310"
+            folder = root / item
+            shutil.copytree(ROOT / "static/mao_pro", folder / "Workshop Avatar")
+            entry = "Workshop Avatar/mao_pro.model3.json"
+            monkeypatch.setattr(frontend_utils, "_resolve_workshop_search_dir", lambda: str(root))
+            # Simulate an accepted public item. The real installed files determine its format.
+            monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
+            state = {"bits": 0}
+            times = {}
+            def sample(selected):
+                assert selected == item
+                if state["bits"] == 5:
+                    times.setdefault("install_observed", time.monotonic())
+                return None, 12, state["bits"], str(folder)
+            monkeypatch.setattr(steam, "_sample", sample)
+            original_apply = driver._apply_installed
+            async def apply(config, operation):
+                times["apply_started"] = time.monotonic()
+                return await original_apply(config, operation)
+            monkeypatch.setattr(driver, "_apply_installed", apply)
+            steam_page = context.new_page()
+            steam_page.bring_to_front()
+            operation = {"source": "steam_workshop", "publishedfileid": item, "operation_id": "4" * 32}
+            assert manager.request.post(url + path + "/select", headers=headers, data=operation).status == 202
+            manager.wait_for_function("async path => (await fetch(path).then(r => r.json())).phase === 'waiting_subscription'", arg=path)
+            assert applied == [NAME] * 3
+            selected = driver.launches.operation(launches[0].request_id, operation["operation_id"])
+            original_saved = selected.saved
+            def saved(config):
+                original_saved(config)
+                times["saved"] = time.monotonic()
+            monkeypatch.setattr(selected, "saved", saved)
+            state["bits"] = 5
+            expected = {"kind": "live2d", "url": f"/workshop/{item}/" + quote(entry)}
+            host.wait_for_function(MODEL_READY, arg=expected, timeout=90000)
+            times["main_view_ready"] = time.monotonic()
+            manager.wait_for_function(MODEL_READY, arg=expected, timeout=90000)
+            assert list(times) == ["install_observed", "apply_started", "saved", "main_view_ready"]
+            timings = {key: round((value - times["install_observed"]) * 1000) for key, value in times.items()}
+            (tmp_path / "steam-latency.json").write_text(json.dumps(timings))
+            assert applied == [NAME] * 4
+            assert cfg.load_characters()["猫娘"][NAME]["_reserved"]["avatar"]["asset_source_id"] == item
+            steam_page.close()
         except Exception:
             # Preserve the actual manager state before teardown, rather than
             # inferring a renderer or edit-witness problem from a timeout alone.

@@ -7,6 +7,7 @@ and saving a VRM emotion mapping could not find them. Every library here is a
 synthetic folder under ``tmp_path``.
 """
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -669,6 +670,120 @@ def test_model_files_by_id_uses_the_same_model_as_the_config_routes(libraries):
         assert files["motion_files"] == ["motions/idle.motion3.json"]
         assert config["FileReferences"]["Moc"] == "200.moc3"
         assert client.get(files["model_config_url"]).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_workshop_resource_list_follows_loaded_entry_across_libraries(libraries):
+    from httpx import ASGITransport, AsyncClient
+
+    # The first library contains the card's default B. The page restored A from another library.
+    item = libraries.b / "200"
+    saved = "A %20/表情 #1.model3.json"
+    _write_model(libraries.a / "200" / "B", "live2d", "B")
+    (libraries.a / "200" / "B/happy.exp3.json").write_text("{}")
+    _write_model(item / "A %20", "live2d", "表情 #1")
+    (item / "A %20/smile.exp3.json").write_text("{}")
+    (item / "A %20/wave.motion3.json").write_text("{}")
+    register_workshop_roots_from_items([{"installedFolder": str(item)}])
+    assert frontend_utils.resolve_workshop_live2d_binding("200", saved) == ("/workshop/200/" + saved, False)
+    with _client(libraries, []) as client:
+        url = "/api/live2d/model_files_by_id/200"
+        assert client.get(url).json()["expression_files"] == ["happy.exp3.json"]
+        files = client.get(url, params={"entry": saved}).json()
+        assert files["expression_files"] == ["smile.exp3.json"]
+        assert files["motion_files"] == ["wave.motion3.json"]
+        assert files["model_config_url"] == "/workshop/200/" + quote(saved)
+        # ASGITransport decodes the request path once, like the live server.
+        async with AsyncClient(transport=ASGITransport(app=client.app), base_url="http://test") as http:
+            assert (await http.get(files["model_config_url"])).status_code == 200
+        assert not client.get(url, params={"entry": "missing.model3.json"}).json()["success"]
+
+
+@pytest.mark.parametrize("query", [{}, {"entry": "Models/A.model3.json"}])
+def test_loaded_entry_lists_only_its_declared_shared_files(libraries, query):
+    item = libraries.a / "200"
+    _write_model(item / "Models", "live2d", "A")
+    shared = item / "Shared"
+    shared.mkdir()
+    for filename in ("happy.exp3.json", "idle.exp3.json", "wave.motion3.json", "other.exp3.json"):
+        (shared / filename).write_text("{}")
+    config = {
+        "FileReferences": {
+            "Motions": {"idle": [{"File": "../Shared/wave.motion3.json"}]},
+            "Expressions": [{"File": "../Shared/idle.exp3.json"}],
+        },
+        "EmotionMapping": {
+            "expressions": {"happy": ["%2e%2e/Shared/happy.exp3.json", "../Shared/missing.exp3.json"]},
+            "motions": {"idle": ["../Shared/wave.motion3.json"]},
+        },
+    }
+    (item / "Models/A.model3.json").write_text(json.dumps(config))
+    with _client(libraries, []) as client:
+        files = client.get("/api/live2d/model_files_by_id/200", params=query).json()
+        assert files["expression_files"] == ["../Shared/happy.exp3.json", "../Shared/idle.exp3.json"]
+        assert files["motion_files"] == ["../Shared/wave.motion3.json"]
+
+
+def test_shared_listing_keeps_legacy_string_uppercase_and_one_resource(libraries):
+    item = libraries.a / "200"
+    _write_model(item / "Models", "live2d", "A")
+    shared = item / "Shared"
+    shared.mkdir()
+    (shared / "smile.exp3.json").write_text("{}")
+    (shared / "Smile.EXP3.JSON").write_text("{}")
+    (shared / "smile wide.exp3.json").write_text("{}")
+    config = {
+        "FileReferences": {
+            "Expressions": [
+                {"File": "../Shared/smile%20wide.exp3.json"},
+                {"File": "../Shared/smile wide.exp3.json"},
+            ],
+        },
+        "EmotionMapping": {
+            "expressions": {
+                "happy": "../Shared/smile.exp3.json",
+                "legacy": ["../Shared/Smile.EXP3.JSON"],
+            },
+        },
+    }
+    (item / "Models/A.model3.json").write_text(json.dumps(config))
+    with _client(libraries, []) as client:
+        files = client.get("/api/live2d/model_files_by_id/200", params={"entry": "Models/A.model3.json"}).json()
+        listed = files["expression_files"]
+        assert "../Shared/smile.exp3.json" in listed
+        assert "../Shared/Smile.EXP3.JSON" in listed
+        assert [name for name in listed if "wide" in name.lower()] == [
+            "../Shared/smile%20wide.exp3.json",
+        ]
+        mapping = client.get(
+            "/api/live2d/emotion_mapping/200", params={"entry": "Models/A.model3.json"}
+        ).json()["config"]
+        assert mapping["expressions"]["happy"] == ["../Shared/smile.exp3.json"]
+        assert mapping["expressions"]["legacy"] == ["../Shared/Smile.EXP3.JSON"]
+        saved = client.post(
+            "/api/live2d/emotion_mapping/200",
+            params={"entry": "Models/A.model3.json"},
+            json={"motions": {}, "expressions": mapping["expressions"]},
+        )
+        assert saved.status_code == 200 and saved.json()["success"]
+
+
+def test_main_reads_persistent_expressions_from_the_loaded_library(libraries):
+    _write_model(libraries.a / "200" / "Default", "live2d", "Default")
+    item = libraries.b / "200"
+    entry = "Models/Selected.model3.json"
+    _write_model(item / "Models", "live2d", "Selected")
+    (item / "Shared").mkdir()
+    shared = "../Shared/smile.exp3.json"
+    (item / "Shared/smile.exp3.json").write_text("{}")
+    mapping = {"expressions": {"常驻": [shared, "../Shared/removed.exp3.json"]}}
+    (item / entry).write_text(json.dumps({"EmotionMapping": mapping}))
+    register_workshop_roots_from_items([{"installedFolder": str(item)}])
+    expected = {"success": True, "config": {"expressions": {"常驻": [shared]}}}
+    with _client(libraries, []) as client:
+        url = "/api/live2d/emotion_mapping/200"
+        assert client.get(url, params={"entry": entry}).json() == expected
+        assert client.get(url, params={"entry": "Models/Missing.model3.json"}).status_code == 404
 
 
 def test_model_files_by_id_flat_item_is_unchanged(libraries):

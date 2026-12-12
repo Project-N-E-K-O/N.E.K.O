@@ -1424,7 +1424,8 @@ class Live2DManager {
     }
 
     // 通过 expression 文件路径解析出标准引用（Name + File）
-    resolveExpressionReferenceByFile(expressionFile) {
+    resolveExpressionReferenceByFile(expressionFile, emotion, preferredName) {
+        if (this._workshopExpressionIndex) return this._workshopExpressionIndex.lookup(expressionFile, emotion, preferredName);
         if (!expressionFile || !this.fileReferences || !Array.isArray(this.fileReferences.Expressions)) {
             return null;
         }

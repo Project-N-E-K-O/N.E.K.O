@@ -542,6 +542,7 @@
             saveBtn.disabled = true;
             resetBtn.disabled = true;
             document.querySelectorAll('.custom-multiselect').forEach(ms => {
+                ms.restoredEmotionFiles = [];
                 const optionsContainer = ms.querySelector('.multiselect-options');
                 if (optionsContainer) {
                     optionsContainer.innerHTML = '';
@@ -578,16 +579,16 @@
             });
 
             (async () => {
-                const filesLoaded = await loadModelFiles(modelName, modelInfo, selectionId, signal);
+                const modelFiles = await loadModelFiles(modelName, modelInfo, selectionId, signal);
                 if (selectionId !== currentSelectionId) {
                     return;
                 }
-                if (!filesLoaded) {
+                if (!modelFiles) {
                     selectionLoadState = 'failed';
                     syncEmptyHint();
                     return;
                 }
-                const mappingLoaded = await loadEmotionMapping(modelName, selectionId, signal);
+                const mappingLoaded = await loadEmotionMapping(modelFiles, selectionId, signal);
                 if (selectionId !== currentSelectionId) {
                     return;
                 }
@@ -596,7 +597,7 @@
                     syncEmptyHint();
                     return;
                 }
-                currentModelInfo = modelInfo;
+                currentModelInfo = { ...modelInfo, mappingUrl: modelFiles.mappingUrl };
                 loadedSelectionId = selectionId;
                 isModelConfigReady = true;
                 selectionLoadState = 'ready';
@@ -642,17 +643,21 @@
             }
         });
 
-        // 加载模型文件列表
+        // Catalog paths and model_config_url are encoded by the server. Both requests must
+        // address the same file even when an item contains several models.
+        function workshopEntryUrl(path, resource) {
+            const match = typeof path === 'string' && path.match(/^\/workshop\/(\d+)\/(.+)$/);
+            if (!match) return null;
+            const query = new URLSearchParams({ entry: decodeURIComponent(match[2]) });
+            return `/api/live2d/${resource}/${match[1]}?${query}`;
+        }
+
         async function loadModelFiles(modelName, modelInfo, selectionId, signal) {
             try {
-                let apiUrl = '';
-                if (modelInfo.source === 'user_mods') {
-                    apiUrl = `/api/live2d/model_files/${encodeURIComponent(modelName)}`;
-                } else if (modelInfo.item_id) {
-                    apiUrl = `/api/live2d/model_files_by_id/${modelInfo.item_id}`;
-                } else {
-                    apiUrl = `/api/live2d/model_files/${encodeURIComponent(modelName)}`;
-                }
+                const apiUrl = workshopEntryUrl(modelInfo.path, 'model_files_by_id')
+                    || (modelInfo.item_id && modelInfo.source !== 'user_mods'
+                        ? `/api/live2d/model_files_by_id/${modelInfo.item_id}`
+                        : `/api/live2d/model_files/${encodeURIComponent(modelName)}`);
 
                 const response = await fetch(apiUrl, signal ? { signal } : undefined);
                 if (selectionId !== currentSelectionId) {
@@ -671,8 +676,13 @@
                 if (data.success) {
                     availableMotions = data.motion_files || [];
                     availableExpressions = data.expression_files || [];
-                    populateSelects();
-                    return true;
+                    const workshopMapping = workshopEntryUrl(data.model_config_url, 'emotion_mapping');
+                    const workshopModelUrl = workshopMapping && new URL(data.model_config_url, document.baseURI);
+                    populateSelects(workshopModelUrl);
+                    return {
+                        mappingUrl: workshopMapping || `/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`,
+                        workshopModelUrl,
+                    };
                 } else {
                     const detail = data.error;
                     showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + (detail || t('common.unknownError')), 'error');
@@ -758,8 +768,24 @@
         }
 
         // 填充下拉菜单
-        function populateSelects() {
+        function populateSelects(workshopModelUrl) {
+            const seen = { motion: new Set(), expression: new Set() };
+            const resourceKey = file => {
+                if (!workshopModelUrl) return file;
+                // Listed local names are filesystem spellings; shared rows are already URL paths.
+                const spelling = file.startsWith('../') ? file : file.split('/').map(encodeURIComponent).join('/');
+                return workshopResourceKey(spelling, workshopModelUrl);
+            };
+            const uniqueFiles = (files, kind) => files.filter(file => {
+                const key = resourceKey(file);
+                if (key === null) return true;
+                if (seen[kind].has(key)) return false;
+                seen[kind].add(key);
+                return true;
+            });
             emotions.forEach(emotion => {
+                seen.motion.clear();
+                seen.expression.clear();
                 const motionContainer = document.querySelector(`.emotion-motion-select[data-emotion="${emotion}"] .multiselect-options`);
                 const expressionContainer = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"] .multiselect-options`);
 
@@ -768,7 +794,7 @@
                     // 防止点击选项列表时关闭下拉框
                     motionContainer.onclick = (e) => e.stopPropagation();
 
-                    availableMotions.forEach(motion => {
+                    uniqueFiles(availableMotions, 'motion').forEach(motion => {
                         const item = document.createElement('div');
                         item.className = 'multiselect-item';
                         item.setAttribute('role', 'option');
@@ -827,7 +853,7 @@
                     // 防止点击选项列表时关闭下拉框
                     expressionContainer.onclick = (e) => e.stopPropagation();
 
-                    availableExpressions.forEach(expression => {
+                    uniqueFiles(availableExpressions, 'expression').forEach(expression => {
                         const item = document.createElement('div');
                         item.className = 'multiselect-item';
                         item.setAttribute('role', 'option');
@@ -897,9 +923,9 @@
                 .filter(path => path.trim().length > 0);
         }
 
-        async function fetchPreservedModelConfig(modelName, signal) {
+        async function fetchPreservedModelConfig(mappingUrl, signal) {
             const mappingResp = await fetch(
-                `/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`,
+                mappingUrl,
                 signal ? { signal } : undefined
             );
             if (!mappingResp.ok) {
@@ -941,11 +967,65 @@
             };
         }
 
+        function restoreEmotionFiles(control, files, legacyFiles, workshopModelUrl) {
+            if (!control) return;
+            const resourceKey = file => workshopModelUrl ? workshopResourceKey(file, workshopModelUrl) : file;
+            const options = new Map();
+            control.restoredEmotionFiles = [];
+            for (const input of control.querySelectorAll('input')) {
+                input.checked = false;
+                // Scanned names are filesystem paths; shared declarations already use URL spelling.
+                if (workshopModelUrl && !input.value.startsWith('../')) {
+                    input.value = input.value.split('/').map(encodeURIComponent).join('/');
+                }
+                const key = resourceKey(input.value);
+                if (key !== null) options.set(key, input);
+            }
+            const stored = normalizePreservedFileList(files);
+            const modernFiles = new Set(stored.map(resourceKey));
+            const legacy = normalizePreservedFileList(legacyFiles).filter(file => !modernFiles.has(resourceKey(file)));
+            for (const file of [...stored, ...legacy]) {
+                const key = resourceKey(file);
+                const input = options.get(key);
+                if (input) {
+                    input.checked = true;
+                    // One checkbox may represent several ordered Cubism records with different fade times.
+                    control.restoredEmotionFiles.push({ input, file });
+                }
+            }
+            updateMultiselectHeader(control);
+        }
+
+        function workshopResourceKey(file, base) {
+            try {
+                const url = new URL(file, base);
+                if (url.origin !== base.origin || url.search || url.hash) return null;
+                // A lone percent is a literal filename character at the static mount.
+                const path = decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25'));
+                return path.replace(/\/{2,}/g, '/');
+            } catch {
+                return null;
+            }
+        }
+
+        function selectedEmotionFiles(control) {
+            const added = new Set(control.querySelectorAll('input:checked'));
+            const files = [];
+            for (const { input, file } of control.restoredEmotionFiles) {
+                if (input.checked) {
+                    files.push(file);
+                    added.delete(input);
+                }
+            }
+            for (const input of added) files.push(input.value);
+            return files;
+        }
+
         // 加载情感映射配置
-        async function loadEmotionMapping(modelName, selectionId, signal) {
+        async function loadEmotionMapping({ mappingUrl, workshopModelUrl }, selectionId, signal) {
             try {
                 const response = await fetch(
-                    `/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`,
+                    mappingUrl,
                     signal ? { signal } : undefined
                 );
                 if (selectionId !== currentSelectionId) {
@@ -966,62 +1046,8 @@
                         const motionMS = document.querySelector(`.emotion-motion-select[data-emotion="${emotion}"]`);
                         const expressionMS = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"]`);
 
-                        // 清除当前选择
-                        if (motionMS) {
-                            motionMS.querySelectorAll('input').forEach(cb => cb.checked = false);
-                            updateMultiselectHeader(motionMS);
-                        }
-                        if (expressionMS) {
-                            expressionMS.querySelectorAll('input').forEach(cb => cb.checked = false);
-                            updateMultiselectHeader(expressionMS);
-                        }
-
-                        // 填充新选择
-                        if (config.motions && config.motions[emotion]) {
-                            const rawFiles = config.motions[emotion];
-                            const files = typeof rawFiles === 'string' ? [rawFiles] : rawFiles;
-                            if (motionMS) {
-                                files.forEach(file => {
-                                    const cb = motionMS.querySelector(`input[value="${CSS.escape(file)}"]`);
-                                    if (cb) cb.checked = true;
-                                });
-                                updateMultiselectHeader(motionMS);
-                            }
-                        }
-
-                        if (config.expressions && config.expressions[emotion]) {
-                            const rawFiles = config.expressions[emotion];
-                            const files = typeof rawFiles === 'string' ? [rawFiles] : rawFiles;
-                            if (expressionMS) {
-                                files.forEach(file => {
-                                    const cb = expressionMS.querySelector(`input[value="${CSS.escape(file)}"]`);
-                                    if (cb) cb.checked = true;
-                                });
-                                updateMultiselectHeader(expressionMS);
-                            }
-                        }
-
-                        // 兼容旧格式 (如果是字符串则转为数组)
-                        if (config[emotion]) {
-                            if (motionMS && config[emotion].motion) {
-                                const rawFiles = config[emotion].motion;
-                                const files = typeof rawFiles === 'string' ? [rawFiles] : rawFiles;
-                                files.forEach(file => {
-                                    const cb = motionMS.querySelector(`input[value="${CSS.escape(file)}"]`);
-                                    if (cb) cb.checked = true;
-                                });
-                                updateMultiselectHeader(motionMS);
-                            }
-                            if (expressionMS && config[emotion].expression) {
-                                const rawFiles = config[emotion].expression;
-                                const files = typeof rawFiles === 'string' ? [rawFiles] : rawFiles;
-                                files.forEach(file => {
-                                    const cb = expressionMS.querySelector(`input[value="${CSS.escape(file)}"]`);
-                                    if (cb) cb.checked = true;
-                                });
-                                updateMultiselectHeader(expressionMS);
-                            }
-                        }
+                        restoreEmotionFiles(motionMS, config.motions?.[emotion], config[emotion]?.motion, workshopModelUrl);
+                        restoreEmotionFiles(expressionMS, config.expressions?.[emotion], config[emotion]?.expression, workshopModelUrl);
                     });
 
                     showStatus(() => t('emotionManager.configLoadSuccess'), 'success');
@@ -1056,7 +1082,7 @@
 
             const savingSelectionId = currentSelectionId;
             const savingModelInfo = currentModelInfo;
-            const modelSaveKey = savingModelInfo.name;
+            const modelSaveKey = savingModelInfo.mappingUrl;
 
             const uiMotions = {};
             const uiExpressions = {};
@@ -1066,12 +1092,12 @@
                 const expressionMS = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"]`);
 
                 if (motionMS) {
-                    const selected = Array.from(motionMS.querySelectorAll('input:checked')).map(cb => cb.value);
+                    const selected = selectedEmotionFiles(motionMS);
                     if (selected.length > 0) uiMotions[emotion] = selected;
                 }
 
                 if (expressionMS) {
-                    const selected = Array.from(expressionMS.querySelectorAll('input:checked')).map(cb => cb.value);
+                    const selected = selectedEmotionFiles(expressionMS);
                     if (selected.length > 0) uiExpressions[emotion] = selected;
                 }
             });
@@ -1088,7 +1114,7 @@
                     return;
                 }
 
-                const preservedConfig = await fetchPreservedModelConfig(savingModelInfo.name);
+                const preservedConfig = await fetchPreservedModelConfig(savingModelInfo.mappingUrl);
                 if (savingSelectionId !== currentSelectionId) {
                     return;
                 }
@@ -1098,7 +1124,7 @@
                     expressions: Object.assign({}, preservedConfig.expressions, uiExpressions)
                 };
 
-                const response = await fetch(`/api/live2d/emotion_mapping/${encodeURIComponent(savingModelInfo.name)}`, {
+                const response = await fetch(savingModelInfo.mappingUrl, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'
