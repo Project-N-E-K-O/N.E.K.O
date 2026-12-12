@@ -68,25 +68,30 @@
     let storagePreflightBusy = false;
     let storageLocationModalOpener = null;
     const STORAGE_APP_FOLDER_NAME = 'N.E.K.O';
-    const MEMORY_ROLE_COMPACT_MEDIA_QUERY = window.__memoryRoleCompactMediaQuery;
+    // 角色列表在任何宽度下都是「点她的名字弹出」；模板把这个条件设成了永远成立。
+    // 原来窗口够宽时的常驻角色栏、收起它、碰左缘浮出那一套已经退役。
+    const MEMORY_ROLE_COMPACT_MEDIA_QUERY = window.__memoryRoleCompactMediaQuery || 'all';
     const memoryRoleCompactMediaQuery = window.matchMedia
         ? window.matchMedia(MEMORY_ROLE_COMPACT_MEDIA_QUERY)
         : null;
-    const memoryReducedMotionMediaQuery = window.matchMedia
-        ? window.matchMedia('(prefers-reduced-motion: reduce)')
-        : null;
-    const MEMORY_RESPONSIVE_LAYOUT_MS = 170;
-    let memoryResponsiveLayoutTimer = 0;
-    let memoryResponsiveLayoutFrame = 0;
-    let memoryResponsiveLayoutToken = 0;
-    let memoryWideSidebarExpanded = true;
     let memoryRolePanelPositionFrame = 0;
     let memoryRolePanelResizeObserver = null;
     let memoryRolePanelTop = '';
-    const MEMORY_ROLE_HOVER_CLOSE_MS = 120;
-    let memoryRoleHoverPreviewOpen = false;
-    let memoryRoleHoverCloseTimer = 0;
+    let memoryRolePanelLeft = '';
+    let memoryFloatingPanelTop = '';
+    // 角色浮层离名字按钮下沿、离窗口边多远；五个浮动面板的顶边离页头下沿多远
+    const MEMORY_ROLE_PANEL_GAP = 8;
+    const MEMORY_ROLE_PANEL_EDGE = 12;
+    const MEMORY_FLOATING_PANEL_GAP = 12;
     let memoryRolePanelInitialized = false;
+    // 她的图：先问哪些角色设了卡面，名单里有的才去取，免得没设卡面的角色每次都报一条 404
+    const MEMORY_HER_CARD_FACES_URL = '/api/characters/card-faces';
+    // 页面打开以后这么久还没有选中任何角色，小圆像就按「没有图」画
+    const MEMORY_HER_FACE_EMPTY_AFTER_MS = 600;
+    // 小圆像换图：新图淡入完的事件一直没来时，过这么久也把下面的旧图拿掉
+    const MEMORY_HER_FACE_SETTLE_AFTER_MS = 800;
+    let memoryHerCardFaces = null;
+    let memoryHerFaceToken = 0;
     let memoryRoleListRequestId = 0;
     const MEMORY_AUXILIARY_PANEL_NAMES = ['settings', 'guide', 'import', 'insights', 'visit'];
     let activeMemoryAuxiliaryPanel = '';
@@ -1392,401 +1397,35 @@
         return translate('memory.tutorialReset', 'Tutorial');
     }
 
-    let activeTutorialResetNotice = null;
+    // 正开着的那一张重置结果提示，没有时是 null
+    let openTutorialResetNotice = null;
 
+    // 新手引导重置的结果提示：用全站共用的弹窗（common_dialogs.js 的 showAlert，日夜的样子都归样式库）。
+    // 同一时刻只留一张：后来的把前一张关掉，前一张的 Promise 照样有结果，焦点最后回到最早点的那颗按钮上。
     function showTutorialResetNotice(message, options) {
-        const config = options && typeof options === 'object' ? options : {};
-        const title = config.title || getTutorialResetNoticeTitle();
-        const okText = config.okText || translate('common.ok', 'OK');
-        const variant = config.variant === 'error' ? 'error' : 'success';
-        const focusOrigin = activeTutorialResetNotice
-            ? activeTutorialResetNotice.focusOrigin
-            : document.activeElement;
-        if (activeTutorialResetNotice) {
-            activeTutorialResetNotice.dispose(false);
+        const title = (options && options.title) || getTutorialResetNoticeTitle();
+        const previous = openTutorialResetNotice;
+        const focusOrigin = previous ? previous.focusOrigin : document.activeElement;
+        if (previous) {
+            // 点遮罩就是「不按按钮地关掉」。它自己还要淡出一会儿：先把它从页面上拿掉，两层遮罩不叠着
+            // （共用弹窗收尾时会先看它还在不在页面里，前一张的 Promise 照样给结果）
+            previous.overlay.click();
+            previous.overlay.remove();
+            // 共用弹窗关掉时把焦点还给它打开那一刻焦点所在的地方：先放回最早那颗按钮，不然会还给前一张里已经没了的「确定」
+            if (focusOrigin && focusOrigin.isConnected) focusOrigin.focus({ preventScroll: true });
         }
-
-        return new Promise(function (resolve) {
-            const backdrop = document.createElement('div');
-            backdrop.className = 'tutorial-reset-notice-backdrop';
-
-            const card = document.createElement('div');
-            card.className = 'tutorial-reset-notice-card';
-            card.setAttribute('role', 'dialog');
-            card.setAttribute('aria-modal', 'true');
-            card.setAttribute('aria-labelledby', 'tutorial-reset-notice-title');
-            card.setAttribute('aria-describedby', 'tutorial-reset-notice-message');
-            card.dataset.variant = variant;
-
-            const header = document.createElement('div');
-            header.className = 'tutorial-reset-notice-header';
-
-            const mark = document.createElement('span');
-            mark.className = 'tutorial-reset-notice-mark';
-            mark.setAttribute('aria-hidden', 'true');
-
-            const titleEl = document.createElement('h3');
-            titleEl.className = 'tutorial-reset-notice-title';
-            titleEl.id = 'tutorial-reset-notice-title';
-            titleEl.textContent = title;
-
-            header.appendChild(mark);
-            header.appendChild(titleEl);
-
-            const body = document.createElement('div');
-            body.className = 'tutorial-reset-notice-body';
-
-            const messageEl = document.createElement('p');
-            messageEl.className = 'tutorial-reset-notice-message';
-            messageEl.id = 'tutorial-reset-notice-message';
-            messageEl.textContent = String(message || '');
-            body.appendChild(messageEl);
-
-            const actions = document.createElement('div');
-            actions.className = 'tutorial-reset-notice-actions';
-
-            const okButton = document.createElement('button');
-            okButton.type = 'button';
-            okButton.className = 'tutorial-reset-notice-ok';
-            okButton.textContent = okText;
-            actions.appendChild(okButton);
-
-            card.appendChild(header);
-            card.appendChild(body);
-            card.appendChild(actions);
-            backdrop.appendChild(card);
-
-            let closed = false;
-            let cleaned = false;
-            let settled = false;
-
-            function cleanup(restoreFocus) {
-                if (cleaned) return;
-                cleaned = true;
-                document.removeEventListener('keydown', onKeydown);
-                if (backdrop.parentNode) {
-                    backdrop.parentNode.removeChild(backdrop);
-                }
-                if (activeTutorialResetNotice && activeTutorialResetNotice.backdrop === backdrop) {
-                    activeTutorialResetNotice = null;
-                }
-                if (restoreFocus && focusOrigin && focusOrigin.isConnected
-                    && typeof focusOrigin.focus === 'function') {
-                    focusOrigin.focus();
-                }
-            }
-
-            function settle(result) {
-                if (settled) return;
-                settled = true;
-                resolve(result);
-            }
-
-            function close() {
-                if (closed) return;
-                closed = true;
-                backdrop.classList.add('is-closing');
-                window.setTimeout(function () {
-                    cleanup(true);
-                    settle(true);
-                }, 160);
-            }
-
-            function dispose(result) {
-                if (cleaned) return;
-                closed = true;
-                cleanup(false);
-                settle(result);
-            }
-
-            function onKeydown(event) {
-                if (event.key === 'Tab') {
-                    event.preventDefault();
-                    okButton.focus();
-                    return;
-                }
-                if (event.key === 'Escape' || event.key === 'Enter') {
-                    event.preventDefault();
-                    close();
-                }
-            }
-
-            okButton.addEventListener('click', close);
-            backdrop.addEventListener('click', function (event) {
-                if (event.target === backdrop) {
-                    close();
-                }
-            });
-            document.addEventListener('keydown', onKeydown);
-            document.body.appendChild(backdrop);
-            activeTutorialResetNotice = { backdrop, dispose, focusOrigin };
-            window.setTimeout(function () {
-                okButton.focus();
-            }, 0);
+        const closed = window.showAlert(String(message || ''), title);
+        // 上一句返回时弹窗已经挂进页面，是最后一个
+        const notice = { overlay: document.body.lastElementChild, focusOrigin: focusOrigin };
+        openTutorialResetNotice = notice;
+        return closed.then(function (result) {
+            if (openTutorialResetNotice === notice) openTutorialResetNotice = null;
+            return result;
         });
     }
 
     function isCompactRolePanelMode() {
-        return memoryRoleCompactMediaQuery
-            ? memoryRoleCompactMediaQuery.matches
-            : window.innerWidth <= 839;
-    }
-
-    function getMemoryLayoutMode() {
-        return isCompactRolePanelMode() ? 'compact' : 'wide';
-    }
-
-    function shouldReduceMemoryMotion() {
-        return memoryReducedMotionMediaQuery
-            ? memoryReducedMotionMediaQuery.matches
-            : Boolean(
-                window.matchMedia
-                && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-            );
-    }
-
-    function applyMemoryLayoutMode(mode) {
-        setMemoryRoleHoverPreviewOpen(false);
-        document.body.dataset.memoryLayout = mode;
-        setMemoryRolePanelOpen(false, false);
-    }
-
-    function cancelMemoryResponsiveLayoutSchedule() {
-        memoryResponsiveLayoutToken += 1;
-        if (memoryResponsiveLayoutTimer) {
-            window.clearTimeout(memoryResponsiveLayoutTimer);
-            memoryResponsiveLayoutTimer = 0;
-        }
-        if (memoryResponsiveLayoutFrame) {
-            window.cancelAnimationFrame(memoryResponsiveLayoutFrame);
-            memoryResponsiveLayoutFrame = 0;
-        }
-    }
-
-    function clearMemoryResponsiveLayoutClasses() {
-        document.body.classList.remove(
-            'is-memory-responsive-transitioning',
-            'is-memory-responsive-collapsing',
-            'is-memory-responsive-expanding',
-            'is-memory-responsive-wide-start',
-            'is-memory-manual-sidebar-transitioning',
-            'is-memory-manual-sidebar-collapsing',
-            'is-memory-manual-sidebar-expanding',
-            'is-memory-manual-sidebar-wide-start'
-        );
-    }
-
-    function finishMemoryResponsiveLayoutTransition(mode, token) {
-        if (token !== memoryResponsiveLayoutToken) return;
-        memoryResponsiveLayoutTimer = 0;
-        if (getMemoryLayoutMode() !== mode) {
-            updateMemoryLayoutMode(getMemoryLayoutMode());
-            return;
-        }
-        if (mode === 'compact') {
-            applyMemoryLayoutMode('compact');
-        }
-        clearMemoryResponsiveLayoutClasses();
-    }
-
-    function scheduleMemoryResponsiveLayoutFinish(mode, token) {
-        memoryResponsiveLayoutTimer = window.setTimeout(function () {
-            finishMemoryResponsiveLayoutTransition(mode, token);
-        }, MEMORY_RESPONSIVE_LAYOUT_MS);
-    }
-
-    function runMemoryResponsiveLayoutTransition(mode) {
-        cancelMemoryResponsiveLayoutSchedule();
-        const token = memoryResponsiveLayoutToken;
-        const body = document.body;
-        const currentMode = body.dataset.memoryLayout;
-        const trigger = document.getElementById('memory-role-panel-trigger');
-
-        body.classList.add('is-memory-responsive-transitioning');
-        body.classList.remove(
-            'is-memory-responsive-collapsing',
-            'is-memory-responsive-expanding',
-            'is-memory-responsive-wide-start',
-            'is-memory-manual-sidebar-transitioning',
-            'is-memory-manual-sidebar-collapsing',
-            'is-memory-manual-sidebar-expanding',
-            'is-memory-manual-sidebar-wide-start'
-        );
-        if (trigger) {
-            trigger.setAttribute(
-                'aria-expanded',
-                mode === 'wide' && memoryWideSidebarExpanded ? 'true' : 'false'
-            );
-        }
-
-        if (mode === 'compact') {
-            body.classList.add('is-memory-responsive-collapsing');
-            scheduleMemoryResponsiveLayoutFinish(mode, token);
-            return;
-        }
-
-        if (currentMode === 'compact') {
-            body.classList.add('is-memory-responsive-wide-start');
-            applyMemoryLayoutMode('wide');
-            memoryResponsiveLayoutFrame = window.requestAnimationFrame(function () {
-                memoryResponsiveLayoutFrame = window.requestAnimationFrame(function () {
-                    memoryResponsiveLayoutFrame = 0;
-                    if (token !== memoryResponsiveLayoutToken) return;
-                    body.classList.remove('is-memory-responsive-wide-start');
-                    body.classList.add('is-memory-responsive-expanding');
-                    scheduleMemoryResponsiveLayoutFinish(mode, token);
-                });
-            });
-            return;
-        }
-
-        body.classList.add('is-memory-responsive-expanding');
-        scheduleMemoryResponsiveLayoutFinish(mode, token);
-    }
-
-    function finishMemoryWideSidebarTransition(expanded, token) {
-        if (token !== memoryResponsiveLayoutToken) return;
-        memoryResponsiveLayoutTimer = 0;
-        if (getMemoryLayoutMode() !== 'wide') {
-            updateMemoryLayoutMode(getMemoryLayoutMode());
-            return;
-        }
-        if (memoryWideSidebarExpanded !== expanded) {
-            runMemoryWideSidebarTransition(memoryWideSidebarExpanded);
-            return;
-        }
-        setMemoryRolePanelOpen(false, false);
-        clearMemoryResponsiveLayoutClasses();
-    }
-
-    function scheduleMemoryWideSidebarFinish(expanded, token) {
-        memoryResponsiveLayoutTimer = window.setTimeout(function () {
-            finishMemoryWideSidebarTransition(expanded, token);
-        }, MEMORY_RESPONSIVE_LAYOUT_MS);
-    }
-
-    function runMemoryWideSidebarTransition(expanded) {
-        cancelMemoryResponsiveLayoutSchedule();
-        const token = memoryResponsiveLayoutToken;
-        const body = document.body;
-        const currentState = body.dataset.memorySidebar;
-        const trigger = document.getElementById('memory-role-panel-trigger');
-
-        body.classList.add('is-memory-manual-sidebar-transitioning');
-        body.classList.remove(
-            'is-memory-responsive-transitioning',
-            'is-memory-responsive-collapsing',
-            'is-memory-responsive-expanding',
-            'is-memory-responsive-wide-start',
-            'is-memory-manual-sidebar-collapsing',
-            'is-memory-manual-sidebar-expanding',
-            'is-memory-manual-sidebar-wide-start'
-        );
-        if (trigger) trigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-
-        if (!expanded) {
-            body.classList.add('is-memory-manual-sidebar-collapsing');
-            scheduleMemoryWideSidebarFinish(false, token);
-            return;
-        }
-
-        if (currentState === 'collapsed') {
-            body.classList.add('is-memory-manual-sidebar-wide-start');
-            setMemoryRolePanelOpen(false, false);
-            memoryResponsiveLayoutFrame = window.requestAnimationFrame(function () {
-                memoryResponsiveLayoutFrame = window.requestAnimationFrame(function () {
-                    memoryResponsiveLayoutFrame = 0;
-                    if (token !== memoryResponsiveLayoutToken) return;
-                    body.classList.remove('is-memory-manual-sidebar-wide-start');
-                    body.classList.add('is-memory-manual-sidebar-expanding');
-                    scheduleMemoryWideSidebarFinish(true, token);
-                });
-            });
-            return;
-        }
-
-        body.classList.add('is-memory-manual-sidebar-expanding');
-        scheduleMemoryWideSidebarFinish(true, token);
-    }
-
-    function teardownMemoryResponsiveLayoutTransition() {
-        cancelMemoryResponsiveLayoutSchedule();
-        clearMemoryResponsiveLayoutClasses();
-    }
-
-    function updateMemoryLayoutMode(mode) {
-        const responsiveTransitioning = document.body.classList.contains(
-            'is-memory-responsive-transitioning'
-        );
-        if (
-            !responsiveTransitioning
-            && document.body.dataset.memoryLayout === mode
-        ) {
-            return;
-        }
-        // Keep responsive motion in the live DOM so the editor fills the released
-        // column continuously and rapid reversals continue from their current frame.
-        if (shouldReduceMemoryMotion() || !memoryWideSidebarExpanded) {
-            teardownMemoryResponsiveLayoutTransition();
-            applyMemoryLayoutMode(mode);
-            return;
-        }
-        runMemoryResponsiveLayoutTransition(mode);
-    }
-
-    function updateWideMemorySidebarExpanded(expanded) {
-        const nextExpanded = Boolean(expanded);
-        const currentState = document.body.dataset.memorySidebar;
-        const manualTransitioning = document.body.classList.contains(
-            'is-memory-manual-sidebar-transitioning'
-        );
-        if (
-            !manualTransitioning
-            && memoryWideSidebarExpanded === nextExpanded
-            && currentState === (nextExpanded ? 'expanded' : 'collapsed')
-        ) {
-            return;
-        }
-        setMemoryRoleHoverPreviewOpen(false);
-        memoryWideSidebarExpanded = nextExpanded;
-        if (shouldReduceMemoryMotion() || getMemoryLayoutMode() !== 'wide') {
-            teardownMemoryResponsiveLayoutTransition();
-            setMemoryRolePanelOpen(false, false);
-            return;
-        }
-        runMemoryWideSidebarTransition(nextExpanded);
-    }
-
-    function initMemoryLayoutMode() {
-        applyMemoryLayoutMode(getMemoryLayoutMode());
-
-        const handleModeChange = function () {
-            updateMemoryLayoutMode(getMemoryLayoutMode());
-        };
-        if (memoryRoleCompactMediaQuery) {
-            if (typeof memoryRoleCompactMediaQuery.addEventListener === 'function') {
-                memoryRoleCompactMediaQuery.addEventListener('change', handleModeChange);
-            } else if (typeof memoryRoleCompactMediaQuery.addListener === 'function') {
-                memoryRoleCompactMediaQuery.addListener(handleModeChange);
-            }
-        }
-        if (memoryReducedMotionMediaQuery) {
-            const handleReducedMotionChange = function (event) {
-                if (!event.matches) return;
-                teardownMemoryLayoutTransitionAndCommit();
-            };
-            if (typeof memoryReducedMotionMediaQuery.addEventListener === 'function') {
-                memoryReducedMotionMediaQuery.addEventListener('change', handleReducedMotionChange);
-            } else if (typeof memoryReducedMotionMediaQuery.addListener === 'function') {
-                memoryReducedMotionMediaQuery.addListener(handleReducedMotionChange);
-            }
-        }
-    }
-
-    function teardownMemoryLayoutTransitionAndCommit() {
-        setMemoryRoleHoverPreviewOpen(false);
-        teardownMemoryResponsiveLayoutTransition();
-        applyMemoryLayoutMode(getMemoryLayoutMode());
+        return memoryRoleCompactMediaQuery ? memoryRoleCompactMediaQuery.matches : true;
     }
 
     function syncMemoryRoleTriggerLabel() {
@@ -1804,17 +1443,148 @@
         const node = document.getElementById('memory-compact-current-role-name');
         if (node) node.textContent = normalized;
         syncMemoryRoleTriggerLabel();
+        renderMemoryHerFace(normalized);
+    }
+
+    function loadMemoryHerCardFaces() {
+        if (!memoryHerCardFaces) {
+            const request = fetch(MEMORY_HER_CARD_FACES_URL)
+                .then(function (response) {
+                    if (!response.ok) throw new Error('card faces: ' + response.status);
+                    return response.json();
+                })
+                .then(function (data) {
+                    if (!data || !data.success || !Array.isArray(data.names)) throw new Error('card faces: no list');
+                    return new Set(data.names);
+                })
+                .catch(function (error) {
+                    // 名单没取到：不记住这一回，下一次再问。错照样往外抛：没取到不等于「这位没有卡面」，
+                    // 问的人这一回先摆占位，但不要把它当成结果记下来
+                    if (memoryHerCardFaces === request) memoryHerCardFaces = null;
+                    throw error;
+                });
+            memoryHerCardFaces = request;
+        }
+        return memoryHerCardFaces;
+    }
+
+    // 她的图从哪来，能换的一处：给名字，交回一个 Promise，结果是图的地址，没有图是 null。
+    // 名单没取到时这个 Promise 是失败的（不是 null）：只有名单取到了、里面确实没有这一位，才算没有图。
+    // 默认是这位角色的卡面。页头下面那一条里的小圆像问它，印记面板里的大卡面也问它；
+    // 换掉 window.nekoMemoryHer.image 就换了图的来源。
+    function resolveMemoryHerImage(name) {
+        const catName = String(name || '');
+        if (!catName) return Promise.resolve(null);
+        return loadMemoryHerCardFaces().then(function (names) {
+            return names.has(catName)
+                ? '/api/characters/catgirl/' + encodeURIComponent(catName) + '/card-face'
+                : null;
+        });
+    }
+
+    window.nekoMemoryHer = { image: resolveMemoryHerImage };
+
+    function renderMemoryHerFace(name) {
+        const face = document.getElementById('memory-her-face');
+        if (!face) return;
+        // 每换一次图领一个号。后面的每一步（地址问到了、图加载好了、淡入完了）都先看自己还是不是最新的号：
+        // 不是了就什么都不碰。圆里的图只归最新的那一次管，早先那几次留下的回调动不了它。
+        const token = ++memoryHerFaceToken;
+        const isLatest = function () {
+            return token === memoryHerFaceToken;
+        };
+        // 圆里只留这一张（null：一张都不留）
+        const keepOnly = function (keep) {
+            Array.from(face.querySelectorAll('img')).forEach(function (img) {
+                if (img !== keep) img.remove();
+            });
+        };
+        const showEmpty = function () {
+            keepOnly(null);
+            face.dataset.state = 'empty';
+        };
+        Promise.resolve()
+            .then(function () {
+                return name ? window.nekoMemoryHer.image(name) : null;
+            })
+            .catch(function () {
+                return null;
+            })
+            .then(function (url) {
+                if (!isLatest()) return;
+                if (!url) {
+                    showEmpty();
+                    return;
+                }
+                // 要的这一张已经在圆里了（上面可能还盖着一张正在淡入的别人的图）：留它，别的都拿掉，不重新加载
+                const shown = Array.from(face.querySelectorAll('img')).find(function (img) {
+                    return img.dataset.herImage === url;
+                });
+                if (shown) {
+                    keepOnly(shown);
+                    face.dataset.state = 'image';
+                    return;
+                }
+                // 新图到了才换：旧图一直留在下面，中间不露空白
+                const next = new Image();
+                next.alt = '';
+                next.draggable = false;
+                next.dataset.herImage = url;
+                next.addEventListener('load', function () {
+                    if (!isLatest()) return;
+                    const hadImage = Boolean(face.querySelector('img'));
+                    face.appendChild(next);
+                    face.dataset.state = 'image';
+                    const reducedMotion = Boolean(
+                        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                    );
+                    if (!hadImage || reducedMotion) {
+                        keepOnly(next);
+                        return;
+                    }
+                    // 新图淡入完了，把下面的旧图拿掉。淡入完的事件没来时由定时器兜底：
+                    // 先到的那一个收尾，并把另一个撤掉
+                    let fallback = 0;
+                    const settle = function () {
+                        window.clearTimeout(fallback);
+                        next.removeEventListener('animationend', settle);
+                        if (isLatest()) keepOnly(next);
+                    };
+                    next.addEventListener('animationend', settle);
+                    fallback = window.setTimeout(settle, MEMORY_HER_FACE_SETTLE_AFTER_MS);
+                });
+                next.addEventListener('error', function () {
+                    if (isLatest()) showEmpty();
+                });
+                next.src = String(url);
+            });
     }
 
     function syncMemoryRolePanelPosition() {
+        // 五个浮动面板的顶边：贴着页头下沿
+        const header = document.querySelector('.container-header');
+        if (header) {
+            const floatingTop = Math.ceil(header.getBoundingClientRect().bottom) + MEMORY_FLOATING_PANEL_GAP + 'px';
+            if (memoryFloatingPanelTop !== floatingTop) {
+                memoryFloatingPanelTop = floatingTop;
+                document.body.style.setProperty('--memory-floating-panel-top', floatingTop);
+            }
+        }
+        // 角色浮层：贴着名字按钮的下沿，左边和它对齐
         const panel = document.getElementById('memory-role-panel');
-        const utilityBar = document.querySelector('.memory-utility-bar');
-        if (!utilityBar) return;
-        const nextTop = Math.ceil(utilityBar.getBoundingClientRect().bottom) + 'px';
-        if (memoryRolePanelTop === nextTop) return;
-        memoryRolePanelTop = nextTop;
-        document.body.style.setProperty('--memory-floating-panel-top', nextTop);
-        if (panel) panel.style.setProperty('--memory-role-panel-top', nextTop);
+        const trigger = document.getElementById('memory-role-panel-trigger');
+        if (!panel || !trigger) return;
+        const bounds = trigger.getBoundingClientRect();
+        const nextTop = Math.ceil(bounds.bottom) + MEMORY_ROLE_PANEL_GAP + 'px';
+        const nextLeft = Math.max(MEMORY_ROLE_PANEL_EDGE, Math.floor(bounds.left)) + 'px';
+        if (memoryRolePanelTop !== nextTop) {
+            memoryRolePanelTop = nextTop;
+            panel.style.setProperty('--memory-role-panel-top', nextTop);
+        }
+        if (memoryRolePanelLeft !== nextLeft) {
+            memoryRolePanelLeft = nextLeft;
+            panel.style.setProperty('--memory-role-panel-left', nextLeft);
+        }
     }
 
     function scheduleMemoryRolePanelPositionSync() {
@@ -1826,9 +1596,6 @@
     }
 
     function teardownMemoryRolePanelPositionSync() {
-        clearMemoryRoleHoverCloseTimer();
-        memoryRoleHoverPreviewOpen = false;
-        document.body.classList.remove('is-memory-role-hover-preview-open');
         if (memoryRolePanelPositionFrame) {
             window.cancelAnimationFrame(memoryRolePanelPositionFrame);
             memoryRolePanelPositionFrame = 0;
@@ -1839,105 +1606,22 @@
         }
     }
 
-    function canOpenMemoryRoleHoverPreview() {
-        return getMemoryLayoutMode() === 'wide'
-            && !memoryWideSidebarExpanded
-            && document.body.dataset.memorySidebar === 'collapsed'
-            && !document.body.classList.contains('is-memory-manual-sidebar-transitioning')
-            && !activeMemoryAuxiliaryPanel;
-    }
-
-    function clearMemoryRoleHoverCloseTimer() {
-        if (!memoryRoleHoverCloseTimer) return;
-        window.clearTimeout(memoryRoleHoverCloseTimer);
-        memoryRoleHoverCloseTimer = 0;
-    }
-
-    function setMemoryRoleHoverPreviewOpen(open) {
-        clearMemoryRoleHoverCloseTimer();
-        const nextOpen = Boolean(open && canOpenMemoryRoleHoverPreview());
-        memoryRoleHoverPreviewOpen = nextOpen;
-        document.body.classList.toggle('is-memory-role-hover-preview-open', nextOpen);
-    }
-
-    function scheduleMemoryRoleHoverPreviewClose() {
-        if (
-            !memoryRoleHoverPreviewOpen
-            || memoryRoleHoverCloseTimer
-            || document.body.classList.contains('is-memory-switch-confirming')
-        ) return;
-        memoryRoleHoverCloseTimer = window.setTimeout(function () {
-            memoryRoleHoverCloseTimer = 0;
-            if (document.body.classList.contains('is-memory-switch-confirming')) return;
-            setMemoryRoleHoverPreviewOpen(false);
-        }, MEMORY_ROLE_HOVER_CLOSE_MS);
-    }
-
-    function isMemoryRoleHoverPreviewSurface(target, hoverTarget, leftColumn, trigger) {
-        if (!target) return false;
-        return hoverTarget.contains(target)
-            || leftColumn.contains(target)
-            || trigger.contains(target);
-    }
-
-    function isMemoryRoleHoverPreviewCloseTarget(target, editor) {
-        return Boolean(target && editor && editor.contains(target));
-    }
-
-    function isMemoryRoleHoverEdgeEvent(event, hoverTarget) {
-        if (!event || !hoverTarget) return false;
-        const clientX = Number(event.clientX);
-        const clientY = Number(event.clientY);
-        if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
-        const bounds = hoverTarget.getBoundingClientRect();
-        return clientX <= bounds.right
-            && clientY >= bounds.top
-            && clientY <= bounds.bottom;
-    }
-
-    function didMemoryRolePointerCrossHoverEdge(event, hoverTarget) {
-        if (!event || !hoverTarget || !canOpenMemoryRoleHoverPreview()) return false;
-        const clientX = Number(event.clientX);
-        const clientY = Number(event.clientY);
-        const movementX = Number(event.movementX);
-        if (
-            !Number.isFinite(clientX)
-            || !Number.isFinite(clientY)
-            || !Number.isFinite(movementX)
-            || movementX <= 0
-        ) {
-            return false;
-        }
-        const bounds = hoverTarget.getBoundingClientRect();
-        return clientX > bounds.right
-            && clientX - movementX <= bounds.right
-            && clientY >= bounds.top
-            && clientY <= bounds.bottom;
-    }
-
     function setMemoryRolePanelOpen(open, restoreFocus) {
         const trigger = document.getElementById('memory-role-panel-trigger');
         const panel = document.getElementById('memory-role-panel');
         if (!trigger || !panel) return;
 
-        const compact = isCompactRolePanelMode();
-        if (!compact) {
-            panel.hidden = !memoryWideSidebarExpanded;
-            panel.classList.remove('is-open');
-            trigger.setAttribute('aria-expanded', memoryWideSidebarExpanded ? 'true' : 'false');
-            document.body.dataset.memorySidebar = memoryWideSidebarExpanded
-                ? 'expanded'
-                : 'collapsed';
-            document.body.classList.remove('memory-role-panel-open');
-            return;
-        }
         syncMemoryRolePanelPosition();
-        const shouldOpen = Boolean(open && compact);
+        const shouldOpen = Boolean(open && isCompactRolePanelMode());
+        // 收起以前键盘的焦点还在列表里（用键盘选了一位，选完列表收起）：列表一藏焦点就没处落了，交回名字那颗按钮。
+        // 焦点不在列表里的收起不动焦点：页面刚打开时的自动选中、导入以后的后台选中、点了别处。
+        const active = document.activeElement;
+        const keyboardFocusInside = !shouldOpen && !!active && panel.contains(active) && active.matches(':focus-visible');
         panel.hidden = !shouldOpen;
         panel.classList.toggle('is-open', shouldOpen);
         trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
         document.body.classList.toggle('memory-role-panel-open', shouldOpen);
-        if (!shouldOpen && restoreFocus && compact) {
+        if (!shouldOpen && (restoreFocus || keyboardFocusInside)) {
             trigger.focus();
         }
     }
@@ -1945,92 +1629,30 @@
     function initMemoryRolePanel() {
         const trigger = document.getElementById('memory-role-panel-trigger');
         const panel = document.getElementById('memory-role-panel');
-        const utilityBar = document.querySelector('.memory-utility-bar');
-        const hoverTarget = document.getElementById('memory-role-hover-target');
-        const leftColumn = document.querySelector('.left-column');
-        const editor = document.querySelector('.editor');
         if (!trigger || !panel || memoryRolePanelInitialized) return;
         memoryRolePanelInitialized = true;
 
+        document.body.dataset.memoryLayout = 'compact';
         setMemoryRolePanelOpen(false, false);
         window.addEventListener('resize', scheduleMemoryRolePanelPositionSync);
         window.addEventListener('localechange', scheduleMemoryRolePanelPositionSync);
-        if (utilityBar && window.ResizeObserver) {
+        if (window.ResizeObserver) {
             memoryRolePanelResizeObserver = new ResizeObserver(
                 scheduleMemoryRolePanelPositionSync
             );
-            memoryRolePanelResizeObserver.observe(utilityBar);
-        }
-        if (hoverTarget && leftColumn) {
-            const handleHoverPreviewLeave = function (event) {
-                if (!memoryRoleHoverPreviewOpen) return;
-                if (!event.relatedTarget) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                if (isMemoryRoleHoverPreviewSurface(event.relatedTarget, hoverTarget, leftColumn, trigger)) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                if (!isMemoryRoleHoverPreviewCloseTarget(event.relatedTarget, editor)) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                scheduleMemoryRoleHoverPreviewClose();
-            };
-            hoverTarget.addEventListener('mouseenter', function () {
-                setMemoryRoleHoverPreviewOpen(true);
+            // 页头变高、页头下面那一条变了样（窗口变窄折成两行、换语言、名字变长），两处顶边都要重量
+            [
+                document.querySelector('.container-header'),
+                document.getElementById('memory-bar'),
+            ].forEach(function (node) {
+                if (node) memoryRolePanelResizeObserver.observe(node);
             });
-            const openHoverPreviewFromWindowEdge = function (event) {
-                if (isMemoryRoleHoverEdgeEvent(event, hoverTarget)) {
-                    setMemoryRoleHoverPreviewOpen(true);
-                }
-            };
-            document.addEventListener('mouseenter', openHoverPreviewFromWindowEdge);
-            document.addEventListener('mouseleave', function (event) {
-                if (!event.relatedTarget) openHoverPreviewFromWindowEdge(event);
-            });
-            document.addEventListener('mousemove', function (event) {
-                if (didMemoryRolePointerCrossHoverEdge(event, hoverTarget)) {
-                    setMemoryRoleHoverPreviewOpen(true);
-                }
-            });
-            hoverTarget.addEventListener('mouseleave', handleHoverPreviewLeave);
-            leftColumn.addEventListener('mouseenter', function () {
-                if (memoryRoleHoverPreviewOpen) clearMemoryRoleHoverCloseTimer();
-            });
-            leftColumn.addEventListener('mouseleave', handleHoverPreviewLeave);
-            document.addEventListener('mouseover', function (event) {
-                if (!memoryRoleHoverPreviewOpen) return;
-                if (isMemoryRoleHoverPreviewSurface(event.target, hoverTarget, leftColumn, trigger)) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                if (!isMemoryRoleHoverPreviewCloseTarget(event.target, editor)) {
-                    clearMemoryRoleHoverCloseTimer();
-                    return;
-                }
-                scheduleMemoryRoleHoverPreviewClose();
-            }, true);
         }
         trigger.addEventListener('click', function () {
-            if (isCompactRolePanelMode()) {
-                setMemoryRolePanelOpen(trigger.getAttribute('aria-expanded') !== 'true', false);
-                return;
-            }
-            updateWideMemorySidebarExpanded(!memoryWideSidebarExpanded);
+            setMemoryRolePanelOpen(trigger.getAttribute('aria-expanded') !== 'true', false);
         });
         document.addEventListener('keydown', function (event) {
-            if (event.key === 'Escape' && memoryRoleHoverPreviewOpen) {
-                event.preventDefault();
-                setMemoryRoleHoverPreviewOpen(false);
-                return;
-            }
-            if (
-                isCompactRolePanelMode()
-                && event.key === 'Escape'
-                && trigger.getAttribute('aria-expanded') === 'true'
-            ) {
+            if (event.key === 'Escape' && trigger.getAttribute('aria-expanded') === 'true') {
                 event.preventDefault();
                 setMemoryRolePanelOpen(false, true);
             }
@@ -2038,8 +1660,6 @@
         document.addEventListener('click', function (event) {
             const unsavedSwitchDialog = document.getElementById('memory-unsaved-switch-dialog');
             if (
-                isCompactRolePanelMode()
-                &&
                 trigger.getAttribute('aria-expanded') === 'true'
                 && !document.body.classList.contains('is-memory-switch-confirming')
                 && !document.body.classList.contains('page-tutorial-running')
@@ -2050,7 +1670,97 @@
                 setMemoryRolePanelOpen(false, false);
             }
         });
+        syncMemoryRoleTriggerLabel();
+        // 名字只占一行：这一条放不下时截断，指针移到这颗按钮上（或键盘聚焦）时滚动着露出后半截
+        if (window.NekoUI && typeof window.NekoUI.attachMarquee === 'function') {
+            window.NekoUI.attachMarquee(document.getElementById('memory-compact-current-role-name'), trigger);
+        }
+        window.setTimeout(function () {
+            const face = document.getElementById('memory-her-face');
+            if (face && face.dataset.state === 'pending') renderMemoryHerFace(currentCatName);
+        }, MEMORY_HER_FACE_EMPTY_AFTER_MS);
+    }
 
+    // 「记忆管理」：页头下面那一条右端的按钮，点了在它下方弹出一张小菜单。
+    // 菜单里的四行就是原来的入口按钮，各自的脚本照旧管它们点了做什么；最下面的 #memory-manage-extra 是留给
+    // 当前页签的空位（页签的脚本往里放自己的按钮，离开时拿走）。这里只管菜单的开合和焦点。
+    function initMemoryManageMenu() {
+        const trigger = document.getElementById('memory-manage-trigger');
+        const menu = document.getElementById('memory-manage-menu');
+        const sidePanel = document.getElementById('memory-side-panel');
+        if (!trigger || !menu) return;
+
+        const isOpen = function () {
+            return !menu.hidden;
+        };
+        // 菜单最高到窗口下沿，底下留的空和它离按钮的那一点空一样多：还剩多高告诉样式表，
+        // 窗口矮得放不下时菜单在自己里面滚，最后一行也够得着
+        const fitToWindow = function () {
+            if (!isOpen()) return;
+            const gap = menu.offsetTop - trigger.offsetHeight;
+            const top = menu.offsetParent.getBoundingClientRect().top + menu.offsetTop;
+            const room = Math.max(0, Math.floor(window.innerHeight - top - gap));
+            menu.style.setProperty('--memory-manage-menu-room', room + 'px');
+        };
+        const setOpen = function (open, restoreFocus) {
+            menu.hidden = !open;
+            trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+            fitToWindow();
+            if (!open && restoreFocus) trigger.focus({ preventScroll: true });
+        };
+        // 焦点没落在一个看得见的控件上：掉到了页面上（原来聚焦的那一行被重画掉了），或者还留在收起来的菜单里
+        const focusIsAdrift = function () {
+            const active = document.activeElement;
+            return !active || active === document.body || menu.contains(active);
+        };
+
+        trigger.addEventListener('click', function () {
+            setOpen(!isOpen(), false);
+        });
+        window.addEventListener('resize', fitToWindow);
+        // 行自己的点击处理先跑完（它们直接挂在按钮上），这里再把菜单收起来
+        menu.addEventListener('click', function (event) {
+            const item = event.target.closest('button');
+            if (!item || item.disabled) return;
+            setOpen(false, false);
+            if (sidePanel && item.getAttribute('aria-controls') === sidePanel.id && !sidePanel.hidden) {
+                // 边窗（记忆保险箱、角色初始设定）打开以后把焦点放进去，Escape 能照旧收起它
+                sidePanel.focus({ preventScroll: true });
+            } else if (focusIsAdrift()) {
+                // 这一行自己没把焦点带到别处（打开浮动面板的那几行会带进面板里）：交回「记忆管理」
+                trigger.focus({ preventScroll: true });
+            }
+        });
+        document.addEventListener('click', function (event) {
+            if (isOpen() && !menu.contains(event.target) && !trigger.contains(event.target)) setOpen(false, false);
+        });
+        // 抢在别的 Escape 处理前面：菜单开着时先收菜单，一次只关一层
+        document.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || !isOpen()) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false, true);
+        }, true);
+        menu.addEventListener('focusout', function (event) {
+            const next = event.relatedTarget;
+            if (isOpen() && next && !menu.contains(next) && !trigger.contains(next)) setOpen(false, false);
+        });
+
+        // 边窗收起来以后，原来的入口按钮在收着的菜单里聚不了焦：焦点交给「记忆管理」
+        if (sidePanel && window.MutationObserver) {
+            let sideWasOpen = !sidePanel.hidden;
+            new MutationObserver(function () {
+                if (!sidePanel.hidden) {
+                    sideWasOpen = true;
+                    return;
+                }
+                if (!sideWasOpen) return;
+                sideWasOpen = false;
+                if (focusIsAdrift() || sidePanel.contains(document.activeElement)) {
+                    trigger.focus({ preventScroll: true });
+                }
+            }).observe(sidePanel, { attributes: true, attributeFilter: ['hidden'] });
+        }
     }
 
     function getMemoryAuxiliaryPanel(name) {
@@ -3086,6 +2796,11 @@
 
     function restoreMemoryAuxiliaryPanelFocus(element, showFocusRing) {
         if (!element || !document.contains(element) || element.disabled) return;
+        // 串门记忆、导入记忆的入口在「记忆管理」菜单里，菜单收起来以后它们聚不了焦：交给菜单的按钮
+        const manageMenu = element.closest('#memory-manage-menu');
+        if (manageMenu && manageMenu.hidden) {
+            element = document.getElementById('memory-manage-trigger') || element;
+        }
         element.classList.toggle('is-pointer-focus-restored', !showFocusRing);
         element.focus({ preventScroll: true });
         if (showFocusRing) return;
@@ -3129,7 +2844,6 @@
         if (!panel || !trigger || trigger.disabled) return;
         if (activeMemoryAuxiliaryPanel === 'import' && window._memoryImportInProgress && name !== 'import') return;
 
-        setMemoryRoleHoverPreviewOpen(false);
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (panelName) {
             const candidate = getMemoryAuxiliaryPanel(panelName);
             const candidateTrigger = getMemoryAuxiliaryTrigger(panelName);
@@ -4078,7 +3792,7 @@
         if (list) {
             list.innerHTML = '';
             const item = document.createElement('li');
-            item.style.cssText = 'color:#40C5F1; padding: 8px; line-height: 1.5;';
+            item.style.cssText = 'color: var(--memory-accent-foreground); padding: 8px; line-height: 1.5;';
             item.textContent = describeStorageState(state);
             list.appendChild(item);
         }
@@ -4521,7 +4235,7 @@
     async function loadMemoryFileList() {
         const roleListRequestId = ++memoryRoleListRequestId;
         const ul = document.getElementById('memory-file-list');
-        ul.innerHTML = `<li style="color:#888; padding: 8px;">${window.t ? window.t('memory.loading') : '加载中...'}</li>`;
+        ul.innerHTML = `<li style="color: var(--memory-text-tertiary); padding: 8px;">${window.t ? window.t('memory.loading') : '加载中...'}</li>`;
         try {
             const resp = await fetch('/api/memory/recent_files');
             const data = await resp.json();
@@ -4601,10 +4315,10 @@
                     applyMemoryRoleSources(cardMetas, roleListRequestId);
                 });
             } else {
-                ul.innerHTML = `<li style="color:#888; padding: 8px;">${window.t ? window.t('memory.noFiles') : '无文件'}</li>`;
+                ul.innerHTML = `<li style="color: var(--memory-text-tertiary); padding: 8px;">${window.t ? window.t('memory.noFiles') : '无文件'}</li>`;
             }
         } catch (e) {
-            ul.innerHTML = `<li style="color:#e74c3c; padding: 8px;">${window.t ? window.t('memory.loadFailed') : '加载失败'}</li>`;
+            ul.innerHTML = `<li style="color: var(--memory-danger); padding: 8px;">${window.t ? window.t('memory.loadFailed') : '加载失败'}</li>`;
         } finally {
             syncRepetitionInsightsCharacterSelect();
         }
@@ -5057,7 +4771,7 @@
         hint.className = 'memory-empty-state-hint';
         hint.textContent = translate(
             'memory.tip1',
-            '刚刚结束的对话内容要稍等片刻才会载入，可以重新点击猫娘名称刷新。'
+            '刚结束的对话要稍等片刻才会载入，在角色列表里再选一次 TA 就能刷新'
         );
         wrapper.appendChild(hint);
 
@@ -5623,7 +5337,9 @@
     }
 
     function finishMemoryUnsavedSwitch(selection, closeRequested, suppressUnsavedPrompt) {
-        closeMemoryUnsavedSwitchDialog(false);
+        // 换角色：焦点先还给列表里要换过去的那一行，和没弹过这一问、直接选它时一样；
+        // 下面收起列表时，键盘走过来的焦点会由 setMemoryRolePanelOpen 交回名字那颗按钮
+        closeMemoryUnsavedSwitchDialog(!closeRequested);
         if (closeRequested) {
             performCloseMemoryBrowser(suppressUnsavedPrompt);
             return;
@@ -5690,6 +5406,9 @@
         }, true);
         window.addEventListener('resize', scheduleMemoryUnsavedSwitchPosition);
         document.addEventListener('scroll', scheduleMemoryUnsavedSwitchPosition, true);
+        // 角色列表展开时自己会往下落一小段：弹窗在它落到一半时就打开的，等它落定再对齐一次
+        const rolePanel = document.getElementById('memory-role-panel');
+        if (rolePanel) rolePanel.addEventListener('animationend', scheduleMemoryUnsavedSwitchPosition);
         window.addEventListener('localechange', updateMemoryUnsavedSwitchCopy);
         window.addEventListener('pagehide', function () {
             closeMemoryUnsavedSwitchDialog(false);
@@ -5730,7 +5449,11 @@
             });
         }
         setMemoryCurrentRoleName(currentCatName);
-        setMemoryRolePanelOpen(false, false);
+        // 用户在列表里点了一位才收起列表。页面刚打开时的自动选中不是用户点的：
+        // 这时用户如果已经点开了列表，不替他收起来。
+        if (!(options && options.keepInsightsTarget)) {
+            setMemoryRolePanelOpen(false, false);
+        }
         window.dispatchEvent(new CustomEvent('neko:memory-character-selected', {
             detail: {
                 catName: currentCatName,
@@ -5743,7 +5466,7 @@
         // 清空并使用 textContent 设置加载中状态
         editDiv.textContent = '';
         const loadingDiv = document.createElement('div');
-        loadingDiv.style.cssText = 'color:#888; padding: 20px; text-align: center;';
+        loadingDiv.style.cssText = 'color: var(--memory-text-tertiary); padding: 20px; text-align: center;';
         loadingDiv.textContent = window.t ? window.t('memory.loading') : '加载中...';
         editDiv.appendChild(loadingDiv);
 
@@ -5813,7 +5536,7 @@
                 return;
             }
             chatData = [];
-            editDiv.innerHTML = '<div style="color:#e74c3c; padding: 20px; text-align: center;">' + (window.t ? window.t('memory.loadFailed') : '加载失败') + '</div>';
+            editDiv.innerHTML = '<div style="color: var(--memory-danger); padding: 20px; text-align: center;">' + (window.t ? window.t('memory.loadFailed') : '加载失败') + '</div>';
         }
     }
     async function saveCurrentMemory() {
@@ -6176,8 +5899,6 @@
         }
         teardownMemoryRowExit();
     });
-    window.addEventListener('pagehide', teardownMemoryLayoutTransitionAndCommit);
-    window.addEventListener('beforeunload', teardownMemoryLayoutTransitionAndCommit);
     window.addEventListener('pagehide', teardownMemoryRolePanelPositionSync);
     window.addEventListener('beforeunload', teardownMemoryRolePanelPositionSync);
     // 页面加载时隐藏保存按钮
@@ -6206,8 +5927,8 @@
             renderMemoryToggle(setting);
         });
         initMemoryExportLogs();
-        initMemoryLayoutMode();
         initMemoryRolePanel();
+        initMemoryManageMenu();
         initMemoryUnsavedSwitchDialog();
         initRepetitionInsights();
         initVisitMemoryPanel();
@@ -6435,7 +6156,7 @@
         checkbox.checked = !limited && (setting.phase === 'saving'
             ? setting.pendingEnabled : setting.enabled === true);
         checkbox.setAttribute('aria-busy', String(busy));
-        const control = checkbox.nextElementSibling;
+        const control = checkbox.closest('.review-toggle-control');
         if (control) control.classList.toggle('is-disabled', disabled);
 
         let statusKey = '';

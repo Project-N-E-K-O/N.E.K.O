@@ -395,8 +395,8 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
             <div id="archive-id" class="chat-archive-row-id">msg_12345</div>
             <p id="archive-text" class="chat-archive-text">Archived conversation body</p>
             <div id="archive-err" class="chat-archive-status-error">Failed to load archive</div>
-            <p id="imprint-summary" class="imprint-summary-text">Imprint summary paragraph</p>
-            <div id="imprint-commentary" class="imprint-commentary-box">Imprint commentary</div>
+            <div id="imprint-letter" class="imprint-letter-text"><p>Her letter paragraph</p></div>
+            <span id="imprint-timeline" class="imprint-timeline-text">Timeline entry text</span>
             <p id="memory-entry" class="memory-entry-text">Long-term memory entry text</p>
             <div id="lineage-snippet" class="lineage-snippet">Lineage snippet text</div>
             <div id="storage-path" class="storage-location-path">D:\\NekoData\\storage</div>
@@ -432,8 +432,8 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
             "archive_id": "#archive-id",
             "archive_text": "#archive-text",
             "archive_err": "#archive-err",
-            "imprint_summary": "#imprint-summary",
-            "imprint_commentary": "#imprint-commentary",
+            "imprint_letter": "#imprint-letter",
+            "imprint_timeline": "#imprint-timeline",
             "memory_entry": "#memory-entry",
             "lineage_snippet": "#lineage-snippet",
             "storage_path": "#storage-path",
@@ -456,8 +456,8 @@ def test_legacy_memory_storage_and_license_selection_contract(page: Page) -> Non
         "archive_id",
         "archive_text",
         "archive_err",
-        "imprint_summary",
-        "imprint_commentary",
+        "imprint_letter",
+        "imprint_timeline",
         "memory_entry",
         "lineage_snippet",
         "storage_path",
