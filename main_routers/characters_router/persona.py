@@ -73,6 +73,7 @@ from utils.persona_presets import (
 )
 from utils.recent_file import (
     RETIRED_KEYS_FILENAME,
+    RecentPending,
     capture_recent_generation,
     get_recent_content_version_unlocked,
     get_recent_pending_unlocked,
@@ -519,7 +520,7 @@ async def _clear_character_recent_history_with_snapshot(
                     payload = None
                 if isinstance(payload, list):
                     pending = copy.deepcopy(get_recent_pending_unlocked(resolved_path))
-                    if payload or pending:
+                    if payload or pending or pending.disk_boundary_id:
                         try:
                             retired_before: set[str] | None = set(read_retired_keys_unlocked(resolved_path))
                         except (OSError, ValueError, RecursionError):
@@ -569,27 +570,30 @@ async def _restore_character_recent_history(
                 and get_recent_content_version_unlocked(resolved_path) != cleared_content_version
             ):
                 return
+            # Even a settlement with no message delta supersedes our snapshot.
+            current_pending = get_recent_pending_unlocked(resolved_path)
+            if current_pending or current_pending.disk_boundary_id:
+                return
             if os.path.exists(resolved_path):
                 try:
                     current = json.loads(read_recent_text_unlocked(resolved_path))
                 except (OSError, ValueError, RecursionError):
                     current = None
-                # Only restore when the file still holds the empty list written by our clear
-                # and no newer pending messages have arrived since.
-                if current != [] or get_recent_pending_unlocked(resolved_path):
+                if current != []:
                     return
             retractions_now = _read_theater_retraction_fingerprints_unlocked(resolved_path)
             restored_payload = _filter_retracted_theater_messages(
                 payload, retractions_before, retractions_now
             )
-            restored_pending = _filter_retracted_theater_messages(
+            # Filtering may remove every message. Keep the settlement for the disk prefix.
+            restored_pending = RecentPending(pending)
+            restored_pending[:] = _filter_retracted_theater_messages(
                 pending, retractions_before, retractions_now
             )
-            if not restored_payload and not restored_pending:
+            if not (restored_payload or restored_pending or restored_pending.disk_boundary_id):
                 return
             write_recent_payload_unlocked(resolved_path, restored_payload)
-            if restored_pending:
-                set_recent_pending_unlocked(resolved_path, restored_pending)
+            set_recent_pending_unlocked(resolved_path, restored_pending)
             if retired_before is not None:
                 restored_keys = keyed_entry_keys(restored_payload) - retired_before
                 if restored_keys:
