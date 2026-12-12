@@ -1889,6 +1889,7 @@ test('CAT1 right-click reports a body poke and yields to a due hiss', () => {
   let due = false;
   let provider = { allowed: true, reason: 'allowed' };
   let visualKey = '';
+  let gates = {};
   const dryRuns = [];
   const observations = [];
   const context = {
@@ -1897,6 +1898,7 @@ test('CAT1 right-click reports a body poke and yields to a due hiss', () => {
       nekoCatMind: { isCat1HarassHissDue: (timestamp) => { assert.equal(timestamp, 4242); return due; } },
       NekoCatMindActionProviders: {
         dryRun: (actionId, preflight) => { dryRuns.push({ actionId, preflight }); return provider; },
+        getRuntimeGateSnapshot: () => ({ validCatRuntime: true, ...gates }),
       },
     },
     _isNekoIdleCat1VisualActionActive: (_button, key = '') => !!visualKey && (!key || key === visualKey),
@@ -1935,6 +1937,13 @@ test('CAT1 right-click reports a body poke and yields to a due hiss', () => {
     assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false, reason);
   }
   provider = { allowed: true, reason: 'allowed' };
+  // Cat Mind's own runtime gates outside the provider keep the right-click too.
+  for (const gate of [{ yarnDragActive: true }, { yarnSettling: true }, { chatSurfaceDragging: true },
+    { validCatRuntime: false }]) {
+    gates = gate;
+    assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false, JSON.stringify(gate));
+  }
+  gates = {};
   assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), true,
     'the petting presentation started by earlier pokes yields to the hiss');
   visualKey = 'hiss';

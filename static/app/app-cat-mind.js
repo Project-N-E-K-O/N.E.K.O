@@ -1842,9 +1842,12 @@
         var scheduler = runtimeState.scheduler;
         (Array.isArray(triggerTypes) ? triggerTypes : []).forEach(function (type) {
             // A poke only schedules a decision when it made the hiss due, so
-            // keep it like a user trigger: a busy slot retries it afterwards.
+            // a busy slot retries it afterwards. It is kept only while the
+            // hiss is still due: once the hiss started (or harassment decayed)
+            // the poke has nothing left to ask for and must not linger.
             if (isUserInteractionObservationType(type) ||
-                type === OBSERVATION_TYPES.CAT1_BODY_POKE) {
+                (type === OBSERVATION_TYPES.CAT1_BODY_POKE &&
+                    isCat1HarassmentOverThreshold(scheduler.lastEvaluatedAt || nowMs()))) {
                 appendUniqueTrigger(scheduler.deferredTriggers, type);
             }
         });
@@ -2032,7 +2035,10 @@
         if (!selectedCandidate && harassHissTriggersOnly) {
             // Hand merged user triggers back so a retry or poke does not open
             // an earlier ordinary action opportunity than they would have had.
-            deferUserDecisionTriggers(triggerTypes);
+            // The poke itself only asked for the hiss, so it is dropped here.
+            deferUserDecisionTriggers(triggerTypes.filter(function (type) {
+                return type !== OBSERVATION_TYPES.CAT1_BODY_POKE;
+            }));
             base.reason = 'harass_hiss_retry_without_hiss';
             base.triggerTypes = triggerTypes;
             recordDecision(base);

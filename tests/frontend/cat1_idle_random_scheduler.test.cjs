@@ -767,3 +767,33 @@ test('a released drag with no real path is not harassment', () => {
     'the existing interaction settlement is unchanged');
   assert.equal(hissRequests(runtime).length, 0);
 });
+
+test('a poke that lands while the hiss is loading does not linger after the hiss', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 6; index += 1) {
+    harassPoke(runtime);
+    runtime.advance(400);
+  }
+  const hiss = hissRequests(runtime)[0];
+  assert.ok(hiss, 'the sixth fast poke requests the hiss');
+  assert.equal(runtime.win.nekoCatMind.acknowledgeActionRequest({
+    requestId: hiss.requestId, actionId: hiss.actionId, status: 'accepted', runId: 'hiss-run', timestamp: runtime.now(),
+  }), true);
+  // The art is still loading: one more poke lands on the pending slot.
+  harassPoke(runtime);
+  assert.equal(runtime.win.nekoCatMind.acknowledgeActionRequest({
+    requestId: hiss.requestId, actionId: hiss.actionId, status: 'started', runId: 'hiss-run', timestamp: runtime.now(),
+  }), true);
+  finishHiss(runtime, hiss, 'hiss-run');
+  runtime.advance(120 * 1000);
+  assert.deepEqual([...runtime.win.nekoCatMind.getDebugSnapshot().scheduler.deferredTriggers], [],
+    'the leftover poke is dropped once the hiss has run');
+
+  const before = runtime.win.nekoCatMind.getDebugSnapshot().lastDecision;
+  runtime.providerCalls.length = 0;
+  runtime.observe('cat1_walk_done_near_chat', { reason: 'walk-done' });
+  const after = runtime.win.nekoCatMind.getDebugSnapshot().lastDecision;
+  assert.equal(after.timestamp, before.timestamp, 'walk-done opens no ordinary decision');
+  assert.deepEqual(runtime.providerCalls, []);
+  assert.equal(hissRequests(runtime).length, 1);
+});

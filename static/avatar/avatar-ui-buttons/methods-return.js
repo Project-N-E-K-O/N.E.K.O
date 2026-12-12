@@ -196,6 +196,16 @@ function _canNekoIdleCat1HissTakeSlot(button) {
     if (_isNekoIdleCat1VisualActionActive(button, 'hiss')) return false;
     const providers = window.NekoCatMindActionProviders;
     if (!providers || typeof providers.dryRun !== 'function') return false;
+    // Cat Mind's own runtime gates that the provider does not cover (chat
+    // surface drag, yarn drag / settling). The return / drag gates are left
+    // to the hiss retry, which fires as soon as they clear.
+    const gates = typeof providers.getRuntimeGateSnapshot === 'function'
+        ? providers.getRuntimeGateSnapshot()
+        : null;
+    if (!gates || !gates.validCatRuntime || gates.chatSurfaceDragging ||
+        gates.yarnDragActive || gates.yarnSettling) {
+        return false;
+    }
     const decision = providers.dryRun('cat1_harass_hiss', {
         source: 'cat1-body-poke-preflight',
         button,
