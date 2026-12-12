@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Schedule the PR delivery scenarios separately under pytest-xdist's loadfile mode."""
+"""Terminal PR states, queued work and the original task.
+
+Keep this group independently schedulable under pytest-xdist's loadfile mode.
+"""
 
 from __future__ import annotations
 
@@ -29,13 +32,9 @@ from tests.unit.nekopower.test_host_worktrees_extended import (
 @pytest.mark.parametrize(
     ("final_pr_state", "repair"),
     [
-        ("merged", ""), ("closed", ""), ("stopped", ""), ("merged", "update"),
-        ("closed", "stop_queued"), ("closed", "fail_queued"), ("merged", "recover_delivered"),
-        ("merged", "review_feedback"),
-        ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
-        ("merged", "one_off_intent"), ("merged", "one_off_skip"), ("merged", "one_off_denied"),
-        ("merged", "one_off_ask"), ("merged", "one_off_clean"), ("merged", "one_off_resume"),
-        ("merged", "auto_ci"), ("merged", "auto_review"),
+        ("merged", ""), ("closed", ""), ("stopped", ""),
+        ("closed", "stop_queued"), ("closed", "fail_queued"),
+        ("closed", "finish_original"), ("merged", "finish_original"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
