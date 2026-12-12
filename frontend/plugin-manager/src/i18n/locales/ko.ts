@@ -61,6 +61,8 @@ export default {
     languageAuto: '자동'
   },
   nav: {
+    platformAdapters: '플랫폼 어댑터',
+    qqOfficial: 'QQ Official',
     collapseSidebar: '사이드바 접기',
     expandSidebar: '사이드바 펼치기',
     familiars: '사역마',

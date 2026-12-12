@@ -57,7 +57,7 @@ import contextlib
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -187,6 +187,8 @@ class NekoPowerHost:
         decision: DecisionModel | None = None,
         decision_llm: DecisionLLM | None = None,
         task_agent_model: ModelConfigProvider = configured_task_agent_model,
+        character_model_provider: ModelConfigProvider | None = None,
+        owner_core_turn: Any = None,
         runtime_factory: RuntimeFactory = default_runtime_factory,
         max_task_agents: int | None = None,
         lessons: LessonSink | None = None,
@@ -208,6 +210,7 @@ class NekoPowerHost:
         downlink_pusher: DownlinkPusher | None = None,
         channel_prefilter: PrefilterFn | None = None,
         default_lanlan_provider: DefaultLanlanProvider | None = None,
+        character_persona_provider: Callable[[str, str | None], Awaitable[str]] | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -459,9 +462,14 @@ class NekoPowerHost:
             memory_bridge=self.memory_bridge,
             usage_limit_store=self.usage_limit_store,
             enabled=enabled,
+            character_persona_provider=character_persona_provider,
         )
+        from nekopower.host.platform_adapters import build_platform_registry
+
         # External messaging channel bridge (ZMQ plugins, outbox, notes, seen-state).
         self.channel_adapter = ExternalChannelAdapter(
+            enabled=enabled,
+            owner_core_turn=owner_core_turn,
             ledger=self.ledger,
             paths=self.paths,
             channels=self.channels,
@@ -472,6 +480,13 @@ class NekoPowerHost:
             governance=self.governance,
             shared_artifacts=self.shared_artifacts,
         )
+        self.platform_adapters = build_platform_registry(self.paths.root, self.channel_adapter, enabled=enabled)
+        from nekopower.host.platform_dialogue_models import PlatformDialogueModels
+        from utils.dialogue_model import configured_character_model
+
+        self.task_agents.set_platform_dialogue_models(PlatformDialogueModels(
+            self.ledger, self.platform_adapters, character_model_provider or configured_character_model,
+        ))
         self.governance.set_hooks(
             on_owner_notify=self.channel_adapter.deliver_governance_notice,
             on_requester_wake=self.channel_adapter.wake_after_approval,
@@ -3606,6 +3621,7 @@ class NekoPowerHost:
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
             ("cron", self.cron.close),
+            ("platform adapters", self.platform_adapters.close),
             ("external channels", self.channel_adapter.shutdown),
             ("governance reaper", self._stop_governance_reaper),
             ("PR worktree watch", self._stop_pr_worktree_watch),

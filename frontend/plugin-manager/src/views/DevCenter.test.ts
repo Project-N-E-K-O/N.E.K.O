@@ -65,6 +65,7 @@ describe('the developer center', () => {
       models: '/model-api',
       mcp: '/plugins/mcp_adapter',
       runtime: '/familiars/runtime',
+      platforms: '/adapters',
     })
     const forge = root.querySelector('[data-row="forge"]')!
     expect(forge.querySelector('.dev-row__title')?.textContent).toBe(enUS.rows.forge.title)
@@ -93,19 +94,21 @@ describe('the developer center', () => {
     expect(root.querySelector('[data-yui-guide-id="dev-center-server-logs"]')?.getAttribute('href')).toBe('/logs/_server')
   })
 
-  it('has a row for each adapter, its id encoded into the path', async () => {
+  it('keeps platform adapters in one catalog beside MCP', async () => {
     // `#`, `?` or `/` left as they are would break the address and open an empty page.
     const root = await mount('en-US', [
       { id: 'adapter#demo', name: 'Hash adapter' },
       { id: 'adapter?demo/next', name: 'Odd adapter' },
       { id: 'adapter_demo', name: 'Plain adapter' },
+      { id: 'mcp_adapter', name: 'MCP adapter' },
     ])
     const adapters = rows(root).filter((row) => row.dataset.row?.startsWith('adapter:'))
     expect(adapters.map((row) => [row.querySelector('.dev-row__title')?.textContent, row.getAttribute('href')])).toEqual([
-      ['Hash adapter', '/adapter/adapter%23demo/ui'],
-      ['Odd adapter', '/adapter/adapter%3Fdemo%2Fnext/ui'],
-      ['Plain adapter', '/adapter/adapter_demo/ui'],
+      ['MCP adapter', '/adapter/mcp_adapter/ui'],
     ])
+    expect(root.querySelector('[data-row="platforms"]')?.getAttribute('href')).toBe('/adapters')
+    expect(root.textContent).not.toContain('Hash adapter')
+    expect(root.textContent).not.toContain('Odd adapter')
     expect(root.textContent).not.toContain('Not an adapter')
   })
 

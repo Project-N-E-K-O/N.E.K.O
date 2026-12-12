@@ -1421,6 +1421,7 @@ const messages: PowerMessages = {
     owner: {
       title: '本人帳號綁定',
       hint: '點擊產生 6 位數配對碼並在對應平台私訊發送，再回到這裡確認綁定。',
+      dmOwner: '私訊主人',
       startPairing: '產生 6 位配對碼',
       empty: '尚未綁定任何外部平台本人帳號。',
       unbind: '解除綁定',

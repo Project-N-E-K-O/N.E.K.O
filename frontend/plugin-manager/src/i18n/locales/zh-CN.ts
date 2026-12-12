@@ -61,6 +61,8 @@ export default {
     languageAuto: '自动'
   },
   nav: {
+    platformAdapters: '平台适配器',
+    qqOfficial: 'QQ 官方平台',
     collapseSidebar: '收起侧边栏',
     expandSidebar: '展开侧边栏',
     familiars: '使魔',

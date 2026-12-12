@@ -88,6 +88,9 @@ def _turn_to_check(messages: list[dict]) -> tuple[str, str, bool, str | None] | 
     if not reply_text.strip():
         return None
     metadata = user_message.get("metadata")
+    # Remote owner chat is not a grant for desktop side-listening/task execution.
+    if _message_has_source(user_message, "platform_owner"):
+        return None
     source_ref = None
     if isinstance(metadata, dict):
         proof = metadata.get("chat_original_source")
@@ -596,6 +599,7 @@ def _playing_game_mark_after_turn_end(
 
 def _assistant_history_message(
     text, proof, *, system_push: bool = False, proactive_kind: str | None = None,
+    source: str | None = None,
 ):
     """Preserve producer identity in the original archive, outside model context.
 
@@ -616,6 +620,8 @@ def _assistant_history_message(
         metadata[_LINE_CONTEXT_KEY] = _LINE_CONTEXT_SYSTEM_PUSH
     if proactive_kind:
         metadata['proactive_kind'] = proactive_kind
+    if source:
+        metadata['source'] = source
     item['metadata'] = metadata
     return item
 
@@ -1328,6 +1334,7 @@ async def run_sync_connector(
     text_output_cache = ''  # lanlan's current message.
     text_output_request_id = None
     text_output_proof = None
+    text_output_source = None
     # Raw originals use server-created identities and never normalized memory text.
     original_output = AssistantOriginalBuffer(tail_grace=LATE_TEXT_GRACE_SECONDS)
     current_turn = 'user'
@@ -1594,6 +1601,7 @@ async def run_sync_connector(
                                 text_output_cache = datetime.now().strftime('[%Y%m%d %a %H:%M] ')
                                 text_output_proof = message['data'].get('chat_original_source')
                                 text_output_proof = dict(text_output_proof) if isinstance(text_output_proof, dict) else None
+                                text_output_source = (message['data'].get('metadata') or {}).get('source')
 
                                 if bullet_slot is not None and bullet_slot.ws is not None:
                                     try:
@@ -1680,6 +1688,7 @@ async def run_sync_connector(
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
+                                text_output_source = None
                             
                             elif message["data"] == "response_discarded_clear":
                                 original_output.discard()
@@ -1687,6 +1696,7 @@ async def run_sync_connector(
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
+                                # A retry remains in this assistant turn; retain its origin.
                             
                             if message["data"] == "memory flush":
                                 # A starting session waits until the writes queued before it are sent,
@@ -1719,10 +1729,11 @@ async def run_sync_connector(
                                 text_output_cache = _normalized_reply(text_output_cache)
                                 if len(text_output_cache) > 0:
                                     chat_history.append(
-                                            _assistant_history_message(text_output_cache, text_output_proof))
+                                            _assistant_history_message(text_output_cache, text_output_proof, source=text_output_source))
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
+                                text_output_source = None
                                 current_turn_start_index = len(chat_history)
                                 # Merge unsynced consecutive proactive-chat messages.
                                 merge_unsynced_tail_assistants(chat_history, last_synced_index)
@@ -1784,6 +1795,7 @@ async def run_sync_connector(
                                         text_output_cache = ''
                                         text_output_request_id = None
                                         text_output_proof = None
+                                        text_output_source = None
                                         current_turn = 'user'
                                         current_turn_start_index = len(chat_history)
                                         had_user_input_this_turn = False
@@ -1805,6 +1817,7 @@ async def run_sync_connector(
                                         _assistant_history_message(
                                             text_output_cache,
                                             text_output_proof,
+                                            source=text_output_source,
                                             system_push=is_agent_callback_turn_end,
                                             proactive_kind=_classify_proactive_kind_from_turn_end_msg(
                                                 message
@@ -1814,6 +1827,7 @@ async def run_sync_connector(
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
+                                text_output_source = None
                                 user_input_live_vision = _live_vision_mark_after_turn_end(
                                     user_input_live_vision, user_input_cache,
                                 )
@@ -2004,10 +2018,11 @@ async def run_sync_connector(
                                 text_output_cache = _normalized_reply(text_output_cache)
                                 if len(text_output_cache) > 0:
                                     chat_history.append(
-                                        _assistant_history_message(text_output_cache, text_output_proof))
+                                        _assistant_history_message(text_output_cache, text_output_proof, source=text_output_source))
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
+                                text_output_source = None
                                 current_turn_start_index = len(chat_history)
                                 # Merge unsynced consecutive proactive-chat messages.
                                 merge_unsynced_tail_assistants(chat_history, last_synced_index)
@@ -2134,6 +2149,7 @@ async def run_sync_connector(
                         text_output_cache = ''
                         text_output_request_id = None
                         text_output_proof = None
+                        text_output_source = None
                         current_turn = 'user'
                         had_user_input_this_turn = False
                         current_turn_start_index = 0

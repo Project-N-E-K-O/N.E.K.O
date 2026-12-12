@@ -39,7 +39,7 @@ from memory.event_log import (
 )
 from memory.reflection.surfacing import REFLECTION_FEEDBACK_KINDS
 from memory.outbox import OP_POST_TURN_SIGNALS
-from memory.message_sources import is_theater_memory_message
+from memory.message_sources import is_theater_memory_message, is_platform_owner_memory_message
 
 from . import gates, locale_state, outbox_infra, runtime, signal_extraction
 from ._shared import logger
@@ -441,7 +441,17 @@ async def _run_post_turn_signals(
     """
     # Theater originals enter recent/time-index memory, but must not impersonate real-chat participation facts, feedback
     # judgments, or neko disclosure statistics; mixed batches pass only normal messages to those downstream paths.
-    ordinary_messages = [message for message in messages if not is_theater_memory_message(message)]
+    # The live Core copy is kept in history, but the platform consolidator
+    # owns owner-DM fact extraction. Do not extract that same turn twice.
+    ordinary_messages = [
+        message for message in messages
+        if not is_theater_memory_message(message)
+    ]
+    extractable_messages = [
+        message for message in ordinary_messages
+        if not is_platform_owner_memory_message(message)
+    ]
+    fact_user_msgs = _extract_user_messages(extractable_messages)
     user_msgs = _extract_user_messages(ordinary_messages)
 
     # Count this turn toward signal-extraction trigger (RFC §3.4.3); batch loop
@@ -487,9 +497,9 @@ async def _run_post_turn_signals(
     # into "the user said". A batch with no user message (unanswered proactive
     # speech, pure theater) extracts nothing: what the user never engaged with
     # does not become memory.
-    if not powerful_enabled and user_msgs:
+    if not powerful_enabled and fact_user_msgs:
         user_messages = [
-            message for message in ordinary_messages
+            message for message in extractable_messages
             if getattr(message, 'type', '') == 'human'
         ]
         try:

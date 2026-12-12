@@ -338,10 +338,39 @@ class StreamingMixin:
         input_type = message.get("input_type")
         if self._should_drop_live_vision_stream(input_type):
             return
+        ingress = getattr(self, "_dialogue_ingress", None)
+        if ingress is not None and (
+            (ingress.platform_waiters and input_type == "audio")
+            or ((ingress.platform_waiters or ingress.desktop_pending) and _is_live_share_frame(message))
+        ):
+            return
         if input_type == "audio":
             await self._enqueue_audio_stream_data(message)
             return
-        await self._stream_data_now(message)
+        ingress = getattr(self, "_dialogue_ingress", None)
+        if ingress is not None and (ingress.platform_waiters or ingress.desktop_pending):
+            captured = dict(message)
+            captured.setdefault("_user_input_ingress_time", self._user_input_ingress_time(message))
+            epoch = getattr(self, "_user_session_abandon_epoch", 0)
+            socket = getattr(self, "websocket", None)
+            def still_current():
+                return (getattr(self, "_user_session_abandon_epoch", 0) == epoch
+                        and getattr(self, "websocket", None) is socket)
+            async def deliver():
+                if still_current():
+                    await self._stream_data_now(captured)
+            try:
+                ingress.defer_desktop(deliver, size=len(json.dumps(captured, default=str).encode("utf-8")),
+                                      valid=still_current)
+            except OverflowError:
+                await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {
+                    "msg": "desktop_input_queue_full"}}))
+            return
+        if ingress is None:
+            await self._stream_data_now(message)
+        else:
+            async with ingress.desktop():
+                await self._stream_data_now(message)
 
     async def _stream_data_now(self, message: dict):
         input_type = message.get("input_type")
@@ -737,7 +766,13 @@ class StreamingMixin:
             if input_type == 'text':
                 # Text mode: send text directly.
                 if isinstance(data, str):
+                    from main_logic.platform_turn import current_platform_turn
+                    platform_turn = current_platform_turn(self)
+                    trusted_platform = (platform_turn is not None
+                                        and platform_turn.output.request_id == message.get("request_id"))
                     memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
+                    if trusted_platform:
+                        memory_text = message.get("memory_text")
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,
@@ -850,12 +885,14 @@ class StreamingMixin:
                     # Symmetric with on_user_message: publish original user text to plugin bus user-context
                     # bucket. Voice publishes in handle_input_transcript; cover only text here
                     # to avoid duplicate publication with the voice entry.
-                    self._publish_user_utterance_to_plugin_bus(
-                        record_data,
-                        is_voice_source=False,
-                        **({"input_id": message["_conversation_input_id"]}
-                           if message.get("_conversation_input_id") else {}),
-                    )
+                    from main_logic.platform_turn import current_platform_turn
+                    if current_platform_turn(self) is None:
+                        self._publish_user_utterance_to_plugin_bus(
+                            record_data,
+                            is_voice_source=False,
+                            **({"input_id": message["_conversation_input_id"]}
+                               if message.get("_conversation_input_id") else {}),
+                        )
 
                     # Ban-topic directives are confirmed by the memory server after a turn ends and
                     # written to the shared directive file. If anything new landed since this process
@@ -871,9 +908,8 @@ class StreamingMixin:
                     # matching keywords trigger the corresponding state transition, sharing the same method as
                     # voice transcription (handle_input_transcript); see logic in
                     # _dispatch_mini_game_invite_keyword。
-                    await self._dispatch_mini_game_invite_keyword(
-                        record_data,
-                    )
+                    if current_platform_turn(self) is None:
+                        await self._dispatch_mini_game_invite_keyword(record_data)
 
                     # Text mode: **prefix this user message's content in place** with pending agent-task
                     # callbacks. LLM treats them as additional context accompanying the user's current utterance,
@@ -900,7 +936,8 @@ class StreamingMixin:
                     # drain, including awaits preceding the assignment below. Defining inside try
                     # leaves the name unbound in finally on early cancellation, silently breaking rollback.
                     _cb_turn_committed = False
-                    if self.pending_agent_callbacks:
+                    # Desktop callbacks retain their original delivery lane.
+                    if self.pending_agent_callbacks and current_platform_turn(self) is None:
                         callbacks_snapshot = self._claim_agent_callbacks_for_llm()
                         try:
                             _passive_media_outcome = await self._stage_passive_callback_media(
@@ -1077,14 +1114,27 @@ class StreamingMixin:
                             "response_done_callback": response_done_callback,
                             "reply_owner": reply_turn,
                         }
-                        if defer_pending_flush:
-                            stream_text_kwargs["on_generation_started"] = (
-                                lambda: _release_deferred_pending_flush(schedule_async=True)
-                            )
+                        ingress = getattr(self, "_dialogue_ingress", None)
+                        def _on_generation_started():
+                            if defer_pending_flush:
+                                _release_deferred_pending_flush(schedule_async=True)
+                            if ingress is not None:
+                                ingress.desktop_reply_started()
+                        if defer_pending_flush or ingress is not None:
+                            stream_text_kwargs["on_generation_started"] = _on_generation_started
                         def _mark_cb_turn_committed() -> None:
                             nonlocal _cb_turn_committed
                             _cb_turn_committed = True
 
+                        # PLATFORM_PROMPT_INTEGRATION: host-resolved image pixels belong
+                        # to THIS owner request, never the shared next-consumer image queue.
+                        # Only the task-local privileged ingress can supply this field.
+                        if trusted_platform:
+                            stream_text_kwargs["consume_pending_images"] = False
+                        if message_source == "platform_owner" and message.get("platform_images"):
+                            from main_logic.platform_turn import current_platform_turn
+                            if current_platform_turn(self) is not None:
+                                stream_text_kwargs["turn_images"] = message["platform_images"]
                         if _agent_cb_images:
                             stream_text_kwargs["system_prefix_images"] = _agent_cb_images
                         if _agent_cb_drained:
@@ -1117,6 +1167,12 @@ class StreamingMixin:
                                 # _focus_thinking_active set and notification queued,
                                 # but skips cleanup forever, leaving the bubble lit until some later turn happens to clear it.
                                 await self._push_focus_thinking(True)
+                            # Context collection and thinking UI can yield to a desktop
+                            # session replacement. Reject before touching the new client.
+                            platform_turn = current_platform_turn(self)
+                            if platform_turn is not None and not platform_turn.can_dispatch():
+                                platform_turn.output.dispatch_rejected = True
+                                return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,

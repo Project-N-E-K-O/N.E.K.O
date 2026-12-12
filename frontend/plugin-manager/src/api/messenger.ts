@@ -29,6 +29,7 @@ export interface MessengerOwnerAccount {
   bound_by: string | null
   actor_scope: string
   is_owner: boolean
+  is_owner_dm?: boolean
 }
 
 export interface MessengerOwnerIdentity {

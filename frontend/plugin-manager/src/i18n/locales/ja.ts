@@ -61,6 +61,8 @@ export default {
     languageAuto: '自動'
   },
   nav: {
+    platformAdapters: 'プラットフォームアダプター',
+    qqOfficial: 'QQ Official',
     collapseSidebar: 'サイドバーを折りたたむ',
     expandSidebar: 'サイドバーを展開',
     familiars: '使い魔',

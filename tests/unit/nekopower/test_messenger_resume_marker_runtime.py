@@ -25,6 +25,7 @@ from tests.unit.nekopower.fake_openai_server import (
     sse_text,
     sse_usage,
 )
+from tests.unit.nekopower.host_fakes import fake_character_persona
 from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
 
 pytestmark = pytest.mark.integration_serial
@@ -58,7 +59,10 @@ async def _open_host(root: Path, base_url: str) -> NekoPowerHost:
         return {"model": "fake-model", "base_url": base_url, "api_key": "sk-test-only"}
 
     # No runtime factory: the turn runs on the default runtime, a child process.
-    host = NekoPowerHost(root=root, enabled=lambda: True, task_agent_model=_model, memory_bridge=_Bridge())
+    host = NekoPowerHost(
+        root=root, enabled=lambda: True, task_agent_model=_model, memory_bridge=_Bridge(),
+        character_persona_provider=fake_character_persona,
+    )
     host.channel_adapter._debounce_seconds = 0.0
     await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq")
     await host.channel_adapter.set_channel_policy(

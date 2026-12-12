@@ -81,6 +81,7 @@ class FormattingMixin:
         per_message_max_tokens: int | None = None,
         total_max_tokens: int | None = None,
         speaker_mark=None,
+        require_lossless: bool = False,
     ) -> str:
         """Serialize messages with per-message and total token caps.
 
@@ -116,9 +117,11 @@ class FormattingMixin:
         def _cap_body(body: str, limit: int) -> str:
             if limit <= 0 or not body:
                 return body
-            # Bound pathological megabyte runs before tokenizing while preserving single-line format.
+            # Legacy rendering bounds pathological runs before tokenizing.
+            # Lossless callers already validate each body; low-token whitespace
+            # and repeated symbols must be measured intact, not character-capped.
             char_guard = max(limit * 16, 4096)
-            if len(body) > char_guard:
+            if not require_lossless and len(body) > char_guard:
                 half_chars = char_guard // 2
                 body = f"{body[:half_chars]} ... {body[-half_chars:]}"
             if count_tokens(body) <= limit:
@@ -145,6 +148,16 @@ class FormattingMixin:
 
         if not rendered:
             return ""
+        from .input_budget import FactInputBudgetExceeded
+        if require_lossless:
+            # Count the actual SOURCE/speaker/time-mark lines, not just bodies.
+            # Reject before any model call or progress write; Host retries the
+            # largest complete prefix using the same source IDs.
+            used = 0
+            for index, (line, _, body, raw_body) in enumerate(rendered):
+                used += count_tokens(line) + bool(index)
+                if body != raw_body or (total_budget > 0 and used > total_budget):
+                    raise FactInputBudgetExceeded(index)
         if total_budget <= 0:
             return "\n".join(line for line, _, _, _ in rendered)
 

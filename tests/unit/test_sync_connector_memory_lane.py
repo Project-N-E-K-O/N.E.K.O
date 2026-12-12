@@ -296,3 +296,25 @@ async def test_memory_flush_resolves_after_the_writes_queued_before_it(connector
     memory.release.set()
     await asyncio.wait_for(done, 1)
     assert memory.endpoints() == ["renew", "cache"]
+
+
+@pytest.mark.asyncio
+async def test_discard_retry_retains_platform_owner_memory_source(connector):
+    memory = _Memory()
+    queue, _ = connector(memory)
+    user = _user("owner question")
+    user["data"]["source"] = "platform_owner"
+    reply = _reply("discarded")
+    reply["data"]["metadata"] = {"source": "platform_owner"}
+    retry = _reply("final reply")
+    retry["data"]["metadata"] = {"source": "platform_owner"}
+    for item in [user, reply, {"type": "system", "data": "response_discarded_clear"},
+                 retry, {"type": "system", "data": "turn end"}]:
+        queue.put_nowait(item)
+    await _until(lambda: memory.endpoints() == ["cache"])
+    history = memory.posts[0][1]
+    assistants = [m for m in history if m["role"] == "assistant"]
+    assert len(assistants) == 1
+    assert "final reply" in assistants[0]["content"][0]["text"]
+    assert assistants[0]["metadata"]["source"] == "platform_owner"
+    assert len([m for m in history if m["role"] == "user"]) == 1

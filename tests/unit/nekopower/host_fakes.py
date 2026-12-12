@@ -335,6 +335,12 @@ def scripted_runtime(pick: Callable[[Any], ScriptedLLM]) -> Callable[[Any, Any],
     return factory
 
 
+async def fake_character_persona(name: str, language: str | None) -> str:
+    """Shared fixture: never load the developer's real character/owner files."""
+    from config.prompts.character_dialogue import build_character_dialogue_prompt
+    return build_character_dialogue_prompt(name, "TEST CHARACTER", language=language)
+
+
 class FakeDshPlugins:
     """The plugins of a stand-in for a dsh installation (``DshPlugins``), as far as the host uses them."""
 
@@ -382,8 +388,10 @@ def make_host(tmp_path: Path, server: Any = None, **kwargs: Any) -> Any:
     """Build a host whose files live under ``tmp_path``, talking to a fake plugin server."""
     from nekopower.host.service import NekoPowerHost
 
+    kwargs.setdefault("character_persona_provider", fake_character_persona)
     kwargs.setdefault("root", tmp_path / "nekopower")
     kwargs.setdefault("task_agent_model", no_model)
+    kwargs.setdefault("character_model_provider", no_model)
     if server is not None:
         kwargs.setdefault("client_factory", server.client)
     else:

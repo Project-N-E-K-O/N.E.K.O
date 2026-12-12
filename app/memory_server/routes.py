@@ -873,6 +873,7 @@ class OwnerDmMessageProvenance(BaseModel):
 
 
 class OwnerDmExtractRequest(BaseModel):
+    lossless: bool = False
     platform: str = Field(min_length=1, max_length=64)
     sender_id: str = Field(min_length=1, max_length=128)
     messages: list[str] = Field(min_length=1, max_length=40)
@@ -896,20 +897,25 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     from memory import trust_store
     from memory.facts import FactExtractionFailed
     from memory.long_term_sync import FactEvidenceUnavailable
-    from .received_extraction import extract_owner_dm_messages
+    from .received_extraction import extract_owner_dm_messages, OWNER_DM_MESSAGE_MAX_TOKENS
+    from memory.facts.input_budget import FactInputBudgetExceeded, lossless_fact_input
 
     lanlan_name = validate_lanlan_name(lanlan_name)
     platform = req.platform.strip().lower()
     sender_id = req.sender_id.strip()
     if not platform or not sender_id:
         raise HTTPException(status_code=422, detail={"ok": False, "reason": "invalid_sender"})
-    snap = trust_store.trust_snapshot()
-    if not snap.loaded:
-        raise HTTPException(status_code=503, detail={"ok": False, "reason": "trust_pool_unloaded"})
     account_id = f"{platform}:{sender_id}"
-    profile = snap.profile(account_id)
-    if not isinstance(profile, dict) or not profile.get("is_owner"):
-        raise HTTPException(status_code=403, detail={"ok": False, "reason": "not_verified_owner"})
+
+    def authorize_owner_dm() -> None:
+        # Read a fresh snapshot after awaits, not the snapshot at request admission.
+        snap = trust_store.trust_snapshot()
+        if not snap.loaded:
+            raise HTTPException(status_code=503, detail={"ok": False, "reason": "trust_pool_unloaded"})
+        if not snap.is_owner_dm_account(account_id):
+            raise HTTPException(status_code=403, detail={"ok": False, "reason": "not_verified_owner"})
+
+    authorize_owner_dm()
 
     raw_prov = req.message_provenance if isinstance(req.message_provenance, list) else None
     clean_messages: list[str] = []
@@ -928,15 +934,23 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
         render_language=None,
     )
     try:
-        with language_context(memory_language):
-            if raw_prov is not None:
-                processed = await extract_owner_dm_messages(
-                    lanlan_name,
-                    clean_messages,
-                    message_provenance=clean_prov,
-                )
-            else:
-                processed = await extract_owner_dm_messages(lanlan_name, clean_messages)
+        authorize_owner_dm()
+        if req.lossless:
+            from utils.tokenize import count_tokens
+            # The legacy receiver caps each body before it reaches the formatter.
+            # Reject that loss too; native Host already splits into <=400 tokens.
+            if any(count_tokens(text) > OWNER_DM_MESSAGE_MAX_TOKENS for text in clean_messages):
+                raise FactInputBudgetExceeded(0)
+        with language_context(memory_language), lossless_fact_input(req.lossless):
+            processed = await extract_owner_dm_messages(
+                lanlan_name,
+                clean_messages,
+                message_provenance=clean_prov if raw_prov is not None else None,
+                authorization_check=authorize_owner_dm,
+            )
+    except FactInputBudgetExceeded as exc:
+        raise HTTPException(status_code=413, detail={"ok": False, "reason": "fact_input_budget_exceeded",
+                            "retry_message_count": exc.retry_message_count}) from exc
     except (FactExtractionFailed, FactEvidenceUnavailable, MaintenanceModeError) as exc:
         logger.warning(f"[OwnerDmExtract] {lanlan_name}: 提取失败，fail-closed: {type(exc).__name__}")
         raise HTTPException(status_code=503, detail={"ok": False, "reason": "extraction_failed"}) from exc

@@ -297,6 +297,11 @@ class BillingUsageMixin:
                 choice = await self._session_model(origin, record=record, depth=depth + 1)
                 await self._keep_model(kept, choice, record)
                 return choice
+        if self._platform_dialogue_models is not None:
+            choice = await self._platform_dialogue_models.choice(kept)
+            if choice is not None:
+                await self._keep_model(kept, choice, record)
+                return choice
         if recorded(kept):
             try:
                 choice = dataclass_replace(

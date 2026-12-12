@@ -196,7 +196,8 @@ def test_owner_dm_extract_route_verifies_live_owner_fail_closed(monkeypatch):
     async def fake_resolve_lang(name, lang, *, render_language=None):
         return "zh"
 
-    async def fake_extract(name, msgs):
+    async def fake_extract(name, msgs, *, authorization_check, message_provenance=None):
+        authorization_check()
         extracted_calls.append((name, list(msgs)))
         return len(msgs)
 
@@ -207,7 +208,7 @@ def test_owner_dm_extract_route_verifies_live_owner_fail_closed(monkeypatch):
     monkeypatch.setattr(
         trust_store,
         "trust_snapshot",
-        lambda: SimpleNamespace(loaded=False, profile=lambda _a: {"is_owner": True}),
+        lambda: SimpleNamespace(loaded=False, is_owner_dm_account=lambda _a: True),
     )
     r_unloaded = client.post(
         "/internal/memory/小满/owner_dm_extract",
@@ -219,7 +220,7 @@ def test_owner_dm_extract_route_verifies_live_owner_fail_closed(monkeypatch):
     monkeypatch.setattr(
         trust_store,
         "trust_snapshot",
-        lambda: SimpleNamespace(loaded=True, profile=lambda _a: {"is_owner": False}),
+        lambda: SimpleNamespace(loaded=True, is_owner_dm_account=lambda _a: False),
     )
     r_non_owner = client.post(
         "/internal/memory/小满/owner_dm_extract",
@@ -234,7 +235,7 @@ def test_owner_dm_extract_route_verifies_live_owner_fail_closed(monkeypatch):
         "trust_snapshot",
         lambda: SimpleNamespace(
             loaded=True,
-            profile=lambda acc: {"is_owner": acc == "qq:owner1"},
+            is_owner_dm_account=lambda acc: acc == "qq:owner1",
         ),
     )
     r_ok = client.post(
@@ -246,7 +247,7 @@ def test_owner_dm_extract_route_verifies_live_owner_fail_closed(monkeypatch):
     assert extracted_calls == [("小满", ["I started learning Rust.", "My cat is Mochi."])]
 
     # 4. Extraction failure -> 503 fail-closed so cursor does not advance.
-    async def boom(_name, _msgs):
+    async def boom(_name, _msgs, **kwargs):
         raise FactExtractionFailed("upstream down")
 
     monkeypatch.setattr(received_extraction, "extract_owner_dm_messages", boom)

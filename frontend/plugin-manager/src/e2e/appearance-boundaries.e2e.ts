@@ -200,11 +200,12 @@ appearanceTest(
 
     await sidebar.getByRole('button', { name: 'Developer center', exact: true }).click()
     await expect(live.locator('.console-head__title')).toHaveText('Developer center')
-    const adapterRow = page.locator('.dev-center .dev-row', { hasText: ADAPTER_NAME })
-    await expect(adapterRow).toHaveAttribute('href', `/ui/adapter/${encodeURIComponent(ADAPTER_ID)}/ui`)
+    const adapterRow = page.locator('.dev-center [data-row="platforms"]')
+    await expect(adapterRow).toHaveAttribute('href', '/ui/adapters')
     await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
     await expect(sidebar.getByRole('button', { name: 'Developer center', exact: true })).toHaveAttribute('title', 'Developer center')
     await adapterRow.click()
+    await page.getByRole('link', { name: ADAPTER_NAME, exact: true }).click()
     await expect(page).toHaveURL(
       `${PREVIEW_ORIGIN}/ui/adapter/${encodeURIComponent(ADAPTER_ID)}/ui`
     )

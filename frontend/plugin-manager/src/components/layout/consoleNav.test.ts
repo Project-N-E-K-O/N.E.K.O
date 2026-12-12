@@ -44,6 +44,9 @@ describe('where each page of the console sits', () => {
       '/model-api?plugin_id=demo&slot_id=a&tab=usage': ['developer', null],
       '/workbench/feedback': ['developer', null],
       '/adapter/adapter%23demo/ui': ['developer', null],
+      '/adapters': ['developer', null],
+      '/adapters/qq-official': ['developer', null],
+      '/adapters/future-platform': ['developer', null],
     }
     for (const [path, [section, tab]] of Object.entries(expected)) {
       expect(router.resolve(path).matched.length, path).toBeGreaterThan(0)

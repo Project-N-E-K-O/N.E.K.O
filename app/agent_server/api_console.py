@@ -2444,5 +2444,11 @@ def build_console_router(
     from .api_messenger import register_messenger_console_routes
 
     register_messenger_console_routes(router, get_host, character=character, refuse=_refuse)
+    from .api_builtin_messenger import register_builtin_messenger_routes
+
+    register_builtin_messenger_routes(router, get_host)
+    from .api_platform_adapters import register_platform_adapter_routes
+
+    register_platform_adapter_routes(router, get_host)
 
     return router

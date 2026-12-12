@@ -1296,6 +1296,27 @@ class HttpMemoryBridge:
             logger.debug("[MemoryBridge] get_owner_identity failed (exc_type=%s)", type(exc).__name__)
             return empty
 
+    async def bind_qq_qr_owner_account(self, account_id: str) -> Dict[str, Any]:
+        from utils import instance_access
+        from config import MEMORY_SERVER_PORT
+        path = "/internal/identity/owner/qq-qr-bind"
+        try:
+            key = await asyncio.to_thread(instance_access.instance_key)
+            proof = instance_access.internal_service_proof(key, "POST", path, port=MEMORY_SERVER_PORT)
+            resp = await self._client().post(
+                self._url(path), json={"account_id": account_id},
+                headers={instance_access.INTERNAL_SERVICE_HEADER: proof}, timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return {"persisted": False, "status_code": resp.status_code}
+            data = resp.json()
+            return data if isinstance(data, dict) else {"persisted": False}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] QR binding unavailable (%s)", type(exc).__name__)
+            return {"persisted": False, "reason": "unavailable"}
+
     async def bind_owner_account(self, account_id: str, *, bound_by: str = "user_ui") -> Dict[str, Any]:
         clean = str(account_id or "").strip()
         if not clean:
@@ -1455,6 +1476,7 @@ class HttpMemoryBridge:
         self,
         lanlan_name: str,
         *,
+        lossless: bool = False,
         platform: str,
         sender_id: str,
         messages: Sequence[str],
@@ -1480,6 +1502,8 @@ class HttpMemoryBridge:
             "sender_id": str(sender_id).strip(),
             "messages": clean_msgs,
         }
+        if lossless:
+            body["lossless"] = True
         if raw_prov is not None:
             body["message_provenance"] = clean_prov
         if language:
@@ -1490,6 +1514,15 @@ class HttpMemoryBridge:
                 json=body,
                 timeout=65.0,
             )
+            if resp.status_code == 413 and lossless:
+                try:
+                    payload = resp.json()
+                except ValueError:
+                    payload = None
+                detail = payload.get("detail") if isinstance(payload, dict) else None
+                if isinstance(detail, dict) and detail.get("reason") == "fact_input_budget_exceeded":
+                    return {"ok": False, "processed": 0, "reason": "fact_input_budget_exceeded",
+                            "retry_message_count": detail.get("retry_message_count", 0)}
             if resp.status_code != 200:
                 return {"ok": False, "processed": 0, "reason": f"http_{resp.status_code}"}
             data = resp.json()
@@ -1600,9 +1633,13 @@ class _HostLoopMessengerBridge:
 _host_owner_loop: Optional[asyncio.AbstractEventLoop] = None
 
 
+_platform_restore_stopping = False
+
+
 def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> None:
     """Register this process with the NekoPower host. Cheap; safe to call twice."""
-    global _unsubscribe, _host_owner_loop
+    global _unsubscribe, _host_owner_loop, _platform_restore_stopping
+    _platform_restore_stopping = False
     try:
         _host_owner_loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -1638,7 +1675,12 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
                 return ""
             return her_name.strip() if isinstance(her_name, str) else ""
 
+        async def _owner_core_turn(**kwargs):
+            from nekopower.host.platform_core_client import run_owner_core_turn
+            return await run_owner_core_turn(**kwargs)
+
         mount.configure(
+            owner_core_turn=_owner_core_turn,
             enabled=nekopower_on,
             plugins_enabled=_plugins_enabled,
             change_token=change_token,
@@ -1719,6 +1761,39 @@ def _stop_arrived() -> None:
         held, _held_for_stops[:] = list(_held_for_stops), []
         for host in held:
             host.wakes.release()
+
+
+async def restore_platform_connections() -> None:
+    """Opt-in startup work, scheduled after the master switch's saved intent replay.
+
+    Read settings off-loop before building the otherwise lazy host. Merely
+    visiting a console page must not reconnect an adapter explicitly stopped.
+    """
+    if _platform_restore_stopping or not nekopower_on():
+        return
+    try:
+        from nekopower.host.platform_adapters import configured_platform_ids
+        from nekopower.host.paths import data_root
+
+        existing_host = peek_host()
+        generations = existing_host.platform_adapters.lifecycle_generations() if existing_host is not None else None
+        adapter_ids = await configured_platform_ids(lambda: data_root() / "nekopower")
+        if not adapter_ids:
+            return
+        if _platform_restore_stopping or not nekopower_on():
+            return
+        host = await ready_host()
+        if not _platform_restore_stopping and nekopower_on():
+            if existing_host is host:
+                await host.platform_adapters.restore_connections(adapter_ids, generations=generations)
+            elif existing_host is None:
+                # The host may have been built and explicitly stopped during
+                # either the settings probe or ready_host(). Fence against its
+                # registration state, not the post-await lifecycle state.
+                await host.platform_adapters.restore_connections(
+                    adapter_ids, generations=host.platform_adapters.initial_lifecycle_generations())
+    except Exception as exc:
+        logger.warning("[Agent] Platform auto-connect restore failed (exc_type=%s)", type(exc).__name__)
 
 
 async def ready_host() -> Any:
@@ -1901,7 +1976,9 @@ async def shutdown_nekopower_host() -> None:
     Waits ``HOST_SHUTDOWN_BUDGET_SECONDS`` at most. The host's steps go on
     after that until the process exits; see the setting for why that is safe.
     """
-    global _unsubscribe, _filled_from, _restore_failed_at, _host_owner_loop
+    global _unsubscribe, _filled_from, _restore_failed_at, _host_owner_loop, _platform_restore_stopping
+    # Pending startup I/O must not build a new host after shutdown begins.
+    _platform_restore_stopping = True
     from config.nekopower_settings import HOST_SHUTDOWN_BUDGET_SECONDS
 
     unsubscribe, _unsubscribe = _unsubscribe, None

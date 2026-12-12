@@ -170,3 +170,10 @@ def is_theater_episode_summary(message: Any) -> bool:
         metadata.get("source") == THEATER_MEMORY_SOURCE
         and metadata.get("memory_tier") == "episode_summary"
     )
+
+
+def is_platform_owner_memory_message(message: Any) -> bool:
+    """Live history copy; owner facts are extracted by ChannelConsolidator only."""
+    metadata = message_metadata(message)
+    return (metadata.get("source") == "platform_owner"
+            or "platform_owner" in (metadata.get("sources") or ()))

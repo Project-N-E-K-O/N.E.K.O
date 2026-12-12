@@ -92,6 +92,10 @@ class QQOpenPlatformAPIError(RuntimeError):
         )
 
 
+class QQMessageNotSent(RuntimeError):
+    """Failure before the message request: safe for a durable sender to retry."""
+
+
 class QQOpenPlatformUnsupportedError(RuntimeError):
     """The official Bot API does not offer this operation at all.
 
@@ -1772,15 +1776,18 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         return expanded
 
     async def send_group_message_segments(
-        self, group_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, keyboard: str = ""
+        self, group_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, keyboard: str = "", expand_cq: bool = True, markdown: bool = True
     ) -> Optional[str]:
-        """Convert OneBot segments to QQ Open Platform format and send."""
+        """Send segments; raise_errors opts host callers into failure reporting.
+
+        Legacy callers retain the failure-as-None contract by default.
+        """
         content_parts: list[str] = []
         reply_msg_id = ""
         at_user_id = ""
         image_url = ""
 
-        for seg in self._expand_cq_segments(segments):
+        for seg in (self._expand_cq_segments(segments) if expand_cq else segments):
             seg_type = str(seg.get("type") or "").strip()
             data = seg.get("data") or {}
             if seg_type == "reply":
@@ -1806,6 +1813,8 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         try:
             await self._ensure_token()
         except Exception as exc:
+            if raise_errors:
+                raise QQMessageNotSent(type(exc).__name__) from exc
             # The classified QQOpenPlatformAPIError used to escape here: the review
             # contract for these senders is "None means not delivered", and the caller
             # awaits them without a try, so raising lost the whole reply instead of
@@ -1833,7 +1842,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             # Auto-detect Markdown syntax (only clear format markers, avoid misjudging plain text).
             _MD_PATTERNS = (r'\*\*[^*]+\*\*', r'\*[^*]+\*', r'~~[^~]+~~', r'^> ', r'`[^`]+`', r'\[.+\]\(.+\)', r'^#{1,3} ')
             import re as _re
-            is_md = any(_re.search(p, content, _re.MULTILINE) for p in _MD_PATTERNS)
+            is_md = markdown and any(_re.search(p, content, _re.MULTILINE) for p in _MD_PATTERNS)
+            if not markdown:
+                body["msg_type"] = 0
             if is_md:
                 body["msg_type"] = 2
                 body["markdown"] = {"content": content}
@@ -1885,6 +1896,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self.record_sent_message_id(msg_id)
             return msg_id if msg_id else None
         except Exception as e:
+            # Host callers need sanitized error codes; legacy callers keep None.
+            if raise_errors:
+                raise
             if self.logger:
                 self.logger.warning(f"[QQOpenPlatform] 发送群消息失败: {e}")
             return None
@@ -1916,18 +1930,19 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         )
 
     async def send_private_message_segments(
-        self, user_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True
+        self, user_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, expand_cq: bool = True
     ) -> Optional[str]:
         """Convert OneBot segments to QQ Open Platform private format and send.
 
         QQ Open Platform private chat supports only plain text + images; other types
-        degrade to text placeholders.
+        degrade to text placeholders. Host callers opt into failure reporting
+        with raise_errors; legacy callers retain failure-as-None by default.
         """
         content_parts: list[str] = []
         image_url = ""
         reply_msg_id = ""
 
-        for seg in self._expand_cq_segments(segments):
+        for seg in (self._expand_cq_segments(segments) if expand_cq else segments):
             seg_type = str(seg.get("type") or "").strip()
             data = seg.get("data") or {}
             if seg_type == "text":
@@ -1971,6 +1986,8 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         try:
             await self._ensure_token()
         except Exception as exc:
+            if raise_errors:
+                raise QQMessageNotSent(type(exc).__name__) from exc
             # Same reason as the group branch above.
             if self.logger:
                 self.logger.warning(f"[QQOpenPlatform] 私聊消息发送前 token 不可用: {exc}")
@@ -2012,6 +2029,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self.record_sent_message_id(msg_id)
             return msg_id if msg_id else None
         except Exception as e:
+            # Host callers need sanitized error codes; legacy callers keep None.
+            if raise_errors:
+                raise
             if self.logger:
                 self.logger.warning(f"[QQOpenPlatform] 发送私聊失败: {e}")
             return None
@@ -2426,13 +2446,32 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
     @staticmethod
     def _extract_attachments(data: dict[str, Any]) -> list[dict[str, Any]]:
         attachments: list[dict[str, Any]] = []
-        for att in data.get("attachments") or []:
-            if isinstance(att, dict):
-                url = att.get("url") or ""
-                content_type = str(att.get("content_type") or "")
-                if url:
-                    att_type = "image" if content_type.startswith("image/") else "file"
-                    attachments.append({"type": att_type, "url": url})
+        raw = data.get("attachments")
+        if not isinstance(raw, list):
+            return attachments
+        for att in raw:
+            if not isinstance(att, dict):
+                continue
+            content_type = str(att.get("content_type") or "").lower().split(";", 1)[0].strip()
+            category = content_type.split("/", 1)[0]
+            # QQ also sends platform labels rather than MIME types: an observed
+            # voice attachment had content_type="voice" and asr_refer_text.
+            # Normalize at the transport boundary, not in the shared resolver;
+            # otherwise a valid transcript is routed into document extraction.
+            if content_type == "voice":
+                category = "audio"
+            att_type = category if category in {"image", "audio", "video"} else "file"
+            # Keep even a missing/expired URL: an attachment-only event must not
+            # silently become an empty text event. Shared ingress applies bounds.
+            item = {"type": att_type, "url": att.get("url") or "",
+                    "content_type": content_type,
+                    "name": att.get("filename") or att.get("name") or ""}
+            for key in ("size", "width", "height"):
+                if key in att:
+                    item[key] = att[key]
+            if isinstance(att.get("asr_refer_text"), str):
+                item["transcript"] = att["asr_refer_text"]
+            attachments.append(item)
         return attachments
 
     # ==========================================

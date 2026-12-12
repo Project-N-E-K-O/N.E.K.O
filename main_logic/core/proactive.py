@@ -4808,6 +4808,9 @@ class ProactiveMixin:
         playback gate can't see, plus an offline/text reply that is live,
         guard-paused or awaiting its completion — exactly where
         try_start_proactive would deny the claim)."""
+        ingress = getattr(self, "_dialogue_ingress", None)
+        if ingress is not None and ingress.platform_waiters:
+            return False
         # Keep plugin respond cues under bounded/coalescing queue ownership for
         # the whole game session, including automatic watch-together transitions.
         if getattr(self, "_takeover_active", False):

@@ -5,6 +5,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteLocationNormalized, RouteRecordRaw } from 'vue-router'
 import { ensurePluginConsentMessages, i18n, withinConsentGate } from '@/i18n'
 import { watch } from 'vue'
+import { platformAdapterRoutes } from '@/views/platformAdapterCatalog'
 import { cardLocation, settingsRedirect } from '@/components/settings/cards'
 import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
@@ -195,6 +196,19 @@ const routes: RouteRecordRaw[] = [
           fill: true,
           titleKey: 'nav.serverLogs'
         }
+      },
+      {
+        path: 'adapters',
+        name: 'PlatformAdapters',
+        component: () => import('@/views/PlatformAdapters.vue'),
+        meta: { section: 'developer', titleKey: 'nav.platformAdapters' },
+      },
+      ...platformAdapterRoutes,
+      {
+        path: 'adapters/:platformId',
+        name: 'PlatformAdapter',
+        component: () => import('@/views/PlatformAdapter.vue'),
+        meta: { section: 'developer', titleKey: 'nav.platformAdapters' },
       },
       {
         path: 'adapter/:id/ui',

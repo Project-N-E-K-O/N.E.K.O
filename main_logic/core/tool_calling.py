@@ -20,6 +20,9 @@ Method-only mixin: every instance attribute is assigned in
 ``LLMSessionManager.__init__`` (``main_logic.core.manager``).
 """
 
+from main_logic.platform_turn import dialogue_access_for
+from main_logic.dialogue_access import allows_dialogue_access
+
 import asyncio
 import os
 
@@ -102,6 +105,46 @@ from ._shared import logger
 
 class ToolCallingMixin:
     """Tool-calling surface methods (see module docstring)."""
+
+    def _allows_dialogue_access(self, capability, *, tool_name="") -> bool:
+        return allows_dialogue_access(
+            dialogue_access_for(self), capability, tool_name=tool_name,
+        )
+
+    def _is_dialogue_tool_allowed(self, name: str) -> bool:
+        if not self._allows_dialogue_access("tool", tool_name=name):
+            return False
+        # Existing recall reads desktop memory. Its name alone cannot grant
+        # access. Future platform recall needs an explicit scoped handler.
+        if name != "recall_memory":
+            return True
+        from main_logic.platform_turn import current_platform_turn
+        if current_platform_turn(self) is not None:
+            held = self.tool_registry.get(name)
+            if held is None or (held.metadata or {}).get("source") != "builtin":
+                return False
+        return self._allows_dialogue_access("desktop_context")
+
+    def _dialogue_tool_definitions(self, *, session_snapshot=False):
+        if session_snapshot:
+            # A live session outlives a request-local platform policy. Keep its
+            # definitions governed by the manager; execution still checks the
+            # current request on every tool call (including stale definitions).
+            policy = getattr(self, "_dialogue_access", None)
+            return [tool for tool in self.tool_registry.all()
+                    if allows_dialogue_access(policy, "tool", tool_name=tool.name)
+                    and (tool.name != "recall_memory"
+                         or allows_dialogue_access(policy, "desktop_context"))]
+        return [tool for tool in self.tool_registry.all()
+                if self._is_dialogue_tool_allowed(tool.name)]
+
+    @staticmethod
+    def _denied_dialogue_tool_result(call) -> ToolResult:
+        return ToolResult(
+            call_id=call.call_id, name=call.name,
+            output={"error": "dialogue_tool_not_allowed"},
+            is_error=True, error_message="dialogue_tool_not_allowed",
+        )
 
     @staticmethod
     def _held_by_builtin(registry, name: str) -> bool:
@@ -268,6 +311,8 @@ class ToolCallingMixin:
         call. Forwards to the registry (process-global, outliving any
         single session), then routes any images the tool returned.
         """
+        if not self._is_dialogue_tool_allowed(call.name):
+            return self._denied_dialogue_tool_result(call)
         # Only the built-in toolkit's ``screen`` component (on offline sessions)
         # gets screen-capture gates and tracking: realtime sessions do not offer
         # ``screen``, and other toolkit components (e.g. ``music``) or a plugin
@@ -323,9 +368,9 @@ class ToolCallingMixin:
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             arrival_owner = self._toolkit_turn_owner(arrival_turn)
         # Marked before any await, so the turn end of this reply carries it
-        # and a turn started meanwhile does not. For self_settings / toolkit
-        # held by another source the mark is this call's own provisional
-        # entry (``_turn_provisional_acts``, read with the turn's flag by
+        # and a turn started meanwhile does not. Each call owns a provisional
+        # entry until the final permission check; denying it cannot clear
+        # other calls' action marks. For self_settings / toolkit the entry (``_turn_provisional_acts``, read with the turn's flag by
         # ``_close_turn_tool_state``): if the built-in one runs after all
         # (the other source left while we waited), only this entry is taken
         # back, and the built-in one marks the turn itself on a definitive
@@ -333,15 +378,12 @@ class ToolCallingMixin:
         self_marking_names = (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
         provisional_entry = None
         if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
-            if call.name in self_marking_names:
-                provisional_entry = object()
-                provisional = getattr(self, "_turn_provisional_acts", None)
-                if not isinstance(provisional, set):
-                    provisional = set()
-                    self._turn_provisional_acts = provisional
-                provisional.add(provisional_entry)
-            else:
-                self._turn_acted_through_tools = True
+            provisional_entry = object()
+            provisional = getattr(self, "_turn_provisional_acts", None)
+            if not isinstance(provisional, set):
+                provisional = set()
+                self._turn_provisional_acts = provisional
+            provisional.add(provisional_entry)
         # The built-in toolkit's calls go in their turn's record on arrival,
         # before any await: a realtime turn can close while the call still
         # runs, and the post-turn check must still see that she called it.
@@ -382,6 +424,18 @@ class ToolCallingMixin:
                 raise
             except Exception:
                 logger.debug("[%s] lighting the tool-wait bubble failed", self.lanlan_name, exc_info=True)
+        if not self._is_dialogue_tool_allowed(call.name):
+            if provisional_entry is not None:
+                self._turn_provisional_acts.discard(provisional_entry)
+            if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                toolkit_entry[1] = INTERRUPTED
+            return self._denied_dialogue_tool_result(call)
+        if provisional_entry is not None and call.name not in self_marking_names:
+            self._turn_provisional_acts.discard(provisional_entry)
+            current_turn = str(getattr(self, "current_speech_id", "") or "")
+            if ((not fallback_turn_id and not current_turn)
+                    or fallback_turn_id in self._toolkit_turn_lineage(current_turn)):
+                self._turn_acted_through_tools = True
         if call.reply_owner is not None:
             from main_logic.reply_tail import reply_tail_registry
 
@@ -509,6 +563,8 @@ class ToolCallingMixin:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
+        if not self._is_dialogue_tool_allowed(call.name):
+            return self._denied_dialogue_tool_result(call)
         if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and self._toolkit_result_expires(call, include_offline_only=include_offline_only):
             result.expires_with_reply = True
         def capture_rejection():
@@ -540,6 +596,8 @@ class ToolCallingMixin:
                     if capture_owner is not None else None
                 ),
             )
+            if not self._is_dialogue_tool_allowed(call.name):
+                return self._denied_dialogue_tool_result(call)
         # Preparing the vision route can yield after capture's final check.
         if capture_owner is not None:
             reason = capture_rejection()
@@ -1634,7 +1692,7 @@ class ToolCallingMixin:
             language=self.user_language,
         )
 
-    async def _handle_recall_memory_call(self, arguments: dict) -> str:
+    async def _handle_recall_memory_call(self, arguments: dict) -> str | dict:
         """Handler for ``recall_memory`` — calls memory_server's
         ``/query_memory/{lanlan_name}`` over HTTP to run hybrid BM25 + cosine
         recall, formats the results as markdown bullets and returns them to the
@@ -1655,6 +1713,8 @@ class ToolCallingMixin:
         conversation flow. Never raise to the upstream wire, or one failed tool
         call would stall the model's whole turn.
         """
+        if not self._is_dialogue_tool_allowed("recall_memory"):
+            return {"error": "dialogue_tool_not_allowed", "is_error": True}
         _lang = _normalize_memory_prompt_lang(self.user_language)
         args_dict = arguments if isinstance(arguments, dict) else {}
         query = ""
@@ -1731,6 +1791,8 @@ class ToolCallingMixin:
                 type(exc).__name__, exc,
             )
 
+        if not self._is_dialogue_tool_allowed("recall_memory"):
+            return {"error": "dialogue_tool_not_allowed", "is_error": True}
         results = result_payload.get("results") if isinstance(result_payload, dict) else None
         results = results if isinstance(results, list) else []
         elapsed_ms = result_payload.get("elapsed_ms", 0) if isinstance(result_payload, dict) else 0
@@ -1784,6 +1846,8 @@ class ToolCallingMixin:
             fallback_nearest=fallback_nearest,
             window_listing=window_listing,
         )
+        if not self._is_dialogue_tool_allowed("recall_memory"):
+            return {"error": "dialogue_tool_not_allowed", "is_error": True}
         if recall_request_ok and kept_ids:
             sink = _recall_memory_ids_sink.get()
             if sink is not None:
@@ -1913,7 +1977,6 @@ class ToolCallingMixin:
         async with self._tool_sync_lock:
             # Read registry only inside the lock to ensure the snapshot is the actual value while the lock is held
             # (not the stale value from when the item was queued).
-            defs = self.tool_registry.all()
             targets = []
             if self.session is not None:
                 targets.append(self.session)
@@ -1926,7 +1989,8 @@ class ToolCallingMixin:
                 role = "pending" if sess is self.pending_session else "active"
                 try:
                     if hasattr(sess, "set_tools"):
-                        sess.set_tools(defs)
+                        # Recheck per target: realtime sync above may await.
+                        sess.set_tools(self._dialogue_tool_definitions(session_snapshot=True))
                     if hasattr(sess, "set_tool_call_handler"):
                         sess.set_tool_call_handler(
                             self._make_tool_call_handler(sess)

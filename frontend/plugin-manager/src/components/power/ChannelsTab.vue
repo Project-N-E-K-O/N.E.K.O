@@ -106,7 +106,10 @@
       <div v-if="overview?.owner.accounts.length" data-testid="owner-accounts">
         <div v-for="acc in overview.owner.accounts" :key="acc.account_id" class="entry">
           <div class="entry__main">
-            <p class="entry__name"><span class="mono">{{ acc.account_id }}</span></p>
+            <p class="entry__name">
+              <span class="mono">{{ acc.account_id }}</span>
+              <StateDot v-if="acc.is_owner_dm && !acc.is_owner" kind="on" :text="t('power.channels.owner.dmOwner')" />
+            </p>
             <p class="entry__sub">{{ labelFor('actorScope', acc.actor_scope) }}</p>
           </div>
           <div class="entry__end">

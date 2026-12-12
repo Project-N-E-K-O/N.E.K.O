@@ -229,6 +229,7 @@ class TaskAgentManager(
 
         self.templates = TemplateStore(paths.space)
         self._model_config = model_config
+        self._platform_dialogue_models = None
         # Which model the sessions of each preset are sent to
         # (``role_models.py``). ``model_slots`` are the slots of the model
         # panel (``role_models.PluginModelSlots``); None where there are none
@@ -1546,6 +1547,10 @@ class TaskAgentManager(
         """Return the built-in runtime shared with dialogue sessions (lazy-created on first use)."""
         return self._runtimes.builtin()
 
+    def set_platform_dialogue_models(self, router: Any) -> None:
+        """Host-only native character routing, also used by idle compaction."""
+        self._platform_dialogue_models = router
+
     async def resolve_dialogue_model(
         self,
         session: Session,
@@ -1553,17 +1558,18 @@ class TaskAgentManager(
         max_output_tokens: int,
         request_timeout_seconds: float,
     ) -> tuple[Any, bool, dict[str, Any]]:
-        """Resolve a bounded ``ModelConfig`` for a messenger dialogue session.
+        """Resolve a bounded ``ModelConfig`` for a dialogue session.
 
         Returns ``(model_config_or_none, is_free, session_model_columns)``.
         Routes through ``session_model(session, record=True)`` so per-session
         model overrides (``set_model``) and previously
-        settled model identities are honored consistently across turns without
+        settled model identities are honored consistently across turns. Registered
+        native platforms default to the host-owned character route, without
         exposing ``conversation``/``vision`` tiers to third-party plugins.
         """
         choice = await self.session_model(session, record=True)
         if choice.config is None:
-            return None, bool(choice.free), {}
+            return None, bool(choice.free), choice.columns()
         cfg = {
             **choice.config,
             "max_output_tokens": int(max_output_tokens),
@@ -1575,19 +1581,22 @@ class TaskAgentManager(
         model_cfg = await self._model_of(cfg, resolve_fallback=False)
         return model_cfg, bool(choice.free), choice.columns()
 
-    async def dialogue_model_capabilities(self, session: Session | None) -> dict[str, Any]:
+    async def dialogue_model_capabilities(self, session: Session | None, *, channel_kind: str = "") -> dict[str, Any]:
         """Return read-only readiness, image-input capability, and billing status for a Messenger session."""
         if session is not None:
             choice = await self.session_model(session, record=False)
         else:
-            choice = await self._new_session_model("messenger")
+            choice = (await self._platform_dialogue_models.choice_for_channel(channel_kind)
+                      if self._platform_dialogue_models is not None and channel_kind else None)
+            if choice is None:
+                choice = await self._new_session_model("messenger")
         if choice.config is None:
             return {
                 "ready": False,
                 "supports_images": False,
                 "free": False,
                 "custom_slot": False,
-                "reason": "agent_api_not_ready",
+                "reason": "character_api_not_ready" if choice.tier == "conversation" else "agent_api_not_ready",
             }
         supports_images = bool(choice.config.get("supports_images", True))
         if supports_images:

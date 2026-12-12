@@ -93,7 +93,7 @@ const adapter = computed(() => {
 })
 
 function goBack() {
-  router.push('/plugins')
+  router.push(adapterId.value === 'mcp_adapter' ? '/plugins' : '/adapters')
 }
 
 function openLogsTab() {

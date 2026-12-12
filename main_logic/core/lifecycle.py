@@ -19,6 +19,8 @@ Method-only mixin: every instance attribute is assigned in
 ``LLMSessionManager.__init__`` (``main_logic.core.manager``).
 """
 
+from main_logic.dialogue_access import require_desktop_dialogue_context
+
 import asyncio
 import inspect
 import json
@@ -29,6 +31,7 @@ from websockets import exceptions as web_exceptions
 from fastapi import WebSocket, WebSocketDisconnect
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.dialogue_context import DIALOGUE_CONTEXT_LOAD_TIMEOUT_S, load_context_text
 from main_logic.session_state import session_reply_in_progress
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
@@ -1759,22 +1762,45 @@ class LifecycleMixin:
     async def _start_session_fetch_new_dialog(self, lanlan_name, port):
         """Independent task: fetch the /new_dialog response. Kicked off before the gather,
         deliberately avoiding the GIL contention window during TTS worker startup."""
+        return await self._load_dialogue_history(lanlan_name, port, foreground=True)
+
+    async def _load_dialogue_history(self, lanlan_name, port, *, foreground: bool):
+        """Use one bootstrap history boundary for start, handoff and hot swap.
+
+        A selected source never touches the desktop memory client/flush lane,
+        even on errors or empty history. Other memory lanes are NOT scoped here.
+        """
+        source = getattr(self, "_dialogue_context", None)
+        if source is not None:
+            return await load_context_text(
+                lambda: source.load_history(foreground=foreground),
+                timeout=(DIALOGUE_CONTEXT_LOAD_TIMEOUT_S if foreground
+                         else _HOT_SWAP_NEW_DIALOG_TIMEOUT_S),
+                allow_empty=True,
+            )
+        require_desktop_dialogue_context(getattr(self, "_dialogue_access", None))
         from utils.internal_http_client import get_internal_http_client
         _mem_client = get_internal_http_client()
-        await self._flush_memory_writes(_mem_client, lanlan_name, port)
+        if foreground:
+            await self._flush_memory_writes(_mem_client, lanlan_name, port)
+        require_desktop_dialogue_context(getattr(self, "_dialogue_access", None))
         try:
             resp = await _mem_client.get(
                 f"http://127.0.0.1:{port}/new_dialog/{lanlan_name}",
-                **self._new_dialog_request_kwargs(),
+                **self._new_dialog_request_kwargs(foreground=foreground),
             )
         except httpx.ConnectError:
             raise ConnectionError(f"❌ 记忆服务未启动！请先启动记忆服务 (端口 {port})")
         except httpx.TimeoutException:
             raise ConnectionError(f"❌ 记忆服务响应超时！请检查记忆服务是否正常运行 (端口 {port})")
         except Exception as e:
+            if not foreground:
+                raise
             raise ConnectionError(f"❌ 记忆服务连接失败: {e} (端口 {port})")
+        require_desktop_dialogue_context(getattr(self, "_dialogue_access", None))
         if not resp.is_success:
-            raise ConnectionError(f"❌ 记忆服务返回非2xx状态 {resp.status_code}: {resp.text[:200]}")
+            phase = "热切换时" if not foreground else ""
+            raise ConnectionError(f"❌ 记忆服务{phase}返回非2xx状态 {resp.status_code}: {resp.text[:200]}")
         return resp.text
 
     def _create_offline_vlm_client(
@@ -1880,7 +1906,7 @@ class LifecycleMixin:
             conversation_config=conversation_config,
             vision_config=vision_config,
             vision_provider=core_config.get('visionModelProvider'),
-            tool_definitions=self.tool_registry.all(),
+            tool_definitions=self._dialogue_tool_definitions(session_snapshot=True),
             max_response_length=self._get_text_guard_max_length(),
             external_tts_enabled=not core_config.get('DISABLE_TTS', False),
         )
@@ -2483,7 +2509,7 @@ class LifecycleMixin:
         # tools list seen by the wire matches what the registry
         # held at connect time. ``set_tools`` keeps it live for
         # later mutations.
-        _initial_tool_defs = self.tool_registry.all()
+        _initial_tool_defs = self._dialogue_tool_definitions(session_snapshot=True)
         logger.info(
             "[%s] session tools snapshot (input_mode=%s client=%s): %s",
             self.lanlan_name,
@@ -2858,7 +2884,7 @@ class LifecycleMixin:
             # Hot swaps may cross languages after user_language changes;
             # refresh built-in descriptions before snapshotting.
             self._register_builtin_tools()
-            _pending_tool_defs = self.tool_registry.all()
+            _pending_tool_defs = self._dialogue_tool_definitions(session_snapshot=True)
             logger.info(
                 "[%s] pending session tools snapshot (input_mode=%s client=%s): %s",
                 self.lanlan_name,
@@ -2963,19 +2989,9 @@ class LifecycleMixin:
             # (``initial_cache_snapshot_len:`` below), so rendering the live
             # cache here primes those entries twice.
             initial_cache_snapshot = list(self.message_cache_for_new_session)
-            from utils.internal_http_client import get_internal_http_client
-            _hs_client = get_internal_http_client()
-            try:
-                resp = await _hs_client.get(
-                    f"http://127.0.0.1:{self.memory_server_port}/new_dialog/{self.lanlan_name}",
-                    **self._new_dialog_request_kwargs(foreground=False),
-                )
-            except httpx.ConnectError:
-                raise ConnectionError(f"❌ 记忆服务未启动！请先启动记忆服务 (端口 {self.memory_server_port})")
-            except httpx.TimeoutException:
-                raise ConnectionError(f"❌ 记忆服务响应超时！请检查记忆服务是否正常运行 (端口 {self.memory_server_port})")
-            if not resp.is_success:
-                raise ConnectionError(f"❌ 记忆服务热切换时返回非2xx状态 {resp.status_code}: {resp.text[:200]}")
+            history_text = await self._load_dialogue_history(
+                self.lanlan_name, self.memory_server_port, foreground=False,
+            )
             # Freeze exactly what is primed: a reply still streaming appends
             # to the last cache entry in place, and the final swap must judge
             # its increment against the text the pending session received,
@@ -2987,7 +3003,7 @@ class LifecycleMixin:
             self._primed_context_snapshot = primed_context
             initial_prompt = self._compose_session_prompt(
                 prompt_parts,
-                resp.text,
+                history_text,
                 # One call for both slices: a screen chain split across them
                 # is judged as one run (see _convert_cache_to_str).
                 self._convert_cache_to_str(primed_context),

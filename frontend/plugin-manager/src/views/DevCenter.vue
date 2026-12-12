@@ -52,6 +52,7 @@ const { t: w } = useI18n({
   useScope: 'local', inheritLocale: true, fallbackLocale: 'zh-CN', missingWarn: false, fallbackWarn: false,
   messages: { 'zh-CN': zhCN, 'zh-TW': zhTW, 'en-US': enUS, ja, ko, es, pt, ru },
 })
+const { t } = useI18n({ useScope: 'global' })
 const pluginStore = usePluginStore()
 
 // The library's line icons (static/avatar/avatar-ui-icons.js); its circles and rectangles are written as paths here.
@@ -75,7 +76,7 @@ const page = (id: string, icon: Icon, to: string, guideId?: string): Row => ({
   key: id, icon, to, guideId, title: w(`rows.${id}.title`), line: w(`rows.${id}.line`),
 })
 
-const adapters = computed(() => pluginStore.pluginSummariesWithStatus.filter((plugin) => plugin.type === 'adapter'))
+const adapters = computed(() => pluginStore.pluginSummariesWithStatus.filter((plugin) => plugin.type === 'adapter' && plugin.id === 'mcp_adapter'))
 
 const groups = computed(() => [
   {
@@ -103,8 +104,8 @@ const groups = computed(() => [
       // The MCP servers are connected in the plugin that holds them (as the MCP tools page says).
       page('mcp', 'planet', '/plugins/mcp_adapter'),
       page('runtime', 'sliders', '/familiars/runtime'),
-      // One row for each installed adapter. The id goes into the path encoded: `#`, `?` or `/` in it
-      // would otherwise break the address and open an empty page.
+      // Keep the entry list bounded. Other adapters live in the platform catalog.
+      { key: 'platforms', icon: 'props', to: '/adapters', title: t('nav.platformAdapters'), line: w('rows.adapter.line') } as Row,
       ...adapters.value.map((adapter): Row => ({
         key: `adapter:${adapter.id}`, icon: 'props', to: `/adapter/${encodeURIComponent(adapter.id)}/ui`,
         title: adapter.name || adapter.id, line: w('rows.adapter.line'),

@@ -55,6 +55,7 @@ from nekopower.host.memory_bridge import (
 from nekopower.host.paths import HostPaths
 from nekopower.host.space import ENTRY_ACTIVE, TaskAgentSpace
 from nekopower.host.usage_limit import UsageLimitStore
+from utils.dialogue_persona import CharacterPersonaProvider, configured_character_persona
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +247,10 @@ def _read_cold_channel_binding(
 ) -> dict[str, Any] | None:
     """Read a persisted channel binding and its session model columns read-only."""
     import sqlite3
+    from nekopower.host.platform_adapters import builtin_platform_definitions
 
+    source = next((definition.descriptor.source for definition in builtin_platform_definitions()
+                   if definition.descriptor.source.matches_channel_kind(channel_kind)), None)
     if not db_path.exists():
         return None
     uri = f"{db_path.resolve().as_uri()}?mode=ro"
@@ -261,7 +265,18 @@ def _read_cold_channel_binding(
             "WHERE cb.lanlan_name = ? AND cb.channel_kind = ? AND cb.session_key = ?",
             (lanlan_name, channel_kind, session_key),
         ).fetchone()
-        return dict(row) if row is not None else None
+        binding = dict(row, native=False) if row is not None else {"native": False}
+        try:
+            binding["native"] = source is not None and bool(conn.execute(
+                "SELECT 1 FROM plugin_platform_bindings WHERE enabled=1 "
+                "AND plugin_id=? AND platform=? LIMIT 1",
+                (source.binding_id, source.platform),
+            ).fetchone())
+        except sqlite3.OperationalError:
+            # Adapter tables may not exist before the first native connection.
+            # Do not discard the persisted model or dismissal in that case.
+            pass
+        return binding if row is not None or binding["native"] else None
     except sqlite3.OperationalError:
         return None
     finally:
@@ -321,7 +336,12 @@ async def probe_cold_dialogue_capabilities(
         model_slot = str(bound_row.get("model_slot") or "")
         model_tier = str(bound_row.get("model_tier") or "")
         model_set = str(bound_row.get("model_set") or "")
-        if model_ident:
+        if (bound_row.get("native") or model_tier == "conversation") and not model_set:
+            from nekopower.host.platform_dialogue_models import character_model_choice, unavailable_character_model
+            from utils.dialogue_model import configured_character_model
+            choice = (await character_model_choice(configured_character_model)
+                      if bound_row.get("native") else unavailable_character_model())
+        elif model_ident:
             try:
                 choice = await role_models.again(model_slot, model_ident, model_tier)
             except SlotUnavailable as exc:
@@ -343,7 +363,7 @@ async def probe_cold_dialogue_capabilities(
             "supports_images": False,
             "free": False,
             "custom_slot": False,
-            "reason": "agent_api_not_ready",
+            "reason": "character_api_not_ready" if choice.tier == "conversation" else "agent_api_not_ready",
         }
     supports_images = bool(choice.config.get("supports_images", True))
     if supports_images:
@@ -375,6 +395,7 @@ class ChannelService:
         memory_bridge: MemoryBridge | None = None,
         usage_limit_store: UsageLimitStore | None = None,
         enabled: Callable[[], bool] | None = None,
+        character_persona_provider: CharacterPersonaProvider | None = None,
     ) -> None:
         self._ledger = ledger
         self._paths = paths
@@ -384,6 +405,7 @@ class ChannelService:
         self._memory_bridge: MemoryBridge = memory_bridge if memory_bridge is not None else NullMemoryBridge()
         self._usage_limit_store = usage_limit_store
         self._enabled = enabled
+        self._character_persona_provider = character_persona_provider or configured_character_persona
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._active_tasks: set[asyncio.Task[Any]] = set()
         self._cleanup_tasks: set[asyncio.Future[Any]] = set()
@@ -660,7 +682,7 @@ class ChannelService:
                         "reason": "agent_dismissed",
                     }
 
-        return await self._task_agents.dialogue_model_capabilities(bound)
+        return await self._task_agents.dialogue_model_capabilities(bound, channel_kind=clean_channel)
 
     async def run_dialogue_turn(
         self,
@@ -846,6 +868,7 @@ class ChannelService:
                     session=session,
                     lanlan_name=clean_name,
                     channel_slug=self._paths.dialogue_channel_slug(clean_name, clean_channel, clean_key),
+                    character_dialogue=clean_channel.startswith("ext_"),
                     prompt_text=clean_prompt,
                     system_context=str(system_context or "").strip(),
                     images=validated_images,
@@ -872,6 +895,7 @@ class ChannelService:
         session: Any,
         lanlan_name: str,
         channel_slug: str = "main",
+        character_dialogue: bool = False,
         prompt_text: str,
         system_context: str,
         images: list[dict[str, str]],
@@ -940,7 +964,9 @@ class ChannelService:
             )
             if model_cfg is None:
                 return DialogueTurnResult(
-                    ok=False, fallback=True, session_id=session.id, reason="agent_api_not_ready"
+                    ok=False, fallback=True, session_id=session.id,
+                    reason=("character_api_not_ready" if _model_columns.get("model_tier") == "conversation"
+                            else "agent_api_not_ready"),
                 )
             if images and not bool(getattr(model_cfg, "supports_images", False)):
                 return DialogueTurnResult(
@@ -968,6 +994,26 @@ class ChannelService:
         except asyncio.TimeoutError:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
 
+        # PROMPT-INTEGRATION: core.character. External entrances share the
+        # desktop character projection, never the Messenger template persona.
+        # Keep the existing runtime/tool deny baseline and scoped memory policy.
+        identity_instructions = template.body
+        if character_dialogue:
+            try:
+                identity_instructions = await _await_with_deadline(
+                    self._character_persona_provider(lanlan_name, language), deadline,
+                )
+                if not isinstance(identity_instructions, str) or not identity_instructions.strip():
+                    raise ValueError("empty_character_persona")
+            except asyncio.TimeoutError:
+                return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="character_persona_unavailable")
+            except Exception as exc:
+                logger.warning("[Dialogue] character projection unavailable (type=%s)", type(exc).__name__)
+                # Never silently answer as a different/default character.
+                return DialogueTurnResult(
+                    ok=False, fallback=True, session_id=session.id, reason="character_persona_unavailable",
+                )
+
         capped_system_ctx = (
             truncate_to_tokens(system_context, settings.DIALOGUE_SYSTEM_CONTEXT_MAX_TOKENS)
             if system_context
@@ -978,10 +1024,10 @@ class ChannelService:
             if prompt_text
             else ""
         )
-        instructions_parts = [part for part in (template.body, capped_system_ctx) if part]
+        instructions_parts = [part for part in (identity_instructions, capped_system_ctx) if part]
         instructions = "\n\n".join(instructions_parts) if instructions_parts else None
         head_digest = hashlib.sha256((instructions or "").encode("utf-8")).hexdigest()[:12]
-        head_of = f"messenger:{head_digest}"
+        head_of = f"{'neko-character' if character_dialogue else 'messenger'}:{head_digest}"
 
         builtin_messenger = builtin_templates().get("messenger")
         baseline_withheld = (

@@ -1428,6 +1428,7 @@ const messages = {
     owner: {
       title: 'Primary account',
       hint: 'Send a 6-digit code via DM, then confirm here.',
+      dmOwner: 'DM owner',
       startPairing: 'New 6-digit code',
       empty: 'No account bound yet.',
       unbind: 'Unbind',
