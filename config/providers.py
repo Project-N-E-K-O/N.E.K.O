@@ -630,6 +630,25 @@ _WORLDROUTER_REASONING = RouterReasoningConfig(
         "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
     },
 )
+# Atlara (api.atlara.ai/v1). Observed (2026-12-12; Atlara reports no reasoning_tokens and returns no
+# reasoning text, so completion tokens for a one-word answer are the measure):
+#   - DeepSeek (DeepSeek-V4.1-Flash, deepseek/deepseek-v4-flash) does not think by default (2-5
+#     completion tokens for a one-word answer). Only a top-level reasoning_effort turns thinking
+#     on: low -> 49-245 completion tokens for the same one-word answer; none matches the default.
+#     thinking:{type}, enable_thinking, chat_template_kwargs and reasoning:{effort} are accepted
+#     (200) and ignored, so the registered native forms would leave Focus turns without
+#     thinking; the effort table replaces them.
+#   - google/gemini-4-hydrogen (the Agent default) accepts the registered reasoning:{effort:low}
+#     (200; tool calls come back with Gemini's thought_signature), so it is sent unchanged.
+ATLARA_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "DeepSeek-V4.1-Flash": ("none", "low"),
+    "deepseek/deepseek-v4-flash": ("none", "low"),
+}
+_ATLARA_REASONING = RouterReasoningConfig(
+    strip_prefixes=("deepseek/", ""),
+    model_aliases={"DeepSeek-V4.1-Flash": "deepseek-v4.1-flash"},
+    efforts=ATLARA_REASONING_EFFORT,
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -660,6 +679,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "atlascloud": _ATLASCLOUD_REASONING,
     "martllm": _MARTLLM_REASONING,
     "worldrouter": _WORLDROUTER_REASONING,
+    "atlara": _ATLARA_REASONING,
     "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
     "opencode_go": _LOWERCASE_MINIMAX_REASONING,

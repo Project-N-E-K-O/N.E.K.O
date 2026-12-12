@@ -99,6 +99,7 @@ CORE_CONFIG_ASSIST_API_KEY_FIELDS = (
     'assistApiKeyCheaperinference',
     'assistApiKeyMartllm',
     'assistApiKeyWorldrouter',
+    'assistApiKeyAtlara',
 )
 
 # Bailian workspace API Hosts (core_config.json field names, legacy ID-only
@@ -371,6 +372,7 @@ async def get_core_config_api():
             "assistApiKeyCheaperinference": core_cfg.get('assistApiKeyCheaperinference', ''),
             "assistApiKeyMartllm": core_cfg.get('assistApiKeyMartllm', ''),
             "assistApiKeyWorldrouter": core_cfg.get('assistApiKeyWorldrouter', ''),
+            "assistApiKeyAtlara": core_cfg.get('assistApiKeyAtlara', ''),
             # Bailian workspace hosts are not secrets; an invalid stored value reads as unset.
             **{
                 file_field: stored_workspace_host(core_cfg, file_field, legacy_field)

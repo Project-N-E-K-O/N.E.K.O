@@ -68,6 +68,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyCheaperinference': 'ASSIST_API_KEY_CHEAPERINFERENCE',
         'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
+        'assistApiKeyAtlara': 'ASSIST_API_KEY_ATLARA',
     }
 
     @pytest.mark.unit
@@ -119,6 +120,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_CHEAPERINFERENCE',
                        'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_WORLDROUTER',
+                       'ASSIST_API_KEY_ATLARA',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
@@ -621,6 +623,41 @@ class TestWorldRouterResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestAtlaraResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('atlara_key', ['', 'sk-atlara-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, atlara_key,
+    ):
+        """Resolve each Atlara task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'atlara',
+            'assistApiKeyAtlara': atlara_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_ATLARA'] == atlara_key
+        assert cfg['OPENROUTER_API_KEY'] == atlara_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == atlara_key
+        for task, model in {
+            'conversation': 'DeepSeek-V4.1-Flash',
+            'memory': 'deepseek/deepseek-v4-flash',
+            'recognition': 'DeepSeek-V4.1-Flash',
+            'decision': 'deepseek/deepseek-v4-flash',
+            'vision': 'DeepSeek-V4.1-Flash',
+            'agent': 'google/gemini-4-hydrogen',
+        }.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == atlara_key, task
+            assert resolved['base_url'] == 'https://api.atlara.ai/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAssistOnlyKeyIsolation:
     """coreApiKey always belongs to another vendor when the assist provider is assist-only."""
 
@@ -628,7 +665,7 @@ class TestAssistOnlyKeyIsolation:
     def test_catalog_has_assist_only_providers(self):
         assert {
             'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
-            'martllm', 'worldrouter',
+            'martllm', 'worldrouter', 'atlara',
         } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
@@ -1270,6 +1307,7 @@ class TestProviderExclusion:
             'cheaperinference',
             'martllm',
             'worldrouter',
+            'atlara',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',
