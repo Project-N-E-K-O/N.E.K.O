@@ -266,6 +266,7 @@ def test_every_full_html_template_loads_root_user_select_none_baseline() -> None
             "frontend/plugin-manager/src/assets/base.css",
             [
                 ".kn-mono",
+                ".markdown-body",
                 ".el-message__content",
                 ".el-message-box__message",
                 ".el-alert__title",
@@ -351,6 +352,12 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("frontend/plugin-manager/src/components/knowledge/KnowledgeEntryDrawer.vue", ".entry-part__text", "text"),
         ("frontend/plugin-manager/src/components/knowledge/KnowledgeEntryDrawer.vue", ".entry-word", "text"),
         ("frontend/plugin-manager/src/components/knowledge/KnowledgeEntryDrawer.vue", ".entry-facts dd", "text"),
+        ("frontend/plugin-manager/src/components/plugin/MarketPluginDrawer.vue", ".market-plugin-detail__readme", "text"),
+        ("frontend/plugin-manager/src/components/plugin/MarketPluginDrawer.vue", ".market-plugin-detail__version p", "text"),
+        ("frontend/plugin-manager/src/components/plugin/MarketPluginDrawer.vue", ".market-plugin-detail__load-error", "text"),
+        ("frontend/plugin-manager/src/components/plugin/MarketConversationThread.vue", ".market-message__content p", "text"),
+        ("frontend/plugin-manager/src/views/MarketFeedback.vue", ".feedback-item-body p", "text"),
+        ("frontend/plugin-manager/src/views/PluginDiagnose.vue", ".diagnose__facts dd", "text"),
     ],
 )
 def test_business_copyable_regions_retain_explicit_user_select_text(

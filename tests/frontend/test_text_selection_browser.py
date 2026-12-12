@@ -310,6 +310,10 @@ def test_plugin_manager_base_blocks_headings_and_button_code_while_allowing_copy
               <code id="standalone-code">plugin_id_demo</code>
               <pre id="log-pre">stack trace line 1</pre>
               <span id="kn-mono" class="kn-mono">ERR_TIMEOUT</span>
+              <div id="readme-md" class="market-plugin-detail__readme markdown-body">
+                <h3 id="readme-h3">Install Guide</h3>
+                <p id="readme-p">Follow these steps to configure the plugin.</p>
+              </div>
               <div id="el-msg" class="el-message__content">Copyable toast error</div>
               <div id="el-alert" class="el-alert__description">Copyable alert description</div>
               <input id="pm-input" type="text" value="value" />
@@ -329,6 +333,8 @@ def test_plugin_manager_base_blocks_headings_and_button_code_while_allowing_copy
             "standalone_code": "#standalone-code",
             "log_pre": "#log-pre",
             "kn_mono": "#kn-mono",
+            "readme_h3": "#readme-h3",
+            "readme_p": "#readme-p",
             "el_msg": "#el-msg",
             "el_alert": "#el-alert",
             "pm_input": "#pm-input",
@@ -338,5 +344,5 @@ def test_plugin_manager_base_blocks_headings_and_button_code_while_allowing_copy
     for key in ("console_title", "card_title", "readme_btn", "btn_code"):
         assert styles[key] == "none", f"{key} should be non-selectable, got {styles[key]!r}"
 
-    for key in ("standalone_code", "log_pre", "kn_mono", "el_msg", "el_alert", "pm_input"):
+    for key in ("standalone_code", "log_pre", "kn_mono", "readme_h3", "readme_p", "el_msg", "el_alert", "pm_input"):
         assert styles[key] == "text", f"{key} should be selectable, got {styles[key]!r}"
