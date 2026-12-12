@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Domain fragments of the hosts the address rules recognised.
 PROVIDER_HOST_FRAGMENTS = (
     "anthropic.com", "googleapis.com", "aliyuncs.com", "moonshot.cn", "deepseek.com", "bigmodel.cn", "z.ai",
-    "siliconflow.c", "openrouter.ai", "requesty.ai", "opper.ai", "orcarouter.ai", "atlascloud.ai", "martllm.com",
+    "siliconflow.c", "openrouter.ai", "requesty.ai", "opper.ai", "orcarouter.ai", "atlascloud.ai", "martllm.com", "atlara.ai",
     "tencentmaas.com", "ollama.com", "opencode.ai", "worldrouter.ai", "kimi.com", "kimi.ai", "volces.com", "stepfun.", "openai.com",
     "x.ai", "minimax.io", "minimaxi.com", "minimax.cn", "xiaomimimo.com", "lanlan.tech", "lanlan.app",
     "stdcmpt.com", "cheaperinference.com", "baidubce.com", "api.gpt.ge",

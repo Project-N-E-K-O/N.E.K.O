@@ -1,4 +1,4 @@
-"""Router reasoning dialects (Opper, OrcaRouter, Atlas Cloud, MartLLM, WorldRouter, Requesty floors) at the OpenAI SDK wire boundary."""
+"""Router reasoning dialects (Opper, OrcaRouter, Atlas Cloud, MartLLM, WorldRouter, Atlara, Requesty floors) at the OpenAI SDK wire boundary."""
 
 import json
 
@@ -18,13 +18,14 @@ REQUESTY = 'https://router.requesty.ai/v1'
 ATLASCLOUD = 'https://api.atlascloud.ai/v1'
 MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
+ATLARA = 'https://api.atlara.ai/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 # Provider behaviour follows the provider the slot chose (its request dialect),
 # not the address; any other endpoint here stands for a custom slot.
 _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
-    ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
+    ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', ATLARA: 'atlara', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
 }
 
 
@@ -431,6 +432,60 @@ def test_martllm_gemini_keeps_the_registered_reasoning_object(model):
     bodies, _ = _wire_bodies(model, MARTLLM, ({},))
     assert bodies[0]['reasoning'] == P.MODELS_EXTRA_BODY_MAP[model]['reasoning']
     assert 'reasoning_effort' not in bodies[0]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('model, native', [
+    ('DeepSeek-V4.1-Flash', 'deepseek-v4.1-flash'),
+    ('deepseek/deepseek-v4-flash', 'deepseek-v4-flash'),
+])
+def test_atlara_deepseek_sends_top_level_effort_both_ways(model, native):
+    """Atlara honours only a top-level reasoning_effort for DeepSeek, so both modes send it."""
+    assert P.resolve_router_model(model, _dialect(ATLARA)) == native
+    focus = focus_extra_body(model, _dialect(ATLARA))
+    bodies, _ = _wire_bodies(model, ATLARA, ({}, {'extra_body': focus}))
+    assert bodies[0]['reasoning_effort'] == 'none'
+    assert bodies[1]['reasoning_effort'] == 'low'
+    for body in bodies:
+        assert 'thinking' not in body
+        assert 'enable_thinking' not in body
+
+
+@pytest.mark.unit
+def test_atlara_gemini_agent_keeps_the_registered_reasoning_object():
+    """Atlara accepts OpenRouter's reasoning:{effort} for the Gemini agent default; it is sent unchanged."""
+    model = 'google/gemini-4-hydrogen'
+    bodies, _ = _wire_bodies(model, ATLARA, ({},))
+    assert bodies[0]['reasoning'] == P.MODELS_EXTRA_BODY_MAP[model]['reasoning']
+    assert 'reasoning_effort' not in bodies[0]
+
+
+@pytest.mark.unit
+def test_atlara_default_models_are_registered():
+    """Every Atlara profile default reaches a registered body on the Atlara host."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['atlara']
+    assert profile['OPENROUTER_URL'] == ATLARA
+    models = {v for k, v in profile.items() if k.endswith('_MODEL')}
+    assert models
+    for model in models:
+        assert P.get_extra_body(model, 'atlara'), model
+        assert focus_extra_body(model, 'atlara'), model
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('endpoint', [OPENROUTER, REQUESTY, 'https://api.atlara.ai.example.test/v1'])
+def test_atlara_rules_stay_on_the_atlara_host(endpoint):
+    """Other dialects never map Atlara's DeepSeek id and send no thinking knob for it."""
+    model = 'DeepSeek-V4.1-Flash'
+    assert P.resolve_router_model(model, _dialect(endpoint)) == model
+    bodies, instance_extra = _wire_bodies(model, endpoint, (
+        {}, {'extra_body': focus_extra_body(model, _dialect(endpoint))},
+    ))
+    assert not instance_extra
+    for body in bodies:
+        assert 'thinking' not in body and 'reasoning_effort' not in body and 'reasoning' not in body
 
 
 @pytest.mark.unit

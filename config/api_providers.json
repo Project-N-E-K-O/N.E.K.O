@@ -433,6 +433,19 @@
       "vision_model": "claude-sonnet-5-5:value-lite",
       "agent_model": "claude-sonnet-5-5:value-lite"
     },
+    "atlara": {
+      "key": "atlara",
+      "name": "Atlara",
+      "description": "本地优先的 OpenAI 兼容 AI API，一个 Key 调用 DeepSeek、GLM、Qwen 等开源模型及 Claude、GPT、Gemini，国内版不支持",
+      "openrouter_url": "https://api.atlara.ai/v1",
+      "conversation_model": "DeepSeek-V4.1-Flash",
+      "memory_model": "deepseek/deepseek-v4-flash",
+      "recognition_model": "DeepSeek-V4.1-Flash",
+      "decision_model": "deepseek/deepseek-v4-flash",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "DeepSeek-V4.1-Flash",
+      "agent_model": "google/gemini-4-hydrogen"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni (TTS)",
@@ -518,6 +531,7 @@
     "cheaperinference": "ASSIST_API_KEY_CHEAPERINFERENCE",
     "martllm": "ASSIST_API_KEY_MARTLLM",
     "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
+    "atlara": "ASSIST_API_KEY_ATLARA",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -623,6 +637,10 @@
     },
     "worldrouter": {
       "config_field": "assistApiKeyWorldrouter",
+      "restricted": true
+    },
+    "atlara": {
+      "config_field": "assistApiKeyAtlara",
       "restricted": true
     },
     "vllm_omni": {
