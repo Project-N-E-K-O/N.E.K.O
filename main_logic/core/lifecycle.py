@@ -3121,22 +3121,29 @@ class LifecycleMixin:
 
         if not await drop_preparation():
             return False
-        while True:
-            # A turn begun while that was dropped ends first too (its cache would go with the reset).
-            while not self._can_release_proactive():
-                if loop.time() >= deadline or not still_up():
-                    return False
-                await asyncio.sleep(0.2)
-            # The turn just ended reaches memory before the new session reads it (/new_dialog), as
-            # on a cold start, but the summary under way is not preempted: the hot swap takes it in.
-            if not await self._wait_queued_memory_writes(self.lanlan_name) or not still_up():
-                return False
-            if self._can_release_proactive():
-                break
-            # A turn began during that wait: it ends, and is written, before preparing (nothing
-            # of it is cached for the new session until the preparation starts).
-            if loop.time() >= deadline:
-                return False
+        # A single flush can time out before the renewal does. Retry without
+        # preempting the running summary, even when the lane refuses immediately.
+        retry_delay = 0.2
+        try:
+            async with asyncio.timeout_at(deadline):
+                while True:
+                    if loop.time() >= deadline or not still_up():
+                        return False
+                    if not self._can_release_proactive():
+                        await asyncio.sleep(0.2)
+                        continue
+                    drained = await self._wait_queued_memory_writes(self.lanlan_name)
+                    if loop.time() >= deadline or not still_up():
+                        return False
+                    if not drained:
+                        await asyncio.sleep(retry_delay)
+                        retry_delay = min(1.0, retry_delay * 2)
+                        continue
+                    # A turn begun during the flush must end and reach memory too.
+                    if self._can_release_proactive():
+                        break
+        except asyncio.TimeoutError:
+            return False
         await self._trigger_immediate_preparation_for_extra()
         warmed = self.pending_session_warmed_up_event
         if warmed is None:

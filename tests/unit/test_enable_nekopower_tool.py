@@ -597,8 +597,63 @@ def test_renewal_does_not_swap_while_memory_writes_are_blocked():
     fake = _Renewing()
     old = fake.session
     fake._wait_queued_memory_writes = AsyncMock(return_value=False)
-    assert _renew(fake, wait_seconds=5) is False
+    assert _renew(fake, wait_seconds=0.35) is False
+    assert 1 <= fake._wait_queued_memory_writes.await_count <= 2
     assert fake.session is old and "prepare" not in fake.calls
+
+
+@pytest.mark.parametrize("first_ack", [None, False], ids=["timeout", "refused"])
+def test_renewal_retries_a_temporary_memory_delay_without_preempting(monkeypatch, first_ack):
+    fake = _Renewing()
+    monkeypatch.setattr("main_logic.core.lifecycle._MEMORY_FLUSH_WAIT_S", 0.05)
+    requests = []
+
+    def put(item):
+        requests.append(item)
+        done = item["_memory_flush_done"]
+        if len(requests) == 1:
+            if first_ack is not None:
+                done.set_result(first_ack)
+            return
+        if first_ack is None:
+            # The lane finishes the late first flush before acknowledging the retry.
+            requests[0]["_memory_flush_done"].set_result(True)
+        done.set_result(True)
+
+    fake.sync_message_queue = SimpleNamespace(put=put)
+    fake._wait_queued_memory_writes = LifecycleMixin._wait_queued_memory_writes.__get__(fake)
+    assert _renew(fake, wait_seconds=5) is True
+    assert [item["data"] for item in requests] == ["memory flush"] * 2
+    assert fake.calls[-2:] == ["prepare", "swap"]
+
+
+def test_renewal_caps_a_stuck_memory_wait_at_the_remaining_budget():
+    fake = _Renewing()
+
+    async def stuck(_name):
+        fake.calls.append("memory")
+        await asyncio.Event().wait()
+
+    fake._wait_queued_memory_writes = stuck
+
+    async def run():
+        return await asyncio.wait_for(LifecycleMixin.renew_session_now(fake, wait_seconds=0.1), 1)
+
+    assert asyncio.run(run()) is False
+    assert fake.calls[-1] == "memory" and "prepare" not in fake.calls
+
+
+def test_renewal_skips_the_memory_retry_if_the_session_changed():
+    fake = _Renewing()
+
+    async def refused(_name):
+        fake.calls.append("memory")
+        asyncio.get_running_loop().call_soon(setattr, fake, "session", object())
+        return False
+
+    fake._wait_queued_memory_writes = refused
+    assert _renew(fake, wait_seconds=2) is False
+    assert fake.calls.count("memory") == 1 and "prepare" not in fake.calls
 
 
 def test_the_memory_writes_wait_preempts_no_summary():
@@ -1187,7 +1242,8 @@ def test_the_report_does_not_wait_for_ever_for_a_renewal(monkeypatch):
     assert [report["summary"] for report in manager.reports] == [ENABLE_REPORT_ACCEPTED_NOT_RENEWED["zh"]]
 
 
-def test_a_turn_begun_during_the_memory_wait_ends_and_is_written_before_preparing():
+@pytest.mark.parametrize("first_ack", [True, False])
+def test_a_turn_begun_during_the_memory_wait_ends_and_is_written_before_preparing(first_ack):
     # Greptile on #4155: nothing of a turn begun before the preparation starts is cached for
     # the new session; it ends, and is written, first.
     fake = _Renewing()
@@ -1205,6 +1261,7 @@ def test_a_turn_begun_during_the_memory_wait_ends_and_is_written_before_preparin
                 fake.idle = True
 
             asyncio.ensure_future(turn_ends())
+            return first_ack
         return True
 
     fake._wait_queued_memory_writes = memory_wait
