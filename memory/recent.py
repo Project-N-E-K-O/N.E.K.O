@@ -1178,6 +1178,10 @@ def _load_theater_runs_unlocked(recent_path):
     return payload
 
 
+class RecentHistoryPendingError(OSError):
+    """The batch passed admission and is queued for the next recent-file write."""
+
+
 class TheaterEpisodeRetracted(RuntimeError):
     """A theater archive write matched a tombstone left by the player's decline."""
 
@@ -2490,7 +2494,7 @@ class CompressedRecentHistoryManager:
             )
             if not persisted:
                 if defer_summary:
-                    raise OSError("Recent history could not be persisted")
+                    raise RecentHistoryPendingError("Recent history could not be persisted")
                 # Like pre-refactor, first persistence failure skips compression (previously exception skipped
                 # the whole section). Batch is in _pending; next update_history writes it together
                 # with disk contents.

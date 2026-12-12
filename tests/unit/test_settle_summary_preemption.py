@@ -393,6 +393,38 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "settle_conversation"])
+@pytest.mark.parametrize("disk_fails", [False, True])
+async def test_index_failure_does_not_discard_settlement(tmp_path, runtime, monkeypatch, endpoint, disk_fails):
+    from app import memory_server
+    from utils import recent_file
+
+    name = "测试角色"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 20
+    if endpoint == "settle_conversation":
+        await manager.update_history([HumanMessage("tail")], name, compress=False)
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "tail"}]),
+        summary_in_background=True, boundary_id="index-failed",
+    )
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        runtime.time_manager.astore_conversation.side_effect = OSError("index unavailable")
+        with monkeypatch.context() as fault:
+            if disk_fails:
+                fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
+            reply = await getattr(memory_server, endpoint)(request, name)
+        assert reply == {"status": "error", "message": "index unavailable"}
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        if not disk_fails:
+            assert _read_recent(manager, name)[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "index-failed"
+        await manager.update_history([HumanMessage("later")], name, compress=False)
+        assert [m.content for m in _read_recent(manager, name)][5:] == ["tail", "later"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew"])
 async def test_deferred_history_write_failure_leaves_the_time_entry(tmp_path, runtime, monkeypatch, endpoint):
     from app import memory_server

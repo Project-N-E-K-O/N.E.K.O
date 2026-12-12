@@ -98,6 +98,7 @@ from ._shared import logger, validate_lanlan_name
 from utils.character_name import PROFILE_NAME_MAX_UNITS, validate_character_name
 from .rows import _extract_ai_response, _has_human_messages
 from memory.recent import (
+    RecentHistoryPendingError,
     TheaterEpisodeRetracted,
     _positive_metadata_int,
     is_avatar_action_note,
@@ -1352,6 +1353,20 @@ async def _write_settlement_history(request, lanlan_name, messages, *, detailed=
         )
 
 
+async def _record_settlement(request, lanlan_name, uid, messages, *, detailed=False, cached=False):
+    # Only an admitted batch can reach the index. A retry of the recent
+    # file will include pending batches but only index its own new messages.
+    pending_error = None
+    try:
+        await _write_settlement_history(request, lanlan_name, [] if cached else messages, detailed=detailed)
+    except RecentHistoryPendingError as exc:
+        pending_error = exc
+    if messages or not cached:
+        await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
+    if pending_error is not None:
+        raise pending_error
+
+
 @app.post("/process/{lanlan_name}")
 async def process_conversation(request: HistoryRequest, lanlan_name: str):
     lanlan_name = validate_lanlan_name(lanlan_name)
@@ -1390,10 +1405,7 @@ async def process_conversation(request: HistoryRequest, lanlan_name: str):
             logger.info(f"[MemoryServer] 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
             # Not under the settle lock, but a starting session waits for this request to come
             # back (its memory writes are flushed first), so its summary is preemptible too.
-            # A failed recent write stays pending for the next cache request.
-            # That request only indexes its own messages, so index ours now.
-            await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
-            await _write_settlement_history(request, lanlan_name, input_history)
+            await _record_settlement(request, lanlan_name, uid, input_history)
 
             # Asynchronous fact extraction (nonblocking response, silently skip failures).
             await post_turn._spawn_outbox_post_turn_signals(
@@ -1449,8 +1461,7 @@ async def process_conversation_for_renew(request: HistoryRequest, lanlan_name: s
             logger.info(f"[MemoryServer] renew: 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
             # Keep the persisted history and time index in the same write order.
             async with runtime._get_settle_lock(lanlan_name):
-                await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
-                await _write_settlement_history(request, lanlan_name, input_history, detailed=True)
+                await _record_settlement(request, lanlan_name, uid, input_history, detailed=True)
 
             # Run the following outside lock, without blocking /new_dialog.
             # Asynchronous fact extraction.
@@ -1498,9 +1509,7 @@ async def settle_conversation(request: HistoryRequest, lanlan_name: str):
             logger.info(f"[MemoryServer] settle: 收到 {lanlan_name} 的结算请求，消息数: {len(input_history)}")
 
             async with runtime._get_settle_lock(lanlan_name):
-                if input_history:
-                    await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
-                await _write_settlement_history(request, lanlan_name, [], detailed=True)
+                await _record_settlement(request, lanlan_name, uid, input_history, detailed=True, cached=True)
 
             if input_history or is_supported_language_code(request.language):
                 await post_turn._spawn_outbox_post_turn_signals(
