@@ -638,9 +638,10 @@ def test_every_memory_server_background_spawn_is_drainable():
     assert ("outbox_infra.py", "_schedule_resumed_outbox_replay") in tracked
     assert durable_callers == {
         ("routes.py", "_defer_new_dialog_locale"),
-        ("post_turn.py", "_spawn_outbox_post_turn_signals"),
+        ("outbox_infra.py", "_enqueue_outbox_op"),
         ("outbox_infra.py", "_replay_pending_outbox_for"),
     }
+    assert ("routes.py", "_queue_cache_repair") in tracked
 
 
 @pytest.mark.unit

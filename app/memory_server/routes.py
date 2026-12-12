@@ -77,13 +77,14 @@ from memory.message_sources import (
 from utils.llm_client import (
     convert_to_messages,
     message_metadata,
+    messages_from_dict,
     messages_to_dict,
 )
 from utils.time_format import format_elapsed as _format_elapsed
 from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from memory.external_markdown_import import MAX_ENTRIES, MAX_ENTRY_CHARS
-from memory.outbox import OP_PERSIST_PROMPT_LOCALE
+from memory.outbox import OP_PERSIST_PROMPT_LOCALE, OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
 from memory.render_writes import guard_render_writes
 from memory.persona.fusion import ExternalMemoryImportTooLargeError
 from memory.pinned_facts import due_date as pinned_due_date
@@ -979,6 +980,33 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     return {"ok": True, "processed": processed}
 
 
+async def _repair_cache_index(name: str, payload: dict) -> None:
+    """Retry just the SQLite transaction, including an ambiguous commit."""
+    uid = payload["uid"]
+    async with runtime._get_settle_lock(name):
+        if not await runtime.time_manager.ahas_conversation(uid, name):
+            await runtime.time_manager.astore_conversation_strict(
+                uid, messages_from_dict(payload["messages"]), name,
+                timestamp=datetime.fromtimestamp(payload["turn_at"]),
+            )
+
+
+outbox_infra.register_outbox_handler(OP_REPAIR_CACHE_INDEX, _repair_cache_index)
+
+
+async def _queue_cache_repair(name: str, op_type: str, payload: dict) -> None:
+    """Once recent accepted the batch, the server owns any unfinished steps."""
+    try:
+        await outbox_infra._enqueue_outbox_op(name, op_type, payload)
+    except Exception as exc:
+        # Match the post-turn fallback when even the ledger is unavailable.
+        logger.warning("[Outbox] %s/%s 写入失败，降级为内存任务: %s", name, op_type, type(exc).__name__)
+        handler = outbox_infra._OUTBOX_HANDLERS[op_type]
+        post_turn._track_character_post_turn_task(
+            name, runtime._spawn_background_task(handler(name, payload)),
+        )
+
+
 @app.post("/cache/{lanlan_name}")
 async def cache_conversation(request: HistoryRequest, lanlan_name: str):
     """The "lightweight persistence" endpoint at every turn end: writes recent.json +
@@ -1076,6 +1104,7 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
             uid = str(uuid4())
             retracted_request = False
             theater_index_events = {}
+            pending_steps = []
             async with runtime._get_settle_lock(lanlan_name):
                 if theater_episode_batch:
                     # Theater cold archives hold full scenario text; recent updates only a summary capsule
@@ -1140,11 +1169,14 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                 else:
                     # store_conversation must run under lock, serialized with update_history, symmetric
                     # with /process / /renew paths, preserving per-character DB write order.
-                    await runtime.time_manager.astore_conversation(
-                        uid,
-                        input_history,
-                        lanlan_name,
-                    )
+                    turn_at = time.time()
+                    try:
+                        indexed = await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
+                    except Exception as exc:
+                        logger.warning("[MemoryServer] %s 缓存时间索引待补写: %s", lanlan_name, type(exc).__name__)
+                        indexed = False
+                    if indexed is False:
+                        pending_steps.append("time_index")
             if retracted_request:
                 logger.info(f"[MemoryServer] cache: {lanlan_name} dropped a retracted theater archive write")
                 return {"status": "retracted", "count": 0}
@@ -1154,11 +1186,31 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                 return {"status": "cached", "count": len(input_history)}
             # Register outbox outside the lock: it spawns background LLM tasks; holding the lock
             # would block next-turn /cache persistence.
-            await post_turn._spawn_outbox_post_turn_signals(
-                lanlan_name, input_history, language=request.language,
-                render_language=request.render_language,
-                locale_admission_order=locale_admission_order,
-            )
+            try:
+                await post_turn._spawn_outbox_post_turn_signals(
+                    lanlan_name, input_history, language=request.language,
+                    render_language=request.render_language,
+                    locale_admission_order=locale_admission_order,
+                )
+            except Exception as exc:
+                logger.warning("[MemoryServer] %s 回合信号待补写: %s", lanlan_name, type(exc).__name__)
+                pending_steps.append("post_turn")
+            if pending_steps:
+                # A whole-batch retry would append the same messages to recent
+                # again. Replay independent steps under their original identities.
+                payload = {"messages": messages_to_dict(input_history), "turn_at": turn_at}
+                if "time_index" in pending_steps:
+                    await _queue_cache_repair(lanlan_name, OP_REPAIR_CACHE_INDEX, {**payload, "uid": uid})
+                if "post_turn" in pending_steps:
+                    if locale_admission_order is not None:
+                        payload.update(
+                            language=request.language, locale_order_deferred=True,
+                            locale_admission_order=locale_admission_order,
+                        )
+                    elif is_supported_language_code(request.render_language):
+                        payload["render_language"] = request.render_language
+                    await _queue_cache_repair(lanlan_name, OP_POST_TURN_SIGNALS, payload)
+                return {"status": "pending", "count": len(input_history), "pending_steps": pending_steps}
             return {"status": "cached", "count": len(input_history)}
         except RecentHistoryCapacityError as exc:
             return {"status": "error", "error_code": "recent_pending_full", "message": str(exc)}

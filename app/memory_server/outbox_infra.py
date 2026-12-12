@@ -122,6 +122,20 @@ def register_outbox_handler(op_type: str, handler: OutboxHandler) -> None:
     _OUTBOX_HANDLERS[op_type] = handler
 
 
+async def _enqueue_outbox_op(name: str, op_type: str, payload: dict) -> asyncio.Task | None:
+    """An append failure needs a fallback. A dispatch failure already has a replay record."""
+    async with _outbox_enqueue(name):
+        op_id = await runtime.outbox.aappend_pending(name, op_type, payload)
+        op = {"op_id": op_id, "type": op_type, "payload": payload}
+        operation = _run_outbox_op(name, op)
+        try:
+            return _spawn_outbox_op(name, op_id, operation)
+        except Exception as exc:
+            operation.close()
+            logger.warning("[Outbox] %s/%s 派发失败，保留待重放记录: %s", name, op_type, type(exc).__name__)
+            return None
+
+
 async def _run_outbox_op(name: str, op: dict, sem: asyncio.Semaphore | None = None) -> None:
     """Run a single outbox op and append_done on success. On failure it stays pending and is replayed at the next startup.
 

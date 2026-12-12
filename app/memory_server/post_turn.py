@@ -141,7 +141,7 @@ async def _spawn_outbox_post_turn_signals(
     language: str | None = None,
     render_language: str | None = None,
     locale_admission_order: int | None = None,
-) -> asyncio.Task:
+) -> asyncio.Task | None:
     """Register the per-turn signals background task in the outbox and spawn it.
 
     "per-turn signals" = counter bump (for the batch loop's counting) + repetition
@@ -233,20 +233,11 @@ async def _spawn_outbox_post_turn_signals(
             render_language,
             format='full',
         )
-    async with outbox_infra._outbox_enqueue(lanlan_name):
-        try:
-            op_id = await runtime.outbox.aappend_pending(lanlan_name, OP_POST_TURN_SIGNALS, payload)
-        except Exception as e:
-            # Preserve the one-shot fallback when the durable write fails.
-            logger.warning(
-                f"[Outbox] {lanlan_name}: append_pending 失败，降级为内存任务: "
-                f"{type(e).__name__}: {e}"
-            )
-        else:
-            op = {'op_id': op_id, 'type': OP_POST_TURN_SIGNALS, 'payload': payload}
-            return outbox_infra._spawn_outbox_op(
-                lanlan_name, op_id, outbox_infra._run_outbox_op(lanlan_name, op),
-            )
+    try:
+        return await outbox_infra._enqueue_outbox_op(lanlan_name, OP_POST_TURN_SIGNALS, payload)
+    except Exception as e:
+        # Preserve the one-shot fallback when the durable write fails.
+        logger.warning(f"[Outbox] {lanlan_name}: append_pending 失败，降级为内存任务: {type(e).__name__}: {e}")
     if has_explicit_language and locale_order is None:
         operation = _run_post_turn_signals_after_locale_reservation(
             messages,

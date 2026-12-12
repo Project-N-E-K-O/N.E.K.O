@@ -987,7 +987,7 @@ class TimeIndexedMemory:
                 f"[TimeIndexedMemory] 角色 {lanlan_name} schema 迁移失败: {'; '.join(migration_errors)}"
             )
 
-    def store_conversation(self, event_id, messages, lanlan_name, timestamp=None, *, strict=False):
+    def store_conversation(self, event_id, messages, lanlan_name, timestamp=None, *, strict=False) -> bool:
         with self._get_engine_lock(lanlan_name):
             self._assert_timeindex_writable(lanlan_name)
             # Ensure the database engine and path exist.
@@ -995,10 +995,10 @@ class TimeIndexedMemory:
                 if strict:
                     raise RuntimeError(f"time index of {lanlan_name!r} unavailable")
                 logger.error(f"严重错误：无法为角色 {lanlan_name} 创建任何数据库连接")
-                return
+                return False
 
             if not messages:
-                return
+                return True
 
             if timestamp is None:
                 timestamp = datetime.now()
@@ -1022,9 +1022,10 @@ class TimeIndexedMemory:
                     rows,
                 )
                 conn.commit()
+            return True
 
-    async def astore_conversation(self, event_id, messages, lanlan_name, timestamp=None):
-        await asyncio.to_thread(
+    async def astore_conversation(self, event_id, messages, lanlan_name, timestamp=None) -> bool:
+        return await asyncio.to_thread(
             self.store_conversation, event_id, messages, lanlan_name, timestamp
         )
 

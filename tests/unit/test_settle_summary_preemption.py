@@ -485,6 +485,180 @@ async def test_overlapping_deferred_summaries_share_one_worker(tmp_path, runtime
         await asyncio.gather(worker, return_exceptions=True)
 
 
+@pytest.fixture
+def cache_outbox(tmp_path, runtime, monkeypatch):
+    from memory.outbox import Outbox
+    outbox = Outbox()
+    monkeypatch.setattr(outbox, "_outbox_path", lambda _: str(tmp_path / "outbox.ndjson"))
+    monkeypatch.setattr(runtime, "outbox", outbox)
+    return outbox
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["flush", "stop"])
+async def test_connector_drain_does_not_repeat_a_cache_append_after_index_failure(
+    tmp_path, runtime, monkeypatch, action, cache_outbox,
+):
+    from app import memory_server
+    from main_logic import cross_server
+    from tests.unit.test_sync_connector_memory_lane import _turn
+
+    name = "Lan"
+    manager = _make_manager(tmp_path, name)
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    failed, indexed = asyncio.Event(), asyncio.Event()
+    attempts = []
+
+    async def store(uid, messages, character, *args, **kwargs):
+        attempts.append(uid)
+        if len(attempts) == 1:
+            failed.set()
+            raise OSError("temporary index failure")
+        indexed.set()
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
+        client = await stack.enter_async_context(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
+        ))
+        monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+        queue = asyncio.Queue()
+        task = asyncio.create_task(cross_server.run_sync_connector(queue, name, config={"bullet": False}))
+        try:
+            for item in _turn("question", "answer"):
+                queue.put_nowait(item)
+            await asyncio.wait_for(failed.wait(), 3)
+            if action == "flush":
+                done = asyncio.get_running_loop().create_future()
+                queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+                await asyncio.wait_for(done, 3)
+        finally:
+            task.cancel()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
+        await asyncio.wait_for(indexed.wait(), 3)
+        await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
+        assert len(_read_recent(manager, name)[5:]) == 2
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        assert not await cache_outbox.apending_ops(name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True])
+async def test_cache_repair_replays_only_missing_rows_after_restart(
+    tmp_path, runtime, monkeypatch, cache_outbox, committed,
+):
+    from datetime import datetime
+
+    from sqlalchemy import text
+
+    from app import memory_server
+    from config import TIME_ORIGINAL_TABLE_NAME
+    from memory.outbox import OP_REPAIR_CACHE_INDEX
+    from memory.timeindex import TimeIndexedMemory
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    index = TimeIndexedMemory(manager)
+    monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
+    monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
+    monkeypatch.setattr(memory_server.review, "is_character_periodic_write_admitted", lambda _: True)
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
+    store = index.astore_conversation
+
+    async def ambiguous_store(*args):
+        await store(*args)
+        raise OSError("commit acknowledgement lost")
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        runtime.time_manager = index
+        stack.callback(index.dispose_engine, name)
+        with monkeypatch.context() as fault:
+            if committed:
+                fault.setattr(index, "astore_conversation", ambiguous_store)
+                fault.setattr(index, "ahas_conversation", AsyncMock(side_effect=OSError("read busy")))
+            else:
+                fault.setattr(index, "_ensure_engine_exists", lambda *_: False)
+            result = await memory_server.cache_conversation(request, name)
+            assert result == {"status": "pending", "count": 1, "pending_steps": ["time_index"]}
+            await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
+        [op] = await cache_outbox.apending_ops(name)
+        assert op["type"] == OP_REPAIR_CACHE_INDEX
+        assert op["_attempt_count"] == 1
+        index.dispose_engine(name)
+        await asyncio.gather(*await memory_server.outbox_infra._replay_pending_outbox_for(name))
+        assert not await cache_outbox.apending_ops(name)
+        with index.engines[name].connect() as conn:
+            [row] = conn.execute(text(f"SELECT session_id, timestamp FROM {TIME_ORIGINAL_TABLE_NAME}")).all()
+        assert row.session_id == op["payload"]["uid"]
+        if not committed:
+            assert datetime.fromisoformat(row.timestamp) == datetime.fromtimestamp(op["payload"]["turn_at"])
+        assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger_available", [True, False])
+async def test_cache_signal_repair_leaves_both_stores_alone(
+    tmp_path, runtime, monkeypatch, cache_outbox, ledger_available,
+):
+    from app import memory_server
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "once"}]), language="zh-TW",
+    )
+    monkeypatch.setattr(memory_server.locale_state, "allocate_character_prompt_locale_order", lambda _: 314)
+    deliver = AsyncMock()
+    monkeypatch.setattr(memory_server.post_turn, "_run_post_turn_signals_after_locale_reservation", deliver)
+    if not ledger_available:
+        monkeypatch.setattr(cache_outbox, "aappend_pending", AsyncMock(side_effect=OSError("disk full")))
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        memory_server.post_turn._spawn_outbox_post_turn_signals.side_effect = OSError("signal queue busy")
+        result = await memory_server.cache_conversation(request, name)
+        assert result == {"status": "pending", "count": 1, "pending_steps": ["post_turn"]}
+        await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
+        deliver.assert_awaited_once()
+        assert deliver.await_args.kwargs["language"] == "zh-TW"
+        assert deliver.await_args.kwargs["admission_order"] == 314
+        assert [m.content for m in deliver.await_args.args[0]] == ["once"]
+        assert not await cache_outbox.apending_ops(name)
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+        assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+
+
+@pytest.mark.asyncio
+async def test_cache_does_not_register_signals_twice_if_spawn_fails(tmp_path, runtime, monkeypatch, cache_outbox):
+    from app import memory_server
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
+    enqueue = memory_server.post_turn._spawn_outbox_post_turn_signals
+    monkeypatch.setattr("memory.directive_extraction.snapshot_directive_context", lambda *_: [])
+    monkeypatch.setattr(memory_server.outbox_infra, "_spawn_outbox_op", MagicMock(side_effect=RuntimeError("busy")))
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        memory_server.post_turn._spawn_outbox_post_turn_signals.side_effect = enqueue
+        assert await memory_server.cache_conversation(request, name) == {"status": "cached", "count": 1}
+        [op] = await cache_outbox.apending_ops(name)
+        assert op["type"] == OP_POST_TURN_SIGNALS
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+        assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+
+
 @pytest.mark.asyncio
 async def test_pending_settlement_reports_a_failed_time_index_initialization(tmp_path, runtime, monkeypatch):
     from app import memory_server
