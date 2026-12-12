@@ -23,10 +23,11 @@ and the gate in utils.image_generation agree.
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import threading
+
+from utils.file_utils import atomic_write_json, read_json_tolerating_replace
 
 from . import scene_media as GSM
 
@@ -44,8 +45,8 @@ class SourcesMixin(object):
 
     def _sources_prefs(self):
         try:
-            with open(self.prefs_file, 'r', encoding='utf-8') as f:
-                d = json.load(f)
+            # Rides out a replace in progress on Windows instead of reading it as "no file".
+            d = read_json_tolerating_replace(self.prefs_file)
         except Exception:
             d = {}
         if not isinstance(d, dict):   # e.g. [1]: treat as an invalid file and use the defaults
@@ -87,16 +88,19 @@ class SourcesMixin(object):
             return p['music'] == 'plugin' and self._music_status()['available']
         return False
 
+    def _sources_response(self, prefs):
+        """The sources answer for one snapshot of the choices; each availability is read once."""
+        image_status, music_status = self._image_status(), self._music_status()
+        return 200, {'ok': True, 'image': prefs['image'], 'music': prefs['music'],
+                     'status': {'image': image_status, 'music': music_status},
+                     'effective': {'image': prefs['image'] == 'api' and image_status['available'],
+                                   'music': prefs['music'] == 'plugin' and music_status['available']}}
+
     def sources_get(self):
         # Each choice and each availability is read exactly once and the response is
         # built from that one snapshot: asking source_allows() again could see a later
         # write and answer e.g. image=api with effective.image=false in the same body.
-        p = self._sources_prefs()
-        image_status, music_status = self._image_status(), self._music_status()
-        return 200, {'ok': True, 'image': p['image'], 'music': p['music'],
-                     'status': {'image': image_status, 'music': music_status},
-                     'effective': {'image': p['image'] == 'api' and image_status['available'],
-                                   'music': p['music'] == 'plugin' and music_status['available']}}
+        return self._sources_response(self._sources_prefs())
 
     def sources_put(self, payload):
         payload = payload if isinstance(payload, dict) else {}
@@ -112,11 +116,11 @@ class SourcesMixin(object):
                     if v not in opts:
                         return 400, {'ok': False, 'reason': 'bad_%s' % k}
                     p[k] = v
-            os.makedirs(os.path.dirname(prefs_file), exist_ok=True)
-            tmp = prefs_file + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(p, f, ensure_ascii=False)
-            os.replace(tmp, prefs_file)
+            # A temp file of its own per write, replaced with the Windows busy backoff: the
+            # file may be open in a reader (or antivirus) at that moment.
+            atomic_write_json(prefs_file, p, ensure_ascii=False, indent=None)
         # Outside the lock: building the answer resolves the image settings and looks for the
-        # music plugin, which other saves need not wait for.
-        return self.sources_get()
+        # music plugin, which other saves need not wait for. It answers from the snapshot just
+        # saved: reading the file back here would open it while a waiting save is about to
+        # replace it.
+        return self._sources_response(p)
