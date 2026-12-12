@@ -242,11 +242,7 @@ async def test_unconfirmed_boundary_never_moves_to_an_identical_replacement(rece
     else:
         await _queue_settlement(monkeypatch, [])
     _sync_from_main(recent, monkeypatch, replace=not unreadable)
-    before = recent.read_bytes()
-    if not unreadable:
-        # A confirmed dialogue disappeared. Keep the pending ID for a later recovery.
-        assert (await _release("unknown")).status_code == 503
-    assert recent.read_bytes() == before
+    # An ordinary append still keeps an unconfirmed marker for a later recovery.
     await manager.update_history([HumanMessage("later")], "Old", compress=False)
     saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
     assert all(m.metadata.get(_BOUNDARY) != "settled" for m in saved)
@@ -261,6 +257,50 @@ async def test_unconfirmed_boundary_never_moves_to_an_identical_replacement(rece
         await manager.update_history([], "Old", compress=False, boundary_id="next")
         assert (await _release("superseded")).status_code == 200
     assert not recent_file.get_recent_pending(recent).replaces_boundary
+
+
+@pytest.mark.parametrize("identity", [
+    {}, {"recent_memory_id": "a" * 32}, {"chat_original_source": {"recordId": "a" * 32}},
+], ids=["row", "recent", "record"])
+async def test_rename_retires_only_the_marker_of_a_turn_deleted_by_sync(recent, monkeypatch, identity):
+    recent_file.write_recent_payload(recent, messages_to_dict([HumanMessage("Old说：disk", metadata=identity)]))
+    await _queue_settlement(monkeypatch, [])
+    _sync_from_main(recent, monkeypatch, replace=True)
+    before = recent.read_bytes()
+
+    assert (await _release("replaced")).status_code == 200
+    assert recent.read_bytes() == before
+    [saved] = messages_from_dict(json.loads(before))
+    assert saved.metadata["recent_memory_id"] == "b" * 32 and _BOUNDARY not in saved.metadata
+    assert not recent_file.get_recent_pending(recent).replaces_boundary
+
+
+@pytest.mark.parametrize("duplicate", [True, False], ids=["duplicate-id", "reset"])
+async def test_rename_writes_pending_text_even_when_the_turn_is_not_unique(recent, monkeypatch, duplicate):
+    original = HumanMessage("original", metadata={"chat_original_source": {"messageId": "same"}})
+    recent_file.write_recent_payload(recent, messages_to_dict([original]))
+    await _queue_settlement(monkeypatch, [])
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", Mock(side_effect=OSError("busy")))
+        await runtime.recent_history_manager.update_history([HumanMessage("queued")], "Old", compress=False)
+    replacement = [original, original] if duplicate else []
+    # A different process shares the disk lock but cannot invalidate this ledger.
+    with recent_file.recent_file_access(recent) as path:
+        recent_file.write_recent_payload_unlocked(path, messages_to_dict(replacement))
+    before = recent.read_bytes()
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", Mock(side_effect=OSError("busy")))
+        assert (await _release("busy")).status_code == 503
+    assert recent.read_bytes() == before
+    pending = recent_file.get_recent_pending(recent)
+    assert pending.disk_boundary_id == "settled" and [m.content for m in pending] == ["queued"]
+
+    assert (await _release("retry")).status_code == 200
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    assert [m.content for m in saved] == ["original"] * len(replacement) + ["queued"]
+    assert all(_BOUNDARY not in m.metadata for m in saved)
+    remaining = recent_file.get_recent_pending(recent)
+    assert not remaining and not remaining.replaces_boundary
 
 
 @pytest.mark.parametrize("with_message", [False, True])

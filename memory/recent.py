@@ -2012,12 +2012,9 @@ class CompressedRecentHistoryManager:
                 disk_history = messages_from_dict(rows)
                 history = _history_with_pending(disk_history, pending, file_path)
                 if pending.after_flush(history).disk_boundary_id:
-                    anchor = pending.disk_boundary_anchor
-                    if anchor and not anchor.startswith("file:"):
-                        raise RecentHistoryPendingError("Unconfirmed original dialogue for pending settlement")
-                    # This readable revision cannot establish the original target.
-                    # A rename ends that session. Retire only the unverified marker,
-                    # never attach it to a later turn. The ledger is cleared after I/O.
+                    # Sync or trimming may have removed the only matching turn.
+                    # Rename ends this session. Retire the unverified marker on
+                    # this copy and clear the ledger only after persisting any text.
                     pending.disk_boundary_id = pending.disk_boundary_anchor = None
                 payload = messages_to_dict(history)
                 if time.monotonic() >= worker_deadline:
