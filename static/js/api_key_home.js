@@ -52,6 +52,7 @@
         stFree: ['api.ai.status.free', '不用填 Key，直接能聊'],
         stSaved: ['api.ai.status.saved', 'Key 已保存，还没测过'],
         stMissing: ['api.ai.status.missing', '还差一把 Key'],
+        stCustom: ['api.ai.status.custom', '有功能单独指定了模型'],
         stTesting: ['api.ai.status.testing', '正在测试'],
         stOk: ['api.ai.status.ok', '刚测过，连得上'],
         stFailed: ['api.ai.status.failed', '刚测过，没连上'],
@@ -77,6 +78,7 @@
         sayFree: ['api.ai.say.free', '什么都不用填，现在就能聊天哦'],
         saySaved: ['api.ai.say.saved', 'Key 存好了，想确认就点测一下'],
         sayMissing: ['api.ai.say.missing', '还差一把 Key，不想填就点免费体验'],
+        sayCustom: ['api.ai.say.custom', '有些功能单独指定过模型，去进阶里看看'],
         sayTesting: ['api.ai.say.testing', '正在帮你试线路，稍等一下'],
         sayOk: ['api.ai.say.ok', '刚试过，线路是通的'],
         sayFailed: ['api.ai.say.failed', '刚才没连上，去看看 Key 对不对'],
@@ -151,7 +153,7 @@
     // ── 状态 ──────────────────────────────────────────────────
     let view = 'home';
     let ready = false;          // 配置读出来过没有
-    let saved = null;           // 已经保存的那一份：{ core, assist }
+    let saved = null;           // 已经保存的那一份：{ core, assist, custom }
     let dirty = false;          // 表单里有改动还没保存
     let lastEditView = 'key';   // 上一次改东西是在哪一屏
     let lastUserAct = 0;
@@ -163,7 +165,8 @@
     const overlayGone = () => !overlay || overlay.style.display === 'none';
 
     function snapshot() {
-        saved = { core: readSide('core'), assist: readSide('assist') };
+        const customSwitch = $('enableCustomApi');
+        saved = { core: readSide('core'), assist: readSide('assist'), custom: Boolean(customSwitch && customSwitch.checked) };
         dirty = false;
         maskedNotice = false;
     }
@@ -224,6 +227,10 @@
             return Object.assign(base, { kind: 'idle', statusKind: 'warn', status: 'stDirty', say: 'sayDirty', action: ['actLook', 'secondary', () => show(lastEditView)] });
         }
         const missing = sides.find((side) => !side.free && !side.hasKey);
+        if (missing && saved.custom) {
+            // 开着「按功能单独指定模型」时，主 Key 空着也可能是配齐的（每个功能各用各的）：这里判断不了，只说知道的
+            return Object.assign(base, { kind: 'idle', statusKind: '', status: 'stCustom', say: 'sayCustom', action: ['actLook', 'secondary', () => show('advanced')] });
+        }
         if (missing) {
             return Object.assign(base, {
                 kind: 'wait', statusKind: 'warn', status: 'stMissing', say: 'sayMissing', missing: true,
@@ -330,7 +337,7 @@
     }
 
     // ── 换屏 ──────────────────────────────────────────────────
-    function applyView(next, focusTarget) {
+    function applyView(next) {
         view = next;
         main.setAttribute('data-view', next);
         rarely.hidden = next !== 'advanced';
@@ -346,7 +353,8 @@
         }
         if (stage) stage.scrollTop = 0;
         render();
-        const target = focusTarget || (next === 'home' ? null : head.back);
+    }
+    function focusOn(target) {
         if (target && typeof target.focus === 'function') {
             try { target.focus({ preventScroll: true }); } catch (_) {}
         }
@@ -358,7 +366,7 @@
         if (!VIEWS.includes(next)) return;
         const opts = options || {};
         if (next === view) {
-            if (opts.focus) { try { opts.focus.focus({ preventScroll: true }); } catch (_) {} }
+            focusOn(opts.focus);
             render();
             return;
         }
@@ -366,8 +374,10 @@
         const leave = opts.instant ? null : UI.beginSwapLeave(main);
         const finish = () => {
             if (seq !== swapSeq) return;
-            applyView(next, opts.focus);
+            applyView(next);
             UI.revealSwap(main);
+            // 淡出期间这一块是不可操作的（inert），放开以后才聚焦得上
+            focusOn(opts.focus || (next === 'home' ? null : head.back));
         };
         if (leave && leave.done && typeof leave.done.then === 'function') leave.done.then(finish, finish);
         else {

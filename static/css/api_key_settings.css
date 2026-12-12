@@ -345,7 +345,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 /* ---------- 8. API 管理簿：一家一行 ---------- */
 #key-book-inputs { display: grid; gap: 10px; }
 .key-book-row { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.key-book-row > label { flex: none; width: 11em; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
+.key-book-row > label { flex: none; width: 13em; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
 .key-book-row > input, .key-book-row > .connectivity-input-row { flex: 1 1 auto; min-width: 0; }
 .key-book-row input { font-family: var(--nk-font-mono); letter-spacing: 0; }
 :root fieldset.doubao-voice-management-settings {

@@ -198,12 +198,14 @@ VOICE_CLONE_VOICES = {
     }
 }
 
-def _api_key_page_api(*, own_key: bool = False, custom: bool = False) -> dict:
+def _api_key_page_api(*, own_key: bool = False, custom: bool = False, key_missing: bool = False) -> dict:
     """Mock answers for the AI service page, built from config/api_providers.json.
 
     The default is the free line. ``own_key`` is one paid provider whose key is
     saved (the backend only ever sends the mask); ``custom`` also turns on the
-    per-feature model switch so the twelve model cards render. No real key appears.
+    per-feature model switch so the twelve model cards render; ``key_missing``
+    leaves that provider's key empty, which is what a fresh install looks like.
+    No real key appears.
     """
     cfg = json.loads((ROOT / "config" / "api_providers.json").read_text(encoding="utf-8"))
     core, assist = cfg["core_api_providers"], cfg["assist_api_providers"]
@@ -273,6 +275,11 @@ def _api_key_page_api(*, own_key: bool = False, custom: bool = False) -> dict:
             conversationModelId="qwen3.8-flash", conversationModelApiKey=mask,
             recognitionModelProvider="custom", recognitionModelUrl="http://192.168.1.20:11434/v1",
             recognitionModelId="qwen3:8b", recognitionModelApiKey="",
+        )
+    if key_missing:
+        config.update(
+            api_key="", api_key_display="", coreApi="qwen", effectiveCoreApi="qwen", assistApi="qwen",
+            assistApiKeyQwen="", assist_api_key_display="",
         )
     return {
         "/api/config/api_providers": providers,
@@ -5082,6 +5089,29 @@ def test_api_key_home_reports_only_what_is_known(page: Page) -> None:
         })"""
     )
     assert after == {"kind": "idle", "say": "api.ai.say.masked"}
+
+    def pill_now():
+        return page.evaluate(
+            """() => ({
+                kind: document.querySelector('.nk-statepill').dataset.kind,
+                statusKey: document.querySelector('.nk-statepill__status > span:last-child').dataset.i18n,
+                action: document.querySelector('#ai-state-action span')?.dataset.i18n,
+            })"""
+        )
+
+    # A fresh install: a provider is picked and its key is empty. Say a key is missing.
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(key_missing=True))
+    assert pill_now() == {"kind": "wait", "statusKey": "api.ai.status.missing", "action": "api.ai.action.fillKey"}
+    page.click("#ai-state-action")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    assert page.evaluate("() => document.activeElement && document.activeElement.id") == "apiKeyInput"
+
+    # With per-feature models switched on, an empty main key can be a complete setup:
+    # the page cannot tell, so it does not claim a key is missing.
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True, key_missing=True))
+    assert pill_now() == {"kind": "idle", "statusKey": "api.ai.status.custom", "action": "api.ai.action.look"}
+    page.click("#ai-state-action")
+    page.wait_for_selector('#ai-main[data-view="advanced"]', timeout=5000)
 
 
 @pytest.mark.frontend
