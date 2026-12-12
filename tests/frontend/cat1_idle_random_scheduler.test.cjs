@@ -705,3 +705,51 @@ test('a hiss retry that lands on a busy slot steps aside without a decision', ()
     'the stale retry neither records a decision nor could spend a settle turn');
   assert.equal(hissRequests(runtime).length, 1);
 });
+
+test('a poke-only decision without the hiss never starts a scored action', () => {
+  const runtime = createRuntime([], 'cat1_social_ping', { hissAllowed: false, deferSemanticProvider: true });
+  for (let index = 0; index < 5; index += 1) harassPoke(runtime);
+  runtime.setSemanticAllowed(true);
+  runtime.providerCalls.length = 0;
+  harassPoke(runtime);
+  assert.ok(harassLevel(runtime) >= 5);
+  assert.deepEqual(runtime.providerCalls, ['cat1_harass_hiss']);
+  assert.equal(runtime.requests.length, 0, 'the scored social ping is not started by a poke');
+  assert.equal(runtime.win.nekoCatMind.getDebugSnapshot().lastDecision.reason, 'harass_hiss_retry_without_hiss');
+});
+
+test('retries behind the same hard gate re-arm without flooding decision records', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 5; index += 1) harassDrag(runtime);
+  runtime.setGate('returnPending', true);
+  harassDrag(runtime);
+  const recorded = runtime.win.nekoCatMind.getDebugSnapshot().lastDecision;
+  assert.equal(recorded.reason, 'return_pending');
+  for (let index = 0; index < 5; index += 1) {
+    runtime.advance(400);
+    assert.ok(runtime.pendingTimerDelays().includes(400), 'the retry keeps re-arming');
+  }
+  assert.equal(runtime.win.nekoCatMind.getDebugSnapshot().lastDecision.timestamp, recorded.timestamp,
+    'gated retries record no new decision');
+  runtime.setGate('returnPending', false);
+  runtime.advance(400);
+  assert.equal(hissRequests(runtime).length, 1);
+});
+
+test('an end-only drag keeps the tier its terminal fact reports', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 8; index += 1) {
+    runtime.win.dispatchEvent(new CustomEventLike('neko:cat-mind:observation', {
+      detail: {
+        type: 'drag_end',
+        source: 'test',
+        tier: 'cat2',
+        timestamp: runtime.now() + 1,
+        detail: { activityId: `end-only-cat2-${index}`, pathDistancePx: 220, durationMs: 600 },
+      },
+    }));
+    runtime.advance(2);
+  }
+  assert.equal(harassLevel(runtime), 0, 'a CAT2 release racing a CAT1 demotion is not CAT1 harassment');
+  assert.equal(hissRequests(runtime).length, 0);
+});

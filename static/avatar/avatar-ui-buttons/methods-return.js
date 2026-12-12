@@ -187,22 +187,21 @@ function _reportNekoIdleCat1BodyPoke(button, event) {
     }
 }
 
-// Read-only check that the hiss can actually run once the poke stops the
-// current short visual presentation. Anything else (missing hiss art or
-// voice, eat/stretch/play, Cat Mind audio, drag, transition) keeps the
-// ordinary right-click path, so a hiss that cannot start never swallows pokes.
+// Read-only check that the hiss can actually run once the poke stops this
+// button's current visual-only presentation. The full provider still runs
+// every other check (resources, other actions, Playground, desktop window
+// interactions, edge peek, visibility, art), so a hiss that cannot start
+// never swallows the poke or cuts the presentation short.
 function _canNekoIdleCat1HissTakeSlot(button) {
+    if (_isNekoIdleCat1VisualActionActive(button, 'hiss')) return false;
     const providers = window.NekoCatMindActionProviders;
     if (!providers || typeof providers.dryRun !== 'function') return false;
-    const decision = providers.dryRun('cat1_harass_hiss', { source: 'cat1-body-poke-preflight' }) || {};
-    if (decision.allowed === true) return true;
-    if (decision.reason !== 'active_independent_action') return false;
-    return _isNekoIdleCat1VisualActionActive(button) &&
-        !_isNekoIdleCat1VisualActionActive(button, 'hiss') &&
-        !_isNekoIdleCat1EatActionActive(button) &&
-        !_isNekoIdleCat1StretchActionActive(button) &&
-        !_isNekoIdleCat1PlayActionActive(button) &&
-        !_isNekoCatMindAudioActionActive();
+    const decision = providers.dryRun('cat1_harass_hiss', {
+        source: 'cat1-body-poke-preflight',
+        button,
+        ignoreOwnVisualAction: true
+    }) || {};
+    return decision.allowed === true;
 }
 
 function _handleNekoIdleCat1VisualActionRandomContextMenu(button, event) {

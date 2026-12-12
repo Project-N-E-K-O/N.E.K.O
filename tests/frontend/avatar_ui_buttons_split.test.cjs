@@ -652,3 +652,57 @@ test('a hiss whose art fails before playback never reports started', () => {
     assert.equal(results.length, 1);
     assert.equal(results[0].result, 'cancelled');
 });
+
+test('hiss poke preflight ignores only this button\'s own visual action', () => {
+    const { window, context } = loadMixin();
+    const button = { querySelector: () => ({}) };
+    const otherButton = { querySelector: () => ({}) };
+    const state = {
+        ownVisual: true, otherVisual: false, edgePeek: false, playground: false, desktop: false, eat: false,
+    };
+    const anyVisual = () => state.ownVisual || state.otherVisual;
+    Object.assign(context, {
+        _findNekoCatMindVisibleButtonForTier: () => button,
+        _forEachNekoIdleReturnButton: (callback) => [button, otherButton].forEach(callback),
+        _getActiveNekoIdleReturnTier: () => 'cat1',
+        _isNekoCatMindButtonContainerVisible: () => true,
+        _isNekoCatMindCat1PositionBusy: () => false,
+        _isAnyNekoCatMindReturnPending: () => false,
+        _isNekoCatMindReturnPending: () => false,
+        _isNekoCatMindTransitionActive: () => false,
+        _isNekoIdleCompactSurfaceDragging: () => false,
+        _isNekoIdleReturnDragActionBlocking: () => false,
+        _isAnyNekoIdleReturnDragActionBlocking: () => false,
+        _isNekoCatMindAudioActionActive: () => false,
+        _isNekoIdleCat1EdgePeekActive: () => state.edgePeek,
+        _isNekoIdleCat1VisualActionActive: (target, key = '') => !key && (
+            (target === button && state.ownVisual) || (target === otherButton && state.otherVisual)),
+        _isAnyNekoIdleCat1EatActionActive: () => state.eat,
+        _isAnyNekoIdleCat1StretchActionActive: () => false,
+        _isAnyNekoIdleCat1PlayActionActive: () => false,
+        _isNekoIdleCat1PlaygroundEntryOrDropActive: () => state.playground,
+        _isAnyNekoIdleCat1PlaygroundDropActive: () => state.playground,
+        _isNekoIdleDesktopWindowInteractionActionActive: () => state.desktop,
+        // The ordinary (unflagged) composition, as in idle-actions-and-audio.js.
+        _isNekoIdleCat1IndependentActionActive: () => anyVisual() || state.eat || state.playground || state.desktop,
+        _isAnyNekoIdleCat1IndependentActionActive: () => anyVisual() || state.eat || state.playground || state.desktop,
+    });
+    window.NekoCatResourceRegistry = {
+        getActionCapabilities: () => ({ available: true, reason: 'allowed' }),
+    };
+    const preflight = () => window.NekoCatMindActionProviders.dryRun('cat1_harass_hiss', {
+        button, ignoreOwnVisualAction: true,
+    });
+
+    assert.equal(window.NekoCatMindActionProviders.dryRun('cat1_harass_hiss').reason, 'active_independent_action',
+        'the selector itself still waits for the petting presentation');
+    assert.equal(preflight().allowed, true, 'only the own petting presentation blocks: the poke may stop it');
+    for (const blocker of ['edgePeek', 'playground', 'desktop', 'eat', 'otherVisual']) {
+        state[blocker] = true;
+        const decision = preflight();
+        assert.equal(decision.allowed, false, blocker);
+        state[blocker] = false;
+    }
+    state.edgePeek = true;
+    assert.equal(preflight().reason, 'edge_peek_active', 'later checks still run after the skipped visual action');
+});

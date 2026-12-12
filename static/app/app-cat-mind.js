@@ -604,10 +604,7 @@
     function resetRuntime(reason) {
         clearAutonomousClock();
         clearActionRequestLeaseTimer();
-        if (harassHissRetryTimer && typeof window.clearTimeout === 'function') {
-            window.clearTimeout(harassHissRetryTimer);
-        }
-        harassHissRetryTimer = 0;
+        clearHarassHissRetryTimer();
         runtimeState = createInitialRuntimeState();
         runtimeState.lastResetReason = typeof reason === 'string' ? reason : '';
         emitStateChange('reset');
@@ -1914,6 +1911,11 @@
         var harassHissRetryOnly = triggerTypes.length > 0 && triggerTypes.every(function (type) {
             return type === HARASS_HISS_RETRY_TRIGGER;
         });
+        // A poke wakes the selector only for the hiss as well; together with
+        // retries it never stands in for an ordinary action opportunity.
+        var harassHissTriggersOnly = triggerTypes.length > 0 && triggerTypes.every(function (type) {
+            return type === HARASS_HISS_RETRY_TRIGGER || type === OBSERVATION_TYPES.CAT1_BODY_POKE;
+        });
         scheduler.pendingTriggers = [];
         scheduler.queued = false;
         scheduler.lastEvaluatedAt = nowMs();
@@ -2006,7 +2008,9 @@
             if (hasFreshActionIntent(scheduler.lastEvaluatedAt)) {
                 scheduler.providerRecheckNeeded = true;
             }
-            recordDecision(base);
+            // Repeated retries behind the same gate only re-arm; they do not
+            // flood the decision record and debug timeline.
+            if (!harassHissRetryOnly) recordDecision(base);
             return;
         }
 
@@ -2025,9 +2029,9 @@
             base.outcome = harassHissCandidate.actionId;
             base.reason = 'harass_hiss_candidate';
         }
-        if (!selectedCandidate && harassHissRetryOnly) {
-            // Hand merged user triggers back so the retry does not open an
-            // earlier ordinary action opportunity than they would have had.
+        if (!selectedCandidate && harassHissTriggersOnly) {
+            // Hand merged user triggers back so a retry or poke does not open
+            // an earlier ordinary action opportunity than they would have had.
             deferUserDecisionTriggers(triggerTypes);
             base.reason = 'harass_hiss_retry_without_hiss';
             base.triggerTypes = triggerTypes;
@@ -2663,7 +2667,13 @@
         rememberAccountedInteractionActivity(activityId);
         // The truthy result names the tier the gesture started in, so the
         // caller can keep CAT2/CAT3 drags out of the CAT1 harassment counter.
-        var settledTier = (gesture && gesture.tier) || runtimeState.tier || 'none';
+        // Without a live gesture, prefer the tier the terminal fact carries: a
+        // CAT2 drag whose release races an auto-goodbye demotion stays CAT2.
+        var observedTier = observation && observation.tier;
+        var settledTier = (gesture && gesture.tier) ||
+            (observedTier === TIERS.CAT1 || observedTier === TIERS.CAT2 || observedTier === TIERS.CAT3
+                ? observedTier
+                : runtimeState.tier) || 'none';
         if (cancelled) {
             mergeInteractionNeed(INTERACTION_FEEDBACK_POLICY.dragCancelled);
             return settledTier;
@@ -2962,6 +2972,13 @@
         return summary;
     }
 
+    function clearHarassHissRetryTimer() {
+        if (harassHissRetryTimer && typeof window.clearTimeout === 'function') {
+            window.clearTimeout(harassHissRetryTimer);
+        }
+        harassHissRetryTimer = 0;
+    }
+
     function beginCatMind(detail) {
         var eventDetail = detail && typeof detail === 'object' ? detail : {};
         var timestamp = Number(eventDetail.timestamp);
@@ -2972,6 +2989,7 @@
             return getState();
         }
         clearActionRequestLeaseTimer();
+        clearHarassHissRetryTimer();
         runtimeState = createInitialRuntimeState();
         runtimeState.active = true;
         var isStartupDefaultCat = eventDetail.startupDefaultForm === 'cat';
@@ -3037,6 +3055,7 @@
         var summary = Object.freeze(buildReturnSummaryDraft());
         clearAutonomousClock();
         clearActionRequestLeaseTimer();
+        clearHarassHissRetryTimer();
         runtimeState = createInitialRuntimeState();
         if (isCatGreetingReturnSource(returnSource)) {
             runtimeState.returnSummaryDraft = summary;
