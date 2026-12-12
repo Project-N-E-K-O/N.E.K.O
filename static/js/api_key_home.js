@@ -102,19 +102,15 @@
     const key = (name) => TEXT[name][0];
 
     // ── 读页面上已有的东西 ──────────────────────────────────────
-    function selectedLabel(select) {
-        const option = select && select.options ? select.options[select.selectedIndex] : null;
+    function optionLabel(select, value) {
+        const option = select ? Array.from(select.options).find((item) => item.value === value) : null;
         return option ? String(option.textContent || '').trim() : '';
     }
     // 名字后面括号里的补充（「（推荐）」「(subscription)」）在首屏不要
     const shortName = (label) => String(label || '').replace(/\s*[（(][^（()）]*[)）]\s*$/, '').trim() || String(label || '');
     // 语音那个下拉里写的是模型名（「Qwen-Omni（阿里百炼）」）；同一家在通用下拉里有短名字就用那个
     function providerName(type, provider) {
-        if (assistSelect) {
-            const twin = Array.from(assistSelect.options).find((option) => option.value === provider);
-            if (twin) return shortName(twin.textContent);
-        }
-        return shortName(selectedLabel(type === 'core' ? coreSelect : assistSelect)) || provider;
+        return shortName(optionLabel(assistSelect, provider) || optionLabel(type === 'core' ? coreSelect : assistSelect, provider));
     }
 
     // 这一边的 Key 填在哪个框里。通用服务商开着 MiMo Token Plan 时用的是它自己那一个，普通的 Key 框是锁着的
@@ -142,7 +138,7 @@
         const provider = select ? String(select.value || '') : '';
         const free = provider === 'free';
         const resolved = free ? { has: true, masked: false } : resolveKey(type);
-        return { type, provider, free, name: free ? '' : providerName(type, provider), hasKey: resolved.has, masked: resolved.masked };
+        return { type, provider, free, name: free ? '' : providerName(type, provider) || provider, hasKey: resolved.has, masked: resolved.masked };
     }
 
     function keyRow(type) {
@@ -167,6 +163,7 @@
     let view = 'home';
     let ready = false;          // 配置读出来过没有
     let saved = null;           // 已经保存的那一份：{ core, assist, custom }
+    let savedChoices = new Map();   // 记那一份的时候，每个下拉选的是什么
     let dirty = false;          // 表单里有改动还没保存
     let lastEditView = 'key';   // 上一次改东西是在哪一屏
     let lastUserAct = 0;
@@ -180,6 +177,7 @@
     function snapshot() {
         const customSwitch = $('enableCustomApi');
         saved = { core: readSide('core'), assist: readSide('assist'), custom: Boolean(customSwitch && customSwitch.checked) };
+        savedChoices = new Map(Array.from(main.querySelectorAll('select'), (select) => [select, select.value]));
         dirty = false;
         maskedNotice = false;
     }
@@ -268,7 +266,8 @@
         const bothFree = sides.every((side) => side.free);
         const names = [];
         sides.forEach((side) => {
-            const name = side.free ? text('freeLine') : side.name;
+            // 名字现取：切了语言，下拉里的名字会跟着换；正在重建、取不到时用记下来的那个
+            const name = side.free ? text('freeLine') : providerName(side.type, side.provider) || side.name;
             if (!names.includes(name)) names.push(name);
         });
         const base = {
@@ -500,6 +499,11 @@
     // 「前往管理簿」、地址上的 ?focus=key_book、别的窗口发来的消息，走的都是 api_key_settings.js 的这个函数。
     // 它要滚到、要聚焦的那个框在哪一屏，就先换到哪一屏：管理簿在「进阶」；
     // MiMo Token Plan 的 Key 不在管理簿里，在通用服务商那一块（「服务商和 Key」那一屏）。
+    function screenOf(element) {
+        const block = element ? element.closest('#ai-main > [data-ai-view]') : null;
+        const views = block ? String(block.getAttribute('data-ai-view') || '').split(/\s+/) : [];
+        return views.find((name) => VIEWS.includes(name) && name !== 'home') || '';
+    }
     function screenOfKeyBookTarget(options) {
         const providerKey = options && typeof options.providerKey === 'string' ? options.providerKey : '';
         let target = null;
@@ -508,9 +512,7 @@
                 target = $('mimoTokenPlanKeyInput');
             }
         } catch (_) {}
-        const block = target ? target.closest('#ai-main > [data-ai-view]') : null;
-        const views = block ? String(block.getAttribute('data-ai-view') || '').split(/\s+/) : [];
-        return views.find((name) => VIEWS.includes(name) && name !== 'home') || 'advanced';
+        return screenOf(target) || 'advanced';
     }
     const expandKeyBook = window.expandAndScrollToKeyBook;
     if (typeof expandKeyBook === 'function') {
@@ -518,6 +520,12 @@
             show(screenOfKeyBookTarget(options), { instant: true });
             return expandKeyBook.apply(this, arguments);
         };
+    }
+
+    // 保存被某一格拦下时，api_key_settings.js 先叫这一下，再去滚动和聚焦：那一格在别的屏就换过去
+    function reveal(element) {
+        const target = screenOf(element);
+        if (target && target !== view) show(target, { instant: true });
     }
 
     // ── 盯着页面上的变化 ────────────────────────────────────────
@@ -560,6 +568,8 @@
         // 灯是 api_key_settings.js 读完配置以后才插进来的
         new MutationObserver(observeLights).observe(main, { childList: true, subtree: true });
         const summary = $('subscription-summary');
+        // 切了语言，两个服务商下拉会整个重建（异步的，比 localechange 晚）：名字跟着换
+        [coreSelect, assistSelect].forEach((select) => { if (select) watch.observe(select, { childList: true }); });
         if (summary) watch.observe(summary, { attributes: true, attributeFilter: ['hidden'], childList: true, characterData: true, subtree: true });
     }
 
@@ -568,20 +578,41 @@
     document.addEventListener('keydown', (event) => { if (event.isTrusted) lastUserAct = Date.now(); }, true);
     // 自绘下拉在 click 里改值：按住很久才松手的，从按下那一刻算就过时了
     document.addEventListener('click', (event) => { if (event.isTrusted) lastUserAct = Date.now(); }, true);
-    function onEdit(event) {
-        if (!ready || isBusy()) return;
-        const target = event.target;
-        if (!target || !target.closest || target.closest('#subscriptions-settings')) return;
-        // 已经记过有改动：只把她的话跟上（Host 填上或清空，她说的不一样）
-        if (dirty) { if (view === 'key') speak(); return; }
-        // 脚本自己派发的 change（自绘下拉选中一项）也算，只要它紧跟着用户的一次操作
-        if (!event.isTrusted && Date.now() - lastUserAct > 1500) return;
+    function markEdited() {
+        if (!ready || isBusy() || dirty) return;
         dirty = true;
         lastEditView = view === 'home' ? lastEditView : view;
         render();
     }
+    function onEdit(event) {
+        if (!ready || isBusy()) return;
+        const target = event.target;
+        if (!target || !target.closest || target.closest('#subscriptions-settings')) return;
+        // 她的话跟上（Host 填上或清空、换了服务商以后 Host 那一格出不出现，她说的不一样）。
+        // 这里是捕获阶段，页面自己的处理还没跑：等这一轮事件派发完再看
+        if (view === 'key') setTimeout(() => { if (view === 'key') speak(); }, 0);
+        if (dirty) return;
+        // 在下拉里又选了一遍现在这一项：没有改动
+        if (event.type === 'change' && savedChoices.get(target) === target.value) return;
+        // 脚本自己派发的 change（自绘下拉选中一项）也算，只要它紧跟着用户的一次操作
+        if (!event.isTrusted && Date.now() - lastUserAct > 1500) return;
+        markEdited();
+    }
     main.addEventListener('input', onEdit, true);
     main.addEventListener('change', onEdit, true);
+    // 有三处是脚本直接改值、不派发 input / change 的：清空单独指定的模型、换 GPT-SoVITS 音色、不再用旧的看图模型。
+    // 都只由用户点出来，点完就是有改动（音色点的还是原来那个不算）
+    const gsvVoice = $('gptsovitsVoiceId');
+    ['confirmClearCustomApi', 'selectGsvVoice', 'stopLegacyVision'].forEach((name) => {
+        const original = window[name];
+        if (typeof original !== 'function') return;
+        window[name] = function (...args) {
+            const voice = gsvVoice ? gsvVoice.value : '';
+            const result = original.apply(this, args);
+            if (name !== 'selectGsvVoice' || !gsvVoice || gsvVoice.value !== voice) markEdited();
+            return result;
+        };
+    });
 
     window.addEventListener('localechange', () => {
         if (view === 'key') head.setTitle(text('viewKey'), key('viewKey'));
@@ -590,8 +621,8 @@
         render();
     });
 
-    // 给测试和以后的页面留一个只读的口子
-    window.nekoAiServiceHome = { show, getView: () => view, getState: () => homeState() };
+    // 换屏的口子：api_key_settings.js 拦下保存时用 reveal；别的给测试和以后的页面
+    window.nekoAiServiceHome = { show, reveal, getView: () => view, getState: () => homeState() };
 
     document.body.setAttribute('data-ai-view', view);
     document.body.setAttribute('data-ai-dirty', 'false');

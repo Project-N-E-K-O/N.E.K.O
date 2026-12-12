@@ -5864,3 +5864,158 @@ def test_guide_button_shows_the_label_that_goes_with_its_action(page: Page) -> N
         }"""
     )
     assert shown == [["first", "first"], ["second", "second"]], shown
+
+
+def _pick_provider(page: Page, select_id: str, value: str) -> None:
+    """Pick an option of one of the drawn dropdowns the way a person does."""
+    page.click(f"#{select_id}-dropdown-trigger")
+    page.evaluate(
+        """([id, value]) => {
+            const menu = document.getElementById(id).closest('.api-provider-dropdown').querySelector('.api-provider-dropdown-menu');
+            const option = Array.from(menu.querySelectorAll('.api-provider-dropdown-option')).find((item) => item.dataset.value === value);
+            option.scrollIntoView({ block: 'nearest' });
+            option.setAttribute('data-test-pick', '');
+        }""",
+        [select_id, value],
+    )
+    page.click("[data-test-pick]")
+    page.evaluate("() => document.querySelectorAll('[data-test-pick]').forEach((item) => item.removeAttribute('data-test-pick'))")
+
+
+@pytest.mark.frontend
+def test_api_key_edits_made_by_the_script_itself_are_unsaved_edits_too(page: Page) -> None:
+    """Three edits write values without an input or change event; the home screen must still offer to save them."""
+
+    def dirty() -> str:
+        return page.evaluate("() => document.body.dataset.aiDirty")
+
+    def home_offers_to_save() -> None:
+        page.click("#ai-back")
+        page.wait_for_selector('#ai-main[data-view="home"]', timeout=5000)
+        assert page.is_visible("#save-settings-btn")
+        assert page.evaluate("() => document.querySelector('.nk-statepill__status > span:last-child').dataset.i18n") == "api.ai.status.dirty"
+
+    # Clearing the per-feature models, confirmed in a dialog outside the form.
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True))
+    _open_api_key_screen(page, "advanced")
+    page.click("#custom-api-toggle-btn")
+    page.click(".clear-custom-api-wrapper button")
+    assert dirty() == "false", "asking is not an edit yet"
+    page.click('button[onclick="confirmClearCustomApi()"]')
+    assert dirty() == "true"
+    home_offers_to_save()
+
+    # Another GPT-SoVITS voice; the one already chosen does not count.
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True))
+    _open_api_key_screen(page, "advanced")
+    page.evaluate("() => selectGsvVoice(document.getElementById('gptsovitsVoiceId').value)")
+    assert dirty() == "false"
+    page.evaluate("() => selectGsvVoice('demo-voice')")
+    assert dirty() == "true"
+    home_offers_to_save()
+
+    # Dropping the retired vision model.
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True))
+    _open_api_key_screen(page, "advanced")
+    page.evaluate("() => document.getElementById('legacyVisionStopBtn').onclick()")
+    assert dirty() == "true"
+    home_offers_to_save()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(
+    "case",
+    ["host", "core_key", "gptsovits_url", "asr_url"],
+)
+def test_api_key_a_blocked_save_takes_the_user_to_the_field_on_its_own_screen(page: Page, case: str) -> None:
+    posts: list[str] = []
+    page.on("request", lambda request: posts.append(request.url) if request.method != "GET" and request.url.endswith("/api/config/core_api") else None)
+    api = {
+        "host": _api_key_page_api(own_key=True),
+        "core_key": _api_key_page_api(key_missing=True),
+        "gptsovits_url": _api_key_page_api(custom=True),
+        "asr_url": _api_key_page_api(custom=True),
+    }[case]
+    _mount_page(page, "api_key", viewport=(1240, 700), api_key_api=api)
+    if case == "host":
+        _open_api_key_screen(page, "key")
+        page.fill("#bailianWorkspaceIdInput", "not a host !")
+        page.click("#ai-back")
+        page.wait_for_selector('#ai-main[data-view="home"]', timeout=5000)
+    elif case == "core_key":
+        _open_api_key_screen(page, "advanced")
+    else:
+        field, select, value, text = {
+            "gptsovits_url": ("gptsovitsApiUrl", "ttsModelProvider", "gptsovits", "ftp://demo"),
+            "asr_url": ("asrModelUrl", "asrModelProvider", "custom", "demo"),
+        }[case]
+        page.evaluate(
+            """([field, select, value, text]) => {
+                const provider = document.getElementById(select);
+                provider.value = value;
+                provider.dispatchEvent(new Event('change', { bubbles: true }));
+                document.getElementById(field).value = text;
+            }""",
+            [field, select, value, text],
+        )
+        _open_api_key_screen(page, "key")
+    page.click("#save-settings-btn")
+    view, focused = {
+        "host": ("key", "bailianWorkspaceIdInput"),
+        "core_key": ("key", "apiKeyInput"),
+        "gptsovits_url": ("advanced", "gptsovitsApiUrl"),
+        "asr_url": ("advanced", "asrModelUrl"),
+    }[case]
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', timeout=5000)
+    page.wait_for_timeout(1200)
+    landed = page.evaluate(
+        """() => {
+            const box = document.activeElement.getBoundingClientRect();
+            const stage = document.querySelector('.container-content').getBoundingClientRect();
+            const status = document.getElementById('status');
+            return {
+                id: document.activeElement.id,
+                onScreen: box.height > 0 && box.top >= stage.top && box.bottom <= stage.bottom,
+                told: getComputedStyle(status).display !== 'none' && status.classList.contains('error'),
+            };
+        }"""
+    )
+    assert landed == {"id": focused, "onScreen": True, "told": True}, landed
+    assert posts == []
+
+
+@pytest.mark.frontend
+def test_api_key_home_provider_name_follows_the_language(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    shown = "() => document.querySelector('.nk-statepill__title').textContent.trim()"
+    option = "() => Array.from(document.getElementById('assistApiSelect').options).find((item) => item.value === 'qwen').textContent.trim()"
+    before = page.evaluate(shown)
+    assert before and page.evaluate(option).startswith(before)
+    page.evaluate("() => window.changeLanguage('en')")
+    page.wait_for_function("(old) => document.querySelector('.nk-statepill__title').textContent.trim() !== old", arg=before, timeout=5000)
+    after = page.evaluate(shown)
+    assert after != before and page.evaluate(option).startswith(after), (before, after)
+
+
+@pytest.mark.frontend
+def test_api_key_choosing_a_provider_again_is_no_edit_and_her_line_follows_the_new_one(page: Page) -> None:
+    api = _api_key_page_api(own_key=True)
+    api["/api/config/core_api"].update(
+        coreApi="openai", effectiveCoreApi="openai", assistApi="openai", assistApiKeyOpenai="__NEKO_SECRET_MASKED__",
+    )
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=api)
+    _open_api_key_screen(page, "key")
+    page.wait_for_timeout(300)
+    say = "() => document.querySelector('.nk-guide__say').dataset.i18n"
+    assert page.evaluate(say) == "api.ai.say.key"
+
+    _pick_provider(page, "assistApiSelect", "openai")
+    page.wait_for_timeout(120)
+    assert page.evaluate("() => document.body.dataset.aiDirty") == "false"
+
+    # Moving to Alibaba brings the Host field in; she notices at once, not at the next edit.
+    _pick_provider(page, "assistApiSelect", "qwen")
+    page.wait_for_timeout(120)
+    assert page.evaluate("() => document.body.dataset.aiDirty") == "true"
+    assert page.evaluate("() => document.getElementById('bailianWorkspaceRow').style.display") != "none"
+    assert page.evaluate(say) == "api.ai.say.hostEmpty"

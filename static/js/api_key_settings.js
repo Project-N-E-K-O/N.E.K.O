@@ -139,6 +139,7 @@ const MODEL_CONFIG_EXPANSION_PATHS = {
     agentAdvanced: ['agent-advanced'],
     omni: ['omni'],
     tts: ['tts'],
+    asr: ['asr'],
 };
 const MODEL_PROVIDER_FIELD_BY_TYPE = {
     conversation: 'conversation_model',
@@ -4282,6 +4283,16 @@ function buildKeyBookSecretPayload(allBookKeys, registry) {
     return payload;
 }
 
+// 保存被某一格拦下时带用户过去：那一格可能在别的屏，也可能在收起的模型卡里
+function goToSaveBlocker(fieldId, modelType = '') {
+    const field = document.getElementById(fieldId);
+    if (!field) return;
+    window.nekoAiServiceHome?.reveal(field);
+    if (modelType) navigateToCustomModelConfig(modelType);
+    else field.scrollIntoView({ block: 'center' });
+    field.focus({ preventScroll: true });
+}
+
 async function save_button_down(e) {
 
     if (e && e.preventDefault) e.preventDefault();
@@ -4290,11 +4301,7 @@ async function save_button_down(e) {
     const workspacePayload = bailianWorkspacePayload();
     if (!workspacePayload) {
         updateBailianWorkspaceControls();
-        const workspaceInput = document.getElementById('bailianWorkspaceIdInput');
-        if (workspaceInput) {
-            workspaceInput.scrollIntoView({ block: 'center' });
-            workspaceInput.focus();
-        }
+        goToSaveBlocker('bailianWorkspaceIdInput');
         showStatus(window.t ? window.t('api.bailianWorkspaceIdInvalid') : '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID', 'error');
         return;
     }
@@ -4454,6 +4461,7 @@ async function save_button_down(e) {
     if (gptsovitsEnabled && gptsovitsConfigForSave) {
         const url = gptsovitsConfigForSave.url || '';
         if (!/^https?:\/\//.test(url)) {
+            goToSaveBlocker('gptsovitsApiUrl', 'tts');
             showStatus(window.t ? window.t('api.gptsovitsApiUrlRequired') : '请填写正确的 http/https API URL', 'error');
             return;
         }
@@ -4475,6 +4483,7 @@ async function save_button_down(e) {
 
     // 免费版和启用自定义API时不需要API Key检查
     if (!enableCustomApi && coreApi !== 'free' && !apiKeyForSave) {
+        goToSaveBlocker('apiKeyInput');
         showStatus(window.t ? window.t('api.pleaseEnterApiKeyError') : '请输入API Key', 'error');
         return;
     }
@@ -4482,6 +4491,7 @@ async function save_button_down(e) {
     // 后端同样会拒绝这些语音识别配置，这里先拦下，提示才能是本地化的。
     const asrSlotError = typeof validateAsrSlotSettings === 'function' ? validateAsrSlotSettings() : null;
     if (asrSlotError) {
+        goToSaveBlocker('asrModelUrl', 'asr');
         showStatus(asrSlotError, 'error');
         return;
     }
