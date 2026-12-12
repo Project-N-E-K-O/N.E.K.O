@@ -5,6 +5,7 @@
  * 同一个面板里就能看到三种开关。以后要用这几样控件，一律从这里建，不再手写样式：
  *
  *   NekoUI.createSwitch({ checked, onChange })            开关（胶囊）：只给少量的功能总开关
+ *   NekoUI.createStarSwitch({ ariaLabel, onPress })       星形总开关：只给喵能力那一个总开关
  *   NekoUI.createCheck({ title, hint, checked, onChange }) 勾选格（盖爪印）：数量多的小开关
  *   NekoUI.createSlider({ min, max, value, onChange })    滑块
  *   NekoUI.enhanceSlider(input)                           把一条现成的滑条变成通用滑块
@@ -393,6 +394,79 @@
                 if (!input.checked) endLitMoment(input);
             },
             setDisabled(disabled) { input.disabled = !!disabled; }
+        };
+    }
+
+    // ── 星形总开关 ──────────────────────────────────────────
+    // 喵能力的总开关，别的总开关用 createSwitch。一颗 role="switch" 的按钮：按下去之后开不开、关不关由用的地方定
+    //（关之前可能要先问一句），所以它自己不改状态，只报「按了」；状态由用的地方用 setState 画上去。
+    //   state：'on' 开着 / 'off' 关着 / 'warn' 开着但还用不了 / 'unread' 还不知道开没开（点不了）
+    const STAR_SWITCH_PATH = 'M12 0C12.7 6.9 17.1 11.3 24 12C17.1 12.7 12.7 17.1 12 24C11.3 17.1 6.9 12.7 0 12C6.9 11.3 11.3 6.9 12 0Z';
+    const STAR_SWITCH_STATES = ['on', 'off', 'warn', 'unread'];
+    function createStarSwitch(options) {
+        const opts = options || {};
+        const SVG = 'http://www.w3.org/2000/svg';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'nk-starswitch';
+        addClasses(button, opts.className);
+        if (opts.id) button.id = opts.id;
+        button.setAttribute('role', 'switch');
+        const label = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (label) button.setAttribute('aria-label', label);
+        if (opts.ariaLabelKey) button.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        const part = (name) => {
+            const node = document.createElement('span');
+            node.className = 'nk-starswitch__' + name;
+            return node;
+        };
+        const rail = part('rail');
+        rail.setAttribute('aria-hidden', 'true');
+        rail.appendChild(part('dots'));
+        rail.appendChild(part('tail'));
+        const star = document.createElementNS(SVG, 'svg');
+        star.setAttribute('class', 'nk-starswitch__star');
+        star.setAttribute('viewBox', '0 0 24 24');
+        const path = document.createElementNS(SVG, 'path');
+        path.setAttribute('d', STAR_SWITCH_PATH);
+        star.appendChild(path);
+        rail.appendChild(star);
+        button.appendChild(rail);
+        let state = '';
+        const setState = (next) => {
+            const value = STAR_SWITCH_STATES.indexOf(next) >= 0 ? next : 'unread';
+            if (value === state) return;
+            state = value;
+            const on = value === 'on' || value === 'warn';
+            button.classList.toggle('is-on', on);
+            button.classList.toggle('is-off', value === 'off');
+            button.classList.toggle('is-warn', value === 'warn');
+            button.classList.toggle('is-unread', value === 'unread');
+            button.setAttribute('aria-checked', String(on));
+            button.disabled = value === 'unread';
+            if (value !== 'on') endLitMoment(star);
+        };
+        setState(opts.state || 'unread');
+        button.addEventListener('click', () => {
+            if (button.disabled || button.getAttribute('aria-busy') === 'true') return;
+            if (typeof opts.onPress === 'function') opts.onPress(state, button);
+        });
+        return {
+            element: button,
+            star,
+            get state() { return state; },
+            setState,
+            // 在换的路上：再按不重复发。不用 disabled，键盘的焦点不能丢
+            setBusy(busy) {
+                if (busy) button.setAttribute('aria-busy', 'true');
+                else button.removeAttribute('aria-busy');
+            },
+            setHint(text) {
+                if (text) button.title = text;
+                else button.removeAttribute('title');
+            },
+            // 用户刚把它点亮的那一下。和 flash 一样的规矩：只在用户操作的那一刻调
+            flash() { flash(star); }
         };
     }
 
@@ -3141,6 +3215,7 @@
         usesStellarDialogs,
         icon,
         createSwitch,
+        createStarSwitch,
         createCheck,
         fitChecks,
         fitTracks,
