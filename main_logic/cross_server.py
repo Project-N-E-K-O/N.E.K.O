@@ -1457,7 +1457,7 @@ async def run_sync_connector(
         # adds nothing, but the earlier write blocking it is still pending.
         if payload or options.get("boundary_id"):
             deferred_writes.append((endpoint, payload, options))
-        return True, "", {"status": "pending"}
+        return True, "", {"status": "pending", "pending_steps": ["recent"]}
 
     async def _cache_avatar_turn(messages, language, render_language, dedupe_key, written_entry, prior_entry):
         cache_persist_failed = False
@@ -1626,8 +1626,13 @@ async def run_sync_connector(
             code = "MEMORY_WRITE_FAILED"
             logger.warning(f"[{lanlan_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
         elif result.get("status") == "pending":
+            steps = result.get("pending_steps")
+            logger.warning(f"[{lanlan_name}] session end 记忆等待补写 ({endpoint}): {steps}")
+            # The UI message specifically says the conversation is not on
+            # disk. Do not infer this from an index, signal or legacy reply.
+            if not isinstance(steps, list) or "recent" not in steps:
+                return
             code = "MEMORY_WRITE_PENDING"
-            logger.warning(f"[{lanlan_name}] session end 记忆等待补写 ({endpoint})")
         else:
             logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
             return

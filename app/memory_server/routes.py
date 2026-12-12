@@ -1538,7 +1538,7 @@ async def _record_settlement(
 ):
     cached = endpoint == "settle"
     index_turn = bool(messages) or not cached
-    pending = False
+    pending_steps = []
     async with AsyncExitStack() as stack:
         # Keep /process summary preemptible outside the lock. All three
         # endpoints serialize the index insert and any repair registration.
@@ -1554,13 +1554,13 @@ async def _record_settlement(
         except RecentHistoryPendingError:
             # The batch was admitted. The next recent write restores its text
             # but only indexes and enqueues the new turn, so do both here.
-            pending = True
+            pending_steps.append("recent")
         if messages:
             if endpoint == "process":
                 await stack.enter_async_context(runtime._get_settle_lock(lanlan_name))
             turn_at = time.time()
             if not await _index_accepted_turn(lanlan_name, uid, messages, turn_at, strict=True):
-                pending = True
+                pending_steps.append("time_index")
         elif index_turn:
             await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
 
@@ -1570,17 +1570,17 @@ async def _record_settlement(
             lanlan_name, messages, uid=uid, turn_at=turn_at, language=request.language,
             render_language=request.render_language, locale_admission_order=locale_admission_order,
         ):
-            pending = True
+            pending_steps.append("post_turn")
     elif index_turn or is_supported_language_code(request.language):
         await post_turn._spawn_outbox_post_turn_signals(
             lanlan_name, messages, language=request.language,
             render_language=request.render_language,
             locale_admission_order=locale_admission_order,
         )
-    if pending:
-        # Accepted in memory, not durable yet. Don't review stale disk data
-        # or ask Main to send the same turn again.
-        return {"status": "pending"}
+    if pending_steps:
+        # The batch was accepted. An auxiliary repair alone says nothing
+        # about recent.json durability and must not trigger a whole-turn retry.
+        return {"status": "pending", "pending_steps": pending_steps}
 
     # Phase C: the gates keep an existing review alive while new turns arrive.
     await review.maybe_spawn_review(lanlan_name)

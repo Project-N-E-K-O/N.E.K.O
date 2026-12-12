@@ -516,8 +516,14 @@ async def test_empty_session_end_reports_pending_while_earlier_writes_are_queued
 
 
 @pytest.mark.asyncio
-async def test_session_end_reports_queued_write_without_resending_it(connector):
-    memory = _Memory(results={"process": (True, "", {"status": "pending"})})
+@pytest.mark.parametrize("steps", [
+    ["recent"], ["recent", "time_index"], ["time_index"], ["post_turn"], ["time_index", "post_turn"], None,
+])
+async def test_session_end_reports_only_unpersisted_history_without_resending_it(connector, steps):
+    reply = {"status": "pending"}
+    if steps is not None:
+        reply["pending_steps"] = steps
+    memory = _Memory(results={"process": (True, "", reply)})
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
     queue.put_nowait(_user("queued"))
@@ -528,7 +534,8 @@ async def test_session_end_reports_queued_write_without_resending_it(connector):
     await _until(lambda: len(memory.posts) >= 2)
     assert memory.endpoints() == ["process", "cache"]
     assert _texts(memory.posts[1][1]) == ["later", "reply"]
-    assert [json.loads(message) for message in statuses] == [{"code": "MEMORY_WRITE_PENDING"}]
+    expected = [{"code": "MEMORY_WRITE_PENDING"}] if steps and "recent" in steps else []
+    assert [json.loads(message) for message in statuses] == expected
 
 
 @pytest.mark.asyncio

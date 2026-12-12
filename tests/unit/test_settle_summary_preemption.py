@@ -678,7 +678,7 @@ async def test_cache_signal_repair_leaves_both_stores_alone(
         if endpoint == "cache_conversation":
             assert result == {"status": "pending", "count": 1, "pending_steps": ["post_turn"]}
         else:
-            assert result == {"status": "pending"}
+            assert result == {"status": "pending", "pending_steps": ["post_turn"]}
         await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
         deliver.assert_awaited_once()
         context.assert_called_once()
@@ -999,7 +999,7 @@ async def test_pending_settlement_queues_index_and_signals_if_engine_unavailable
             fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
             reply = await memory_server.process_conversation(request, name)
         connect.assert_called_once()
-        assert reply == {"status": "pending"}
+        assert reply == {"status": "pending", "pending_steps": ["recent", "time_index"]}
         await manager.update_history([HumanMessage("later")], name, compress=False)
         assert [m.content for m in _read_recent(manager)[5:]] == ["accepted once", "later"]
         ops = await cache_outbox.apending_ops(name)
@@ -1058,7 +1058,8 @@ async def test_index_failure_does_not_discard_settlement(
             if disk_fails:
                 fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
             reply = await getattr(memory_server, endpoint)(request, name)
-        assert reply == {"status": "pending"}
+        steps = ["recent", "time_index"] if disk_fails else ["time_index"]
+        assert reply == {"status": "pending", "pending_steps": steps}
         assert repair_locks == [True]
         assert at_enqueue == [(1, False)]
         spawn.assert_awaited_once_with(
@@ -1117,7 +1118,7 @@ async def test_pending_settlement_indexes_and_enqueues_each_turn_once(tmp_path, 
         with monkeypatch.context() as fault:
             fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
             reply = await getattr(memory_server, endpoint)(request, name)
-        assert reply == {"status": "pending"}
+        assert reply == {"status": "pending", "pending_steps": ["recent"]}
         stored.assert_awaited_once()
         assert stored.await_args.args[1][0].content == "saved on retry"
         spawn.assert_awaited_once_with(
