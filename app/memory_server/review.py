@@ -928,15 +928,45 @@ def _next_queued_summary(task, snapshot, merged_prefix=None):
     return queued
 
 
-async def _trim_failed_backup(lanlan_name, snapshot, admission_generation):
-    # A settlement can queue more work while we wait for its lock.
-    # Trimming the head now would make that snapshot impossible to merge.
-    async with runtime._get_settle_lock(lanlan_name):
-        if (not _backup_is_current(lanlan_name, admission_generation)
-                or _next_queued_summary(asyncio.current_task(), snapshot) is not None):
+def _mutate_check_backup_dead_letter(cur_fp, max_attempts, admission_generation, state: dict) -> tuple[bool, bool]:
+    """Read without resetting the counter if a newer input has replaced it."""
+    return False, (
+        (state.get('compress_backup_fail_attempts') or 0) >= max_attempts
+        and state.get('compress_backup_generation') == _generation_marker(admission_generation)
+        and state.get('compress_backup_fail_fp') == cur_fp
+    )
+
+
+async def _trim_backup_under_lock(lanlan_name, snapshot, admission_generation, *, dead_letter):
+    """Revalidate a trim after waiting for either the spawn or settlement lock."""
+    if dead_letter:
+        from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+        from memory.recent import build_review_fingerprint
+
+        # A foreground success can clear backoff without the spawn lock.
+        still_blocked = await gates._amutate_maint_state(
+            lanlan_name,
+            functools.partial(
+                _mutate_check_backup_dead_letter, build_review_fingerprint(snapshot),
+                MEMORY_LIVENESS_MAX_ATTEMPTS, admission_generation,
+            ),
+        )
+        if not still_blocked:
             return
-        await runtime.recent_history_manager.enforce_hard_cap(
-            lanlan_name, expected_generation=admission_generation,
+    # A settlement can queue more work while we wait for either lock or
+    # the state check. Trimming the head would invalidate that snapshot.
+    if (not _backup_is_current(lanlan_name, admission_generation)
+            or _next_queued_summary(asyncio.current_task(), snapshot) is not None):
+        return
+    await runtime.recent_history_manager.enforce_hard_cap(
+        lanlan_name, expected_generation=admission_generation, expected_prefix=snapshot,
+    )
+
+
+async def _trim_failed_backup(lanlan_name, snapshot, admission_generation, *, dead_letter=False):
+    async with runtime._get_settle_lock(lanlan_name):
+        await _trim_backup_under_lock(
+            lanlan_name, snapshot, admission_generation, dead_letter=dead_letter,
         )
 
 
@@ -974,7 +1004,7 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_g
         if decision == 'stale' or not _backup_is_current(lanlan_name, admission_generation):
             return
         if decision == 'dead_letter':
-            await _trim_failed_backup(lanlan_name, snapshot, admission_generation)
+            await _trim_failed_backup(lanlan_name, snapshot, admission_generation, dead_letter=True)
             return
         # 1) Compress outside lock. Theater capsules bypass the ordinary summary model but remain in the full snapshot for commit alignment.
         preserved_theater = [
@@ -1151,9 +1181,8 @@ async def _on_compress_done(
             # when this call chain cannot hold the file lock, so acquisition here is the first.
             # Warning: moving _notify_compress_done into either file critical section creates an unbounded permanent
             # worker-thread deadlock here (threading.Lock is not reentrant).
-            await runtime.recent_history_manager.enforce_hard_cap(
-                lanlan_name,
-                expected_generation=admission_generation,
+            await _trim_backup_under_lock(
+                lanlan_name, snapshot, admission_generation, dead_letter=True,
             )
             return
         snapshot = list(snapshot)

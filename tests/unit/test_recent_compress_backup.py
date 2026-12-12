@@ -1889,6 +1889,78 @@ async def test_foreground_splice_preserves_uncovered_settlement(
     assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "last"
 
 
+def _observe_dead_letter(monkeypatch):
+    from app.memory_server import review
+
+    decided = asyncio.Event()
+    gate = review._compress_backup_gate
+
+    async def signal_decision(*args, **kwargs):
+        decision = await gate(*args, **kwargs)
+        if decision == "dead_letter":
+            decided.set()
+        return decision
+
+    monkeypatch.setattr(review, "_compress_backup_gate", signal_decision)
+    return decided
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["foreground", "cleared", "replaced", "during-trim", "append"])
+async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
+    deferred_history, tmp_path, monkeypatch, change,
+):
+    from app.memory_server import review, runtime
+    from utils.recent_file import capture_recent_generation
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr(review, "_review_spawn_locks", {})
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    await manager.update_history(_history(8), name, compress=False)
+    path = tmp_path / "recent.json"
+    generation = capture_recent_generation(path)
+    assert await review._record_compress_backup_failure(name, _history(6), generation) == 1
+    manager.compress_history = AsyncMock(return_value=(SystemMessage("primary"), "primary"))
+    manager.enforce_hard_cap = AsyncMock(wraps=manager.enforce_hard_cap)
+    decided = _observe_dead_letter(monkeypatch)
+    # /settle already holds this lock. The callback cannot take it again.
+    async with runtime._get_settle_lock(name):
+        async with review._get_review_spawn_lock(name):
+            callback = asyncio.create_task(settle([]))
+            await asyncio.wait_for(decided.wait(), 2)
+            if change == "foreground":
+                await manager.update_history([], name, on_compress_done=review._on_compress_done)
+            elif change == "cleared":
+                await review._clear_compress_backup_failure(name, generation)
+            elif change == "replaced":
+                assert await manager.merge_backup_memo(name, _history(2), SystemMessage("new")) == "merged"
+            elif change == "during-trim":
+                commit = manager._commit_hard_cap_locked
+
+                def replace_before_commit(*args):
+                    manager._commit_hard_cap_locked = commit
+                    manager._splice_compressed_locked(path, name, _history(2), SystemMessage("new"), generation)
+                    return commit(*args)
+
+                manager._commit_hard_cap_locked = replace_before_commit
+            await manager.update_history(_history(12)[8:], name, compress=False)
+        await asyncio.wait_for(callback, 2)
+
+    assert name not in review.compress_backup_tasks
+    assert manager.compress_history.await_count == (1 if change == "foreground" else 0)
+    history = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    if change in {"foreground", "cleared"}:
+        manager.enforce_hard_cap.assert_not_awaited()
+        expected = [SystemMessage("primary"), *_history(12)[6:]] if change == "foreground" else _history(12)
+    else:
+        manager.enforce_hard_cap.assert_awaited_once()
+        expected = _history(12)[-3:] if change == "append" else [SystemMessage("new"), *_history(12)[2:]]
+    assert [m.content for m in history] == [m.content for m in expected]
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["recovered", "failed", "duplicate"])
@@ -1942,7 +2014,7 @@ async def test_failed_backup_tries_queued_prefix_before_hard_cap(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("arrival", ["before_failure", "after_failure"])
+@pytest.mark.parametrize("arrival", ["before_failure", "after_failure", "cleared"])
 async def test_deferred_gate_checks_queued_prefix_after_failure(
     tmp_path, monkeypatch, deferred_history, arrival,
 ):
@@ -1956,6 +2028,7 @@ async def test_deferred_gate_checks_queued_prefix_after_failure(
     manager.enforce_hard_cap = AsyncMock(wraps=manager.enforce_hard_cap)
     release, recorded = asyncio.Event(), asyncio.Event()
     record = review._record_compress_backup_failure
+    decided = _observe_dead_letter(monkeypatch)
 
     async def fail(*_):
         await release.wait()
@@ -1975,7 +2048,7 @@ async def test_deferred_gate_checks_queued_prefix_after_failure(
     worker = review.compress_backup_tasks[name]
     try:
         async with runtime._get_settle_lock(name):
-            if arrival == "after_failure":
+            if arrival != "before_failure":
                 release.set()
                 await asyncio.wait_for(recorded.wait(), 2)
             await asyncio.wait_for(settle(turn), 2)
@@ -1983,12 +2056,23 @@ async def test_deferred_gate_checks_queued_prefix_after_failure(
             assert len(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8"))) == 8
             manager.enforce_hard_cap.assert_not_awaited()
         release.set()
+        if arrival == "cleared":
+            # The worker gets the lock first to skip its original failed
+            # snapshot, then waits again to trim the now blocked queued one.
+            async with runtime._get_settle_lock(name):
+                await asyncio.wait_for(decided.wait(), 2)
+                await review._clear_compress_backup_failure(name, review.compress_backup_task_generations[name])
         await asyncio.wait_for(worker, 2)
     finally:
         release.set()
         await _cleanup_task(worker)
 
     manager.compress_history.assert_awaited_once()
+    if arrival == "cleared":
+        assert not gates._maint_view(name)["compress_backup_fail_attempts"]
+        manager.enforce_hard_cap.assert_not_awaited()
+        assert len(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8"))) == 8
+        return
     assert gates._maint_view(name)["compress_backup_fail_attempts"] == 1
     manager.enforce_hard_cap.assert_awaited_once()
     assert len(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8"))) == 3

@@ -3277,7 +3277,7 @@ class CompressedRecentHistoryManager:
         except Exception as e:
             logger.debug(f"[RecentHistory] {lanlan_name} on_compress_done({ok}) 回调异常: {e}")
 
-    async def enforce_hard_cap(self, lanlan_name, expected_generation=None):
+    async def enforce_hard_cap(self, lanlan_name, expected_generation=None, *, expected_prefix=None):
         """Keep recent-history prompt size bounded as a final fallback.
 
         When history still exceeds RECENT_HARD_CAP_TOKENS after best-effort
@@ -3311,6 +3311,10 @@ class CompressedRecentHistoryManager:
             return total
 
         def _trim(history):
+            # The generation survives a foreground splice. Verify the failed
+            # prefix on every read, including a retry after a lost commit race.
+            if expected_prefix is not None and not history_has_prefix(history, expected_prefix):
+                return None
             # Theater eviction belongs to /cache's locked recent/index commit.
             # Background chat trimming cannot remove capsules without updating
             # their time index. Prompt rendering independently bounds old data.
