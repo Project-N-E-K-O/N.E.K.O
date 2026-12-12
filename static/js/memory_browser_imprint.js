@@ -9,6 +9,28 @@
     let overviewData = null;
     let overviewCharacter = '';
     let starMapData = null;
+    // 星图接口没取到，手上也没有上一份可用的：星图那一块显示出错的样子和「重试」。
+    let starMapFailed = false;
+    // 星图挂着的时候：从外面选中一颗星（右页点一行、翻到另一个星团时用）。没挂星图时是 null。
+    let selectStarOnMap = null;
+    // 右页的清单读到哪了：面板整块重画以后放回去。key 是哪一页，refocus 是这一次换选中要不要把焦点带过去。
+    const clusterPageView = { key: '', scrollTop: 0, refocus: false };
+    // 「我们的印记」现在露着哪一页：'map' 星图那一页，'letter' 她写给你的话；'' 是这位角色还没定落在哪。
+    let imprintPage = '';
+    // 信那一页读到哪了（at），和在页内导航上点中的是哪一节（section，没点是空串），整块重画以后放回去。
+    const letterReading = { at: 0, section: '' };
+    // 窗口窄的时候星图那一页自己上下滚：读到哪了，整块重画以后放回去。
+    let mapReadingAt = 0;
+    // 信那一页现在这一份：把滚动放回读到的地方、标出当前节（那一页每次重画都换成新的）。
+    let settleLetterPage = function () {};
+    // 右页清单现在这一份：把滚动放回读到的地方，把跟着滚动走的淡出和连线摆对（清单每次重画都换成新的）。
+    let settleClusterList = function () {};
+    // 星图那一页现在这一份：把滚动放回读到的地方，把顶上的淡出摆对（窗口宽的时候这一页不滚，什么都不变）。
+    let settleMapPage = function () {};
+    // 面板里跟着尺寸走的观察器（卡面多高、小切换多宽）：面板每次整块重画都换成新的，重画以前把上一份的断开。
+    let imprintSizeObservers = [];
+    // 她的卡面：这位角色问到过的图的地址（没有图是空串）。
+    const herImage = { name: null, url: '' };
     let searchResults = null;
     let searchQuery = '';
     let searchPending = false;
@@ -155,6 +177,35 @@
         return node;
     }
 
+    // 样式库的按钮（五种之一）。字放在 span 里，和样式库里图标、文字并排的对齐规则一致。
+    function nkButton(kind, label, attrs) {
+        const options = Object.assign({}, attrs || {});
+        const size = options.size ? ' nk-btn--' + options.size : '';
+        delete options.size;
+        return el('button', Object.assign({
+            type: 'button',
+            className: 'nk-btn nk-btn--' + kind + size,
+        }, options), [el('span', { textContent: label })]);
+    }
+
+    // 舞台中央的一种状态（没选角色、加载中、出错）：加载中带三颗小星，后面一句话，需要时一颗按钮。
+    function renderStageNote(kind, message, action) {
+        return el('div', {
+            className: 'memory-stage-note is-' + kind,
+            role: kind === 'error' ? 'alert' : 'status',
+        }, [
+            kind === 'loading'
+                ? el('span', { className: 'memory-stage-note-stars', 'aria-hidden': 'true' }, [
+                    el('i', { className: 'nk-star' }),
+                    el('i', { className: 'nk-star' }),
+                    el('i', { className: 'nk-star' }),
+                ])
+                : null,
+            el('p', { className: 'memory-stage-note-text', textContent: message }),
+            action || null,
+        ]);
+    }
+
     function getUiLanguage() {
         const cands = [
             window.i18n && window.i18n.language,
@@ -271,6 +322,19 @@
         return y + '-' + m + '-' + day;
     }
 
+    // 「11月25日」这种不带年份的日子，不是今年的带上年份；月日的写法跟着界面语言走。
+    function formatDayLabel(iso) {
+        const date = new Date(iso || NaN);
+        if (Number.isNaN(date.getTime())) return String(iso || '').slice(0, 10);
+        const parts = { month: 'short', day: 'numeric' };
+        if (date.getFullYear() !== new Date().getFullYear()) parts.year = 'numeric';
+        try {
+            return new Intl.DateTimeFormat(getUiLanguage(), parts).format(date);
+        } catch (_e) {
+            return formatShortDate(iso);
+        }
+    }
+
     function formatShortDateTime(iso) {
         const d = new Date(iso || NaN);
         if (Number.isNaN(d.getTime())) return '';
@@ -298,6 +362,8 @@
                 panels[key].hidden = key !== tabName;
             }
         });
+        // 「我们的印记」露出来了：它藏着的时候如果整块重画过（换语言、后台刷新），里面会滚的框停在顶上，这时放回去
+        if (tabName === 'imprint') settleImprintPages();
         const titleEl = document.getElementById('memory-editor-active-title');
         if (titleEl) {
             if (activeCharacter) {
@@ -307,6 +373,7 @@
             }
         }
         if (tabChanged) renderActiveToastIntoHost();
+        syncManageExtra();
         window.dispatchEvent(new CustomEvent('neko:memory-tab-changed', {
             detail: { tab: tabName, changed: tabChanged },
         }));
@@ -371,9 +438,11 @@
     async function fetchStarMap(characterName) {
         if (!characterName) {
             starMapData = null;
+            starMapFailed = false;
             return;
         }
         const reqId = ++starMapRequestId;
+        let loaded = false;
         try {
             const resp = await fetch(
                 '/api/memory/star_map/' + encodeURIComponent(characterName)
@@ -382,11 +451,15 @@
             if (reqId !== starMapRequestId) return;
             if (resp.ok && data && data.success) {
                 starMapData = data;
-                renderImprintPanel();
+                loaded = true;
             }
-        } catch (_err) {
-            // Star map is non-blocking progressive enhancement
+        } catch (err) {
+            if (reqId !== starMapRequestId) return;
+            console.warn('[MemoryBrowser] star map failed to load:', err);
         }
+        // 没取到：手上还有上一份就接着用它（下一次刷新会再取），一份都没有才显示出错的样子。
+        starMapFailed = !loaded && !starMapData;
+        if (loaded || starMapFailed) renderImprintPanel();
     }
 
     async function fetchSnapshots(characterName) {
@@ -1039,7 +1112,7 @@
             label.setAttribute('text-anchor', lp[0] < cx - 8 ? 'end' : (lp[0] > cx + 8 ? 'start' : 'middle'));
             label.setAttribute('class', 'imprint-radar-label');
             const dimTitle = tr('memory.dim_' + dim.key, dim.key);
-            label.textContent = dimTitle + ' (' + dim.count + ')';
+            label.textContent = dimTitle;
             svg.appendChild(label);
         });
 
@@ -1068,10 +1141,6 @@
             .map(function (k) { return tr('memory.dim_' + k, k); })
             .join(' · ');
 
-        const stageLabel = tr('memory.stage_' + stage, stage);
-        const headline = tr('memory.warmHeadline_' + stage, '{{name}} 与你的陪伴印记', {
-            name: charName || tr('memory.defaultCompanion', 'TA'),
-        });
         const summary = tr(
             'memory.warmSummary_' + stage,
             '你们已经相伴 {{days}} 天，聊过 {{messages}} 次，留下了 {{imprints}} 条专属了解与 {{facts}} 段珍贵记忆。',
@@ -1094,7 +1163,7 @@
         const blessing = tr('memory.warmBlessing_' + stage, '愿接下来的每一天，都有温暖的陪伴和被记住的安心。', {
             name: charName || '',
         });
-        return { stageLabel, headline, summary, commentary, blessing };
+        return { summary, commentary, blessing };
     }
 
     async function handleGenerateWarmNote() {
@@ -1128,261 +1197,950 @@
         }
     }
 
-    function renderImprintPanel() {
+    // ── 对开的右页：选中那颗星所在的星团里，她记下的每一件事 ──────────────
+
+    // 清单上下两边淡出去的那一截有多高（和样式表里清单的遮罩是一个数）。顶上那一截滚下去多少就长多少，长到这个数为止。
+    const CLUSTER_LIST_FADE = 32;
+    // 从选中的星引到右页那一行的细线：离星心多远起笔（让开选中的圈）。
+    const STAR_LINK_START = 12;
+    // 把那条线按现在的位置重画一遍（星图那一页每次重画都换成新的）。
+    let redrawStarLink = function () {};
+
+    // 不属于任何星团的星归在一起，算作最后一页。
+    const LOOSE_CLUSTER_KEY = 'loose';
+
+    function clusterKeyOf(point) {
+        return point && Number(point.cluster_id) >= 0 ? String(point.cluster_id) : LOOSE_CLUSTER_KEY;
+    }
+
+    // 带星团颜色的小圆点。颜色跟着日夜换，由 paintClusterDots 统一上色。
+    function clusterDot(clusterId) {
+        return el('i', { className: 'starmap-legend-dot', 'data-cluster-dot': String(clusterId), 'aria-hidden': 'true' });
+    }
+
+    function paintClusterDots() {
+        const colorOf = window.nekoMemoryStarMap && window.nekoMemoryStarMap.clusterColor;
+        if (typeof colorOf !== 'function') return;
+        document.querySelectorAll('#memory-cluster-page [data-cluster-dot]').forEach(function (dot) {
+            dot.style.backgroundColor = colorOf(Number(dot.getAttribute('data-cluster-dot')));
+        });
+    }
+
+    // 右页的每一页：星团照星图给的顺序排；有不属于任何星团的星时，它们排在最后一页。
+    function clusterPages() {
+        const points = (starMapData && starMapData.points) || [];
+        const pages = ((starMapData && starMapData.clusters) || []).map(function (cluster) {
+            return { key: String(cluster.id), clusterId: cluster.id, label: cluster.label, medoidUid: cluster.medoid_uid };
+        });
+        if (points.some(function (p) { return clusterKeyOf(p) === LOOSE_CLUSTER_KEY; })) {
+            pages.push({
+                key: LOOSE_CLUSTER_KEY,
+                clusterId: -1,
+                label: tr('memory.clusterPageLoose', '还没有归进星团的'),
+                medoidUid: '',
+            });
+        }
+        pages.forEach(function (page) {
+            // 按记下的日子排，最近的在前
+            page.members = points.filter(function (p) { return clusterKeyOf(p) === page.key; })
+                .sort(function (a, b) { return String(b.created_at || '').localeCompare(String(a.created_at || '')); });
+        });
+        return pages.filter(function (page) { return page.members.length > 0; });
+    }
+
+    function renderClusterRow(point, selected, pointByUid) {
+        const strength = Math.max(1, Math.min(3, Number(point.strength || 1)));
+        const strengthLabel = tr('memory.strengthHint', '记忆深刻度') + ' ' + strength + ' / 3';
+        const stars = el('span', { className: 'cluster-page-stars', role: 'img', 'aria-label': strengthLabel, title: strengthLabel });
+        for (let i = 0; i < strength; i += 1) stars.appendChild(el('i', { className: 'nk-star' }));
+        const row = el('button', {
+            type: 'button',
+            className: 'cluster-page-row',
+            'aria-current': selected ? 'true' : null,
+            'data-star-uid': point.uid,
+            // 已经展开的那一行也能点：镜头还在全景（刚打开、点过「重置视角」）时对到它的星团上去。
+            onClick: function () {
+                if (typeof selectStarOnMap !== 'function') return;
+                clusterPageView.refocus = true;
+                selectStarOnMap(point.uid);
+            },
+        }, [
+            stars,
+            el('span', { className: 'cluster-page-text nk-voice', textContent: point.text }),
+            el('span', { className: 'cluster-page-when' }, [
+                el('span', {
+                    className: 'cluster-page-date',
+                    textContent: selected
+                        ? tr('memory.starMapNotedOn', '{{date}}记下', { date: formatDayLabel(point.created_at) })
+                        : formatDayLabel(point.created_at),
+                }),
+                point.user_pinned
+                    ? el('span', { className: 'cluster-page-kept' }, [
+                        el('i', { className: 'cluster-page-paw', 'aria-hidden': 'true' }),
+                        el('span', { textContent: tr('memory.badgePinned', '已牢记') }),
+                    ])
+                    : null,
+            ]),
+        ]);
+        const item = el('li', { className: 'cluster-page-item' + (selected ? ' is-current' : '') }, [row]);
+        if (!selected) return item;
+
+        // 选中的那一条：下面展开和它相连的记忆（最多两条，各占一行）和两颗按钮。别的行不摆按钮。
+        const related = (point.neighbors || []).map(function (uid) { return pointByUid[uid]; }).filter(Boolean).slice(0, 2);
+        const open = el('div', { className: 'cluster-page-open' });
+        if (related.length) {
+            open.appendChild(el('div', { className: 'cluster-page-rel-title', textContent: tr('memory.starMapRelatedStars', '与之相连的记忆') }));
+            open.appendChild(el('div', { className: 'cluster-page-rel-list' }, related.map(function (other) {
+                return el('button', {
+                    type: 'button',
+                    className: 'cluster-page-rel',
+                    title: other.text,
+                    onClick: function () {
+                        if (typeof selectStarOnMap !== 'function') return;
+                        clusterPageView.refocus = true;
+                        selectStarOnMap(other.uid);
+                    },
+                }, [clusterDot(other.cluster_id), el('span', { className: 'cluster-page-rel-text nk-voice', textContent: other.text })]);
+            })));
+        }
+        const actions = el('div', { className: 'cluster-page-actions' });
+        if (point.id) {
+            actions.appendChild(nkButton('secondary', tr('memory.actionWhyRemember', '为什么这么记？'), {
+                size: 'sm',
+                onClick: function () { openLineageDrawer(point); },
+            }));
+        }
+        actions.appendChild(nkButton('tonal', tr('memory.starMapGoCorrect', '去校准'), {
+            size: 'sm',
+            onClick: function () {
+                if (!point.text) return;
+                setActiveTab('profile');
+                runSearch(point.text.slice(0, 14), true);
+            },
+        }));
+        open.appendChild(actions);
+        item.appendChild(open);
+        return item;
+    }
+
+    // 把一样东西挪进它所在的滚动框看得见的地方：只动这个框自己，不带着外面的页一起滚。
+    // fade：框的两沿（竖着滚是上下，横着滚是左右）各有多宽的一截是淡出去的，不算看得见
+    // （滚到头的那一沿没有淡出，浏览器自己会停在头上）。fadeEnd：后面那一沿和前面的不一样宽时另给。
+    function revealWithin(scroller, node, horizontal, fade, fadeEnd) {
+        const box = scroller.getBoundingClientRect();
+        const rect = node.getBoundingClientRect();
+        const far = fadeEnd === undefined ? fade : fadeEnd;
+        const top = box.top + fade;
+        const bottom = box.bottom - far;
+        if (horizontal) {
+            const left = box.left + fade;
+            const right = box.right - far;
+            if (rect.left < left) scroller.scrollLeft -= left - rect.left;
+            else if (rect.right > right) scroller.scrollLeft += Math.min(rect.left - left, rect.right - right);
+        } else if (rect.top < top) {
+            scroller.scrollTop -= top - rect.top;
+        } else if (rect.bottom > bottom) {
+            scroller.scrollTop += Math.min(rect.top - top, rect.bottom - bottom);
+        }
+    }
+
+    // 把图例里的一颗整个挪到两头淡出的那两截中间。那两截就是图例左右的留白（右边的比左边宽）。
+    function revealLegendPill(pill) {
+        const legend = pill.parentElement;
+        const edges = window.getComputedStyle(legend);
+        revealWithin(legend, pill, true, parseFloat(edges.paddingInlineStart) || 0, parseFloat(edges.paddingInlineEnd) || 0);
+    }
+
+    // 清单顶上淡出多高：没滚的时候不淡（第一行是完整的），往下滚了多少就淡多少，到 CLUSTER_LIST_FADE 为止。
+    function fadeClusterListTop(list) {
+        list.style.setProperty('--cluster-list-fade-top', Math.min(list.scrollTop, CLUSTER_LIST_FADE) + 'px');
+    }
+
+    // 星图上选中的星变了（含刚挂上的那一次）：右页换成它所在的那一页，选中的那一行展开。
+    // changed：是不是真的换了选中（点星、点图例、点右页）；刚挂上、整块重画以后的那一次不算。
+    function renderClusterPageBody(body, point, changed) {
+        body.textContent = '';
+        if (!point) return;
+        const pages = clusterPages();
+        const index = pages.findIndex(function (page) { return page.key === clusterKeyOf(point); });
+        if (index < 0) return;
+        const page = pages[index];
+        const pointByUid = {};
+        starMapData.points.forEach(function (p) { pointByUid[p.uid] = p; });
+
+        const list = el('ul', { className: 'cluster-page-list', 'aria-labelledby': 'memory-cluster-page-title' },
+            page.members.map(function (member) { return renderClusterRow(member, member.uid === point.uid, pointByUid); }));
+        body.appendChild(el('header', { className: 'cluster-page-head' }, [
+            el('h3', { id: 'memory-cluster-page-title', className: 'cluster-page-title' }, [
+                page.clusterId >= 0 ? clusterDot(page.clusterId) : null,
+                el('span', { textContent: page.label }),
+            ]),
+            el('p', {
+                className: 'cluster-page-count',
+                textContent: tr('memory.clusterPageCount', '{{name}} 记下了 {{count}} 条，最近的在前', {
+                    name: activeCharacter,
+                    count: page.members.length,
+                }),
+            }),
+        ]));
+        body.appendChild(list);
+
+        // 页脚：上一个、下一个星团，按钮上写的是星团的名字。点了选中那一团的代表星（和点图例一样）。
+        if (pages.length > 1) {
+            const turnTo = function (step, labelKey, labelFallback, className) {
+                const target = pages[(index + step + pages.length) % pages.length];
+                const star = pointByUid[target.medoidUid] || target.members[0];
+                return nkButton('secondary', target.label, {
+                    size: 'sm',
+                    className: 'nk-btn nk-btn--secondary nk-btn--sm ' + className,
+                    'aria-label': tr(labelKey, labelFallback, { name: target.label }),
+                    onClick: function () {
+                        if (typeof selectStarOnMap !== 'function') return;
+                        clusterPageView.refocus = true;
+                        selectStarOnMap(star.uid);
+                    },
+                });
+            };
+            body.appendChild(el('footer', { className: 'cluster-page-pager' }, [
+                turnTo(-1, 'memory.clusterPagePrev', '上一个星团：{{name}}', 'cluster-page-prev'),
+                turnTo(1, 'memory.clusterPageNext', '下一个星团：{{name}}', 'cluster-page-next'),
+            ]));
+        }
+        paintClusterDots();
+
+        // 清单在自己里面滚。整块重画以后还在同一页：放回读到的地方，不替人滚。
+        // 换了选中、换了页（含刚打开）：选中的那一行、图例上它那一团不在视野里就挪到看得见。
+        // 刚打开时选中的就是第一行（星图默认选这个星团里最近记下的一条），清单停在最顶上。
+        const current = list.querySelector('.cluster-page-item.is-current');
+        const samePage = clusterPageView.key === page.key;
+        if (!samePage) {
+            clusterPageView.key = page.key;
+            clusterPageView.scrollTop = 0;
+        }
+        // 还欠着的「挪到看得见」，清单露着的那一次落定才做。行：换了选中、换了页才欠；
+        // 图例：每次重画都是新的、从头排起，所以每次都欠，读到清单哪里不受它影响
+        let revealRow = changed || !samePage;
+        let revealPill = true;
+        settleClusterList = function () {
+            // 清单藏着的时候（页签没露着、翻在手账那一页）量不到东西、也滚不动：什么都不做，读到的地方原样存着
+            if (!list.clientHeight) return;
+            list.scrollTop = clusterPageView.scrollTop;
+            if (revealRow) {
+                revealRow = false;
+                if (current) revealWithin(list, current, false, CLUSTER_LIST_FADE);
+            }
+            if (revealPill) {
+                revealPill = false;
+                const legend = document.querySelector('#memory-starmap-host .starmap-legend');
+                const pill = legend && page.clusterId >= 0 ? legend.children[index] : null;
+                if (pill) revealLegendPill(pill);
+            }
+            clusterPageView.scrollTop = list.scrollTop;
+            fadeClusterListTop(list);
+            redrawStarLink();
+        };
+        settleClusterList();
+        list.addEventListener('scroll', function () {
+            clusterPageView.scrollTop = list.scrollTop;
+            fadeClusterListTop(list);
+            redrawStarLink();
+        }, { passive: true });
+        // 是点右页换的选中：点的那颗按钮已经重画掉了，焦点放到新选中的那一行上。
+        if (clusterPageView.refocus && current) current.querySelector('.cluster-page-row').focus({ preventScroll: true });
+        clusterPageView.refocus = false;
+    }
+
+    // 一行提醒：有待确认的事时才有。两页各有一份（星图那一页在右页最上面，手账在信的上面），同一时刻只露着一份；
+    // 全页唯一点亮的按钮在这里。
+    function renderAttentionRow(count) {
+        if (!(count > 0)) return null;
+        return el('div', { className: 'imprint-attention-banner' }, [
+            el('span', {
+                className: 'imprint-attention-text',
+                textContent: tr(
+                    'memory.imprintPendingBanner',
+                    '有 {{count}} 条记忆待确认或需要整理，帮 {{name}} 校准一下？',
+                    { count: count, name: activeCharacter }
+                ),
+            }),
+            nkButton('primary', tr('memory.goReviewNow', '去看看'), {
+                size: 'sm',
+                onClick: function () {
+                    setActiveTab('profile');
+                    const title = document.getElementById('memory-attention-title');
+                    if (title) title.focus({ preventScroll: true });
+                },
+            }),
+        ]);
+    }
+
+    // 对开：左页是整幅星图，右页是清单。星图要量画布的大小，所以调用的人先把这一块挂进面板再调 mountInto。
+    function buildImprintSpread(starMapView, pendingCount) {
+        const starMapHost = el('div', { id: 'memory-starmap-host' });
+        const pageBody = el('div', { className: 'cluster-page-body' });
+        const page = el('aside', {
+            id: 'memory-cluster-page',
+            className: 'cluster-page',
+            'aria-label': tr('memory.clusterPageLabel', '这个星团里记下的事'),
+        }, [renderAttentionRow(pendingCount), pageBody]);
+        const node = el('div', { className: 'imprint-spread' }, [
+            el('section', {
+                id: 'memory-starmap-card',
+                className: 'imprint-spread-map',
+                'aria-label': tr('memory.starMapTitle', '专属记忆星图'),
+            }, [starMapHost]),
+            page,
+        ]);
+
+        // 选中的那颗星和右页展开的那一行之间一条很细的线，颜色是它的星团的颜色。
+        // 镜头对到那个星团以后才画（全景时不画）；星被拖到画布外面、那一行滚出了清单看得见的范围时不画。
+        const link = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const linkPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        link.setAttribute('class', 'imprint-link');
+        link.setAttribute('aria-hidden', 'true');
+        link.appendChild(linkPath);
+        node.appendChild(link);
+        let starAt = null;
+        redrawStarLink = function () {
+            const stage = starMapHost.querySelector('.starmap-stage');
+            const list = pageBody.querySelector('.cluster-page-list');
+            const row = pageBody.querySelector('.cluster-page-item.is-current');
+            let d = '';
+            if (starAt && stage && list && row) {
+                const base = node.getBoundingClientRect();
+                const stageBox = stage.getBoundingClientRect();
+                const listBox = list.getBoundingClientRect();
+                const rowBox = row.getBoundingClientRect();
+                // 线落在那一行第一行字的高度上
+                const y = rowBox.top + Math.min(rowBox.height / 2, 32);
+                if (y > listBox.top + Math.min(list.scrollTop, CLUSTER_LIST_FADE) && y < listBox.bottom - CLUSTER_LIST_FADE) {
+                    const x1 = stageBox.left - base.left + starAt.x + STAR_LINK_START;
+                    const y1 = stageBox.top - base.top + starAt.y;
+                    const x2 = rowBox.left - base.left;
+                    const y2 = y - base.top;
+                    const bend = Math.max(0, x2 - x1) / 2;
+                    d = 'M' + x1.toFixed(1) + ' ' + y1.toFixed(1)
+                        + ' C' + (x1 + bend).toFixed(1) + ' ' + y1.toFixed(1)
+                        + ' ' + (x2 - bend).toFixed(1) + ' ' + y2.toFixed(1)
+                        + ' ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
+                }
+            }
+            linkPath.setAttribute('d', d);
+            linkPath.style.stroke = starAt ? starAt.color : '';
+        };
+
+        function mountInto() {
+            selectStarOnMap = null;
+            if (starMapData && window.nekoMemoryStarMap && typeof window.nekoMemoryStarMap.mount === 'function') {
+                unmountStarMap = window.nekoMemoryStarMap.mount(starMapHost, starMapData, {
+                    view: starMapView,
+                    spotlight: true,
+                    // 面板左上角的小切换压在画布上：它占的那一块里不写星团的名字（照它现在实际多大）
+                    keepClear: function () {
+                        const pages = document.querySelector('#memory-panel-imprint > .imprint-switch');
+                        return pages ? pages.getBoundingClientRect() : null;
+                    },
+                    coldStartInfoHost: pageBody,
+                    onSelect: function (point, info) { renderClusterPageBody(pageBody, point, !info.initial); },
+                    onSelectedAt: function (at) {
+                        starAt = at && at.focused ? at : null;
+                        redrawStarLink();
+                    },
+                });
+                if (typeof unmountStarMap === 'function') selectStarOnMap = unmountStarMap.select;
+                // 用 Tab 在图例里走：横着滚的框里，一颗只要露着三十来个像素浏览器就算看得见、不替人滚，
+                // 会停在淡出的那一截里或者切掉一半，这里补上。鼠标按下去的不管：按着的那一颗不能从指针底下挪走
+                const legend = starMapHost.querySelector('.starmap-legend');
+                if (legend) {
+                    legend.addEventListener('focusin', function (ev) {
+                        if (ev.target.matches(':focus-visible')) revealLegendPill(ev.target);
+                    });
+                }
+            } else if (starMapFailed) {
+                starMapHost.appendChild(renderStageNote(
+                    'error',
+                    tr('memory.starMapLoadFailed', '星图没能加载出来'),
+                    nkButton('secondary', tr('memory.retry', '重试'), {
+                        size: 'sm',
+                        onClick: function () {
+                            starMapFailed = false;
+                            renderImprintPanel();
+                            fetchStarMap(activeCharacter);
+                        },
+                    })
+                ));
+            } else {
+                starMapHost.appendChild(renderStageNote('loading', tr('memory.starMapLoading', '正在展开星图')));
+            }
+        }
+        return { node: node, mountInto: mountInto };
+    }
+
+    // 「刷新星团名称」这颗按钮（放在「记忆管理」菜单里）。星图没就绪、一个星团都没有时没有它。
+    function renderClusterRelabelButton() {
+        if (!starMapData || !starMapData.ready || !(starMapData.clusters || []).length) return null;
+        return el('button', {
+            type: 'button',
+            className: 'memory-manage-item',
+            disabled: clusterLabeling,
+            onClick: handleLabelStarMapClusters,
+        }, [el('span', {
+            textContent: clusterLabeling
+                ? tr('memory.starMapLabeling', '正在为星团命名...')
+                : tr('memory.starMapRefreshLabels', '刷新星团名称'),
+        })]);
+    }
+
+    // 「记忆管理」菜单最下面留给当前页签的那个空位：在印记页签时放「刷新星团名称」，离开就拿走。
+    // 焦点正停在那颗按钮上时（后台刷新到了）：交给换上来的那一颗；没有了、或者点不了，就交给「记忆管理」。
+    function syncManageExtra() {
+        const slot = document.getElementById('memory-manage-extra');
+        if (!slot) return;
+        const hadFocus = slot.contains(document.activeElement);
+        slot.textContent = '';
+        const relabel = activeTab === 'imprint' && activeCharacter ? renderClusterRelabelButton() : null;
+        if (relabel) slot.appendChild(relabel);
+        if (!hadFocus) return;
+        const next = relabel && !relabel.disabled ? relabel : document.getElementById('memory-manage-trigger');
+        if (next) next.focus({ preventScroll: true });
+    }
+
+    // ── 第二页：她写给你的话 ───────────────────────────────────────
+
+    // 这一页里的一节。data-imprint-sec 是给卡面下面那三个字的页内导航认的。
+    function renderImprintSection(key, navLabel, attrs, children) {
+        return el('section', Object.assign({
+            className: 'imprint-sec',
+            'data-imprint-sec': key,
+            'data-imprint-sec-label': navLabel,
+        }, attrs || {}), children);
+    }
+
+    // 一节的标题行：左边标题和一句副标题，右端放这一节自己的东西（按钮，或者一个数）。
+    function renderImprintSectionHead(titleId, title, sub, aside) {
+        return el('header', { className: 'imprint-sec-head' }, [
+            el('div', { className: 'imprint-sec-heading' }, [
+                el('h3', { id: titleId, className: 'imprint-sec-title', textContent: title }),
+                el('p', { className: 'imprint-sec-sub', textContent: sub }),
+            ]),
+            aside || null,
+        ]);
+    }
+
+    // 她的卡面：图问外壳给的 window.nekoMemoryHer.image(name)（交回地址或 null）。没有它、没有图时是一颗星。
+    // 同一位角色问到过的地址记着，整块重画时直接用，不闪一下占位再出来。
+    function renderHerCard(name) {
+        const figure = el('figure', { className: 'imprint-her-card' }, [el('i', { className: 'nk-star', 'aria-hidden': 'true' })]);
+        const show = function (url) {
+            if (!url) return;
+            const img = el('img', { alt: '', draggable: 'false' });
+            img.addEventListener('load', function () { figure.classList.add('has-image'); });
+            img.src = url;
+            figure.appendChild(img);
+        };
+        if (herImage.name === name) {
+            show(herImage.url);
+        } else if (window.nekoMemoryHer && typeof window.nekoMemoryHer.image === 'function') {
+            Promise.resolve(window.nekoMemoryHer.image(name)).then(function (url) {
+                herImage.name = name;
+                herImage.url = url || '';
+                if (figure.isConnected && name === activeCharacter) show(herImage.url);
+            }).catch(function () {
+                // 取不到图就留着那颗星
+            });
+        }
+        return figure;
+    }
+
+    // 信那一节：她写的三段、落款、落款下面一行小字（相伴几天、聊过几句、记住几件事）、两颗只有字的小按钮。
+    // 还没有寄语时是一句话加「生成专属寄语」：没有待确认的事时它是这一页点亮的那一颗；有的时候点亮的是上面那一行的
+    // 「去看看」（有事等着人答，生成寄语什么时候都行），它退成次按钮。
+    function renderLetterSection(imprint, pendingCount) {
+        const stats = imprint.stats || {};
+        const cached = (imprint.warm_summary || {}).cached_note;
+        const navLabel = tr('memory.navLetter', '寄语');
+        const keepsakeBtn = nkButton('ghost', exportingMode === 'keepsake'
+            ? tr('memory.exportingZip', '打包中...')
+            : tr('memory.exportKeepsakeZip', '珍藏导出 (ZIP)'), {
+            id: 'memory-export-keepsake-btn',
+            size: 'sm',
+            disabled: exportingMode === 'keepsake',
+            onClick: function () { handleExportZip('keepsake'); },
+        });
+        const noteBtn = nkButton(cached ? 'ghost' : (pendingCount > 0 ? 'secondary' : 'primary'), noteGenerating
+            ? tr('memory.generatingNote', '正在整理寄语...')
+            : (cached ? tr('memory.refreshWarmNote', '刷新专属寄语') : tr('memory.generateWarmNote', '生成专属寄语')), {
+            id: 'memory-generate-note-btn',
+            size: 'sm',
+            disabled: noteGenerating,
+            onClick: handleGenerateWarmNote,
+        });
+        const statsLine = el('p', {
+            className: 'imprint-letter-stats',
+            textContent: tr('memory.letterStatsLine', '相伴 {{days}} 天 · 聊过 {{messages}} 句 · 记住 {{facts}} 件事', {
+                days: stats.companion_days > 0 ? stats.companion_days : '—',
+                messages: stats.total_messages || 0,
+                facts: stats.facts_total || 0,
+            }),
+        });
+        // 记忆还不到能排出星图的数：信下面一行说一声，带进度。
+        let growing = null;
+        if (starMapData && !starMapData.ready) {
+            const cur = Number(starMapData.embedded_count || 0);
+            const need = Number(starMapData.min_required || 15);
+            const pct = Math.max(4, Math.min(100, Math.round((cur / Math.max(1, need)) * 100)));
+            growing = el('div', { className: 'imprint-letter-growing' }, [
+                el('span', {
+                    id: 'imprint-letter-growing-label',
+                    textContent: tr('memory.starMapGrowing', '星图还在长：{{cur}} / {{need}}', { cur: cur, need: need }),
+                }),
+                el('div', {
+                    className: 'nk-meter',
+                    role: 'progressbar',
+                    // 这条进度是什么的进度：就是旁边那句话
+                    'aria-labelledby': 'imprint-letter-growing-label',
+                    'aria-valuemin': 0,
+                    'aria-valuemax': need,
+                    'aria-valuenow': Math.min(cur, need),
+                    style: '--p: ' + pct + '%; --p-inv: ' + (100 / pct),
+                }, [el('div', { className: 'nk-meter__fill' })]),
+            ]);
+        }
+        const attrs = { className: 'imprint-sec imprint-letter', 'aria-label': navLabel };
+        // 这一节里的东西都装在 .imprint-letter-main 里，最少和左边的卡面一样高：提醒那一行在最上面，
+        // 信在剩下的那一块里，比它矮的时候上下居中。
+        const section = function (children) {
+            return renderImprintSection('letter', navLabel, attrs, [el('div', { className: 'imprint-letter-main' }, [
+                renderAttentionRow(pendingCount),
+                el('div', { className: 'imprint-letter-body' }, children),
+            ])]);
+        };
+
+        if (!cached) {
+            return section([
+                el('p', {
+                    className: 'imprint-letter-empty',
+                    textContent: tr('memory.letterEmpty', '{{name}} 还没有给你写寄语', { name: activeCharacter }),
+                }),
+                el('div', { className: 'imprint-letter-tools' }, [noteBtn, keepsakeBtn]),
+                statsLine,
+                growing,
+            ]);
+        }
+
+        // 模型没给全的那一段用按阶段拼的固定文案补上。
+        const fallback = getFallbackWarmCopy(imprint, activeCharacter);
+        const signature = cached.generated_at
+            ? tr('memory.letterSignature', '{{name}} · {{date}}', { name: activeCharacter, date: formatDayLabel(cached.generated_at) })
+            : activeCharacter;
+        return section([
+            el('div', { className: 'imprint-letter-text nk-voice' }, [
+                el('p', { className: 'imprint-summary-text', textContent: cached.summary || fallback.summary }),
+                el('p', { className: 'imprint-commentary-text', textContent: cached.commentary || fallback.commentary }),
+                el('p', { className: 'imprint-blessing-text', textContent: cached.blessing || fallback.blessing }),
+            ]),
+            el('p', { className: 'imprint-letter-sign nk-voice' }, [
+                el('i', { className: 'nk-star', 'aria-hidden': 'true' }),
+                el('span', { textContent: signature }),
+            ]),
+            statsLine,
+            el('div', { className: 'imprint-letter-tools' }, [noteBtn, keepsakeBtn]),
+            growing,
+        ]);
+    }
+
+    // 4. 维度一节：左边雷达看形状，右边按条数从多到少排一列看数；标题行右端是「刻进心里的了解」的条数。
+    function renderDimsSection(imprint) {
+        const dimensions = imprint.dimensions || [];
+        const stats = imprint.stats || {};
+        const ranked = dimensions.slice().sort(function (a, b) {
+            return Number(b.count || 0) - Number(a.count || 0);
+        });
+        return renderImprintSection('dims', tr('memory.navDims', '维度'), { 'aria-labelledby': 'imprint-dims-title' }, [
+            renderImprintSectionHead(
+                'imprint-dims-title',
+                tr('memory.imprintRadarTitle', 'TA 了解你的维度'),
+                tr('memory.imprintRadarSub', '记录你们在偏好、习惯、性格、回忆、约定与共同成长上的沉淀'),
+                el('p', { className: 'imprint-sec-aside imprint-dims-total' }, [
+                    el('span', { textContent: tr('memory.statImprintPersona', '刻进心里的了解') }),
+                    el('b', { textContent: String(stats.imprint_persona_count || 0) }),
+                ])
+            ),
+            el('div', { className: 'imprint-dims' }, [
+                el('div', { className: 'imprint-radar-wrap' }, [renderRadarSvg(dimensions)]),
+                el('ol', { className: 'imprint-dims-list' }, ranked.map(function (dim) {
+                    const share = Math.max(0, Math.min(1, Number(dim.ratio || 0)));
+                    return el('li', { className: 'imprint-dims-row' }, [
+                        el('span', { className: 'imprint-dims-name', textContent: tr('memory.dim_' + dim.key, dim.key) }),
+                        el('span', { className: 'imprint-dims-track', 'aria-hidden': 'true' }, [
+                            el('span', { className: 'imprint-dims-fill', style: '--share: ' + share }),
+                        ]),
+                        el('span', { className: 'imprint-dims-count', textContent: String(dim.count || 0) }),
+                    ]);
+                })),
+            ]),
+        ]);
+    }
+
+    // 5. 足迹一节：高光印记（最多 6 条）和印象变迁（最多 4 条）排成一条时间线，新的在上。
+    function renderTrailSection(imprint) {
+        const entries = (imprint.milestones || []).slice(0, 6).map(function (m) {
+            return {
+                date: m.date,
+                kind: tr('memory.milestoneCat_' + m.category, m.category || 'highlight'),
+                text: m.text,
+            };
+        }).concat((imprint.evolution || []).slice(0, 4).map(function (ev) {
+            return {
+                date: ev.changed_at,
+                kind: tr('memory.evolutionTag', '印象演变'),
+                previous: ev.previous_text,
+                text: ev.current_text,
+            };
+        }));
+        entries.sort(function (a, b) {
+            return String(b.date || '').localeCompare(String(a.date || ''));
+        });
+        const body = entries.length
+            ? el('ul', { className: 'imprint-timeline-list', 'aria-labelledby': 'imprint-timeline-title' }, entries.map(function (entry) {
+                return el('li', { className: 'imprint-timeline-item' }, [
+                    el('span', { className: 'imprint-timeline-date', textContent: formatDayLabel(entry.date) }),
+                    el('span', { className: 'imprint-timeline-tag', textContent: entry.kind }),
+                    el('p', { className: 'imprint-timeline-text nk-voice' }, entry.previous
+                        ? [
+                            el('del', { className: 'imprint-evolution-old', textContent: entry.previous }),
+                            el('span', { className: 'imprint-evolution-new', textContent: entry.text }),
+                        ]
+                        : [entry.text]),
+                ]);
+            }))
+            : el('p', {
+                className: 'imprint-sec-empty',
+                textContent: tr('memory.noMilestonesYet', '随着一起经历更多故事，重要的回忆与默契会沉淀在这里。'),
+            });
+        return renderImprintSection('trail', tr('memory.navTrail', '足迹'), { 'aria-labelledby': 'imprint-timeline-title' }, [
+            renderImprintSectionHead(
+                'imprint-timeline-title',
+                tr('memory.milestonesTitle', '高光印记与印象变迁'),
+                tr('memory.milestonesSub', '那些被牢记的共同片段，以及 TA 对你认识的悄然更新')
+            ),
+            body,
+        ]);
+    }
+
+    // 第二页：左边一栏是她的卡面、名字、阶段和三个字的页内导航（不跟着滚），右边是信、维度、足迹（会滚）。
+    function buildLetterPage(imprint, pendingCount) {
+        const stage = (imprint.warm_summary && imprint.warm_summary.stage_key) || 'fresh';
+        const sections = [renderLetterSection(imprint, pendingCount), renderDimsSection(imprint), renderTrailSection(imprint)];
+        const scroller = el('div', { className: 'imprint-letter-scroll' }, sections);
+
+        // 页内导航：跟着滚动标出当前节，点了滚过去（减少动效时直接到）。
+        const nav = el('nav', { className: 'imprint-her-nav', 'aria-label': tr('memory.imprintPageNav', '这一页的内容') });
+        // 点了哪个就标哪个：下面的内容不够长时滚到底也到不了那一节的顶上，按滚动位置判会标成最后一节。
+        // 点中的是哪一节记在 letterReading.section 里（整块重画以后接着算数），这里记它要滚到的地方（top）、离那里还差多少（gap）。
+        const picked = { top: 0, gap: 0 };
+        const pickedIndex = function () {
+            return sections.findIndex(function (section) { return section.getAttribute('data-imprint-sec') === letterReading.section; });
+        };
+        const aimAtPicked = function () {
+            const section = sections[pickedIndex()];
+            if (!section) return;
+            picked.top = Math.max(0, Math.min(section.offsetTop, scroller.scrollHeight - scroller.clientHeight));
+            picked.gap = Math.abs(scroller.scrollTop - picked.top);
+        };
+        const links = sections.map(function (section) {
+            const link = el('button', {
+                type: 'button',
+                textContent: section.getAttribute('data-imprint-sec-label'),
+                onClick: function () {
+                    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                    letterReading.section = section.getAttribute('data-imprint-sec');
+                    aimAtPicked();
+                    // 已经停在那里（比如早就滚到底了）就不会再滚：标记这就换
+                    mark();
+                    scroller.scrollTo({ top: section.offsetTop, behavior: smooth ? 'smooth' : 'auto' });
+                },
+            });
+            nav.appendChild(link);
+            return link;
+        });
+        const mark = function () {
+            // 这一页没露着的时候量不出东西，不动
+            if (!scroller.clientHeight) return;
+            let current = 0;
+            sections.forEach(function (section, i) {
+                if (section.offsetTop - scroller.scrollTop <= scroller.clientHeight * 0.35) current = i;
+            });
+            if (scroller.scrollTop > 0 && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2) current = sections.length - 1;
+            if (letterReading.section) current = pickedIndex();
+            links.forEach(function (link, i) { link.setAttribute('aria-current', i === current ? 'true' : 'false'); });
+            letterReading.at = scroller.scrollTop;
+        };
+        scroller.addEventListener('scroll', function () {
+            if (letterReading.section) {
+                // 往点中的那一节去的一路上、到了以后，标的都是它；离它越来越远就是人自己在滚了，交回按滚动位置判。
+                // 窗口变高时能滚的变少，停在底部的会被浏览器往上收一截，那不是人滚的：要去的地方也跟着收到新的底部
+                picked.top = Math.min(picked.top, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+                const gap = Math.abs(scroller.scrollTop - picked.top);
+                if (gap > picked.gap + 1) letterReading.section = '';
+                else picked.gap = gap;
+            }
+            mark();
+        }, { passive: true });
+
+        const card = renderHerCard(activeCharacter);
+        const node = el('div', { className: 'imprint-page imprint-page-letter', 'data-imprint-page-name': 'letter' }, [
+            el('aside', { className: 'imprint-her' }, [
+                card,
+                el('p', { className: 'imprint-her-name', textContent: activeCharacter }),
+                el('p', { className: 'imprint-her-stage' }, [
+                    el('i', { className: 'nk-star', 'aria-hidden': 'true' }),
+                    el('span', { textContent: tr('memory.stage_' + stage, stage) }),
+                ]),
+                nav,
+            ]),
+            scroller,
+        ]);
+        // 卡面现在多高告诉样式表（窗口矮的时候它会缩）：信比卡面矮的时候照这个数和它上下居中。
+        watchImprintSize(card, function () {
+            node.style.setProperty('--imprint-her-card-height', card.offsetHeight + 'px');
+        });
+        // 挂进页面以后、这一页翻出来以后：放回读到的地方，标出当前节。
+        settleLetterPage = function () {
+            if (!scroller.clientHeight) return;
+            scroller.scrollTop = letterReading.at;
+            aimAtPicked();
+            mark();
+        };
+        return { node: node };
+    }
+
+    // ── 两页之间 ───────────────────────────────────────────────────
+
+    // 两页里会滚的框（星团清单、窗口窄时的星图那一页、手账）：整块重画以后是新的，要放回读到的地方。
+    // 框还藏着的时候（页签没露着，或者露着的是另一页）量不到东西、也滚不动，落定什么都不做，读到的地方原样存着；
+    // 所以每一个「露出来」的时机都落定一次：整块重画完、翻到另一页、切回「我们的印记」。
+    function settleImprintPages() {
+        settleClusterList();
+        settleMapPage();
+        settleLetterPage();
+    }
+
+    // 面板里跟着某一块的大小走的事（卡面多高、小切换多宽）：观察器记在模块里，面板重画以前统一断开。
+    function watchImprintSize(node, onResize) {
+        if (typeof ResizeObserver !== 'function') return;
+        const observer = new ResizeObserver(onResize);
+        observer.observe(node);
+        imprintSizeObservers.push(observer);
+    }
+
+    // 面板要清空重画了：指着旧那一份的东西先放手（观察器断开，落定、连线换回空的），不连着摘下来的那棵树。
+    // 星图自己的观察器由它的卸载函数断开。
+    function releaseImprintPanel() {
+        imprintSizeObservers.forEach(function (observer) { observer.disconnect(); });
+        imprintSizeObservers = [];
+        settleClusterList = function () {};
+        settleMapPage = function () {};
+        settleLetterPage = function () {};
+        redrawStarLink = function () {};
+    }
+
+    // 一打开落在哪一页：面板上的 data-imprint-entry（auto、map、letter）。auto：星图就绪落在星图那一页；
+    // 记忆还不到能排星图的数落在信那一页；星图没取回来落在星图那一页（那里有出错的话和「重试」）。
+    // 星图还没取到时先不定，取到了再说；人自己翻过页以后就照他的。
+    function resolveImprintPage(panel) {
+        if (imprintPage) return imprintPage;
+        const entry = panel.getAttribute('data-imprint-entry') || 'auto';
+        if (entry === 'map' || entry === 'letter') {
+            imprintPage = entry;
+        } else if (starMapData) {
+            imprintPage = starMapData.ready ? 'map' : 'letter';
+        }
+        return imprintPage || 'map';
+    }
+
+    // 面板左上角的小切换：两个词「星图」「手账」，当前那一页标出来，点另一个整页互换。
+    // 它在两页的外面，两页上在同一个位置，换页时自己不动。它不是页签（上面那一条里的才是）：一组普通的按钮，
+    // 当前那一个带 aria-current="page"；左右方向键在两个词之间挪焦点。
+    function renderImprintSwitch() {
+        const nav = el('nav', {
+            className: 'imprint-switch',
+            'aria-label': tr('memory.imprintSwitchLabel', '这一页签的两页'),
+        });
+        [
+            ['map', tr('memory.imprintSwitchMap', '星图')],
+            ['letter', tr('memory.imprintSwitchJournal', '手账')],
+        ].forEach(function (item) {
+            nav.appendChild(el('button', {
+                type: 'button',
+                className: 'imprint-switch-item',
+                'data-imprint-go': item[0],
+                onClick: function () { setImprintPage(item[0], true); },
+            }, [
+                el('i', { className: 'nk-star', 'aria-hidden': 'true' }),
+                // data-text：样式表照它留出加粗以后的宽度，标出当前页时两个词都不挪
+                el('span', { className: 'imprint-switch-word', 'data-text': item[1], textContent: item[1] }),
+            ]));
+        });
+        nav.addEventListener('keydown', function (ev) {
+            if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+            const items = Array.from(nav.children);
+            const at = items.indexOf(document.activeElement);
+            if (at < 0) return;
+            ev.preventDefault();
+            items[(at + (ev.key === 'ArrowRight' ? 1 : items.length - 1)) % items.length].focus({ preventScroll: true });
+        });
+        return nav;
+    }
+
+    // 小切换上代表某一页的那个词。
+    function imprintSwitchItem(panel, page) {
+        return panel.querySelector(':scope > .imprint-switch > [data-imprint-go="' + page + '"]');
+    }
+
+    // 小切换上标出现在是哪一页。
+    function markImprintSwitch(panel, page) {
+        ['map', 'letter'].forEach(function (name) {
+            const item = imprintSwitchItem(panel, name);
+            if (!item) return;
+            if (name === page) item.setAttribute('aria-current', 'page');
+            else item.removeAttribute('aria-current');
+        });
+    }
+
+    // 键盘只走得进要去的那一页：前一页开始淡出就已经走不进去了（它一藏，走进去的焦点就没处落）。
+    function keepKeyboardOnPage(panel, page) {
+        panel.querySelectorAll(':scope > .imprint-page').forEach(function (node) {
+            node.inert = node.getAttribute('data-imprint-page-name') !== page;
+        });
+    }
+
+    // 换页。整页换整页只动不透明度：前一页先退，退完后一页再进，中间不重叠；减少动效时直接换。
+    // 小切换上的标记马上跟过去；moveFocus：焦点留在小切换上这一页的那个词上（就是被点的那一个）。
+    function setImprintPage(page, moveFocus) {
         const panel = document.getElementById('memory-panel-imprint');
-        if (!panel) return;
+        if (!panel || (page !== 'map' && page !== 'letter')) return;
+        imprintPage = page;
+        markImprintSwitch(panel, page);
+        const word = moveFocus ? imprintSwitchItem(panel, page) : null;
+        if (word) word.focus({ preventScroll: true });
+        keepKeyboardOnPage(panel, page);
+        const show = function (fadeIn) {
+            panel.classList.remove('is-turning');
+            panel.setAttribute('data-imprint-page', page);
+            settleImprintPages();
+            if (fadeIn) {
+                // 后一页从看不见开始进：先不带过渡地放到 0，量一下让它落定，再放开。
+                panel.classList.add('is-arriving');
+                void panel.offsetWidth;
+                panel.classList.remove('is-arriving');
+            }
+        };
+        window.clearTimeout(setImprintPage.timer);
+        if (panel.getAttribute('data-imprint-page') === page
+            || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            show(false);
+            return;
+        }
+        panel.classList.add('is-turning');
+        const leaving = panel.querySelector('.imprint-page:not([hidden])');
+        const wait = leaving ? parseFloat(window.getComputedStyle(leaving).transitionDuration) * 1000 : 0;
+        setImprintPage.timer = window.setTimeout(function () { show(true); }, wait || 0);
+    }
+
+    // 「我们的印记」是两页：星图那一页（对开）和她写给你的话那一页。两页都画出来，
+    // 面板上的 data-imprint-page 决定露哪一页；整块重画以后停在原来那一页。两页外面、面板左上角是小切换。
+    function paintImprintPanel(panel) {
         let starMapView = null;
         if (typeof unmountStarMap === 'function') {
             starMapView = unmountStarMap();
             unmountStarMap = null;
         }
+        // 重画以前焦点在面板里的什么上（不在面板里就不管）：重画以后放回去。
+        // 小切换的词、有 id 的按钮认原来那一个；清单里的认现在选中的那一行；别的、或者原来那个没有了点不了了，给小切换上这一页的词。
+        const active = document.activeElement;
+        const hadFocus = Boolean(active && active !== panel && panel.contains(active));
+        const focusedWord = hadFocus ? active.getAttribute('data-imprint-go') : null;
+        const focusedId = hadFocus ? active.id : '';
+        clusterPageView.refocus = hadFocus && Boolean(active.closest('.cluster-page-body'));
+        window.clearTimeout(setImprintPage.timer);
+        panel.classList.remove('is-turning');
+        releaseImprintPanel();
         panel.textContent = '';
         panel.appendChild(el('div', { id: 'memory-imprint-toast-slot' }));
         renderActiveToastIntoHost();
 
         if (!activeCharacter) {
-            panel.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.selectCharacterPrompt', '请先在左侧选择一位角色'),
-            }));
+            panel.appendChild(renderStageNote(
+                'empty',
+                tr('memory.selectCharacterPrompt', '请先在左侧选择一位角色')
+            ));
             return;
         }
         if (overviewError) {
-            panel.appendChild(el('div', { className: 'memory-empty-state' }, [
-                el('p', { textContent: overviewError }),
-                el('button', {
-                    type: 'button',
-                    className: 'memory-pill-btn is-sm',
-                    textContent: tr('memory.retry', '重试'),
-                    onClick: function () {
-                        overviewError = '';
-                        renderImprintPanel();
-                        renderProfilePanel();
-                        fetchOverview(activeCharacter);
-                    },
-                }),
-            ]));
+            panel.appendChild(renderStageNote('error', overviewError, nkButton('secondary', tr('memory.retry', '重试'), {
+                size: 'sm',
+                onClick: function () {
+                    overviewError = '';
+                    renderImprintPanel();
+                    renderProfilePanel();
+                    fetchOverview(activeCharacter);
+                },
+            })));
             return;
         }
         if (!overviewData || !overviewData.imprint) {
-            panel.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.loading', '加载中...'),
-            }));
+            panel.appendChild(renderStageNote('loading', tr('memory.loading', '加载中...')));
             return;
         }
 
         const imprint = overviewData.imprint;
-        const stats = imprint.stats || {};
-        const warm = imprint.warm_summary || {};
-        const fallback = getFallbackWarmCopy(imprint, activeCharacter);
-        const cached = warm.cached_note;
-
-        const summaryText = (cached && cached.summary) ? cached.summary : fallback.summary;
-        const commentaryText = (cached && cached.commentary) ? cached.commentary : fallback.commentary;
-        const blessingText = (cached && cached.blessing) ? cached.blessing : fallback.blessing;
-
-        // 1. Warm Hero Card
-        const keepsakeBtn = el('button', {
-            type: 'button',
-            id: 'memory-export-keepsake-btn',
-            className: 'memory-pill-btn',
-            disabled: exportingMode === 'keepsake',
-            onClick: function () { handleExportZip('keepsake'); },
-            textContent: exportingMode === 'keepsake'
-                ? tr('memory.exportingZip', '打包中...')
-                : tr('memory.exportKeepsakeZip', '珍藏导出 (ZIP)'),
+        const pendingCount = Number((imprint.stats || {}).pending_attention_count || 0);
+        const spread = buildImprintSpread(starMapView, pendingCount);
+        const letter = buildLetterPage(imprint, pendingCount);
+        const page = resolveImprintPage(panel);
+        const pages = renderImprintSwitch();
+        const mapPage = el('div', { className: 'imprint-page imprint-page-map', 'data-imprint-page-name': 'map' }, [spread.node]);
+        panel.setAttribute('data-imprint-page', page);
+        panel.appendChild(pages);
+        panel.appendChild(mapPage);
+        panel.appendChild(letter.node);
+        markImprintSwitch(panel, page);
+        keepKeyboardOnPage(panel, page);
+        // 小切换现在多宽告诉样式表：窗口窄的时候第二页的页内导航和它排在同一行，照这个数给它让出位置。
+        watchImprintSize(pages, function () {
+            panel.style.setProperty('--imprint-switch-width', pages.offsetWidth + 'px');
         });
-
-        const genBtn = el('button', {
-            type: 'button',
-            id: 'memory-generate-note-btn',
-            className: 'memory-pill-btn',
-            disabled: noteGenerating,
-            onClick: handleGenerateWarmNote,
-            textContent: noteGenerating
-                ? tr('memory.generatingNote', '正在整理寄语...')
-                : (cached
-                    ? tr('memory.refreshWarmNote', '刷新专属寄语')
-                    : tr('memory.generateWarmNote', '生成专属寄语')),
-        });
-
-        const hero = el('section', { className: 'imprint-hero-card' }, [
-            el('div', { className: 'imprint-hero-head' }, [
-                el('div', { className: 'imprint-hero-title-group' }, [
-                    el('span', { className: 'imprint-stage-pill', textContent: fallback.stageLabel }),
-                    el('h3', { className: 'imprint-hero-headline', textContent: fallback.headline }),
-                ]),
-                el('div', { className: 'imprint-hero-actions' }, [keepsakeBtn, genBtn]),
-            ]),
-            el('div', { className: 'imprint-warm-copy' }, [
-                el('p', { className: 'imprint-summary-text', textContent: summaryText }),
-                el('div', { className: 'imprint-commentary-box', textContent: commentaryText }),
-            ]),
-            el('div', { className: 'imprint-blessing-row' }, [
-                el('p', { className: 'imprint-blessing-text', textContent: '“' + blessingText + '”' }),
-                cached && cached.generated_at
-                    ? el('span', {
-                        className: 'imprint-note-meta',
-                        textContent: tr('memory.noteUpdatedAt', '更新于 {{date}}', {
-                            date: formatShortDate(cached.generated_at),
-                        }),
-                    })
-                    : null,
-            ]),
-        ]);
-        panel.appendChild(hero);
-
-        // 2. Stats Wall
-        const statsGrid = el('section', { className: 'imprint-stats-grid' }, [
-            el('div', { className: 'imprint-stat-card' }, [
-                el('span', {
-                    className: 'imprint-stat-value',
-                    textContent: stats.companion_days > 0 ? String(stats.companion_days) : '—',
-                }),
-                el('span', { className: 'imprint-stat-label', textContent: tr('memory.statCompanionDays', '相伴天数') }),
-            ]),
-            el('div', { className: 'imprint-stat-card' }, [
-                el('span', { className: 'imprint-stat-value', textContent: String(stats.total_messages || 0) }),
-                el('span', { className: 'imprint-stat-label', textContent: tr('memory.statTotalMessages', '对话印记') }),
-            ]),
-            el('div', { className: 'imprint-stat-card' }, [
-                el('span', { className: 'imprint-stat-value', textContent: String(stats.facts_total || 0) }),
-                el('span', { className: 'imprint-stat-label', textContent: tr('memory.statFactsTotal', '记住的事') }),
-            ]),
-            el('div', { className: 'imprint-stat-card' }, [
-                el('span', { className: 'imprint-stat-value', textContent: String(stats.imprint_persona_count || 0) }),
-                el('span', { className: 'imprint-stat-label', textContent: tr('memory.statImprintPersona', '刻进心里的了解') }),
-            ]),
-        ]);
-        panel.appendChild(statsGrid);
-
-        // 3. Soft attention nudge (only if pending items exist)
-        if (Number(stats.pending_attention_count || 0) > 0) {
-            panel.appendChild(el('div', { className: 'imprint-attention-banner' }, [
-                el('span', {
-                    textContent: tr(
-                        'memory.imprintPendingBanner',
-                        '有 {{count}} 条记忆待确认或需要整理，帮 {{name}} 校准一下？',
-                        { count: stats.pending_attention_count, name: activeCharacter }
-                    ),
-                }),
-                el('button', {
-                    type: 'button',
-                    className: 'memory-pill-btn is-primary is-sm',
-                    textContent: tr('memory.goReviewNow', '去看看'),
-                    onClick: function () {
-                        setActiveTab('profile');
-                        const title = document.getElementById('memory-attention-title');
-                        if (title) title.focus({ preventScroll: true });
-                    },
-                }),
-            ]));
+        // 窗口窄的时候星图那一页自己上下滚，小切换留在面板左上角不动：滚上去的内容到它那一截先淡掉
+        // （滚了多少淡多少，到小切换的下沿为止），不和那两个词叠在一起。
+        const readMapPage = function () {
+            mapReadingAt = mapPage.scrollTop;
+            const reach = pages.offsetTop + pages.offsetHeight;
+            mapPage.style.setProperty('--imprint-map-veil', Math.min(mapPage.scrollTop, reach) + 'px');
+        };
+        mapPage.addEventListener('scroll', readMapPage, { passive: true });
+        settleMapPage = function () {
+            if (!mapPage.clientHeight) return;
+            mapPage.scrollTop = mapReadingAt;
+            readMapPage();
+        };
+        spread.mountInto();
+        settleImprintPages();
+        clusterPageView.refocus = false;
+        if (hadFocus && focusedId && !panel.contains(document.activeElement)) {
+            const same = document.getElementById(focusedId);
+            if (same) same.focus({ preventScroll: true });
         }
-
-        // 3b. Memory Star Map Card (Phase 2)
-        const starMapHost = el('div', { id: 'memory-starmap-host' });
-        const starMapHeaderActions = el('div', { className: 'starmap-header-actions' });
-        if (starMapData && starMapData.ready && (starMapData.clusters || []).length > 0) {
-            starMapHeaderActions.appendChild(el('button', {
-                type: 'button',
-                className: 'memory-pill-btn is-sm',
-                disabled: clusterLabeling,
-                textContent: clusterLabeling
-                    ? tr('memory.starMapLabeling', '正在为星团命名...')
-                    : tr('memory.starMapRefreshLabels', '刷新星团名称'),
-                onClick: handleLabelStarMapClusters,
-            }));
+        if (hadFocus && !panel.contains(document.activeElement)) {
+            imprintSwitchItem(panel, focusedWord || page).focus({ preventScroll: true });
         }
-        const starMapCard = el('section', { className: 'imprint-section-card', id: 'memory-starmap-card' }, [
-            el('div', { className: 'starmap-header-row' }, [
-                el('div', {}, [
-                    el('h4', { className: 'imprint-section-title', textContent: tr('memory.starMapTitle', '专属记忆星图') }),
-                    el('p', { className: 'imprint-section-sub', textContent: tr('memory.starMapSub', '每一颗星都是一段被记住的片段，相近的回忆会自然聚成星团') }),
-                ]),
-                starMapHeaderActions,
-            ]),
-            starMapHost,
-        ]);
-        panel.appendChild(starMapCard);
+    }
 
-        if (starMapData && window.nekoMemoryStarMap && typeof window.nekoMemoryStarMap.mount === 'function') {
-            unmountStarMap = window.nekoMemoryStarMap.mount(starMapHost, starMapData, {
-                view: starMapView,
-                onTrace: function (point) {
-                    openLineageDrawer(point);
-                },
-                onCorrect: function (point) {
-                    if (!point || !point.text) return;
-                    setActiveTab('profile');
-                    runSearch(point.text.slice(0, 14), true);
-                },
-            });
-        } else {
-            starMapHost.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.loading', '加载中...'),
-            }));
-        }
-
-        // 4. Radar + Milestones / Evolution
-        const radarCard = el('section', { className: 'imprint-section-card' }, [
-            el('h4', { className: 'imprint-section-title', textContent: tr('memory.imprintRadarTitle', 'TA 了解你的维度') }),
-            el('p', { className: 'imprint-section-sub', textContent: tr('memory.imprintRadarSub', '记录你们在偏好、习惯、性格、回忆、约定与共同成长上的沉淀') }),
-            el('div', { className: 'imprint-radar-wrap' }, [
-                renderRadarSvg(imprint.dimensions || []),
-            ]),
-        ]);
-
-        const milestonesList = el('ul', {
-            className: 'imprint-timeline-list',
-            tabindex: 0,
-            'aria-labelledby': 'imprint-timeline-title',
-        });
-        const milestones = imprint.milestones || [];
-        const evolution = imprint.evolution || [];
-        if (milestones.length === 0 && evolution.length === 0) {
-            milestonesList.appendChild(el('li', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.noMilestonesYet', '随着一起经历更多故事，重要的回忆与默契会沉淀在这里。'),
-            }));
-        } else {
-            milestones.slice(0, 6).forEach(function (m) {
-                milestonesList.appendChild(el('li', { className: 'imprint-timeline-item' }, [
-                    el('div', { className: 'imprint-timeline-meta' }, [
-                        el('span', {
-                            className: 'imprint-timeline-tag',
-                            textContent: tr('memory.milestoneCat_' + m.category, m.category || 'highlight'),
-                        }),
-                        el('span', { textContent: formatShortDate(m.date) }),
-                    ]),
-                    el('p', { className: 'imprint-timeline-text', textContent: m.text }),
-                ]));
-            });
-            evolution.slice(0, 4).forEach(function (ev) {
-                milestonesList.appendChild(el('li', { className: 'imprint-timeline-item' }, [
-                    el('div', { className: 'imprint-timeline-meta' }, [
-                        el('span', {
-                            className: 'imprint-timeline-tag',
-                            textContent: tr('memory.evolutionTag', '印象演变'),
-                        }),
-                        el('span', { textContent: formatShortDate(ev.changed_at) }),
-                    ]),
-                    el('div', { className: 'imprint-evolution-diff' }, [
-                        el('span', { className: 'imprint-evolution-old', textContent: ev.previous_text }),
-                        el('span', { className: 'imprint-evolution-new', textContent: '→ ' + ev.current_text }),
-                    ]),
-                ]));
-            });
-        }
-
-        const timelineCard = el('section', { className: 'imprint-section-card' }, [
-            el('h4', { id: 'imprint-timeline-title', className: 'imprint-section-title', textContent: tr('memory.milestonesTitle', '高光印记与印象变迁') }),
-            el('p', { className: 'imprint-section-sub', textContent: tr('memory.milestonesSub', '那些被牢记的共同片段，以及 TA 对你认识的悄然更新') }),
-            milestonesList,
-        ]);
-
-        panel.appendChild(el('div', { className: 'imprint-visual-grid' }, [radarCard, timelineCard]));
+    function renderImprintPanel() {
+        const panel = document.getElementById('memory-panel-imprint');
+        if (!panel) return;
+        paintImprintPanel(panel);
+        syncManageExtra();
     }
 
     // ── Tab 2: Profile / Correction & 6-Axis Technical Health ────────
@@ -2580,12 +3338,6 @@
     }
 
     function syncSideWindow() {
-        const toggle = document.getElementById('memory-side-toggle');
-        const label = sideView ? tr('common.collapse', '收起') : tr('common.expand', '展开');
-        toggle.setAttribute('aria-expanded', String(Boolean(sideView)));
-        toggle.setAttribute('aria-label', label);
-        toggle.title = label;
-        toggle.disabled = !sideView && sideTrigger('vault').disabled;
         ['vault', 'character-card'].forEach(function (view) {
             sideTrigger(view).setAttribute('aria-expanded', String(sideView === view));
             document.getElementById('memory-' + view + '-content').hidden = sideView !== view;
@@ -2607,8 +3359,9 @@
     }
 
     function initSideWindow() {
+        // 边窗右上角的关闭：只在边窗开着的时候看得见
         document.getElementById('memory-side-toggle').addEventListener('click', function () {
-            setSideView(sideView ? '' : 'vault');
+            setSideView('');
         });
         ['vault', 'character-card'].forEach(function (view) {
             sideTrigger(view).addEventListener('click', function () {
@@ -2880,9 +3633,18 @@
 
         window.addEventListener('neko:memory-character-selected', function (evt) {
             const catName = (evt && evt.detail && evt.detail.catName) ? String(evt.detail.catName) : '';
+            // 在列表里再选一次同一位是刷新：数据重新取，人还停在原来那一页、原来读到的地方
+            if (catName !== activeCharacter) {
+                clusterPageView.key = '';
+                imprintPage = '';
+                letterReading.at = 0;
+                letterReading.section = '';
+                mapReadingAt = 0;
+            }
             activeCharacter = catName;
             overviewData = null;
             starMapData = null;
+            starMapFailed = false;
             snapshotsList = [];
             relatedCheckContext = null;
             searchRequestId += 1;
@@ -2916,6 +3678,10 @@
                 fetchOverview(activeCharacter);
             }
         });
+
+        // 换了日夜：右页上跟着星团走的色点重新上色（星图自己会重画）。
+        new MutationObserver(paintClusterDots)
+            .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
         window.addEventListener('localechange', function () {
             syncAdvancedDiagnosticsToggle();

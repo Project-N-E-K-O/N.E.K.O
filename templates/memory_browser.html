@@ -8,87 +8,77 @@
     <title data-i18n="memory.title">记忆浏览 - Project N.E.K.O.</title>
     <!-- i18next 加载器（统一处理 CDN 加载和初始化） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
+    <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/tutorial/click-guide/click-guide.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/memory_browser.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/memory_browser_imprint.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/memory_browser_history.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/storage-location.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body class="memory-browser-page">
+<body class="nk nk-standalone-page memory-browser-page">
     <script>
-        window.__memoryRoleCompactMediaQuery = '(max-width: 839px)';
-        document.body.dataset.memoryLayout = window.matchMedia(
-            window.__memoryRoleCompactMediaQuery
-        ).matches
-            ? 'compact'
-            : 'wide';
-        document.body.dataset.memorySidebar = 'expanded';
+        // 角色列表在任何宽度下都是「点名字弹出」：这个条件永远成立，主脚本只认它。
+        window.__memoryRoleCompactMediaQuery = 'all';
+        document.body.dataset.memoryLayout = 'compact';
     </script>
     <div class="container">
-        <div class="container-header page-title-bar">
-            <h2 data-i18n="memory.title" data-i18n-aria="memory.title" aria-label="记忆浏览" data-text="Memory Browser">记忆浏览</h2>
-            <div class="neko-window-controls">
-                <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
-                    <span class="neko-window-pin-icon" aria-hidden="true"></span>
-                </button>
-                <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                    <span class="neko-window-minimize-icon"></span>
-                </button>
-                <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                    <span class="neko-window-maximize-icon"></span>
-                </button>
-                <button class="close-page-btn" onclick="closeMemoryBrowser()" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭">
-                    <img src="/static/icons/close_button.png" alt="" data-i18n-alt="common.close" draggable="false">
-                </button>
-            </div>
-        </div>
-        <div class="container-content">
-            <div class="memory-utility-bar">
-                <button type="button" id="memory-role-panel-trigger" aria-controls="memory-role-panel" aria-expanded="false" aria-label="角色列表" data-i18n-aria="memory.compactLibraryLabel">
-                    <svg class="memory-role-panel-trigger-icon" viewBox="0 0 20 20" aria-hidden="true">
-                        <path class="memory-role-panel-trigger-frame" fill-rule="evenodd" clip-rule="evenodd" d="M5.5 2.75h9A3.25 3.25 0 0 1 17.75 6v8a3.25 3.25 0 0 1-3.25 3.25h-9A3.25 3.25 0 0 1 2.25 14V6A3.25 3.25 0 0 1 5.5 2.75Zm.1 1.35a2 2 0 0 0-2 2v7.8a2 2 0 0 0 2 2h8.8a2 2 0 0 0 2-2V6.1a2 2 0 0 0-2-2H5.6Z"></path>
-                        <rect class="memory-role-panel-trigger-divider" x="7.4" y="2.75" width="1.35" height="14.5" rx="0.675"></rect>
-                    </svg>
-                    <span class="memory-role-panel-trigger-label" aria-hidden="true">
-                        <span data-i18n="memory.compactLibraryLabel">角色列表</span>
-                        <span> · </span>
-                        <span id="memory-compact-current-role-name"></span>
-                    </span>
-                </button>
+        <div class="container-header nk-page-header">
+            <h2 class="nk-page-header__title" data-i18n-aria="memory.title" aria-label="记忆浏览"><span data-i18n="memory.title">记忆浏览</span></h2>
+            <div class="header-actions">
                 <div class="memory-global-actions" aria-label="Memory actions" data-i18n-aria="memory.globalActionsAria">
-                    <button type="button" id="memory-guide-trigger" class="memory-header-action" data-memory-panel-trigger="guide" aria-controls="memory-guide-panel" aria-expanded="false" title="新手引导" data-i18n-title="memory.tutorialDialogTitle">
+                    <button type="button" id="memory-guide-trigger" class="memory-header-action nk-btn nk-btn--ghost nk-btn--sm" data-memory-panel-trigger="guide" aria-controls="memory-guide-panel" aria-expanded="false" title="新手引导" data-i18n-title="memory.tutorialDialogTitle">
                         <span data-i18n="memory.openTutorialManager">新手引导</span>
                     </button>
-                    <button type="button" id="memory-insights-trigger" class="memory-header-action" data-memory-panel-trigger="insights" aria-controls="memory-insights-panel" aria-expanded="false" title="重复表达洞察" data-i18n-title="memory.repetitionInsightsTitle">
+                    <button type="button" id="memory-insights-trigger" class="memory-header-action nk-btn nk-btn--ghost nk-btn--sm" data-memory-panel-trigger="insights" aria-controls="memory-insights-panel" aria-expanded="false" title="重复表达洞察" data-i18n-title="memory.repetitionInsightsTitle">
                         <span data-i18n="memory.repetitionInsights">重复表达洞察</span>
                     </button>
-                    <button type="button" id="memory-export-logs-trigger" class="memory-header-action" title="日志会自动脱敏，分享前仍建议确认" data-i18n-title="memory.exportLogsReview" aria-label="导出日志" data-i18n-aria="memory.exportLogsAria">
+                    <button type="button" id="memory-export-logs-trigger" class="memory-header-action nk-btn nk-btn--ghost nk-btn--sm" title="日志会自动脱敏，分享前仍建议确认" data-i18n-title="memory.exportLogsReview" aria-label="导出日志" data-i18n-aria="memory.exportLogsAria">
                         <span data-memory-export-label data-i18n="memory.exportLogs">导出日志</span>
                     </button>
-                    <button type="button" id="memory-settings-trigger" class="memory-header-action" data-memory-panel-trigger="settings" aria-controls="memory-settings-panel" aria-expanded="false" title="记忆设置" data-i18n-title="memory.settingsDialogTitle">
+                    <button type="button" id="memory-settings-trigger" class="memory-header-action nk-btn nk-btn--ghost nk-btn--sm" data-memory-panel-trigger="settings" aria-controls="memory-settings-panel" aria-expanded="false" title="记忆设置" data-i18n-title="memory.settingsDialogTitle">
                         <span data-i18n="memory.memorySettings">记忆设置</span>
                     </button>
                     <span id="memory-export-logs-status" class="memory-export-logs-status" role="status" aria-live="polite" aria-atomic="true"></span>
                 </div>
-            </div>
-            <div class="tips-container">
-                <img src="/static/icons/exclamation.png" alt="">
-                <div class="memory-tip-copy">
-                    <span class="tip-text" data-i18n="memory.tip1">刚刚结束的对话内容要稍等片刻才会载入，可以重新点击猫娘名称刷新。</span>
-                    <span class="tip-text memory-tip-scope" data-i18n="memory.tip2">可浏览与 TA 共同留下的印记，校准长期印象，或编辑近期对话。</span>
+                <div class="neko-window-controls">
+                    <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
+                        <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                    </button>
+                    <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
+                        <span class="neko-window-minimize-icon"></span>
+                    </button>
+                    <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
+                        <span class="neko-window-maximize-icon"></span>
+                    </button>
+                    <button type="button" class="close-page-btn" onclick="closeMemoryBrowser()" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭">
+                        <img src="/static/icons/close_button.png" alt="" data-i18n-alt="common.close" draggable="false">
+                    </button>
                 </div>
             </div>
-            <div class="main">
-                <div id="memory-role-hover-target" aria-hidden="true"></div>
-                <div class="left-column">
+        </div>
+        <div class="container-content">
+            <!-- 页头下面那一条：左端是她（小圆像、名字，整颗是换角色的按钮），中间四个页签，右端「记忆管理」。四个页签下都在 -->
+            <div id="memory-bar" class="memory-bar">
+                <div class="memory-her-id">
+                    <button type="button" id="memory-role-panel-trigger" class="memory-her-who" aria-controls="memory-role-panel" aria-expanded="false" aria-label="角色列表" data-i18n-aria="memory.compactLibraryLabel">
+                        <!-- 小圆像：图由主脚本问 window.nekoMemoryHer.image 以后放进来；没有图时露出底下这颗星 -->
+                        <span id="memory-her-face" class="memory-her-face" data-state="pending" aria-hidden="true">
+                            <span class="memory-her-face-mark nk-star"></span>
+                        </span>
+                        <span class="memory-her-name" id="memory-compact-current-role-name"></span>
+                        <span class="memory-her-name memory-her-name-empty" data-i18n="memory.compactLibraryLabel">角色列表</span>
+                        <svg class="nk-icon memory-her-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9.5 6 6 6-6"></path></svg>
+                    </button>
                     <div class="file-list" id="memory-role-library">
                         <div id="memory-role-sidebar">
                             <div id="memory-role-panel" aria-labelledby="memory-role-panel-title" hidden>
@@ -98,30 +88,62 @@
                         </div>
                     </div>
                 </div>
+                <div class="memory-view-tabs nk-tabs" id="memory-view-tabs" role="tablist" aria-label="记忆视图切换" data-i18n-aria="memory.viewTabsAria">
+                    <button type="button" class="memory-view-tab" role="tab" id="memory-tab-imprint" data-memory-tab="imprint" aria-controls="memory-panel-imprint" aria-selected="true">
+                        <span data-i18n="memory.tabImprint">我们的印记</span>
+                    </button>
+                    <button type="button" class="memory-view-tab" role="tab" id="memory-tab-profile" data-memory-tab="profile" aria-controls="memory-panel-profile" aria-selected="false">
+                        <span data-i18n="memory.tabProfile">TA 眼中的你</span>
+                        <span id="memory-profile-tab-badge" class="memory-tab-badge" hidden></span>
+                    </button>
+                    <button type="button" class="memory-view-tab" role="tab" id="memory-tab-recent" data-memory-tab="recent" aria-controls="memory-panel-recent" aria-selected="false">
+                        <span data-i18n="memory.tabRecent">近期对话</span>
+                    </button>
+                    <button type="button" class="memory-view-tab" role="tab" id="memory-tab-history" data-memory-tab="history" aria-controls="memory-panel-history" aria-selected="false">
+                        <span data-i18n="memory.tabHistory">历史对话</span>
+                    </button>
+                </div>
+                <div class="memory-manage">
+                    <button type="button" id="memory-manage-trigger" class="nk-btn nk-btn--secondary nk-btn--sm" aria-controls="memory-manage-menu" aria-expanded="false">
+                        <span data-i18n="memory.toolsTitle">记忆管理</span>
+                    </button>
+                    <!-- 四行就是原来右侧竖条上的那四颗入口按钮本身，id 不变；最下面的空位留给当前页签放自己的动作 -->
+                    <div id="memory-manage-menu" class="memory-manage-menu" role="group" aria-labelledby="memory-manage-trigger" hidden>
+                        <button type="button" id="memory-vault-trigger" class="memory-manage-item" aria-controls="memory-side-panel" aria-expanded="false" disabled><svg class="memory-manage-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3.5" width="18" height="16" rx="2.5"></rect><circle cx="12" cy="11.5" r="3.5"></circle><path d="M12 8V6.5M12 16.5V15M8.5 11.5H7M17 11.5h-1.5M7 19.5V21.5M17 19.5V21.5"></path></svg><span data-i18n="memory.vaultPanelTitle">记忆保险箱</span></button>
+                        <button type="button" id="memory-character-card-trigger" class="memory-manage-item" aria-controls="memory-side-panel" aria-expanded="false" disabled><svg class="memory-manage-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"></rect><circle cx="9" cy="10.5" r="2"></circle><path d="M6 15.6c.5-1.5 1.6-2.2 3-2.2s2.5.7 3 2.2M14.8 10h3.2M14.8 13.8h3.2"></path></svg><span data-i18n="memory.badgeCardProtected">角色初始设定</span></button>
+                        <button type="button" id="memory-visit-trigger" class="memory-manage-item" data-memory-panel-trigger="visit" aria-controls="memory-visit-panel" aria-expanded="false" disabled><svg class="memory-manage-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.2L12 4l8.5 7.2M5.5 9.8V20h13V9.8M10 20v-5.5h4V20"></path></svg><span data-i18n="memory.visit.trigger">串门记忆</span></button>
+                        <button type="button" id="memory-import-trigger" class="memory-manage-item" data-memory-panel-trigger="import" aria-controls="memory-import-panel" aria-expanded="false" disabled><svg class="memory-manage-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5V15M8 10.5l4 4 4-4M12 14.5V4"></path></svg><span data-i18n="memory.openExternalImport">导入记忆</span></button>
+                        <div id="memory-manage-extra" class="memory-manage-extra"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="main">
                 <div id="memory-unsaved-switch-blocker" class="memory-unsaved-switch-blocker" hidden></div>
                 <section
                     id="memory-unsaved-switch-dialog"
-                    class="memory-unsaved-switch-dialog"
+                    class="memory-unsaved-switch-dialog modal-dialog"
                     role="alertdialog"
                     aria-modal="true"
                     aria-labelledby="memory-unsaved-switch-title"
                     aria-describedby="memory-unsaved-switch-message"
                     hidden
                 >
-                    <h3 id="memory-unsaved-switch-title" data-i18n="memory.switchCharacterConfirmTitle">切换角色？</h3>
-                    <p id="memory-unsaved-switch-message"></p>
-                    <div class="memory-unsaved-switch-actions">
-                        <button type="button" id="memory-unsaved-switch-cancel" class="memory-unsaved-switch-cancel" data-i18n="memory.cancelSwitch">取消</button>
-                        <button type="button" id="memory-unsaved-switch-discard" class="memory-unsaved-switch-discard" data-i18n="memory.discardAndSwitch">放弃修改</button>
-                        <button type="button" id="memory-unsaved-switch-save" class="memory-unsaved-switch-save" data-i18n="memory.saveAndSwitch">保存并切换</button>
+                    <div class="modal-header">
+                        <h3 id="memory-unsaved-switch-title" class="modal-title" data-i18n="memory.switchCharacterConfirmTitle">切换角色？</h3>
+                    </div>
+                    <p id="memory-unsaved-switch-message" class="modal-body"></p>
+                    <div class="memory-unsaved-switch-actions modal-footer">
+                        <button type="button" id="memory-unsaved-switch-cancel" class="nk-btn nk-btn--ghost" data-i18n="memory.cancelSwitch">取消</button>
+                        <button type="button" id="memory-unsaved-switch-discard" class="nk-btn nk-btn--danger" data-i18n="memory.discardAndSwitch">放弃修改</button>
+                        <button type="button" id="memory-unsaved-switch-save" class="nk-btn nk-btn--primary" data-i18n="memory.saveAndSwitch">保存并切换</button>
                     </div>
                 </section>
-                <div id="memory-aux-panel-backdrop" class="memory-aux-panel-backdrop" hidden></div>
+                <div id="memory-aux-panel-backdrop" class="memory-aux-panel-backdrop nk-scrim" hidden></div>
                 <section id="memory-guide-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-guide-panel-title" tabindex="-1" hidden>
                     <div class="memory-aux-panel-header">
                         <h3 id="memory-guide-panel-title" data-i18n="memory.tutorialDialogTitle">新手引导</h3>
-                        <button type="button" class="memory-aux-panel-close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
-                            <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
+                        <button type="button" class="memory-aux-panel-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
+                            <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
                         </button>
                     </div>
                     <div class="memory-aux-panel-body">
@@ -141,9 +163,9 @@
                                 <option value="current_personality" data-i18n="memory.tutorialPageCurrentPersonality">当前角色性格</option>
                             </select>
                             <div class="tutorial-cascader" id="tutorial-reset-cascader">
-                                <button type="button" class="tutorial-cascader-trigger" aria-haspopup="listbox" aria-expanded="false">
+                                <button type="button" class="tutorial-cascader-trigger nk-select" aria-haspopup="listbox" aria-expanded="false">
                                     <span class="tutorial-reset-value">-- 选择页面 --</span>
-                                    <span class="tutorial-cascader-arrow" aria-hidden="true"></span>
+                                    <span class="nk-select__arrow" aria-hidden="true"></span>
                                 </button>
                                 <div class="tutorial-cascader-popup" hidden>
                                     <div class="tutorial-cascader-column tutorial-cascader-page-column" role="listbox" aria-label="选择页面" data-i18n-aria="memory.tutorialSelectPage">
@@ -170,10 +192,10 @@
                                     </div>
                                 </div>
                             </div>
-                            <button type="button" class="auto-review-toggle-btn tutorial-reset-btn" id="tutorial-reset-btn" onclick="resetSelectedTutorial()" disabled>
+                            <button type="button" class="tutorial-reset-btn nk-btn nk-btn--primary nk-btn--block" id="tutorial-reset-btn" onclick="resetSelectedTutorial()" disabled>
                                 <span data-i18n="memory.resetTutorialBtn">重置引导</span>
                             </button>
-                            <button type="button" class="auto-review-toggle-btn tutorial-reset-btn" id="click-guide-reset-btn" onclick="resetClickGuide()">
+                            <button type="button" class="tutorial-reset-btn nk-btn nk-btn--secondary nk-btn--block" id="click-guide-reset-btn" onclick="resetClickGuide()">
                                 <span data-i18n="clickGuide.resetButton">重新激活教程</span>
                             </button>
                         </div>
@@ -183,8 +205,8 @@
                 <section id="memory-insights-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-insights-panel-title" tabindex="-1" hidden>
                     <div class="memory-aux-panel-header">
                         <h3 id="memory-insights-panel-title" data-i18n="memory.repetitionInsightsTitle">重复表达洞察</h3>
-                        <button type="button" class="memory-aux-panel-close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
-                            <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
+                        <button type="button" class="memory-aux-panel-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
+                            <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
                         </button>
                     </div>
                     <div class="memory-aux-panel-body memory-insights-body">
@@ -280,8 +302,8 @@
                             </button>
                             <span id="external-memory-import-note-tooltip" class="memory-setting-tooltip external-memory-import-tooltip" role="tooltip" data-i18n="memory.externalImportNote">将 OpenClaw 或 Hermes 的 USER.md、SOUL.md、MEMORY.md、每日记忆或工作区 ZIP 导入当前选中的角色。</span>
                         </div>
-                        <button type="button" class="memory-aux-panel-close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
-                            <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
+                        <button type="button" class="memory-aux-panel-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
+                            <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
                         </button>
                     </div>
                     <div class="memory-aux-panel-body">
@@ -295,9 +317,9 @@
                                     <option value="molili">Molili</option>
                                 </select>
                                 <div class="tutorial-cascader external-memory-format-cascader" id="external-memory-format-cascader">
-                                    <button type="button" class="tutorial-cascader-trigger external-memory-format-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Source format" data-i18n-aria="memory.externalImportFormat">
+                                    <button type="button" class="tutorial-cascader-trigger external-memory-format-trigger nk-select" aria-haspopup="listbox" aria-expanded="false" aria-label="Source format" data-i18n-aria="memory.externalImportFormat">
                                         <span class="external-memory-format-value">Auto detect</span>
-                                        <span class="tutorial-cascader-arrow" aria-hidden="true"></span>
+                                        <span class="nk-select__arrow" aria-hidden="true"></span>
                                     </button>
                                     <div class="tutorial-cascader-popup external-memory-format-popup" hidden>
                                         <div class="tutorial-cascader-column external-memory-format-options" role="listbox" aria-label="Source format" data-i18n-aria="memory.externalImportFormat">
@@ -311,11 +333,11 @@
                             </div>
                             <div id="external-memory-target" class="external-memory-selection"></div>
                             <input id="external-memory-files" type="file" accept=".md,.zip,text/markdown,application/zip" multiple hidden>
-                            <button type="button" class="storage-location-open-btn" id="external-memory-pick-btn">
+                            <button type="button" class="nk-btn nk-btn--secondary nk-btn--block" id="external-memory-pick-btn">
                                 <span data-i18n="memory.externalImportPick">Choose Markdown or ZIP</span>
                             </button>
                             <div id="external-memory-selection" class="external-memory-selection" data-i18n="memory.externalImportNoSelection">No files selected</div>
-                            <button type="button" class="storage-location-manage-btn" id="external-memory-import-btn" disabled>
+                            <button type="button" class="nk-btn nk-btn--primary nk-btn--block" id="external-memory-import-btn" disabled>
                                 <span data-i18n="memory.externalImportAction">Import into selected character</span>
                             </button>
                             <div id="external-memory-import-status" class="external-memory-import-status" role="status" aria-live="polite"></div>
@@ -326,8 +348,8 @@
                 <section id="memory-visit-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-visit-panel-title" tabindex="-1" hidden>
                     <div class="memory-aux-panel-header">
                         <h3 id="memory-visit-panel-title" data-i18n="memory.visit.panelTitle">串门记忆</h3>
-                        <button type="button" class="memory-aux-panel-close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
-                            <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
+                        <button type="button" class="memory-aux-panel-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
+                            <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
                         </button>
                     </div>
                     <div class="memory-aux-panel-body memory-visit-body">
@@ -396,15 +418,14 @@
                 <section id="memory-settings-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-settings-panel-title" tabindex="-1" hidden>
                     <div class="memory-aux-panel-header">
                         <h3 id="memory-settings-panel-title" data-i18n="memory.settingsDialogTitle">记忆设置</h3>
-                        <button type="button" class="memory-aux-panel-close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
-                            <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
+                        <button type="button" class="memory-aux-panel-close nk-winbtn nk-winbtn--close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
+                            <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
                         </button>
                     </div>
                     <div class="memory-aux-panel-body">
                         <p id="memory-settings-scope" class="memory-settings-scope" data-i18n="memory.settingsScopeAllCharacters">这些设置适用于所有角色。</p>
                         <div class="memory-settings-toggle-group">
                             <div class="review-toggle">
-                                <input type="checkbox" id="review-toggle-checkbox" disabled aria-describedby="review-toggle-status">
                                 <div class="review-toggle-control">
                                     <div class="review-toggle-heading">
                                         <label for="review-toggle-checkbox" class="review-toggle-title" data-i18n="memory.autoReview">自动记忆整理</label>
@@ -413,22 +434,21 @@
                                         </button>
                                         <span id="review-setting-tooltip" class="memory-setting-tooltip" role="tooltip" data-i18n="memory.autoReviewNote">开启后系统将自动整理和优化记忆内容，提高对话质量</span>
                                     </div>
-                                    <label for="review-toggle-checkbox" class="auto-review-toggle-btn" aria-hidden="true">
-                                        <span class="auto-review-toggle-icon"></span>
-                                        <span class="auto-review-toggle-text" id="review-toggle-text" data-i18n="common.loading">加载中...</span>
+                                    <label for="review-toggle-checkbox" class="auto-review-toggle-btn">
+                                        <input type="checkbox" class="nk-switch" id="review-toggle-checkbox" disabled aria-describedby="review-toggle-status">
+                                        <span class="auto-review-toggle-text" aria-hidden="true" id="review-toggle-text" data-i18n="common.loading">加载中...</span>
                                     </label>
                                     <div class="memory-setting-feedback">
                                         <span id="review-toggle-status" role="status" data-i18n="common.loading">加载中...</span>
-                                        <button type="button" id="review-toggle-retry" class="storage-location-open-btn" data-i18n="common.retry" hidden>重试</button>
+                                        <button type="button" id="review-toggle-retry" class="nk-btn nk-btn--secondary nk-btn--sm" data-i18n="common.retry" hidden>重试</button>
                                         <div id="review-toggle-repair" class="memory-toggle-repair" role="group" aria-labelledby="review-toggle-status" hidden>
-                                            <button type="button" class="storage-location-open-btn" data-enabled="true" data-i18n="memory.repairEnable">设为开启</button>
-                                            <button type="button" class="storage-location-open-btn" data-enabled="false" data-i18n="memory.repairDisable">设为关闭</button>
+                                            <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-enabled="true" data-i18n="memory.repairEnable">设为开启</button>
+                                            <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-enabled="false" data-i18n="memory.repairDisable">设为关闭</button>
                                         </div>
                                     </div>
                                 </div>
                             </div>
                             <div class="review-toggle">
-                                <input type="checkbox" id="strong-memory-toggle-checkbox" disabled aria-describedby="strong-memory-toggle-status">
                                 <div class="review-toggle-control">
                                     <div class="review-toggle-heading">
                                         <label for="strong-memory-toggle-checkbox" class="review-toggle-title" data-i18n="memory.strongMemory">强力记忆模式</label>
@@ -437,22 +457,21 @@
                                         </button>
                                         <span id="strong-memory-setting-tooltip" class="memory-setting-tooltip" role="tooltip" data-i18n="memory.strongMemoryNote">开启时启用深度记忆固化（口头反馈、自动反驳检测、多通道证据累加），关闭后约可节省 40% 模型调用</span>
                                     </div>
-                                    <label for="strong-memory-toggle-checkbox" class="auto-review-toggle-btn" aria-hidden="true">
-                                        <span class="auto-review-toggle-icon"></span>
-                                        <span class="auto-review-toggle-text" id="strong-memory-toggle-text" data-i18n="common.loading">加载中...</span>
+                                    <label for="strong-memory-toggle-checkbox" class="auto-review-toggle-btn">
+                                        <input type="checkbox" class="nk-switch" id="strong-memory-toggle-checkbox" disabled aria-describedby="strong-memory-toggle-status">
+                                        <span class="auto-review-toggle-text" aria-hidden="true" id="strong-memory-toggle-text" data-i18n="common.loading">加载中...</span>
                                     </label>
                                     <div class="memory-setting-feedback">
                                         <span id="strong-memory-toggle-status" role="status" data-i18n="common.loading">加载中...</span>
-                                        <button type="button" id="strong-memory-toggle-retry" class="storage-location-open-btn" data-i18n="common.retry" hidden>重试</button>
+                                        <button type="button" id="strong-memory-toggle-retry" class="nk-btn nk-btn--secondary nk-btn--sm" data-i18n="common.retry" hidden>重试</button>
                                         <div id="strong-memory-toggle-repair" class="memory-toggle-repair" role="group" aria-labelledby="strong-memory-toggle-status" hidden>
-                                            <button type="button" class="storage-location-open-btn" data-enabled="true" data-i18n="memory.repairEnable">设为开启</button>
-                                            <button type="button" class="storage-location-open-btn" data-enabled="false" data-i18n="memory.repairDisable">设为关闭</button>
+                                            <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-enabled="true" data-i18n="memory.repairEnable">设为开启</button>
+                                            <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-enabled="false" data-i18n="memory.repairDisable">设为关闭</button>
                                         </div>
                                     </div>
                                 </div>
                             </div>
                             <div class="review-toggle">
-                                <input type="checkbox" id="advanced-diagnostics-toggle-checkbox">
                                 <div class="review-toggle-control">
                                     <div class="review-toggle-heading">
                                         <label for="advanced-diagnostics-toggle-checkbox" class="review-toggle-title" data-i18n="memory.advancedDiagnostics">高级记忆诊断</label>
@@ -461,9 +480,9 @@
                                         </button>
                                         <span id="advanced-diagnostics-tooltip" class="memory-setting-tooltip" role="tooltip" data-i18n="memory.advancedDiagnosticsNote">面向进阶用户与开发者：在纠错页默认展开多维度记忆健康评分、向量覆盖率与 30 天记忆漏斗诊断。</span>
                                     </div>
-                                    <label for="advanced-diagnostics-toggle-checkbox" class="auto-review-toggle-btn" aria-hidden="true">
-                                        <span class="auto-review-toggle-icon"></span>
-                                        <span class="auto-review-toggle-text" id="advanced-diagnostics-toggle-text" data-i18n="memory.disabled">已关闭</span>
+                                    <label for="advanced-diagnostics-toggle-checkbox" class="auto-review-toggle-btn">
+                                        <input type="checkbox" class="nk-switch" id="advanced-diagnostics-toggle-checkbox">
+                                        <span class="auto-review-toggle-text" aria-hidden="true" id="advanced-diagnostics-toggle-text" data-i18n="memory.disabled">已关闭</span>
                                     </label>
                                 </div>
                             </div>
@@ -476,10 +495,10 @@
                                 <span class="storage-location-mini-value" id="storage-current-root">加载中...</span>
                             </div>
                             <div class="storage-location-mini-status" id="storage-location-status"></div>
-                            <button type="button" class="storage-location-manage-btn" id="storage-location-manage-btn" disabled>
+                            <button type="button" class="nk-btn nk-btn--secondary nk-btn--block" id="storage-location-manage-btn" disabled>
                                 <span data-i18n="memory.changeStorageLocation">更改存储位置</span>
                             </button>
-                            <button type="button" class="storage-location-open-btn" id="storage-location-open-btn" disabled>
+                            <button type="button" class="nk-btn nk-btn--secondary nk-btn--block" id="storage-location-open-btn" disabled>
                                 <span data-i18n="memory.openCurrentStorageRoot">打开当前目录</span>
                             </button>
                         </div>
@@ -487,29 +506,14 @@
                     </div>
                 </section>
                 <div class="editor">
-                    <div class="memory-editor-header">
-                        <div class="memory-editor-context">
-                            <div class="editor-title" id="memory-editor-active-title" data-i18n="memory.title">记忆浏览</div>
-                            <div class="memory-view-tabs" id="memory-view-tabs" role="tablist" aria-label="记忆视图切换" data-i18n-aria="memory.viewTabsAria">
-                                <button type="button" class="memory-view-tab" role="tab" id="memory-tab-imprint" data-memory-tab="imprint" aria-controls="memory-panel-imprint" aria-selected="true">
-                                    <span data-i18n="memory.tabImprint">我们的印记</span>
-                                </button>
-                                <button type="button" class="memory-view-tab" role="tab" id="memory-tab-profile" data-memory-tab="profile" aria-controls="memory-panel-profile" aria-selected="false">
-                                    <span data-i18n="memory.tabProfile">TA 眼中的你</span>
-                                    <span id="memory-profile-tab-badge" class="memory-tab-badge" hidden></span>
-                                </button>
-                                <button type="button" class="memory-view-tab" role="tab" id="memory-tab-recent" data-memory-tab="recent" aria-controls="memory-panel-recent" aria-selected="false">
-                                    <span data-i18n="memory.tabRecent">近期对话</span>
-                                </button>
-                                <button type="button" class="memory-view-tab" role="tab" id="memory-tab-history" data-memory-tab="history" aria-controls="memory-panel-history" aria-selected="false">
-                                    <span data-i18n="memory.tabHistory">历史对话</span>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
+                    <!-- 别的脚本会往这里写当前角色名；名字现在在页头下面那一条的左端，这一处不显示 -->
+                    <div class="editor-title" id="memory-editor-active-title" data-i18n="memory.title" hidden>记忆浏览</div>
                     <div id="memory-panel-imprint" class="memory-tab-panel" role="tabpanel" aria-labelledby="memory-tab-imprint"></div>
                     <div id="memory-panel-profile" class="memory-tab-panel" role="tabpanel" aria-labelledby="memory-tab-profile" hidden></div>
                     <div id="memory-panel-recent" class="memory-tab-panel memory-panel-recent-shell" role="tabpanel" aria-labelledby="memory-tab-recent" hidden>
+                        <div class="memory-recent-hints">
+                            <p data-i18n="memory.tip1">刚结束的对话要稍等片刻才会载入，在角色列表里再选一次 TA 就能刷新</p>
+                        </div>
                         <div id="memory-recent-toast-slot"></div>
                         <div id="memory-chat-edit"></div>
                         <div class="editor-actions" id="save-row" style="display:none;">
@@ -522,70 +526,74 @@
                                     <span class="memory-unsaved-dot" aria-hidden="true"></span>
                                     <span data-i18n="memory.unsavedChanges">未保存</span>
                                 </span>
-                                <button class="clear-btn" id="clear-memory-btn" data-i18n="memory.clear">
+                                <button class="clear-btn nk-btn nk-btn--danger" id="clear-memory-btn" data-i18n="memory.clear">
                                     <span>清空</span>
                                 </button>
-                                <button class="save-btn" id="save-memory-btn" data-i18n="memory.save">
+                                <button class="save-btn nk-btn nk-btn--primary" id="save-memory-btn" data-i18n="memory.save">
                                     <span>保存</span>
                                 </button>
                             </div>
                         </div>
                     </div>
                     <div id="memory-panel-history" class="memory-tab-panel memory-panel-history-shell" role="tabpanel" aria-labelledby="memory-tab-history" hidden></div>
-                    <aside id="memory-side" class="memory-side" aria-label="记忆管理" data-i18n-aria="memory.toolsTitle">
-                        <div class="memory-side-rail">
-                            <button type="button" id="memory-side-toggle" class="memory-side-button memory-side-toggle" aria-controls="memory-side-panel" aria-expanded="false" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"></path></svg></button>
-                            <button type="button" id="memory-vault-trigger" class="memory-side-button" aria-controls="memory-side-panel" aria-expanded="false" title="记忆保险箱" aria-label="记忆保险箱" data-i18n-title="memory.vaultPanelTitle" data-i18n-aria="memory.vaultPanelTitle" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3.5" width="18" height="16" rx="2.5"></rect><circle cx="12" cy="11.5" r="3.5"></circle><path d="M12 8V6.5M12 16.5V15M8.5 11.5H7M17 11.5h-1.5M7 19.5V21.5M17 19.5V21.5"></path></svg></button>
-                            <button type="button" id="memory-character-card-trigger" class="memory-side-button" aria-controls="memory-side-panel" aria-expanded="false" title="角色初始设定" aria-label="角色初始设定" data-i18n-title="memory.badgeCardProtected" data-i18n-aria="memory.badgeCardProtected" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"></rect><circle cx="9" cy="10.5" r="2"></circle><path d="M6 15.6c.5-1.5 1.6-2.2 3-2.2s2.5.7 3 2.2M14.8 10h3.2M14.8 13.8h3.2"></path></svg></button>
-                            <button type="button" id="memory-visit-trigger" class="memory-side-button" data-memory-panel-trigger="visit" aria-controls="memory-visit-panel" aria-expanded="false" title="串门记忆" aria-label="串门记忆" data-i18n-title="memory.visit.trigger" data-i18n-aria="memory.visit.trigger" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.2L12 4l8.5 7.2M5.5 9.8V20h13V9.8M10 20v-5.5h4V20"></path></svg></button>
-                            <button type="button" id="memory-import-trigger" class="memory-side-button" data-memory-panel-trigger="import" aria-controls="memory-import-panel" aria-expanded="false" title="导入记忆" aria-label="导入记忆" data-i18n-title="memory.openExternalImport" data-i18n-aria="memory.openExternalImport" disabled><svg class="memory-side-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5V15M8 10.5l4 4 4-4M12 14.5V4"></path></svg></button>
-                        </div>
-                        <section id="memory-side-panel" class="memory-side-panel" aria-labelledby="memory-side-title" tabindex="-1" hidden>
-                            <h3 id="memory-side-title" class="memory-side-title"></h3>
-                            <div class="memory-side-body">
-                                <div id="memory-side-toast-slot"></div>
-                                <div id="memory-vault-content"></div>
-                                <div id="memory-character-card-content"></div>
-                            </div>
-                        </section>
-                    </aside>
                 </div>
+                <!-- 边窗（记忆保险箱、角色初始设定）：从「记忆管理」里对应的那一行打开，浮在页面右侧 -->
+                <aside id="memory-side" class="memory-side" aria-label="记忆管理" data-i18n-aria="memory.toolsTitle">
+                    <section id="memory-side-panel" class="memory-side-panel" aria-labelledby="memory-side-title" tabindex="-1" hidden>
+                        <div class="memory-side-header">
+                            <h3 id="memory-side-title" class="memory-side-title"></h3>
+                            <button type="button" id="memory-side-toggle" class="memory-aux-panel-close memory-side-toggle nk-winbtn nk-winbtn--close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
+                                <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+                            </button>
+                        </div>
+                        <div class="memory-side-body">
+                            <div id="memory-side-toast-slot"></div>
+                            <div id="memory-vault-content"></div>
+                            <div id="memory-character-card-content"></div>
+                        </div>
+                    </section>
+                </aside>
             </div>
         </div>
     </div>
-    <div class="storage-location-modal-backdrop" id="storage-location-modal" hidden>
-        <div class="storage-location-modal-card" role="dialog" aria-modal="true" aria-labelledby="storage-location-modal-title">
-            <div class="storage-location-modal-head">
-                <h3 id="storage-location-modal-title" data-i18n="memory.storageManagementTitle">更改存储位置</h3>
-                <button type="button" class="storage-location-modal-close" id="storage-location-modal-close" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭">×</button>
+    <!-- 更改存储位置：遮罩、壳、标题、输入框都是样式库共用弹窗的类（.nk-scrim、.modal-*），按钮是 .nk-btn -->
+    <div class="storage-location-modal-backdrop nk-scrim" id="storage-location-modal" hidden>
+        <div class="storage-location-modal-card modal-dialog" role="dialog" aria-modal="true" aria-labelledby="storage-location-modal-title">
+            <div class="storage-location-modal-head modal-header">
+                <h3 id="storage-location-modal-title" class="modal-title" data-i18n="memory.storageManagementTitle">更改存储位置</h3>
+                <button type="button" class="nk-winbtn nk-winbtn--close" id="storage-location-modal-close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭">
+                    <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+                </button>
             </div>
-            <div class="storage-location-modal-body">
+            <div class="storage-location-modal-body modal-body">
                 <div class="storage-location-modal-field">
                     <span class="storage-location-modal-label" data-i18n="memory.storageCurrentRoot">当前数据位置</span>
                     <span class="storage-location-modal-value" id="storage-modal-current-root">-</span>
                 </div>
-                <label class="storage-location-modal-field" for="storage-target-root-input">
-                    <span class="storage-location-modal-label" data-i18n="memory.storageTargetRoot">目标位置</span>
-                    <input type="text" id="storage-target-root-input" class="storage-location-target-input" data-i18n-placeholder="memory.storageTargetPlaceholder" placeholder="选择或输入新的数据位置">
-                </label>
-                <div class="storage-location-modal-actions">
-                    <button type="button" class="storage-location-open-btn" id="storage-location-pick-btn">
-                        <span data-i18n="memory.storagePickTarget">选择位置</span>
-                    </button>
-                    <button type="button" class="storage-location-restart-btn" id="storage-location-restart-btn">
-                        <span data-i18n="memory.storageConfirmRestart">确认并重启</span>
-                    </button>
+                <div class="storage-location-modal-field">
+                    <label class="storage-location-modal-label" for="storage-target-root-input" data-i18n="memory.storageTargetRoot">目标位置</label>
+                    <div class="storage-location-modal-pick">
+                        <input type="text" id="storage-target-root-input" class="storage-location-target-input modal-input" data-i18n-placeholder="memory.storageTargetPlaceholder" placeholder="选择或输入新的数据位置">
+                        <button type="button" class="nk-btn nk-btn--secondary" id="storage-location-pick-btn">
+                            <span data-i18n="memory.storagePickTarget">选择位置</span>
+                        </button>
+                    </div>
                 </div>
                 <div class="storage-location-preflight-result" id="storage-location-preflight-result"></div>
             </div>
+            <div class="storage-location-modal-actions modal-footer">
+                <button type="button" class="nk-btn nk-btn--primary" id="storage-location-restart-btn">
+                    <span data-i18n="memory.storageConfirmRestart">确认并重启</span>
+                </button>
+            </div>
         </div>
     </div>
-    <div id="memory-lineage-backdrop" class="memory-lineage-backdrop" hidden></div>
+    <div id="memory-lineage-backdrop" class="memory-lineage-backdrop nk-scrim" hidden></div>
     <aside id="memory-lineage-drawer" class="memory-lineage-drawer" role="dialog" aria-modal="true" aria-labelledby="memory-lineage-drawer-title" tabindex="-1" hidden>
         <div class="memory-lineage-drawer-header">
             <h3 id="memory-lineage-drawer-title" data-i18n="memory.lineageDrawerTitle">为什么 TA 会这么记？</h3>
-            <button type="button" id="memory-lineage-drawer-close" class="memory-aux-panel-close" data-i18n-aria="memory.closePanel" aria-label="关闭面板">
-                <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
+            <button type="button" id="memory-lineage-drawer-close" class="memory-aux-panel-close nk-winbtn nk-winbtn--close" data-i18n-aria="memory.closePanel" aria-label="关闭面板">
+                <svg class="nk-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
             </button>
         </div>
         <div id="memory-lineage-drawer-body" class="memory-lineage-drawer-body"></div>
