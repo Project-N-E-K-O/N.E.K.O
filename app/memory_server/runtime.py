@@ -294,7 +294,11 @@ async def character_publication_guard(request: Request, call_next):
     context_token = _begin_character_request(lanlan_name)
     if context_token is None:
         return JSONResponse(
-            {"status": "cancelled", "message": "character release in progress"},
+            {
+                "status": "cancelled",
+                "error_code": "character_publication_fenced",
+                "message": "character release in progress",
+            },
             status_code=409,
         )
     try:

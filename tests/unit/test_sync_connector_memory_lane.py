@@ -253,7 +253,7 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["process", "renew", "settle"])
 @pytest.mark.parametrize("queued", [False, True], ids=["first", "queued"])
-@pytest.mark.parametrize("outcome", ["fence", "after_append", "late_409", "read_timeout"])
+@pytest.mark.parametrize("outcome", ["fence", "publication", "after_append", "late_409", "read_timeout"])
 async def test_settlement_maintenance_retries_only_before_admission(
     tmp_path, monkeypatch, connector, endpoint, queued, outcome,
 ):
@@ -266,6 +266,9 @@ async def test_settlement_maintenance_retries_only_before_admission(
 
     mode = fence.ROOT_MODE_MAINTENANCE_READONLY if outcome == "fence" else fence.ROOT_MODE_NORMAL
     monkeypatch.setattr(fence, "get_root_mode", lambda _: mode)
+    held = {"Lan"} if outcome == "publication" else set()
+    monkeypatch.setattr(memory_server.review, "_publication_held_derived_task_names", held)
+    refused = outcome in {"fence", "publication"}
     requests, replies = [], []
 
     async def before(request):
@@ -299,21 +302,25 @@ async def test_settlement_maintenance_retries_only_before_admission(
         if queued:
             await _flush_memory(queue)
         await _until(lambda: bool(replies), timeout=3)
-        if outcome == "fence":
+        if refused:
             assert len(_read_recent(manager, "Lan")) == original
             runtime.time_manager.astore_conversation_strict.assert_not_awaited()
             memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
         language, mode = "en", fence.ROOT_MODE_NORMAL
+        held.clear()
         await _flush_memory(queue)
         await _flush_memory(queue)
 
-        assert len(replies) == (2 if outcome == "fence" else 1)
+        assert len(replies) == (2 if refused else 1)
         assert requests == [requests[0]] * (len(replies) + int(queued))
         path, payload = requests[0]
         assert path == f"/{endpoint}/Lan"
         assert payload["language"] == "ja" and payload["summary_in_background"] is True
         assert payload.get("boundary_id") == (None if endpoint == "process" else "old")
-        assert replies[0][0] == (409 if outcome == "late_409" else 200)
+        assert replies[0][0] == (409 if outcome in {"publication", "late_409"} else 200)
+        if outcome == "publication":
+            assert replies[0][1]["status"] == "cancelled"
+            assert replies[0][1]["error_code"] == "character_publication_fenced"
         if outcome == "fence":
             assert replies[0][1]["error_code"] == "recent_write_fenced"
         if outcome == "after_append":
@@ -325,6 +332,62 @@ async def test_settlement_maintenance_retries_only_before_admission(
         assert len(rows) == original + int(endpoint != "settle")
         if endpoint != "process":
             assert rows[-1].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "old"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "body"), [
+    (409, b"{"),
+    (409, b"[]"),
+    (409, b'{"status":"cancelled","error_code":"recent_write_fenced"}'),
+    (503, b'{"status":"cancelled","error_code":"character_publication_fenced"}'),
+])
+async def test_other_http_errors_do_not_authorize_a_settlement_replay(monkeypatch, status, body):
+    from main_logic import cross_server
+
+    client = AsyncMock()
+    client.post.return_value = httpx.Response(status, content=body)
+    monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+    ok, _, result = await cross_server._post_memory_server("process", "Lan", [], timeout_s=10)
+    assert not ok and result == {"http_status": status}
+
+
+@pytest.mark.asyncio
+async def test_retired_connector_does_not_pass_fenced_settlements_to_reused_name(tmp_path, monkeypatch, connector):
+    from app import memory_server
+    from main_logic import cross_server
+    from tests.unit.test_settle_summary_preemption import _read_recent
+    from utils.cloudsave_runtime import fence
+
+    held = {"Lan"}
+    monkeypatch.setattr(memory_server.review, "_publication_held_derived_task_names", held)
+    monkeypatch.setattr(fence, "get_root_mode", lambda _: fence.ROOT_MODE_NORMAL)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    attempts = []
+
+    async def capture(response):
+        body = json.loads(response.request.content)
+        attempts.append((response.status_code, _texts(json.loads(body["input_history"]))))
+
+    async with _memory_routes(tmp_path, monkeypatch, response=[capture]) as manager:
+        original = len(_read_recent(manager, "Lan"))
+        queue = asyncio.Queue()
+        task = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"bullet": False}))
+        try:
+            queue.put_nowait(_user("retired"))
+            queue.put_nowait({"type": "system", "data": "session end"})
+            await _until(lambda: bool(attempts), timeout=3)
+        finally:
+            # Rename/delete stops the old connector while publication is still held.
+            task.cancel()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
+        assert attempts == [(409, ["retired"])] * 2
+        held.clear()
+        replacement, _ = connector(cross_server._post_memory_server)
+        replacement.put_nowait(_user("replacement"))
+        replacement.put_nowait({"type": "system", "data": "session end"})
+        await _flush_memory(replacement)
+        assert attempts[2:] == [(200, ["replacement"])]
+        assert len(_read_recent(manager, "Lan")) == original + 1
 
 
 @pytest.mark.asyncio
