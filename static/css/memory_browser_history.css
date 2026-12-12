@@ -234,6 +234,8 @@
     font-size: var(--memory-font-caption);
     letter-spacing: 0;
     color: var(--memory-text-tertiary);
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .chat-archive-text {
@@ -244,6 +246,8 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     text-align: left;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .chat-archive-text mark {
@@ -296,6 +300,8 @@
     border: 1px solid var(--memory-clear-border);
     color: var(--memory-danger);
     font-size: var(--memory-font-control);
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .chat-archive-footer {

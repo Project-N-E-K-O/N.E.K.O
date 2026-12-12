@@ -863,6 +863,7 @@ async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path:
         def __init__(self) -> None:
             self._permissions = gate
             self._space = None
+            self._confirm_plugins = None
             self._sessions: dict[str, Any] = {"c-risk": SimpleNamespace(runtime_name=RUNTIME_BUILTIN)}
 
         def _at_work_in(self, sid: str) -> str:

@@ -68,7 +68,9 @@ def default_dsh_runtime_factory(on_event: Callable[[dict[str, Any]], None], host
     """Return the dsh runtime of an installation."""
     from nekopower.dsh import DshRuntime
 
-    return DshRuntime(on_event, host, launch=installation.launch)
+    return DshRuntime(
+        on_event, host, launch=installation.launch, plugin_command=installation.plugin_manager.serve_command
+    )
 
 
 class Runtimes:
@@ -216,7 +218,11 @@ class Runtimes:
     # -- shutting down ----------------------------------------------------
 
     async def retire_dsh(
-        self, in_use: Callable[[], bool], then: Callable[[], Awaitable[Any]] | None = None
+        self,
+        in_use: Callable[[], bool],
+        then: Callable[[], Awaitable[Any]] | None = None,
+        *,
+        clear: Callable[[], Awaitable[Any]] | None = None,
     ) -> bool:
         """End the dsh runtime and its process unless ``in_use()`` says a session is in it; returns whether it is ended.
 
@@ -226,9 +232,15 @@ class Runtimes:
         is awaited once dsh is ended, before any commission may start it
         again: removing or installing its program. The next commission for
         dsh creates the runtime anew.
+
+        ``clear`` is for ending it whoever is in it: awaited in place of
+        asking ``in_use``, when no commission can be given dsh any more, it
+        stops what is at work there. Sessions still in it are closed with it.
         """
         async with self._dsh_lock:
-            if in_use():
+            if clear is not None:
+                await clear()
+            elif in_use():
                 return False
             runtime = self._runtimes.pop(RUNTIME_DSH, None)
             if runtime is not None:

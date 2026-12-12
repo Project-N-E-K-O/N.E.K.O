@@ -8,7 +8,7 @@
 
 猫形态资源选择属于表现层配置，不改变本规则定义的 Cat Mind 评分和动作语义。NEKO-PC 的 `catResourceGroup` 只允许 `dev_neko`（开发猫，默认）和 `yui_neko`（YUI）；正式资源包中的外观与声音必须使用同一组。当前切换通过重载 Pet 页面重新建立静态 URL 注册，因此按低频设置变更处理，Cat Mind 运行态会按冷启动重新建立，不宣称跨重载保留 observation、cooldown、动作结果或 return episode，也不能伪造旧状态。资源画布比例与透明边属于渲染资产事实，涉及接触点、窗口边缘和可见体量的校准仍需结合正式资源和实机画面验证。
 
-资源注册表的 `stateAppearances` 集中登记平常（`normal`）、喜（`happy`）、怒（`angry`）、哀（`sad`）、累（`tired`）。新增状态时在这张表中登记一项，按 `cat1`、`cat2`、`cat3` 分别填写 `idle`（默认形象）或 `hover`（悬停形象）的资源槽位。每项独立覆盖，未配置或当前资源组缺少该槽位时，由 `resolveStateAppearanceUrl` 调用原有平常选择逻辑。默认状态为 `normal`，五个档案的六个槽位目前均为空，姿态查询、状态触发和切换均未接入实际播放链。
+资源注册表的 `stateAppearances` 集中登记平常（`normal`）、喜（`happy`）、怒（`angry`）、哀（`sad`）、累（`tired`）。新增状态时在这张表中登记一项，按 `cat1`、`cat2`、`cat3` 分别填写 `idle`（默认形象）或 `hover`（悬停形象）的资源槽位。每项独立覆盖，未配置或当前资源组缺少该槽位时，由 `resolveStateAppearanceUrl` 调用原有平常选择逻辑。默认状态为 `normal`，五个档案的六个槽位目前均为空。CAT1 待机图的选择已经经过 `resolveStateAppearanceUrl`：只有 3.3 的骚扰哈气会把当前状态设为 `angry`，从哈气 runner 开始持续到结束后 `6s`（正常播完或被拖拽打断时保留这段尾巴；return、tier 变化等其他取消立即结束），尾巴到期时仍显示 `angry` 待机图的猫图同步回平常待机图。`angry` 槽位为空时，这段时间显示的仍是平常形象；以后只需在本表填 `angry.cat1.idle`。悬停图暂不经过状态槽：尾巴到期时只同步待机图，悬停图接入需另行补同步。其余状态尚未接入触发。
 
 五维在代码内部保存为 `0–1`，本文统一换算为 `0–100`。所有加减值均经过 `0–100` 截断。动作公式中的变量也使用 `0–100` 显示值。
 
@@ -92,7 +92,7 @@ stimulation_need *= 0.82   # 满足 18%
 
 普通 hover、本地文字、拖拽和 rapid drag 都只修改五维，不直接指定 social、eat、move 或 play，也不创建 interaction level。hover 很容易因指针经过而频繁触发，所以只作为低权重背景证据；本地文字是一条明确但不读取内容的互动事实；完整拖拽和 rapid 还提供更明确的活动反馈与物理负荷。合并式和 2.3 的 overflow 泄漏共同形成“真实高频输入越多、短时回应越明显，但不会随输入数量线性爆发”的连续曲线。
 
-`nekoCatMind.getState().recentCatInteractionTimes` 返回本次猫形态中最近三次有效互动的毫秒时间戳，按时间从旧到新排列。悬停按既有 `1.5s` 窗口合并，一次实际拖动按终态记一次，有真实位移的取消也计入。本地猫聊天、戳气泡和符合玩球意图条件的递球同样计入。普通页面活动、窗口事件和自主动作不计入；退出猫形态时清空。这个属性供读取近期互动使用，现有评分、冷却和伤心计时不读取它。
+`nekoCatMind.getState().recentCatInteractionTimes` 返回本次猫形态中最近三次有效互动的毫秒时间戳，按时间从旧到新排列。悬停按既有 `1.5s` 窗口合并，一次实际拖动按终态记一次，有真实位移的取消也计入。本地猫聊天、戳气泡和符合玩球意图条件的递球同样计入。普通页面活动、窗口事件、自主动作和 3.3 的 CAT1 右键戳（`cat1_body_poke`）不计入；退出猫形态时清空。这个属性供读取近期互动使用，现有评分、冷却和伤心计时不读取它。
 
 ### 3.2 真实物理活动
 
@@ -151,6 +151,26 @@ CAT2/CAT3 猫本体右键不进入上述 CAT1 随机池，而是直接请求原�
 
 CAT2/CAT3 复用同一随机入口时钟、硬门与唯一动作槽，分别以 `cat2_idle_random`、`cat3_idle_random` 作为形态限定的组动作；并不复用 CAT1 的成员池。每个合格自主 tick 也以 `20%` 争夺动作槽；CAT2 硬 cooldown 为 `1m`，CAT3 为 `5m`，都只从严格 `started` 起算。CAT2 组抽 `turn_1 80% / back1_1 20%`，CAT3 组抽 `turn_2 80% / back1_1 10% / back1_2 10%`，只抽一次并保持到终态。随机未命中时，原 `cat2_nap_feedback` 和 `cat3_sleep_feedback` 继续按各自五维评分、软 cooldown 与音频门禁运行；视觉组不要求音频开启，也不领取睡眠反馈的五维或 return episode。turn 完成恢复原形态，back 完成并成功调用既有视觉降级入口才回 CAT1，这次降级使用单独来源 `cat-sleep-wake-demotion`（#3986）：聊天窗不把它当作用户回来，因 idle dock 自动收起的聊天窗解除贴靠后仍保持收起、不自动展开（网页端与 Electron 两条路径一致），恢复展开留给之后真正的回归；取消和中断只关闭生命周期。
 
+`cat1_harass_hiss` 是 CAT1 被反复骚扰后的确定性哈气动作，与 `cat1_inactive_sad` 一样不进入五维评分、随机库或意图，但占用同一个动作槽。它读取一个只在 CAT1 累计的短时骚扰量（不是五维的第六维，也不改五维）：
+
+| 输入 | 骚扰量 | 去重 |
+|---|---:|---|
+| 一次有真实位移的完整拖拽（`drag_end`） | +1.0 | 沿用 3.1 的手势/`activityId` 去重，一段手势只记一次 |
+| 有真实位移的拖拽取消（`drag_cancelled`） | +0.5 | 同上 |
+| 本手势首次 `rapid_drag` | 再 +1.5（一次甩动合计 2.5） | 同一手势只记一次 |
+| CAT1 猫本体右键（`cat1_body_poke`） | +1.0 | 每次按下一次；气泡、呼吸球和非右键不算 |
+| hover、本地文字、戳气泡、全局页面活动 | 0 | — |
+
+```text
+level(t) = min(10, level(t0) × 0.5^((t - t0) / 20s) + weight)
+```
+
+阈值为 `5`，半衰期 `20s`，上限 `10`。单次右键（1）、单次拖拽（1）、单次甩动（2.5）都不会触发；按 1 秒一次连续拖拽，第 6 次才越过阈值（前 5 次衰减后约 4.67），间隔 1.5 秒的两次甩动约 4.87 也不够，第 3 次甩动才够；右键约每 0.4 秒一次需要 6 下。停手 1 分钟后骚扰量只剩八分之一，之前的累计基本作废。这些数值的意图是：正常挪位置、偶尔逗一下猫完全碰不到，只有短时间里连续、高强度地拖、甩或戳才会哈气。
+
+每轮判断在硬闸门之后、自主节奏 burst guard 之前先检查哈气：tier 为 CAT1、骚扰量达到 `5`、`90s` 硬 cooldown 已过，再经 provider 只读预检（与 `cat1_inactive_sad` 相同的 CAT1 按钮门禁，并要求 `action.cat1.hiss` 外观和 `cat1.hiss` 声音资源都可用），全部通过才发 request；未达阈值时不做 provider 调用，也不出现在决策记录的候选里。拖拽终态本身会排入一次判断；右键戳只在把骚扰量推过阈值时才排入判断，不为普通右键制造动作机会。右键使哈气到期时，先做一次只读 provider 预检：只忽略本按钮上正在播放的视觉-only 表现（通常是前几下右键启动的抚摸等），其余检查（资源、其他按钮的动作、进食/伸懒腰/玩球、Playground 进入/落下、桌面窗口互动、边缘探头、可见性、猫图、Cat Mind 音频动作）全部照常，另外再看 Cat Mind 自己不在 provider 里的几道运行时闸门（聊天框拖动、毛线球拖动或落定、猫运行时无效）。预检通过时，本次右键不再启动 3.3 前述的右键人工验收表现，并像拖拽一样中止那段视觉-only 表现，把动作槽让给哈气；预检不通过时，右键照常走原有人工验收入口，不会被吞掉，也不中止正在播放的表现。只由右键戳或重试唤起的决策在哈气没被选中时直接结束，不为评分动作或随机组打开新机会。哈气到期但被短暂硬闸门挡住时（例如拖拽松手后约 `120ms` 的点击抑制，或其他正在播放的短表现），每 `400ms` 只重试哈气本身（被同一硬闸门挡住的重试只重新挂定时器，不写决策记录），直到启动、进入冷却或骚扰量衰减到阈值以下；hiss 自身被 provider 拒绝（资源缺失、正在行走等）时不轮询重试，等下一次触发。重试轮次不为六个评分动作或随机组打开新的动作机会：哈气没被选中时，合并进来的用户触发原样延后，右键戳本身只为哈气而来，此时直接丢弃；被忙碌动作槽延后的右键戳也只在哈气仍到期时保留，哈气一旦开始（或骚扰量衰减）就不再留在延后队列里。runner 严格 `started` 时清零骚扰量并开始 `90s` 硬 cooldown，同时按 4.5 的统一规则重置共享节奏；冷却期间骚扰量照常累计，但不会再次哈气，冷却结束后仍在持续骚扰才会再哈一次。provider 拒绝、只 accepted 或启动失败都不清零骚扰量、不写 cooldown，下次判断重试。tier 变化时骚扰量清零。
+
+哈气 runner 复用视觉-only 内核的 `hiss` profile（显式 presentation API `requestCat1Hiss()`），播一轮 `action.cat1.hiss` 外观，并在首帧播放 `cat1.hiss` 音效（音量 `0.12`，服从猫形态音频开关，关闭时不出声）。该外观槽目前登记为既有伸懒腰 GIF（`movement/cat-idle-cat4-2.gif`，单轮 `3.5s`，GIF 解析得出），与本地聊天哈气彩蛋用的是同一组素材；以后有专门的哈气素材时，只改注册表和两份外观 manifest 里的 `action.cat1.hiss`（动画 WebP 另在 `appearanceDurationsMs`、`appearanceBounds` 登记单轮时长和可见范围），不改逻辑。资源缺失时 provider 预检拒绝，猫保持原状，不报错。哈气期间的拖拽、return、tier 变化、Playground 失稳等沿用视觉-only 内核的互斥、中断和恢复；被拖拽打断按 `interrupted` 结算并照常启用 4.2 的拖拽中断恢复底部。done/cancelled/interrupted 只关闭生命周期，不改五维、不生成短时意图、不写 return episode。CAT2/CAT3 的拖拽、甩动和右键不计入骚扰量，仍按原有降级和 `scared` 入口处理。
+
 `cat1_inactive_sad` 是独立的确定性 CAT1 时序动作，不进入五维评分、随机库或 cooldown。自动离开进入 CAT1 时，它沿用全局标准 inactivity 的原始 `lastInteractionAt`，所以通常在全局无交互第 13 分钟获得资格，而不是从第 10 分钟 CAT1 出现后再等 13 分钟；它先于 `cat1_idle_random` 检查并占用同一动作槽。只有 runner 严格确认 `started` 才把本轮 inactivity episode 标为已触发；provider 拒绝、仅 accepted 或启动失败均在下一自主 tick 重试。CAT1 存续期间的标准全局 pointer/key/touch/wheel、消息/语音活动，以及既有猫交互 observation，只重置该动作的计时锚点和已触发标记，不改视觉 tier 的 15/18 分钟时钟；再次持续 13 分钟且届时仍为 CAT1 才可再次触发。done/cancelled/interrupted 不改五维、短时 intent 或 return episode。
 
 ### 3.4 控制与边界 observation
@@ -206,7 +226,7 @@ journey 到达聊天球后选择的局部 `25%` 玩球和独立伸懒腰都不�
 
 ### 4.2 统一评分层
 
-六个五维评分动作全部使用同一套最终分结构，不设置气泡硬间隔、不按连续次数禁用动作，也不到时间强制指定动作；三个形态各自的 `idle_random` 使用上一节单独定义的概率与硬 cooldown，`cat1_inactive_sad` 使用确定性 inactivity 门槛，它们都不进入本节分数公式。
+六个五维评分动作全部使用同一套最终分结构，不设置气泡硬间隔、不按连续次数禁用动作，也不到时间强制指定动作；三个形态各自的 `idle_random` 使用上一节单独定义的概率与硬 cooldown，`cat1_inactive_sad` 使用确定性 inactivity 门槛，`cat1_harass_hiss` 使用确定性骚扰量门槛与 `90s` 硬 cooldown，它们都不进入本节分数公式。
 
 曲线形态采用“短时激活、有界饱和、同动作习惯化后恢复”的统一思路：普通互动通过五维同时提高多个合法候选，避免事件直接指定动作；真正 started 后只建立对应动作的 cooldown 排序位，让其他已达到资格的动作优先接替，而不降低该动作的资格分或造成全局沉默。具体数值以本项目的真实 runner、30 秒 tick、provider、动作终态和场景 harness 校准为准。
 
@@ -307,7 +327,7 @@ final_score = threshold + eligibility_score
 | `cat2_nap_feedback` | 54 | 600 秒 | 1 | 0.9282 | 0.7321 | 0.4211 | 0 |
 | `cat3_sleep_feedback` | 50 | 720 秒 | 1 | 0.9282 | 0.7321 | 0.4211 | 0 |
 
-六个评分动作的软 cooldown 与三个形态视觉随机组的硬 cooldown 都只在 runner `started` 后建立，同时重置共享节奏时钟。`cat1_inactive_sad` 不建立 cooldown，只在 `started` 后写本轮 inactivity episode 的一次性标记。provider reject、accepted 后启动失败都不写 cooldown、一次性标记，也不重置节奏。
+六个评分动作的软 cooldown、三个形态视觉随机组和 `cat1_harass_hiss` 的硬 cooldown 都只在 runner `started` 后建立，同时重置共享节奏时钟。`cat1_inactive_sad` 不建立 cooldown，只在 `started` 后写本轮 inactivity episode 的一次性标记。provider reject、accepted 后启动失败都不写 cooldown、一次性标记，也不重置节奏。
 
 阈值是各动作基础公式的校准基线，不是按交互档位分支。social/eat 的基础输出区间低于移动/玩球，而且它们是在没有移动/玩球 provider 时仍可执行的两个 CAT1 动作；`36 / 40` 让正常和大量交互在能力受限时仍能提前得到回应。动作真实 started 后只建立自己的 cooldown 排序位，对应意图同时被消费；需求与节奏分不被改写。
 

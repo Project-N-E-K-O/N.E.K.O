@@ -27,8 +27,12 @@ test('keeps the initial plugin manager payload within the cold-start budget', as
   // The entry chunk is only the bootstrap: the messages, the libraries and
   // the views live in other chunks, which the route-wide budget below bounds.
   // Lowered from 760_000, a limit from when every locale shipped in the
-  // entry; measured ~35.2 KB, +8%.
-  expect(entryBody.byteLength).toBeLessThan(38_000)
+  // entry; measured ~35.2 KB (+8% -> 38_000), raised to 40_000 (~38.6 KB
+  // measured after adding the lazy /plugins/_runtime route, its consoleNav
+  // tab entry, and Vite's preload manifest entries for the lazy RuntimeScheduler
+  // and DeveloperAdvisoryList chunks; all views and 8-locale runtime-scheduler
+  // words remain lazy-loaded off the initial route).
+  expect(entryBody.byteLength).toBeLessThan(40_000)
   expect(stylesheetBody.byteLength).toBeLessThan(80_000)
 })
 

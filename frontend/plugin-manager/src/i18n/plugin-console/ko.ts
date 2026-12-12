@@ -25,7 +25,7 @@ const messages: PluginConsoleMessages = {
       undecided: '플러그인 {count}개가 권한 결정을 기다리고 있어요',
       undecidedGo: '결정하기',
     },
-    state: { running: '실행 중', off: '꺼짐', stopped: '정지됨', starting: '시작 중', waiting: '대기 중', deps: '의존성 미설치' },
+    state: { running: '실행 중', standby: '대기 (요청 시 실행)', off: '꺼짐', stopped: '정지됨', starting: '시작 중', waiting: '대기 중', deps: '의존성 미설치' },
     diagnose: '진단',
     adapter: '어댑터',
     openLabel: '{name} 상세',

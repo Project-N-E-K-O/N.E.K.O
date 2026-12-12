@@ -1202,3 +1202,36 @@ async def test_lock_release_handoff_does_not_bypass_queue_wait_seconds() -> None
     assert (await asyncio.wait_for(task1, timeout=1.0))[0]["title"] == "q1"
     assert fetch2_calls == 0
     assert state.lock_waiters == 0
+
+
+@pytest.mark.asyncio
+async def test_can_freeze_vetoes_during_active_backend_cooldown_and_allows_after_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Automatic idle freeze must be vetoed while any search backend cooldown is active."""
+    now = 100.0
+    patch_module_clock(monkeypatch, resilience, monotonic=lambda: now)
+
+    coordinator = resilience.SearchCoordinator(
+        min_interval_seconds=0.0,
+        cooldown_seconds=30.0,
+    )
+    plugin = object.__new__(web_search.WebSearchPlugin)
+    plugin._coordinators = {"duckduckgo": coordinator}
+
+    assert await web_search.WebSearchPlugin.can_freeze(plugin) == {"allow": True}
+
+    async def blocked() -> resilience.SearchResults:
+        raise web_search.SearchBlockedError("challenge", retry_after_seconds=45.0)
+
+    with pytest.raises(web_search.SearchBlockedError):
+        await coordinator.run(("duckduckgo", "neko"), blocked)
+
+    assert coordinator.active_cooldown_remaining_seconds() == pytest.approx(45.0)
+    veto = await web_search.WebSearchPlugin.can_freeze(plugin)
+    assert veto["allow"] is False
+    assert str(veto["reason"]).startswith("search_cooldown_active:")
+
+    now = 146.0
+    assert coordinator.active_cooldown_remaining_seconds() == 0.0
+    assert await web_search.WebSearchPlugin.can_freeze(plugin) == {"allow": True}

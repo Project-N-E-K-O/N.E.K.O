@@ -1552,6 +1552,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     overflow-wrap: break-word;
     line-height: 22px;
     font-size: var(--memory-font-body);
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 /* 「根部」收一个小圆角，让气泡朝说话人一侧有归属感——比做左右分栏成本低，
@@ -2159,6 +2161,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     color: var(--memory-text-tertiary);
     font-size: var(--memory-font-caption);
     line-height: 1.6;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .memory-visit-status {
@@ -2484,6 +2488,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     margin: 0;
     color: var(--memory-text);
     overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .memory-visit-details-subtitle {
@@ -2512,6 +2518,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     white-space: pre-wrap;
     color: var(--memory-text);
     line-height: 1.55;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .memory-visit-line-version,

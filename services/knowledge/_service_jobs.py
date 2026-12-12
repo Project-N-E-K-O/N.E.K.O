@@ -22,6 +22,7 @@ import contextlib
 import contextvars
 import json
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from .models import KnowledgePack, KnowledgePackError, decode_pack_bytes, pack_sha256
@@ -313,12 +314,17 @@ class _KnowledgeJobsMixin:
         # an admission that has not written one yet; taken together with the
         # set of active jobs the disk scan leaves out.
         from . import service as _svc
-        active = [job for job in self._jobs.values() if job.state in ACTIVE_JOB_STATES]
-        staged_bytes = sum(job.staged_bytes for job in active) + sum(
+        # Exports leave the registered pack in place and have no staged import
+        # bytes to replace its size in the admission budget.
+        active_imports = [
+            job for job in self._jobs.values()
+            if job.state in ACTIVE_JOB_STATES and job.kind != "pack_export"
+        ]
+        staged_bytes = sum(job.staged_bytes for job in active_imports) + sum(
             size for pack_id, size in self._admitting.items() if pack_id != pack.pack_id
         )
         installed_bytes = await self._thread(
-            self._installed_pack_bytes, pack.pack_id, _svc._job_files(active, installing=self._registry)
+            self._installed_pack_bytes, pack.pack_id, _svc._job_files(active_imports, installing=self._registry)
         )
         if installed_bytes + staged_bytes + len(canonical) > _svc.MAX_TOTAL_PACK_BYTES:
             return {"ok": False, "reason": "capacity_bytes"}
@@ -533,16 +539,17 @@ class _KnowledgeJobsMixin:
 
     @staticmethod
     def _holds_artifact(job: ImportJob) -> bool:
-        """A finished export is the only handle to its artifact (download,
-        publish, delete); it stays tracked until the user deletes it."""
-        return job.kind == "pack_export" and job.state == "active" and bool(job.result)
+        """Keep export records that own or may still recover a published ZIP."""
+        return job.kind == "pack_export" and (
+            bool(job.pending_export_id) or (job.state == "active" and bool(job.result))
+        )
 
     def _remember_job(self, job: ImportJob) -> None:
         from . import service as _svc
         self._jobs[job.job_id] = job
         # Imports and exports keep separate bounded windows from admission
         # on, so a queued export can never evict a retryable failed import.
-        # Finished exports holding an artifact are never evicted.
+        # Exports holding an artifact or a recovery checkpoint are never evicted.
         for is_export in (False, True):
             def windowed(item: ImportJob) -> bool:
                 return (item.kind == "pack_export") is is_export and not self._holds_artifact(item)
@@ -588,14 +595,40 @@ class _KnowledgeJobsMixin:
         with contextlib.suppress(ValueError):
             self._job_queue.remove(job_id)
 
+    async def _reconcile_pending_export(self, job_id: str) -> None:
+        """Recheck publication before retry or discard can replace its record."""
+        from . import service as _svc
+
+        async def reconcile() -> None:
+            job = self._jobs.get(job_id)
+            if job is None or job.kind != "pack_export" or not job.pending_export_id:
+                return
+            try:
+                result = await self._thread(self._exports.recover_published_export, job, restore_staged=True)
+                resolved = replace(job, pending_export_id="", result=result)
+                if result is not None:
+                    resolved.published = True
+                    self._finish_job(resolved, "active")
+                # Keep the live checkpoint protected until writeback succeeds.
+                await self._persist_job(resolved)
+            except OSError as exc:
+                _svc.logger.warning("[Knowledge] export recovery deferred job=%s (%s)", job_id, type(exc).__name__)
+                return
+            self._jobs[job_id] = resolved
+
+        await self._locked(reconcile)
+
     async def discard_job(self, job_id: str) -> bool:
         async def discard() -> bool:
+            job = self._jobs.get(job_id)
+            if job is not None and job.state == "failed" and job.pending_export_id:
+                await self._reconcile_pending_export(job_id)
             async with self._job_persist_lock:
                 job = self._jobs.get(job_id)
                 if job is None or job.state not in TERMINAL_JOB_STATES:
                     return False
                 if self._holds_artifact(job):
-                    # Only delete_export may remove a finished export with its ZIP.
+                    # Only delete_export may remove the record of a published ZIP.
                     return False
                 # Discarding is an explicit user deletion; the frozen retry
                 # input belongs only to this job. Delete it first so a failed
@@ -622,6 +655,7 @@ class _KnowledgeJobsMixin:
         from . import service as _svc
         def references(value):
             return (value.get("archive_sha256") == artifact_id
+                    or value.get("pending_export_id") == artifact_id
                     or isinstance(value.get("result"), dict) and value["result"].get("artifact_id") == artifact_id)
 
         if (any(record.archive_sha256 == artifact_id for record in self._registry.packs.values())
@@ -651,6 +685,15 @@ class _KnowledgeJobsMixin:
         if job is None or job.state not in {"failed", "cancelled"}:
             raise KnowledgePackError("job_not_retryable")
         if job.kind == "pack_export":
+            if job.pending_export_id:
+                await self._reconcile_pending_export(job_id)
+                job = self._jobs.get(job_id)
+                if job is None:
+                    raise KnowledgePackError("job_not_retryable")
+                if job.state == "active":
+                    return {"ok": True, **job.to_json()}
+                if job.pending_export_id:
+                    raise KnowledgePackError("operation_failed")
             record = self._registry.packs.get(job.pack_id)
             if record is None or record.pack_sha256 != job.staged_sha256:
                 raise KnowledgePackError("pack_changed")
@@ -685,6 +728,7 @@ class _KnowledgeJobsMixin:
         if state in TERMINAL_JOB_STATES:
             # Retry reads the retained archive, never this transient RAM copy.
             job.seed_vectors = []
+            job.pending_export_id = ""
 
     async def _discard_staging(self, job_id: str) -> None:
         """Best effort: a staged file that cannot go now is removed at the next start."""

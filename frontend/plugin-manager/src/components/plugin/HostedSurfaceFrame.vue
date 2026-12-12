@@ -761,6 +761,7 @@ async function loadHostedTsx() {
       enterLoadPhase('render', loadId)
       document = (module as Awaited<ReturnType<typeof loadTsxRenderer>>).buildHostedTsxDocument({
         source: response.source,
+        sourcePath: response.source_path,
         dependencies: response.dependencies,
         pluginId,
         surface,

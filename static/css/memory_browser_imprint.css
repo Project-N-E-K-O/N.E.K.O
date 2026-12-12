@@ -764,8 +764,11 @@
     color: var(--nk-ink);
     font-size: var(--nk-fs-xl);
     line-height: 2;
-    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);    /* 她写的信可以选中、复制（全站默认不可选中文字） */
+    -webkit-user-select: text;
+    user-select: text;
 }
+
 
 .imprint-letter-text > p {
     margin: 0;
@@ -1043,8 +1046,10 @@
     font-size: var(--nk-fs-lg);
     line-height: 1.55;
     letter-spacing: calc(var(--nk-ls, 1) * .04em);
-    overflow-wrap: anywhere;
+    overflow-wrap: anywhere;    -webkit-user-select: text;
+    user-select: text;
 }
+
 
 .imprint-evolution-old {
     margin-inline-end: .6em;
@@ -1709,6 +1714,8 @@
     line-height: 1.55;
     color: var(--memory-text);
     word-break: break-word;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .memory-entry-history {
@@ -2479,6 +2486,8 @@
     font-size: 13px;
     line-height: 1.5;
     color: var(--memory-text);
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .lineage-snippet-meta {

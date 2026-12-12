@@ -238,6 +238,6 @@ defineExpose({ load })
 .facts { margin: 12px 0; font-size: var(--nk-fs-sm); }
 .facts > div { display: flex; gap: 16px; margin: 6px 0; }
 .facts dt { color: var(--nk-ink-2); min-width: 140px; }
-.facts dd { margin: 0; overflow-wrap: anywhere; }
+.facts dd { margin: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .actions { margin-top: 14px; }
 </style>
