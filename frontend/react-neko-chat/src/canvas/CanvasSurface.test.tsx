@@ -578,6 +578,22 @@ it.each([1, 2, 250])('projects Word from one logical viewport during %ipx width 
   view.unmount();
 });
 
+it('removes keyboard focus from the Word frame when another view takes the claim', async () => {
+  const native = fakeNativeDesk([sampleMaterial({ name: 'test.docx', kind: 'word', width: 650, height: 680 })]);
+  window.nekoCanvasDesk = native.api('word');
+  vi.mocked(mountWord).mockImplementation(async (_frame, _bytes, _name, callbacks) => {
+    callbacks.onRegions([{ x: 0, y: 0, width: 644, height: 644 }], { x: 0, y: 0, width: 644, height: 2500 }); return wordSession();
+  });
+  const view = render(<CanvasSurface state={state()} />);
+  await waitFor(() => expect(mountWord).toHaveBeenCalledOnce());
+  await claim(view.container);
+  const frame = view.container.querySelector('iframe')!;
+  frame.focus(); expect(document.activeElement).toBe(frame);
+  await act(async () => { await native.api('other').claim('one-material'); });
+  await waitFor(() => expect(frame.tabIndex).toBe(-1));
+  expect(document.activeElement).not.toBe(frame); view.unmount();
+});
+
 it('reloads the acknowledged Word document after a saved rescue copy instead of reusing the edited session', async () => {
   const native = fakeNativeDesk([sampleMaterial({ name: 'test.docx', kind: 'word', width: 650, height: 680 })]);
   const api = native.api('word'); window.nekoCanvasDesk = api;

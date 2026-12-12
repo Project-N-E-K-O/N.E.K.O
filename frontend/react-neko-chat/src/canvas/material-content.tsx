@@ -49,7 +49,8 @@ function TextContent({ data }: { data: MaterialData }) {
     let applying: Promise<void>;
     const apply: MaterialEditor['apply'] = material => applying = (async () => {
       await loaded; if (disposed || !element) return;
-      const value = currentText(material).replace(/\r\n/g, '\n');
+      // Same line-break rule as CodeMirror and encodeText(): CRLF, LF and lone CR.
+      const value = currentText(material).replace(/\r\n?/g, '\n');
       const stored = material.editorState as { version?: number; state?: { doc?: string } } | undefined;
       const session = stored?.version === 1 && stored.state?.doc === value ? stored : { version: 1, state: { doc: value } };
       if (element.setSession) element.setSession(session); else element.querySelector('textarea')!.value = value;
@@ -59,7 +60,10 @@ function TextContent({ data }: { data: MaterialData }) {
     const initial = apply(latest.current.material);
     const editor: MaterialEditor = { apply, available: () => applying.then(() => true, () => false), focus: async canFocus => {
       await loaded;
-      if (!disposed && canFocus()) element?.focusEditor?.();
+      if (disposed || !canFocus() || !element) return;
+      // The claim was just granted; the read-only effect has not run yet and a read-only editor cannot take focus.
+      element.readOnly = !latest.current.active || !client.owns(material.id);
+      element.focusEditor?.();
     }, snapshot: async () => {
       await loaded; if (!element || disposed) throw Error('editor-unavailable');
       return { name: material.name, mime: 'text/plain;charset=utf-8', bytes: encodeText(element.value, latest.current.material), editorState: element.getSession?.() };
@@ -229,6 +233,9 @@ function WordContent({ data }: { data: MaterialData }) {
   const visible = data.active && !failed && presentation.ready ? presentation.regions : [];
   const gates = data.active && !failed && receiving.ready ? receiving.regions : [];
   const owned = data.client.owns(data.material.id) && !activating && !failed;
+  // Losing the claim must also end keyboard editing in a frame that still has focus;
+  // its later changes would no longer be retained.
+  useEffect(() => { if (!owned && frame.current && document.activeElement === frame.current) frame.current.blur(); }, [owned]);
   const path = visible.map(rect => 'M' + rect.x + ' ' + rect.y + 'h' + rect.width + 'v' + rect.height + 'h' + -rect.width + 'Z').join(' ');
   return <>{failed && <button type="button" className="nk-canvas-editor-retry nodrag" data-neko-canvas-surface={data.active ? '' : undefined}
     onClick={() => setRetry(value => value + 1)}>{t('retry', 'Retry')}</button>}
