@@ -877,15 +877,18 @@ async def test_new_dialog_durable_locale_read_failure_uses_render_fallback(monke
 
 @pytest.mark.asyncio
 async def test_new_dialog_persists_explicit_session_locale(monkeypatch):
-    from app.memory_server import locale_state, routes, runtime
+    from app.memory_server import locale_state, long_term_sync, routes, runtime
 
     class Recorded(RuntimeError):
         pass
 
     events = []
 
-    async def load_characters():
+    async def consume_for_name(_name):
         assert events == ["capture"]
+        events.append("sync")
+
+    async def load_characters():
         events.append("validate")
         return {"猫娘": {"Neko": {}}}
 
@@ -894,6 +897,7 @@ async def test_new_dialog_persists_explicit_session_locale(monkeypatch):
         assert isinstance(order, int)
         raise Recorded
 
+    monkeypatch.setattr(long_term_sync, "consume_for_name", consume_for_name)
     monkeypatch.setattr(runtime._config_manager, "aload_characters", load_characters)
     monkeypatch.setattr(
         locale_state,
@@ -915,7 +919,7 @@ async def test_new_dialog_persists_explicit_session_locale(monkeypatch):
     with pytest.raises(Recorded):
         await routes._new_dialog("Neko", "zh-TW")
 
-    assert events == ["capture", "validate", "rebase"]
+    assert events == ["capture", "sync", "validate", "rebase"]
 
 
 @pytest.mark.asyncio
@@ -1258,6 +1262,10 @@ async def test_new_dialog_render_locale_is_request_only_fallback(monkeypatch):
         lambda _name: None,
     )
     monkeypatch.setattr(routes, "_write_new_dialog_locale", write_locale)
+    monkeypatch.setattr(
+        locale_state, "capture_character_prompt_locale_order",
+        lambda _: pytest.fail("render-only requests must not take a locale order"),
+    )
     monkeypatch.setattr(routes, "_activate_request_language", activate)
 
     with pytest.raises(StopAfterLocale):
@@ -1320,6 +1328,80 @@ async def test_new_dialog_reenters_restored_locale_for_nested_renderers(monkeypa
         await routes._new_dialog("Neko", None)
 
     assert observed == ["zh-TW"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("republished", [False, True])
+async def test_new_dialog_locale_order_precedes_summary_wait(monkeypatch, tmp_path, republished):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from app.memory_server import locale_state, review, routes, runtime
+
+    name = "SummaryLocaleNeko"
+    locale_path = tmp_path / "prompt_locale.json"
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_summary(character):
+        assert character == name
+        waiting.set()
+        await release.wait()
+
+    monkeypatch.setattr(review, "wait_for_background_summary", wait_for_summary)
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    monkeypatch.setattr(routes, "_new_dialog_locale_generations", {})
+    monkeypatch.setattr(locale_state, "_locale_path", lambda _: str(locale_path))
+    monkeypatch.setattr(locale_state, "_locale_cache", {})
+    monkeypatch.setattr(locale_state, "_character_locale_admission_orders", {})
+    monkeypatch.setattr(locale_state, "_character_locale_capture_offsets", {})
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(runtime, "_config_manager", SimpleNamespace(
+        aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}),
+        aget_character_data=AsyncMock(return_value=("Master", None, None, None, {}, None, None, None, {})),
+    ))
+    monkeypatch.setattr(runtime, "user_profile_store", None)
+    monkeypatch.setattr(runtime, "recent_history_manager", SimpleNamespace(
+        aget_recent_history=AsyncMock(return_value=[]),
+    ))
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(
+        aget_last_conversation_time=AsyncMock(return_value=None),
+    ))
+    monkeypatch.setattr(routes, "_arender_behavior_notes", AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        "memory.introspection.arender_injected_memory",
+        AsyncMock(return_value=SimpleNamespace(pinned_prefix="", persona="profile")),
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
+    ) as client:
+        path = f"/new_dialog/{name}"
+        older = asyncio.create_task(client.get(path, params={"language": "ja", "wait_summary": "true"}))
+        try:
+            await asyncio.wait_for(waiting.wait(), 3)
+            assert not locale_path.exists()
+            if republished:
+                routes._replace_locale_identity(name)
+            newer = await asyncio.wait_for(
+                client.get(path, params={"language": "zh-TW", "preempt_summary": "true"}), 3,
+            )
+            assert newer.status_code == 200
+            assert prompts_memory.PERSONA_HEADER["zh-TW"].format(name=name) in newer.text
+            saved = json.loads(locale_path.read_text(encoding="utf-8"))
+            assert saved["language"] == "zh-TW"
+        finally:
+            release.set()
+            response = await asyncio.wait_for(older, 3)
+
+    assert response.status_code == 200
+    assert json.loads(locale_path.read_text(encoding="utf-8")) == saved
+    assert routes._new_dialog_locale_generations[name] == saved["order"]
+    if republished:
+        assert response.text == ""
+    else:
+        assert prompts_memory.PERSONA_HEADER["ja"].format(name=name) in response.text
 
 
 @pytest.mark.asyncio

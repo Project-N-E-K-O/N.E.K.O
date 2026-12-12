@@ -2301,6 +2301,18 @@ async def preempt_summary(lanlan_name: str):
     return {"status": "ok"}
 
 
+class _DialogLocaleAdmission(NamedTuple):
+    identity: tuple[object | None, int | None]
+    order: int
+
+
+def _capture_dialog_locale_admission(name: str) -> _DialogLocaleAdmission:
+    return _DialogLocaleAdmission(
+        _locale_identity(name),
+        locale_state.capture_character_prompt_locale_order(name),
+    )
+
+
 @app.get("/new_dialog/{lanlan_name}")
 async def new_dialog(
     lanlan_name: str,
@@ -2319,14 +2331,19 @@ async def new_dialog(
     ``include_user_profile``: defaults to True for ordinary dialogue starts; proactive
     chat passes False so Phase 2 can fetch and revalidate both the shared dialog slice
     and rhythm slice right before dispatch without stale traits baked into ``inner_thoughts``."""
-    request_language = language if is_supported_language_code(language) else render_language
+    has_explicit_language = is_supported_language_code(language)
+    request_language = language if has_explicit_language else render_language
     read_options = {} if include_user_profile else {"include_user_profile": False}
     if until is not None:
         read_options["until"] = until
     with language_context(_activate_request_language(request_language)):
         if not preempt_summary:
             if wait_summary:
-                await review.wait_for_background_summary(validate_lanlan_name(lanlan_name))
+                lanlan_name = validate_lanlan_name(lanlan_name)
+                if has_explicit_language:
+                    # A later cold start can persist its preference while we wait.
+                    read_options["locale_admission"] = _capture_dialog_locale_admission(lanlan_name)
+                await review.wait_for_background_summary(lanlan_name)
             return await _new_dialog(
                 lanlan_name,
                 language,
@@ -2585,18 +2602,19 @@ async def _new_dialog(
     *,
     include_user_profile: bool = True,
     until: str | None = None,
+    locale_admission: _DialogLocaleAdmission | None = None,
 ):
     lanlan_name = validate_lanlan_name(lanlan_name)
+    if not is_supported_language_code(language):
+        locale_admission = None
+    elif locale_admission is None:
+        locale_admission = _capture_dialog_locale_admission(lanlan_name)
+    elif locale_admission.identity != _locale_identity(lanlan_name):
+        return PlainTextResponse("")
+
     from .long_term_sync import consume_for_name
     await consume_for_name(lanlan_name)
     gates._touch_activity()
-    has_explicit_language = is_supported_language_code(language)
-    locale_admission_order = None
-    if has_explicit_language:
-        identity = _locale_identity(lanlan_name)
-        locale_admission_order = (
-            locale_state.capture_character_prompt_locale_order(lanlan_name)
-        )
 
     # Check whether character exists in configuration.
     try:
@@ -2609,7 +2627,7 @@ async def _new_dialog(
         logger.error(f"检查角色配置失败: {e}")
         return PlainTextResponse("")
 
-    if not has_explicit_language:
+    if locale_admission is None:
         # A dialog may arrive before the scheduled rollback replay runs.
         await _resume_held_new_dialog_locale(lanlan_name)
         # This session speaks its request (UI) language; the habitual-phrase
@@ -2633,11 +2651,12 @@ async def _new_dialog(
             else render_language
         )
 
-    if has_explicit_language:
+    else:
+        identity, captured_order = locale_admission
         locale_admission_order = await asyncio.to_thread(
             locale_state.rebase_character_prompt_locale_order,
             lanlan_name,
-            locale_admission_order,
+            captured_order,
         )
         # The durable retry generation is the admission order itself.  This
         # prevents a slower, older validation from superseding a newer request
