@@ -234,12 +234,14 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("finish", ["flush", "stop", "turn", "renew"])
-@pytest.mark.parametrize("outcome", ["read_timeout", "bad_json", "late_error", "connect", "busy", "unavailable"])
+@pytest.mark.parametrize("outcome", [
+    "read_timeout", "bad_json", "late_error", "connect", "busy", "unavailable", "capacity",
+])
 async def test_cache_replay_requires_known_non_delivery(monkeypatch, finish, outcome):
     from main_logic import cross_server
 
     sent = []
-    refused = outcome in {"connect", "busy", "unavailable"}
+    refused = outcome in {"connect", "busy", "unavailable", "capacity"}
 
     async def post(url, **kwargs):
         sent.append((url.split("/")[-2], _texts(json.loads(kwargs["json"]["input_history"]))))
@@ -250,6 +252,10 @@ async def test_cache_replay_requires_known_non_delivery(monkeypatch, finish, out
                 return httpx.Response(200, content=b"{")
             if outcome == "late_error":
                 return httpx.Response(200, json={"status": "error", "message": "unknown admission"})
+            if outcome == "capacity":
+                return httpx.Response(200, json={
+                    "status": "error", "error_code": "recent_pending_full", "message": "full",
+                })
             if outcome == "connect":
                 raise httpx.ConnectError("offline")
             return httpx.Response(409 if outcome == "busy" else 503)
