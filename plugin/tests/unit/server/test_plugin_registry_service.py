@@ -738,6 +738,47 @@ async def test_refresh_plugin_marks_missing_simple_plugin_dependency_failed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("directory", ["demo-x", "vendor-bundle"])
+@pytest.mark.parametrize("setting", ["enabled", "auto_start"])
+async def test_unique_manifest_keeps_declared_id_preferences(monkeypatch, tmp_path, directory, setting):
+    root = tmp_path / "plugins"
+    manifest = _write_ordered_plugin_fixture(root, "demo_x")
+    manifest.parent.rename(root / directory)
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    if setting == "enabled":
+        runtime_overrides.set_runtime_override("demo_x", False)
+    else:
+        runtime_overrides.set_runtime_auto_start_override("demo_x", False)
+    registry = module.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+    await registry.refresh_plugin("demo_x")
+    with module.state.acquire_plugins_read_lock():
+        meta = module.state.plugins["demo_x"]
+        assert meta[f"runtime_{setting}"] is False
+        assert meta["runtime_override_key"] == "demo_x"
+
+
+@pytest.mark.asyncio
+async def test_kebab_copy_does_not_inherit_another_installs_preferences(monkeypatch, tmp_path):
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo_x")
+    shutil.copytree(primary.parent, root / "demo-x")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    runtime_overrides.set_runtime_override("demo_x", False, auto_start=False)
+    registry = module.PluginRegistryService()
+    assert (await registry.refresh_registry())["failed"] == []
+    with module.state.acquire_plugins_read_lock():
+        assert {
+            Path(meta["config_path"]).parent.name: meta["runtime_enabled"]
+            for meta in module.state.plugins.values()
+        } == {"demo_x": False, "demo-x": True}
+
+
+@pytest.mark.asyncio
 async def test_runtime_settings_follow_a_conflicting_source_after_renumbering(monkeypatch, tmp_path):
     from plugin.server.application.plugins import lifecycle_service
 
@@ -794,16 +835,19 @@ async def test_runtime_settings_follow_a_conflicting_source_after_renumbering(mo
     shutil.rmtree(primary.parent)
     await rebuild()
     assert prefs() == {"demo_b": (True, True), "demo_copy": (True, True)}
+    shutil.rmtree(root / "demo_b")
+    await rebuild()
+    assert prefs() == {"demo_copy": (True, True)}
 
 
 def test_runtime_preference_keys_preserve_canonical_install_identity(tmp_path):
     key = runtime_overrides.runtime_override_key
-    assert key("demo", tmp_path / "builtin" / "demo" / "plugin.toml") == "demo"
-    assert key("demo", tmp_path / ".g" / "1234abcd" / "demo" / "plugin.toml") == "demo"
-    alias = key("demo", tmp_path / "demo_1" / "plugin.toml")
+    assert key("demo", tmp_path / "builtin" / "demo" / "plugin.toml", conflicting=True) == "demo"
+    assert key("demo", tmp_path / ".g" / "1234abcd" / "demo" / "plugin.toml", conflicting=True) == "demo"
+    alias = key("demo", tmp_path / "demo_1" / "plugin.toml", conflicting=True)
     assert alias not in {"demo", "demo_1"}
     assert str(tmp_path) not in alias
-    assert alias != key("different", tmp_path / "demo_1" / "plugin.toml")
+    assert alias != key("different", tmp_path / "demo_1" / "plugin.toml", conflicting=True)
 
 
 @pytest.mark.asyncio

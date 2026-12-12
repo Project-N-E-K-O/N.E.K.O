@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections import Counter
 try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
@@ -424,20 +425,16 @@ def _collect_catalog_manifest_paths_sync(
     roots: tuple[Path, ...],
     *,
     read_cache: PathResolutionCache | None = None,
-) -> list[Path]:
-    """Enumerate managed manifest paths via :class:`PluginCodeCatalog` in priority order."""
+) -> dict[Path, str]:
+    """Return distinct managed manifests and their declared IDs in catalog order."""
     catalog = _catalog_for_roots(roots, read_cache=read_cache)
     candidates = catalog.list_all_candidates(include_projects=False)
-    ordered_paths: list[Path] = []
-    seen: set[Path] = set()
+    ordered_paths: dict[Path, str] = {}
     for candidate in candidates:
         manifest = candidate.manifest_path
         if read_cache is not None and manifest.is_absolute():
             read_cache.paths.setdefault((manifest, False), manifest)
-        if manifest in seen:
-            continue
-        seen.add(manifest)
-        ordered_paths.append(manifest)
+        ordered_paths.setdefault(manifest, candidate.plugin_id)
 
     # Preserve extra custom roots if caller passed >2 non-builtin roots.
     builtin_root = _resolve_config_path(BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache)
@@ -457,11 +454,13 @@ def _collect_catalog_manifest_paths_sync(
             manifest = candidate.manifest_path
             if read_cache is not None and manifest.is_absolute():
                 read_cache.paths.setdefault((manifest, False), manifest)
-            if manifest in seen:
-                continue
-            seen.add(manifest)
-            ordered_paths.append(manifest)
+            ordered_paths.setdefault(manifest, candidate.plugin_id)
     return ordered_paths
+
+
+def _conflicting_ids(manifests: Mapping[Path, str]) -> frozenset[str]:
+    # Use the IDs already read by the catalog, before building any previews.
+    return frozenset(pid for pid, count in Counter(manifests.values()).items() if count > 1)
 
 
 def _collect_plugin_contexts_from_roots_sync(
@@ -477,13 +476,16 @@ def _collect_plugin_contexts_from_roots_sync(
     context_order: list[str] = []
     processed_paths: set[Path] = set()
 
-    for config_path in _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache):
+    manifests = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
+    conflicting_ids = _conflicting_ids(manifests)
+    for config_path in manifests:
         try:
             ctx = _parse_single_plugin_config(
                 config_path,
                 processed_paths,
                 logger,
                 materialize_runtime_config=False,
+                conflicting_ids=conflicting_ids,
                 read_cache=read_cache,
             )
         except Exception as exc:
@@ -649,6 +651,7 @@ def _discover_registry_snapshot_sync(
     config_paths: set[Path] = set()
 
     found_toml_files = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
+    conflicting_ids = _conflicting_ids(found_toml_files)
     logger.info(
         "Found {} plugin.toml files across configured catalog roots",
         len(found_toml_files),
@@ -666,6 +669,7 @@ def _discover_registry_snapshot_sync(
                 processed_paths,
                 logger,
                 materialize_runtime_config=False,
+                conflicting_ids=conflicting_ids,
                 read_cache=read_cache,
             )
         except Exception as exc:

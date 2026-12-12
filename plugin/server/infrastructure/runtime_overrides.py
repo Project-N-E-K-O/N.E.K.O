@@ -3,7 +3,7 @@
 Backed by :class:`HostStateStore` (``plugin_host_state.json``) under
 ``plugins.<plugin_id>.runtime.{enabled, auto_start}``.
 
-Noncanonical copies use a source-specific key in place of the runtime ID.
+Conflicting copies use a source-specific key in place of the runtime ID.
 Only entries the user actually toggled are stored as non-null fields; untouched
 plugins inherit their manifest defaults. Legacy boolean representations remain
 accepted by the public API and represent an ``enabled`` override only.
@@ -36,8 +36,8 @@ _cache_lock = threading.Lock()
 RuntimeOverride = bool | dict[str, bool]
 
 
-def runtime_override_key(declared_id: str, manifest: Path) -> str:
-    """Bind a noncanonical copy's toggles to its source, never its transient suffix.
+def runtime_override_key(declared_id: str, manifest: Path, *, conflicting: bool) -> str:
+    """Bind a conflicting copy's toggles to its source, never its transient suffix.
 
     Canonical installs (including generation switches and user overrides of
     builtins) keep their existing key. A colon cannot occur in a plugin ID.
@@ -45,7 +45,13 @@ def runtime_override_key(declared_id: str, manifest: Path) -> str:
     """
     if manifest.parent.name == declared_id:
         return declared_id
-    return f"{declared_id}:source:{compute_exec_root_scope(manifest.parent)}"
+    scoped = f"{declared_id}:source:{compute_exec_root_scope(manifest.parent)}"
+    # A unique install can have any directory name (e.g. my-plugin for
+    # my_plugin). Keep its legacy / install-time settings. If a previous
+    # conflict went away, keep the surviving copy's explicit preferences.
+    if conflicting or get_runtime_override_entry(scoped) is not None:
+        return scoped
+    return declared_id
 
 
 class RuntimeOverridePersistenceError(OSError):
