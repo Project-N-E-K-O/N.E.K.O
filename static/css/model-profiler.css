@@ -262,7 +262,8 @@
 }
 
 .profiler-fps-bad {
-  color: var(--nk-boost) !important;
+  /* 25–39 FPS sits between warning and critical. The boost track is too light for text. */
+  color: color-mix(in srgb, var(--nk-warn), var(--nk-danger)) !important;
 }
 
 .profiler-fps-critical {
