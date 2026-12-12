@@ -994,17 +994,38 @@ async def _repair_cache_index(name: str, payload: dict) -> None:
 outbox_infra.register_outbox_handler(OP_REPAIR_CACHE_INDEX, _repair_cache_index)
 
 
+_volatile_cache_repairs: dict[tuple[str, str, str], asyncio.Task] = {}
+
+
+async def _retry_cache_repair(name: str, op_type: str, payload: dict) -> None:
+    """Keep ownership while the ledger is unwritable, until success or character release."""
+    delay = 0.25
+    handler = outbox_infra._OUTBOX_HANDLERS[op_type]
+    while True:
+        if review.is_character_periodic_write_admitted(name):
+            try:
+                await handler(name, payload)
+                return
+            except Exception as exc:
+                logger.debug("[Outbox] %s/%s 内存补写待重试: %s", name, op_type, type(exc).__name__)
+        await asyncio.sleep(delay)
+        delay = min(30.0, delay * 2)
+
+
 async def _queue_cache_repair(name: str, op_type: str, payload: dict) -> None:
     """Once recent accepted the batch, the server owns any unfinished steps."""
+    key = (name, payload["uid"], op_type)
+    if key in _volatile_cache_repairs:
+        return
     try:
         await outbox_infra._enqueue_outbox_op(name, op_type, payload)
     except Exception as exc:
-        # Match the post-turn fallback when even the ledger is unavailable.
         logger.warning("[Outbox] %s/%s 写入失败，降级为内存任务: %s", name, op_type, type(exc).__name__)
-        handler = outbox_infra._OUTBOX_HANDLERS[op_type]
-        post_turn._track_character_post_turn_task(
-            name, runtime._spawn_background_task(handler(name, payload)),
+        task = post_turn._track_character_post_turn_task(
+            name, runtime._spawn_background_task(_retry_cache_repair(name, op_type, payload)),
         )
+        _volatile_cache_repairs[key] = task
+        task.add_done_callback(lambda _: _volatile_cache_repairs.pop(key, None))
 
 
 @app.post("/cache/{lanlan_name}")
@@ -1198,9 +1219,9 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
             if pending_steps:
                 # A whole-batch retry would append the same messages to recent
                 # again. Replay independent steps under their original identities.
-                payload = {"messages": messages_to_dict(input_history), "turn_at": turn_at}
+                payload = {"messages": messages_to_dict(input_history), "turn_at": turn_at, "uid": uid}
                 if "time_index" in pending_steps:
-                    await _queue_cache_repair(lanlan_name, OP_REPAIR_CACHE_INDEX, {**payload, "uid": uid})
+                    await _queue_cache_repair(lanlan_name, OP_REPAIR_CACHE_INDEX, payload.copy())
                 if "post_turn" in pending_steps:
                     if locale_admission_order is not None:
                         payload.update(

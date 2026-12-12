@@ -638,6 +638,65 @@ async def test_cache_signal_repair_leaves_both_stores_alone(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("release", [False, True])
+async def test_cache_repair_survives_failed_ledger_and_failed_immediate_retry(
+    tmp_path, runtime, monkeypatch, cache_outbox, release,
+):
+    from app import memory_server
+    from app.memory_server import routes
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
+    monkeypatch.setattr(cache_outbox, "aappend_pending", AsyncMock(side_effect=OSError("no space")))
+    admitted = True
+    monkeypatch.setattr(memory_server.review, "is_character_periodic_write_admitted", lambda _: admitted)
+    sleeps, wake = asyncio.Queue(), asyncio.Queue()
+    attempts = []
+
+    async def pause(delay):
+        sleeps.put_nowait(delay)
+        await wake.get()
+
+    clock = MagicMock(wraps=asyncio)
+    clock.sleep = pause
+    monkeypatch.setattr(routes, "asyncio", clock)
+
+    async def store(uid, *args, **kwargs):
+        attempts.append(uid)
+        if len(attempts) <= 2:
+            raise OSError("disk full")
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
+        try:
+            result = await memory_server.cache_conversation(request, name)
+            assert result["status"] == "pending"
+            first = await asyncio.wait_for(sleeps.get(), 2)
+            [task] = memory_server.post_turn._character_post_turn_tasks[name]
+            admitted = False
+            wake.put_nowait(None)
+            assert await asyncio.wait_for(sleeps.get(), 2) > first > 0
+            assert len(attempts) == 2
+            if release:
+                assert await memory_server.post_turn.cancel_character_post_turn_tasks(name) == 1
+                assert task.cancelled()
+            else:
+                admitted = True
+                wake.put_nowait(None)
+                await asyncio.wait_for(task, 2)
+                assert len(attempts) == 3 and len(set(attempts)) == 1
+            assert not any(key[0] == name for key in routes._volatile_cache_repairs)
+            assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+            memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        finally:
+            await memory_server.post_turn.cancel_character_post_turn_tasks(name)
+
+
+@pytest.mark.asyncio
 async def test_cache_does_not_register_signals_twice_if_spawn_fails(tmp_path, runtime, monkeypatch, cache_outbox):
     from app import memory_server
     from memory.outbox import OP_POST_TURN_SIGNALS
