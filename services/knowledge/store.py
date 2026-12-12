@@ -423,22 +423,24 @@ class KnowledgeStore:
         ``enabled_only`` keeps only entries not disabled in the index, which
         are the few a stale registry snapshot still disables.
         """
+        return {entry_id for _, _, entry_id in self.entries_by_title(titles, enabled_only=enabled_only)}
+
+    def entries_by_title(
+        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False
+    ) -> Iterator[tuple[str, str, int]]:
+        """Yield pack, title key and index ID together for one snapshot of the requested cards."""
         flag = " AND disabled=0" if enabled_only else ""
-        ids: set[int] = set()
         with self._read() as conn:
             for pack_id, keys in titles.items():
                 keys = list(keys)
                 if not keys:
                     continue
-                ids.update(
-                    int(row[0])
-                    for row in conn.execute(
-                        "SELECT id FROM entries WHERE pack_id=?"
-                        f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
-                        (pack_id, json.dumps(keys, ensure_ascii=False)),
-                    )
-                )
-        return ids
+                for row in conn.execute(
+                    "SELECT id, title_key FROM entries WHERE pack_id=?"
+                    f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
+                    (pack_id, json.dumps(keys, ensure_ascii=False)),
+                ):
+                    yield pack_id, str(row[1]), int(row[0])
 
     def pack_versions(self) -> dict[str, str]:
         with self._read() as conn:

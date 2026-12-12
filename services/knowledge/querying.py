@@ -95,6 +95,7 @@ class _PassiveLexical:
     """What the index says about a chat message before any vector is in."""
 
     excluded_ids: set[int]
+    carried_cards: set[str]
     disabled_ids: set[int]
     exact_ids: list[int]
     lexical_ids: list[int]
@@ -235,7 +236,8 @@ class QueryEngine:
         text = str(text or "").strip()[:TURN_CONTEXT_QUERY_MAX_CHARS]
         budget = min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), 50), MAX_QUERY_BUDGET_MS) / 1000
         excluded = {str(card_id) for card_id in exclude_card_ids or ()}
-
+        registry = self._runtime._registry
+        carried: set[str] = set()
         disabled: dict[str, set[str]] = {}
 
         def revoked(card_id: str) -> bool:
@@ -246,6 +248,13 @@ class QueryEngine:
             record = current.packs.get(pack_id)
             if (not current.enabled or record is None or not record.enabled or not record.auto_context
                     or record.effective_material_type != "knowledge" or pack_id in self._runtime._broken_packs):
+                return True
+            # Removing one source can leave its pack enabled without adding
+            # its old titles to disabled_titles. Keep only verified rows.
+            snapshot = registry.packs.get(pack_id)
+            if snapshot is None or snapshot.pack_sha256 != record.pack_sha256:
+                return True
+            if card_id in excluded and card_id not in carried:
                 return True
             if pack_id not in disabled:
                 disabled[pack_id] = set(record.disabled_titles)
@@ -287,7 +296,6 @@ class QueryEngine:
             return finish("disabled")
         if not text:
             return finish("miss")
-        registry = self._runtime._registry
         allowed = [
             pack_id
             for pack_id in self._allowed_pack_ids(registry, "auto")
@@ -305,7 +313,7 @@ class QueryEngine:
                     allowed = [pack_id for pack_id in allowed if pack_id in current]
                     if not allowed:
                         return finish("miss")
-                    picked, retrieval_mode = await self._passive_pick(
+                    picked, retrieval_mode, carried = await self._passive_pick(
                         text, allowed, deadline, registry, excluded
                     )
                     if not any(picked.values()):
@@ -329,7 +337,7 @@ class QueryEngine:
         deadline: float,
         registry: Registry,
         excluded: set[str],
-    ) -> tuple[dict[str, list[PassiveHit]], str]:
+    ) -> tuple[dict[str, list[PassiveHit]], str, set[str]]:
         """Candidates from every signal, judged per material type and, for
         the vector bars, by each pack's own calibration."""
         model_id = self._runtime._current_model_id()
@@ -472,16 +480,20 @@ class QueryEngine:
                 scores=semantics.scores if semantics is not None else {},
                 passages=lexical.passages,
             )
-        return picked, ("hybrid" if query_vector is not None else "bm25")
+        return picked, ("hybrid" if query_vector is not None else "bm25"), lexical.carried_cards
 
-    def _excluded_entry_ids(self, card_ids: set[str]) -> set[int]:
-        """Entry ids of ``pack_id/title_key`` card ids."""
+    def _carried_entries(self, card_ids: set[str], pack_ids: list[str]) -> dict[str, int]:
+        """Look up carried cards only in packs whose indexed revision is current."""
+        eligible = set(pack_ids)
         titles: dict[str, list[str]] = {}
         for card_id in card_ids:
             pack_id, _, key = card_id.partition("/")
-            if pack_id and key:
+            if pack_id in eligible and key:
                 titles.setdefault(pack_id, []).append(key)
-        return self._runtime._store.entry_ids_by_title(titles) if titles else set()
+        return {
+            f"{pack_id}/{key}": entry_id
+            for pack_id, key, entry_id in self._runtime._store.entries_by_title(titles, enabled_only=True)
+        }
 
     def _passive_lexical_search(
         self,
@@ -502,7 +514,8 @@ class QueryEngine:
         """
         store = self._runtime._store
         with store.reading():
-            excluded_ids = self._excluded_entry_ids(excluded_cards)
+            carried = self._carried_entries(excluded_cards, pack_ids) if excluded_cards else {}
+            excluded_ids = set(carried.values())
             snapshot_disabled = self._snapshot_only_disabled(pack_ids, registry)
             disabled_ids = store.disabled_entry_ids(pack_ids) | snapshot_disabled
             # Disabled index rows are filtered in SQL already.
@@ -522,7 +535,7 @@ class QueryEngine:
                     exclude_ids=excluded,
                 )
         return _PassiveLexical(
-            excluded_ids, disabled_ids, exact_ids, lexical_ids, named_ids, pack_lexical, passages,
+            excluded_ids, set(carried), disabled_ids, exact_ids, lexical_ids, named_ids, pack_lexical, passages,
         )
 
     def _passive_semantic_search(

@@ -19,6 +19,7 @@ import pytest
 from services.knowledge.models import KnowledgePackError
 from services.knowledge.registry import load_registry
 from services.knowledge.service import KnowledgeService
+from services.knowledge.text import title_key
 from tests.knowledge_archive_fixtures import _prepare_export_vectors
 from tests.knowledge_fixtures import _finished, _import, _pack
 from tests.process_isolation import child_process_env
@@ -139,6 +140,37 @@ async def test_last_source_removal_rechecks_an_append_admitted_before_its_lock(t
         assert service._jobs["append-b"].state == "queued"
     finally:
         service._jobs.pop("append-b", None)
+        await service.stop()
+
+
+async def test_passive_recheck_drops_only_cards_from_the_removed_source(tmp_path):
+    service = KnowledgeService(tmp_path)
+    await service.start()
+    try:
+        first = (await service.preview_source("a.txt", b"Lighthouse reference A.", name="References"))["preview"]
+        await _finished(service, await service.commit_source(first["preview_id"], first["sha256"]))
+        pack_id = (await service.list_packs())[0]["pack_id"]
+
+        async def current_cards():
+            items = (await service.list_entries(pack_id=pack_id))["items"]
+            return {f"{pack_id}/{title_key(item['title'])}" for item in items}
+
+        original = await current_cards()
+        second = (await service.preview_source("b.txt", b"Garden reference B.", pack_id=pack_id))["preview"]
+        await _finished(service, await service.commit_source(second["preview_id"], second["sha256"]))
+        carried = await current_cards()
+        assert original and carried > original
+        await service.set_pack_enabled(pack_id, True)
+        await service.set_pack_auto_context(pack_id, True)
+        before = await service.turn_context(text="garden", exclude_card_ids=sorted(carried))
+        assert before["revoked_card_ids"] == []
+
+        # Main did not observe the management response, so sends both IDs again.
+        await _finished(service, await service.remove_source(pack_id, first["doc_id"]))
+        assert await current_cards() == carried - original
+        after = await service.turn_context(text="garden", exclude_card_ids=sorted(carried))
+        assert after["revoked_card_ids"] == sorted(original)
+    finally:
         await service.stop()
 
 
