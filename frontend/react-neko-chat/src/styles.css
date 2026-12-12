@@ -4426,14 +4426,19 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   --compact-radius: var(--nk-r-card);
 }
 
-/* 抽屉开着：文字那一行这一侧的两个角留着一行时的圆角（左边的球、右边的圆钮和它同心，和抽屉收着时一样），
-   抽屉那一侧的两个角是卡片圆角。全是卡片圆角的话圆钮骑在圆角上 */
+/* 抽屉开着、文字那一侧只有一行：这一侧的两个角留着一行时的圆角（左边的球、右边的圆钮和它同心，和抽屉收着时一样），
+   抽屉那一侧的两个角是卡片圆角。全是卡片圆角的话圆钮骑在圆角上。
+   文字那一侧不止一行（多行草稿、她的全文展开着）时球和圆钮不在角上，四个角都是卡片圆角，和没开抽屉时一样 */
+.compact-chat-surface-shell[data-compact-tool-layer-open="true"][data-compact-row-single="true"] {
+  --compact-radius-row: calc(var(--compact-row) / 2);
+}
+
 .compact-chat-surface-shell[data-compact-tool-layer-open="true"][data-compact-grow-direction="down"] > .compact-chat-surface-frame {
-  border-radius: calc(var(--compact-row) / 2) calc(var(--compact-row) / 2) var(--nk-r-card) var(--nk-r-card);
+  border-radius: var(--compact-radius-row, var(--compact-radius)) var(--compact-radius-row, var(--compact-radius)) var(--compact-radius) var(--compact-radius);
 }
 
 .compact-chat-surface-shell[data-compact-tool-layer-open="true"][data-compact-grow-direction="up"] > .compact-chat-surface-frame {
-  border-radius: var(--nk-r-card) var(--nk-r-card) calc(var(--compact-row) / 2) calc(var(--compact-row) / 2);
+  border-radius: var(--compact-radius) var(--compact-radius) var(--compact-radius-row, var(--compact-radius)) var(--compact-radius-row, var(--compact-radius));
 }
 
 /* ---------- 玻璃（晴空 / 夜空）：画出来的，不靠模糊桌面 ---------- */
@@ -4659,7 +4664,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-chat-capsule-button:focus-visible {
   outline: 2px solid var(--nk-primary-ink-base);
   outline-offset: -3px;
-  border-radius: var(--compact-radius);
+  /* 胶囊在文字那一行：跟这一侧外框的圆角走（抽屉开着、只有一行时是一行的圆角） */
+  border-radius: var(--compact-radius-row, var(--compact-radius));
 }
 
 /* ---------- 打字框：钉在锚线上，往上长（最多 5 行，再多在里面滚，上下沿渐隐） ---------- */

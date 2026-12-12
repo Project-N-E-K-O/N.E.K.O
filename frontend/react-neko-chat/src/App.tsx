@@ -205,6 +205,7 @@ function getCompactPreviewTurnKey(preview: { turnId?: string; turnStartId?: stri
 // 浏览器自己跟光标只滚到「光标那一行刚好露出来」，那样正在打的那一行贴着下沿（被下沿的渐隐吃掉一半），
 // 各行也不落在整行的位置上。滚到最底时最后一行落在球和圆钮那一行上，最上面露出来的是一整行。
 // 光标在中间（回头改前面的字）时不动，跟浏览器走
+// data-scroll-bottom 是滚动渐隐用的标记：上一次滚动时不在最底才有。它在的话说明是人把字翻上去看了
 function pinCompactInputToEnd(input: HTMLTextAreaElement) {
   const end = input.value.length;
   const bottom = input.scrollHeight - input.clientHeight;
@@ -779,9 +780,12 @@ function CompactChatApp({
   const theaterActive = theaterPresentation.active === true;
   const visibleDraft = theaterActive ? theaterDraft : (catLocalTextOnly ? catDraft : draft);
   const guideChatButtonsLocked = useGuideChatButtonLock();
-  const compactTextEntryLocked = composerDisabled || compactInputLocked || guideChatButtonsLocked
+  // 「输入区被禁用」以外的锁：宿主锁住紧凑输入、新手引导、剧场。录语音消息时宿主也会把输入区标成禁用，
+  // 那一项单独算（见外壳的 data-compact-locked）
+  const compactEntryLockedBeyondComposer = compactInputLocked || guideChatButtonsLocked
     || (theaterActive && (theaterPresentation.sessionEnded === true
       || !['awaiting_player', 'performing'].includes(theaterPresentation.phase)));
+  const compactTextEntryLocked = composerDisabled || compactEntryLockedBeyondComposer;
   const theaterReplyPending = theaterActive
     && ['loading', 'evaluating'].includes(theaterPresentation.phase);
   const theaterFreeInputHint = theaterActive && !compactTextEntryLocked
@@ -1237,8 +1241,9 @@ function CompactChatApp({
     const rows = Math.round((input.scrollHeight - padding) / lineHeight);
     input.style.height = height;
     input.scrollTop = scrollTop;
-    // 能放字的宽度变了（小加号挪出来时右内边距在过渡）行数会变多：光标在末尾的话跟到最底
-    pinCompactInputToEnd(input);
+    // 能放字的宽度变了（小加号挪出来时右内边距在过渡）行数会变多：光标在末尾的话跟到最底。
+    // 这一步也会被字体加载完、换字体、窗口改宽触发：人用滚轮把草稿翻上去看的时候（不在最底）不拽回来
+    if (!input.hasAttribute('data-scroll-bottom')) pinCompactInputToEnd(input);
     setCompactInputRows(Math.max(1, Math.min(5, rows)));
   }, []);
 
@@ -5745,14 +5750,15 @@ function CompactChatApp({
                   data-compact-tool-layer-open={compactDrawerShown ? 'true' : 'false'}
                   data-compact-grow-direction={compactGrowDirection}
                   data-compact-tall={compactGeometry.tall ? 'true' : undefined}
+                  data-compact-row-single={compactGeometry.singleRow ? 'true' : undefined}
                   data-compact-focused={compactInputFocused ? 'true' : undefined}
                   data-compact-keyboard-focus={compactInputFocused && compactKeyboardModality ? 'true' : undefined}
                   data-compact-has-mic={compactMicShown ? 'true' : undefined}
                   data-compact-narrow={compactNarrow ? 'true' : undefined}
                   data-compact-guarded={compactPointerGuarded ? 'true' : undefined}
                   // 录语音消息时输入区也算禁用（ChatWindowRoot 传下来的），但这一条正在用（计时、取消、停止并发送），
-                  // 不挂「被锁住」的样子：那个样子会把整条压成半透明
-                  data-compact-locked={compactTextEntryLocked && !audioMessageActive ? 'true' : undefined}
+                  // 这一项不挂「被锁住」的样子：那个样子会把整条压成半透明。别的来源的锁（引导、剧场、宿主锁输入）照旧挂
+                  data-compact-locked={(audioMessageActive ? compactEntryLockedBeyondComposer : compactTextEntryLocked) ? 'true' : undefined}
                   data-compact-voice={composerHidden ? 'true' : undefined}
                   style={{ ...compactSurfaceShellStyle, ...compactSurfaceGeometryStyle }}
                   onFocusCapture={() => setCompactFocusWithin(true)}

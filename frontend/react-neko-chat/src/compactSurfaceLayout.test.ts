@@ -101,6 +101,9 @@ describe('compact surface geometry', () => {
     // 从文字往下：附件、抽屉
     expect(geometry.attachmentOffset).toBe(-COMPACT_ATTACHMENT_ROW_HEIGHT);
     expect(geometry.drawerOffset).toBe(-COMPACT_ATTACHMENT_ROW_HEIGHT - drawerHeight);
+    // 附件和抽屉不算文字那一侧：这一侧还是一行，球和圆钮在它的两个角上
+    expect(geometry.tall).toBe(true);
+    expect(geometry.singleRow).toBe(true);
   });
 
   it('grows everything upward when there is no room below', () => {
@@ -118,6 +121,8 @@ describe('compact surface geometry', () => {
     // 从文字往上：附件、抽屉
     expect(geometry.attachmentOffset).toBe(section);
     expect(geometry.drawerOffset).toBe(section + COMPACT_ATTACHMENT_ROW_HEIGHT);
+    // 草稿两行：文字那一侧不止一行
+    expect(geometry.singleRow).toBe(false);
   });
 
   it('uses the taller of typed text and her expanded speech (speech capped at six rows)', () => {
@@ -130,6 +135,7 @@ describe('compact surface geometry', () => {
     });
     expect(geometry.sectionHeight).toBe(COMPACT_SURFACE_ROW_HEIGHT + 5 * COMPACT_SURFACE_LINE_HEIGHT);
     expect(geometry.tall).toBe(true);
+    expect(geometry.singleRow).toBe(false);
   });
 
   it('grows down only when the space below fits', () => {

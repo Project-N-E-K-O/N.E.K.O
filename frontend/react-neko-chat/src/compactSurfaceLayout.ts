@@ -86,6 +86,8 @@ export type CompactSurfaceGeometry = {
   attachmentOffset: number;
   drawerOffset: number;
   tall: boolean;
+  // 文字那一侧（不算附件、抽屉）只有一行：球和圆钮正好在这一侧的两个角上，和一行时的圆角同心
+  singleRow: boolean;
 };
 
 export function getCompactSurfaceGeometry(input: CompactSurfaceGeometryInput): CompactSurfaceGeometry {
@@ -113,6 +115,7 @@ export function getCompactSurfaceGeometry(input: CompactSurfaceGeometryInput): C
       ? -attachmentHeight - drawerHeight
       : sectionHeight + attachmentHeight,
     tall: frameHeight > COMPACT_SURFACE_ROW_HEIGHT,
+    singleRow: sectionHeight <= COMPACT_SURFACE_ROW_HEIGHT,
   };
 }
 

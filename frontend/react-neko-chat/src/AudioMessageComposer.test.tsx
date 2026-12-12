@@ -145,6 +145,10 @@ describe('recording draft submission', () => {
     expect(screen.getByRole('button', { name: 'Stop and send' })).toBeVisible();
     expect(view.container.querySelector('.compact-chat-surface-frame')).toHaveAttribute('data-audio-message-active', 'true');
     expect(shell()).not.toHaveAttribute('data-compact-locked');
+    // 录音中途别的来源把输入锁住（引导、剧场、宿主锁紧凑输入）：那种锁照旧显示
+    view.rerender(<App {...props} chatSurfaceMode="compact" compactInputLocked />);
+    expect(view.container.querySelector('.compact-chat-surface-frame')).toHaveAttribute('data-audio-message-active', 'true');
+    expect(shell()).toHaveAttribute('data-compact-locked', 'true');
     // 宿主自己把输入区锁住的时候照旧
     view.rerender(<App chatSurfaceMode="compact" composerDisabled />);
     expect(shell()).toHaveAttribute('data-compact-locked', 'true');

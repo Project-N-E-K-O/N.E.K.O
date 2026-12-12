@@ -5791,11 +5791,17 @@ describe('App', () => {
 
   it('keeps the row-side corners of the glass at the one-row radius while the drawer is open, and the star on the round button inside the outline', () => {
     const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
-    // 抽屉往下开：上面两个角（文字那一行这一侧）是一行时的圆角，下面两个是卡片圆角；往上开反过来
+    // 抽屉开着、文字那一侧只有一行：这一侧的圆角（--compact-radius-row）是一行时的圆角；不止一行时没有这个变量，
+    // 四个角都退回外框自己的圆角（开着抽屉一定是高的，卡片圆角）
+    const rowSide = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-row-single="true"\]\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rowSide).toMatch(/--compact-radius-row:\s*calc\(var\(--compact-row\) \/ 2\);/);
+    // 抽屉往下开：上面两个角是文字那一侧，下面两个是抽屉那一侧；往上开反过来
+    const row = 'var\\(--compact-radius-row, var\\(--compact-radius\\)\\)';
+    const card = 'var\\(--compact-radius\\)';
     const down = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-grow-direction="down"\] > \.compact-chat-surface-frame\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(down).toMatch(/border-radius:\s*calc\(var\(--compact-row\) \/ 2\) calc\(var\(--compact-row\) \/ 2\) var\(--nk-r-card\) var\(--nk-r-card\);/);
+    expect(down).toMatch(new RegExp(`border-radius:\\s*${row} ${row} ${card} ${card};`));
     const up = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-grow-direction="up"\] > \.compact-chat-surface-frame\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(up).toMatch(/border-radius:\s*var\(--nk-r-card\) var\(--nk-r-card\) calc\(var\(--compact-row\) \/ 2\) calc\(var\(--compact-row\) \/ 2\);/);
+    expect(up).toMatch(new RegExp(`border-radius:\\s*${card} ${card} ${row} ${row};`));
     // 圆钮离外框 6px、和圆角同心：星放在圆钮的盒子里面（不是往外伸 5px），两个尖才不会戳出外框
     const star = css.match(/\n\.compact-orb-star\s*\{([^}]*)\}/)?.[1] ?? '';
     const offset = (name: string) => Number(new RegExp(`\\b${name}:\\s*(-?[\\d.]+)px;`).exec(star)?.[1] ?? NaN);
@@ -9437,6 +9443,40 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(shell.style.getPropertyValue('--compact-drawer-h')).toBe(`${(rows * 56) + 12}px`);
   });
 
+  it('marks the text side as one row only while it is one row, also with the drawer open', () => {
+    // 抽屉开着时文字那一侧的圆角看这个标记：只有一行时球和圆钮在角上（一行的圆角），草稿折成多行后不在角上（卡片圆角）
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = originalGetComputedStyle(element, pseudo);
+      if (!(element instanceof HTMLTextAreaElement)) return style;
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === 'lineHeight') return '22px';
+          if (key === 'paddingTop' || key === 'paddingBottom') return '16px';
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    });
+    let rows = 1;
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => rows * 22 + 32 });
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+    expect(shell).toHaveAttribute('data-compact-row-single', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
+    expect(shell).toHaveAttribute('data-compact-tall', 'true');
+    expect(shell).toHaveAttribute('data-compact-row-single', 'true');
+
+    rows = 3;
+    fireEvent.change(input, { target: { value: '折成三行的草稿' } });
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('98px');
+    expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
+    expect(shell).not.toHaveAttribute('data-compact-row-single');
+  });
+
   it('re-measures the input rows when only the text area inside the input narrows (padding transition)', () => {
     // 小加号挪出来时右侧内边距在过渡：输入框本身宽度（clientWidth）不变，能放字的内容框变窄，行数要跟着重量
     const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
@@ -9570,6 +9610,15 @@ describe('compact composer behaviors kept from the design review', () => {
     lines = 13;
     notify(290);
     expect(input.scrollTop).toBe(154);
+
+    // 光标在末尾，但人用滚轮把草稿翻上去看了：宽度再变（或字体加载完）也不拽回最底
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollTop = 40;
+    fireEvent.scroll(input);
+    expect(input).toHaveAttribute('data-scroll-bottom');
+    lines = 14;
+    notify(280);
+    expect(input.scrollTop).toBe(40);
   });
 
   it('measures which way the attachment row grows when the compact bar mounts with pending images', () => {
