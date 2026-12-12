@@ -987,11 +987,13 @@ class TimeIndexedMemory:
                 f"[TimeIndexedMemory] 角色 {lanlan_name} schema 迁移失败: {'; '.join(migration_errors)}"
             )
 
-    def store_conversation(self, event_id, messages, lanlan_name, timestamp=None):
+    def store_conversation(self, event_id, messages, lanlan_name, timestamp=None, *, strict=False):
         with self._get_engine_lock(lanlan_name):
             self._assert_timeindex_writable(lanlan_name)
             # Ensure the database engine and path exist.
             if not self._ensure_engine_exists(lanlan_name):
+                if strict:
+                    raise RuntimeError(f"time index of {lanlan_name!r} unavailable")
                 logger.error(f"严重错误：无法为角色 {lanlan_name} 创建任何数据库连接")
                 return
 
@@ -1029,14 +1031,10 @@ class TimeIndexedMemory:
     def store_conversation_strict(self, event_id, messages, lanlan_name, timestamp=None) -> None:
         """:meth:`store_conversation` that raises instead of logging when nothing can be stored.
 
-        Keyed ``/cache`` writes only: the lenient version returns normally when
-        no engine can be built, and the keyed write would then mark a key done
-        whose row never reached the database.
+        Keyed writes and settlement acknowledgements require a committed row.
+        Check the engine once, under the same lock as the insert.
         """
-        self._assert_timeindex_writable(lanlan_name)
-        if not self._ensure_engine_exists(lanlan_name):
-            raise RuntimeError(f"time index of {lanlan_name!r} unavailable")
-        self.store_conversation(event_id, messages, lanlan_name, timestamp)
+        self.store_conversation(event_id, messages, lanlan_name, timestamp, strict=True)
 
     async def astore_conversation_strict(self, event_id, messages, lanlan_name, timestamp=None) -> None:
         await asyncio.to_thread(

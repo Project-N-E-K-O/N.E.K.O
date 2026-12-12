@@ -1371,7 +1371,10 @@ async def _record_settlement(
             # The batch was admitted. The next recent write restores its text
             # but only indexes and enqueues the new turn, so do both here.
             pending = True
-        if index_turn:
+        if messages:
+            # A later recent-file flush won't replay this turn into SQLite.
+            await runtime.time_manager.astore_conversation_strict(uid, messages, lanlan_name)
+        elif index_turn:
             await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
 
     # Keep post-turn work outside the settle lock so /new_dialog can proceed.

@@ -242,6 +242,7 @@ def _route_patches(memory_server, update_history):
     fake_recent.update_history = update_history
     fake_time = MagicMock()
     fake_time.astore_conversation = AsyncMock(return_value=None)
+    fake_time.astore_conversation_strict = fake_time.astore_conversation
     return [
         patch.object(memory_server.runtime, "_config_manager", fake_config),
         patch.object(memory_server.runtime, "embedding_warmup_worker", None),
@@ -336,6 +337,7 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
         monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
         runtime.recent_history_manager = manager
         runtime.time_manager.astore_conversation = store
+        runtime.time_manager.astore_conversation_strict = store
         runtime.time_manager.aget_last_conversation_time = AsyncMock(return_value=None)
         runtime._config_manager.aget_character_data = AsyncMock(return_value=(
             "Master", None, None, None, manager.name_mapping.copy(), None, None, None, {},
@@ -481,6 +483,38 @@ async def test_overlapping_deferred_summaries_share_one_worker(tmp_path, runtime
         release.set()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_pending_settlement_reports_a_failed_time_index_initialization(tmp_path, runtime, monkeypatch):
+    from app import memory_server
+    from memory.timeindex import TimeIndexedMemory
+    from utils import recent_file
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    index = TimeIndexedMemory(manager)
+    monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
+    monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
+    connect = MagicMock(side_effect=OSError("cannot initialize database"))
+    monkeypatch.setattr("memory.timeindex.create_engine", connect)
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "accepted once"}]),
+        summary_in_background=True,
+    )
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        runtime.time_manager = index
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
+            reply = await memory_server.process_conversation(request, name)
+        connect.assert_called_once()
+        assert reply["status"] == "error"
+        assert "time index" in reply["message"]
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        await manager.update_history([HumanMessage("later")], name, compress=False)
+        assert [m.content for m in _read_recent(manager)[5:]] == ["accepted once", "later"]
 
 
 @pytest.mark.asyncio
