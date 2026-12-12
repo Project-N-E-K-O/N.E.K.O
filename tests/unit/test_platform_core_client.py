@@ -672,11 +672,17 @@ async def test_pending_result_collection_is_bounded_read_only_and_never_replayed
     assert result.text == ("cached reply" if completion == "ok" else "")
 
 
-async def test_real_route_collects_completed_core_reply_without_second_generation(monkeypatch):
+@pytest.mark.parametrize("elapsed", [0, 61])
+async def test_real_route_collects_completed_core_reply_without_second_generation(monkeypatch, elapsed):
     from fastapi import FastAPI
     from main_routers import platform_dialogue_router as routes
     from main_logic.platform_gateway import OwnerDialogueGateway
     from tests.unit.test_platform_core_gateway import Manager
+    from utils import instance_access
+    import time
+    now = [time.time()]
+    monkeypatch.setattr(instance_access, "time", SimpleNamespace(
+        time=lambda: now[0], monotonic=time.monotonic, sleep=time.sleep))
     manager = Manager()
     auth = AsyncMock(return_value=True)
     original = manager._process_stream_input
@@ -685,6 +691,7 @@ async def test_real_route_collects_completed_core_reply_without_second_generatio
     async def generate(message):
         await original(message)
         auth.return_value = None
+        now[0] += elapsed
 
     manager._process_stream_input = generate
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)

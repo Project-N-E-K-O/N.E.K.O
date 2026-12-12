@@ -70,6 +70,11 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
         # bounded, read-only collection of the same cached request is allowed.
         async with asyncio.timeout(settings.PLATFORM_CORE_HTTP_TIMEOUT_SECONDS):
             for attempt in range(4):
+                if collecting:
+                    # Generation may outlive the first hop's 60-second proof.
+                    proof = instance_access.internal_service_proof(
+                        key, "POST", "/internal/platform/dialogue", port=MAIN_SERVER_PORT,
+                    )
                 response = await get_internal_http_client().post(
                     f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/dialogue",
                     json=dict(payload), headers={instance_access.INTERNAL_SERVICE_HEADER: proof},
