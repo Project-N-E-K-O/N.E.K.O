@@ -293,7 +293,8 @@
             element.setAttribute('data-nk-stack', '');
         }
     }
-    if (typeof ResizeObserver === 'function') new ResizeObserver(fitPill).observe(main);
+    // 量和改放到下一帧：在尺寸回调里直接改版面，浏览器会报「ResizeObserver loop」
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => requestAnimationFrame(fitPill)).observe(main);
 
     // 她说的那一句：跟着现在在哪一屏、现在是什么状态
     function speak() {
@@ -382,12 +383,25 @@
         if (view === 'key') speak();
     }
 
-    // 「前往管理簿」、地址上的 ?focus=key_book、别的窗口发来的消息，走的都是 api_key_settings.js 的这个函数：
-    // 管理簿在「进阶」那一屏，先换过去，它才滚得到。
+    // 「前往管理簿」、地址上的 ?focus=key_book、别的窗口发来的消息，走的都是 api_key_settings.js 的这个函数。
+    // 它要滚到、要聚焦的那个框在哪一屏，就先换到哪一屏：管理簿在「进阶」；
+    // MiMo Token Plan 的 Key 不在管理簿里，在通用服务商那一块（「服务商和 Key」那一屏）。
+    function screenOfKeyBookTarget(options) {
+        const providerKey = options && typeof options.providerKey === 'string' ? options.providerKey : '';
+        let target = null;
+        try {
+            if (providerKey && typeof MIMO_TOKEN_PLAN_PROVIDER_KEY !== 'undefined' && providerKey === MIMO_TOKEN_PLAN_PROVIDER_KEY) {
+                target = $('mimoTokenPlanKeyInput');
+            }
+        } catch (_) {}
+        const block = target ? target.closest('#ai-main > [data-ai-view]') : null;
+        const views = block ? String(block.getAttribute('data-ai-view') || '').split(/\s+/) : [];
+        return views.find((name) => VIEWS.includes(name) && name !== 'home') || 'advanced';
+    }
     const expandKeyBook = window.expandAndScrollToKeyBook;
     if (typeof expandKeyBook === 'function') {
-        window.expandAndScrollToKeyBook = function () {
-            show('advanced', { instant: true });
+        window.expandAndScrollToKeyBook = function (options) {
+            show(screenOfKeyBookTarget(options), { instant: true });
             return expandKeyBook.apply(this, arguments);
         };
     }

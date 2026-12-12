@@ -2444,7 +2444,7 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 
 /* ---------- 9.5 她在场的页面：状态胶囊、大方案卡、屏标题那一行、安静的文字入口、她和气泡 ----------
    「一步一屏、她在旁边带路」那种页面的零件。用 NekoUI 的工厂建：
-   createStatePill / createPlanCard / createScreenHead / createQuietLink / createGuide / createRowList / createListRow，
+   createStatePill / createPlanCard / createScreenHead / createQuietLink / createGuide，
    「一般不用改」那种小标签是 createChip（现成的 .nk-chip）。
    尺寸都留了变量（--nk-statepill-h、--nk-plancard-h 这些），页面按自己的窗口大小调变量，不改这里的规则。
    材质是现成的：胶囊和方案卡都是卡片（.nk-card，六成白），选中的方案卡就是卡片的选中态（主色的边、一圈柔光、角上一颗星）。 */
@@ -2525,9 +2525,6 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 .nk-screenhead { display: flex; align-items: center; gap: 18px; min-height: 48px; }
 .nk-screenhead__title { margin: 0; min-width: 0; color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .16em); }
 .nk-screenhead__extra { display: flex; align-items: center; gap: 10px; }
-/* 右端的一格：放页面自己的东西（真的页签、进度）。步骤指示和它只用一个 */
-.nk-screenhead__end { margin-inline-start: auto; min-width: 0; display: flex; align-items: center; gap: 12px; }
-.nk-screenhead__end > .nk-tabs { border-bottom: 0; }
 .nk-screenhead > .nk-steps { margin-inline-start: auto; gap: 10px; }
 .nk-screenhead > .nk-steps > li { gap: 10px; }
 .nk-screenhead > .nk-steps > li + li::after { width: 36px; }
@@ -2557,9 +2554,6 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   font-size: var(--nk-guide-font, var(--nk-fs-lg)); letter-spacing: calc(var(--nk-ls, 1) * .12em); line-height: 1.6;
 }
 .nk-guide__bubble[data-nk-empty] { visibility: hidden; }
-/* 气泡里装一小段正文（她念一条记忆这种，五六行）：靠左排、字小一档；下面可以跟一行小字（哪天的、从哪来的） */
-.nk-guide__bubble[data-nk-body] { text-align: start; text-wrap: pretty; font-size: var(--nk-fs-md); letter-spacing: calc(var(--nk-ls, 1) * .06em); line-height: 1.7; }
-.nk-guide__note { display: block; margin-top: 8px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: calc(var(--nk-ls, 1) * .06em); }
 /* 气泡的小尾巴：和气泡同一个底、同一条边，朝着她 */
 .nk-guide__bubble::after {
   content: ""; position: absolute; left: calc(34% - 7px); bottom: -8.5px; width: 14px; height: 14px; rotate: 45deg;
@@ -2567,8 +2561,6 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 }
 .nk-guide[data-nk-tail="side"] { grid-auto-flow: column; align-items: end; width: auto; }
 .nk-guide[data-nk-tail="side"] > .nk-guide__bubble::after { left: auto; right: -8.5px; bottom: calc(50% - 7px); rotate: -45deg; }
-/* 尾巴朝左（朝着内容区：要从内容里的一个点引一条线到气泡时用）。它在气泡左边那条边上的哪个高度：--nk-guide-tail-at */
-.nk-guide[data-nk-tail="left"] > .nk-guide__bubble::after { left: -8.5px; bottom: auto; top: var(--nk-guide-tail-at, calc(50% - 7px)); rotate: 135deg; }
 .nk-guide[data-nk-tail="none"] > .nk-guide__bubble::after { display: none; }
 :root .nk-guide__pet { display: block; padding: 0; border: 0; border-radius: 40%; background: none; cursor: default; }
 :root button.nk-guide__pet { cursor: pointer; }
@@ -2579,37 +2571,14 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 }
 /* 回落的那张图四周留了很多透明边：放大一点、收掉透明边，她看起来才和正常那张差不多大 */
 .nk-guide__pet > img[data-nk-fallback] { width: calc(var(--nk-guide-pet, 284px) * 1.24); margin: -9% -10% -14%; }
-/* 没有图（页面没给，或者给的拿不到）：只出气泡，不留一块空白。朝着她的尾巴也收掉，朝左的留着 */
+/* 没有图（页面没给，或者给的拿不到）：只出气泡，不留一块空白，朝着她的尾巴也收掉 */
 .nk-guide[data-nk-nopet] > .nk-guide__pet { display: none; }
-.nk-guide[data-nk-nopet]:not([data-nk-tail="left"]) > .nk-guide__bubble::after { display: none; }
+.nk-guide[data-nk-nopet] > .nk-guide__bubble::after { display: none; }
 /* 窗口小到放不下她的图时的收法（data-nk-compact）：只留气泡，变成一条横的，没有尾巴。贴在哪由页面摆（一般贴着底边） */
 .nk-guide[data-nk-compact] { width: 100%; }
 .nk-guide[data-nk-compact] > .nk-guide__pet { display: none; }
 .nk-guide[data-nk-compact] > .nk-guide__bubble.nk-bubble { box-sizing: border-box; width: 100%; padding: 10px 18px; border-radius: var(--nk-r-card); text-align: start; text-wrap: wrap; font-size: var(--nk-fs-md); }
 .nk-guide[data-nk-compact] > .nk-guide__bubble::after { display: none; }
-
-/* 一张大卡里一行一项（「进阶」那张表）：名字、一句现在的状态、行尾一个小箭头。整行能点。
-   行可以让 NekoUI.createListRow() 新建，也可以挂在页面上现成的 <button> 上（它的 id、aria-expanded、disabled 都留着）：
-   class="nk-rowlist__row"，里面三截 __name / __state / __end。行尾要放一颗真的小按钮时，行用 <div>（按钮里不能再套按钮），这时只有那颗按钮能点。
-   名字靠字号和颜色跟状态分开，不加粗。 */
-.nk-rowlist { display: grid; padding: 8px 12px; border-radius: var(--nk-r-panel); }
-:root .nk-rowlist__row {
-  position: relative; display: grid; grid-template-columns: minmax(0, var(--nk-rowlist-name, 12em)) minmax(0, 1fr) auto; align-items: center; column-gap: 16px;
-  box-sizing: border-box; width: 100%; min-height: var(--nk-rowlist-h, 60px); padding: 8px 14px 8px 20px; border-radius: var(--nk-r-row); text-align: start;
-  color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .1em);
-  transition: background-color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
-}
-/* 行和行之间的线画在行的上沿、两头缩进：悬停垫软底时线不会被盖成一截一截 */
-.nk-rowlist__row + .nk-rowlist__row::before { content: ""; position: absolute; inset: -.5px 14px auto; height: 1px; background: var(--nk-line); }
-:root :is(button, a).nk-rowlist__row { cursor: pointer; text-decoration: none; }
-:root :is(button, a).nk-rowlist__row:is(:hover, :focus-visible) { background-color: var(--nk-primary-soft); }
-:root :is(button, a).nk-rowlist__row:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
-:root button.nk-rowlist__row:disabled { cursor: default; opacity: .5; background: none; }
-.nk-rowlist__name { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; font-size: var(--nk-fs-lg); letter-spacing: calc(var(--nk-ls, 1) * .14em); }
-.nk-rowlist__state { min-width: 0; display: flex; align-items: center; gap: 10px; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink-2); }
-.nk-rowlist__end { display: flex; align-items: center; gap: 10px; color: var(--nk-ink-3); }
-.nk-rowlist__end > .nk-icon { width: 18px; height: 18px; transition: rotate var(--nk-t-base) var(--nk-ease); }
-.nk-rowlist__row[aria-expanded="true"] > .nk-rowlist__end > .nk-icon:last-child { rotate: 90deg; }
 
 /* ---------- 10. 各语言的字体 ---------- */
 /* 标题、正文用思源系列各语言的姊妹版（都是 OFL），和简体中文是同一套设计。

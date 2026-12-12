@@ -422,8 +422,10 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 }
 :root .model-header:hover { border-color: var(--nk-primary); }
 :root .model-header:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
-:root .custom-api-container > .model-config-container > .model-header[aria-expanded="true"],
-:root .model-header:has(+ .model-content.expanded) { border-color: var(--nk-primary); background: var(--nk-primary-soft); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+/* 展开着的那张卡头亮起来。只算最外面那一层的十二张；小游戏里套的三张小卡不亮 */
+:root .custom-api-container > .model-config-container > .model-header:is([aria-expanded="true"], :has(+ .model-content.expanded)) {
+  border-color: var(--nk-primary); background: var(--nk-primary-soft); box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
 .model-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 0; min-width: 0; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: var(--nk-type-row-track); }
 .model-title-icon { display: none; }   /* 旧的彩色小图标不再用；元素留着，脚本和多语言还会给它写 alt */
 /* 箭头：元素里的字（一个小三角）不显示，画成样式库的小箭头；开合时脚本给它写内联的 transform: rotate() */

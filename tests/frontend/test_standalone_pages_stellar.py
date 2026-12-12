@@ -1,11 +1,12 @@
 """Stellar Window (Qingchuang & Xinghui) contract tests for redesigned standalone pages.
 
-Covers the four standalone pages migrated onto static/css/neko-ui.css +
+Covers the standalone pages migrated onto static/css/neko-ui.css +
 static/css/neko-page.css:
   - /theater (templates/theater.html)
   - /cloudsave_manager (templates/cloudsave_manager.html)
   - /voice_identity (templates/voice_identity.html)
   - /voice_clone (templates/voice_clone.html)
+  - /api_key (templates/api_key_settings.html), the AI service page
 """
 
 from __future__ import annotations
@@ -197,6 +198,92 @@ VOICE_CLONE_VOICES = {
     }
 }
 
+def _api_key_page_api(*, own_key: bool = False, custom: bool = False) -> dict:
+    """Mock answers for the AI service page, built from config/api_providers.json.
+
+    The default is the free line. ``own_key`` is one paid provider whose key is
+    saved (the backend only ever sends the mask); ``custom`` also turns on the
+    per-feature model switch so the twelve model cards render. No real key appears.
+    """
+    cfg = json.loads((ROOT / "config" / "api_providers.json").read_text(encoding="utf-8"))
+    core, assist = cfg["core_api_providers"], cfg["assist_api_providers"]
+    mask = "__NEKO_SECRET_MASKED__"
+    shown = "DEM***********************EMO"
+
+    def brief(table, *, skip_slot_only=False):
+        return [
+            {"key": item.get("key", key), "name": item.get("name", key), "description": item.get("description", "")}
+            for key, item in table.items()
+            if not (skip_slot_only and item.get("model_slot_only"))
+        ]
+
+    def tts(key, **extra):
+        entry = {
+            "key": key, "aliases": [], "kind": "http", "capabilities": ["preset"], "voice_design": None,
+            "voice_management": None, "tts_dropdown_only": False, "tts_config_visible": True,
+            "default_url": "", "default_model": "", "default_voice": "", "url_field": "ttsModelUrl",
+            "model_field": "ttsModelId", "voice_field": "ttsVoiceId", "api_key_field": "ttsModelApiKey",
+            "editable_endpoint": False, "probe_kind": "http_tts", "probe_sub_type": key, "probe_ws_path": "",
+        }
+        entry.update(extra)
+        return entry
+
+    providers = {
+        "success": True,
+        "core_api_providers": brief(core),
+        "assist_api_providers": brief(assist, skip_slot_only=True),
+        "core_api_providers_full": core,
+        "assist_api_providers_full": assist,
+        "keybook_api_providers_full": cfg.get("keybook_api_providers", {}),
+        "api_key_registry": cfg.get("api_key_registry", {}),
+        "assist_model_defaults": {},
+        "tts_providers": [
+            tts("gptsovits", tts_dropdown_only=True, editable_endpoint=True, default_url="http://127.0.0.1:9881"),
+            tts("custom", editable_endpoint=True),
+            tts("cosyvoice", default_model="cosyvoice-v3-flash", probe_kind="ws_handshake"),
+        ],
+        "asr_slot_vendors": [
+            {"key": "qwen", "protocol": "openai", "default_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+             "default_model": "qwen3-asr-flash", "url_editable": False, "key_source": "key_book",
+             "filters_models": True, "transports": ["request"]},
+            {"key": "custom", "protocol": "openai", "default_url": "", "default_model": "", "url_editable": True,
+             "key_source": "slot", "filters_models": False, "transports": ["request"]},
+        ],
+        "image_providers": {
+            "qwen": {"name": "Qwen (Beijing)", "protocol": "dashscope", "base_url": "https://dashscope.aliyuncs.com",
+                     "model": "wanx2.1-t2i-turbo", "key_field": "assistApiKeyQwen"},
+            "custom": {"name": "OpenAI-compatible", "protocol": "openai", "base_url": "", "model": "", "key_field": ""},
+        },
+    }
+    config = {
+        "success": True, "api_key": "free-access", "api_key_display": "", "assist_api_key_display": "",
+        "coreApi": "free", "effectiveCoreApi": "free", "assistApi": "free", "enableCustomApi": False,
+        "useMimoTokenPlan": False, "disableTts": False, "supportsIndependentAsr": True,
+        "resolvedProviderUrls": {}, "apiProtocolMigrationNotices": [],
+    }
+    if own_key or custom:
+        config.update(
+            api_key=mask, api_key_display=shown, coreApi="qwen", effectiveCoreApi="qwen", assistApi="qwen",
+            assistApiKeyQwen=mask, assist_api_key_display=shown,
+        )
+    if custom:
+        config.update(
+            enableCustomApi=True, conversationModelProvider="qwen",
+            conversationModelUrl="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            conversationModelId="qwen3.8-flash", conversationModelApiKey=mask,
+            recognitionModelProvider="custom", recognitionModelUrl="http://192.168.1.20:11434/v1",
+            recognitionModelId="qwen3:8b", recognitionModelApiKey="",
+        )
+    return {
+        "/api/config/api_providers": providers,
+        "/api/config/core_api": config,
+        "/api/config/page_config": {"success": True, "lanlan_name": "小葵", "master_name": ""},
+        "/api/config/steam_language": {"success": False},
+        "/api/config/subscriptions": {"success": True, "plans": [], "features": []},
+        "/api/config/chatgpt/status": {"accounts": [], "active": "", "login_status": "idle", "error": ""},
+    }
+
+
 PAGE_SPECS = {
     "theater": {
         "template": "theater.html",
@@ -229,6 +316,14 @@ PAGE_SPECS = {
         "ready_selector": ".voice-list-item",
         "title_selector": ".container-header h2",
     },
+    "api_key": {
+        "template": "api_key_settings.html",
+        "path": "/api_key",
+        "context": {"static_asset_version": "stellar-test"},
+        # The home screen is built once the settings script has loaded the config.
+        "ready_selector": '#ai-main[data-view="home"] .nk-statepill:not([hidden])',
+        "title_selector": ".nk-page-header__title",
+    },
 }
 
 
@@ -249,8 +344,11 @@ def _mount_page(
     api_providers: dict | None = None,
     keep_voice_guide_open: bool = False,
     theater_active_session: dict | None = None,
+    api_key_api: dict | None = None,
 ) -> None:
     spec = PAGE_SPECS[page_key]
+    if page_key == "api_key" and api_key_api is None:
+        api_key_api = _api_key_page_api()
     html = TEMPLATES.get_template(spec["template"]).render(**spec["context"])
 
     def route_handler(route):
@@ -270,8 +368,10 @@ def _mount_page(
             route.fulfill(status=404, body=b"")
             return
 
-        # Mock API responses for all four standalone pages.
-        if path == "/api/theater-numeric/stories":
+        # Mock API responses for the standalone pages.
+        if api_key_api is not None and path in api_key_api:
+            payload = api_key_api[path]
+        elif path == "/api/theater-numeric/stories":
             payload = THEATER_STORIES
         elif path == "/api/theater-numeric/session/active":
             if theater_active_session is not None:
@@ -484,6 +584,9 @@ def _audit_typography_and_theme(page: Page, *, theme: str, title_selector: str) 
                 'warn', 'danger', 'badge', 'status', 'star', 'conflict', 'name-note', 'guidance', 'notice',
                 'is-selected::after', 'is-current-primary::after', 'register-voice-btn::after',
                 'modal-btn-primary::after', 'api-provider-option',
+                // AI service page: the connectivity lights beside a key. Amber there means
+                // "has a key, not tested yet", a status colour like the status dot above.
+                'connectivity-light', 'connectivity-summary-light',
             ].some((word) => key.includes(word));
 
             const bodyFont = first(getComputedStyle(document.body).fontFamily);
@@ -567,7 +670,7 @@ def _audit_typography_and_theme(page: Page, *, theme: str, title_selector: str) 
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("page_key", ["theater", "cloudsave_manager", "voice_identity", "voice_clone"])
+@pytest.mark.parametrize("page_key", ["theater", "cloudsave_manager", "voice_identity", "voice_clone", "api_key"])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_standalone_pages_follow_stellar_typography_and_theme_tokens(
     page: Page,
@@ -588,7 +691,7 @@ def test_standalone_pages_follow_stellar_typography_and_theme_tokens(
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("page_key", ["theater", "cloudsave_manager", "voice_identity", "voice_clone"])
+@pytest.mark.parametrize("page_key", ["theater", "cloudsave_manager", "voice_identity", "voice_clone", "api_key"])
 def test_standalone_pages_respond_to_blackgold_palette_override(page: Page, page_key: str) -> None:
     _mount_page(page, page_key, theme="dark")
     xinghui = page.evaluate(
@@ -2863,7 +2966,7 @@ def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_loc
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("page_key", ["theater", "voice_identity", "voice_clone", "cloudsave_manager"])
+@pytest.mark.parametrize("page_key", ["theater", "voice_identity", "voice_clone", "cloudsave_manager", "api_key"])
 def test_standalone_window_controls_are_frameless_winbtn_style(
     page: Page,
     theme: str,
@@ -4914,9 +5017,169 @@ def test_voice_clone_import_table_no_overflow_single_line_seg_star_radio_and_dar
     page.evaluate("() => window.RemoteVoiceManager.close()")
 
 
+def _open_api_key_screen(page: Page, view: str) -> None:
+    page.evaluate("(view) => window.nekoAiServiceHome.show(view, { instant: true })", view)
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', timeout=5000)
+    page.wait_for_timeout(120)
 
 
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("view", ["key", "plans", "advanced"])
+def test_api_key_inner_screens_follow_stellar_typography_and_theme_tokens(page: Page, theme: str, view: str) -> None:
+    """The screens behind the home screen hold the existing form; they follow the same tokens."""
+    _mount_page(page, "api_key", theme=theme, viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True))
+    _open_api_key_screen(page, view)
+    if view == "advanced":
+        page.click("#key-book-toggle-btn")
+        page.click("#custom-api-toggle-btn")
+        page.evaluate("() => toggleModelConfig('conversation')")
+        page.wait_for_selector("#conversation-model-content.expanded", timeout=5000)
+        page.wait_for_timeout(450)
+    result = _audit_typography_and_theme(page, theme=theme, title_selector=PAGE_SPECS["api_key"]["title_selector"])
+    assert result["bodyFontMatches"] is True
+    assert result["maxWeight"] <= 500
+    assert result["fontIssues"] == []
+    assert result["colorIssues"] == []
 
 
+@pytest.mark.frontend
+def test_api_key_home_reports_only_what_is_known(page: Page) -> None:
+    """Free line: the seal is lit and the status says no key is needed, not that it works.
+    A saved key that was never tested: the seal is not lit and the status says so."""
+    _mount_page(page, "api_key", viewport=(1240, 940))
+    free = page.evaluate(
+        """() => ({
+            kind: document.querySelector('.nk-statepill').dataset.kind,
+            status: document.querySelector('.nk-statepill__status').dataset.kind,
+            statusKey: document.querySelector('.nk-statepill__status > span:last-child').dataset.i18n,
+            current: document.querySelector('.nk-plancard[aria-current="true"]')?.id,
+            saveVisible: getComputedStyle(document.querySelector('.ai-savebar')).display !== 'none',
+            visibleBlocks: Array.from(document.querySelectorAll('#ai-main > *')).filter((el) => el.getClientRects().length).length,
+        })"""
+    )
+    assert free == {
+        "kind": "ok", "status": "", "statusKey": "api.ai.status.free", "current": "ai-plan-free",
+        "saveVisible": False, "visibleBlocks": 1,
+    }
 
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    saved = page.evaluate(
+        """() => ({
+            kind: document.querySelector('.nk-statepill').dataset.kind,
+            statusKey: document.querySelector('.nk-statepill__status > span:last-child').dataset.i18n,
+            current: document.querySelector('.nk-plancard[aria-current="true"]')?.id,
+        })"""
+    )
+    assert saved == {"kind": "idle", "statusKey": "api.ai.status.saved", "current": "ai-plan-own"}
+    # A saved key comes back masked and cannot be tested from the page: say so instead of pretending.
+    page.click("#ai-state-action")
+    page.wait_for_timeout(200)
+    after = page.evaluate(
+        """() => ({
+            kind: document.querySelector('.nk-statepill').dataset.kind,
+            say: document.querySelector('.nk-guide__say').dataset.i18n,
+        })"""
+    )
+    assert after == {"kind": "idle", "say": "api.ai.say.masked"}
+
+
+@pytest.mark.frontend
+def test_api_key_screens_switch_without_touching_the_form_and_track_unsaved_edits(page: Page) -> None:
+    posts: list[str] = []
+    page.on("request", lambda request: posts.append(request.url) if request.method != "GET" and "/api/config/" in request.url else None)
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    before = page.evaluate("() => [document.getElementById('coreApiSelect').value, document.getElementById('assistApiSelect').value]")
+
+    page.click("#ai-plan-free")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    # A plan card is an entry: it opens the screen and never picks a provider for the user.
+    assert page.evaluate("() => [document.getElementById('coreApiSelect').value, document.getElementById('assistApiSelect').value]") == before
+    assert page.evaluate("() => document.body.dataset.aiDirty") == "false"
+    assert page.is_visible("#save-settings-btn")
+
+    # An edit that is not saved keeps the save bar on the home screen and is called out there.
+    page.click("#apiKeyInput")
+    page.keyboard.type("sk-demo-0000-not-a-real-key")
+    assert page.evaluate("() => document.body.dataset.aiDirty") == "true"
+    page.click("#ai-back")
+    page.wait_for_selector('#ai-main[data-view="home"]', timeout=5000)
+    assert page.is_visible("#save-settings-btn")
+    assert page.evaluate("() => document.querySelector('.nk-statepill__status > span:last-child').dataset.i18n") == "api.ai.status.dirty"
+
+    # Key-book deep links live on the advanced screen and still open the book.
+    page.evaluate("() => expandAndScrollToKeyBook()")
+    page.wait_for_selector('#ai-main[data-view="advanced"]', timeout=5000)
+    assert page.evaluate("() => document.getElementById('key-book-options').style.display") == "block"
+    # ...except the MiMo Token Plan key, which sits beside the general provider on the key screen.
+    page.evaluate("() => expandAndScrollToKeyBook({ providerKey: MIMO_TOKEN_PLAN_PROVIDER_KEY, instant: true })")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    page.evaluate("() => expandAndScrollToKeyBook({ providerKey: 'qwen', instant: true })")
+    page.wait_for_selector('#ai-main[data-view="advanced"]', timeout=5000)
+    assert page.evaluate("() => document.activeElement && document.activeElement.id") == "keyBookInput_qwen"
+    assert posts == []
+
+
+@pytest.mark.frontend
+def test_api_key_open_model_card_lights_its_header_but_nested_cards_stay_plain(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True))
+    _open_api_key_screen(page, "advanced")
+    page.click("#custom-api-toggle-btn")
+    page.evaluate("() => { toggleModelConfig('game'); toggleModelConfig('game-main'); }")
+    page.wait_for_selector("#game-main-model-content.expanded", timeout=5000)
+    page.wait_for_timeout(500)
+    looks = page.evaluate(
+        """() => {
+            const header = (id) => getComputedStyle(document.getElementById(id).previousElementSibling);
+            const probe = document.createElement('i');
+            probe.style.cssText = 'position:absolute;border:1px solid var(--nk-primary)';
+            document.body.appendChild(probe);
+            const primary = getComputedStyle(probe).borderTopColor;
+            probe.remove();
+            return {
+                primary,
+                outerBorder: header('game-model-content').borderTopColor,
+                outerShadow: header('game-model-content').boxShadow,
+                nestedBorder: header('game-main-model-content').borderTopColor,
+                nestedShadow: header('game-main-model-content').boxShadow,
+            };
+        }"""
+    )
+    assert looks["outerBorder"] == looks["primary"] and looks["outerShadow"] != "none"
+    assert looks["nestedShadow"] == "none" and looks["nestedBorder"] != looks["primary"]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(1440, 900), (1240, 940), (1000, 700), (720, 560)])
+def test_api_key_home_keeps_clear_of_the_guide_and_fits_the_window(page: Page, viewport: tuple[int, int]) -> None:
+    _mount_page(page, "api_key", viewport=viewport, api_key_api=_api_key_page_api(own_key=True))
+    box = page.evaluate(
+        """() => {
+            const rect = (selector) => {
+                const el = document.querySelector(selector);
+                const r = el && el.getClientRects().length ? el.getBoundingClientRect() : null;
+                return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null;
+            };
+            return {
+                width: innerWidth, height: innerHeight, pageWidth: document.documentElement.scrollWidth,
+                pill: rect('.nk-statepill'), lastCard: rect('#ai-plan-sub'), more: rect('#ai-open-advanced'),
+                bubble: rect('.nk-guide__bubble'), pet: rect('.nk-guide__pet'), header: rect('.nk-page-header'),
+            };
+        }"""
+    )
+    assert box["pageWidth"] == box["width"]
+    assert box["pill"]["right"] <= box["width"] and box["lastCard"]["right"] <= box["width"]
+    assert box["more"]["bottom"] <= box["height"] and box["pill"]["top"] >= box["header"]["bottom"]
+    if box["pet"] is not None:
+        # She stands beside the content, with room between.
+        assert box["lastCard"]["right"] + 12 <= min(box["bubble"]["left"], box["pet"]["left"])
+        assert box["pill"]["right"] + 12 <= box["bubble"]["left"]
+        # The pill and the cards sit centred between the header and the quiet entry.
+        above = box["pill"]["top"] - box["header"]["bottom"]
+        below = box["more"]["top"] - box["lastCard"]["bottom"]
+        assert abs(above - below) <= 2
+    else:
+        # Small window: only her line is left, below the cards and clear of the quiet entry.
+        assert box["bubble"]["top"] >= box["lastCard"]["bottom"]
+        assert box["bubble"]["left"] >= box["more"]["right"]
 

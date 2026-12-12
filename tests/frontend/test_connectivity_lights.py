@@ -16,13 +16,26 @@ from playwright.sync_api import Page, expect
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _goto_and_wait(mock_page: Page, running_server: str):
-    """Navigate to /api_key, skip tutorial, and wait for loading overlay to disappear."""
+def _open_screen(page: Page, view: str):
+    """Show one screen of the one-screen-per-step page without waiting for the swap animation.
+
+    The page opens on its home screen; the form lives behind it: "key" holds the two
+    provider dropdowns and their keys (with their indicator lights), "advanced" the key
+    book and the per-feature models with the batch test button.
+    """
+    page.wait_for_function("() => !!window.nekoAiServiceHome")
+    page.evaluate("view => window.nekoAiServiceHome.show(view, { instant: true })", view)
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', state="attached", timeout=5000)
+
+
+def _goto_and_wait(mock_page: Page, running_server: str, screen: str = "key"):
+    """Navigate to /api_key, skip tutorial, wait for the loading overlay to disappear, and open ``screen``."""
     # Skip the tutorial overlay that blocks interactions
     mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
     url = f"{running_server}/api_key"
     mock_page.goto(url)
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    _open_screen(mock_page, screen)
 
 
 def _install_connectivity_route(mock_page: Page, *, success: bool = True,
@@ -235,7 +248,7 @@ def test_provider_switch_key_reresolution(mock_page: Page, running_server: str):
 def test_custom_api_test_button(mock_page: Page, running_server: str):
     """Enable custom API, click test button, lights should animate and settle."""
     _install_connectivity_route(mock_page, success=True)
-    _goto_and_wait(mock_page, running_server)
+    _goto_and_wait(mock_page, running_server, screen="advanced")
     _wait_for_lights_settled(mock_page, timeout=15000)
 
     # Enable custom API and set up a custom model via JS (avoids visibility issues)
@@ -325,7 +338,7 @@ def test_custom_api_test_button(mock_page: Page, running_server: str):
 def test_custom_api_summary_lights_navigate_to_model_config(mock_page: Page, running_server: str):
     """Summary lights should expand and scroll to their corresponding model config."""
     _install_connectivity_route(mock_page, success=True)
-    _goto_and_wait(mock_page, running_server)
+    _goto_and_wait(mock_page, running_server, screen="advanced")
     _wait_for_lights_settled(mock_page, timeout=15000)
 
     mock_page.evaluate("""() => {
@@ -435,7 +448,7 @@ def test_custom_api_deduplicates_same_custom_endpoint_and_model(mock_page: Page,
         )
 
     mock_page.route("**/api/config/test_connectivity", handler)
-    _goto_and_wait(mock_page, running_server)
+    _goto_and_wait(mock_page, running_server, screen="advanced")
     _wait_for_lights_settled(mock_page, timeout=15000)
 
     cache_state = mock_page.evaluate("""({ duplicateUrl, duplicateModel }) => {
@@ -494,7 +507,7 @@ def test_custom_api_deduplicates_same_custom_endpoint_and_model(mock_page: Page,
 def test_incomplete_small_familiar_custom_tests_the_recognition_connection(mock_page: Page, running_server: str):
     """Custom small familiar without both URL and model is the whole recognition slot at runtime;
     the connectivity check must test that same connection, not the half-filled inputs."""
-    _goto_and_wait(mock_page, running_server)
+    _goto_and_wait(mock_page, running_server, screen="advanced")
     _wait_for_lights_settled(mock_page, timeout=15000)
 
     state = mock_page.evaluate("""() => {
@@ -535,7 +548,7 @@ def test_incomplete_small_familiar_custom_tests_the_recognition_connection(mock_
 def test_incomplete_whole_follow_custom_tests_the_followed_connection(mock_page: Page, running_server: str, slot, source):
     """The advanced familiar and minigame recognition slots, like the small familiar one, are the
     whole followed slot until their URL and model are both set; the check must test that one."""
-    _goto_and_wait(mock_page, running_server)
+    _goto_and_wait(mock_page, running_server, screen="advanced")
     _wait_for_lights_settled(mock_page, timeout=15000)
 
     state = mock_page.evaluate("""([slot, source]) => {
@@ -573,7 +586,7 @@ def test_incomplete_whole_follow_custom_tests_the_followed_connection(mock_page:
 def test_follow_chain_keeps_the_source_cache_identity_under_mimo_token_plan(mock_page: Page, running_server: str):
     """agentSmall=follow_recognition with emotion=follow_assist on MiMo Token Plan is one connection:
     the follower must reuse the source cacheId, not re-derive it from its own dropdown value."""
-    _goto_and_wait(mock_page, running_server)
+    _goto_and_wait(mock_page, running_server, screen="advanced")
     _wait_for_lights_settled(mock_page, timeout=15000)
     mock_page.wait_for_selector('#assistApiSelect option[value="mimo"]', state='attached', timeout=30000)
 
@@ -611,7 +624,7 @@ def test_follow_chain_keeps_the_source_cache_identity_under_mimo_token_plan(mock
 def test_incomplete_whole_follow_custom_light_moves_with_the_followed_slot(mock_page: Page, running_server: str, slot, source):
     """An incomplete custom whole-follow slot tests its source connection, so editing the source
     endpoint or key must move its light too, while its own drafted fields stay put."""
-    _goto_and_wait(mock_page, running_server)
+    _goto_and_wait(mock_page, running_server, screen="advanced")
     _wait_for_lights_settled(mock_page, timeout=15000)
 
     mock_page.evaluate("""([slot, source]) => {
@@ -720,7 +733,7 @@ def test_error_display_and_clearing(mock_page: Page, running_server: str):
 def test_custom_api_button_visibility(mock_page: Page, running_server: str):
     """Test button should be hidden when custom API is disabled, visible when enabled."""
     _install_connectivity_route(mock_page, success=True)
-    _goto_and_wait(mock_page, running_server)
+    _goto_and_wait(mock_page, running_server, screen="advanced")
     _wait_for_lights_settled(mock_page, timeout=15000)
 
     # Ensure custom API is disabled first (use JS to avoid visibility issues)

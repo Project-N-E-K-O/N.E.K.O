@@ -217,7 +217,7 @@ def test_home_script_only_reads_the_form():
     assert "main.removeAttribute('data-view')" in code
     # Key-book deep links (?focus=key_book, the shortcut links) live on the advanced screen.
     assert "window.expandAndScrollToKeyBook = function" in code
-    assert "show('advanced', { instant: true })" in code
+    assert "show(screenOfKeyBookTarget(options), { instant: true })" in code
     # The compact form of the guide and the stylesheet's last tier use the same query.
     query = re.search(r"COMPACT_QUERY = '([^']+)'", code).group(1)
     assert f"@media {query}" in STYLESHEET.read_text(encoding="utf-8")
