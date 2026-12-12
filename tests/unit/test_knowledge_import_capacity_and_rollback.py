@@ -17,6 +17,7 @@ import pytest
 from services.knowledge.models import canonical_pack_bytes, parse_pack
 from services.knowledge.registry import load_registry
 import services.knowledge.service as service_module
+from tests.knowledge_archive_fixtures import _prepare_export_vectors
 from tests.knowledge_fixtures import (
     _entries,
     _import,
@@ -62,6 +63,26 @@ async def test_staged_imports_count_toward_byte_capacity(tmp_path, monkeypatch):
             second = await service.import_pack(_raw(_pack("pack-two")))
         assert second == {"ok": False, "reason": "capacity_bytes"}
         assert len(list((tmp_path / ".staging").iterdir())) <= 1
+    finally:
+        await service.stop()
+
+
+async def test_export_does_not_hide_installed_bytes_from_import_admission(tmp_path, monkeypatch):
+    service = await _started(tmp_path)
+    try:
+        installed = _pack("pack-one")
+        incoming = _pack("pack-two")
+        assert (await _import(service, installed))["state"] == "active"
+        _prepare_export_vectors(service, "pack-one")
+        total_bytes = sum(len(canonical_pack_bytes(parse_pack(pack))) for pack in (installed, incoming))
+        async with service._write_lock:
+            exported = await service.export_pack("pack-one")
+            assert exported["ok"] is True
+            monkeypatch.setattr(service_module, "MAX_TOTAL_PACK_BYTES", total_bytes - 1)
+            assert await service.import_pack(_raw(incoming)) == {"ok": False, "reason": "capacity_bytes"}
+
+            monkeypatch.setattr(service_module, "MAX_TOTAL_PACK_BYTES", total_bytes)
+            assert (await service.import_pack(_raw(incoming)))["ok"] is True
     finally:
         await service.stop()
 

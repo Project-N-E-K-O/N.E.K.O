@@ -76,6 +76,8 @@ function unsafeNote(id: GuideNoteId | undefined) {
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   line-height: 1.65;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* Flush disclosure tray (no nested card shadow) */
@@ -157,6 +159,8 @@ function unsafeNote(id: GuideNoteId | undefined) {
   font-size: var(--nk-fs-sm);
   line-height: 1.65;
   color: var(--nk-ink-2);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .authoring-guide__section ol {

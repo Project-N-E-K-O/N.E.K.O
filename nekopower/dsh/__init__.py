@@ -30,6 +30,10 @@ program a user may download; once it is there, new commissions run in it
 * ``host_tools`` - the host's own tools (report, lessons, web search,
   subagents) as an MCP service for dsh sessions.
 * ``endpoint``   - the listener on the loopback address serving those two.
+* ``plugins``    - dsh's plugins: adding, removing and switching them, and
+  which of them the user confirmed.
+* ``pnpm``       - the pnpm that adds them, fetched the first time.
+* ``plugin_command`` - the command a task agent on dsh has the host do that by.
 
 The names below are loaded on first use, so importing this package stays
 cheap and starts no process, opens no connection and touches no data

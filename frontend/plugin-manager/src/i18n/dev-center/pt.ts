@@ -9,6 +9,7 @@ const messages: DevCenterMessages = {
     runs: { title: 'Execuções', line: 'O que aconteceu cada vez que um plugin foi chamado' },
     logs: { title: 'Registros do servidor', line: 'O registro do serviço de plugins, linha a linha' },
     overview: { title: 'Visão geral', line: 'Como está o serviço de plugins e quanto cada plugin usa' },
+    runtimeScheduler: { title: 'Execução e pools', line: 'Pools compartilhados, espera ativa e diagnóstico' },
     models: { title: 'Slots de modelo', line: 'As conexões de modelo que plugins e familiares podem usar' },
     mcp: { title: 'Serviços MCP', line: 'Conecte serviços de ferramentas externos' },
     runtime: { title: 'Segundo ambiente de execução', line: 'Um ambiente de execução opcional e os plugins que ele traz' },

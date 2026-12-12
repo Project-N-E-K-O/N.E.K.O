@@ -1,6 +1,8 @@
 [plugin_runtime]
 enabled = true
 auto_start = true
+activation = "on_demand"
+idle_freeze_seconds = 300
 
 [search]
 # auto: AnySearch first. GeoIP CN -> zone=cn; known non-CN -> zone=intl.

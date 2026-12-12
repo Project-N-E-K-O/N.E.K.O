@@ -216,6 +216,48 @@ def test_save_refuses_inline_project_instead_of_reformatting_it(tmp_path):
     assert (project / "pyproject.toml").read_text() == text
 
 
+def test_save_refuses_dotted_top_level_project_dependencies_without_reformatting(tmp_path):
+    text = 'project.name = "example"\nproject.dependencies = ["old"]\n'
+    project = _project(tmp_path, text)
+    with pytest.raises(PythonPackagesError) as error:
+        save_python_requirements(project, ["new"], inspect_python_packages(project)["revision"])
+    assert error.value.code == "PYTHON_PACKAGES_FORMAT_UNSUPPORTED"
+    assert (project / "pyproject.toml").read_text() == text
+
+
+def test_save_handles_multiline_strings_with_bracket_lines_and_fake_headers(tmp_path):
+    original = '''[tool.notes]
+example = """
+[project]
+dependencies = ["fake"]
+"""
+
+[project]
+name = "example"
+description = """
+Usage notes:
+[optional] bracketed line inside description
+dependencies = ["also-fake"]
+"""
+keywords = [
+    "alpha",
+]
+dependencies = ["old"]
+
+[tool.after]
+keep = true
+'''
+    project = _project(tmp_path, original)
+    snapshot = inspect_python_packages(project)
+    save_python_requirements(project, ["new>=2.0"], snapshot["revision"])
+    updated = (project / "pyproject.toml").read_text(encoding="utf-8")
+    parsed = tomllib.loads(updated)
+    assert parsed["project"]["dependencies"] == ["new>=2.0"]
+    assert "[optional] bracketed line inside description" in parsed["project"]["description"]
+    assert 'dependencies = ["fake"]' in parsed["tool"]["notes"]["example"]
+    assert parsed["tool"]["after"]["keep"] is True
+
+
 def test_clean_with_last_dependency_removed_empties_vendor_without_installer(tmp_path, monkeypatch):
     project = _project(tmp_path, '[project]\ndependencies = []\n')
     _distribution(project, "old", "1.0")

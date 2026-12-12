@@ -211,7 +211,8 @@
   --nk-glass-sky: linear-gradient(180deg, var(--nk-sky-a) 20%, var(--nk-sky-b) 90%);
   --nk-glass-ice: linear-gradient(180deg, #ffffff 0%, #f6f9fc 100%);   /* 美术：内容区上端 #fdfdfd，往下的蓝是折光图带的 */
   /* 美术给的折光图。地址是相对这个样式文件的（static/css/），不要写成从根开始的 /static/...：不起后端、直接打开的页面里那样找不到图。
-     写在变量里的地址是按「用到它的那个样式文件」算的，所以只在 static/css/ 下的样式文件里用这个变量 */
+     没登记的变量里的地址是按「用到它的那个样式文件」算的；这个变量在第 2 节开头登记成了地址类型（@property），
+     浏览器在这里就把它算成完整地址，别的目录下的样式文件（聊天窗的 static/react/neko-chat/）用到时也找得到图 */
   --nk-refract: url("../assets/ui/refract-day.webp");
   --nk-refract-opacity: .78;               /* 美术：正片叠底 78% */
   --nk-card: rgb(255 255 255 / .6);        /* 美术：内容卡六成白 */
@@ -542,10 +543,36 @@
 }
 
 /* ---------- 2. 基础 ---------- */
+/* 折光图的变量登记成地址类型：登记以后，写在变量里的相对地址按「写它的这个样式文件」算成完整地址再往下传；
+   不登记的话是原样的一串字，谁用到就按谁的位置算。聊天窗的样式表在 static/react/neko-chat/ 下，没登记时
+   它请求的是 /static/react/assets/ui/…（404），晴窗聊天条、抽屉上的折光图一直没显示出来。
+   类型要写 <url>：实测写成 <image> 的话浏览器不会把地址算成完整的。夜间的值是 none。
+   不认 @property 的浏览器里和没登记时一样。登记放在这里（不放在第 1 节）：第 1 节会被插件管理页整段抽走，它自己打包这张图 */
+@property --nk-refract { syntax: "<url> | none"; inherits: true; initial-value: none; }
+
 /* 仅限独立页与 .nk 折叠组件开启关键字尺寸插值，避免影响 index.html / chat.html 的全局行为 */
 body.nk-standalone-page,
 .nk details {
   interpolate-size: allow-keywords;
+}
+/* 桌面应用默认禁止拖选界面壳层文字；输入、代码与显式标记区域放行（:where 优先级为 0，组件规则可直接覆盖） */
+:where(html, body) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:where(
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable="false"]),
+  pre,
+  code,
+  kbd,
+  samp,
+  .nk-mono,
+  .nk-selectable
+) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 .nk, .nk * , .nk *::before, .nk *::after { box-sizing: border-box; }
 .nk {
@@ -578,6 +605,7 @@ body.nk-standalone-page,
 }
 .nk-num { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums lining-nums; letter-spacing: calc(var(--nk-ls, 1) * .01em); }
 .nk-mono { font-family: var(--nk-font-mono); font-size: .93em; }
+.nk-selectable { -webkit-user-select: text; user-select: text; }
 .nk-muted { color: var(--nk-ink-2); }
 .nk-faint { color: var(--nk-ink-3); }
 .nk-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -1634,6 +1662,12 @@ body.nk-standalone-page,
    保留 Theme Studio 的 --nts-* 覆盖点和原来最高的层级。
    夜间的 dark-mode.css 里有一批针对 .modal-* 的规则，悬停那几条比这里的常态写得重：悬停、按下里要把底色再写一遍。 */
 /* 遮罩：只管里面真有共用弹窗的（版本问卷只借了 .modal-overlay 这个类名，样子是它自己的） */
+/* 共用提示/确认弹窗的正文与附注保留可选，方便复制报错或说明；弹窗标题仍继承默认禁选 */
+:where(.modal-dialog:not(.visit-persona) > .modal-body, .modal-body-markdown, .modal-note) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 body:is(.nk-standalone-page, .nk-dialogs) .modal-overlay:where(:has(> .modal-dialog)) {
   background: var(--nts-overlay-bg, var(--nk-scrim));
   -webkit-backdrop-filter: blur(6px);

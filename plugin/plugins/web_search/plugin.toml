@@ -21,6 +21,8 @@ locales_dir = "i18n"
 [plugin_runtime]
 enabled = true
 auto_start = true
+activation = "on_demand"
+idle_freeze_seconds = 300
 
 [plugin.store]
 enabled = true

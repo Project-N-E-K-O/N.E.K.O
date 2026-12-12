@@ -10391,15 +10391,14 @@ describe('compact composer behaviors kept from the design review', () => {
       'compact-chat-speech': { left: 64, top: 116, width: 300, height: 22 },
       'compact-history-visibility-handle': { left: 183, top: 104, width: 64, height: 16 },
     };
-    const renderLongLine = () => {
+    const longLine = [guideLine('她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完。')];
+    const renderLongLine = (props: Partial<Parameters<typeof App>[0]> = {}) => {
       // 折行那一层量出来三行高：一行放不下，可以展开
       vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
         return this.classList.contains('compact-chat-speech-wrap') ? 66 : 0;
       });
       stubRectsByClass(speechRects);
-      return render(
-        <App chatSurfaceMode="compact" messages={[guideLine('她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完。')]} />,
-      );
+      return render(<App chatSurfaceMode="compact" messages={longLine} {...props} />);
     };
     const moveTo = (x: number, y: number) => {
       // 真的动了（movementX 非 0）才算；只是页面换了内容的那种合成 pointermove 不算
@@ -10506,6 +10505,85 @@ describe('compact composer behaviors kept from the design review', () => {
       // 原来就在鼠标底下、没动过的圆钮：照常点得开
       fireEvent.click(orb);
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    });
+
+    // 她的全文展开着时点毛线球。以前外框多高只归 App 管：鼠标从她那一行移到球上已经出了感应区，约 0.3 秒后的
+    // 「收回」落在收球动画中间，外框变矮、上沿下移，而收放控制器还照点球那一刻量的画，线和玻璃掉到球下面。
+    // 现在点球那一下就把全文收回，外框由收放控制器钉在点球那一刻的样子，收到头（交给宿主之前）才换到条眼下的样子
+    const foldFromExpanded = async (props: Partial<Parameters<typeof App>[0]>) => {
+      vi.useFakeTimers();
+      const view = renderLongLine(props);
+      const shell = view.container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      const ball = view.container.querySelector('.compact-chat-minimize-ball') as HTMLElement;
+      const speech = () => view.container.querySelector('.compact-chat-speech') as HTMLElement;
+      moveTo(150, 140);
+      await advance(300);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      const expandedHeight = shell.style.getPropertyValue('--compact-frame-h');
+      expect(parseFloat(expandedHeight)).toBeGreaterThan(54);
+      fireEvent.pointerMove(ball, { clientX: 27, clientY: 127, movementX: -4, movementY: 0, pointerType: 'mouse' });
+      fireEvent.click(ball);
+      return { view, shell, ball, speech, expandedHeight };
+    };
+    // 浏览器实际排出来的外框高度：钉着时是钉的数（样式表里带 !important 的规则压过行内的数），没钉时是 App 写的数
+    const laidOutHeight = (shell: HTMLElement) => shell.style.getPropertyValue(
+      shell.hasAttribute('data-compact-yarn-pinned') ? '--compact-fold-frame-h' : '--compact-frame-h',
+    );
+
+    it('puts her full line away when the ball is clicked, keeps the frame as tall as it was while it rolls up, and hands over a one-row bar', async () => {
+      let heightAtHandover = '';
+      const onCompactMinimizeRequest = vi.fn(() => {
+        heightAtHandover = laidOutHeight(document.querySelector('.compact-chat-surface-shell') as HTMLElement);
+      });
+      const { view, shell, speech, expandedHeight } = await foldFromExpanded({ onCompactMinimizeRequest });
+
+      // 点下去那一刻：全文收回（App 算的外框已经是一行），但外框还钉在点球那一刻的高度，由控制器自己从整块收到一行
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      expect(shell.style.getPropertyValue('--compact-frame-h')).toBe('54px');
+      expect(laidOutHeight(shell)).toBe(expandedHeight);
+
+      // 过了以前「移开约 0.3 秒收回」的点，鼠标又扫过她那一行：外框不动，她那一行也不再展开
+      await advance(400);
+      moveTo(150, 140);
+      await advance(300);
+      expect(laidOutHeight(shell)).toBe(expandedHeight);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+
+      // 收到头请宿主换成小球的那一刻：外框已经是条再放回来时的样子（桌面壳在这一刻量条的位置和大小）
+      await advance(1200);
+      expect(onCompactMinimizeRequest).toHaveBeenCalledTimes(1);
+      expect(heightAtHandover).toBe('54px');
+
+      // 宿主换成小球，再放回来：一行，放完以后不再钉着
+      view.rerender(<App chatSurfaceMode="minimized" messages={longLine} onCompactMinimizeRequest={onCompactMinimizeRequest} />);
+      view.rerender(<App chatSurfaceMode="compact" messages={longLine} onCompactMinimizeRequest={onCompactMinimizeRequest} />);
+      await advance(2000);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      const shellAgain = view.container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      expect(shellAgain).not.toHaveAttribute('data-compact-yarn-pinned');
+      expect(laidOutHeight(shellAgain)).toBe('54px');
+    });
+
+    it('comes back as a one-row bar when the fold is turned around halfway, and her line expands on hover again afterwards', async () => {
+      const onCompactMinimizeRequest = vi.fn();
+      const { shell, ball, speech, expandedHeight } = await foldFromExpanded({ onCompactMinimizeRequest });
+      await advance(500);
+      expect(laidOutHeight(shell)).toBe(expandedHeight);
+      // 掉头：玻璃这时已经收进一行以内，外框当场换到条眼下的样子（一行），不先长回点球前那么高
+      fireEvent.click(ball);
+      expect(laidOutHeight(shell)).toBe('54px');
+      await advance(1600);
+      expect(onCompactMinimizeRequest).not.toHaveBeenCalled();
+      expect(shell).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(shell).not.toHaveAttribute('data-compact-yarn-pinned');
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      expect(laidOutHeight(shell)).toBe('54px');
+
+      // 放回来以后鼠标再停到她那一行上：照常展开
+      moveTo(150, 140);
+      await advance(300);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      expect(laidOutHeight(shell)).toBe(expandedHeight);
     });
   });
 });

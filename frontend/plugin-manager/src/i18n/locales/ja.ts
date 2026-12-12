@@ -82,6 +82,7 @@ export default {
     installed: 'インストール済み',
     marketTab: 'マーケット',
     privacyTab: '権限の一覧',
+    runtimeTab: 'ランタイム',
     diagnoseTitle: 'プラグイン診断',
     familiarsStatus: '代わりに用事を片づけ、迷ったら聞きに来ます',
     familiarsStatusOff: 'みんな眠っています',

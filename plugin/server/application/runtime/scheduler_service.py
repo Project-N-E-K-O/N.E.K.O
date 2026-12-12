@@ -641,9 +641,9 @@ class RuntimeSchedulerService:
         self,
         plugin_id: str,
         *,
-        target_mode: TargetIsolationMode,
-        pool_id: str | None = None,
-        lock_assignment: bool = False,
+        target_mode: TargetIsolationMode | Any = UNSET_FIELD,
+        pool_id: Any = UNSET_FIELD,
+        lock_assignment: Any = UNSET_FIELD,
         activation_mode: Any = UNSET_FIELD,
         idle_freeze_seconds: Any = UNSET_FIELD,
         apply_now: bool = False,
@@ -723,14 +723,20 @@ class RuntimeSchedulerService:
                     code="POOL_NOT_FOUND",
                     message=str(exc),
                     status_code=404,
-                    details={"plugin_id": plugin_id, "pool_id": pool_id},
+                    details={
+                        "plugin_id": plugin_id,
+                        "pool_id": None if pool_id is UNSET_FIELD else pool_id,
+                    },
                 ) from exc
             except ValueError as exc:
                 raise ServerDomainError(
                     code="INVALID_ASSIGNMENT",
                     message=str(exc),
                     status_code=400,
-                    details={"plugin_id": plugin_id, "pool_id": pool_id},
+                    details={
+                        "plugin_id": plugin_id,
+                        "pool_id": None if pool_id is UNSET_FIELD else pool_id,
+                    },
                 ) from exc
 
             async def _rollback_assignment() -> None:
