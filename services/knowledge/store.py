@@ -40,10 +40,12 @@ from utils.knowledge_package import PROCESSING_VERSION
 
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
 from .models import KnowledgeEntry, KnowledgePack
+from .topics import choice_group, content_tags, prefixed_choice_names, resolve_choices, translation, translation_names
 from .text import (
     fts_match_expression,
     is_cjk_token,
     loose_surface,
+    korean_topic_question_bases,
     passage_view,
     search_tokens,
     strict_surface,
@@ -131,6 +133,15 @@ class KnowledgeStoreError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class TaggedEntry:
+    """Only the metadata needed to choose a sample, without loading card bodies."""
+    entry_id: int
+    pack_id: str
+    title: str
+    tags: list[str]
+
+
+@dataclass(frozen=True, slots=True)
 class StoredEntry:
     entry_id: int
     pack_id: str
@@ -177,7 +188,7 @@ def _entry_tokens(entry: KnowledgeEntry) -> str:
     parts = [entry.title, entry.summary, entry.content]
     for values in entry.terms.values():
         parts.extend(values)
-    parts.extend(entry.tags)
+    parts.extend(content_tags(entry.tags))
     return " ".join(search_tokens("\n".join(parts)))
 
 
@@ -256,10 +267,17 @@ MAX_PASSAGE_MATCHES = 64
 
 def _passage_view_of(entry: StoredEntry) -> str:
     """An entry's indexed text, normalized like ``passage_terms``."""
-    parts = [entry.title, entry.summary, entry.content, *entry.tags]
+    parts = [entry.title, entry.summary, entry.content, *content_tags(entry.tags)]
     for values in entry.terms.values():
         parts.extend(values)
     return passage_view(" ".join(parts))
+
+
+@dataclass
+class _ChoiceIndex:
+    generation: int
+    families: dict[tuple[str, str], dict[int, tuple[str, ...]]]
+    groups_by_topic: dict[tuple[str, str], set[tuple[str, str]]]
 
 
 class KnowledgeStore:
@@ -268,7 +286,10 @@ class KnowledgeStore:
         # Bumped after every write that can change the name surfaces; the
         # longest-name cache (``_name_lengths``) is valid for one generation.
         self._names_generation = 0
+        self._visibility_commit = threading.Lock()
+        self._visibility_revision = 0
         self._name_lengths_cache: tuple[int, tuple[int, int]] | None = None
+        self._choice_cache: _ChoiceIndex | None = None
         # The connection the reads of one thread share inside ``reading()``.
         self._shared = threading.local()
 
@@ -315,10 +336,19 @@ class KnowledgeStore:
             self._shared.conn = None
             conn.close()
 
+    @property
+    def visibility_revision(self) -> int | None:
+        """A cached page is reusable only across the same completed visibility commit."""
+        if not self._visibility_commit.acquire(blocking=False):
+            return None
+        try:
+            return self._visibility_revision
+        finally:
+            self._visibility_commit.release()
+
     @contextmanager
-    def _write(self, *, names: bool = False) -> Iterator[sqlite3.Connection]:
-        """One write transaction; ``names`` marks one that may change the
-        name surfaces, so the longest-name cache is dropped once it ends."""
+    def _write(self, *, names: bool = False, visibility: bool = False) -> Iterator[sqlite3.Connection]:
+        """Invalidate cached pages on a name or visibility commit, and name caches on name writes."""
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -327,7 +357,12 @@ class KnowledgeStore:
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
-            conn.execute("COMMIT")
+            if names or visibility:
+                with self._visibility_commit:
+                    conn.execute("COMMIT")
+                    self._visibility_revision += 1
+            else:
+                conn.execute("COMMIT")
         finally:
             conn.close()
             if names:
@@ -412,29 +447,65 @@ class KnowledgeStore:
         }
 
     def entry_ids_by_title(
-        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False
+        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False,
+        include_translations: bool = False,
     ) -> set[int]:
         """Ids of the entries named by ``{pack_id: title keys}``.
 
         ``enabled_only`` keeps only entries not disabled in the index, which
         are the few a stale registry snapshot still disables.
         """
+        return set(self.entry_title_keys(titles, enabled_only=enabled_only, include_translations=include_translations))
+
+    def entry_title_keys(
+        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False,
+        include_translations: bool = False,
+    ) -> dict[int, str]:
         flag = " AND disabled=0" if enabled_only else ""
-        ids: set[int] = set()
+        found: dict[int, str] = {}
         with self._read() as conn:
             for pack_id, keys in titles.items():
                 keys = list(keys)
                 if not keys:
                     continue
-                ids.update(
-                    int(row[0])
-                    for row in conn.execute(
-                        "SELECT id FROM entries WHERE pack_id=?"
-                        f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
-                        (pack_id, json.dumps(keys, ensure_ascii=False)),
-                    )
-                )
-        return ids
+                topics = set()
+                for entry_id, key, raw_tags in conn.execute(
+                    "SELECT id, title_key, tags_json FROM entries WHERE pack_id=?"
+                    f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
+                    (pack_id, json.dumps(keys, ensure_ascii=False)),
+                ):
+                    found[entry_id] = key
+                    if include_translations and (edition := translation(json.loads(raw_tags))):
+                        topics.add(edition[0])
+                if topics:
+                    # Read only tags in packs that have a translated resident card.
+                    for entry_id, key, raw_tags in conn.execute(
+                        "SELECT id, title_key, tags_json FROM entries WHERE pack_id=?"
+                        f" AND tags_json LIKE ?{flag}", (pack_id, '%"translation:%'),
+                    ):
+                        edition = translation(json.loads(raw_tags))
+                        if edition and edition[0] in topics:
+                            found[entry_id] = key
+        return found
+
+    def retired_aliases_for_titles(
+        self, pack_id: str, restored: Collection[str], remaining: set[str],
+    ) -> set[str]:
+        """Find remaining old title keys that uniquely name a restored edition."""
+        with self._read() as conn:
+            # The exact-name index includes disabled cards, aliases and live
+            # title collisions. Read only metadata for those candidates.
+            rows = conn.execute(
+                "SELECT DISTINCT e.title_key, e.tags_json, e.terms_json FROM surfaces s"
+                " JOIN entries e ON e.id=s.entry_id WHERE e.pack_id=?"
+                " AND s.surface IN (SELECT 's:' || value FROM json_each(?))",
+                (pack_id, json.dumps(sorted(remaining), ensure_ascii=False)),
+            )
+            editions, aliases = translation_names(
+                (key, json.loads(tags), json.loads(terms).get("alias", ())) for key, tags, terms in rows
+            )
+        restored_editions = {editions[key] for key in restored if key in editions}
+        return {key for key in remaining if aliases.get(key) in restored_editions}
 
     def pack_versions(self) -> dict[str, str]:
         with self._read() as conn:
@@ -566,7 +637,7 @@ class KnowledgeStore:
             self._delete_pack_rows(conn, pack_id)
 
     def set_disabled(self, pack_id: str, title: str, disabled: bool) -> bool:
-        with self._write() as conn:
+        with self._write(visibility=True) as conn:
             cursor = conn.execute(
                 "UPDATE entries SET disabled=? WHERE pack_id=? AND title_key=?",
                 (1 if disabled else 0, pack_id, title_key(title)),
@@ -576,7 +647,7 @@ class KnowledgeStore:
     def sync_disabled(self, pack_id: str, disabled_keys: Iterable[str]) -> int:
         """Make the pack's disabled flags exactly ``disabled_keys``; return rows changed."""
         keys = sorted(set(disabled_keys))
-        with self._write() as conn:
+        with self._write(visibility=True) as conn:
             conn.execute("CREATE TEMP TABLE IF NOT EXISTS wanted_disabled (title_key TEXT PRIMARY KEY)")
             conn.execute("DELETE FROM wanted_disabled")
             conn.executemany("INSERT INTO wanted_disabled (title_key) VALUES (?)", [(k,) for k in keys])
@@ -719,10 +790,14 @@ class KnowledgeStore:
         include_disabled: bool,
         limit: int = -1,
         exclude_ids: Collection[int] = (),
+        member_ids: Collection[int] | None = None,
     ) -> list[int]:
         if pack_ids is not None and not pack_ids:
             return []
         clause, args = self._pack_clause(pack_ids, include_disabled, exclude_ids)
+        if member_ids is not None:
+            clause += " AND e.id IN (SELECT value FROM json_each(?))"
+            args = (*args, json.dumps(list(member_ids)))
         # Strict first, so "C" does not pull in "C++"; the loose form (inner
         # separators dropped) only answers when nothing matches strictly, e.g.
         # a recognition phrase typed with different punctuation. Names that
@@ -766,6 +841,85 @@ class KnowledgeStore:
                 (expression, *args, limit),
             )
         ]
+
+    def _choice_index(self) -> _ChoiceIndex:
+        generation = self._names_generation
+        cached = self._choice_cache
+        if cached is not None and cached.generation == generation:
+            return cached
+        index = _ChoiceIndex(generation, {}, {})
+        with self._read() as conn:
+            for row in conn.execute(
+                """SELECT id, pack_id, tags_json FROM entries
+                   WHERE instr(tag_keys_json, '"match:choice') > 0"""
+            ):
+                tags = tuple(json.loads(row["tags_json"]))
+                if group := choice_group(tags):
+                    key = (row["pack_id"], group)
+                    index.families.setdefault(key, {})[row["id"]] = tags
+                    if edition := translation(tags):
+                        index.groups_by_topic.setdefault((row["pack_id"], edition[0]), set()).add(key)
+        if generation == self._names_generation:
+            self._choice_cache = index
+        return index
+
+    def passive_entries(
+        self, ids: Sequence[int], text: str,
+    ) -> tuple[dict[int, StoredEntry], set[int], set[int]]:
+        """Read candidates and adjudicate only their pack-local choice groups."""
+        entries = self.fetch_entries(ids)
+        groups = {(e.pack_id, group) for e in entries.values() if (group := choice_group(tuple(e.tags)))}
+        directions = {i: (e.pack_id, ed[0]) for i, e in entries.items() if (ed := translation(e.tags))}
+        if not groups and not directions:
+            return entries, set(), set()
+        index = self._choice_index()
+        translated_candidates: dict[tuple[str, str], set[int]] = {}
+        for i, topic in directions.items():
+            for group in index.groups_by_topic.get(topic, ()):
+                groups.add(group)
+                if i not in index.families[group]:
+                    translated_candidates.setdefault(group, set()).add(i)
+        if not groups:
+            return entries, set(), set()
+        selected, rejected = set(), set()
+        query = strict_surface(text)
+        forms = (text, *korean_topic_question_bases(query))
+        with self._read() as conn:
+            for group in groups:
+                members = index.families.get(group, {})
+                for form in forms:
+                    exact = self._exact_ids(conn, form, pack_ids=[group[0]], include_disabled=True, member_ids=members.keys())
+                    if exact:
+                        break
+                if not exact:
+                    for name, eligible in prefixed_choice_names(query, members).items():
+                        named = self._exact_ids(conn, name, pack_ids=[group[0]], include_disabled=True, member_ids=members.keys())
+                        if eligible.issuperset(named):
+                            exact.extend(named)
+                yes, no = resolve_choices(query, members, set(exact))
+                # A translation's own name can select it when no authored
+                # direction matched, but cannot override an opposing instruction.
+                if not yes and not exact and group in translated_candidates:
+                    for form in forms:
+                        named = self._exact_ids(conn, form, pack_ids=[group[0]], include_disabled=True,
+                                                member_ids=translated_candidates[group])
+                        if named:
+                            if len({directions[i] for i in named}) == 1:
+                                yes.update(named)
+                            break
+                selected.update(yes)
+                rejected.update(no)
+                for i, tags in members.items():
+                    if edition := translation(tags):
+                        directions[i] = (group[0], edition[0])
+        blocked_topics = {directions[i] for i in rejected if i in directions}
+        blocked_topics.difference_update(directions[i] for i in selected if i in directions)
+        if blocked_topics:
+            rejected.update(i for i in entries if directions.get(i) in blocked_topics)
+        missing = selected - entries.keys()
+        if missing:
+            entries.update(self.fetch_entries(sorted(missing)))
+        return entries, selected, rejected
 
     def _name_lengths(self) -> tuple[int, int]:
         """Characters in the longest strict and the longest loose name surface.
@@ -989,8 +1143,8 @@ class KnowledgeStore:
                 )
         return counts
 
-    def entries_with_tag(self, tag: str, pack_ids: Sequence[str]) -> list[tuple[int, str, str]]:
-        """Enabled entries carrying ``tag``: (id, pack_id, title)."""
+    def entries_with_tag(self, tag: str, pack_ids: Sequence[str]) -> list[TaggedEntry]:
+        """Metadata of enabled entries carrying the exact requested tag."""
         if not pack_ids:
             return []
         placeholders = ",".join("?" for _ in pack_ids)
@@ -999,9 +1153,9 @@ class KnowledgeStore:
         # tags through a quote.
         with self._read() as conn:
             return [
-                (int(row[0]), str(row[1]), str(row[2]))
+                TaggedEntry(row["id"], row["pack_id"], row["title"], json.loads(row["tags_json"]))
                 for row in conn.execute(
-                    f"SELECT id, pack_id, title FROM entries WHERE disabled=0 AND pack_id IN ({placeholders})"
+                    f"SELECT id, pack_id, title, tags_json FROM entries WHERE disabled=0 AND pack_id IN ({placeholders})"
                     " AND EXISTS (SELECT 1 FROM json_each(tag_keys_json) WHERE value = ?)",
                     (*pack_ids, tag_key(tag)),
                 )

@@ -28,7 +28,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import sqlite3
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
 
@@ -43,11 +45,12 @@ from config.turn_context_settings import (
 from .chunking import MAX_HEADER_CHARS, chunk_bodies
 from .models import MATERIAL_TYPES
 from .passive import (
-    PASSIVE_LEXICAL_TOP,
     PASSIVE_PACK_LEADERS,
     PackEvidence,
     PassiveHit,
     message_passage_terms,
+    recognition_bar,
+    recognition_candidate,
     select_hits,
     thresholds_for,
 )
@@ -65,6 +68,7 @@ from .retrieval import (
 )
 from .store import StoredEntry, VectorSnapshot, normalize_vector
 from .text import title_key
+from .topics import TopicGroups, translation
 
 if TYPE_CHECKING:
     from .service import KnowledgeService
@@ -72,12 +76,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger("N.E.K.O.Knowledge")
 
 DEFAULT_QUERY_BUDGET_MS = 1_500
+MIN_QUERY_BUDGET_MS = 50
 MAX_QUERY_BUDGET_MS = 5_000
 QUERY_RENDER_RESERVE_SECONDS = 0.15
 MAX_QUERY_EMBEDDINGS = 2
+MAX_RECOGNITION_VECTORS = 256
 MAX_QUERY_CHARS = 2_000
 MAX_QUERY_LIMIT = 10
 PASSIVE_DIAGNOSTIC_RESULTS = frozenset({"matched", "timeout", "busy", "error"})
+
+
+def query_budget_ms(budget_ms: int) -> int:
+    return min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), MIN_QUERY_BUDGET_MS), MAX_QUERY_BUDGET_MS)
 
 
 def _disabled_in(entry: StoredEntry, registry: Registry) -> bool:
@@ -110,6 +120,8 @@ class QueryEngine:
 
     def __init__(self, runtime: KnowledgeService) -> None:
         self._runtime = runtime
+        self._recognition_revision: tuple | None = None
+        self._recognition_vectors: dict[str, np.ndarray] = {}
 
     def _allowed_pack_ids(self, registry: Registry, material_type: str) -> list[str]:
         wanted = MATERIAL_TYPES if material_type in ("", "auto", "all") else (material_type,)
@@ -139,7 +151,7 @@ class QueryEngine:
         mode = mode if mode in ("lookup", "sample") else "lookup"
         query = str(query or "").strip()[:MAX_QUERY_CHARS]
         limit = min(max(int(limit or 1), 1), MAX_QUERY_LIMIT)
-        budget = min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), 50), MAX_QUERY_BUDGET_MS) / 1000
+        budget = query_budget_ms(budget_ms) / 1000
 
         def finish(result: str, **extra: Any) -> dict[str, Any]:
             elapsed = int((time.monotonic() - started) * 1000)
@@ -192,18 +204,15 @@ class QueryEngine:
                     if not allowed:
                         return finish("miss")
                     if mode == "sample":
-                        ranked = await self._sample(query, allowed, limit, registry)
+                        ranked = await self._runtime._query_thread(self._sample, query, allowed, limit, registry, language)
                         retrieval_mode = "sample"
+                        if not ranked:
+                            return finish("miss", retrieval_mode=retrieval_mode)
+                        hits, context = await self._runtime._query_thread(self._render, ranked, "", language, registry)
                     else:
-                        ranked, retrieval_mode = await self._lookup(
-                            query, allowed, limit, deadline, registry
+                        hits, context, retrieval_mode = await self._lookup(
+                            query, allowed, limit, deadline, registry, language
                         )
-                    if not ranked:
-                        return finish("miss", retrieval_mode=retrieval_mode)
-                    excerpt_query = query if mode == "lookup" else ""
-                    hits, context = await self._runtime._query_thread(
-                        self._render, ranked, excerpt_query, language, registry
-                    )
             except TimeoutError:
                 return finish("timeout")
             except Exception as exc:
@@ -233,7 +242,7 @@ class QueryEngine:
         """
         started = time.monotonic()
         text = str(text or "").strip()[:TURN_CONTEXT_QUERY_MAX_CHARS]
-        budget = min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), 50), MAX_QUERY_BUDGET_MS) / 1000
+        budget = query_budget_ms(budget_ms) / 1000
         excluded = {str(card_id) for card_id in exclude_card_ids or ()}
 
         def finish(result: str, **extra: Any) -> dict[str, Any]:
@@ -289,7 +298,7 @@ class QueryEngine:
                     if not allowed:
                         return finish("miss")
                     picked, retrieval_mode = await self._passive_pick(
-                        text, allowed, deadline, registry, excluded
+                        text, allowed, deadline, registry, excluded, language
                     )
                     if not any(picked.values()):
                         return finish("miss", retrieval_mode=retrieval_mode)
@@ -312,6 +321,7 @@ class QueryEngine:
         deadline: float,
         registry: Registry,
         excluded: set[str],
+        language: str | None = None,
     ) -> tuple[dict[str, list[PassiveHit]], str]:
         """Candidates from every signal, judged per material type and, for
         the vector bars, by each pack's own calibration."""
@@ -373,12 +383,9 @@ class QueryEngine:
                 blob = normalize_vector(embed_task.result())
                 if blob is not None:
                     query_vector = np.frombuffer(blob, dtype="<f4")
-        pack_lexical = {
-            pack_id: list(ids[:PASSIVE_LEXICAL_TOP]) for pack_id, ids in lexical.pack_lexical.items()
-        }
         lexical_candidates = list(dict.fromkeys([
             *lexical.exact_ids, *lexical.named_ids, *lexical.lexical_ids,
-            *(entry_id for ids in pack_lexical.values() for entry_id in ids),
+            *(entry_id for ids in lexical.pack_lexical.values() for entry_id in ids),
             *lexical.passages,
         ]))
         # Every pack is scored on its own: its leaders are never pushed out
@@ -405,9 +412,13 @@ class QueryEngine:
                 for match in matches
             ),
         ]))
-        entries = await self._runtime._query_thread(self._runtime._store.fetch_entries, candidate_ids)
+        entries, explicit_ids, contrary_ids = await self._runtime._query_thread(
+            self._runtime._store.passive_entries, candidate_ids, text,
+        )
+        topics = TopicGroups(entries)
         allowed_set = await self._runtime._query_thread(self._runtime._current_packs, allowed, registry)
         picked: dict[str, list[PassiveHit]] = {}
+        confirmations: dict[str, tuple[tuple[SemanticMatch, str], float]] = {}
         for material_type in MATERIAL_TYPES:
             type_set = {pack_id for pack_id in type_packs[material_type] if pack_id in allowed_set}
             if not type_set:
@@ -417,6 +428,7 @@ class QueryEngine:
                 entry_id
                 for entry_id, entry in entries.items()
                 if entry.pack_id in type_set
+                and entry_id not in lexical.excluded_ids
                 and not _disabled_in(entry, registry)
                 and f"{entry.pack_id}/{title_key(entry.title)}" not in excluded
             }
@@ -439,7 +451,7 @@ class QueryEngine:
             packs = {
                 pack_id: PackEvidence(
                     thresholds=thresholds_for(material_type, backgrounds.get(pack_id)),
-                    lexical=pack_lexical.get(pack_id, ()),
+                    lexical=[i for i in lexical.pack_lexical.get(pack_id, ()) if i in usable],
                     leaders=semantics.leaders.get(pack_id, ()) if semantics is not None else (),
                 )
                 for pack_id in sorted(type_set)
@@ -454,17 +466,85 @@ class QueryEngine:
                 packs=packs,
                 scores=semantics.scores if semantics is not None else {},
                 passages=lexical.passages,
+                topics=topics,
+                language=language,
+                explicit_ids=explicit_ids,
+                contrary_ids=contrary_ids,
             )
+            if picked[material_type] or query_vector is None:
+                continue
+            asks_question = any("QUESTION MARK" in unicodedata.name(ch, "") for ch in text)
+            for pack_id, evidence in packs.items():
+                background = backgrounds.get(pack_id)
+                bars = evidence.thresholds
+                if background is None or bars is None or not evidence.leaders:
+                    continue
+                candidate = recognition_candidate(
+                    text, entries, usable, evidence.leaders, evidence.lexical, topics, language,
+                    background.high, bars.lead,
+                )
+                if candidate is None or candidate[0].entry_id in contrary_ids:
+                    continue
+                best = confirmations.get(material_type)
+                if best is None or candidate[0].score > best[0][0].score:
+                    # Keep at most one additional embedding request per material type.
+                    confirmations[material_type] = (candidate, background.high if asks_question else bars.semantic)
+        if not any(picked.values()) and snapshot is not None and query_vector is not None:
+            for material_type, (candidate, high) in confirmations.items():
+                picked[material_type] = await self._match_recognition(
+                    candidate, query_vector, material_type, high, snapshot, registry, deadline,
+                )
         return picked, ("hybrid" if query_vector is not None else "bm25")
 
+    async def _match_recognition(
+        self, candidate: tuple[SemanticMatch, str], vector: np.ndarray, material_type: str, confirmation_floor: float,
+        snapshot: VectorSnapshot, registry: Registry, deadline: float,
+    ) -> list[PassiveHit]:
+        """Use spare inference capacity and leave the turn time to render."""
+        remaining = deadline - time.monotonic() - QUERY_RENDER_RESERVE_SECONDS
+        probes = self._runtime._calibration.probes(snapshot.model_id)
+        if remaining <= 0 or probes is None or self._runtime._registry is not registry:
+            return []
+        body, phrase = candidate
+        revision = (self._runtime._registry_snapshot[1], snapshot.model_id, snapshot.specification)
+        if revision != self._recognition_revision:
+            self._recognition_revision = revision
+            self._recognition_vectors.clear()
+        question = self._recognition_vectors.get(phrase)
+        if question is None:
+            task = self._runtime._start_query_embedding(phrase, limit=MAX_QUERY_EMBEDDINGS - 1)
+            if task is None:
+                return []
+            done, _ = await asyncio.wait({task}, timeout=remaining)
+            if not done or task.cancelled() or task.exception() is not None:
+                return []
+            values = task.result()
+            if values is None or await self._runtime._compatible_vector_snapshot(snapshot) is None:
+                return []
+            if (self._runtime._registry is not registry or self._runtime._current_model_id() != snapshot.model_id
+                    or self._recognition_revision != revision):
+                return []
+            blob = normalize_vector(values)
+            if blob is None or len(blob) != vector.nbytes:
+                return []
+            question = np.frombuffer(blob, dtype="<f4")
+            if len(self._recognition_vectors) >= MAX_RECOGNITION_VECTORS:
+                del self._recognition_vectors[next(iter(self._recognition_vectors))]
+            self._recognition_vectors[phrase] = question
+        bar = recognition_bar(material_type, probes, question)
+        score = float(vector @ question)
+        if bar is not None and score >= max(confirmation_floor, bar):
+            return [PassiveHit(body.entry_id, 1, score, body.chunk_index)]
+        return []
+
     def _excluded_entry_ids(self, card_ids: set[str]) -> set[int]:
-        """Entry ids of ``pack_id/title_key`` card ids."""
+        """Entry ids of carried cards and their declared translations."""
         titles: dict[str, list[str]] = {}
         for card_id in card_ids:
             pack_id, _, key = card_id.partition("/")
             if pack_id and key:
                 titles.setdefault(pack_id, []).append(key)
-        return self._runtime._store.entry_ids_by_title(titles) if titles else set()
+        return self._runtime._store.entry_ids_by_title(titles, include_translations=True) if titles else set()
 
     def _passive_lexical_search(
         self,
@@ -567,33 +647,30 @@ class QueryEngine:
             sections[material_type] = {"context": context, "card_ids": card_ids, "tokens": tokens}
         return sections
 
-    async def _sample(
-        self, tag: str, allowed: list[str], limit: int, registry: Registry
+    def _sample(
+        self, tag: str, allowed: list[str], limit: int, registry: Registry, language: str | None,
     ) -> list[RankedHit]:
-        rows = await self._runtime._query_thread(self._runtime._store.entries_with_tag, tag, allowed)
+        rows = self._runtime._store.entries_with_tag(tag, allowed)
         # Read the versions after the rows: a pack replaced since the query's
-        # version check has its new rows here, which would take picks and then
-        # be dropped at rendering. Choose among unchanged packs only.
-        current = await self._runtime._query_thread(self._runtime._current_packs, allowed, registry)
-        # Drop entries the query's registry snapshot disables before choosing,
-        # or one of them could take a slot and then be rejected at rendering.
-        ids = [
-            entry_id
-            for entry_id, pack_id, title in rows
-            if pack_id in current
-            and (
-                (record := registry.packs.get(pack_id)) is None
-                or title_key(title) not in record.disabled_titles
-            )
-        ]
+        # version check must not displace a valid pick.
+        current = self._runtime._current_packs(allowed, registry)
+        eligible = {
+            row.entry_id: row for row in rows
+            if row.pack_id in current and title_key(row.title) not in registry.packs[row.pack_id].disabled_titles
+        }
+        # Randomize equally preferred editions, then draw uniformly among topics.
+        candidates = list(eligible)
+        random.shuffle(candidates)
+        ids = TopicGroups(eligible).representatives(candidates, language)
         return [
             RankedHit(entry_id=i, score=0.0, exact=False, lexical_rank=None, semantic_score=None)
             for i in random.sample(ids, min(limit, len(ids)))
         ]
 
     async def _lookup(
-        self, query: str, allowed: list[str], limit: int, deadline: float, registry: Registry
-    ) -> tuple[list[RankedHit], str]:
+        self, query: str, allowed: list[str], limit: int, deadline: float, registry: Registry,
+        language: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str, str]:
         embed_task: asyncio.Task[Any] | None = None
         model_id = self._runtime._current_model_id()
         snapshot, _snapshot_key = self._runtime._vector_snapshot()
@@ -681,8 +758,82 @@ class QueryEngine:
             entries=entries,
             usable=usable,
             limit=limit,
+            language=language,
         )
-        return ranked, ("hybrid" if query_vector is not None else "bm25")
+        mode = "hybrid" if query_vector is not None else "bm25"
+        if not ranked:
+            return [], "", mode
+        checked_index = self._runtime._store.visibility_revision
+        hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry)
+        cutoff = deadline - QUERY_RENDER_RESERVE_SECONDS
+        remaining = cutoff - time.monotonic()
+        if (remaining > 0 and len(ranked) < limit and max(len(exact_ids), len(lexical_ids)) == LEXICAL_CANDIDATES
+                and any(translation(entries[hit.entry_id].tags) for hit in ranked)):
+            # A worker already inside SQLite may overrun its cutoff. Keep the
+            # rendered first page available even if all query workers are busy.
+            try:
+                async with asyncio.timeout(remaining):
+                    expanded = await self._runtime._query_thread(
+                        self._fill_translation_slots, query, list(allowed_set), registry, entries,
+                        ranked, limit, language, cutoff,
+                    )
+                    if len(expanded) > len(ranked):
+                        hits, context = await self._runtime._query_thread(self._render, expanded, query, language, registry)
+                        ranked = expanded
+            except TimeoutError:
+                pass
+            except sqlite3.OperationalError as exc:
+                logger.debug("[Knowledge] optional query refill failed: %s", type(exc).__name__)
+
+            # A cached page may outlive a pack or card opt-out during refill.
+            # Keep the query's original labels, but recheck changed packs in
+            # the index before returning any of their cached text.
+            checked = registry
+            while hits:
+                live = self._runtime._registry
+                if not live.enabled:
+                    return [], "", mode
+                index = self._runtime._store.visibility_revision
+                packs_unchanged = live is checked or all(
+                    live.packs.get(hit["pack_id"]) is checked.packs.get(hit["pack_id"]) for hit in hits
+                )
+                if packs_unchanged and index is not None and index == checked_index:
+                    break
+                checked = live
+                checked_index = index
+                hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry)
+        return hits, context, mode
+
+    def _fill_translation_slots(
+        self, query: str, allowed: list[str], registry: Registry, entries: Mapping[int, StoredEntry],
+        ranked: list[RankedHit], limit: int, language: str | None, deadline: float,
+    ) -> list[RankedHit]:
+        """If translations crowded a full lexical window, look beyond the topics already returned."""
+        store = self._runtime._store
+        with store.reading():
+            excluded = self._snapshot_only_disabled(allowed, registry)
+            batch = ranked
+            while len(ranked) < limit and time.monotonic() < deadline:
+                # Rejected rows have also had their turn. A full window of
+                # weak matches must not hide a qualified row on the next page.
+                excluded.update(entries)
+                titles: dict[str, list[str]] = {}
+                for hit in batch:
+                    entry = entries[hit.entry_id]
+                    titles.setdefault(entry.pack_id, []).append(title_key(entry.title))
+                excluded.update(store.entry_ids_by_title(titles, include_translations=True))
+                exact, lexical = store.lexical_candidates(query, pack_ids=allowed, limit=LEXICAL_CANDIDATES, exclude_ids=excluded)
+                if time.monotonic() >= deadline:
+                    break
+                entries = store.fetch_entries(list(dict.fromkeys([*exact, *lexical])))
+                current = self._runtime._current_packs(allowed, registry)
+                usable = {i for i, e in entries.items() if e.pack_id in current and not _disabled_in(e, registry)}
+                batch = fuse(query, exact_ids=exact, lexical_ids=lexical, semantic=[], entries=entries,
+                             usable=usable, limit=limit - len(ranked), language=language)
+                ranked = [*ranked, *batch]
+                if max(len(exact), len(lexical)) < LEXICAL_CANDIDATES:
+                    break
+        return ranked
 
     def _snapshot_only_disabled(self, pack_ids: Sequence[str], registry: Registry) -> set[int]:
         """Entries the registry snapshot disables but the index has enabled.
@@ -731,12 +882,14 @@ class QueryEngine:
     ) -> tuple[list[dict[str, Any]], str]:
         entries = self._runtime._store.fetch_entries([hit.entry_id for hit in ranked])
         current = self._runtime._current_packs([entry.pack_id for entry in entries.values()], registry)
+        live = self._runtime._registry
         cards: list[RenderCard] = []
         hits: list[dict[str, Any]] = []
         for ranked_hit in ranked:
             entry = entries.get(ranked_hit.entry_id)
             record = registry.packs.get(entry.pack_id) if entry is not None else None
-            if entry is None or record is None or _disabled_in(entry, registry) or entry.pack_id not in current:
+            if (entry is None or record is None or entry.pack_id not in current or _disabled_in(entry, registry)
+                    or (live is not registry and _disabled_in(entry, live))):
                 continue
             # Show the passage that matched, not just the start of the entry.
             bodies = self._excerpt_bodies(entry, ranked_hit.semantic_chunk)

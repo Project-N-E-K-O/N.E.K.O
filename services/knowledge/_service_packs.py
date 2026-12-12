@@ -122,22 +122,25 @@ class _KnowledgePacksMixin:
             if record is None:
                 raise _svc.KnowledgeUnavailable("not_found")
             key = title_key(title)
-            was_disabled = key in record.disabled_titles
-            found = await self._thread(self._store.set_disabled, pack_id, title, bool(disabled))
+            found = await self._thread(self._store.entry_title_keys, {pack_id: [key]}, include_translations=True)
             if not found:
                 raise _svc.KnowledgeUnavailable("not_found")
             keys = set(record.disabled_titles)
             if disabled:
-                keys.add(key)
+                keys.update(found.values())
             else:
-                keys.discard(key)
+                keys.difference_update(found.values())
+                if keys and _svc._bundled_guide_revision(record, self._registry.project_guide_sha256):
+                    retired = await self._thread(self._store.retired_aliases_for_titles, pack_id, found.values(), keys)
+                    keys.difference_update(retired)
+            await self._thread(self._store.sync_disabled, pack_id, keys)
             updated = replace(record, disabled_titles=tuple(sorted(keys)), updated_at=_svc.utc_now())
             registry = self._registry.with_pack(updated)
             try:
                 await self._thread(_svc.save_registry, self.root, registry)
             except BaseException:
                 # The registry still says the old thing; so must the index.
-                await self._thread(self._store.set_disabled, pack_id, title, was_disabled)
+                await self._thread(self._store.sync_disabled, pack_id, record.disabled_titles)
                 raise
             self._publish_registry(registry)
             return {"pack_id": pack_id, "disabled": bool(disabled), "disabled_entries": len(keys)}
@@ -251,6 +254,8 @@ class _KnowledgePacksMixin:
             record, kept = await decided if inspect.isawaitable(decided) else decided
             registry = self._registry.without_pack(pack_id) if record is not None else None
             if registry is not None:
+                if self._project_guide is not None and pack_id == self._project_guide.stem:
+                    registry = replace(registry, project_guide_initialized=True)
                 # Commit the history-list preference before removing the active
                 # registry entry. A failure leaves that active row authoritative;
                 # no post-commit sidecar error can turn removal into a failure.
