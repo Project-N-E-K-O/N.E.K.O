@@ -882,13 +882,19 @@
             }, async function () {
                 if (busy) return;
                 busy = true;
+                const targetChar = activeCharacter;
+                const opened = lineageRequestId;
                 const ok = await postMutation('/api/memory/fact/archive', {
-                    character_name: activeCharacter,
+                    character_name: targetChar,
                     fact_id: fact.id,
                 }, tr('memory.lineageRootForgottenToast', '已忘掉源头事件'));
                 busy = false;
+                const drawer = document.getElementById('memory-lineage-drawer');
                 if (ok) {
-                    openLineageDrawer(target);
+                    // 等结果的时候人可能关了抽屉、看了别的一条、换了角色：忘掉已经成了，但不把抽屉再打开、不抢焦点
+                    if (targetChar === activeCharacter && opened === lineageRequestId && drawer && !drawer.hidden) {
+                        openLineageDrawer(target);
+                    }
                 } else if (host.isConnected) {
                     showButton(true);
                 }
@@ -1025,12 +1031,24 @@
         });
     }
 
+    // 有几件事等人确认：页签角标、印记两页上的提醒、目录和舞台都按这一个数，就是舞台上真要一件件问的那几件。
+    // 后端另给的 pending_attention_count 不算「先留着、等 TA 聊天时自己问」的矛盾，可它们照样在清单里等着，
+    // 照那个数会出现目录写着 1、角标却没有。清单没取到时才用它。
+    function attentionCount() {
+        const memories = overviewData && overviewData.memories;
+        if (memories) {
+            return ['pending_corrections', 'pending_reflections', 'near_duplicates'].reduce(function (sum, key) {
+                return sum + (memories[key] || []).length;
+            }, 0);
+        }
+        const stats = overviewData && overviewData.imprint && overviewData.imprint.stats;
+        return Number((stats && stats.pending_attention_count) || 0);
+    }
+
     function updateAttentionBadges() {
         const badge = document.getElementById('memory-profile-tab-badge');
         if (!badge) return;
-        const count = (overviewData && overviewData.imprint && overviewData.imprint.stats)
-            ? Number(overviewData.imprint.stats.pending_attention_count || 0)
-            : 0;
+        const count = attentionCount();
         if (count > 0) {
             badge.textContent = String(count);
             badge.hidden = false;
@@ -1040,7 +1058,8 @@
         }
     }
 
-    async function postMutation(url, payload, successToast) {
+    // onAccepted：这一次写入成了、重取数据以前叫一声（重取回来的那次重画就要用到「它成了」）。
+    async function postMutation(url, payload, successToast, onAccepted) {
         const targetChar = (payload && payload.character_name) || activeCharacter;
         try {
             const resp = await postJsonWithCsrf(url, payload);
@@ -1064,6 +1083,7 @@
             dataVersion += 1;
             dagData = null;
             deepConflictsData = null;
+            if (typeof onAccepted === 'function') onAccepted();
             notifyMainWindowMemoryEdited(targetChar);
             await fetchOverview(targetChar);
             return true;
@@ -2116,7 +2136,7 @@
         }
 
         const imprint = overviewData.imprint;
-        const pendingCount = Number((imprint.stats || {}).pending_attention_count || 0);
+        const pendingCount = attentionCount();
         const spread = buildImprintSpread(starMapView, pendingCount);
         const letter = buildLetterPage(imprint, pendingCount);
         const page = resolveImprintPage(panel);
@@ -2298,7 +2318,8 @@
     }
 
     // 重画一块：里面有焦点就放回同一样东西上（按 data-profile-focus 认），没写完的输入框里的字也留着
-    // （按 data-profile-keep 认）。原来那样东西没了，焦点落到这一块自己身上，不掉回页面顶上。
+    // （按 data-profile-keep 认）。原来那样东西没了，焦点给清单里展开着的那一行；也没有，就落到这一块自己身上，
+    // 不掉回页面顶上。
     function repaintKeeping(container, paint) {
         const active = document.activeElement;
         const inside = Boolean(active && active !== document.body && container.contains(active));
@@ -2320,7 +2341,9 @@
             if (was.start !== null) field.setSelectionRange(was.start, was.end);
         });
         if (!inside) return;
-        (findProfileFocus(container, focusKey) || container).focus({ preventScroll: true });
+        (findProfileFocus(container, focusKey)
+            || container.querySelector('.profile-item.is-current .profile-row')
+            || container).focus({ preventScroll: true });
     }
 
     // ── 一次确认一件：队列 ──
@@ -2350,8 +2373,9 @@
         const byKey = {};
         items.forEach(function (item) { byKey[item.key] = item; });
         const known = askState.order.filter(function (key) { return byKey[key]; });
+        const listed = new Set(known);
         const fresh = items.map(function (item) { return item.key; })
-            .filter(function (key) { return known.indexOf(key) < 0; });
+            .filter(function (key) { return !listed.has(key); });
         askState.order = known.concat(fresh);
         return askState.order.map(function (key) { return byKey[key]; });
     }
@@ -2379,19 +2403,21 @@
     // 成了：重取回来的那一次重画里这一件记成答过（见 settleAskAnswer），下一件换上来。没成：放开按钮。
     async function answerAsk(item, action, url, payload, successToast) {
         if (askState.answering) return false;
-        askState.answering = { key: item.key, action: action, version: dataVersion };
+        const mine = { key: item.key, action: action, accepted: false };
+        askState.answering = mine;
         paintProfile();
-        const ok = await postMutation(url, payload, successToast);
-        if (askState.answering && askState.answering.key === item.key) {
+        const ok = await postMutation(url, payload, successToast, function () { mine.accepted = true; });
+        if (askState.answering === mine) {
             askState.answering = null;
             paintProfile();
         }
         return ok;
     }
 
-    // 写入成了以后数据的版本号会往前走：这时候正在提交的那一件算答过，进度上多一枚猫爪。
+    // 正在提交的那一件自己的写入成了，才算答过，进度上多一枚猫爪。
+    // 别处的写入也会引来重画（清单里改了一条、边窗里撤回了一次），那不是它的结果。
     function settleAskAnswer() {
-        if (!askState.answering || askState.answering.version === dataVersion) return;
+        if (!askState.answering || !askState.answering.accepted) return;
         askState.answering = null;
         askState.done += 1;
         askState.editingKey = '';
@@ -2770,6 +2796,11 @@
         const pinned = live.filter(function (m) { return m.user_pinned; });
         const picks = pinned.concat(live.filter(function (m) { return !m.user_pinned && Number(m.strength || 1) >= 3; }))
             .slice(0, KEEPSAKE_ROWS);
+        // 「看全部」去的是清单里的一类（第一个有东西的），写的就是那一类的条数
+        const seeAllKey = ['about_you', 'relationship', 'growth'].find(function (key) {
+            return ((memories.groups || {})[key] || []).length;
+        }) || 'about_you';
+        const seeAllCount = ((memories.groups || {})[seeAllKey] || []).length;
         const cleared = askState.done > 0;
         const figures = [
             [stats.imprint_persona_count, tr('memory.statImprintPersona', '刻进心里的了解')],
@@ -2810,8 +2841,8 @@
             picks.length ? el('div', { className: 'profile-keepsake' }, [
                 el('header', { className: 'profile-keepsake-cap' }, [
                     el('h3', { textContent: tr('memory.askKeepsake', 'TA 记得最牢的') }),
-                    profileLink('profile-more', tr('memory.askSeeAll', '看全部 {{n}} 条', { n: all.length }), function () {
-                        openProfileView('about_you');
+                    profileLink('profile-more', tr('memory.askSeeAll', '看全部 {{n}} 条', { n: seeAllCount }), function () {
+                        openProfileView(seeAllKey);
                     }),
                 ]),
                 el('ol', { className: 'profile-list' }, picks.map(function (entry) {
@@ -2827,9 +2858,10 @@
         return (item.kind || 'persona') + ':' + (item.id || '');
     }
 
-    // 清单现在看的是哪一份：搜索结果，或者四类里的一类。相近记忆记着自己是在哪一份里出来的。
+    // 清单现在看的是哪一份：某个词的搜索结果，或者四类里的一类。相近记忆记着自己是在哪一份里出来的，
+    // 换一个词搜就是另一份，上一个词带出来的不跟过来。
     function listViewKey() {
-        return searchQuery ? 'search' : activeProfileFilter;
+        return searchQuery ? 'search:' + searchQuery : activeProfileFilter;
     }
 
     function renderEntryStars(item) {
@@ -2883,11 +2915,13 @@
     // 同一时间只让一个写入在路上：连着点第二下不再发一次。
     async function runEntryWrite(work) {
         if (listState.busy) return false;
-        listState.busy = true;
+        // 锁认得是谁上的：换了角色锁会被清掉，上一位没走完的那次写入回来时，不能把新角色正拿着的锁放开
+        const mine = {};
+        listState.busy = mine;
         try {
             return await work();
         } finally {
-            listState.busy = false;
+            if (listState.busy === mine) listState.busy = null;
         }
     }
 
@@ -3309,22 +3343,24 @@
         });
 
         async function submitDirective() {
-            const term = input.value.trim();
+            const sent = input.value;
+            const term = sent.trim();
             if (term.length < 2) {
                 showToast(tr('memory.directiveTooShort', '请输入 2 到 40 个字的话题'), true);
                 return;
             }
+            const targetChar = activeCharacter;
             const ok = await runEntryWrite(function () {
                 return postMutation('/api/memory/directive/add', {
-                    character_name: activeCharacter,
+                    character_name: targetChar,
                     term: term,
                     language: getUiLanguage(),
                 }, tr('memory.directiveAddedToast', '已添加禁提边界'));
             });
-            if (ok) {
-                // 这时候页面已经重画过了，输入框是新的那一个
+            if (ok && targetChar === activeCharacter) {
+                // 这时候页面已经重画过了，输入框是新的那一个。等结果的时候又写了别的，就留着
                 const field = document.querySelector('#memory-panel-profile [data-profile-keep="directive-input"]');
-                if (field) field.value = '';
+                if (field && field.value === sent) field.value = '';
             }
         }
 
@@ -3344,7 +3380,9 @@
                 }),
             ]),
         ]);
-        if (!directives.length && !suppressed.length) {
+        // 刚忘掉最后一条暂不提起的记忆时，它的相近记忆还列在这里
+        const quiet = suppressed.length > 0 || hasRelated('directives');
+        if (!directives.length && !quiet) {
             node.appendChild(renderProfileEmpty(tr('memory.noDirectivesYet', '当前没有禁提话题或暂不提及的记忆。')));
             return node;
         }
@@ -3371,7 +3409,7 @@
                 ]);
             })));
         }
-        if (suppressed.length) {
+        if (quiet) {
             node.appendChild(el('h3', {
                 className: 'profile-rules-heading',
                 textContent: tr('memory.directiveQuietHeading', '暂不提起的记忆'),
@@ -4158,7 +4196,7 @@
             stageName = 'health';
             build = function () { return renderHealthPage(overviewData.health); };
         } else if (profileView === 'list') {
-            stageName = 'list:' + listViewKey();
+            stageName = 'list:' + (searchQuery ? 'search' : activeProfileFilter);
             build = function () { return renderListStage(memories); };
         } else if (queue.length) {
             stageName = 'ask';
@@ -4284,7 +4322,7 @@
         listState.versionsFolded = false;
         listState.entering = false;
         listState.reveal = false;
-        listState.busy = false;
+        listState.busy = null;
         healthCardPeek = false;
         profileFace.name = null;
         profileFace.node = null;
@@ -4321,7 +4359,8 @@
             const slot = document.querySelector('#memory-panel-profile .profile-health-slot');
             if (!slot || slot.contains(event.target)) return;
             healthCardPeek = false;
-            paintProfile();
+            // 只重画小卡：整页重画会把手指正按着的那颗按钮换掉，这一下就点空了
+            paintHealthCard(slot.closest('.profile-shell'));
         });
     }
 

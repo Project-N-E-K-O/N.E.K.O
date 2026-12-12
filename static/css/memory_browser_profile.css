@@ -98,10 +98,9 @@ body.memory-browser-page #memory-panel-profile {
     transition: none;
 }
 
-/* 焦点原来落着的那样东西重画没了，会先落在舞台自己身上：不给整块舞台画一圈框。 */
+/* 焦点原来落着的那样东西重画没了、旁边也没有能接的，才落在舞台自己身上：框画在里侧，不被左栏和窗口边切掉。 */
 #memory-panel-profile .profile-stage:focus-visible {
-    outline: 0;
-    box-shadow: none;
+    outline-offset: -2px;
 }
 
 .profile-stage > * {

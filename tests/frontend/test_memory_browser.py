@@ -776,6 +776,16 @@ def _build_default_memory_overview(character_name: str = "测试猫娘") -> dict
     }
 
 
+def _set_waiting(overview: dict, count: int) -> None:
+    """Leave ``count`` things waiting for confirmation, in the lists the page reads as well as in the backend's count."""
+    memories = overview["memories"]
+    guess = memories["pending_reflections"][0]
+    memories["pending_corrections"] = []
+    memories["near_duplicates"] = []
+    memories["pending_reflections"] = [dict(guess, id=f"ref_waiting_{i}") for i in range(count)]
+    overview["imprint"]["stats"]["pending_attention_count"] = count
+
+
 def _install_ready_memory_browser_routes(
     page: Page | BrowserContext,
     memory_file: Path,
@@ -8394,7 +8404,7 @@ def test_memory_browser_imprint_without_a_letter_offers_to_write_one(
     """With no letter yet the letter page says so and offers to write one, lit unless something waits for the user's answer."""
     overview = _build_default_memory_overview()
     overview["imprint"]["warm_summary"]["cached_note"] = None
-    overview["imprint"]["stats"]["pending_attention_count"] = pending
+    _set_waiting(overview, pending)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
     mock_page.goto(f"{running_server}/memory_browser")
 
@@ -8430,7 +8440,7 @@ def test_memory_browser_imprint_cold_start_shows_the_reminder_above_the_letter(
 ):
     """Too few memories for a star map, the panel opens on the letter page: what waits for confirmation is said there too."""
     overview = _build_default_memory_overview()
-    overview["imprint"]["stats"]["pending_attention_count"] = pending
+    _set_waiting(overview, pending)
     _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
     cold = {"success": True, "ready": False, "embedded_count": 6, "min_required": 15, "points": [], "clusters": []}
     mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=cold))
@@ -8532,7 +8542,7 @@ def test_memory_browser_imprint_letter_is_centred_on_her_card_when_it_is_the_sho
     With something waiting for confirmation the reminder takes the top of that column and the letter the rest of it.
     """
     overview = _build_default_memory_overview()
-    overview["imprint"]["stats"]["pending_attention_count"] = pending
+    _set_waiting(overview, pending)
     if letter == "long":
         note = overview["imprint"]["warm_summary"]["cached_note"]
         note["summary"] = note["summary"] * 12
@@ -9487,6 +9497,12 @@ def _install_profile_writes(page: Page, overview: dict, calls: list, hold: dict 
         elif endpoint == "persona/archive":
             for key in ("about_you", "relationship", "growth"):
                 groups[key] = [m for m in groups[key] if m["id"] != body.get("entry_id")]
+            memories["suppressed"] = [m for m in memories["suppressed"] if m["id"] != body.get("entry_id")]
+        elif endpoint == "persona/restore_version":
+            for key in ("about_you", "relationship", "growth"):
+                for entry in groups[key]:
+                    if entry["id"] == body.get("entry_id"):
+                        entry["text"] = body.get("expected_text")
         elif endpoint == "persona/flags":
             for key in ("about_you", "relationship", "growth"):
                 for entry in groups[key]:
@@ -9519,6 +9535,15 @@ def _install_profile_writes(page: Page, overview: dict, calls: list, hold: dict 
 
     for endpoint in PROFILE_WRITE_ENDPOINTS:
         page.route(f"**/api/memory/{endpoint}", handler(endpoint))
+
+
+def _wait_until_parked(page: Page, hold: dict, count: int = 1) -> None:
+    """Wait until that many writes are being held back by the stub."""
+    for _ in range(100):
+        if len(hold.get("parked", [])) >= count:
+            return
+        page.wait_for_timeout(20)
+    pytest.fail(f"{count} held writes expected, got {len(hold.get('parked', []))}")
 
 
 def _freeze_profile_today(page: Page) -> None:
@@ -9929,7 +9954,8 @@ def test_memory_browser_profile_with_nothing_to_confirm_shows_what_she_keeps(
     expect(keepsake.locator(".profile-row-text")).to_have_text(
         ["最近改喝燕麦拿铁", "约定每周五晚上一起看电影", "学会了在主人加班后先递热茶安慰"]
     )
-    expect(keepsake.get_by_role("button", name="看全部 3 条")).to_be_visible()
+    expect(_profile_toc(mock_page, "about_you").locator(".profile-toc-count")).to_have_text("1")
+    expect(keepsake.get_by_role("button", name="看全部 1 条")).to_be_visible()
     assert _lit_buttons(mock_page) == []
 
     # A row there opens that memory in its own category of the list.
@@ -9940,7 +9966,7 @@ def test_memory_browser_profile_with_nothing_to_confirm_shows_what_she_keeps(
     expect(opened).to_contain_text("约定每周五晚上一起看电影")
     expect(opened.get_by_role("button", name="取消牢记")).to_be_visible()
     _profile_toc(mock_page, "ask").click()
-    keepsake.get_by_role("button", name="看全部 3 条").click()
+    keepsake.get_by_role("button", name="看全部 1 条").click()
     expect(stage).to_have_attribute("data-stage", "list:about_you")
 
 
@@ -10029,6 +10055,197 @@ def test_memory_browser_profile_forget_asks_first(
 
 
 @pytest.mark.frontend
+def test_memory_browser_profile_counts_what_it_asks_everywhere_alike(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """A contradiction kept for later is not in the backend's count but is asked here: badge, reminder, contents and stage agree."""
+    overview = _profile_overview(corrections=1, reflections=0, duplicates=0)
+    overview["memories"]["pending_corrections"][0]["status"] = "needs_confirm"
+    overview["imprint"]["stats"]["pending_attention_count"] = 0
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    expect(mock_page.locator("#memory-profile-tab-badge")).to_have_text("1")
+    expect(mock_page.locator(".imprint-attention-banner:visible .imprint-attention-text")).to_contain_text("有 1 条记忆")
+    mock_page.locator("#memory-tab-profile").click()
+    expect(_profile_toc(mock_page, "ask").locator(".profile-toc-count")).to_have_text("1")
+    expect(_ask_progress(mock_page)).to_have_text("第 1 件，共 1 件")
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_writes_keep_to_themselves(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """An answer on its way is settled by its own result only, and a write lock is let go of by the write that holds it."""
+    overview = _profile_overview(corrections=0, reflections=2, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    hold: dict = {"on": True}
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, overview_data=overview,
+        recent_files=["recent_测试猫娘.json", "recent_备用猫娘.json"], current_catgirl="测试猫娘",
+    )
+    _install_profile_writes(mock_page, overview, calls, hold)
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    expect(_ask_progress(mock_page)).to_have_text("第 1 件，共 2 件", timeout=10_000)
+    _ask_actions(mock_page).get_by_role("button", name="确实如此").click()
+    _wait_until_parked(mock_page, hold)
+
+    # Something else is written and comes back while the answer is still on its way: nothing is counted yet.
+    hold["on"] = False
+    _open_profile_list(mock_page, "about_you")
+    row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    row.get_by_role("button", name="取消牢记").click()
+    expect(row.get_by_role("button", name="牢记", exact=True)).to_be_visible()
+    _profile_toc(mock_page, "ask").click()
+    expect(_ask_progress(mock_page)).to_have_text("第 1 件，共 2 件")
+    expect(_ask_actions(mock_page).get_by_role("button", name="不太对，改一下")).to_be_disabled()
+    hold["parked"].pop()()
+    expect(_ask_progress(mock_page)).to_have_text("第 2 件，共 2 件")
+
+    # A write of the first role comes back after the second role has started one: the second one's lock stays shut.
+    calls.clear()
+    hold["on"] = True
+    _open_profile_list(mock_page, "about_you")
+    row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    row.get_by_role("button", name="牢记", exact=True).click()
+    _wait_until_parked(mock_page, hold)
+    _open_role_list(mock_page)
+    mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
+    expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("备用猫娘")
+    expect(_ask_progress(mock_page)).to_be_visible(timeout=10_000)
+    _open_profile_list(mock_page, "about_you")
+    row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    row.get_by_role("button", name="最近别提").click()
+    _wait_until_parked(mock_page, hold, 2)
+    assert [body["character_name"] for _endpoint, body in calls] == ["测试猫娘", "备用猫娘"]
+    with mock_page.expect_response("**/api/memory/persona/flags"):
+        hold["parked"].pop(0)()
+    mock_page.wait_for_timeout(150)
+    row.get_by_role("button", name="最近别提").click()
+    mock_page.wait_for_timeout(150)
+    assert len(calls) == 2
+    hold["on"] = False
+    hold["parked"].pop(0)()
+    expect(row.get_by_role("button", name="恢复提及")).to_be_visible()
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_late_results_do_not_reach_into_what_came_after(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """What a write left to do when it comes back (reopen the drawer, clear the field, list related memories) is dropped once it no longer fits."""
+    overview = _profile_overview(corrections=0, reflections=0, duplicates=0)
+    memories = overview["memories"]
+    memories["directives"] = []
+    memories["suppressed"] = [dict(memories["groups"]["relationship"][0], id="rel_quiet", text="论文被拒过一次", suppress=True)]
+    calls: list[tuple[str, dict]] = []
+    hold: dict = {"on": True}
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls, hold)
+    mock_page.route("**/api/memory/lineage/**", lambda route: route.fulfill(json={
+        "success": True,
+        "target": {"kind": "persona", "id": "prom_1", "entity": "master", "text": "最近改喝燕麦拿铁"},
+        "steps": {
+            "conversations": [], "reflections": [], "version_history": [],
+            "facts": [{"id": "fact_root_1", "text": "早上改喝燕麦拿铁", "archived": False, "inferred": False}],
+        },
+    }))
+    mock_page.route("**/api/memory/related/**", lambda route: route.fulfill(json={"success": True, "related": [
+        {"kind": "fact", "id": "fact_old", "entity": "master", "text": "之前常喝冰美式提神"},
+    ]}))
+    mock_page.route("**/api/memory/search/**", lambda route: route.fulfill(json={"success": True, "results": [
+        {"kind": "persona", "id": f"hit_{_request_json(route)['query']}", "entity": "master", "text": f"搜到 {_request_json(route)['query']}"},
+    ]}))
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear", timeout=10_000)
+
+    # The drawer was closed before the source was forgotten: it stays closed.
+    _open_profile_list(mock_page, "about_you")
+    _expand_profile_row(mock_page, "最近改喝燕麦拿铁").get_by_role("button", name="为什么这么记？").click()
+    drawer = mock_page.locator("#memory-lineage-drawer")
+    drawer.get_by_role("button", name="忘掉这条源头记忆").click()
+    drawer.get_by_role("button", name="确认遗忘").click()
+    _wait_until_parked(mock_page, hold)
+    mock_page.locator("#memory-lineage-drawer-close").click()
+    expect(drawer).to_be_hidden()
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        hold["parked"].pop()()
+    mock_page.wait_for_timeout(200)
+    expect(drawer).to_be_hidden()
+
+    # A topic typed while the last one was being added is not wiped; the one that was added is.
+    _open_profile_list(mock_page, "directives")
+    field = mock_page.locator(f"{PROFILE} [data-profile-keep='directive-input']")
+    add = mock_page.get_by_role("button", name="添加边界")
+    field.fill("相亲话题")
+    add.click()
+    _wait_until_parked(mock_page, hold)
+    field.fill("工作压力")
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        hold["parked"].pop()()
+    mock_page.wait_for_timeout(200)
+    expect(field).to_have_value("工作压力")
+    hold["on"] = False
+    add.click()
+    expect(field).to_have_value("")
+
+    # The last muted memory is forgotten: its related ones are still listed, until they are dismissed.
+    quiet = _expand_profile_row(mock_page, "论文被拒过一次")
+    quiet.get_by_role("button", name="遗忘", exact=True).click()
+    quiet.get_by_role("button", name="确认遗忘").click()
+    banner = mock_page.locator("#memory-related-check-banner")
+    expect(banner).to_contain_text("之前常喝冰美式提神")
+    expect(mock_page.locator(f"{PROFILE} .profile-empty")).to_have_count(0)
+    banner.get_by_role("button", name="知道了").click()
+    expect(mock_page.locator(f"{PROFILE} .profile-empty")).to_have_count(1)
+
+    # Related memories belong to the search that brought them up, not to the next one.
+    search = mock_page.locator("#memory-search-input")
+    search.fill("咖啡")
+    search.press("Enter")
+    found = _expand_profile_row(mock_page, "搜到 咖啡")
+    found.get_by_role("button", name="修改", exact=True).click()
+    found.locator("textarea").fill("改过的咖啡")
+    found.get_by_role("button", name="保存", exact=True).click()
+    expect(banner).to_be_visible()
+    search.fill("电影")
+    search.press("Enter")
+    expect(mock_page.locator("#memory-browse-results")).to_contain_text("搜到 电影")
+    expect(banner).to_have_count(0)
+
+    # The save button is gone once the save is through: the focus goes to the row, where it can be seen.
+    _open_profile_list(mock_page, "about_you")
+    row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    row.get_by_role("button", name="修改", exact=True).click()
+    row.locator("textarea").fill("最近改喝热可可")
+    row.get_by_role("button", name="保存", exact=True).focus()
+    mock_page.keyboard.press("Enter")
+    expect(row.locator(".profile-row-text")).to_have_text("最近改喝热可可")
+    expect(row.locator(".profile-row")).to_be_focused()
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_press_beside_the_open_card_still_counts(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """In a narrow window a press outside the open health card closes it, and the button that was pressed does its work."""
+    overview = _profile_overview(corrections=0, reflections=2, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls)
+    mock_page.set_viewport_size({"width": 900, "height": 640})
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    yes = _ask_actions(mock_page).get_by_role("button", name="确实如此")
+    expect(yes).to_be_visible(timeout=10_000)
+    mock_page.locator(f"{PROFILE} .profile-health-chip").click()
+    card = mock_page.locator("#memory-health-card")
+    expect(card).to_be_visible()
+    yes.click()
+    expect(card).to_be_hidden()
+    expect(_ask_progress(mock_page)).to_have_text("第 2 件，共 2 件")
+    assert [endpoint for endpoint, _body in calls] == ["reflection/review"]
+
+
+@pytest.mark.frontend
 def test_memory_browser_profile_row_keeps_every_action(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
@@ -10088,6 +10305,8 @@ def test_memory_browser_profile_row_keeps_every_action(
     first.locator(".profile-versions-toggle").click()
     first.get_by_role("button", name="恢复此版").click()
     expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text("已恢复为该历史版本")
+    # The toast comes before the reload; the restored words in the row say that the write is over.
+    expect(first.locator(".profile-row-text")).to_have_text("早上习惯喝冰美式")
     first.get_by_role("button", name="取消牢记").click()
     expect(first.get_by_role("button", name="牢记", exact=True)).to_be_visible()
     first.get_by_role("button", name="最近别提").click()
