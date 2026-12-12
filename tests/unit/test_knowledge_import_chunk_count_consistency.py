@@ -92,3 +92,55 @@ async def test_stable_chunk_plan_still_commits_and_reimports_unchanged(service, 
     record = service._registry.packs["imp.stable-plan"]
     assert record.chunks == service._store.chunk_stats(None)[record.pack_id]["total"] > 0
     assert (await service.import_pack(raw)).get("unchanged") is True
+
+
+@pytest.mark.parametrize("scenario", ["startup", "rollback", "replan"])
+@pytest.mark.parametrize("count_limit,write_limit", [(5000, 100), (100, 5000)])
+async def test_rebuild_uses_only_the_budgeted_count(service, monkeypatch, scenario, count_limit, write_limit):
+    from services.knowledge import service as module
+    from services.knowledge.models import KnowledgePackError
+
+    pack_id = "imp.rebuild"
+    payload = _pack(pack_id, entries=[{"title": "Coastal", "content": "Mountain reference " * 45}])
+    await _import(service, payload)
+    record = service._registry.packs[pack_id]
+    limit = [count_limit]
+
+    def fit(text):
+        return len(text) <= limit[0]
+
+    monkeypatch.setattr(service, "_chunk_fit", lambda: fit)
+    pack = decode_pack_bytes(_raw(payload))
+    planned = count_pack_chunks(pack, fit=fit)
+    monkeypatch.setattr(module, "MAX_CHUNKS_PER_PACK", planned)
+    if scenario == "startup":
+        with service._store._write() as conn:
+            conn.execute("DELETE FROM entries_fts")
+
+    def rows():
+        with service._store._read() as conn:
+            return [tuple(row) for row in conn.execute("SELECT id, text_hash FROM chunks ORDER BY id")]
+
+    before = rows()
+    registry = (service.root / "registry.json").read_bytes()
+    replace_pack = service._store.replace_pack
+    attempts = []
+
+    def change_fit(value, **kwargs):
+        limit[0] = write_limit
+        attempts.append(count_pack_chunks(value, fit=fit))
+        return replace_pack(value, **kwargs)
+
+    monkeypatch.setattr(service._store, "replace_pack", change_fit)
+    if scenario == "replan":
+        with pytest.raises(KnowledgePackError, match="chunk_count_mismatch"):
+            await service._replan_vector_inputs([pack_id])
+    elif scenario == "rollback":
+        await service._thread(service._restore_index_blocking, pack_id, record)
+        assert service._pending_chunk_reconcile
+    else:
+        broken, reconciled = await service._thread(service._reconcile_blocking, service._registry)
+        assert pack_id in broken and reconciled.packs[pack_id] == record
+    assert len(attempts) == 1 and attempts[0] != planned
+    assert rows() == before
+    assert (service.root / "registry.json").read_bytes() == registry

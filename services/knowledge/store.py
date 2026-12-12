@@ -39,7 +39,7 @@ import numpy as np
 from utils.knowledge_package import PROCESSING_VERSION
 
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
-from .models import KnowledgeEntry, KnowledgePack
+from .models import KnowledgeEntry, KnowledgePack, KnowledgePackError
 from .text import (
     fts_match_expression,
     is_cjk_token,
@@ -128,6 +128,10 @@ def _alnum_count(unit: str) -> int:
 
 class KnowledgeStoreError(Exception):
     """The index could not be used as it is; the caller rebuilds it."""
+
+
+class ChunkPlanMismatch(KnowledgePackError):
+    """The tokenizer changed the layout after the rebuild budget was checked."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,6 +457,7 @@ class KnowledgeStore:
         commit_gate: Callable[[], bool] | None = None,
         fit: Callable[[str], bool] | None = None,
         seed_vectors: Sequence[Mapping] = (),
+        expected_chunks: int | None = None,
     ) -> int:
         """Replace one pack's rows atomically; returns the number of chunks.
 
@@ -538,6 +543,10 @@ class KnowledgeStore:
                         ),
                     )
                 chunk_total += len(chunks)
+            # Check inside the transaction so a changed tokenizer cannot
+            # replace the last usable rows with an unbudgeted layout.
+            if expected_chunks is not None and chunk_total != expected_chunks:
+                raise ChunkPlanMismatch("chunk_count_mismatch")
             conn.execute(
                 "INSERT INTO packs (pack_id, pack_sha256, surfaces) VALUES (?, ?, ?)"
                 " ON CONFLICT(pack_id) DO UPDATE SET"

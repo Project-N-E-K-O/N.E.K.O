@@ -98,6 +98,7 @@ from .passive import Calibration
 from .store import (
     MAX_CHUNKS_PER_PACK,
     MAX_TOTAL_CHUNKS,
+    ChunkPlanMismatch,
     KnowledgeStore,
     KnowledgeStoreError,
     StoredEntry,
@@ -584,6 +585,15 @@ class KnowledgeService(
                 continue
             others = sum(value for key, value in reserved.items() if key != pack_id)
             plan = _budgeted_plan(pack, self._rebuild_options(record, "startup"), others)
+            if plan is not None:
+                options, chunks = plan
+                try:
+                    self._store.replace_pack(pack, pack_sha256=record.pack_sha256,
+                                             disabled_keys=record.disabled_titles, expected_chunks=chunks, **options)
+                except ChunkPlanMismatch:
+                    # Preserve the old rows and their reservation, just like a
+                    # budget refusal. Changing resources do not imply corruption.
+                    plan = None
             if plan is None:
                 # A capacity refusal is not SQLite corruption: keep the old
                 # rows/record and use the existing reimport repair path. Do not
@@ -594,15 +604,8 @@ class KnowledgeService(
                 # is never underestimated while the pack waits for repair.
                 if reserved[pack_id] > record.chunks:
                     registry = registry.with_pack(replace(record, chunks=reserved[pack_id]))
-                logger.warning("[Knowledge] rebuild of pack %s exceeds the chunk budget", pack_id)
+                logger.warning("[Knowledge] rebuild of pack %s could not honor the chunk budget", pack_id)
                 continue
-            options, chunks = plan
-            chunk_total = self._store.replace_pack(pack, pack_sha256=record.pack_sha256,
-                                                   disabled_keys=record.disabled_titles, **options)
-            # Heal both counts after rebuilding. Wrappers without a return
-            # value retain the verified token/seed plan, not a default layout.
-            if isinstance(chunk_total, int) and not isinstance(chunk_total, bool):
-                chunks = chunk_total
             actual_entries = len(pack.entries)
             reserved[pack_id] = chunks
             if actual_entries != record.entries or chunks != record.chunks:

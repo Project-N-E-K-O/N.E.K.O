@@ -1006,11 +1006,12 @@ class _KnowledgeJobsMixin:
                 self._pending_chunk_reconcile = True
                 _svc.logger.warning("[Knowledge] restore of pack %s exceeds the chunk budget", pack_id)
                 return
-            options, _chunks = plan
+            options, chunks = plan
             restored = self._store.replace_pack(
                 pack,
                 pack_sha256=previous.pack_sha256,
                 disabled_keys=previous.disabled_titles,
+                expected_chunks=chunks,
                 **options,
             )
             self._invalidate_archive_seeds(previous.archive_sha256)
