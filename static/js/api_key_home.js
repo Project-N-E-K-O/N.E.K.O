@@ -588,9 +588,12 @@
         if (!ready || isBusy()) return;
         const target = event.target;
         if (!target || !target.closest || target.closest('#subscriptions-settings')) return;
-        // 她的话跟上（Host 填上或清空、换了服务商以后 Host 那一格出不出现，她说的不一样）。
-        // 这里是捕获阶段，页面自己的处理还没跑：等这一轮事件派发完再看
-        if (view === 'key') setTimeout(() => { if (view === 'key') speak(); }, 0);
+        // 她的话跟上：Host 填上或清空，当场就变；换了服务商以后 Host 那一格出不出现，要等这一轮事件派发完
+        // （这里是捕获阶段，页面自己的处理还没跑）再看一次
+        if (view === 'key') {
+            speak();
+            setTimeout(() => { if (view === 'key') speak(); }, 0);
+        }
         if (dirty) return;
         // 在下拉里又选了一遍现在这一项：没有改动
         if (event.type === 'change' && savedChoices.get(target) === target.value) return;
