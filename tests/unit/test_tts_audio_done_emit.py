@@ -210,6 +210,29 @@ def test_round_after_an_interrupt_still_reports_closure_with_the_new_speech_id()
     ]
 
 
+def test_stalled_synthesis_after_terminal_marker_cannot_block_the_next_turn():
+    gate = threading.Event()
+    started = threading.Event()
+    request_queue, response_queue, thread = _start_worker(
+        _gated_setup(gate, started, "Stuck.")
+    )
+    try:
+        request_queue.put(("speech-1", "Stuck."))
+        request_queue.put((None, None))
+        assert started.wait(5)
+        request_queue.put(("__interrupt__", None))
+        request_queue.put(("speech-2", "Next."))
+        request_queue.put((None, None))
+        _shutdown(request_queue, thread, timeout=6)
+        delivered = _drain(response_queue)
+        assert b"audio-Next." in delivered
+        assert b"audio-Stuck." not in delivered
+        assert _audio_done_items(delivered) == [(TTS_AUDIO_DONE_SENTINEL, "speech-2")]
+    finally:
+        gate.set()
+        thread.join(timeout=5)
+
+
 def test_undrained_round_stays_silent_instead_of_closing_early():
     # Hitting the drain hard limit means audio is still pending; signaling now is early and makes the frontend truncate the tail.
     request_queue, response_queue, thread = _start_worker(

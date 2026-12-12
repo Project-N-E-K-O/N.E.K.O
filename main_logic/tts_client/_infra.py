@@ -703,13 +703,18 @@ async def _non_bistream_tts_main_loop(
         the 2s ceiling expired with audio still pending, so the caller must not
         claim the audio stream is closed.
         """
-        tasks = list(_tasks.values())
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        for _ in range(200):  # Wait at most 2 seconds
-            if not _slot_buffers:
-                return True
-            await asyncio.sleep(0.01)
+        # Include synthesis in the same deadline as delivery. A slow
+        # provider can still stream into its slots until an interrupt,
+        # shutdown or the next speech ID takes ownership via _cancel_all.
+        try:
+            async with asyncio.timeout(2.0):
+                tasks = list(_tasks.values())
+                if tasks:
+                    await asyncio.wait(tasks)
+                while _slot_buffers:
+                    await asyncio.sleep(0.01)
+        except TimeoutError:
+            return False
         return not _slot_buffers
 
     async def _cancel_all() -> None:
