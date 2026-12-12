@@ -938,3 +938,84 @@ def test_emote_maker_wardrobe_crop_notice_and_library_layout_contracts(page: Pag
     assert narrow_dir == "column", narrow_dir
 
 
+
+
+# The editor with a template open: 20 part pickers (real ones: emote_select.js dresses every <select> up).
+OPEN_WITH_PARTS = """() => {
+    document.body.classList.remove('editor-empty');
+    document.body.classList.add('editor-has-template');
+    document.getElementById('inspector-empty-state').hidden = true;
+    document.querySelector('.animation-dock').hidden = false;
+    document.querySelector('.inspector-panel').hidden = false;
+    document.querySelectorAll('.inspector-tab-panel').forEach((panel) => { panel.hidden = !panel.querySelector('.part-groups-section'); });
+    document.getElementById('wardrobe-entry-actions').hidden = false;
+    document.getElementById('template-attachment-search').hidden = false;
+    const parts = document.getElementById('template-attachment-controls');
+    parts.hidden = false;
+    parts.replaceChildren(...Array.from({ length: 20 }, (_, i) => {
+        const row = document.createElement('label');
+        row.className = 'template-compat-row';
+        const select = document.createElement('select');
+        for (let n = 0; n < 24; n++) select.add(new Option('部件 ' + i + '-' + n, String(n)));
+        row.append(Object.assign(document.createElement('span'), { textContent: '部件 ' + i }), select);
+        return row;
+    }));
+}"""
+
+
+@pytest.mark.parametrize("width,height", [(831, 560), (831, 470), (740, 560), (1081, 560), (1240, 470), (1240, 360)])
+def test_emote_maker_every_part_can_be_reached_in_a_small_window(page: Page, width: int, height: int) -> None:
+    """The template settings used to collapse to a strip at 1080 wide and below, and the part list to nothing
+    in a low window; the export buttons sat on top of what was left."""
+    _mount_emote_maker(page, viewport={"width": width, "height": height})
+    page.evaluate(OPEN_WITH_PARTS)
+    page.wait_for_timeout(150)
+    seen = page.evaluate(
+        """async () => {
+            const triggers = [...document.querySelectorAll('#template-attachment-controls .emote-select-trigger')];
+            const missed = [];
+            for (const trigger of triggers) {
+                trigger.scrollIntoView({ block: 'center' });
+                await new Promise((done) => requestAnimationFrame(done));
+                const r = trigger.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                if (!(hit && trigger.contains(hit))) missed.push(trigger.textContent);
+            }
+            return { parts: triggers.length, missed, list: document.getElementById('template-attachment-controls').clientHeight,
+                     pageMoved: document.scrollingElement.scrollTop + document.body.scrollTop };
+        }"""
+    )
+    assert seen["parts"] == 20 and seen["missed"] == [], seen
+    assert seen["list"] >= 120, seen
+    assert seen["pageMoved"] == 0, seen
+
+
+@pytest.mark.parametrize("height", [560, 470, 360])
+@pytest.mark.parametrize("top", [0.2, 0.45, 0.85])
+def test_emote_maker_a_long_picker_list_stays_in_the_window(page: Page, height: int, top: float) -> None:
+    _mount_emote_maker(page, viewport={"width": 900, "height": height})
+    page.evaluate(
+        """(top) => {
+            const box = document.createElement('div');
+            box.id = 'probe';
+            box.style.cssText = `position:fixed;left:300px;width:200px;z-index:1;top:${Math.round(innerHeight * top)}px`;
+            const select = document.createElement('select');
+            for (let n = 0; n < 29; n++) select.add(new Option('动作 ' + n, String(n)));
+            box.append(select);
+            document.body.append(box);
+        }""",
+        top,
+    )
+    page.locator("#probe .emote-select-trigger").click()
+    page.wait_for_timeout(120)
+    seen = page.evaluate(
+        """async () => {
+            const menu = document.querySelector('.emote-select-menu.is-open'), box = menu.getBoundingClientRect();
+            menu.scrollTop = 1e5;
+            await new Promise((done) => requestAnimationFrame(done));
+            const last = [...menu.querySelectorAll('.emote-select-option')].pop(), r = last.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return { top: box.top, bottom: box.bottom, height: innerHeight, last: last.contains(hit) };
+        }"""
+    )
+    assert seen["top"] >= 0 and seen["bottom"] <= seen["height"] and seen["last"] is True, seen

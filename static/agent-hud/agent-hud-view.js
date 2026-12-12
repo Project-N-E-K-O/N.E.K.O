@@ -67,6 +67,8 @@
     const LOOSE_MAX = 50;      // 晴窗收起时，猫先按这个间距冒出来，再挤一挤
     const TAG_TOP = 58;        // 收起态头顶记号的上沿离窗台多高（记号底边 42 + 16），气泡要让开它
     const SILL_H = 6;          // 窗台条多高（收起时的壳）
+    const BUB_MIN = 96;        // 气泡再收短也留这么高（两三行加一排按钮）
+    const DIFFS_MAX = 150, DIFFS_MIN = 56;   // 问话里「改前改后」那一块平时最多多高（和样式表第 7 节一致）、气泡收短时最少留多少
     const GRIP = 6;            // 改宽度的那一条伸出面板多少
 
     function h(tag, cls, text) {
@@ -992,7 +994,43 @@
             const ph = el.offsetHeight;
             if (title) el.style.setProperty('--btitle', (title.offsetHeight + 4) + 'px');
             if (held) fillCard(askId);
-            return { el, ckey: want.ckey, askId, w, h: ph, leaving: false };
+            return { el, ckey: want.ckey, askId, w, h: ph, cap: 0, leaving: false };
+        }
+        // 这一页全露出来要多高（pg.h）。收短着的先放开再量，量完收回原样，滚到哪也留着
+        function pageNeed(pg) {
+            const el = pg.el;
+            if (!pg.cap) return el.offsetHeight;
+            const diffs = el.querySelector('.nkh-ask__diffs'), cut = el.style.getPropertyValue('--nkh-diffs');
+            const at = el.scrollTop, diffsAt = diffs ? diffs.scrollTop : 0;
+            el.style.maxHeight = '';
+            el.style.removeProperty('--nkh-diffs');
+            const need = el.offsetHeight;
+            el.style.maxHeight = pg.cap + 'px';
+            if (cut) el.style.setProperty('--nkh-diffs', cut);
+            if (diffs) diffs.scrollTop = diffsAt;
+            el.scrollTop = at;
+            return need;
+        }
+        // 猫的上面和下面都放不下这一页时，收短到那一边剩下的高度，自己滚。
+        // 里面有「改前改后」那一块的（它本来就自己滚），先收它，让下面的回答按钮尽量留在外面
+        function bCap(pg, room) {
+            const el = pg.el, cap = room < pg.h - .5 ? room : 0;
+            if (!cap && !pg.cap) return;
+            pg.cap = cap;
+            el.style.removeProperty('--nkh-diffs');
+            const diffs = cap ? el.querySelector('.nkh-ask__diffs') : null;
+            if (diffs && diffs.offsetHeight) el.style.setProperty('--nkh-diffs', Math.max(DIFFS_MIN, diffs.offsetHeight - (pg.h - cap)) + 'px');
+            el.style.maxHeight = cap ? cap + 'px' : '';
+            el.classList.toggle('is-tight', !!cap);
+            if (cap && window.NekoUI && typeof window.NekoUI.attachScrollHint === 'function') window.NekoUI.attachScrollHint(el);   // 「下面还有」
+        }
+        // 收短着的那一页跟着玻璃一起长开（变成问答卡）或者一起收短（从问答卡变回来）
+        function bCapMove(pg, opening, o) {
+            if (!pg.cap) return;
+            const kf = (a, b) => (opening ? [{ maxHeight: a }, { maxHeight: b }] : [{ maxHeight: b }, { maxHeight: a }]);
+            A(pg.el, kf(pg.cap + 'px', pg.h + 'px'), o);
+            const diffs = pg.el.querySelector('.nkh-ask__diffs'), cut = pg.el.style.getPropertyValue('--nkh-diffs');
+            if (diffs && cut) A(diffs, kf(cut, DIFFS_MAX + 'px'), o);
         }
         function dropPage(p) {
             if (p.askId !== null) {
@@ -1003,7 +1041,8 @@
             p.el.remove();
             B.pages = B.pages.filter((x) => x !== p);
         }
-        // 气泡的框放在哪：猫头上方（头顶有记号的让开记号），窗口顶上放不下时放到猫下方
+        // 气泡的框放在哪、多高：猫头上方（头顶有记号的让开记号），窗口顶上放不下时放到猫下方；
+        // 两边都放不下就放宽裕的那一边，高度封到那一边剩下的（窗口矮，或者悬浮窗停在半中间）
         function bTarget(pg, s) {
             const cx = seatX(s.i);
             let left = clamp(cx - pg.w / 2, -24, Math.max(-24, sillEnd() - pg.w + 24));
@@ -1012,9 +1051,11 @@
             left = hi >= lo ? clamp(left, lo, hi) : lo;
             // 气泡下沿一律让开头顶记号的那一层（有一只猫带记号就按它算）：宽气泡会盖到邻座，换猫时也不上下跳
             const tip = seats.some((x) => x.tag) ? TAG_TOP + 10 : CAT + 14;
-            let place = 'above', by = -tip - pg.h;
-            if (st.y + by < MARGIN) { place = 'below'; by = SILL_H / 2 + 16; }
-            return { '--bx': left, '--by': by, '--bw': pg.w, '--bh': pg.h, '--tx': clamp(cx - left, 22, pg.w - 22), place };
+            const drop = SILL_H / 2 + 16;
+            const over = st.y - tip - MARGIN, under = d.H - MARGIN - st.y - drop;
+            const place = pg.h > over && under > over ? 'below' : 'above';
+            const bh = Math.min(pg.h, Math.max(BUB_MIN, Math.floor(place === 'above' ? over : under)));
+            return { '--bx': left, '--by': place === 'above' ? -tip - bh : drop, '--bw': pg.w, '--bh': bh, '--tx': clamp(cx - left, 22, pg.w - 22), place };
         }
         const geom = (o) => ({ '--bx': o['--bx'], '--by': o['--by'], '--bw': o['--bw'], '--bh': o['--bh'], '--tx': o['--tx'] });
         // 气泡去它该去的地方：没出来就从猫那里出来；出来着就滑过去（里面的内容交叉淡变，高度跟着内容平滑变）
@@ -1027,6 +1068,7 @@
             if (!pg) { pg = makePage(want); B.pages.push(pg); }
             pg.leaving = false; pg.el.classList.remove('is-leaving');
             const tg = bTarget(pg, want.seat);
+            bCap(pg, tg['--bh']);
             B.key = want.key; B.ckey = want.ckey; B.shown = true;
             bub.dataset.shown = 'true';
             const others = B.pages.filter((p) => p !== pg);
@@ -1100,7 +1142,7 @@
             if (B.key !== null && B.ckey === want.ckey) {
                 const pg = B.pages.find((p) => p.ckey === want.ckey);
                 // 量过的高度可能是外框还没显示时量的（那时是 0）：重新量一次
-                const ph = pg.el.offsetHeight;
+                const ph = pageNeed(pg);
                 if (ph && Math.abs(ph - pg.h) > .5) {
                     pg.h = ph;
                     const ti = pg.el.querySelector(':scope > .nkh-bubble__title');
@@ -1558,6 +1600,7 @@
             const D = end - at;
             const to = { '--bx': cr.x, '--by': cr.y, '--bw': cr.w, '--bh': cr.h, '--tx': v['--tx'] };
             A(bub, [bFmt(geom(v)), bFmt(to)], { at, d: D, e: tk.glide });
+            bCapMove(pg, true, { at, d: D, e: tk.glide });
             A(bub, [{ '--bt': String(v['--bt']) }, { '--bt': '0' }], { at, d: D * .35 });
             A(bub, [{ '--bcard': '0' }, { '--bcard': '1' }], { at: at + D * .3, d: D * .5, e: 'linear' });
             // 玻璃最后才退：这时它已经落在卡片的位置上，底下是面板的玻璃，不会透出别的东西
@@ -1583,6 +1626,7 @@
             B.pages.push(pg);
             pg.el.style.setProperty('--pv', '1');
             const tg = bTarget(pg, s);
+            bCap(pg, tg['--bh']);
             B.key = want.key; B.ckey = want.ckey; B.shown = true;
             bub.dataset.shown = 'true';
             bub.dataset.place = tg.place;
@@ -1597,6 +1641,7 @@
                 const g0 = Math.max(0, at - tk.slide * .25);
                 A(bub, [{ '--bgone': '1' }, { '--bgone': '0' }], { at: g0, d: at + d * .1 - g0, e: 'linear' });
                 A(bub, [bFmt(from), bFmt(geom(tg))], { at, d, e: tk.glide });
+                bCapMove(pg, false, { at, d, e: tk.glide });
                 A(bub, [{ '--bcard': '1' }, { '--bcard': '0' }], { at: at + d * .1, d: d * .5, e: 'linear' });
                 A(bub, [{ '--bt': '0' }, { '--bt': '1' }], { at: at + d * .6, d: d * .4 });
                 tr.morph = { card, askId: t.key };

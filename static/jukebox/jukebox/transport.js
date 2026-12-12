@@ -2790,7 +2790,13 @@ Object.assign(window.Jukebox, {
     const panel = document.getElementById('jukebox-calibration-panel');
     if (panel) {
       const isVisible = panel.style.display !== 'none';
+      const toggle = document.getElementById('jukebox-calibration-toggle');
+      const closeBtn = panel.querySelector('.jukebox-calibration-close');
+      const focused = document.activeElement;
       panel.style.display = isVisible ? 'none' : 'block';
+      // 窗口矮时面板开着就不显示上面那颗开关（jukebox_window.css 第 9 节）：焦点接到面板里的关闭钮，关上时还回去
+      if (!isVisible && toggle && focused === toggle && !toggle.offsetParent) closeBtn?.focus();
+      else if (isVisible && closeBtn && focused === closeBtn) toggle?.focus();
     }
   },
 

@@ -132,6 +132,14 @@
         transparent;
     }
 
+    /* 两栏各自的最小宽度加起来是 1034：比这窄又还没到上下叠（900）时，画布那一栏让一让，
+       不然右栏伸出窗口，「发送」点不到 */
+    @media (min-width: 901px) and (max-width: 1033px) {
+      .dg-page {
+        grid-template-columns: minmax(0, 1fr) 360px;
+      }
+    }
+
     .dg-main,
     .dg-side {
       min-width: 0;
@@ -1287,6 +1295,19 @@
       min-height: 512px;
     }
 
+    /* 窗口矮（宽的那种排法里两块都得挤在一屏）：她的画面先让，聊天留住标题、几句话和输入框。
+       脚本按同一组数分（drawing-guess.js 的 sideMinHeights） */
+    @media (min-width: 901px) and (max-height: 548px) {
+      .dg-side {
+        grid-template-rows: minmax(96px, 40%) 12px minmax(0, 1fr);
+        min-height: 0;
+      }
+
+      .dg-side .dg-model-stage {
+        min-height: 0;
+      }
+    }
+
     .dg-side.is-resizing,
     .dg-side.is-resizing * {
       cursor: row-resize !important;
@@ -1674,7 +1695,11 @@
       display: none;
     }
 
+    /* 字多、窗口矮时只有正文变矮、自己滚，「开始」一直露着 */
     .dg-dialog {
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 48px);
       width: min(620px, 100%);
       border: 1px solid var(--dg-line);
       border-radius: 14px;
@@ -1685,6 +1710,10 @@
     }
 
     .dg-dialog-body {
+      flex: 0 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 20px;
     }
 

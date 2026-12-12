@@ -616,3 +616,92 @@ def test_the_bubble_grows_with_what_is_in_it(page: Page):
     )
     assert after["bh"] >= before + 40, (before, after)
     assert abs(after["bh"] - after["page"]) <= 1, after
+
+
+ASK_LONG = _ask_task("w9", "messenger", "周五聚餐订位", _options_question(
+    "q-w9", "周五的聚餐定在哪家？我按离你家近、人均不超过一百、能坐下六个人筛了一遍，剩下这四家，选一家我就去订位。",
+    ["江边那家湘菜馆（人均 78）", "商场四楼的寿喜烧（人均 95）", "老街口的潮汕牛肉火锅（人均 88）", "公司楼下的融合菜（人均 99）"]))
+ASK_SETTING = _ask_task("self-settings:1", "general", "换成更安静的说话方式", {
+    "id": "self-settings:q1", "kind": "permission", "domain": "self_settings", "category": "self_setting",
+    "options": ["once", "deny"], "line": "改她的设置",
+    "detail": {"setting_change": {"setting_key": "voice.speed", "risk": "medium", "target_name": "小满", "diffs": [
+        {"field": "语速", "before": 1, "after": 0.9}, {"field": "音色", "before": "元气少女", "after": "温柔姐姐"},
+        {"field": "主动搭话间隔", "before": "15 秒", "after": "60 秒"},
+        {"field": "说话风格", "before": "活泼，句子短，常带语气词", "after": "安静，说完就停，不追问"},
+        {"field": "晚上十点以后", "before": "照常", "after": "只在被叫到时回答"}]}}})
+
+# The bubble as it stands, then whether each of its buttons can be brought under the pointer.
+BUBBLE_REACH = """async () => {
+    const page = document.querySelector('.nkm-bub__page:not(.is-leaving)');
+    const g = document.querySelector('.nkm-bub__glass').getBoundingClientRect(), p = page.getBoundingClientRect();
+    const out = { top: g.top, bottom: g.bottom, height: g.height, page: p.height, win: innerHeight,
+                  tight: page.classList.contains('is-tight'), natural: page.scrollHeight };
+    const buttons = [...page.querySelectorAll('button')].filter((b) => b.offsetParent);
+    out.buttons = buttons.length;
+    out.missed = [];
+    for (const b of buttons) {
+        const r0 = b.getBoundingClientRect();
+        page.scrollTop += (r0.top + r0.height / 2) - (p.top + p.height / 2);
+        // the "more below" mark goes once the page has seen the scroll
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (!(hit && (hit === b || b.contains(hit)))) out.missed.push([b.textContent, hit && hit.className]);
+    }
+    page.scrollTop = 0;
+    return out;
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("ask", [ASK_LONG, ASK_SETTING], ids=["options", "setting"])
+@pytest.mark.parametrize("size", [(1280, 680), (911, 470), (911, 360)])
+def test_a_question_in_the_bubble_stays_in_a_low_window_with_every_answer_in_reach(page: Page, size, ask):
+    # Wherever the HUD is parked: above the cat, below it, or capped to the roomier side and scrolling.
+    _open_harness(page, size=size)
+    _feed(page, [ask, RUN_A, RUN_B])
+    for part in (0.2, 0.4, 0.5, 0.6, 0.9):
+        page.evaluate("(y) => window.AgentHUD._view.place(400, y)", round(size[1] * part))
+        _settle(page, 500)
+        seen = page.evaluate(BUBBLE_REACH)
+        assert seen["top"] >= 0 and seen["bottom"] <= seen["win"], (part, seen)
+        assert seen["buttons"] >= 2 and seen["missed"] == [], (part, seen)
+        assert abs(seen["height"] - seen["page"]) <= 1.5, (part, seen)
+
+
+@pytest.mark.frontend
+def test_the_bubble_is_shown_whole_when_there_is_room_again(page: Page):
+    _open_harness(page, size=(911, 470))
+    _feed(page, [ASK_SETTING, RUN_A])
+    page.evaluate("() => window.AgentHUD._view.place(400, 235)")
+    _settle(page, 500)
+    low = page.evaluate(BUBBLE_REACH)
+    assert low["tight"] is True
+    page.set_viewport_size({"width": 1280, "height": 900})
+    _settle(page, 600)
+    tall = page.evaluate(BUBBLE_REACH)
+    assert tall["tight"] is False and tall["height"] > low["height"] + 60, (low, tall)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_a_capped_bubble_turns_into_its_card_and_back_without_leaving_the_glass(page: Page, theme):
+    _open_harness(page, theme=theme, size=(1280, 470))
+    _feed(page, [ASK_LONG])
+    page.evaluate("() => window.AgentHUD._view.place(400, 60)")
+    _settle(page, 500)
+    page.evaluate("() => window.AgentHUD._view.place(400, 235)")
+    _settle(page, 500)
+    assert page.evaluate(BUBBLE_REACH)["tight"] is True
+    sample = """
+        const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'), g = document.querySelector('.nkm-bub__glass');
+        if (!p || document.querySelector('.nkm-bub').dataset.shown !== 'true') return {};
+        return { over: p.getBoundingClientRect().bottom - g.getBoundingClientRect().bottom };
+    """
+    for _ in range(2):
+        _start_sampler(page, sample)
+        page.evaluate("() => document.querySelector('.nkm-star').click()")
+        _settle(page, 300)
+        over = [s["over"] for s in _stop_sampler(page) if "over" in s]
+        assert over and max(abs(o) for o in over) <= 2.5, over
+    assert page.evaluate(BUBBLE_REACH)["missed"] == []
