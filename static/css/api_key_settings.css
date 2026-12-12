@@ -19,7 +19,7 @@ body.api-key-settings-page {
   --ai-header-h: 112px;
   --ai-savebar-h: 84px;
   --ai-main-max: 920px;    /* 主区最宽 */
-  --ai-stage-end: 28px;    /* 滚动区自己留的底边（见第 3 节） */
+  --ai-stage-end: 20px;    /* 滚动区自己留的底边（见第 3 节） */
   --ai-pet: 268px;         /* 她的图多宽 */
   --nk-guide-w: var(--ai-side);
   --nk-guide-pet: var(--ai-pet);
@@ -43,7 +43,7 @@ body.api-key-settings-page[data-ai-bg="window"]::before { display: none; }
 body.api-key-settings-page[data-ai-bg="window"] .nk-page-header { background: none; border-bottom-color: transparent; }
 body.api-key-settings-page[data-ai-bg="window"] .nk-page-header::after { display: none; }
 /* 直接压在晴空上的字和图标换成晴空那一组（卡片里的不换：卡片是六成白，上面还是深色那一组） */
-body.api-key-settings-page[data-ai-bg="window"] :is(.ai-screenhead, .ai-home__more) {
+body.api-key-settings-page[data-ai-bg="window"] :is(.ai-screenhead, .ai-home__more, .ai-main[data-view="plans"] #subscriptions-options > p) {
   --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2);
   --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky); --nk-surface-1: var(--nk-glass-raise);
   color: var(--nk-ink);
@@ -66,11 +66,21 @@ body.api-key-settings-page .nk-page-header .neko-window-controls { align-self: f
 .ai-stage {
   flex: 1 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain;   /* 滚动条是样式库的浮动滚动条，这里不写自己的 */
   padding: 0 calc(var(--ai-side) + var(--ai-side-gap) + 24px) var(--ai-stage-end) var(--ai-pad-x);
+  /* 上下沿：哪一侧有内容被卷走，哪一侧才淡出一小段；没卷走的那一侧是整的（api_key_home.js 在 data-ai-clip 里写 up / down）。
+     整扇窗一个底，没有色块能把卷走的内容挡住，硬切会像被一条看不见的线切断。遮罩只看不透明度，颜色拿正文字色的变量，不写死色值 */
+  --ai-clip-size: 28px;
+  -webkit-mask: linear-gradient(to bottom, color-mix(in srgb, var(--nk-ink) calc((1 - var(--ai-clip-up)) * 100%), transparent), var(--nk-ink) var(--ai-clip-size), var(--nk-ink) calc(100% - var(--ai-clip-size)), color-mix(in srgb, var(--nk-ink) calc((1 - var(--ai-clip-down)) * 100%), transparent));
+          mask: linear-gradient(to bottom, color-mix(in srgb, var(--nk-ink) calc((1 - var(--ai-clip-up)) * 100%), transparent), var(--nk-ink) var(--ai-clip-size), var(--nk-ink) calc(100% - var(--ai-clip-size)), color-mix(in srgb, var(--nk-ink) calc((1 - var(--ai-clip-down)) * 100%), transparent));
+  transition: --ai-clip-up var(--nk-t-base) ease, --ai-clip-down var(--nk-t-base) ease;
 }
+@property --ai-clip-up { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --ai-clip-down { syntax: "<number>"; inherits: false; initial-value: 0; }
+.ai-stage[data-ai-clip~="up"] { --ai-clip-up: 1; }
+.ai-stage[data-ai-clip~="down"] { --ai-clip-down: 1; }
 /* 底边留白放在滚动区上、不放在主区上：换屏时主区整块往下浮几个像素（样式库的 nk-swap-enter / nk-swap-leaving），
    浮进的是滚动区自己的留白，滚动范围不变。放在主区上的话，那几百毫秒里滚动范围会多出几个像素，刚好放得下的一屏会被当成能滚（浮动滚动条超过 1 像素就算能滚）。
    --ai-stage-end 不能小于那段位移（--nk-rise-shift 的 0.45 倍）。 */
-.ai-main { display: flex; flex-direction: column; gap: 18px; max-width: var(--ai-main-max); min-height: 100%; padding: 8px 0 0; }
+.ai-main { display: flex; flex-direction: column; gap: 16px; max-width: var(--ai-main-max); min-height: 100%; padding: 4px 0 0; }
 .ai-main > * { min-width: 0; }   /* 里面的东西再长也不许把主区撑到她那一栏底下 */
 
 /* 一步一屏：每一块用 data-ai-view 写自己属于哪几屏，不属于现在这一屏的不显示 */
@@ -86,9 +96,9 @@ body.api-key-settings-page .nk-page-header .neko-window-controls { align-self: f
 .ai-home__more { grid-row: 4; justify-self: start; padding-inline-start: 8px; }
 /* 脚本拿这个元素记「当前这把 Key」，会往里写字、把内联的 display 改掉；它从来不给人看 */
 #current-api-key { display: none !important; }
-/* 每一屏的标题行 */
-.ai-screenhead { min-height: 48px; margin-bottom: 6px; }
-.ai-screenhead:empty { display: none; }
+/* 每一屏的标题行（返回、标题）：在滚动区外面，内容怎么滚它都在。首屏没有 */
+.ai-screenhead { flex: none; box-sizing: border-box; max-width: calc(var(--ai-main-max) + var(--ai-pad-x)); min-height: 48px; margin: 0 calc(var(--ai-side) + var(--ai-side-gap) + 24px) 12px 0; padding-inline-start: var(--ai-pad-x); }
+.ai-screenhead:empty, .container:has(.ai-main[data-view="home"]) > .ai-screenhead { display: none; }
 
 /* 她和气泡：固定在窗口右下角，不跟着内容滚。保存栏在主区那一栏，不到她脚下 */
 .ai-guide {
@@ -102,8 +112,7 @@ body.api-key-settings-page .nk-page-header .neko-window-controls { align-self: f
 .ai-savebar {
   display: flex; align-items: center; justify-content: flex-end; gap: 16px;
   box-sizing: content-box; max-width: var(--ai-main-max); height: var(--ai-savebar-h);
-  margin: 0 calc(var(--ai-side) + var(--ai-side-gap) + 24px) 0 var(--ai-pad-x);
-  border-top: 1px solid var(--nk-line);
+  margin: 0 calc(var(--ai-side) + var(--ai-side-gap) + 24px) 0 var(--ai-pad-x);   /* 上沿不画线：内容到没到头由滚动区自己的淡出说 */
 }
 /* 首屏没有要保存的东西，订阅那一屏是点了就生效的：这两屏不放保存栏；别处有改动还没保存时留着
    （api_key_home.js 在 body 上写这两个属性） */
@@ -182,11 +191,17 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 :is(#key-book-options, #subscriptions-options, #custom-api-options) { padding: 6px 0 14px; }
 /* 订阅那一屏只有这一块，屏标题已经写了名字：不再重复一行标题（进这一屏时 api_key_home.js 会把它展开） */
 .ai-main[data-view="plans"] #subscriptions-toggle-btn { display: none; }
-.ai-main[data-view="plans"] #subscriptions-settings { padding-block: 20px 8px; }
+/* 订阅那一屏只有这一块：外面那层卡片不画，每个套餐自己是一张卡片，不再卡片套卡片 */
+.ai-main[data-view="plans"] #subscriptions-settings { padding: 0; background: none; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.ai-main[data-view="plans"] #subscriptions-options { padding: 0; }
+.ai-main[data-view="plans"] #subscriptions-options > p { margin: 0 0 16px; padding-inline: 4px; }
+.ai-main[data-view="plans"] #subscription-cards { gap: 18px; }
+.ai-main[data-view="plans"] .subscription-card { padding: 22px 26px; background: var(--nk-card); border-color: transparent; box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
+.ai-main[data-view="plans"] .subscription-card.is-on { box-shadow: 0 0 0 var(--nk-stroke) var(--nk-primary), 0 0 0 5px var(--nk-primary-soft), var(--nk-card-shadow); }
 
 /* 一小段说明（管理簿、按功能单独指定顶上那一段）：浅底的一块，不抢眼 */
 .ai-note {
-  margin: 0 0 16px; padding: 12px 16px; border-radius: var(--nk-r-ctl); background: var(--nk-primary-soft); color: var(--nk-ink-2);
+  margin: 0 0 16px; padding: 12px 16px; border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); color: var(--nk-ink-2);
   font: var(--nk-fw-text) var(--nk-fs-sm)/1.7 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em);
 }
 .ai-note strong { font-weight: 500; color: var(--nk-ink); }
@@ -233,13 +248,15 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 .field-row input:disabled { cursor: not-allowed; }
 /* 两把 Key 是这一屏最要紧的两个框：等宽字，大一档 */
 #apiKeyInput, #assistApiKeyInput, #mimoTokenPlanKeyInput { min-height: 48px; font-family: var(--nk-font-mono); letter-spacing: 0; }
+/* 等宽字只给填进去的 Key；占位文字是一句话，用界面字体 */
+:is(#apiKeyInput, #assistApiKeyInput, #mimoTokenPlanKeyInput)::placeholder { font-family: var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em); }
 
 /* 「服务商和 Key」这一屏的排法：一张卡片管一种模型。标题下面一行小字说它管什么；
    服务商和它的 Key 并排成一行（左边选哪家，右边填它的 Key），窄窗口上下排。默认窗口里两张卡片连同 Host 一屏放完，不用滚。 */
-.ai-block__desc { margin: -8px 0 18px; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.ai-block__desc { margin: -8px 0 14px; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .ai-pair { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: 18px 20px; }
 .ai-pair > .field-row { margin: 0; }
-.ai-pair:not(:last-child) { margin-bottom: 18px; }
+.ai-pair:not(:last-child) { margin-bottom: 16px; }
 /* 一格的标签行：左边是名字，右边可以带一个引导入口 */
 .ai-fieldhead { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; width: 100%; min-width: 0; }
 /* 新手引导的入口（怎么拿到 Key、怎么找到 Host）：就在它讲的那一格的标签旁边，一条带箭头的链接，不另占一行 */
@@ -267,11 +284,23 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 .api-provider-select.is-enhanced {
   position: absolute; width: 1px !important; height: 1px !important; opacity: 0; pointer-events: none; overflow: hidden; clip-path: inset(50%);
 }
+/* 还是原生 <select> 的几处（订阅那一屏的，是订阅脚本自己生成的，只换样子）：去掉系统画的框和箭头，换成和自绘下拉一样的框，
+   右边两条斜线拼成样式库那种细线箭头（颜色跟着字色）。弹出来的那一列仍然是系统画的。 */
 select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-model, .subscription-region {
-  box-sizing: border-box; width: 100%; min-height: 42px; padding: 0 14px; border-radius: var(--nk-r-ctl);
-  border: var(--nk-stroke) solid var(--nk-edge); background: var(--nk-surface-solid); color: var(--nk-ink);
-  font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font);
+  box-sizing: border-box; width: 100%; min-height: 42px; padding: 0 38px 0 14px; border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-edge); background-color: var(--nk-surface-solid); color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  -webkit-appearance: none; appearance: none; cursor: pointer; text-overflow: ellipsis;
+  --ai-caret: color-mix(in srgb, currentColor 70%, transparent);
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - .8px), var(--ai-caret) calc(50% - .8px) calc(50% + .8px), transparent calc(50% + .8px)),
+    linear-gradient(-45deg, transparent calc(50% - .8px), var(--ai-caret) calc(50% - .8px) calc(50% + .8px), transparent calc(50% + .8px));
+  background-size: 6px 6px; background-repeat: no-repeat; background-position: right 21px center, right 15px center;
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
+:is(select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-model, .subscription-region):hover:not(:disabled) { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+:is(select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-model, .subscription-region):focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+:is(select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-model, .subscription-region):disabled { opacity: .5; cursor: default; }
 :root .api-provider-dropdown-trigger {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; box-sizing: border-box; width: 100%; min-height: 48px; padding: 0 14px 0 18px;
   border-radius: var(--nk-r-ctl); border: var(--nk-stroke) solid var(--nk-edge); background: var(--nk-surface-solid); color: var(--nk-ink);
@@ -328,6 +357,9 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 }
 .tooltip-scroll-content { box-sizing: border-box; max-height: var(--tooltip-max-height, calc(100vh - 42px)); padding: 14px 18px; overflow-y: auto; overscroll-behavior: contain; }
 .tooltip-content strong { color: var(--nk-ink); font-weight: 500; }
+/* 换屏的那几百毫秒主区带着位移，成了里面这些 fixed 气泡的定位参照：藏着的气泡会跟着排进主区、把滚动范围撑出一截
+   （外文的气泡长，撑得更多）。这段时间里气泡不参与排版；换屏时本来也点不到它 */
+.ai-main:is(.nk-swap-enter, .nk-swap-leaving) .tooltip-content { display: none; }
 
 /* 开关：样式库的开关（<input class="nk-switch">）加一行名字 */
 .disable-tts-toggle {
@@ -343,8 +375,10 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 /* 百炼 API Host 的填写说明 */
 .bailian-host-help { display: flex; flex-direction: column; gap: 8px; width: 100%; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .bailian-host-help p { margin: 0; }
-/* 「怎么找到 Host」点开的两步：接在输入框下面的一块浅底 */
-.bailian-host-guide { padding: 12px 18px; border-radius: var(--nk-r-ctl); background: var(--nk-primary-soft); color: var(--nk-ink); }
+/* 展开两步时脚本把这一格带进视野：停在离上下沿远一点的地方，别落在淡出的那一小段里 */
+#bailianWorkspaceRow { scroll-margin-block: calc(var(--ai-clip-size, 28px) + 12px); }
+/* 「怎么找到 Host」点开的两步：接在说明小字下面的一块凹底 */
+.bailian-host-guide { padding: 12px 18px; border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); color: var(--nk-ink); }
 .bailian-host-guide ol { margin: 0 0 8px; padding-inline-start: 1.4em; }
 .bailian-host-guide li + li { margin-top: 6px; }
 /* 步骤里的链接要一眼看得出能点：新手引导的第一步就是点它 */
@@ -420,7 +454,14 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 .subscription-card .subscription-tiers-title { margin: 0; }
 .subscription-tier-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .subscription-tier-label { display: inline-flex; align-items: center; gap: 8px; min-width: 12em; cursor: pointer; color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font); }
-:is(.subscription-switch, .subscription-tier-label) > input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--nk-primary); }
+/* 这两种勾选框是订阅脚本生成的原生 checkbox。api_key_home.js 给「使用这个订阅」加上样式库开关的类名，
+   给每个功能的勾选框后面补一个样式库的猫爪格（.nk-pawmark，认前面那个 checkbox 的 :checked）。没补上之前还是原生的样子。 */
+:is(.subscription-switch, .subscription-tier-label) > input[type="checkbox"]:not(.nk-switch) { width: 16px; height: 16px; margin: 0; accent-color: var(--nk-primary); }
+.subscription-tier-label { position: relative; }
+.subscription-tier-label > input[type="checkbox"]:has(+ .nk-pawmark) { position: absolute; inset: 0 auto 0 0; width: 20px; height: 100%; opacity: 0; cursor: pointer; }
+.subscription-tier-label > input[type="checkbox"]:focus-visible + .nk-pawmark { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+.subscription-tier-label:hover > .nk-pawmark { border-color: var(--nk-primary); }
+.subscription-tier-label > input[type="checkbox"]:disabled + .nk-pawmark { opacity: .5; }
 .subscription-model, .subscription-region { width: auto; max-width: 260px; min-height: 34px; font-size: var(--nk-fs-sm); }
 .subscription-tier-note { color: var(--nk-ink-3); font: var(--nk-type-note); }
 .field-row.subscription-key-row { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
@@ -606,6 +647,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   .ai-home__center { gap: 32px; }
   .ai-guide { right: 20px; bottom: 28px; }
   .ai-stage { padding-right: calc(var(--ai-side) + var(--ai-side-gap) + 20px); }
+  .ai-screenhead { margin-right: calc(var(--ai-side) + var(--ai-side-gap) + 20px); }
   .ai-savebar { margin-right: calc(var(--ai-side) + var(--ai-side-gap) + 20px); }
 }
 @media (max-width: 940px), (max-height: 660px) {
@@ -616,6 +658,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   }
   body.api-key-settings-page .nk-page-header__title { margin-bottom: 14px; font-size: var(--nk-fs-2xl); }
   .ai-stage { padding-right: var(--ai-pad-x); }
+  .ai-screenhead { margin-right: var(--ai-pad-x); margin-bottom: 10px; }
   .ai-savebar { margin-right: var(--ai-pad-x); }
   .ai-home { padding-bottom: calc(84px - var(--ai-stage-end)); }
   .ai-home__center { gap: 18px; }

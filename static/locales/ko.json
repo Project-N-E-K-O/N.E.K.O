@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "서비스 제공자와 키"
             },
+            "card": {
+                "voice": "음성 모델",
+                "voiceDesc": "음성 채팅 담당, 실시간 음성 모델만 선택 가능(DeepSeek은 텍스트 모델만 있어 선택할 수 없음)",
+                "general": "범용 모델",
+                "generalDesc": "채팅, 기억, 사역마 등을 담당"
+            },
             "how": {
                 "key": "키 받는 방법",
                 "host": "Host 찾는 방법"
@@ -1620,6 +1626,7 @@
                 "key": "제공자를 고르고 키를 붙여 넣은 다음 저장해요",
                 "keyMissing": "아직 키가 없나요? 받는 방법을 알려 줄게요",
                 "hostEmpty": "Host가 아직 비어 있어요, 찾는 방법을 알려 줄게요",
+                "hostOpen": "이 두 단계로 Host를 찾아 붙여 넣고 저장해요",
                 "keyFree": "두 곳 모두 무료 버전을 고르고 저장하면 키가 필요 없어요",
                 "keyFreeNow": "지금 이미 무료 회선이라 바꿀 게 없어요",
                 "plans": "이미 구독 중이라면 여기서 로그인하거나 입력해요",
@@ -1668,7 +1675,7 @@
         "kimiAssist": "Kimi: 긴 컨텍스트 및 비전 지원",
         "kimiCodeAssist": "Kimi Code: Anthropic Messages 호환, 코드와 긴 텍스트 작업에 적합",
         "assistApiNote": "참고: GLM 및 StepFun은 권장되지 않습니다.",
-        "assistApiKeyPlaceholder": "비어 있으면 관리 대장의 키를 자동 사용",
+        "assistApiKeyPlaceholder": "비워 둬도 돼요",
         "providerNames": {
             "ali": "알리바바",
             "openai": "오픈AI",

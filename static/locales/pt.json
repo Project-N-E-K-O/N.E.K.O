@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "Provedor e chave"
             },
+            "card": {
+                "voice": "Modelo de voz",
+                "voiceDesc": "Responsável pelo chat de voz; apenas modelos de voz em tempo real, por isso o DeepSeek (só texto) não pode ser escolhido",
+                "general": "Modelo geral",
+                "generalDesc": "Responsável por chat, memória, familiar e mais"
+            },
             "how": {
                 "key": "Como conseguir uma chave",
                 "host": "Como encontrar o Host"
@@ -1620,6 +1626,7 @@
                 "key": "Escolha um provedor, cole sua chave e salve",
                 "keyMissing": "Ainda sem chave? Eu te mostro como conseguir",
                 "hostEmpty": "O Host ainda está vazio, eu te mostro como achar",
+                "hostOpen": "Siga estes dois passos, cole o Host e salve",
                 "keyFree": "Escolha a versão gratuita nas duas listas e salve, assim não precisa de chave",
                 "keyFreeNow": "Você já está na linha gratuita, não precisa mudar nada",
                 "plans": "Se já é membro, entre ou insira aqui",
@@ -1668,7 +1675,7 @@
         "kimiAssist": "Kimi: Suporta contexto e visão longos",
         "kimiCodeAssist": "Kimi Code: compatível com Anthropic Messages, bom para código e textos longos",
         "assistApiNote": "Nota: GLM e StepFun não são recomendados.",
-        "assistApiKeyPlaceholder": "Preenchimento automático do Key Book quando vazio",
+        "assistApiKeyPlaceholder": "Opcional",
         "providerNames": {
             "ali": "Alibaba",
             "openai": "OpenAI",

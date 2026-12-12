@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "Proveedor y clave"
             },
+            "card": {
+                "voice": "Modelo de voz",
+                "voiceDesc": "Gestiona el chat de voz; solo modelos de voz en tiempo real, por eso DeepSeek (solo texto) no se puede elegir",
+                "general": "Modelo general",
+                "generalDesc": "Gestiona chat, memoria, familiar y más"
+            },
             "how": {
                 "key": "Cómo conseguir una clave",
                 "host": "Cómo encontrar el Host"
@@ -1620,6 +1626,7 @@
                 "key": "Elige un proveedor, pega tu clave y guarda",
                 "keyMissing": "¿Aún no tienes clave? Te enseño a conseguirla",
                 "hostEmpty": "El Host sigue vacío, te enseño a encontrarlo",
+                "hostOpen": "Sigue estos dos pasos, pega el Host y guarda",
                 "keyFree": "Elige la versión gratuita en las dos listas y guarda, así no hace falta clave",
                 "keyFreeNow": "Ya estás en la línea gratuita, no hay nada que cambiar",
                 "plans": "Si ya eres miembro, inicia sesión o escríbela aquí",
@@ -1668,7 +1675,7 @@
         "kimiAssist": "Kimi: apoya el contexto y la visión a largo plazo",
         "kimiCodeAssist": "Kimi Code: compatible con Anthropic Messages, útil para código y texto largo",
         "assistApiNote": "Nota: no se recomiendan GLM y StepFun.",
-        "assistApiKeyPlaceholder": "Autocompletar desde el Libro de claves cuando está vacío",
+        "assistApiKeyPlaceholder": "Opcional",
         "providerNames": {
             "ali": "Alibaba",
             "openai": "AbiertoAI",
@@ -1730,7 +1737,7 @@
         "coreApiAutoFillHint": "Clave autocompletada desde el Libro de claves API, o ingrésela directamente",
         "assistApiSelectLabel": "Proveedor de modelo general",
         "assistApiKeyLabel": "Clave API del modelo general",
-        "assistApiAutoFillHint": "Se completa automáticamente desde el Libro de claves cuando está vacío; Las claves ingresadas manualmente se guardan de forma independiente.",
+        "assistApiAutoFillHint": "Vacío: usa la clave del Libro de claves; si escribes una, se guarda aparte",
         "modelIdCurrentPlaceholder": "En uso: {{model}}",
         "modelIdFreePlaceholder": "La versión gratuita usa modelos fijos",
         "modelPicker": {

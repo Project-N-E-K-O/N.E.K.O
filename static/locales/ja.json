@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "プロバイダーとキー"
             },
+            "card": {
+                "voice": "音声モデル",
+                "voiceDesc": "音声会話を担当。リアルタイム音声モデルのみ選べます（DeepSeek はテキストモデルのみのため選べません）",
+                "general": "汎用モデル",
+                "generalDesc": "チャット、記憶、使い魔などを担当"
+            },
             "how": {
                 "key": "キーの取得方法",
                 "host": "Host の探し方"
@@ -1620,6 +1626,7 @@
                 "key": "プロバイダーを選んで、キーを貼り付けて、保存してね",
                 "keyMissing": "キーがまだない？取り方を教えるよ",
                 "hostEmpty": "Host がまだ空だよ、探し方を教えるね",
+                "hostOpen": "この2ステップで Host を見つけて、貼り付けて保存してね",
                 "keyFree": "両方とも無料版を選んで保存すれば、キーはいらないよ",
                 "keyFreeNow": "いまは無料回線だから、変えなくて大丈夫",
                 "plans": "もう加入しているなら、ここでログインか入力してね",
@@ -1668,7 +1675,7 @@
         "kimiAssist": "Kimi: ロングコンテキスト・ビジョン対応",
         "kimiCodeAssist": "Kimi Code: Anthropic Messages 互換、コードと長文タスク向け",
         "assistApiNote": "注: GLMとStepFunは非推奨です。",
-        "assistApiKeyPlaceholder": "空欄時は管理簿のキーを自動使用",
+        "assistApiKeyPlaceholder": "空欄でも可",
         "providerNames": {
             "ali": "Alibaba",
             "openai": "OpenAI",

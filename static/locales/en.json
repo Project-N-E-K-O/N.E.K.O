@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "Provider and key"
             },
+            "card": {
+                "voice": "Voice model",
+                "voiceDesc": "Handles voice chat; realtime voice models only, so DeepSeek (text-only) can't be used here",
+                "general": "General model",
+                "generalDesc": "Handles chat, memory, Familiar and more"
+            },
             "how": {
                 "key": "How to get a key",
                 "host": "How to find the Host"
@@ -1620,6 +1626,7 @@
                 "key": "Pick a provider, paste your key, then save",
                 "keyMissing": "No key yet? I'll show you how to get one",
                 "hostEmpty": "The Host is still empty, I'll help you find it",
+                "hostOpen": "Follow the two steps, paste the Host in, then save",
                 "keyFree": "Choose the free version in both lists and save, then no key is needed",
                 "keyFreeNow": "You are already on the free line, nothing to change",
                 "plans": "Already a member? Sign in or enter it here",
@@ -1668,7 +1675,7 @@
         "kimiAssist": "Kimi: Supports long context and vision",
         "kimiCodeAssist": "Kimi Code: Anthropic Messages compatible, good for coding and long text tasks",
         "assistApiNote": "Note: GLM and StepFun are not recommended.",
-        "assistApiKeyPlaceholder": "Auto-fills from Key Book when empty",
+        "assistApiKeyPlaceholder": "Optional",
         "providerNames": {
             "ali": "Alibaba",
             "openai": "OpenAI",

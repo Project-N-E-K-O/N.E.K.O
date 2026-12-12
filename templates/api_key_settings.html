@@ -50,10 +50,12 @@
                             src="/static/icons/close_button.png" data-i18n-alt="common.close" draggable="false"></button>
                 </div>
             </div>
+            <!-- 每一屏的标题行（返回、标题）：在滚动区外面，内容怎么滚它都在。首屏没有（api_key_home.js 往里放，样式表按现在是哪一屏藏） -->
+            <div id="ai-screenhead" class="ai-screenhead"></div>
             <!-- container-content 是滚动容器（api_key_settings.js 按这个类名找它） -->
             <div class="container-content ai-stage">
                 <!-- 一步一屏：data-view 是现在这一屏，下面每一块用 data-ai-view 写自己属于哪一屏（api_key_home.js 切换）。
-                     首屏的状态胶囊、方案卡、「进阶」入口和每一屏的标题行都由 api_key_home.js 用样式库的零件建。 -->
+                     首屏的状态胶囊、方案卡、「进阶」入口由 api_key_home.js 用样式库的零件建。 -->
                 <div id="ai-main" class="ai-main" data-view="home">
                     <div class="ai-home" data-ai-view="home">
                         <div class="ai-home__center">
@@ -62,14 +64,13 @@
                         </div>
                         <div id="ai-home-more" class="ai-home__more"></div>
                     </div>
-                    <div id="ai-screenhead" class="ai-screenhead" data-ai-view="key plans advanced"></div>
 
                     <!-- ============ Area 1: Core API Section ============ -->
                     <div class="api-key-info nk-card ai-block" data-ai-view="key" role="group" aria-labelledby="ai-core-title">
                         <div class="api-key-info-heading">
                             <h3>
                                 <span class="ai-block__icon" data-ai-icon="wave" aria-hidden="true"></span>
-                                <span id="ai-core-title" data-i18n="api.coreApiKey">语音模型 API Key</span>
+                                <span id="ai-core-title" data-i18n="api.ai.card.voice">语音模型</span>
                                 <div class="tooltip-container">
                                     <span class="tooltip-icon">?</span>
                                     <div class="tooltip-content">
@@ -86,7 +87,7 @@
                                 </div>
                             </h3>
                         </div>
-                        <p class="ai-block__desc" data-i18n="api.coreApiProvider">语音模型供应商（负责语音对话，只能选实时语音模型；DeepSeek 只有文字模型，不能选）</p>
+                        <p class="ai-block__desc" data-i18n="api.ai.card.voiceDesc">负责语音对话，只能选实时语音模型；DeepSeek 只有文字模型，不能选</p>
 
                         <!-- 服务商和它的 Key 并排成一行（窄窗口上下排）。两格各自还是一个 .field-row，脚本按这个类名找 -->
                         <form id="api-key-form" class="ai-pair">
@@ -120,7 +121,7 @@
                     <div class="api-key-info nk-card ai-block" data-ai-view="key" role="group" aria-labelledby="ai-assist-title">
                         <h3>
                             <span class="ai-block__icon" data-ai-icon="chat" aria-hidden="true"></span>
-                            <span id="ai-assist-title" data-i18n="api.assistApiProvider">通用模型供应商（聊天、记忆、使魔等）</span>
+                            <span id="ai-assist-title" data-i18n="api.ai.card.general">通用模型</span>
                             <div class="tooltip-container">
                                 <span class="tooltip-icon">?</span>
                                 <div class="tooltip-content">
@@ -140,6 +141,7 @@
                                 </div>
                             </div>
                         </h3>
+                        <p class="ai-block__desc" data-i18n="api.ai.card.generalDesc">负责聊天、记忆、使魔等</p>
                         <div class="ai-pair">
                             <div class="field-row">
                                 <label for="assistApiSelect"><span data-i18n="api.providerLabel">服务商</span></label>
@@ -157,7 +159,7 @@
                                 <label for="assistApiKeyInput"><span data-i18n="api.apiKey">API Key</span></label>
                                 <input type="text" id="assistApiKeyInput"
                                     data-i18n-placeholder="api.assistApiKeyPlaceholder"
-                                    placeholder="留空使用管理簿对应 Key" value="">
+                                    placeholder="可以留空" value="">
                                 <em data-i18n="api.assistApiAutoFillHint" class="ai-hint">留空时自动使用管理簿中的Key，手动输入则独立保存</em>
                             </div>
                         </div>
@@ -189,6 +191,7 @@
                             <em id="bailianWorkspaceRegionNote" role="status"
                                 class="ai-hint ai-hint--warn" style="display: none;"></em>
                             <div class="bailian-host-help">
+                                <p id="bailianWorkspaceIdHint" data-i18n="api.bailianWorkspaceIdHint">用于配置阿里百炼或阿里国际版的专用决策接口。沿用阿里的默认决策地址时，留空会改用普通聊天模型。</p>
                                 <div id="ai-host-steps" class="bailian-host-guide">
                                     <ol>
                                         <li>
@@ -204,7 +207,6 @@
                                         target="_blank" rel="noopener noreferrer"
                                         data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
                                 </div>
-                                <p id="bailianWorkspaceIdHint" data-i18n="api.bailianWorkspaceIdHint">用于配置阿里百炼或阿里国际版的专用决策接口。沿用阿里的默认决策地址时，留空会改用普通聊天模型。</p>
                             </div>
                         </div>
                     </div>

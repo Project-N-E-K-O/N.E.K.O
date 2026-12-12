@@ -2581,6 +2581,8 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 .nk-guide__bubble.nk-bubble {
   max-width: 100%; padding: 14px 20px; border-radius: var(--nk-r-popup); text-align: center; text-wrap: balance;
   font-size: var(--nk-guide-font, var(--nk-fs-lg)); letter-spacing: calc(var(--nk-ls, 1) * .12em); line-height: 1.6;
+  /* 一句话折成两行时在标点和空格处断，不把一个词拆在两行（中文默认哪儿都能断，会断成「不 / 想填」）；实在放不下才硬断 */
+  word-break: keep-all; overflow-wrap: anywhere;
 }
 .nk-guide__bubble[data-nk-empty] { visibility: hidden; }
 /* 她带人去做一件事：那句话下面一颗小按钮（say() 的第三个参数给了才有） */

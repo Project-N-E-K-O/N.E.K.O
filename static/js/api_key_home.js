@@ -88,6 +88,7 @@
         sayKey: ['api.ai.say.key', '选一家服务商，把 Key 粘进来，再点保存'],
         sayKeyMissing: ['api.ai.say.keyMissing', '还没有 Key？我教你怎么拿'],
         sayHostEmpty: ['api.ai.say.hostEmpty', 'Host 还没填，我带你找'],
+        sayHostOpen: ['api.ai.say.hostOpen', '照这两步找到 Host，粘进来再点保存'],
         howKey: ['api.ai.how.key', '怎么拿到 Key'],
         howHost: ['api.ai.how.host', '怎么找到 Host'],
         sayKeyFree: ['api.ai.say.keyFree', '两处都选免费版再点保存，就不用 Key 了'],
@@ -191,7 +192,8 @@
     const rarely = UI.createChip({ label: TEXT.rarely[1], labelKey: key('rarely') });
     const head = UI.createScreenHead({ title: '', backLabel: TEXT.back[1], backLabelKey: key('back'), extra: rarely, onBack: () => show('home') });
     head.back.id = 'ai-back';
-    $('ai-screenhead').appendChild(head.element);
+    const headBox = $('ai-screenhead');   // 在滚动区外面：内容怎么滚，返回和标题都在
+    headBox.appendChild(head.element);
 
     const guide = UI.createGuide({
         compactQuery: COMPACT_QUERY,
@@ -212,6 +214,7 @@
         hostHow.setAttribute('aria-expanded', open ? 'true' : 'false');
         // 展开的两步可能落在窗口下沿外面：带到看得见的地方
         if (open && hostRow && typeof hostRow.scrollIntoView === 'function') hostRow.scrollIntoView({ block: 'nearest' });
+        if (view === 'key') speak();
     }
     // Host 那一格出现了（决策模型走阿里时才有）而且还空着
     function hostIsEmpty() {
@@ -220,6 +223,26 @@
     if (hostHow && hostSteps) {
         setHostSteps(false);
         hostHow.addEventListener('click', () => setHostSteps(hostSteps.hidden));
+    }
+
+    // 订阅那一屏的勾选框是订阅脚本生成的原生 checkbox，它每次重画都是新的节点。这里只管样子：
+    // 「使用这个订阅」加上样式库开关的类名；每个功能的勾选框后面补一个样式库的猫爪格（它认前面那个 checkbox 的 :checked）。
+    const subscriptionCards = $('subscription-cards');
+    function dressSubscriptions() {
+        if (!subscriptionCards) return;
+        subscriptionCards.querySelectorAll('.subscription-switch > input[type="checkbox"]:not(.nk-switch)').forEach((box) => box.classList.add('nk-switch'));
+        subscriptionCards.querySelectorAll('.subscription-tier-label > input[type="checkbox"]').forEach((box) => {
+            const next = box.nextElementSibling;
+            if (next && next.classList.contains('nk-pawmark')) return;
+            const mark = document.createElement('i');
+            mark.className = 'nk-pawmark';
+            mark.setAttribute('aria-hidden', 'true');
+            box.after(mark);
+        });
+    }
+    if (subscriptionCards) {
+        dressSubscriptions();
+        if (typeof MutationObserver === 'function') new MutationObserver(dressSubscriptions).observe(subscriptionCards, { childList: true, subtree: true });
     }
 
     // 模板里标了 data-ai-icon 的小格子放上图标
@@ -338,7 +361,8 @@
             const missing = Boolean(saved && !saved.custom && [saved.core, saved.assist].some((side) => !side.free && !side.hasKey));
             if (keyEntry === 'free') line = free && !dirty ? 'sayKeyFreeNow' : 'sayKeyFree';
             else if (missing) line = 'sayKeyMissing';
-            else line = hostIsEmpty() ? 'sayHostEmpty' : 'sayKey';
+            else if (hostIsEmpty()) line = hostSteps && !hostSteps.hidden ? 'sayHostOpen' : 'sayHostEmpty';
+            else line = 'sayKey';
         } else if (view === 'plans') line = 'sayPlans';
         else if (view === 'advanced') line = 'sayAdvanced';
         else {
@@ -387,11 +411,33 @@
         }
         if (stage) stage.scrollTop = 0;
         render();
+        updateClip();
     }
     function focusOn(target) {
         if (target && typeof target.focus === 'function') {
             try { target.focus({ preventScroll: true }); } catch (_) {}
         }
+    }
+
+    // 滚动区上下沿：哪一侧有内容被卷走，就在 data-ai-clip 里记上 up / down，样式表只在那一侧淡出一小段
+    function updateClip() {
+        if (!stage) return;
+        const up = stage.scrollTop > 1;
+        const down = stage.scrollHeight - stage.clientHeight - stage.scrollTop > 1;
+        const value = (up ? 'up' : '') + (up && down ? ' ' : '') + (down ? 'down' : '');
+        if (stage.getAttribute('data-ai-clip') !== value) stage.setAttribute('data-ai-clip', value);
+    }
+    if (stage) {
+        stage.addEventListener('scroll', updateClip, { passive: true });
+        if (typeof ResizeObserver === 'function') {
+            const sizes = new ResizeObserver(() => updateClip());
+            sizes.observe(stage);
+            sizes.observe(main);
+        }
+        window.addEventListener('resize', updateClip);
+        // 换屏的进场动效播完再量一次：动效期间量到的不算数
+        main.addEventListener('animationend', (event) => { if (event.target === main) updateClip(); });
+        main.addEventListener('animationcancel', (event) => { if (event.target === main) updateClip(); });
     }
 
     let swapSeq = 0;
@@ -406,16 +452,18 @@
         }
         const seq = ++swapSeq;
         const leave = opts.instant ? null : UI.beginSwapLeave(main);
+        if (leave) UI.beginSwapLeave(headBox);
         const finish = () => {
             if (seq !== swapSeq) return;
             applyView(next);
-            UI.revealSwap(main);
+            UI.revealSwap([main, headBox]);
             // 淡出期间这一块是不可操作的（inert），放开以后才聚焦得上
             focusOn(opts.focus || (next === 'home' ? null : head.back));
         };
         if (leave && leave.done && typeof leave.done.then === 'function') leave.done.then(finish, finish);
         else {
             UI.clearSwapLeave(main);
+            UI.clearSwapLeave(headBox);
             finish();
         }
     }

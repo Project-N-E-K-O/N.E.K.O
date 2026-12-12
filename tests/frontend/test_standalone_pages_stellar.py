@@ -198,13 +198,14 @@ VOICE_CLONE_VOICES = {
     }
 }
 
-def _api_key_page_api(*, own_key: bool = False, custom: bool = False, key_missing: bool = False) -> dict:
+def _api_key_page_api(*, own_key: bool = False, custom: bool = False, key_missing: bool = False, subscriptions: bool = False) -> dict:
     """Mock answers for the AI service page, built from config/api_providers.json.
 
     The default is the free line. ``own_key`` is one paid provider whose key is
     saved (the backend only ever sends the mask); ``custom`` also turns on the
     per-feature model switch so the twelve model cards render; ``key_missing``
-    leaves that provider's key empty, which is what a fresh install looks like.
+    leaves that provider's key empty, which is what a fresh install looks like;
+    ``subscriptions`` lists the plans of the same file, none of them switched on.
     No real key appears.
     """
     cfg = json.loads((ROOT / "config" / "api_providers.json").read_text(encoding="utf-8"))
@@ -281,12 +282,32 @@ def _api_key_page_api(*, own_key: bool = False, custom: bool = False, key_missin
             api_key="", api_key_display="", coreApi="qwen", effectiveCoreApi="qwen", assistApi="qwen",
             assistApiKeyQwen="", assist_api_key_display="",
         )
+    plans = []
+    if subscriptions:
+        for plan_id, raw in cfg.get("subscription_plans", {}).items():
+            regions = list((raw.get("regions") or {}).keys())
+            models = raw.get("models")
+            plans.append({
+                "id": plan_id, "name": raw.get("name", plan_id), "auth": raw.get("auth", "api_key"),
+                "tiers": list(raw.get("tiers", [])), "models": models if models == "account" else list(models or []),
+                "default_models": dict(raw.get("default_models", {})),
+                "fetch_models": models == "account" or bool(raw.get("fetch_models", False)),
+                "regions": regions, "default_region": raw.get("default_region", regions[0] if regions else ""),
+                "key_prefix": raw.get("key_prefix", ""), "uses_general_provider_key": bool(raw.get("key_fallback")),
+                "verified": bool(raw.get("verified", False)), "info_url": raw.get("info_url", ""), "ready": False,
+            })
+    tier_names = ("conversation", "memory", "recognition", "agent", "agent_small", "agent_advanced", "game_main", "game_summary", "game_recognition")
+    subscription_state = {
+        "success": True, "plans": plans, "features": [],
+        "state": {"plans": {plan["id"]: {"enabled": False, "tiers": {}, "has_key": False, "region": ""} for plan in plans}},
+        "tiers": {name: {"assigned_to": None, "claimed_by": None, "effective": None, "own_setting": False} for name in tier_names},
+    }
     return {
         "/api/config/api_providers": providers,
         "/api/config/core_api": config,
         "/api/config/page_config": {"success": True, "lanlan_name": "小葵", "master_name": ""},
         "/api/config/steam_language": {"success": False},
-        "/api/config/subscriptions": {"success": True, "plans": [], "features": []},
+        "/api/config/subscriptions": subscription_state,
         "/api/config/chatgpt/status": {"accounts": [], "active": "", "login_status": "idle", "error": ""},
     }
 
@@ -352,6 +373,7 @@ def _mount_page(
     keep_voice_guide_open: bool = False,
     theater_active_session: dict | None = None,
     api_key_api: dict | None = None,
+    lang: str = "zh-CN",
 ) -> None:
     spec = PAGE_SPECS[page_key]
     if page_key == "api_key" and api_key_api is None:
@@ -496,7 +518,7 @@ def _mount_page(
     page.add_init_script(
         f"""
         localStorage.setItem('neko-dark-mode', {json.dumps('true' if theme == 'dark' else 'false')});
-        localStorage.setItem('i18nextLng', 'zh-CN');
+        localStorage.setItem('i18nextLng', {json.dumps(lang)});
         localStorage.setItem('neko_tutorial_voice_clone', 'true');
         """
     )
@@ -5215,7 +5237,8 @@ def test_api_key_home_keeps_clear_of_the_guide_and_fits_the_window(page: Page, v
 
 
 @pytest.mark.frontend
-def test_api_key_screen_swap_never_changes_the_scroll_range(page: Page) -> None:
+@pytest.mark.parametrize("lang", ["zh-CN", "ru"])
+def test_api_key_screen_swap_never_changes_the_scroll_range(page: Page, lang: str) -> None:
     """Swapping screens floats the whole column a few pixels (nk-swap-leaving / nk-swap-enter).
 
     That drift has to land in the scroll area's own bottom padding. If the column carries
@@ -5224,7 +5247,8 @@ def test_api_key_screen_swap_never_changes_the_scroll_range(page: Page) -> None:
     anything over one pixel as scrollable, and the form script reads the range as well).
     """
     page.emulate_media(reduced_motion="no-preference")
-    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    # Russian has the longest help bubbles: hidden ones must not stretch the range while the column is displaced.
+    _mount_page(page, "api_key", viewport=(1240, 940), lang=lang, api_key_api=_api_key_page_api(own_key=True))
     sample = """async (view) => {
         const stage = document.querySelector('.container-content');
         const main = document.getElementById('ai-main');
@@ -5272,9 +5296,13 @@ _API_KEY_FORM_LAYOUT = """() => {
     const keyInput = document.getElementById('apiKeyInput');
     const action = document.querySelector('.nk-guide__action');
     const steps = document.getElementById('ai-host-steps');
+    const cards = [...document.querySelectorAll('#ai-main > .api-key-info')];
     return {
         scrollRange: stage.scrollHeight - stage.clientHeight,
+        clip: stage.getAttribute('data-ai-clip'),
         stage: box(stage),
+        head: box(document.getElementById('ai-screenhead')),
+        lastCard: box(cards[cards.length - 1]),
         coreSelect: box(document.getElementById('coreApiSelect-dropdown-trigger')),
         coreKey: box(keyInput),
         coreLight: box(keyInput.closest('.connectivity-input-row').querySelector('.connectivity-light')),
@@ -5285,11 +5313,14 @@ _API_KEY_FORM_LAYOUT = """() => {
         keyHow: box(document.getElementById('api-quick-start-button')),
         hostRow: box(document.getElementById('bailianWorkspaceRow')),
         hostInput: box(document.getElementById('bailianWorkspaceIdInput')),
+        hostHint: box(document.getElementById('bailianWorkspaceIdHint')),
         hostHow: box(document.getElementById('ai-host-how')),
         hostHowExpanded: document.getElementById('ai-host-how').getAttribute('aria-expanded'),
         steps: steps.hidden ? null : box(steps),
         say: document.querySelector('.nk-guide__say').dataset.i18n,
         action: action && !action.hidden && action.getClientRects().length ? action.dataset.i18n : null,
+        placeholderFont: getComputedStyle(keyInput, '::placeholder').fontFamily === getComputedStyle(document.body).fontFamily,
+        keyFontIsMono: getComputedStyle(keyInput).fontFamily !== getComputedStyle(document.body).fontFamily,
     };
 }"""
 
@@ -5308,10 +5339,13 @@ def test_api_key_form_fits_the_default_window_and_she_leads_to_the_key_guide(pag
     page.wait_for_timeout(700)
     form = page.evaluate(_API_KEY_FORM_LAYOUT)
 
-    # Nothing to scroll, and the Host field sits fully inside the visible area.
-    assert form["scrollRange"] <= 1, form
+    # Nothing to scroll, so neither edge fades; the last card ends inside the visible area.
+    assert form["scrollRange"] <= 1 and form["clip"] == "", form
+    assert form["lastCard"]["bottom"] <= form["stage"]["bottom"], form
     assert form["hostRow"] and form["hostRow"]["bottom"] <= form["stage"]["bottom"], form
     assert form["hostInput"]["top"] >= form["stage"]["top"], form
+    # Back and title sit above the scroll area, not in it.
+    assert form["head"] and form["head"]["bottom"] <= form["stage"]["top"], form
     # Provider on the left, its key on the right, both controls on one line.
     for select, key in ((form["coreSelect"], form["coreKey"]), (form["assistSelect"], form["assistKey"])):
         assert abs(select["top"] - key["top"]) <= 1 and abs(select["bottom"] - key["bottom"]) <= 1, form
@@ -5323,6 +5357,8 @@ def test_api_key_form_fits_the_default_window_and_she_leads_to_the_key_guide(pag
     light, key = form["coreLight"], form["coreKey"]
     assert key["left"] < light["left"] and light["right"] < key["right"] and key["top"] < light["top"] and light["bottom"] < key["bottom"], form
     assert abs(form["keyLabel"]["left"] - key["left"]) <= 1, form
+    # A placeholder is a sentence in the interface font; only a typed key is monospaced.
+    assert form["placeholderFont"] is True and form["keyFontIsMono"] is True, form
     # The guide entry: in the label row, at its right end, above the test button.
     how = form["keyHow"]
     assert how["bottom"] <= key["top"] and how["left"] > form["keyLabel"]["right"], form
@@ -5341,14 +5377,29 @@ def test_api_key_form_fits_the_default_window_and_she_leads_to_the_key_guide(pag
     page.keyboard.press("Escape")
     page.wait_for_selector("#api-quick-start-dialog:not([open])", state="attached", timeout=5000)
 
-    # The Host entry folds its steps in and out under the Host input.
+    # The Host entry folds its steps in and out under the Host input and its one-line hint.
     assert form["steps"] is None and form["hostHowExpanded"] == "false", form
     page.click("#ai-host-how")
     opened = page.evaluate(_API_KEY_FORM_LAYOUT)
-    assert opened["hostHowExpanded"] == "true" and opened["steps"]["top"] >= opened["hostInput"]["bottom"], opened
-    assert opened["steps"]["bottom"] <= opened["stage"]["bottom"] + 1, opened
+    assert opened["hostHowExpanded"] == "true", opened
+    assert opened["hostInput"]["bottom"] <= opened["hostHint"]["top"] and opened["hostHint"]["bottom"] <= opened["steps"]["top"], opened
     page.click("#ai-host-how")
     assert page.evaluate(_API_KEY_FORM_LAYOUT)["steps"] is None
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("lang", ["zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
+def test_api_key_form_fits_the_default_window_in_every_language(page: Page, lang: str) -> None:
+    """Both cards, down to the bottom edge of the second one, are on screen at 1240x940 in all eight languages."""
+    _mount_page(page, "api_key", viewport=(1240, 940), lang=lang, api_key_api=_api_key_page_api(key_missing=True))
+    page.click("#ai-home-state .nk-statepill__action .nk-btn")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    page.wait_for_timeout(700)
+    assert page.evaluate("() => document.documentElement.lang || localStorage.getItem('i18nextLng')").lower().startswith(lang.lower()[:2])
+    form = page.evaluate(_API_KEY_FORM_LAYOUT)
+    assert form["scrollRange"] <= 1 and form["clip"] == "", (lang, form)
+    assert form["lastCard"]["bottom"] <= form["stage"]["bottom"], (lang, form)
+    assert form["hostRow"] and form["hostHint"]["bottom"] <= form["lastCard"]["bottom"], (lang, form)
 
 
 @pytest.mark.frontend
@@ -5361,18 +5412,80 @@ def test_api_key_saved_key_makes_her_lead_to_the_host_instead(page: Page) -> Non
     assert saved["say"] == "api.ai.say.hostEmpty" and saved["action"] == "api.ai.how.host", saved
     assert saved["keyHow"] is not None, "the key guide stays reachable from its label row"
     page.click(".nk-guide__action")
+    page.wait_for_timeout(450)
     led = page.evaluate(_API_KEY_FORM_LAYOUT)
     assert led["hostHowExpanded"] == "true" and led["steps"] is not None, led
-    assert led["hostRow"]["bottom"] <= led["stage"]["bottom"] + 1, led
+    # With the steps open she stops repeating the offer: a different line, no button.
+    assert led["say"] == "api.ai.say.hostOpen" and led["action"] is None, led
+    # The whole Host field is brought into view, clear of an edge that fades.
+    assert led["hostRow"]["bottom"] <= led["stage"]["bottom"], led
+    if "down" in (led["clip"] or ""):
+        assert led["hostRow"]["bottom"] <= led["stage"]["bottom"] - 28, led
 
-    # Once the Host holds something she goes back to her plain line; cleared, she offers it again.
+    # Once the Host holds something she goes back to her plain line; cleared, the open steps speak again.
     page.click("#bailianWorkspaceIdInput")
     page.keyboard.type("ws-demo0000.cn-beijing.maas.aliyuncs.com")
     filled = page.evaluate(_API_KEY_FORM_LAYOUT)
     assert filled["say"] == "api.ai.say.key" and filled["action"] is None, filled
     page.keyboard.press("Control+A")
     page.keyboard.press("Delete")
-    assert page.evaluate(_API_KEY_FORM_LAYOUT)["say"] == "api.ai.say.hostEmpty"
+    assert page.evaluate(_API_KEY_FORM_LAYOUT)["say"] == "api.ai.say.hostOpen"
+    page.click("#ai-host-how")
+    folded = page.evaluate(_API_KEY_FORM_LAYOUT)
+    assert folded["steps"] is None and folded["say"] == "api.ai.say.hostEmpty" and folded["action"] == "api.ai.how.host", folded
+
+
+_API_KEY_EDGES = """() => {
+    const stage = document.querySelector('.container-content');
+    const head = document.getElementById('ai-screenhead').getBoundingClientRect();
+    const style = getComputedStyle(stage);
+    const top = document.elementFromPoint(head.left + 40, head.top + head.height / 2);
+    return {
+        clip: stage.getAttribute('data-ai-clip'),
+        up: style.getPropertyValue('--ai-clip-up').trim(),
+        down: style.getPropertyValue('--ai-clip-down').trim(),
+        masked: /gradient/.test(style.maskImage || style.webkitMaskImage || ''),
+        range: stage.scrollHeight - stage.clientHeight,
+        scrollTop: stage.scrollTop,
+        headTop: Math.round(head.top),
+        headShown: head.height > 0 && !!top && !!top.closest('#ai-screenhead'),
+        rule: getComputedStyle(document.querySelector('.ai-savebar')).borderTopWidth,
+    };
+}"""
+
+
+@pytest.mark.frontend
+def test_api_key_screen_head_stays_and_edges_fade_only_where_content_is_cut(page: Page) -> None:
+    """In a window too small for the form: back and title never scroll away, and an edge fades only while content is cut there."""
+    page.emulate_media(reduced_motion="reduce")
+    _mount_page(page, "api_key", viewport=(720, 560), api_key_api=_api_key_page_api(key_missing=True))
+    page.click("#ai-home-state .nk-statepill__action .nk-btn")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    page.wait_for_timeout(500)
+    at_top = page.evaluate(_API_KEY_EDGES)
+    assert at_top["range"] > 100 and at_top["masked"] is True, at_top
+    assert at_top["clip"] == "down" and at_top["up"] == "0" and at_top["down"] == "1", at_top
+    assert at_top["headShown"] is True and at_top["rule"] == "0px", at_top
+
+    page.evaluate("() => { document.querySelector('.container-content').scrollTop = 80; }")
+    page.wait_for_function("() => document.querySelector('.container-content').getAttribute('data-ai-clip') === 'up down'", timeout=5000)
+    page.wait_for_timeout(120)
+    middle = page.evaluate(_API_KEY_EDGES)
+    assert middle["up"] == "1" and middle["down"] == "1", middle
+    assert middle["headShown"] is True and middle["headTop"] == at_top["headTop"], (at_top, middle)
+
+    page.evaluate("() => { const stage = document.querySelector('.container-content'); stage.scrollTop = stage.scrollHeight; }")
+    page.wait_for_function("() => document.querySelector('.container-content').getAttribute('data-ai-clip') === 'up'", timeout=5000)
+    page.wait_for_timeout(120)
+    at_end = page.evaluate(_API_KEY_EDGES)
+    assert at_end["up"] == "1" and at_end["down"] == "0", at_end
+    assert at_end["headShown"] is True and at_end["headTop"] == at_top["headTop"], (at_top, at_end)
+
+    # Scrolled all the way down, the way back is still one click away.
+    page.click("#ai-back")
+    page.wait_for_selector('#ai-main[data-view="home"]', timeout=5000)
+    home = page.evaluate("() => ({ clip: document.querySelector('.container-content').getAttribute('data-ai-clip'), head: document.getElementById('ai-screenhead').getClientRects().length })")
+    assert home == {"clip": "", "head": 0}, home
 
 
 @pytest.mark.frontend
@@ -5388,3 +5501,104 @@ def test_api_key_form_stacks_in_a_narrow_window_and_the_bubble_drops_its_button(
     # Only her line is left down here; the entry in the label row is the way in.
     assert form["say"] == "api.ai.say.keyMissing" and form["action"] is None, form
     assert form["keyHow"] is not None
+
+
+@pytest.mark.frontend
+def test_api_key_bubble_breaks_its_line_at_punctuation(page: Page) -> None:
+    """Her sentence wraps after the comma, not in the middle of a word."""
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(key_missing=True))
+    lines = page.evaluate(
+        """() => {
+            const say = document.querySelector('.nk-guide__say');
+            const node = say.firstChild;
+            const text = node.textContent;
+            const range = document.createRange();
+            const tops = [];
+            for (let i = 0; i < text.length; i += 1) {
+                range.setStart(node, i);
+                range.setEnd(node, i + 1);
+                const rect = range.getClientRects()[0];
+                tops.push(rect ? Math.round(rect.top) : null);
+            }
+            const out = [];
+            let start = 0;
+            for (let i = 1; i <= text.length; i += 1) {
+                if (i === text.length || (tops[i] !== null && tops[i - 1] !== null && tops[i] !== tops[i - 1])) {
+                    out.push(text.slice(start, i));
+                    start = i;
+                }
+            }
+            return { key: say.dataset.i18n, lines: out, wordBreak: getComputedStyle(say).wordBreak };
+        }"""
+    )
+    assert lines["key"] == "api.ai.say.missing" and lines["wordBreak"] == "keep-all", lines
+    assert len(lines["lines"]) == 2 and lines["lines"][0].rstrip().endswith("，"), lines
+
+
+@pytest.mark.frontend
+def test_api_key_plans_screen_dresses_the_generated_controls_in_library_style(page: Page) -> None:
+    """The subscription cards are generated by their own script with native controls; only their look is changed.
+
+    The use-this-plan checkbox becomes the library switch, each feature checkbox gets the
+    library paw mark beside it, the native selects lose the system chrome, and the cards are
+    first-level cards instead of cards inside a card. A re-render by the script is dressed again.
+    """
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True, subscriptions=True))
+    _open_api_key_screen(page, "plans")
+    page.wait_for_selector("#subscription-cards .subscription-card", timeout=5000)
+    page.wait_for_timeout(300)
+    probe = """() => {
+        const cards = document.getElementById('subscription-cards');
+        const switches = [...cards.querySelectorAll('.subscription-switch > input[type="checkbox"]')];
+        const tiers = [...cards.querySelectorAll('.subscription-tier-label > input[type="checkbox"]')];
+        const selects = [...cards.querySelectorAll('select')];
+        const outer = getComputedStyle(document.getElementById('subscriptions-settings'));
+        const card = getComputedStyle(cards.querySelector('.subscription-card'));
+        const firstTier = tiers[0];
+        return {
+            cards: cards.querySelectorAll('.subscription-card').length,
+            switches: switches.length, switchesDressed: switches.filter((box) => box.classList.contains('nk-switch')).length,
+            tiers: tiers.length,
+            tiersDressed: tiers.filter((box) => box.nextElementSibling && box.nextElementSibling.classList.contains('nk-pawmark')).length,
+            nativeBoxHidden: firstTier ? getComputedStyle(firstTier).opacity : null,
+            markSize: firstTier ? Math.round(firstTier.nextElementSibling.getBoundingClientRect().width) : null,
+            selects: selects.length, selectsPlain: selects.filter((select) => getComputedStyle(select).appearance === 'none').length,
+            outerBackground: outer.backgroundImage + ' ' + outer.backgroundColor, outerShadow: outer.boxShadow, outerPadding: outer.paddingTop,
+            cardShadow: card.boxShadow !== 'none',
+        };
+    }"""
+    dressed = page.evaluate(probe)
+    assert dressed["cards"] >= 2 and dressed["switches"] == dressed["cards"], dressed
+    assert dressed["switchesDressed"] == dressed["switches"], dressed
+    assert dressed["tiers"] >= 4 and dressed["tiersDressed"] == dressed["tiers"], dressed
+    assert dressed["nativeBoxHidden"] == "0" and dressed["markSize"] == 20, dressed
+    assert dressed["selects"] >= 2 and dressed["selectsPlain"] == dressed["selects"], dressed
+    assert dressed["outerBackground"] == "none rgba(0, 0, 0, 0)" and dressed["outerShadow"] == "none" and dressed["outerPadding"] == "0px", dressed
+    assert dressed["cardShadow"] is True, dressed
+
+    # The feature checkbox still is the control: clicking its label checks the real input and lights the mark.
+    state = page.evaluate(
+        """() => {
+            const box = document.querySelector('#subscription-cards .subscription-tier-label > input[type="checkbox"]:not(:disabled)');
+            const before = box.checked;
+            box.closest('label').querySelector('span').click();
+            return { before, after: box.checked };
+        }"""
+    )
+    assert state["after"] is (not state["before"]), state
+
+    # The subscription script replaces these nodes whenever it renders; a fresh one is dressed too.
+    page.evaluate(
+        """() => {
+            const label = document.querySelector('#subscription-cards .subscription-tier-label');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            const text = document.createElement('span');
+            text.textContent = 'demo';
+            label.replaceChildren(box, text);
+        }"""
+    )
+    page.wait_for_function(
+        "() => { const box = document.querySelector('#subscription-cards .subscription-tier-label > input'); return !!box.nextElementSibling && box.nextElementSibling.classList.contains('nk-pawmark'); }",
+        timeout=5000,
+    )

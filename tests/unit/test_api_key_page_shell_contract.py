@@ -231,10 +231,13 @@ def test_provider_and_key_sit_side_by_side_with_their_guide_entries():
         assert [classes(row) for row in rows] == [["field-row"], ["field-row"]]
         assert row_of(select_id) is rows[0] and row_of(key_id) is rows[1]
     # Each card is a labelled group, so two "provider" and two "API key" labels stay distinct.
-    for pair, title_id in zip(pairs, ("ai-core-title", "ai-assist-title")):
+    # The two cards are built alike: a short title, then one line saying what that model does.
+    for pair, title_id, title_key in zip(pairs, ("ai-core-title", "ai-assist-title"), ("api.ai.card.voice", "api.ai.card.general")):
         card = pair["parent"]
         assert card["attrs"].get("role") == "group" and card["attrs"].get("aria-labelledby") == title_id
-        _by_id(tree, title_id)
+        assert _by_id(tree, title_id)["attrs"]["data-i18n"] == title_key
+        described = [node["attrs"].get("data-i18n") for node in tree.nodes if node["parent"] is card and "ai-block__desc" in classes(node)]
+        assert described == [title_key + "Desc"]
 
     # The quick-start dialog opens from the label row of the key field.
     button = _by_id(tree, "api-quick-start-button")
@@ -256,6 +259,9 @@ def test_provider_and_key_sit_side_by_side_with_their_guide_entries():
     assert "ai-host-steps" in _by_id(tree, "bailianWorkspaceConsoleLink")["parents"]
     # The template leaves the steps open; the home script folds them. Without the script they stay readable.
     assert "hidden" not in steps["attrs"]
+    # The one-line hint stays right under the input; the steps unfold below it.
+    help_box = steps["parent"]
+    assert [node["attrs"].get("id") for node in tree.nodes if node["parent"] is help_box] == ["bailianWorkspaceIdHint", "ai-host-steps"]
 
     css = STYLESHEET.read_text(encoding="utf-8")
     assert ".ai-pair { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);" in css
@@ -265,6 +271,28 @@ def test_provider_and_key_sit_side_by_side_with_their_guide_entries():
     script = HOME_SCRIPT.read_text(encoding="utf-8")
     assert "attachScrollHint" not in script
     assert "setHostSteps(false);" in script and "guide.say(text(line), key(line), lead);" in script
+
+
+def test_screen_head_sits_outside_the_scroll_area_and_edges_fade_on_demand():
+    """Back and title must not scroll away; a cut edge fades, an uncut one does not."""
+    tree = _tree()
+    head = _by_id(tree, "ai-screenhead")
+    main = _by_id(tree, "ai-main")
+    stage = main["parent"]
+    assert head["parent"] is stage["parent"], "the screen head is a sibling of the scroll container, not inside it"
+    siblings = [node for node in tree.nodes if node["parent"] is head["parent"]]
+    assert siblings.index(head) == siblings.index(stage) - 1
+    assert "data-ai-view" not in head["attrs"]
+
+    css = STYLESHEET.read_text(encoding="utf-8")
+    assert '.ai-screenhead:empty, .container:has(.ai-main[data-view="home"]) > .ai-screenhead { display: none; }' in css
+    # Which side is cut is written by the home script; the stylesheet fades only that side.
+    assert '.ai-stage[data-ai-clip~="up"] { --ai-clip-up: 1; }' in css
+    assert '.ai-stage[data-ai-clip~="down"] { --ai-clip-down: 1; }' in css
+    assert not re.search(r"\.ai-savebar \{[^}]*border-top", css), "no rule line above the save bar: the fade says whether more is below"
+    script = HOME_SCRIPT.read_text(encoding="utf-8")
+    assert "stage.setAttribute('data-ai-clip', value)" in script
+    assert "UI.revealSwap([main, headBox]);" in script
 
 
 def test_home_script_only_reads_the_form():
@@ -292,7 +320,10 @@ def _home_copy() -> dict[str, str]:
     assert len(pairs) >= 35
     in_template = dict(re.findall(r'data-i18n="(api\.ai\.[A-Za-z.]+)">([^<]*)<', _template()))
     # The two guide entries (how to get a key, how to find the Host) are plain markup in the form.
-    assert set(in_template) == {"api.ai.how.key", "api.ai.how.host"}
+    assert set(in_template) == {
+        "api.ai.how.key", "api.ai.how.host",
+        "api.ai.card.voice", "api.ai.card.voiceDesc", "api.ai.card.general", "api.ai.card.generalDesc",
+    }
     # She offers the same two entries from her bubble, so the script names them too: one wording.
     for key, fallback in in_template.items():
         assert pairs.get(key, fallback) == fallback, key

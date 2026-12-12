@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "服務商和 Key"
             },
+            "card": {
+                "voice": "語音模型",
+                "voiceDesc": "負責語音對話，只能選即時語音模型；DeepSeek 只有文字模型，不能選",
+                "general": "通用模型",
+                "generalDesc": "負責聊天、記憶、使魔等"
+            },
             "how": {
                 "key": "怎麼拿到 Key",
                 "host": "怎麼找到 Host"
@@ -1620,6 +1626,7 @@
                 "key": "選一家服務商，把 Key 貼進來，再點保存",
                 "keyMissing": "還沒有 Key？我教你怎麼拿",
                 "hostEmpty": "Host 還沒填，我帶你找",
+                "hostOpen": "照這兩步找到 Host，貼進來再點保存",
                 "keyFree": "兩處都選免費版再點保存，就不用 Key 了",
                 "keyFreeNow": "現在走的就是免費線路，不用改",
                 "plans": "已經有會員的話，在這裡登入或填上",
@@ -1668,7 +1675,7 @@
         "kimiAssist": "Kimi：支持長上下文和視覺",
         "kimiCodeAssist": "Kimi Code：Anthropic Messages 相容格式，適合程式碼與長文字任務",
         "assistApiNote": "注意：不建議使用智譜和階躍星辰。",
-        "assistApiKeyPlaceholder": "留空使用管理簿對應 Key",
+        "assistApiKeyPlaceholder": "可以留空",
         "providerNames": {
             "ali": "阿里",
             "openai": "OpenAI",
