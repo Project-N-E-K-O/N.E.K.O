@@ -4724,6 +4724,7 @@
             "forgeDropEffects": "Efectos al recibir cupón",
             "modelClickShake": "Vibración al hacer clic",
             "hideCommunityEntry": "Ocultar acceso al Universo Miau",
+            "hidePowerEntry": "Ocultar acceso a NekoPower",
             "textGuardMaxLength": "Límite de longitud de respuesta",
             "unlimited": "Ilimitado",
             "characters": "caracteres",
@@ -8714,6 +8715,32 @@
             "theme": "Cambiar día / noche",
             "screenWatch": "Ver pantalla",
             "screenWatchHint": "Si está activado, sabe qué ventana estás usando. Si además están activados el “Chat proactivo” y su tema “Compartir pantalla”, mira tu pantalla cuando te habla y durante las llamadas de voz. Si lo desactivas, no puede ver tu pantalla ni saber qué estás haciendo; tú sigues pudiendo enviarle capturas o compartir la pantalla.",
+            "power": {
+                "switch": "Interruptor general de NekoPower",
+                "open": "Abrir la consola de NekoPower",
+                "status": {
+                    "idle": "Libres",
+                    "busy": "Activos: {{count}}",
+                    "busyTight": "Activos",
+                    "waiting": "Te esperan: {{count}}",
+                    "waitingFull": "Esperan tu respuesta: {{count}}",
+                    "notReady": "No listo"
+                },
+                "hint": {
+                    "on": "Activado: ella puede usar plugins y enviar familiares a hacer cosas por ti.",
+                    "off": "NekoPower está desactivado; pulsa la estrella para despertar a todos: plugins y familiares detenidos",
+                    "notReady": "Aún no está listo: falta configurar el modelo de los familiares. Configúralo en «Servicio IA»",
+                    "unread": "No hay conexión con NekoPower: no se sabe si está activado"
+                },
+                "ask": {
+                    "title": "¿Todos a dormir?",
+                    "sleep": "Mandar a todos a dormir",
+                    "then": "Las tareas y los plugins se detendrán. La conversación sigue como siempre.",
+                    "waitingOne": "{{name}} espera una palabra tuya",
+                    "waitingMany": "{{name}} y {{count}} más esperan tu respuesta"
+                },
+                "failed": "No se pudo cambiar. Inténtalo de nuevo en un momento"
+            },
             "tiles": {
                 "character": "Personaje",
                 "memory": "Memoria",
@@ -8866,6 +8893,8 @@
                 "visionIntervalHint": "Cada cuánto mira la pantalla",
                 "hoverFadeHint": "Bloqueada, se atenúa con el cursor",
                 "clickShakeHint": "Si le haces clic, se sacude un poquito",
+                "hidePowerEntryHint": "Solo oculta su fila en el panel",
+                "hidePowerEntryTip": "Solo oculta la fila de NekoPower en el panel junto a ella. El interruptor general no cambia: si está activado, los familiares y plugins siguen trabajando. Para volver a mostrarla, desmarca esta casilla.",
                 "focusCognitionHint": "Piensa más a fondo en temas difíciles",
                 "autoMemoryRecallHint": "Recuerda lo relevante al responder",
                 "slopFilterHint": "Menos frases repetidas y hechas",

@@ -19,7 +19,17 @@
         globalBusy: false,
         optimistic: {},
         busyTimer: null,
+        // 现在的忙碌是第几次操作挂上的
+        busyTicket: 0,
         globalEventsBound: false,
+        // 最近一次去问开关状态，问到没有：null 还没问过，false 连不上。连不上时手里的旧状态不能再当真
+        reachable: null,
+        // 先后：每去问一次、每收到一次推送，clock 走一格。appliedAt 是手里这份快照的那一格
+        //（问来的按去问的时候算，推来的按收到的时候算），比它晚的就是更新的
+        clock: 0,
+        appliedAt: 0,
+        // 版本号上一次变小（喵能力服务重启过）是哪一格。在那之前就去问的，说的是旧服务的事
+        restartedAt: 0,
     };
     
     // 暴露状态供 app.js 等外部脚本使用乐观更新检测
@@ -105,6 +115,7 @@
     const makeSnapshotToken = () => ({
         generation: state.snapshotGeneration,
         expectedCharacter: expectedCharacterName(),
+        askedAt: (state.clock += 1),
     });
     const isSnapshotTokenCurrent = (token) => {
         if (!token) return true;
@@ -116,7 +127,7 @@
         if (expected && sourceCharacter && sourceCharacter !== expected) return false;
         return true;
     };
-    const setGlobalBusy = (busy, statusText) => {
+    const setGlobalBusy = (busy, statusText, valveMs = 8000) => {
         state.globalBusy = !!busy;
         if (state.busyTimer) {
             clearTimeout(state.busyTimer);
@@ -129,8 +140,17 @@
                 state.globalBusy = false;
                 state.optimistic = {};
                 render('busy-timeout');
-            }, 8000);
+            }, valveMs);
+            state.busyTicket += 1;
         }
+        return state.busyTicket;
+    };
+    // 一颗子开关换完了：只收自己挂上的那一份。它拖过了兜底的时间、期间又有别的操作时，忙碌和乐观值是人家的
+    const releaseFlag = (key, ticket) => {
+        state.pending.delete(key);
+        if (ticket !== state.busyTicket) return;
+        state.optimistic = {};
+        setGlobalBusy(false);
     };
     const capabilityReady = (snapshot, key) => {
         const caps = (snapshot && snapshot.capabilities) || {};
@@ -167,12 +187,28 @@
         return reasonText;
     };
 
-    async function fetchSnapshotRaw() {
-        const r = await fetch('/api/agent/state');
-        if (!r.ok) throw new Error(`state status ${r.status}`);
-        const j = await r.json();
-        if (!j || j.success !== true || !j.snapshot) throw new Error('invalid state payload');
-        return j.snapshot;
+    // 到点还没答就不等了（连接断在半路时 fetch 会一直挂着）。run 拿到的 signal 交给 fetch
+    function withDeadline(run, ms) {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        let timer = 0;
+        const late = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                if (controller) controller.abort();
+                reject(new Error('timeout'));
+            }, ms);
+        });
+        return Promise.race([run(controller ? controller.signal : undefined), late]).finally(() => clearTimeout(timer));
+    }
+
+    const STATE_DEADLINE_MS = 4000;
+    function fetchSnapshotRaw() {
+        return withDeadline(async (signal) => {
+            const r = await fetch('/api/agent/state', { signal });
+            if (!r.ok) throw new Error(`state status ${r.status}`);
+            const j = await r.json();
+            if (!j || j.success !== true || !j.snapshot) throw new Error('invalid state payload');
+            return j.snapshot;
+        }, STATE_DEADLINE_MS);
     }
 
     async function fetchSnapshot() {
@@ -182,8 +218,27 @@
         return snapshot;
     }
 
+    // 面板开着时问一次开关状态。偶尔一次没答上来（后端正忙）不算连不上，隔一会儿再问一遍；
+    // 两遍都没问到，这期间也没有推送送来新状态，才算连不上。返回问到没有
+    const REACH_RETRY_MS = 600;
+    async function refreshPower() {
+        const before = state.snapshot;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            if (attempt) await new Promise((resolve) => setTimeout(resolve, REACH_RETRY_MS));
+            try {
+                await fetchSnapshot();
+                return true;
+            } catch (_) { /* 再问一遍，或者下面记成连不上 */ }
+        }
+        if (before === state.snapshot && state.reachable !== false) {
+            state.reachable = false;
+            render('unreachable');
+        }
+        return state.reachable !== false;
+    }
+
     let _agentUiCsrfToken = '';
-    async function getAgentMutationHeaders(forceRefresh) {
+    async function getAgentMutationHeaders(forceRefresh, signal) {
         try {
             const security = window.nekoLocalMutationSecurity;
             if (security && typeof security.getMutationHeaders === 'function') {
@@ -201,7 +256,7 @@
             return { 'X-CSRF-Token': _agentUiCsrfToken };
         }
         try {
-            const resp = await fetch('/api/config/page_config', { cache: 'no-store' });
+            const resp = await fetch('/api/config/page_config', { cache: 'no-store', signal });
             const cfg = resp.ok ? await resp.json() : null;
             const token = cfg && cfg.autostart_csrf_token;
             if (typeof token === 'string' && token) {
@@ -212,7 +267,7 @@
         return {};
     }
 
-    async function sendCommand(command, payload) {
+    async function sendCommand(command, payload, signal) {
         const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const t0 = performance.now();
         const body = { request_id: requestId, command, ...(payload || {}) };
@@ -222,11 +277,12 @@
         }
         const bodyJson = JSON.stringify(body);
         async function postOnce(forceRefresh) {
-            const csrfHeaders = await getAgentMutationHeaders(forceRefresh);
+            const csrfHeaders = await getAgentMutationHeaders(forceRefresh, signal);
             return fetch('/api/agent/command', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...csrfHeaders },
                 body: bodyJson,
+                signal,
             });
         }
         let r = await postOnce(false);
@@ -268,6 +324,7 @@
         state.optimistic = {};
         setGlobalBusy(false);
         state.snapshot = snapshot;
+        state.appliedAt = (state.clock += 1);
         // 本地快照只用于立即收起 UI，下一次权威快照必须能覆盖它。
         state.revision = -1;
         window._agentStatusSnapshot = snapshot;
@@ -277,15 +334,38 @@
         render(reason || 'agent-off-local');
     }
 
+    // 两份快照在界面上看不看得出区别：只比画得出来的那几样，更新时间、任务清单不算
+    const UI_FIELDS = ['server_online', 'analyzer_enabled', 'flags', 'gate', 'capabilities', 'task_hud_visible'];
+    function sameForUi(before, after) {
+        return !!before && UI_FIELDS.every((name) => JSON.stringify(before[name]) === JSON.stringify(after[name]));
+    }
+
     function applySnapshot(snapshot, source = 'ws', token) {
         if (!snapshot || typeof snapshot !== 'object') return;
         if (!isSnapshotTokenCurrent(token)) return;
         const rev = Number(snapshot.revision ?? -1);
-        if (Number.isFinite(rev) && rev <= state.revision) return;
+        // 问来的：去问得比手里这份晚，就是更新的，版本号没涨也收下。
+        // 喵能力服务重启以后版本号从头数；使魔模型配好、拆掉（gate）也不涨版本号，只看版本号会一直停在旧状态。
+        // 去问得早的才看版本号；服务重启过的话，重启以前去问的版本号和现在的没法比，不收
+        const askedAt = (token && token.askedAt) || 0;
+        const newest = askedAt > state.appliedAt;
+        const outdated = !newest && ((askedAt > 0 && askedAt < state.restartedAt)
+            || (Number.isFinite(rev) && rev <= state.revision));
+        // 不收的答复也不能证明现在连得上：它可能是失联以前发出来的
+        if (outdated) return;
 
+        // 面板开着时每几秒问一次，多半什么也没变：状态记下，界面不重画（render 会连带重新判断任务悬浮窗要不要开）
+        const same = rev <= state.revision && state.reachable === true && sameForUi(state.snapshot, snapshot);
+        state.reachable = true;
+        // 只往前走：问得早、凭版本号大收下的，不能把它往回拨，不然更旧的答复会被当成最新的
+        state.appliedAt = Math.max(state.appliedAt, askedAt || (state.clock += 1));
         state.snapshot = snapshot;
-        if (Number.isFinite(rev)) state.revision = rev;
+        if (Number.isFinite(rev)) {
+            if (newest && rev < state.revision) state.restartedAt = state.appliedAt;
+            state.revision = rev;
+        }
         window._agentStatusSnapshot = snapshot;
+        if (same && !snapshot.notification) return;
         // 悬浮窗显不显示：后端记着的值（喵能力界面里改），同步到本页。
         if (window.AgentHUD && typeof window.AgentHUD.syncTaskHudPreference === 'function') {
             window.AgentHUD.syncTaskHudPreference(snapshot.task_hud_visible);
@@ -297,7 +377,14 @@
         render(source);
     }
 
+    // 喵能力开没开、能不能用，同一份状态画在两处：小面板里的总开关和几颗子开关（renderPopup），
+    // 快捷面板里的星形总开关（nekoAgentPower 的听众，static/avatar/avatar-ui-menu-power.js）
     function render(source = 'render') {
+        renderPopup(source);
+        notifyPower();
+    }
+
+    function renderPopup(source) {
         const { master, keyboard, browser, userPlugin } = el();
         if (!master.length) return;
         syncTaskHudCropNote();
@@ -321,13 +408,10 @@
             return;
         }
 
-        const online = snap.server_online !== false;
+        const online = isOnline();
         const analyzerEnabled = !!snap.analyzer_enabled;
         const flags = snap.flags || {};
-        const optimisticMaster = Object.prototype.hasOwnProperty.call(state.optimistic, 'agent_enabled')
-            ? !!state.optimistic.agent_enabled
-            : analyzerEnabled;
-        const effectiveAnalyzerEnabled = state.globalBusy ? optimisticMaster : analyzerEnabled;
+        const effectiveAnalyzerEnabled = isEffectivelyEnabled();
 
         state.suppressChange = true;
         if (!online) {
@@ -411,6 +495,96 @@
 
     }
 
+    const isOnline = () => !!state.snapshot && state.snapshot.server_online !== false && state.reachable !== false;
+    // 换的路上先按要换成的样子画，别的时候按后端说的
+    function isEffectivelyEnabled() {
+        const current = !!(state.snapshot && state.snapshot.analyzer_enabled);
+        if (!state.globalBusy) return current;
+        return Object.prototype.hasOwnProperty.call(state.optimistic, 'agent_enabled')
+            ? !!state.optimistic.agent_enabled
+            : current;
+    }
+
+    // 开、关喵能力只有这一条路，小面板里的总开关和快捷面板里的星走的是同一条：/api/agent/command 的
+    // set_agent_enabled。喵能力控制台标题栏上的那颗星经插件服务转的也是这一条
+    //（plugin/server/routes/console_proxy.py 的 set_switch），所以三处做的是同一件事。
+    // 换的时候先按要换成的样子画，答复回来再按后端说的画。返回 { ok, error, result, stale }
+    // 主服务自己等喵能力服务最多 8 秒，这里多留一点。到点没答不重发（可能已经换成了），问一遍现在停在哪，再让人按
+    const SWITCH_DEADLINE_MS = 10000;
+    async function switchMaster(enabled) {
+        const opSeq = ++state.masterOpSeq;
+        state.pending.add('agent_enabled');
+        state.optimistic.agent_enabled = enabled;
+        // 兜底的那道放在「等答复、再问两遍」都到点以后：早了的话小面板先能按、星还在忙，两处对不上
+        setGlobalBusy(
+            true,
+            window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...',
+            SWITCH_DEADLINE_MS + 2 * STATE_DEADLINE_MS + REACH_RETRY_MS + 1000
+        );
+        render('command');
+        let outcome;
+        try {
+            const ts = performance.now();
+            const result = await withDeadline((signal) => sendCommand('set_agent_enabled', { enabled }, signal), SWITCH_DEADLINE_MS);
+            outcome = { ok: true, error: null, result };
+            console.log('[AgentUIv2Timing]', { phase: 'switch_master', ms: Number((performance.now() - ts).toFixed(2)) });
+        } catch (error) {
+            outcome = { ok: false, error, result: null };
+        }
+        // 换成了、没换成、没等到答复，都先问清楚后端停在哪再放开；问不到就显示连不上，不退回换之前的样子
+        if (opSeq === state.masterOpSeq) await refreshPower();
+        // 换的路上又来了一次（换角色、又按了一下）：状态归后来的那次管
+        outcome.stale = opSeq !== state.masterOpSeq;
+        if (outcome.stale) return outcome;
+        // 答复丢了，或者说没成，但问清楚以后已经是要的样子：就是换成了
+        if (!outcome.ok && isOnline() && !!state.snapshot.analyzer_enabled === enabled) outcome.ok = true;
+        state.pending.delete('agent_enabled');
+        state.optimistic = {};
+        setGlobalBusy(false);
+        render('command');
+        return outcome;
+    }
+
+    // ── 给页面上别的地方用的口子 ──
+    const powerListeners = new Set();
+    function readPower() {
+        const known = isOnline();
+        const gate = (state.snapshot && state.snapshot.gate) || {};
+        return {
+            // 知不知道开没开。还没问到、连不上时是 false，后面几项不能当真
+            known,
+            enabled: known && isEffectivelyEnabled(),
+            // 使魔的模型配没配好，和控制台看的是同一个（app/agent_server 的 _check_agent_api_gate）。没说就当好的
+            ready: gate.ready !== false,
+            reason: gate.ready === false && Array.isArray(gate.reasons) ? String(gate.reasons[0] || '') : '',
+            // 正在换（总开关自己，或者小面板里的子开关）
+            busy: state.globalBusy || state.pending.has('agent_enabled'),
+        };
+    }
+    let lastPower = '';
+    function notifyPower() {
+        const now = readPower();
+        const key = JSON.stringify(now);
+        if (key === lastPower) return;
+        lastPower = key;
+        powerListeners.forEach((listener) => {
+            try { listener(now); } catch (error) { console.warn('[AgentUIv2] power listener failed:', error); }
+        });
+    }
+    window.nekoAgentPower = {
+        read: readPower,
+        // 问一次后端。连不上时 read().known 变成 false
+        refresh: refreshPower,
+        // 正在换时不重复发
+        set: (enabled) => (state.pending.has('agent_enabled')
+            ? Promise.resolve({ ok: false, error: null, result: null, stale: true })
+            : switchMaster(enabled === true)),
+        subscribe: (listener) => {
+            powerListeners.add(listener);
+            return () => { powerListeners.delete(listener); };
+        },
+    };
+
     function bindEvents() {
         const { master, keyboard, browser, userPlugin } = el();
         if (!master.length) return;
@@ -441,53 +615,35 @@
                 return;
             }
             const enabled = !!e.target.checked;
-            const opSeq = ++state.masterOpSeq;
-            state.pending.add('agent_enabled');
-            state.optimistic.agent_enabled = enabled;
-            setGlobalBusy(true, window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...');
-            render('command');
+            let outcome;
             try {
-                const cmdResult = await sendCommand('set_agent_enabled', { enabled });
-                const isFreeVersion = !!(
-                    cmdResult && (
-                        cmdResult.is_free_version ||
-                        (cmdResult.agent_api_gate && cmdResult.agent_api_gate.is_free_version) ||
-                        (cmdResult.snapshot && cmdResult.snapshot.gate && cmdResult.snapshot.gate.is_free_version)
-                    )
-                );
-                if (enabled && isFreeVersion && window.showAlert) {
-                    const msg = window.t
-                        ? window.t('agent.status.freeModelWarning')
-                        : '由于限额问题，免费模型使用Agent模式容易阻塞，建议您切换至自费模型。\n\n如果您已经配置好自费API，请尝试重启NEKO。';
-                    const title = window.t
-                        ? window.t('agent.status.freeModelWarningTitle')
-                        : '免费模型提示';
-                    window.showAlert(msg, title);
-                }
-                if (opSeq === state.masterOpSeq) {
-                    const ts = performance.now();
-                    await fetchSnapshot().catch(() => { });
-                    console.log('[AgentUIv2Timing]', { phase: 'fetch_snapshot_after_master', ms: Number((performance.now() - ts).toFixed(2)) });
-                }
-            } catch (e) {
-                if (opSeq === state.masterOpSeq) {
-                    state.pending.delete('agent_enabled');
-                    state.optimistic = {};
-                    setGlobalBusy(false);
-                    fetchSnapshot().catch(() => { });
-                    if (typeof window.showStatusToast === 'function') {
-                        window.showStatusToast(window.t ? window.t('agent.status.toggleFailed', { error: e.message }) : `Agent切换失败: ${e.message}`, 2500);
-                    }
-                }
-                return;
+                outcome = await switchMaster(enabled);
             } finally {
                 clearProcessing(master);
             }
-            if (opSeq === state.masterOpSeq) {
-                state.pending.delete('agent_enabled');
-                state.optimistic = {};
-                setGlobalBusy(false);
-                render('command');
+            if (!outcome.ok) {
+                if (!outcome.stale && outcome.error && typeof window.showStatusToast === 'function') {
+                    const message = outcome.error.message;
+                    window.showStatusToast(window.t ? window.t('agent.status.toggleFailed', { error: message }) : `Agent切换失败: ${message}`, 2500);
+                }
+                return;
+            }
+            const cmdResult = outcome.result;
+            const isFreeVersion = !!(
+                cmdResult && (
+                    cmdResult.is_free_version ||
+                    (cmdResult.agent_api_gate && cmdResult.agent_api_gate.is_free_version) ||
+                    (cmdResult.snapshot && cmdResult.snapshot.gate && cmdResult.snapshot.gate.is_free_version)
+                )
+            );
+            if (enabled && isFreeVersion && window.showAlert) {
+                const msg = window.t
+                    ? window.t('agent.status.freeModelWarning')
+                    : '由于限额问题，免费模型使用Agent模式容易阻塞，建议您切换至自费模型。\n\n如果您已经配置好自费API，请尝试重启NEKO。';
+                const title = window.t
+                    ? window.t('agent.status.freeModelWarningTitle')
+                    : '免费模型提示';
+                window.showAlert(msg, title);
             }
         };
         master.forEach(m => bindChangeOnce(m, 'master', onMasterChange));
@@ -513,7 +669,7 @@
                     const opToken = makeSnapshotToken();
                     state.pending.add(key);
                     state.optimistic[key] = value;
-                    setGlobalBusy(true, window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...');
+                    const ticket = setGlobalBusy(true, window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...');
                     render('command');
                     try {
                         if (key === 'computer_use_enabled' && value
@@ -552,9 +708,8 @@
                             && typeof window.releaseComputerUseCapture === 'function') {
                             window.releaseComputerUseCapture();
                         }
-                        state.pending.delete(key);
-                        state.optimistic = {};
-                        setGlobalBusy(false);
+                        releaseFlag(key, ticket);
+                        render('command');   // 没换成，问回来的状态多半和手里的一样，一样的不重画：在这里画
                         fetchSnapshot().catch(() => { });
                         if (typeof window.showStatusToast === 'function') {
                             window.showStatusToast(window.t ? window.t('settings.toggles.toggleFailed', { name: getName(key), error: err.message }) : `${getName(key)}切换失败: ${err.message}`, 2500);
@@ -564,9 +719,7 @@
                         clearProcessing(cbs);
                     }
                     if (!isSnapshotTokenCurrent(opToken)) return;
-                    state.pending.delete(key);
-                    state.optimistic = {};
-                    setGlobalBusy(false);
+                    releaseFlag(key, ticket);
                     render('command');
                 });
             });
