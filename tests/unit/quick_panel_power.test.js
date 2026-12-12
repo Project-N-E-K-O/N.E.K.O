@@ -73,7 +73,7 @@ const settle = async () => { for (let i = 0; i < 12; i += 1) await tick(); };
 
 // agent：假的后端。enabled / ready / busy / waiting 直接改；up、countsUp 关掉就是连不上。
 // 每个请求的答复在它到的时候就定好了。hold(地址) 以后，那个地址的答复先扣着，放进 agent.held，由测试决定谁先送到
-function load({ agent: init = {}, stored } = {}) {
+function load({ agent: init = {}, stored, security = true } = {}) {
     const agent = {
         enabled: true, ready: true, up: true, countsUp: true, revision: 1, busy: 0, waiting: 0, first: null,
         refuse: false, calls: [], held: [], holding: new Set(), ...init
@@ -110,18 +110,24 @@ function load({ agent: init = {}, stored } = {}) {
         }
         if (url === '/api/agent/command') {
             if (agent.refuse) return reply(502, { success: false });
-            agent.enabled = body.enabled;
+            if (body.command === 'set_agent_enabled') agent.enabled = body.enabled;
             agent.revision += 1;
             return reply(200, { success: true });
         }
+        if (url === '/api/config/page_config') return reply(200, { autostart_csrf_token: 'token' });
         throw new Error(`nobody should ask for ${url}`);
     };
     const fetch = async (url, options = {}) => {
+        const { signal } = options;
+        if (signal && signal.aborted) throw new Error('aborted');
         const body = options.body ? JSON.parse(options.body) : null;
         agent.calls.push(body ? `${url} ${body.command} ${body.enabled}` : url);
         const said = answer(url, body);
         if (!agent.holding.has(url)) return said;
-        return new Promise((resolve) => agent.held.push({ url, deliver: async () => { resolve(said); await settle(); } }));
+        return new Promise((resolve, reject) => {
+            if (signal) signal.addEventListener('abort', () => reject(new Error('aborted')));
+            agent.held.push({ url, signal, deliver: async () => { resolve(said); await settle(); } });
+        });
     };
 
     const window = {
@@ -131,7 +137,7 @@ function load({ agent: init = {}, stored } = {}) {
             return typeof text === 'string' ? text.replace(/\{\{(\w+)\}\}/g, (_, name) => String(params[name])) : key;
         },
         lanlan_config: { lanlan_name: 'Neko' },
-        nekoLocalMutationSecurity: { getMutationHeaders: async () => ({ 'X-CSRF-Token': 'token' }) },
+        nekoLocalMutationSecurity: security ? { getMutationHeaders: async () => ({ 'X-CSRF-Token': 'token' }) } : undefined,
         localStorage: { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => storage.set(key, String(value)) },
         addEventListener(type, listener) { listeners.set(type, [...(listeners.get(type) || []), listener]); },
         dispatchEvent(event) { events.push(event.type); (listeners.get(event.type) || []).forEach((listener) => listener(event)); return true; },
@@ -188,6 +194,10 @@ function load({ agent: init = {}, stored } = {}) {
     const master = document.body.appendChild(element('input'));
     master.id = `${PREFIX}-agent-master`;
     master.checked = false;
+    // 它下面的一颗子开关
+    const browser = document.body.appendChild(element('input'));
+    browser.id = `${PREFIX}-agent-browser`;
+    browser.checked = false;
     window.initAgentUiV2();
 
     const popup = document.body.appendChild(element('div'));
@@ -197,7 +207,7 @@ function load({ agent: init = {}, stored } = {}) {
     const spark = popup._nkPowerView.toggle;
     const panel = (type) => window.dispatchEvent(new CustomEvent(`neko-avatar-popup-${type}`, { detail: { buttonId: 'settings', popupId: popup.id } }));
     return {
-        agent, window, document, popup, row, spark, master, opened, toasts, events, storage, flashes,
+        agent, window, document, popup, row, spark, master, browser, opened, toasts, events, storage, flashes,
         words: () => row.find('nk-quick__power-status').textContent,
         tone: () => row.find('nk-quick__power-status').dataset.tone || '',
         card: () => popup.find('nk-powerask'),
@@ -386,6 +396,25 @@ test('nor does one from before the service started anew, though its revision is 
     assert.equal(page.spark.state, 'on');
 });
 
+test('an answer that is not taken does not say the service is there again', async () => {
+    const page = load({ agent: { revision: 40 } });
+    await page.open();
+    const late = await askAndHold(page);   // 重启以前问的
+    Object.assign(page.agent, { revision: 2 });
+    await page.window.nekoAgentPower.refresh();
+    page.agent.up = false;   // 重启以后又连不上了：两遍都很快就失败
+    const again = page.window.nekoAgentPower.refresh();
+    await settle();
+    await page.run(RETRY_MS);
+    assert.equal(await again, false);
+    assert.equal(page.spark.state, 'unread');
+    await late.deliver();
+    assert.deepEqual([page.spark.state, page.master.disabled], ['unread', true]);
+    page.agent.up = true;
+    await page.run(POLL_MS);
+    assert.deepEqual([page.spark.state, page.master.disabled], ['on', false]);
+});
+
 test('of two answers of one revision the one asked for later holds, whichever comes first', async () => {
     for (const laterFirst of [false, true]) {
         const page = load({ agent: { revision: 5 } });
@@ -415,6 +444,7 @@ test('a service that takes the question and never answers is not waited for for 
     await page.run(ANSWER_MS);
     assert.equal(page.spark.state, 'unread');
     assert.equal(page.master.disabled, true);
+    assert.deepEqual(page.agent.held.map((each) => each.signal.aborted), [true, true], 'nor left hanging');
 
     page.letGo(STATE);
     await page.run(POLL_MS);
@@ -524,17 +554,19 @@ test('no answer about what is under way while the model is not set up either: it
     assert.equal(page.agent.enabled, true);
 });
 
-for (const [name, later, asks] of [
-    ['something is under way', { busy: 1 }, true],
-    ['that cannot be told', { countsUp: false }, true],
-    ['still nothing is', {}, false]
+for (const [name, first, later, asks] of [
+    ['something has begun', {}, { busy: 1 }, true],
+    ['that cannot be told any more', {}, { countsUp: false }, true],
+    ['still nothing is', {}, {}, false],
+    ['what was under way is done', { busy: 1 }, { busy: 0 }, false]
 ]) {
     for (const laterFirst of [true, false]) {
         test(`asked again while the press is asking, and ${name}: the later answer holds, coming ${laterFirst ? 'first' : 'last'}`, async () => {
             const page = load();
             await page.open();
             page.hold(COUNTS);
-            page.spark.element.fire('click');   // 按下去问的：这时空闲
+            Object.assign(page.agent, first);
+            page.spark.element.fire('click');
             await settle();
             Object.assign(page.agent, later);
             await page.run(POLL_MS);   // 轮询又问了一次
@@ -617,6 +649,7 @@ test('a switch that is never answered: both switches stay busy, then show what i
 
     page.hold(STATE);
     await page.run(SWITCH_MS);
+    assert.equal(page.agent.held[0].signal.aborted, true);
     assert.deepEqual(both(), [true, true], 'not let go of before it is known where it stands');
     page.letGo(STATE);
     await page.agent.held.pop().deliver();
@@ -627,6 +660,70 @@ test('a switch that is never answered: both switches stay busy, then show what i
     page.letGo(COMMAND);
     await page.press();
     assert.equal(page.agent.enabled, true);
+});
+
+test('switched off, and where it stands cannot be read after: it is not shown as on again', async () => {
+    const page = load();
+    await page.open();
+    page.hold(STATE);
+    await page.press();
+    assert.equal(page.agent.enabled, false);
+    await page.run(ANSWER_MS);
+    await page.run(RETRY_MS);
+    assert.equal(page.spark.state, 'off', 'as asked, until it is given up');
+    await page.run(ANSWER_MS);
+    assert.deepEqual([page.spark.state, page.master.checked, page.master.disabled], ['unread', false, true]);
+    assert.equal(page.commands().length, 1, 'not sent again');
+    assert.deepEqual(page.toasts, [], 'it did take');
+
+    page.letGo(STATE);
+    await page.run(POLL_MS);
+    assert.equal(page.spark.state, 'off');
+});
+
+test('given up while the token is still being asked for: that is let go of too, and nothing is sent later', async () => {
+    const page = load({ security: false });
+    await page.open();
+    page.hold('/api/config/page_config');
+    await page.press();
+    const token = page.agent.held.pop();
+    assert.equal(token.url, '/api/config/page_config');
+    await page.run(SWITCH_MS);
+    assert.equal(token.signal.aborted, true);
+    await token.deliver();
+    assert.deepEqual(page.commands(), []);
+    assert.equal(page.agent.enabled, true);
+});
+
+test('a switch under the master one that is answered late does not let go of the master switch', async () => {
+    const page = load();
+    await page.open();
+    page.hold(COMMAND);
+    page.browser.checked = true;
+    page.browser.fire('change');
+    await settle();
+    const flag = page.agent.held.pop();
+    const both = () => [page.spark.busy, page.master.disabled];
+    assert.deepEqual(both(), [true, true]);
+    await page.run(8000);   // 它拖过了兜底的时间
+    assert.deepEqual(both(), [false, false]);
+    await page.press();
+    const master = page.agent.held.pop();
+    await flag.deliver();
+    assert.deepEqual(both(), [true, true]);
+    assert.deepEqual([page.spark.state, page.master.checked], ['off', false]);
+    await master.deliver();
+    assert.deepEqual(both(), [false, false]);
+    assert.equal(page.spark.state, 'off');
+});
+
+test('a switch under the master one lets go when it is done', async () => {
+    const page = load();
+    await page.open();
+    page.browser.checked = true;
+    page.browser.fire('change');
+    await settle();
+    assert.deepEqual([page.spark.busy, page.master.disabled], [false, false]);
 });
 
 test('what went wrong with the last character is not told once another one is there', async () => {

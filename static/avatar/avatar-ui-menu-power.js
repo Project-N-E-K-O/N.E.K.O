@@ -342,7 +342,7 @@
             let asked = loadCounts();
             work = await asked;
             // 等的时候轮询又问了一次：先答的未必是新的，以最后问的那次为准，它还没答就等它
-            while (!working(work) && asked !== newestCounts) {
+            while (asked !== newestCounts) {
                 asked = newestCounts;
                 work = await asked;
             }

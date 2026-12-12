@@ -19,6 +19,8 @@
         globalBusy: false,
         optimistic: {},
         busyTimer: null,
+        // 现在的忙碌是第几次操作挂上的
+        busyTicket: 0,
         globalEventsBound: false,
         // 最近一次去问开关状态，问到没有：null 还没问过，false 连不上。连不上时手里的旧状态不能再当真
         reachable: null,
@@ -139,7 +141,16 @@
                 state.optimistic = {};
                 render('busy-timeout');
             }, valveMs);
+            state.busyTicket += 1;
         }
+        return state.busyTicket;
+    };
+    // 一颗子开关换完了：只收自己挂上的那一份。它拖过了兜底的时间、期间又有别的操作时，忙碌和乐观值是人家的
+    const releaseFlag = (key, ticket) => {
+        state.pending.delete(key);
+        if (ticket !== state.busyTicket) return;
+        state.optimistic = {};
+        setGlobalBusy(false);
     };
     const capabilityReady = (snapshot, key) => {
         const caps = (snapshot && snapshot.capabilities) || {};
@@ -227,7 +238,7 @@
     }
 
     let _agentUiCsrfToken = '';
-    async function getAgentMutationHeaders(forceRefresh) {
+    async function getAgentMutationHeaders(forceRefresh, signal) {
         try {
             const security = window.nekoLocalMutationSecurity;
             if (security && typeof security.getMutationHeaders === 'function') {
@@ -245,7 +256,7 @@
             return { 'X-CSRF-Token': _agentUiCsrfToken };
         }
         try {
-            const resp = await fetch('/api/config/page_config', { cache: 'no-store' });
+            const resp = await fetch('/api/config/page_config', { cache: 'no-store', signal });
             const cfg = resp.ok ? await resp.json() : null;
             const token = cfg && cfg.autostart_csrf_token;
             if (typeof token === 'string' && token) {
@@ -266,7 +277,7 @@
         }
         const bodyJson = JSON.stringify(body);
         async function postOnce(forceRefresh) {
-            const csrfHeaders = await getAgentMutationHeaders(forceRefresh);
+            const csrfHeaders = await getAgentMutationHeaders(forceRefresh, signal);
             return fetch('/api/agent/command', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...csrfHeaders },
@@ -340,13 +351,8 @@
         const newest = askedAt > state.appliedAt;
         const outdated = !newest && ((askedAt > 0 && askedAt < state.restartedAt)
             || (Number.isFinite(rev) && rev <= state.revision));
-        if (outdated) {
-            if (state.reachable === false) {
-                state.reachable = true;
-                render(source);
-            }
-            return;
-        }
+        // 不收的答复也不能证明现在连得上：它可能是失联以前发出来的
+        if (outdated) return;
 
         // 面板开着时每几秒问一次，多半什么也没变：状态记下，界面不重画（render 会连带重新判断任务悬浮窗要不要开）
         const same = rev <= state.revision && state.reachable === true && sameForUi(state.snapshot, snapshot);
@@ -517,18 +523,15 @@
         render('command');
         let outcome;
         try {
+            const ts = performance.now();
             const result = await withDeadline((signal) => sendCommand('set_agent_enabled', { enabled }, signal), SWITCH_DEADLINE_MS);
-            if (opSeq === state.masterOpSeq) {
-                const ts = performance.now();
-                await fetchSnapshot().catch(() => { });
-                console.log('[AgentUIv2Timing]', { phase: 'fetch_snapshot_after_master', ms: Number((performance.now() - ts).toFixed(2)) });
-            }
             outcome = { ok: true, error: null, result };
+            console.log('[AgentUIv2Timing]', { phase: 'switch_master', ms: Number((performance.now() - ts).toFixed(2)) });
         } catch (error) {
             outcome = { ok: false, error, result: null };
-            // 没换成，或者没等到答复：不知道后端停在哪，先问清楚再放开
-            if (opSeq === state.masterOpSeq) await refreshPower();
         }
+        // 换成了、没换成、没等到答复，都先问清楚后端停在哪再放开；问不到就显示连不上，不退回换之前的样子
+        if (opSeq === state.masterOpSeq) await refreshPower();
         // 换的路上又来了一次（换角色、又按了一下）：状态归后来的那次管
         outcome.stale = opSeq !== state.masterOpSeq;
         if (outcome.stale) return outcome;
@@ -663,7 +666,7 @@
                     const opToken = makeSnapshotToken();
                     state.pending.add(key);
                     state.optimistic[key] = value;
-                    setGlobalBusy(true, window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...');
+                    const ticket = setGlobalBusy(true, window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...');
                     render('command');
                     try {
                         if (key === 'computer_use_enabled' && value
@@ -702,9 +705,7 @@
                             && typeof window.releaseComputerUseCapture === 'function') {
                             window.releaseComputerUseCapture();
                         }
-                        state.pending.delete(key);
-                        state.optimistic = {};
-                        setGlobalBusy(false);
+                        releaseFlag(key, ticket);
                         fetchSnapshot().catch(() => { });
                         if (typeof window.showStatusToast === 'function') {
                             window.showStatusToast(window.t ? window.t('settings.toggles.toggleFailed', { name: getName(key), error: err.message }) : `${getName(key)}切换失败: ${err.message}`, 2500);
@@ -714,9 +715,7 @@
                         clearProcessing(cbs);
                     }
                     if (!isSnapshotTokenCurrent(opToken)) return;
-                    state.pending.delete(key);
-                    state.optimistic = {};
-                    setGlobalBusy(false);
+                    releaseFlag(key, ticket);
                     render('command');
                 });
             });
