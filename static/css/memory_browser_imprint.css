@@ -137,100 +137,1064 @@
     margin: 12px 16px 0;
 }
 
-/* ── Imprint Hero Warm Card ─────────────────────────────────────── */
+/* ── 「我们的印记」的两页 ────────────────────────────────────────── */
+/* 这一段是新做的：颜色、字、间距直接用样式库的变量（--nk-*）。面板里是两页：星图那一页（对开，不滚）
+   和她写给你的话那一页（会滚）。面板上的 data-imprint-page 决定露哪一页；面板自己不滚、不带内边距。 */
 
-.imprint-hero-card {
+#memory-panel-imprint {
+    /* 对开的右页多宽：收窄一些，画布多占。 */
+    --cluster-page-width: clamp(380px, 36.1%, 480px);
     position: relative;
-    border-radius: 16px;
-    padding: 18px 20px;
-    background: linear-gradient(135deg, var(--memory-accent-soft) 0%, var(--memory-surface) 72%);
-    border: 1px solid var(--memory-border);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
 }
 
-.imprint-hero-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+.imprint-page {
+    flex: 1 1 0;
+    min-height: 0;
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
-.imprint-hero-title-group {
+#memory-panel-imprint[data-imprint-page="map"] > .imprint-page-letter,
+#memory-panel-imprint[data-imprint-page="letter"] > .imprint-page-map {
+    display: none;
+}
+
+/* 翻页只动不透明度：前一页先退到看不见，换过来以后后一页再进。 */
+#memory-panel-imprint:is(.is-turning, .is-arriving) > .imprint-page {
+    opacity: 0;
+}
+
+#memory-panel-imprint.is-arriving > .imprint-page {
+    transition: none;
+}
+
+/* 提示条浮在面板右上角，不占高度。 */
+#memory-imprint-toast-slot {
+    position: absolute;
+    inset-block-start: var(--nk-s-4);
+    inset-inline-end: var(--nk-s-8);
+    z-index: 5;
+    max-width: calc(100% - var(--nk-s-10) * 2);
+}
+
+/* 星图那一页右上角是提醒和「去看看」：提示条让到左页的右上角去，不盖住那颗按钮。 */
+#memory-panel-imprint[data-imprint-page="map"] > #memory-imprint-toast-slot {
+    inset-inline-end: calc(var(--cluster-page-width) + var(--nk-s-4));
+}
+
+#memory-imprint-toast-slot > .memory-profile-toast {
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-1);
+    font-weight: 500;
+}
+
+/* ── 第一页：星图（对开，这一屏不滚） ── */
+.imprint-page-map {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+}
+
+.imprint-spread {
+    flex: 1 1 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--cluster-page-width);
+    position: relative;
+}
+
+/* 从选中的星引到右页展开的那一行的一条细线（颜色由脚本给，是那个星团的颜色）。 */
+.imprint-link {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.imprint-link > path {
+    fill: none;
+    stroke-width: 1;
+    stroke-linecap: round;
+    opacity: .5;
+}
+
+/* 左页：星图直接画在页面的玻璃上，铺到面板左边，不套卡、不套框、没有卡头。画布把高度占满，图例贴在下沿。
+   它是量尺寸的容器：冷启动的那只猫形星座照它的短边定大小。 */
+.imprint-spread-map {
+    container-type: size;
+    display: flex;
+    flex-direction: column;
     min-width: 0;
+    min-height: 0;
+    padding-bottom: var(--nk-s-3);
 }
 
-.imprint-stage-pill {
+.imprint-spread-map :is(#memory-starmap-host, .starmap-layout, .starmap-map-column) {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.imprint-spread-map .starmap-map-column {
+    gap: 0;
+}
+
+.imprint-spread-map .starmap-stage {
+    flex: 1 1 0;
+    height: auto;
+}
+
+/* 图例一行放不下时横着滚，不折成两行（折了会和画布角上的按钮、下面露出的那一行挤在一起）。
+   两头各淡出一截（就是它左右留白那么宽）：放不下的那一颗不在分界线上硬生生切断。 */
+.imprint-spread-map .starmap-legend {
+    --legend-pad: var(--nk-s-8);
+    flex: none;
+    flex-wrap: nowrap;
+    padding-inline: var(--legend-pad);
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--legend-pad), #000 calc(100% - var(--legend-pad)), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 var(--legend-pad), #000 calc(100% - var(--legend-pad)), transparent);
+}
+
+/* 记忆还不到门槛：左页只有那只猫形星座，跟着左页的大小走，猫占短边的四成上下
+   （猫的轮廓占这张图宽度的七成多，所以图本身是短边的 54%）。 */
+.imprint-spread-map .starmap-coldstart {
+    max-width: none;
+}
+
+.imprint-spread-map .starmap-coldstart-sky {
+    width: 54cqmin;
+    margin-bottom: 0;
+}
+
+/* 右页：和左页之间只有一条竖线。提醒、星团名、页脚不动，清单在自己里面滚。
+   顶上多留一截：提醒那一行不贴着页头下面那条线上的按钮。 */
+.cluster-page {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-4);
+    border-inline-start: 1px solid var(--nk-line);
+}
+
+.cluster-page-body {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* 一行提醒：一句话加主按钮，全页唯一点亮的一颗。 */
+.imprint-attention-banner {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nk-s-2) var(--nk-s-4);
+    margin-bottom: var(--nk-s-5);
+    padding-bottom: var(--nk-s-5);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+.imprint-attention-text {
+    flex: 1 1 12em;
+    min-width: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 星团名和右端一句「记下了几条」。 */
+.cluster-page-head {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--nk-s-1) var(--nk-s-4);
+    padding-bottom: var(--nk-s-3);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+.cluster-page-title {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    align-self: flex-start;
-    padding: 3px 10px;
-    border-radius: 999px;
+    gap: var(--nk-s-3);
+    min-width: 0;
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-title) var(--nk-fs-xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .12em);
+}
+
+.cluster-page-title > .starmap-legend-dot {
+    width: 10px;
+    height: 10px;
+}
+
+.cluster-page-count {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+/* 清单：一条一行，行间一条细线，不套盒子。上下两边一样地淡出：滚到一半时被切掉的那一行不是硬生生断开的。
+   顶上那一截由脚本按滚下去了多少给（--cluster-list-fade-top，最多和底边一样高）：没滚的时候第一行是完整的。 */
+.cluster-page-list {
+    flex: 1 1 0;
+    min-height: 0;
+    margin: 0;
+    padding: var(--nk-s-1) 0 var(--nk-s-6);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    list-style: none;
+    -webkit-mask-image: linear-gradient(transparent, #000 var(--cluster-list-fade-top, 0px), #000 calc(100% - var(--nk-s-8)), transparent);
+    mask-image: linear-gradient(transparent, #000 var(--cluster-list-fade-top, 0px), #000 calc(100% - var(--nk-s-8)), transparent);
+}
+
+.cluster-page-item {
+    border-top: 1px solid var(--nk-line);
+}
+
+.cluster-page-item:first-child {
+    border-top: 0;
+}
+
+/* 一行：星级、正文（她的字体）、哪天记下的（已牢记的在日子下面带猫爪）。 */
+.cluster-page-row {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: var(--nk-s-3);
+    width: 100%;
+    padding: var(--nk-s-3) var(--nk-s-1) var(--nk-s-3) var(--nk-s-2);
+    border: 0;
+    background: none;
+    color: var(--nk-ink);
+    text-align: start;
+    cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.cluster-page-row:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.cluster-page-row:active {
+    opacity: .7;
+}
+
+.cluster-page-stars {
+    display: inline-flex;
+    gap: 2px;
+    color: var(--nk-primary-ink);
     font-size: 12px;
-    font-weight: 650;
-    background: var(--memory-surface);
-    color: var(--memory-accent);
-    border: 1px solid var(--memory-border);
 }
 
-.imprint-hero-headline {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 650;
-    color: var(--memory-text);
-    line-height: 1.35;
+.cluster-page-text {
+    min-width: 0;
+    font-size: var(--nk-fs-lg);
+    line-height: 1.5;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
 }
 
-.imprint-warm-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+.cluster-page-when {
+    display: grid;
+    justify-items: end;
+    gap: 2px;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    white-space: nowrap;
 }
 
-.imprint-summary-text {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.65;
-    color: var(--memory-text);
+.cluster-page-kept {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-1);
 }
 
-.imprint-commentary-box {
-    padding: 10px 14px;
-    border-radius: 12px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-divider);
-    font-size: 13px;
-    line-height: 1.6;
-    color: var(--memory-text-secondary);
+.cluster-page-paw {
+    width: 12px;
+    height: 12px;
+    background: var(--nk-pink);
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
 }
 
-.imprint-blessing-row {
+/* 选中的那一条（就是星图上选中的那颗星）：左边一条主色细线，正文大一档，日子挪到正文下面，
+   再往下是和它相连的记忆（最多两条，各占一行）和两颗按钮。 */
+.cluster-page-item.is-current {
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+}
+
+.cluster-page-item.is-current > .cluster-page-row {
+    grid-template-columns: 44px minmax(0, 1fr);
+    row-gap: var(--nk-s-1);
+    padding-block: var(--nk-s-4) var(--nk-s-2);
+    padding-inline-start: var(--nk-s-4);
+}
+
+.cluster-page-item.is-current .cluster-page-text {
+    font-size: var(--nk-fs-xl);
+}
+
+.cluster-page-item.is-current .cluster-page-when {
+    grid-column: 2;
+    grid-auto-flow: column;
+    justify-content: start;
+    gap: var(--nk-s-3);
+}
+
+.cluster-page-open {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--nk-s-2);
+    padding: 0 var(--nk-s-1) var(--nk-s-4) calc(var(--nk-s-4) + 44px + var(--nk-s-3));
+}
+
+.cluster-page-rel-title {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+.cluster-page-rel-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline-start: var(--nk-s-3);
+    box-shadow: inset 1px 0 var(--nk-line);
+}
+
+.cluster-page-rel {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding-top: 4px;
-    border-top: 1px dashed var(--memory-divider);
+    gap: var(--nk-s-2);
+    min-width: 0;
+    min-height: 28px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--nk-ink-2);
+    text-align: start;
+    cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease);
 }
 
-.imprint-blessing-text {
-    margin: 0;
-    font-size: 13px;
-    font-weight: 650;
-    color: var(--memory-accent);
+.cluster-page-rel:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.cluster-page-rel:active {
+    opacity: .7;
+}
+
+.cluster-page-rel-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--nk-fs-md);
     line-height: 1.5;
 }
 
+.cluster-page-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--nk-s-2);
+    margin-top: var(--nk-s-1);
+}
+
+/* 页脚：上一个、下一个星团，按钮上写星团的名字；名字太长就截断。 */
+.cluster-page-pager {
+    flex: none;
+    display: flex;
+    justify-content: space-between;
+    gap: var(--nk-s-3);
+    padding-top: var(--nk-s-3);
+    border-top: 1px solid var(--nk-line);
+}
+
+.cluster-page-pager > .nk-btn {
+    min-width: 0;
+    max-width: calc(50% - var(--nk-s-2));
+}
+
+.cluster-page-pager > .nk-btn > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cluster-page-prev::before {
+    content: '‹';
+}
+
+.cluster-page-next::after {
+    content: '›';
+}
+
+/* 记忆还不到门槛：没有星团可列，右页放进度那几行。 */
+.cluster-page-body > .starmap-coldstart-info {
+    margin-block: auto;
+    justify-items: start;
+    text-align: start;
+}
+
+/* 面板最底下一行：她写给你的话的开头（一行，放不下截断），整行能点，点了翻到第二页。 */
+.imprint-turn {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    min-height: 48px;
+    padding: 0 var(--nk-s-8);
+    border: 0;
+    border-top: 1px solid var(--nk-line);
+    background: none;
+    color: var(--nk-ink);
+    text-align: start;
+    cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.imprint-turn:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.imprint-turn:active {
+    opacity: .7;
+}
+
+.imprint-turn-text {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--nk-fs-lg);
+    line-height: 1.5;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.imprint-turn-mark::before {
+    content: '›';
+    color: var(--nk-ink-2);
+    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+    font-style: normal;
+}
+
+/* ── 第二页：她写给你的话（会滚） ── */
+/* 主体只有两样：她的卡面、她写的信。左边一栏（卡面、名字、阶段、三个字的页内导航）不跟着滚。 */
+.imprint-page-letter {
+    display: grid;
+    grid-template-columns: 320px minmax(0, 1fr);
+    column-gap: var(--nk-s-10);
+}
+
+.imprint-her {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--nk-s-6) 0 var(--nk-s-6) var(--nk-s-8);
+}
+
+/* 卡面 3 比 4。窗口矮的时候它先让，跟着缩。没有图时是同样大小的一块，星形记号居中。 */
+.imprint-her-card {
+    position: relative;
+    flex: 0 1 auto;
+    align-self: flex-start;
+    display: grid;
+    place-items: center;
+    height: 384px;
+    min-height: 160px;
+    aspect-ratio: 3 / 4;
+    margin: 0;
+    overflow: hidden;
+    border-radius: var(--nk-r-card);
+    background: var(--nk-card);
+    box-shadow: 0 0 0 1px var(--nk-card-edge), var(--nk-card-shadow);
+    color: var(--nk-primary-ink);
+}
+
+.imprint-her-card > .nk-star {
+    font-size: var(--nk-fs-2xl);
+}
+
+.imprint-her-card > img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 30%;
+    opacity: 0;
+}
+
+.imprint-her-card.has-image > img {
+    opacity: 1;
+}
+
+.imprint-her-card.has-image > .nk-star {
+    visibility: hidden;
+}
+
+.imprint-her-name {
+    flex: none;
+    margin: var(--nk-s-3) 0 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .12em);
+    overflow-wrap: anywhere;
+}
+
+.imprint-her-stage {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    margin: var(--nk-s-1) 0 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-label);
+    letter-spacing: var(--nk-type-label-track);
+}
+
+.imprint-her-stage > .nk-star {
+    color: var(--nk-primary-ink);
+    font-size: 12px;
+}
+
+/* 页内导航：三个很安静的字，当前节用主色的线标出来。 */
+.imprint-her-nav {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    margin-top: var(--nk-s-6);
+    box-shadow: inset 1px 0 var(--nk-line);
+}
+
+.imprint-her-nav > button {
+    min-height: 32px;
+    padding: 0 var(--nk-s-4);
+    border: 0;
+    background: none;
+    box-shadow: inset var(--nk-lit-stroke) 0 transparent;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-label-track);
+    cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.imprint-her-nav > button:hover {
+    color: var(--nk-ink);
+}
+
+.imprint-her-nav > button[aria-current="true"] {
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+    color: var(--nk-ink);
+    font-weight: 500;
+}
+
+/* 右边会滚的那一栏。左边留 8px：贴边的焦点框不被滚动容器裁掉。
+   它是量尺寸的容器：信那一节照它的高度占满第一屏（见 .imprint-letter）。 */
+.imprint-letter-scroll {
+    container-type: size;
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--nk-s-4) var(--nk-s-8) var(--nk-s-10) var(--nk-s-2);
+    margin-inline-start: calc(var(--nk-s-2) * -1);
+    overflow-y: auto;
+}
+
+/* 左上角一个安静的返回，回星图那一页。 */
+.imprint-back {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.imprint-back::before {
+    content: '‹';
+    font-size: var(--nk-fs-lg);
+    line-height: 1;
+}
+
+.imprint-back:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.imprint-sec {
+    padding: var(--nk-s-8) 0;
+    border-top: 1px solid var(--nk-line);
+}
+
+/* 信：她的字体，首行缩进两个字，行宽封顶，窗口再宽也不拉成长行。这一节上面没有线，紧接在返回那一行下面。
+   信再短，这一节也占满第一屏，只在底边露出下一节的标题：第一屏的主体就是卡面和信。 */
+.imprint-letter {
+    max-width: 720px;
+    min-block-size: calc(100cqb - 152px);
+    padding-top: 0;
+    border-top: 0;
+}
+
+.imprint-letter-text {
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-xl);
+    line-height: 2;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.imprint-letter-text > p {
+    margin: 0;
+    text-indent: 2em;
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+}
+
+/* 信那一块（正文、落款、小字、两颗小按钮，或者还没有寄语时的那几行）比卡面矮的时候，和左边的卡面上下居中对齐；
+   高到居中会顶着返回那一行，就从返回那一行下面排起。卡面现在多高由脚本量了给（--imprint-her-card-height，窗口矮的时候卡面会缩）。
+   这一块的上沿比卡面的上沿低一截（返回那一行占掉的：滚动栏的上留白加返回的高度，减去卡面那一栏的上留白），
+   所以它最少要有「卡面的高度减两个这一截」那么高，里面的东西在它中间。 */
+.imprint-letter-main {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: calc(var(--imprint-her-card-height, 384px) - 2 * (var(--nk-s-4) + 32px - var(--nk-s-6)));
+}
+
+/* 落款靠右；下面一行小字和两颗只有字的小按钮也靠右，收在落款下面。 */
+.imprint-letter-sign {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--nk-s-2);
+    margin: var(--nk-s-5) 0 0;
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-xl);
+    line-height: 1.4;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.imprint-letter-sign > .nk-star {
+    color: var(--nk-primary-ink);
+    font-size: 14px;
+}
+
+.imprint-letter-stats {
+    margin: var(--nk-s-2) 0 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    text-align: end;
+}
+
+.imprint-letter-tools {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--nk-s-1);
+    margin-top: var(--nk-s-1);
+    margin-inline-end: calc(var(--nk-s-3) * -1);
+}
+
+/* 还没有寄语：一句话（界面自己的话，不用她的字体，标题字体大一档）加按钮，都靠左。 */
+.imprint-letter-empty {
+    margin: 0 0 var(--nk-s-4);
+    color: var(--nk-ink);
+    font: var(--nk-fw-title) var(--nk-fs-xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .12em);
+}
+
+.imprint-letter-empty ~ .imprint-letter-tools {
+    justify-content: flex-start;
+    gap: var(--nk-s-2);
+    margin: 0;
+}
+
+.imprint-letter-empty ~ .imprint-letter-stats {
+    margin-top: var(--nk-s-4);
+    text-align: start;
+}
+
+/* 记忆还不到能排出星图的数：一行字加进度。 */
+.imprint-letter-growing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-2) var(--nk-s-4);
+    margin-top: var(--nk-s-5);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 一节的标题行：标题和副标题在左，这一节自己的按钮或数在右端。 */
+.imprint-sec-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--nk-s-3) var(--nk-s-6);
+    margin-bottom: var(--nk-s-4);
+}
+
+.imprint-sec-heading {
+    min-width: 0;
+}
+
+.imprint-sec-title {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.imprint-sec-sub {
+    margin: var(--nk-s-1) 0 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.imprint-sec-aside {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: var(--nk-s-2);
+    margin: 0;
+    margin-inline-start: auto;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.imprint-sec-aside > b {
+    color: var(--nk-ink);
+    font: 500 var(--nk-fs-md)/1 var(--nk-font-num);
+    font-variant-numeric: tabular-nums lining-nums;
+    letter-spacing: 0;
+}
+
+.imprint-sec-empty {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 维度：左边雷达看形状，右边一列看数。窄了右边那一列折到雷达下面。 */
+.imprint-dims {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-5) var(--nk-s-10);
+}
+
+/* 雷达按 1 比 1 画（图里的字就是 12px），四周的维度名画在框外面，左右各让出一截。 */
+.imprint-radar-wrap {
+    flex: none;
+    width: 280px;
+    max-width: 100%;
+    margin-inline: var(--nk-s-6);
+}
+
+.imprint-radar-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+}
+
+.imprint-radar-grid,
+.imprint-radar-axis {
+    fill: none;
+    stroke: var(--nk-line);
+    stroke-width: 1;
+}
+
+.imprint-radar-area {
+    fill: var(--nk-primary-soft);
+    stroke: var(--nk-primary);
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+}
+
+.imprint-radar-dot {
+    fill: var(--nk-primary);
+}
+
+.imprint-radar-label {
+    fill: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+/* 三列对齐：维度名、一条细轨、条数。名字多长这一列就多宽（别的语言的名字长短不一）。 */
+.imprint-dims-list {
+    flex: 1 1 280px;
+    max-width: 440px;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    column-gap: var(--nk-s-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.imprint-dims-row {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: center;
+    min-height: 36px;
+}
+
+.imprint-dims-name {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-label);
+    letter-spacing: var(--nk-type-label-track);
+}
+
+.imprint-dims-track {
+    height: 2px;
+    border-radius: var(--nk-r-pill);
+    background: color-mix(in srgb, var(--nk-line) 55%, transparent);
+}
+
+.imprint-dims-fill {
+    display: block;
+    width: calc(var(--share, 0) * 100%);
+    height: 100%;
+    border-radius: inherit;
+    background: var(--nk-primary);
+}
+
+.imprint-dims-count {
+    min-width: 1.5em;
+    color: var(--nk-ink);
+    font: 500 var(--nk-fs-md)/1 var(--nk-font-num);
+    font-variant-numeric: tabular-nums lining-nums;
+    letter-spacing: 0;
+    text-align: end;
+}
+
+/* 足迹：一条时间线。一行三列：哪天、是什么、那句话（她的字体）。 */
+.imprint-timeline-list {
+    display: grid;
+    grid-template-columns: max-content max-content minmax(0, 1fr);
+    column-gap: var(--nk-s-5);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.imprint-timeline-item {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: baseline;
+    padding: var(--nk-s-4) 0;
+    border-top: 1px solid var(--nk-line);
+}
+
+.imprint-timeline-item:first-child {
+    border-top: 0;
+}
+
+.imprint-timeline-date {
+    color: var(--nk-ink-2);
+    font: 500 var(--nk-fs-sm)/1.4 var(--nk-font-num);
+    letter-spacing: 0;
+}
+
+.imprint-timeline-tag {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.imprint-timeline-text {
+    margin: 0;
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-lg);
+    line-height: 1.55;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    overflow-wrap: anywhere;
+}
+
+.imprint-evolution-old {
+    margin-inline-end: .6em;
+    color: var(--nk-ink-3);
+    text-decoration: line-through;
+    text-decoration-thickness: 1px;
+}
+
+/* 「TA 眼中的你」和历史版本那几处还在用的三条（那一页下一步重做）。 */
 .imprint-note-meta {
     font-size: 12px;
     color: var(--memory-text-tertiary);
+}
+
+.imprint-section-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+    color: var(--memory-text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.imprint-section-sub {
+    margin: 0;
+    font-size: 12px;
+    color: var(--memory-text-secondary);
+}
+
+/* 窗口窄：第一页两页上下排（星图定一个高度，清单在自己里面滚）；第二页卡面那一栏收成上面的一行。 */
+@media (max-width: 899px) {
+    .imprint-page-map {
+        overflow-y: auto;
+    }
+
+    .imprint-spread {
+        flex: none;
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .imprint-link {
+        display: none;
+    }
+
+    /* 上下排以后高度跟着内容走：左页只量宽度，这几层不再按「占满剩下的高度」算 */
+    .imprint-spread-map {
+        container-type: inline-size;
+    }
+
+    .imprint-spread-map :is(#memory-starmap-host, .starmap-layout, .starmap-map-column),
+    .cluster-page-body {
+        flex: none;
+    }
+
+    .imprint-spread-map .starmap-stage {
+        flex: none;
+        height: 300px;
+    }
+
+    .imprint-spread-map .starmap-legend {
+        --legend-pad: var(--nk-s-5);
+    }
+
+    /* 上下排的时候提示条照旧在面板右上角（那里是画布） */
+    #memory-panel-imprint[data-imprint-page="map"] > #memory-imprint-toast-slot {
+        inset-inline-end: var(--nk-s-5);
+    }
+
+    .cluster-page {
+        padding-inline: var(--nk-s-5);
+        border-inline-start: 0;
+        border-top: 1px solid var(--nk-line);
+    }
+
+    .cluster-page-list {
+        flex: none;
+        max-height: 60vh;
+    }
+
+    .imprint-turn {
+        padding-inline: var(--nk-s-5);
+    }
+
+    .imprint-page-letter {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+    }
+
+    .imprint-her {
+        flex-flow: row wrap;
+        align-items: center;
+        gap: var(--nk-s-1) var(--nk-s-4);
+        padding: var(--nk-s-3) var(--nk-s-5) 0;
+    }
+
+    .imprint-her-card {
+        height: 72px;
+        min-height: 0;
+        border-radius: var(--nk-r-ctl);
+    }
+
+    .imprint-her-name {
+        margin: 0;
+        font: var(--nk-type-title);
+    }
+
+    .imprint-her-stage {
+        margin: 0;
+    }
+
+    .imprint-her-nav {
+        flex: 1 1 100%;
+        flex-direction: row;
+        margin-top: var(--nk-s-2);
+        box-shadow: inset 0 -1px var(--nk-line);
+    }
+
+    .imprint-her-nav > button {
+        padding: 0 var(--nk-s-3);
+        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) transparent;
+    }
+
+    .imprint-her-nav > button[aria-current="true"] {
+        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) var(--nk-primary);
+    }
+
+    .imprint-letter-scroll {
+        margin: 0;
+        padding: var(--nk-s-3) var(--nk-s-5) var(--nk-s-8);
+    }
+
+    /* 卡面收成了上面一行里的小图，信不再照它居中；和返回那一行之间留一点空 */
+    .imprint-letter-main {
+        min-height: 0;
+        padding-top: var(--nk-s-3);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .imprint-page,
+    .imprint-turn,
+    .imprint-back,
+    .imprint-her-nav > button,
+    .cluster-page-row,
+    .cluster-page-rel {
+        transition: none;
+    }
 }
 
 /* ── Shared Capsule Buttons & Controls ──────────────────────────── */
@@ -291,209 +1255,6 @@
 .memory-pill-btn.is-sm {
     padding: 4px 10px;
     font-size: 12px;
-}
-
-/* ── Imprint Stats Grid ─────────────────────────────────────────── */
-
-.imprint-stats-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-}
-
-.imprint-stat-card {
-    padding: 14px 16px;
-    border-radius: 12px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-border);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.imprint-stat-value {
-    font-size: 22px;
-    font-weight: 650;
-    color: var(--memory-accent);
-    font-variant-numeric: tabular-nums;
-    line-height: 1.2;
-}
-
-.imprint-stat-label {
-    font-size: 12px;
-    color: var(--memory-text-secondary);
-}
-
-.imprint-attention-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 10px 14px;
-    border-radius: 12px;
-    background: var(--memory-accent-soft);
-    border: 1px solid var(--memory-border);
-    font-size: 13px;
-    color: var(--memory-text);
-    flex-wrap: wrap;
-}
-
-/* ── Imprint Two-Column Visuals (Radar + Milestones/Evolution) ──── */
-
-.imprint-visual-grid {
-    display: grid;
-    grid-template-columns: minmax(260px, 1fr) minmax(300px, 1.35fr);
-    gap: 14px;
-}
-
-.imprint-section-card {
-    padding: 16px 18px;
-    border-radius: 12px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-border);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    min-width: 0;
-}
-
-.imprint-section-title {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-    color: var(--memory-text);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.imprint-section-sub {
-    margin: 0;
-    font-size: 12px;
-    color: var(--memory-text-secondary);
-}
-
-.imprint-radar-wrap {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 220px;
-}
-
-.imprint-radar-svg {
-    width: 100%;
-    max-width: 280px;
-    height: auto;
-    overflow: visible;
-}
-
-.imprint-radar-grid {
-    fill: none;
-    stroke: var(--memory-divider);
-    stroke-width: 1;
-}
-
-.imprint-radar-axis {
-    stroke: var(--memory-divider);
-    stroke-width: 1;
-}
-
-.imprint-radar-area {
-    fill: var(--memory-accent-soft);
-    stroke: var(--memory-accent-brand);
-    stroke-width: 2;
-}
-
-.imprint-radar-dot {
-    fill: var(--memory-accent-brand);
-}
-
-.imprint-radar-label {
-    font-size: 12px;
-    fill: var(--memory-text-secondary);
-    font-weight: 650;
-}
-
-.imprint-timeline-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
-@media (min-width: 981px) {
-    /* 高度跟着左边的雷达卡走，多出来的在列表里滚。 */
-    .imprint-timeline-list {
-        contain: size;
-        flex: 1 1 auto;
-        min-height: 0;
-        padding-inline-end: 4px;
-        overflow-y: auto;
-        scrollbar-gutter: stable;
-    }
-}
-
-.imprint-timeline-list:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-}
-
-.imprint-timeline-item {
-    flex: none;
-    padding: 10px 12px;
-    border-radius: 10px;
-    background: var(--memory-surface-subtle);
-    border: 1px solid var(--memory-divider);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.imprint-timeline-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--memory-text-tertiary);
-}
-
-.imprint-timeline-tag {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 650;
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent);
-}
-
-.imprint-timeline-text {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.5;
-    color: var(--memory-text);
-}
-
-.imprint-evolution-diff {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 13px;
-}
-
-.imprint-evolution-old {
-    color: var(--memory-text-tertiary);
-    text-decoration: line-through;
-}
-
-.imprint-evolution-new {
-    color: var(--memory-text);
-    font-weight: 650;
 }
 
 /* ── Side window: vault and character card, next to every tab ────── */
@@ -1281,14 +2042,6 @@
 /* ── Responsive Collapse ────────────────────────────────────────── */
 
 @media (max-width: 980px) {
-    .imprint-stats-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .imprint-visual-grid {
-        grid-template-columns: 1fr;
-    }
-
     .memory-health-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -1315,63 +2068,32 @@
 }
 
 /* ── Phase 2: Memory Star Map ───────────────────────────────────── */
-
-.starmap-header-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-.starmap-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
+/* 这一段是重做过的：直接用样式库的变量。画布直接落在页面的玻璃上，不套卡片、不套框；下面是图例，
+   再下面是选中那颗星的详情（调用的人另有地方显示时不生成）。在对开里怎么铺满左页，见上面「第一页」那一段。 */
 
 .starmap-layout {
-    --starmap-stage-height: clamp(340px, calc(100vh - 480px), 520px);
-    display: grid;
-    grid-template-columns: minmax(300px, 1.65fr) minmax(240px, 1fr);
-    gap: 12px;
-    align-items: start;
+    display: flex;
+    flex-direction: column;
+    gap: var(--nk-s-5);
 }
 
 .starmap-map-column {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--nk-s-3);
     min-width: 0;
 }
 
+/* 只留一层往四周淡出的点状底纹。最小宽高和脚本里的 STAGE_MIN_* 是一对。 */
 .starmap-stage {
-    --starmap-core: #ffffff;
-    --starmap-edge: #eaf5fd;
-    --starmap-haze: rgba(129, 140, 248, 0.07);
-    --starmap-dust: rgba(64, 140, 190, 0.16);
+    --starmap-dust: color-mix(in srgb, var(--nk-line-strong) 34%, transparent);
     position: relative;
     isolation: isolate;
-    min-height: 280px;
-    height: var(--starmap-stage-height);
-    box-sizing: border-box;
-    border-radius: 12px;
-    overflow: hidden;
-    border: 1px solid var(--memory-border);
-    background:
-        radial-gradient(ellipse 45% 55% at 72% 70%, var(--starmap-haze), transparent),
-        radial-gradient(ellipse 75% 80% at 46% 44%, var(--starmap-core), var(--starmap-edge));
+    min-width: 240px;
+    min-height: 160px;
+    height: 360px;
 }
 
-[data-theme="dark"] .starmap-stage {
-    --starmap-core: #1d3350;
-    --starmap-edge: #0c1420;
-    --starmap-haze: rgba(129, 140, 248, 0.16);
-    --starmap-dust: rgba(157, 200, 238, 0.2);
-}
-
-/* 网格点往四周淡出，不铺到边上。 */
 .starmap-stage::before {
     content: '';
     position: absolute;
@@ -1382,7 +2104,10 @@
     mask-image: radial-gradient(ellipse 58% 62% at 50% 50%, #000 20%, transparent);
 }
 
+/* 画布不参与排版（位图像素由脚本定，显示大小铺满舞台），舞台缩小时不会被它撑住。 */
 .starmap-canvas {
+    position: absolute;
+    inset: 0;
     display: block;
     width: 100%;
     height: 100%;
@@ -1399,139 +2124,84 @@
     position: absolute;
     pointer-events: none;
     max-width: 210px;
-    padding: 5px 9px;
-    border-radius: 8px;
-    font-size: 12px;
+    padding: var(--nk-s-1) var(--nk-s-2);
+    border-radius: var(--nk-r-row);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
     line-height: 1.4;
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    border: 1px solid var(--memory-border);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink);
+    border: 1px solid var(--nk-line);
+    box-shadow: var(--nk-shadow-1);
     z-index: 4;
 }
 
+/* 画布右下角的「重置视角」。 */
 .starmap-canvas-controls {
     position: absolute;
-    right: 10px;
-    bottom: 10px;
+    inset-block-end: var(--nk-s-3);
+    inset-inline-end: var(--nk-s-4);
     z-index: 3;
-    display: flex;
-    gap: 6px;
 }
 
-.starmap-detail-card {
-    height: var(--starmap-stage-height);
-    box-sizing: border-box;
-    padding: 14px;
-    border-radius: 12px;
-    background: var(--memory-surface-subtle);
-    border: 1px solid var(--memory-divider);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    min-width: 0;
-}
-
-.starmap-detail-card > :is(.memory-entry-badges, .memory-card-actions) {
-    flex-shrink: 0;
-}
-
-/* 放不下就在里面滚，底边渐隐，不让按钮行把最后一条切成半截。 */
-.starmap-detail-body {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    gap: inherit;
-    min-height: 0;
-    padding-block-end: 14px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    -webkit-mask-image: linear-gradient(#000 calc(100% - 18px), transparent);
-    mask-image: linear-gradient(#000 calc(100% - 18px), transparent);
-}
-
-.starmap-detail-body > * {
-    flex-shrink: 0;
-}
-
-.starmap-detail-body:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-}
-
-.starmap-detail-empty {
-    margin: auto 0;
-    text-align: center;
-    font-size: 13px;
-    color: var(--memory-text-secondary);
-}
-
-.starmap-detail-text {
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.55;
-    color: var(--memory-text);
-    word-break: break-word;
-}
-
-.starmap-rel-title {
-    font-size: 12px;
-    font-weight: 650;
-    color: var(--memory-text-tertiary);
-}
-
-.starmap-rel-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.starmap-rel-item {
-    text-align: left;
-    padding: 6px 10px;
-    border-radius: 8px;
-    border: 1px solid var(--memory-divider);
-    background: var(--memory-surface);
-    color: var(--memory-text-secondary);
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color var(--memory-motion-fast) ease, color var(--memory-motion-fast) ease;
-}
-
-.starmap-rel-item:hover {
-    border-color: var(--memory-accent-brand);
-    color: var(--memory-accent);
-}
-
+/* 图例：一行字加色点，条数是后面一个小数字；当前星团下面一条主色细线。 */
 .starmap-legend {
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 0 var(--nk-s-5);
 }
 
 .starmap-legend-pill {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--memory-divider);
-    background: var(--memory-surface-subtle);
-    color: var(--memory-text-secondary);
-    font-size: 12px;
-    font-weight: 650;
+    gap: var(--nk-s-2);
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-label);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+    white-space: nowrap;
     cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.starmap-legend-pill::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 2px;
+    height: 2px;
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-primary);
+    opacity: 0;
+    transition: opacity var(--nk-t-base) var(--nk-ease);
 }
 
 .starmap-legend-pill:hover {
-    border-color: var(--memory-accent-brand);
-    color: var(--memory-accent);
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.starmap-legend-pill:active {
+    opacity: .7;
 }
 
 .starmap-legend-pill[aria-pressed="true"] {
-    border-color: var(--memory-accent-brand);
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
+    color: var(--nk-ink);
+    font-weight: 500;
+}
+
+.starmap-legend-pill[aria-pressed="true"]::after {
+    opacity: 1;
+}
+
+.starmap-legend-count {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-value);
+    letter-spacing: 0;
 }
 
 .starmap-legend-dot {
@@ -1541,40 +2211,271 @@
     flex-shrink: 0;
 }
 
-.starmap-coldstart {
-    padding: 18px 20px;
-    border-radius: 12px;
-    background: var(--memory-surface-subtle);
-    border: 1px dashed var(--memory-border);
+/* 选中那颗星的详情：横着分两列，左边是这条记忆，右边是和它相连的几条。窄了右边折到下面。 */
+.starmap-detail-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--nk-s-5) var(--nk-s-10);
+    min-width: 0;
+}
+
+.starmap-detail-main {
+    flex: 1 1 360px;
+    min-width: 0;
+    display: grid;
+    justify-items: start;
+    gap: var(--nk-s-2);
+}
+
+.starmap-detail-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-1) var(--nk-s-3);
+    min-height: 20px;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-label);
+    letter-spacing: var(--nk-type-label-track);
+}
+
+.starmap-detail-cluster {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+}
+
+.starmap-detail-strength {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--nk-primary-ink);
+    font-size: 12px;
+}
+
+/* 正文用她的字体，一行二十四五个字，窗口再宽也不拉成一长行。 */
+.starmap-detail-text {
+    max-width: 25em;
+    margin: var(--nk-s-1) 0 0;
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-xl);
+    line-height: 1.6;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+}
+
+.starmap-detail-date {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.starmap-detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--nk-s-2);
+    margin-top: var(--nk-s-2);
+}
+
+.starmap-detail-empty {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.starmap-rel {
+    flex: 1 1 280px;
+    max-width: 320px;
+    min-width: 0;
+}
+
+.starmap-rel-title {
+    display: flex;
+    align-items: center;
+    min-height: 20px;
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+.starmap-rel-list {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    margin-top: var(--nk-s-2);
+}
+
+/* 相连的记忆：安静的一行一条，行与行之间一条细线，点了跳到那颗星。最多露两行字。 */
+.starmap-rel-item {
+    display: flex;
+    align-items: baseline;
+    gap: var(--nk-s-2);
+    padding: var(--nk-s-3) 0;
+    border: 0;
+    border-top: 1px solid var(--nk-line);
+    background: none;
+    color: var(--nk-ink-2);
+    text-align: start;
+    cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.starmap-rel-item:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.starmap-rel-item:active {
+    opacity: .7;
+}
+
+.starmap-rel-item > .starmap-legend-dot {
+    translate: 0 -1px;
+}
+
+.starmap-rel-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    min-width: 0;
+    font-size: var(--nk-fs-md);
+    line-height: 1.5;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+/* 舞台中央的状态：没选角色、加载中、出错（印记页签整块的，和星图那一节的，是同一个样子）。 */
+.memory-stage-note {
+    margin: auto;
+    display: grid;
+    justify-items: center;
+    gap: var(--nk-s-4);
+    padding: var(--nk-s-8) var(--nk-s-6);
+    color: var(--nk-ink-2);
+    text-align: center;
+}
+
+.memory-stage-note-text {
+    margin: 0;
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.memory-stage-note.is-error .memory-stage-note-text {
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+}
+
+/* 加载中：三颗小星轮流亮一下（一下多长用样式库「星那一下」的时长），下面一句话。减少动效时不动。 */
+.memory-stage-note-stars {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    color: var(--nk-primary);
+    font-size: 12px;
+}
+
+.memory-stage-note-stars > .nk-star {
+    --nk-breathe-lo: .25;
+    animation: nk-breathe var(--nk-t-glow) ease-in-out infinite alternate;
+}
+
+.memory-stage-note-stars > .nk-star:nth-child(2) {
+    font-size: 16px;
+    animation-delay: calc(var(--nk-t-glow) / 3);
+}
+
+.memory-stage-note-stars > .nk-star:nth-child(3) {
+    animation-delay: calc(var(--nk-t-glow) * 2 / 3);
+}
+
+/* 冷启动（记忆还不到门槛）：一只没连完的猫形星座、一句进度、一条进度条、一句说明。 */
+.starmap-coldstart {
+    margin: auto;
+    display: grid;
+    justify-items: center;
+    gap: var(--nk-s-4);
+    max-width: 560px;
+    padding: var(--nk-s-6);
+    text-align: center;
+}
+
+/* 进度那几行：标题和它下面一行小字（点亮了几颗）、一条进度条、一句说明。 */
+.starmap-coldstart-info {
+    display: grid;
+    justify-items: center;
+    gap: var(--nk-s-4);
+}
+
+.starmap-coldstart-head {
+    display: grid;
+    justify-items: inherit;
+    gap: var(--nk-s-1);
+}
+
+.starmap-coldstart-count {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.starmap-coldstart-sky {
+    width: 240px;
+    max-width: 100%;
+    height: auto;
+    margin-bottom: var(--nk-s-3);
+    overflow: visible;
+}
+
+.starmap-coldstart-link {
+    stroke: var(--nk-line-strong);
+    stroke-width: 1;
+}
+
+.starmap-coldstart-path {
+    stroke: var(--nk-line-strong);
+    stroke-width: 1;
+    stroke-linecap: round;
+    stroke-dasharray: 1 6;
+}
+
+.starmap-coldstart-star {
+    fill: var(--nk-primary);
+}
+
+.starmap-coldstart-seat {
+    fill: none;
+    stroke: var(--nk-line-strong);
+    stroke-width: 1;
 }
 
 .starmap-coldstart-title {
-    font-size: 14px;
-    font-weight: 650;
-    color: var(--memory-accent);
+    color: var(--nk-ink);
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
 }
 
 .starmap-coldstart-desc {
     margin: 0;
-    font-size: 13px;
-    color: var(--memory-text-secondary);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
 }
 
-.starmap-progress-track {
-    height: 8px;
-    border-radius: 999px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-divider);
-    overflow: hidden;
+.starmap-progress-track.nk-meter {
+    --nk-meter-width: 320px;
 }
 
-.starmap-progress-fill {
-    height: 100%;
-    border-radius: 999px;
-    background: var(--memory-accent-brand);
+@media (prefers-reduced-motion: reduce) {
+    .starmap-legend-pill,
+    .starmap-legend-pill::after,
+    .starmap-rel-item {
+        transition: none;
+    }
+
+    .memory-stage-note-stars > .nk-star {
+        animation: none;
+    }
 }
 
 /* ── Phase 2: Cascade Related-Memory Check Banner ───────────────── */
@@ -1724,25 +2625,7 @@
     color: var(--memory-text-tertiary);
 }
 
-@media (max-width: 900px) {
-    .starmap-layout {
-        grid-template-columns: 1fr;
-    }
-
-    .starmap-detail-card {
-        height: auto;
-        max-height: var(--starmap-stage-height);
-    }
-}
-
 /* ── Phase 3: Keepsake Actions, Memory Vault, Developer Tools & 5-Lane DAG ── */
-
-.imprint-hero-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
 
 .memory-vault-body {
     display: flex;

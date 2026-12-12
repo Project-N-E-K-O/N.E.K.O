@@ -1,359 +1,116 @@
-@import url('base.css');
+/* 记忆浏览页（/memory_browser）。
+ *
+ * 这一页走独立页路线：整窗的底、页头、窗口按钮、焦点环、浮动滚动条都来自样式库
+ * （static/css/neko-ui.css、static/css/neko-page.css、static/neko-ui.js）。
+ * 这份样式表分三段：
+ *   1. 一座桥：这一页原来的 --memory-* 变量改成从样式库的 --nk-* 变量取值；
+ *   2. 面板里面的内容样式（近期对话、重复表达、串门、导入、设置……）：这次没有重写，靠桥跟着晴窗、星辉走；
+ *   3. 新骨架（文件末尾「新骨架」一段）：页头右边的入口、页头下面那一条（她、四个页签、「记忆管理」）、角色浮层、面板区、边窗。
+ * 不写自带滚动条的样式，不给 html、body、.container 画底色。
+ */
 
+/* ---------- 1. 桥：--memory-* 从样式库取值 ----------
+ * 变量名先都留着：印记、历史两份样式表（memory_browser_imprint.css、memory_browser_history.css）还在用。
+ * 两套主题只靠样式库的变量换，这里不再另写夜间的那一组。
+ * 等三份样式表都按新样子重写完，这座桥整段拆掉。
+ */
 :root {
-    --scrollbar-width: 8px;
     --memory-page-min-width: 720px;
-    --memory-canvas: #f3f9fc;
-    --memory-sidebar: #edf9ff;
-    --memory-surface: #ffffff;
-    --memory-surface-subtle: #f7fcff;
-    --memory-surface-hover: #eaf8ff;
-    --memory-text: #1f2a36;
-    --memory-text-secondary: #5c6f7e;
-    --memory-text-tertiary: #647887;
-    --memory-scrollbar-thumb: rgba(92, 111, 126, 0.30);
-    --memory-scrollbar-thumb-hover: rgba(64, 197, 241, 0.62);
-    --memory-divider: rgba(39, 184, 234, 0.14);
-    --memory-border: rgba(64, 197, 241, 0.34);
-    --memory-accent: #147ea6;
-    --memory-accent-brand: #40c5f1;
-    --memory-accent-foreground: #147ea6;
-    --memory-on-accent: #ffffff;
-    --memory-on-brand: #04132a;
-    --memory-accent-border: #40c5f1;
-    --memory-accent-hover: #0f5f8f;
-    --memory-accent-soft: rgba(64, 197, 241, 0.13);
-    --memory-accent-soft-hover: rgba(64, 197, 241, 0.20);
-    --memory-primary-gradient: linear-gradient(135deg, #40c5f1, #5dd4f7);
-    --memory-primary-gradient-hover: linear-gradient(135deg, #40c5f1, #5dd4f7);
-    --memory-danger-gradient: linear-gradient(135deg, #ff7a7a, #ff5a5a);
-    --memory-primary-shadow: 0 2px 6px rgba(64, 197, 241, 0.30);
-    --memory-primary-shadow-hover: 0 3px 8px rgba(64, 197, 241, 0.36);
-    --memory-danger-shadow: 0 2px 6px rgba(255, 107, 107, 0.30);
-    --memory-danger-shadow-hover: 0 3px 8px rgba(255, 107, 107, 0.36);
-    --memory-action-radius: 7px;
-    --memory-focus: #40c5f1;
-    --memory-success: var(--neko-popup-success, #16a34a);
-    --memory-success-soft: rgba(22, 163, 74, 0.10);
-    --memory-success-border: rgba(22, 163, 74, 0.34);
-    --memory-warning: #b86b12;
-    --memory-danger: #ff5252;
-    --memory-danger-hover: #ff4444;
-    --memory-danger-soft: rgba(255, 82, 82, 0.10);
-    --memory-clear-surface: rgba(255, 82, 82, 0.06);
-    --memory-clear-surface-hover: rgba(255, 82, 82, 0.11);
-    --memory-clear-surface-pressed: rgba(255, 82, 82, 0.16);
-    --memory-clear-border: rgba(255, 82, 82, 0.34);
-    --memory-clear-border-hover: rgba(255, 82, 82, 0.54);
-    --memory-clear-shadow: 0 1px 2px rgba(14, 116, 144, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72);
-    --memory-editor-scrim: rgba(243, 249, 252, 0.62);
-    --memory-space-1: 4px;
-    --memory-space-2: 8px;
-    --memory-space-3: 12px;
-    --memory-space-4: 16px;
-    --memory-space-5: 20px;
-    --memory-space-6: 24px;
-    --memory-space-8: 32px;
-    --memory-radius-control: 8px;
-    --memory-radius-row: 10px;
-    --memory-radius-panel: 12px;
-    --memory-radius-dialog: 16px;
-    --memory-radius-pill: 999px;
-    --memory-shadow-panel: 0 1px 3px rgba(14, 116, 144, 0.06);
-    --memory-shadow-selected: 0 7px 20px rgba(64, 197, 241, 0.18);
-    --memory-shadow-float: 0 16px 44px rgba(14, 116, 144, 0.17);
-    --memory-focus-ring: 0 0 0 4px rgba(64, 197, 241, 0.20);
-    --memory-motion-instant: 100ms;
-    --memory-motion-fast: 160ms;
-    --memory-motion-panel: 220ms;
-    --memory-ease-out: cubic-bezier(0.2, 0, 0, 1);
-    --memory-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
-    /* 字号阶梯。这份样式表历史上散着 17 个不同字号（px 与 rem 混用，0.82/0.85/
-     * 0.9/0.92/0.95/0.98/1.18rem 这类相邻半档尤其多，肉眼分不出来但会让整页
-     * 读起来「不齐」）。新代码一律走这五级，旧值随手改到时再往这里靠。
-     *   caption 12 — 时间戳、状态、辅助说明
-     *   control 13 — 按钮、列表项等密集控件
-     *   body    14 — 正文、气泡
-     *   title   16 — 区块标题、侧栏面板标题
-     *   dialog  18 — 模态对话框标题（比 title 高一档以示强调，非漂移）
-     */
-    --memory-font-caption: 12px;
-    --memory-font-control: 13px;
-    --memory-font-body: 14px;
-    --memory-font-title: 16px;
-    --memory-font-dialog: 18px;
-    /* 字重只保留两级：常规与强调。历史上 bold(700) 与 650 混用。 */
+
+    /* 面 */
+    --memory-canvas: transparent;                       /* 整窗的底由 neko-page.css 画 */
+    --memory-sidebar: var(--nk-card);
+    --memory-surface: var(--nk-surface-solid);          /* 浮层、弹窗、输入框：不透明的纸面 */
+    --memory-surface-subtle: var(--nk-surface-2);
+    --memory-surface-hover: var(--nk-primary-soft);
+    --memory-editor-scrim: var(--nk-scrim);
+
+    /* 字 */
+    --memory-text: var(--nk-ink);
+    --memory-text-secondary: var(--nk-ink-2);
+    --memory-text-tertiary: var(--nk-ink-3);
+
+    /* 线和边 */
+    --memory-divider: var(--nk-line);
+    --memory-border: var(--nk-line);
+    --memory-scrollbar-thumb: color-mix(in srgb, var(--nk-ink-2) 26%, transparent);
+    --memory-scrollbar-thumb-hover: var(--nk-hover-ink, var(--nk-primary-ink));
+
+    /* 主色。实心的主色块上面的字用 --memory-on-accent / --memory-on-brand */
+    --memory-accent: var(--nk-primary-ink);
+    --memory-accent-brand: var(--nk-primary);
+    --memory-accent-foreground: var(--nk-primary-ink);
+    --memory-accent-border: var(--nk-primary);
+    --memory-accent-hover: var(--nk-hover-ink, var(--nk-primary-ink));
+    --memory-accent-soft: var(--nk-primary-soft);
+    --memory-accent-soft-hover: var(--nk-tonal-hover-bg);
+    --memory-on-accent: var(--nk-on-lit);
+    --memory-on-brand: var(--nk-on-lit);
+    --memory-primary-gradient: var(--nk-lit);
+    --memory-primary-gradient-hover: var(--nk-lit);
+    --memory-primary-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+    --memory-primary-shadow-hover: var(--nk-lit-shadow), var(--nk-lit-glow);
+    --memory-focus: var(--nk-primary-ink);
+    --memory-focus-ring: 0 0 0 4px var(--nk-primary-soft);
+
+    /* 状态色 */
+    --memory-success: var(--nk-ok);
+    --memory-success-soft: var(--nk-ok-soft);
+    --memory-success-border: color-mix(in srgb, var(--nk-ok) 34%, transparent);
+    --memory-warning: var(--nk-warn);
+    --memory-danger: var(--nk-danger);
+    --memory-danger-hover: var(--nk-danger-hover-ink, var(--nk-danger));
+    --memory-danger-soft: var(--nk-danger-soft);
+    --memory-danger-gradient: var(--nk-danger-soft);
+    --memory-danger-shadow: 0 0 0 0 transparent;
+    --memory-danger-shadow-hover: 0 0 0 0 transparent;
+    --memory-clear-surface: var(--nk-danger-soft);
+    --memory-clear-surface-hover: var(--nk-danger-hover-bg);
+    --memory-clear-surface-pressed: var(--nk-danger-active-bg);
+    --memory-clear-border: transparent;
+    --memory-clear-border-hover: transparent;
+    --memory-clear-shadow: 0 0 0 0 transparent;
+
+    /* 间距 */
+    --memory-space-1: var(--nk-s-1);
+    --memory-space-2: var(--nk-s-2);
+    --memory-space-3: var(--nk-s-3);
+    --memory-space-4: var(--nk-s-4);
+    --memory-space-5: var(--nk-s-5);
+    --memory-space-6: var(--nk-s-6);
+    --memory-space-8: var(--nk-s-8);
+
+    /* 圆角 */
+    --memory-radius-control: var(--nk-r-ctl);
+    --memory-radius-row: var(--nk-r-row);
+    --memory-radius-panel: var(--nk-r-card);
+    --memory-radius-dialog: var(--nk-r-popup);
+    --memory-radius-pill: var(--nk-r-pill);
+    --memory-action-radius: var(--nk-r-pill);
+
+    /* 影子 */
+    --memory-shadow-panel: var(--nk-card-shadow);
+    --memory-shadow-selected: var(--nk-lit-shadow);
+    --memory-shadow-float: var(--nk-shadow-2);
+
+    /* 时长和缓动 */
+    --memory-motion-instant: var(--nk-t-fast);
+    --memory-motion-fast: var(--nk-t-fast);
+    --memory-motion-panel: var(--nk-t-base);
+    --memory-ease-out: var(--nk-ease);
+    --memory-ease-standard: var(--nk-ease);
+
+    /* 字号五档对到样式库的档：12、13、15、17、22。字重只有常规和强调（500）。 */
+    --memory-font-caption: var(--nk-fs-xs);
+    --memory-font-control: var(--nk-fs-sm);
+    --memory-font-body: var(--nk-fs-md);
+    --memory-font-title: var(--nk-fs-lg);
+    --memory-font-dialog: var(--nk-fs-xl);
     --memory-font-weight-regular: 400;
-    --memory-font-weight-strong: 650;
+    --memory-font-weight-strong: 500;
 }
 
-[data-theme="dark"] {
-    --memory-canvas: #111820;
-    --memory-sidebar: #18222c;
-    --memory-surface: #1f2a36;
-    --memory-surface-subtle: #18222c;
-    --memory-surface-hover: #263445;
-    --memory-text: #e6edf3;
-    --memory-text-secondary: #cbd5e1;
-    --memory-text-tertiary: #94a3b8;
-    --memory-scrollbar-thumb: rgba(148, 163, 184, 0.28);
-    --memory-scrollbar-thumb-hover: rgba(125, 211, 252, 0.52);
-    --memory-divider: rgba(125, 211, 252, 0.16);
-    --memory-border: rgba(125, 211, 252, 0.28);
-    --memory-accent: #147ea6;
-    --memory-accent-brand: #38bdf8;
-    --memory-accent-foreground: #7dd3fc;
-    --memory-on-brand: #ffffff;
-    --memory-accent-border: #38bdf8;
-    --memory-accent-hover: #0f5f8f;
-    --memory-accent-soft: rgba(56, 189, 248, 0.15);
-    --memory-accent-soft-hover: rgba(125, 211, 252, 0.21);
-    --memory-primary-gradient: linear-gradient(135deg, #0f7495 0%, #1d4ed8 100%);
-    --memory-primary-gradient-hover: linear-gradient(135deg, #147ea6 0%, #2563eb 100%);
-    --memory-danger-gradient: linear-gradient(135deg, #d94f55 0%, #e35c62 100%);
-    --memory-primary-shadow: 0 8px 18px rgba(14, 116, 144, 0.28);
-    --memory-primary-shadow-hover: 0 10px 22px rgba(14, 116, 144, 0.34);
-    --memory-danger-shadow: 0 6px 16px rgba(217, 79, 85, 0.22);
-    --memory-danger-shadow-hover: 0 8px 20px rgba(227, 92, 98, 0.28);
-    --memory-danger: #d94f55;
-    --memory-danger-hover: #e35c62;
-    --memory-danger-soft: rgba(217, 79, 85, 0.16);
-    --memory-clear-surface: rgba(217, 79, 85, 0.10);
-    --memory-clear-surface-hover: rgba(227, 92, 98, 0.17);
-    --memory-clear-surface-pressed: rgba(227, 92, 98, 0.23);
-    --memory-clear-border: rgba(227, 92, 98, 0.38);
-    --memory-clear-border-hover: rgba(239, 105, 112, 0.58);
-    --memory-clear-shadow: 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    --memory-editor-scrim: rgba(7, 12, 18, 0.58);
-    --memory-success: #4ade80;
-    --memory-success-soft: rgba(74, 222, 128, 0.14);
-    --memory-success-border: rgba(74, 222, 128, 0.34);
-    --memory-shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.22);
-    --memory-shadow-selected: 0 8px 22px rgba(14, 116, 144, 0.28);
-    --memory-shadow-float: 0 20px 56px rgba(0, 0, 0, 0.52);
-}
-
-html,
-body {
-    height: 100%;
-    min-height: 100vh;
-    width: 100%;
-    min-width: var(--memory-page-min-width);
-    margin: 0;
-    padding: 0;
-    background: var(--memory-canvas);
-    color: var(--memory-text);
-    font-family: 'Segoe UI', 'Source Han Sans CN', 'Noto Sans SC', sans-serif;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-}
-
-.container {
-    max-width: 100%;
-    min-width: var(--memory-page-min-width);
-    margin: 0;
-    background: var(--memory-canvas);
-    border-radius: 0;
-    box-shadow: none;
-    padding: 0;
-    position: relative;
-    height: 100%;
-    min-height: 0;
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    overflow: hidden;
-}
-
-body .container-header {
-    background: linear-gradient(to right, #4BD4FD, #17A7FF);
-    padding: 18px 24px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-radius: 0;
-    position: relative;
-    top: 0;
-    z-index: 100;
-    flex: 0 0 auto;
-    -webkit-app-region: drag;
-}
-
-/* 标题栏内的可交互元素需要禁用拖动 */
-.container-header .close-page-btn {
-    -webkit-app-region: no-drag;
-}
-
-.close-page-btn {
-    position: absolute;
-    right: 24px;
-    top: 50%;
-    transform: translateY(-50%);
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    padding: 8px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: opacity 0.2s ease, transform 0.2s ease;
-    z-index: 100;
-}
-
-.close-page-btn:hover {
-    opacity: 0.8;
-    transform: translateY(-50%) scale(1.1);
-}
-
-.close-page-btn:active {
-    transform: translateY(-50%) scale(0.95);
-}
-
-.close-page-btn img {
-    width: 32px;
-    height: 32px;
-    display: block;
-}
-
-.container-header h2 {
-    margin: 0;
-    font-size: clamp(0.9rem, 2.5vw, 1.5rem);
-    font-weight: 600;
-    position: relative;
-    font-family: 'Comic Neue', 'Source Han Sans CN', 'Noto Sans SC', sans-serif;
-    letter-spacing: 1px;
-    color: transparent;
-    white-space: nowrap;
-    --button-text-stroke-color: #22b3ff;
-}
-
-.container-header h2::before {
-    content: attr(data-text);
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    z-index: -1;
-    color: var(--button-text-stroke-color);
-    -webkit-text-stroke: 1px var(--button-text-stroke-color);
-    text-shadow:
-        2px 0 0 var(--button-text-stroke-color),
-        0 2px 0 var(--button-text-stroke-color),
-        -2px 0 0 var(--button-text-stroke-color),
-        0 -2px 0 var(--button-text-stroke-color),
-        1.4px 1.4px 0 var(--button-text-stroke-color),
-        -1.4px 1.4px 0 var(--button-text-stroke-color),
-        1.4px -1.4px 0 var(--button-text-stroke-color),
-        -1.4px -1.4px 0 var(--button-text-stroke-color),
-        1.8px 0.8px 0 var(--button-text-stroke-color),
-        -1.8px 0.8px 0 var(--button-text-stroke-color),
-        1.8px -0.8px 0 var(--button-text-stroke-color),
-        -1.8px -0.8px 0 var(--button-text-stroke-color),
-        0.8px 1.8px 0 var(--button-text-stroke-color),
-        -0.8px 1.8px 0 var(--button-text-stroke-color),
-        0.8px -1.8px 0 var(--button-text-stroke-color),
-        -0.8px -1.8px 0 var(--button-text-stroke-color),
-        1px 0 0 var(--button-text-stroke-color),
-        -1px 0 0 var(--button-text-stroke-color),
-        0 1px 0 var(--button-text-stroke-color),
-        0 -1px 0 var(--button-text-stroke-color);
-    white-space: nowrap;
-}
-
-.container-header h2::after {
-    content: attr(data-text);
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    z-index: 10;
-    background: linear-gradient(to bottom, #96e8ff, #e3f4ff, #ffffff);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    text-shadow: none;
-    white-space: nowrap;
-}
-
-.container-content {
-    padding: 24px 32px;
-    background: var(--memory-canvas);
-    border-radius: 0;
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-gutter: stable;
-    scrollbar-width: thin;
-    scrollbar-color: var(--memory-scrollbar-thumb) transparent;
-}
-
-.container-content::-webkit-scrollbar {
-    width: 8px;
-}
-
-.container-content::-webkit-scrollbar-track {
-    background: transparent;
-    border-radius: 999px;
-}
-
-.container-content::-webkit-scrollbar-thumb {
-    background: var(--memory-scrollbar-thumb);
-    border: 2px solid var(--memory-canvas);
-    border-radius: 999px;
-    box-shadow: none;
-}
-
-.container-content::-webkit-scrollbar-thumb:hover {
-    background: var(--memory-scrollbar-thumb-hover);
-}
-
-/* 顶部提示栏 */
-.tips-container {
-    margin-bottom: 16px;
-    padding: 16px 20px;
-    background: #ffffff;
-    border: 2px solid #b3e5fc;
-    border-radius: 20px;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-}
-
-.tips-container img {
-    width: 48px;
-    height: 48px;
-    flex-shrink: 0;
-}
-
-.tip-text {
-    color: var(--memory-accent-foreground);
-    font-size: 1rem;
-    line-height: 1.5;
-    flex: 1;
-    font-weight: 500;
-}
-
-/* 双栏布局 */
-.main {
-    display: flex;
-    gap: 24px;
-    min-height: 500px;
-}
-
-/* 左侧列：包含两个框 */
-.left-column {
-    width: 240px;
-    min-width: 220px;
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-}
+/* ---------- 2. 面板里面的内容（这次没有重写） ---------- */
 
 .file-list {
     border: 1px solid var(--memory-divider);
@@ -365,10 +122,10 @@ body .container-header {
 
 .file-list-title,
 .editor-title {
-    font-weight: 650;
+    font-weight: var(--memory-font-weight-strong);
     margin-bottom: var(--memory-space-3);
     color: var(--memory-text);
-    font-size: 16px;
+    font-size: var(--memory-font-title);
     line-height: 24px;
 }
 
@@ -405,11 +162,11 @@ body .container-header {
     border: 1px solid transparent;
     border-radius: var(--memory-radius-row);
     color: var(--memory-text);
-    font-size: 13px;
+    font-size: var(--memory-font-control);
     cursor: pointer;
     transition: background-color var(--memory-motion-fast) var(--memory-ease-standard), border-color var(--memory-motion-fast) var(--memory-ease-standard), box-shadow var(--memory-motion-fast) var(--memory-ease-standard), transform var(--memory-motion-fast) var(--memory-ease-standard);
     text-align: left;
-    font-weight: 600;
+    font-weight: var(--memory-font-weight-strong);
     white-space: normal;
     word-break: break-word;
     line-height: 1.2;
@@ -560,8 +317,8 @@ svg.memory-role-source-icon {
     background: var(--memory-surface);
     color: var(--memory-text-secondary);
     box-shadow: var(--memory-shadow-float);
-    font-size: 11px;
-    font-weight: 550;
+    font-size: var(--memory-font-caption);
+    font-weight: var(--memory-font-weight-regular);
     line-height: 16px;
     white-space: normal;
     opacity: 0;
@@ -587,8 +344,7 @@ svg.memory-role-source-icon {
         transform: none;
         animation: none;
         transition: none;
-    }
-}
+    }}
 
 /* 自动记忆整理开关 */
 .review-toggle {
@@ -597,10 +353,10 @@ svg.memory-role-source-icon {
 }
 
 .review-toggle-title {
-    font-weight: bold;
+    font-weight: var(--memory-font-weight-strong);
     margin-bottom: 16px;
     color: var(--memory-text);
-    font-size: 14px;
+    font-size: var(--memory-font-body);
 }
 
 .auto-review-toggle-wrapper {
@@ -679,10 +435,10 @@ svg.memory-role-source-icon {
     position: relative;
     z-index: 20;
     flex: 1;
-    font-size: 1rem;
+    font-size: var(--memory-font-title);
     font-family: 'Comic Neue', 'Source Han Sans CN', 'Noto Sans SC', sans-serif;
     color: #fff;
-    font-weight: bold;
+    font-weight: var(--memory-font-weight-strong);
     white-space: nowrap;
     text-align: center;
     margin-left: 20px;
@@ -697,7 +453,7 @@ svg.memory-role-source-icon {
 
 .auto-review-toggle-note {
     color: var(--memory-accent-foreground) !important;
-    font-size: 0.9rem;
+    font-size: var(--memory-font-body);
     margin-top: 10px;
     padding-left: 4px;
     line-height: 1.5;
@@ -733,7 +489,7 @@ svg.memory-role-source-icon {
     border: 1px solid var(--memory-border);
     border-radius: var(--memory-radius-control);
     color: var(--memory-accent-foreground);
-    font-size: 0.95rem;
+    font-size: var(--memory-font-body);
     font-weight: 500;
     cursor: pointer;
     transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, box-shadow var(--memory-motion-fast) ease;
@@ -817,8 +573,8 @@ svg.memory-role-source-icon {
     border-radius: 6px;
     background: transparent;
     color: var(--memory-accent-foreground);
-    font-size: 0.9rem;
-    font-weight: 600;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
     text-align: left;
     cursor: pointer;
     transition: background-color 0.14s ease, color 0.14s ease;
@@ -840,7 +596,7 @@ svg.memory-role-source-icon {
     border: 1px solid var(--memory-border);
     border-radius: var(--memory-radius-control);
     color: var(--memory-accent-foreground);
-    font-size: 0.95rem;
+    font-size: var(--memory-font-body);
     font-weight: 500;
     cursor: pointer;
     transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, box-shadow var(--memory-motion-fast) ease, transform var(--memory-motion-fast) ease;
@@ -952,8 +708,8 @@ svg.memory-role-source-icon {
     height: auto;
     border: 0;
     color: #ff5252;
-    font-size: 25px;
-    font-weight: 900;
+    font-size: var(--memory-font-dialog);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 34px;
     text-align: center;
     transform: none;
@@ -963,8 +719,8 @@ svg.memory-role-source-icon {
     min-width: 0;
     margin: 0;
     color: #ffffff;
-    font-size: 1.18rem;
-    font-weight: 800;
+    font-size: var(--memory-font-title);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 1.25;
     overflow-wrap: anywhere;
     text-shadow: 0 2px 0 rgba(34, 179, 255, 0.48);
@@ -977,8 +733,8 @@ svg.memory-role-source-icon {
 .tutorial-reset-notice-message {
     margin: 0;
     color: #268fb8;
-    font-size: 0.98rem;
-    font-weight: 600;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 1.7;
     overflow-wrap: anywhere;
 }
@@ -997,8 +753,8 @@ svg.memory-role-source-icon {
     border-radius: 50px;
     background: var(--memory-accent);
     color: #ffffff;
-    font-size: 0.95rem;
-    font-weight: 800;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
     cursor: pointer;
     transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
     box-shadow: 0 6px 16px rgba(64, 197, 241, 0.28);
@@ -1092,8 +848,7 @@ svg.memory-role-source-icon {
 
     .tutorial-reset-notice-ok {
         transition: none;
-    }
-}
+    }}
 
 @media (max-width: 760px) {
     .tutorial-cascader-popup {
@@ -1118,8 +873,7 @@ svg.memory-role-source-icon {
 
     .tutorial-reset-notice-actions {
         padding: 12px 18px 20px;
-    }
-}
+    }}
 
 /* 存储位置常驻入口 */
 .storage-location-section {
@@ -1140,8 +894,8 @@ svg.memory-role-source-icon {
 
 .storage-location-mini-label {
     color: var(--memory-text-secondary);
-    font-size: 0.9rem;
-    font-weight: 700;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
 }
 
 .storage-location-mini-value {
@@ -1152,7 +906,7 @@ svg.memory-role-source-icon {
     border: 1px solid var(--memory-border);
     border-radius: var(--memory-radius-control);
     color: var(--memory-text);
-    font-size: 0.82rem;
+    font-size: var(--memory-font-control);
     line-height: 1.45;
     overflow-wrap: anywhere;
 }
@@ -1160,7 +914,7 @@ svg.memory-role-source-icon {
 .storage-location-mini-status {
     min-height: 16px;
     color: var(--memory-accent-foreground);
-    font-size: 0.82rem;
+    font-size: var(--memory-font-control);
     line-height: 1.4;
     overflow-wrap: anywhere;
 }
@@ -1183,8 +937,8 @@ svg.memory-role-source-icon {
     cursor: pointer;
     transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, box-shadow var(--memory-motion-fast) ease, transform var(--memory-motion-fast) ease;
     text-align: center;
-    font-size: 0.95rem;
-    font-weight: 700;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 1.25;
 }
 
@@ -1435,8 +1189,8 @@ body.storage-location-memory-modal-open {
 .storage-location-modal-head h3 {
     margin: 0;
     color: #113b63;
-    font-size: 1.32rem;
-    font-weight: 800;
+    font-size: var(--memory-font-dialog);
+    font-weight: var(--memory-font-weight-strong);
     letter-spacing: -0.02em;
 }
 
@@ -1448,7 +1202,7 @@ body.storage-location-memory-modal-open {
     background: rgba(255, 255, 255, 0.82);
     color: rgba(20, 56, 93, 0.72);
     cursor: pointer;
-    font-size: 1.4rem;
+    font-size: var(--memory-font-dialog);
     line-height: 1;
     box-shadow: 0 10px 26px rgba(43, 91, 135, 0.1);
     transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
@@ -1483,8 +1237,8 @@ body.storage-location-memory-modal-open {
 
 .storage-location-modal-label {
     color: rgba(20, 56, 93, 0.78);
-    font-size: 0.9rem;
-    font-weight: 800;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
 }
 
 .storage-location-modal-value,
@@ -1497,7 +1251,7 @@ body.storage-location-memory-modal-open {
     border-radius: 16px;
     background: rgba(255, 255, 255, 0.86);
     color: #14385d;
-    font-size: 0.9rem;
+    font-size: var(--memory-font-body);
     line-height: 1.5;
     overflow-wrap: anywhere;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
@@ -1523,7 +1277,7 @@ body.storage-location-memory-modal-open {
     min-width: 138px;
     min-height: 46px;
     border-radius: 999px;
-    font-weight: 800;
+    font-weight: var(--memory-font-weight-strong);
 }
 
 .storage-location-modal-actions .storage-location-open-btn {
@@ -1580,8 +1334,7 @@ body.storage-location-memory-modal-open {
     .storage-location-modal-actions .storage-location-open-btn,
     .storage-location-modal-actions .storage-location-restart-btn {
         width: 100%;
-    }
-}
+    }}
 
 [data-theme="dark"] .storage-location-modal-backdrop {
     background: linear-gradient(145deg, rgba(8, 12, 20, 0.78), rgba(12, 18, 28, 0.86));
@@ -1677,20 +1430,6 @@ body.storage-location-memory-modal-open {
     color: #cfe1f8;
 }
 
-/* 编辑器区域 */
-.editor {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-panel);
-    padding: var(--memory-space-4);
-    background: var(--memory-surface);
-    min-height: 0;
-    box-sizing: border-box;
-    overflow: hidden;
-}
-
 /* 聊天记录样式 */
 #memory-chat-edit {
     flex: 1;
@@ -1742,11 +1481,11 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 }
 
 .memo-label {
-    font-weight: 650;
+    font-weight: var(--memory-font-weight-strong);
     color: var(--memory-text);
     margin-bottom: var(--memory-space-2);
     display: block;
-    font-size: 16px;
+    font-size: var(--memory-font-title);
     line-height: 24px;
 }
 
@@ -1765,7 +1504,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     background: var(--memory-surface);
     color: var(--memory-text);
     caret-color: var(--memory-focus);
-    font-size: 14px;
+    font-size: var(--memory-font-body);
     resize: none;
     box-sizing: border-box;
     font-family: inherit;
@@ -1812,7 +1551,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     box-sizing: border-box;
     overflow-wrap: break-word;
     line-height: 22px;
-    font-size: 14px;
+    font-size: var(--memory-font-body);
 }
 
 /* 「根部」收一个小圆角，让气泡朝说话人一侧有归属感——比做左右分栏成本低，
@@ -1854,9 +1593,9 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 
 .chat-speaker {
     color: var(--memory-accent-foreground);
-    font-weight: 650;
+    font-weight: var(--memory-font-weight-strong);
     margin-bottom: var(--memory-space-1);
-    font-size: 13px;
+    font-size: var(--memory-font-control);
     line-height: 18px;
 }
 
@@ -1866,7 +1605,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 
 .chat-time {
     color: var(--memory-text-tertiary);
-    font-size: 12px;
+    font-size: var(--memory-font-caption);
     line-height: 16px;
     margin-top: var(--memory-space-1);
     font-variant-numeric: tabular-nums;
@@ -1970,8 +1709,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     border: none;
     border-radius: var(--memory-radius-control);
     font: inherit;
-    font-size: 14px;
-    font-weight: 650;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
     letter-spacing: 0;
     line-height: 1;
     cursor: pointer;
@@ -1994,12 +1733,12 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 }
 
 .save-btn:hover:not(:disabled) {
-    background: #22b3ff;
-    box-shadow: 0 2px 8px rgba(64, 197, 241, 0.24);
+    background: var(--memory-accent-brand);
+    box-shadow: var(--memory-primary-shadow);
 }
 
 .save-btn:active:not(:disabled) {
-    background: #1aa6f0;
+    background: var(--memory-accent-brand);
     box-shadow: inset 0 1px 3px rgba(14, 116, 144, 0.18);
 }
 
@@ -2052,8 +1791,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     background: var(--memory-surface);
     box-shadow: var(--memory-shadow-float);
     color: var(--memory-text);
-    font-size: 13px;
-    font-weight: 550;
+    font-size: var(--memory-font-control);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 19px;
     pointer-events: none;
     transform-origin: bottom right;
@@ -2080,8 +1819,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     height: 20px;
     flex: 0 0 20px;
     border-radius: 50%;
-    font-size: 12px;
-    font-weight: 800;
+    font-size: var(--memory-font-caption);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 1;
 }
 
@@ -2135,8 +1874,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     gap: 6px;
     max-width: 170px;
     color: var(--memory-text-secondary);
-    font-size: 12px;
-    font-weight: 600;
+    font-size: var(--memory-font-caption);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 18px;
     white-space: nowrap;
     transform: translateY(-50%);
@@ -2168,7 +1907,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .external-memory-import-status {
     margin: 0;
     color: #6f9fb7;
-    font-size: 0.82rem;
+    font-size: var(--memory-font-control);
     line-height: 1.45;
     overflow-wrap: anywhere;
 }
@@ -2215,194 +1954,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .external-memory-import-status.is-warning { color: var(--memory-warning); }
 .external-memory-import-status.is-error { color: var(--memory-danger); }
 
-/* 滚动条样式 */
-#memory-chat-edit::-webkit-scrollbar {
-    width: 6px;
-}
-
-#memory-chat-edit::-webkit-scrollbar-track {
-    background: transparent;
-    border-radius: 999px;
-}
-
-#memory-chat-edit::-webkit-scrollbar-thumb {
-    background: var(--memory-scrollbar-thumb);
-    border-radius: 999px;
-}
-
-#memory-chat-edit::-webkit-scrollbar-thumb:hover {
-    background: var(--memory-scrollbar-thumb-hover);
-}
-
-#memory-chat-edit,
-.memo-textarea,
-.left-column,
-.memory-aux-panel-body,
-.imprint-timeline-list,
-.starmap-detail-body,
-.memory-side-body,
-.tutorial-cascader-column,
-#memory-role-panel,
-.storage-location-modal-card {
-    scrollbar-width: thin;
-    scrollbar-color: var(--memory-scrollbar-thumb) transparent;
-}
-
-.left-column::-webkit-scrollbar,
-.memo-textarea::-webkit-scrollbar,
-.memory-aux-panel-body::-webkit-scrollbar,
-.imprint-timeline-list::-webkit-scrollbar,
-.starmap-detail-body::-webkit-scrollbar,
-.memory-side-body::-webkit-scrollbar,
-.tutorial-cascader-column::-webkit-scrollbar,
-#memory-role-panel::-webkit-scrollbar,
-.storage-location-modal-card::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-}
-
-.left-column::-webkit-scrollbar-track,
-.memo-textarea::-webkit-scrollbar-track,
-.memory-aux-panel-body::-webkit-scrollbar-track,
-.imprint-timeline-list::-webkit-scrollbar-track,
-.starmap-detail-body::-webkit-scrollbar-track,
-.memory-side-body::-webkit-scrollbar-track,
-.tutorial-cascader-column::-webkit-scrollbar-track,
-#memory-role-panel::-webkit-scrollbar-track,
-.storage-location-modal-card::-webkit-scrollbar-track {
-    background: transparent;
-}
-
-.left-column::-webkit-scrollbar-thumb,
-.memo-textarea::-webkit-scrollbar-thumb,
-.memory-aux-panel-body::-webkit-scrollbar-thumb,
-.imprint-timeline-list::-webkit-scrollbar-thumb,
-.starmap-detail-body::-webkit-scrollbar-thumb,
-.memory-side-body::-webkit-scrollbar-thumb,
-.tutorial-cascader-column::-webkit-scrollbar-thumb,
-#memory-role-panel::-webkit-scrollbar-thumb,
-.storage-location-modal-card::-webkit-scrollbar-thumb {
-    background: var(--memory-scrollbar-thumb);
-    border-radius: 999px;
-}
-
-.left-column::-webkit-scrollbar-thumb:hover,
-.memo-textarea::-webkit-scrollbar-thumb:hover,
-.memory-aux-panel-body::-webkit-scrollbar-thumb:hover,
-.imprint-timeline-list::-webkit-scrollbar-thumb:hover,
-.starmap-detail-body::-webkit-scrollbar-thumb:hover,
-.memory-side-body::-webkit-scrollbar-thumb:hover,
-.tutorial-cascader-column::-webkit-scrollbar-thumb:hover,
-#memory-role-panel::-webkit-scrollbar-thumb:hover,
-.storage-location-modal-card::-webkit-scrollbar-thumb:hover {
-    background: var(--memory-scrollbar-thumb-hover);
-}
-
-#memory-chat-edit::-webkit-scrollbar-button,
-.memo-textarea::-webkit-scrollbar-button,
-.left-column::-webkit-scrollbar-button,
-.memory-aux-panel-body::-webkit-scrollbar-button,
-.imprint-timeline-list::-webkit-scrollbar-button,
-.starmap-detail-body::-webkit-scrollbar-button,
-.memory-side-body::-webkit-scrollbar-button,
-.tutorial-cascader-column::-webkit-scrollbar-button,
-#memory-role-panel::-webkit-scrollbar-button,
-.storage-location-modal-card::-webkit-scrollbar-button {
-    display: none;
-    width: 0;
-    height: 0;
-}
-
-/* Responsive workspace shell */
-.container-content {
-    --memory-workspace-inline: clamp(10px, calc(3.125vw - 6.25px), 20px);
-    --memory-workspace-top: clamp(8px, calc(2.5vw - 5px), 16px);
-    --memory-workspace-bottom: clamp(10px, calc(3.125vw - 6.25px), 20px);
-    --memory-workspace-gap: clamp(8px, calc(1.25vw + 1.5px), 12px);
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
-    gap: var(--memory-workspace-gap);
-    padding: var(--memory-workspace-top) var(--memory-workspace-inline) var(--memory-workspace-bottom);
-    overflow: hidden;
-    background: var(--memory-canvas);
-    position: relative;
-}
-
-#memory-role-hover-target {
-    display: none;
-}
-
-.tips-container {
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
-    margin: 0;
-    padding: 8px 14px;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-panel);
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-panel);
-}
-
-.tips-container img {
-    width: 36px;
-    height: 36px;
-    flex: 0 0 36px;
-}
-
-.memory-tip-copy {
-    display: grid;
-    flex: 1;
-    min-width: 0;
-    gap: 2px;
-}
-
-.tip-text {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--memory-text-secondary);
-    font-size: 14px;
-    line-height: 20px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.memory-tip-scope {
-    color: var(--memory-text-tertiary);
-    font-size: 13px;
-}
-
-.memory-utility-bar {
-    display: flex;
-    align-items: center;
-    box-sizing: border-box;
-    width: 100%;
-    flex: 0 0 52px;
-    min-height: 52px;
-    max-height: 52px;
-    gap: clamp(8px, calc(1.25vw + 1.5px), 12px);
-    padding: 0 clamp(10px, calc(1.875vw + 0.25px), 16px);
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-panel);
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-panel);
-}
-
-.memory-global-actions {
-    position: relative;
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(100px, 1fr);
-    align-items: center;
-    flex: 0 0 auto;
-    gap: 8px;
-    min-width: 0;
-    margin-left: auto;
-    -webkit-app-region: no-drag;
-}
-
-.memory-header-action,
-.memory-editor-action,
 .memory-aux-panel-close,
 .memory-setting-help {
     border: 1px solid var(--memory-border);
@@ -2413,56 +1964,10 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease;
 }
 
-.memory-header-action,
-.memory-editor-action {
-    height: 36px;
-    min-height: 34px;
-    padding: 6px 11px;
-    border-radius: var(--memory-radius-control);
-    color: var(--memory-accent-foreground);
-    font-size: 13px;
-    font-weight: 650;
-}
-
-.memory-editor-action {
-    border-radius: var(--memory-action-radius);
-    padding-inline: 15px;
-}
-
-.memory-header-action {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    min-width: 100px;
-    box-sizing: border-box;
-    white-space: nowrap;
-}
-
-.memory-header-action > span {
-    display: block;
-    min-width: 0;
-    overflow: visible;
-    text-overflow: clip;
-    white-space: nowrap;
-}
-
-.memory-header-action:hover,
-.memory-editor-action:hover,
 .memory-aux-panel-close:hover,
 .memory-setting-help:hover {
     border-color: var(--memory-accent-border);
     background: var(--memory-surface-hover);
-}
-
-.memory-header-action:disabled {
-    cursor: not-allowed;
-    opacity: 0.55;
-}
-
-#memory-export-logs-trigger {
-    padding-inline: 10px;
-    gap: 6px;
 }
 
 #memory-export-logs-trigger::before {
@@ -2502,8 +2007,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 #memory-export-logs-trigger[data-export-state="success"]::before {
     content: '\2713';
     display: block;
-    font-size: 13px;
-    font-weight: 800;
+    font-size: var(--memory-font-control);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 1;
 }
 
@@ -2521,8 +2026,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     place-items: center;
     border: 1px solid currentColor;
     border-radius: 50%;
-    font-size: 10px;
-    font-weight: 800;
+    font-size: var(--memory-font-caption);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 1;
 }
 
@@ -2547,42 +2052,11 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     to { transform: rotate(360deg); }
 }
 
-.memory-header-action:focus-visible,
-.memory-editor-action:focus-visible,
 .memory-aux-panel-close:focus-visible,
 .memory-setting-help:focus-visible {
     outline: 2px solid var(--memory-focus);
     outline-offset: 2px;
     box-shadow: none;
-}
-
-.memory-header-action.is-pointer-focus-restored,
-.memory-editor-action.is-pointer-focus-restored {
-    outline: none;
-    box-shadow: none;
-}
-
-.memory-editor-action:disabled {
-    cursor: not-allowed;
-    opacity: 0.55;
-}
-
-.memory-editor-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-width: 0;
-    margin-bottom: 8px;
-}
-
-.memory-editor-context {
-    min-width: 0;
-}
-
-.memory-editor-header .editor-title {
-    min-width: 0;
-    margin-bottom: 0;
 }
 
 .memory-aux-panel-backdrop {
@@ -2600,7 +2074,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memory-aux-panel {
     position: fixed;
     z-index: 290;
-    top: var(--memory-floating-panel-top, 148px);
+    top: var(--memory-floating-panel-top, 70px);
     right: 12px;
     bottom: 12px;
     display: grid;
@@ -2623,27 +2097,27 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     box-sizing: border-box;
     bottom: auto;
     width: min(360px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--memory-floating-panel-top, 148px) - 12px);
+    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
 }
 
 #memory-guide-panel {
     box-sizing: border-box;
     bottom: auto;
     width: min(360px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--memory-floating-panel-top, 148px) - 12px);
+    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
 }
 
 #memory-import-panel {
     box-sizing: border-box;
     bottom: auto;
-    max-height: calc(100vh - var(--memory-floating-panel-top, 148px) - 12px);
+    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
 }
 
 #memory-insights-panel {
     box-sizing: border-box;
     bottom: auto;
     width: min(460px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--memory-floating-panel-top, 148px) - 12px);
+    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
 }
 
 /* 串门记忆面板（visit-infrastructure PR-15） */
@@ -2651,14 +2125,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     box-sizing: border-box;
     bottom: auto;
     width: min(460px, calc(100vw - 24px));
-    max-height: calc(100vh - var(--memory-floating-panel-top, 148px) - 12px);
-}
-
-.memory-editor-header-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
+    max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 12px);
 }
 
 .memory-visit-main,
@@ -3113,7 +2580,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memory-aux-panel-header h3 {
     margin: 0;
     color: var(--memory-text);
-    font-size: 16px;
+    font-size: var(--memory-font-title);
     line-height: 24px;
 }
 
@@ -3190,7 +2657,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memory-settings-scope {
     margin: 0 0 14px;
     color: var(--memory-text-secondary);
-    font-size: 13px;
+    font-size: var(--memory-font-control);
     line-height: 20px;
 }
 
@@ -3383,7 +2850,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 
 .memory-insights-effect-metric strong {
     color: var(--memory-text);
-    font-size: 18px;
+    font-size: var(--memory-font-title);
     line-height: 1.2;
 }
 
@@ -3394,7 +2861,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 
 .memory-insights-effect-metric.is-highlight strong {
     color: var(--memory-accent-foreground);
-    font-size: 22px;
+    font-size: var(--memory-font-dialog);
 }
 
 .memory-insights-effect-metric.is-warning {
@@ -3829,8 +3296,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     margin: 0;
     display: block;
     min-width: 0;
-    font-size: 14px;
-    font-weight: 600;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 20px;
     text-align: left;
     cursor: pointer;
@@ -3974,7 +3441,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    font-size: 12px;
+    font-size: var(--memory-font-caption);
 }
 
 #memory-settings-panel .memory-toggle-repair {
@@ -4012,7 +3479,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     min-width: 0;
     min-height: 40px;
     padding: 8px 10px;
-    font-size: 13px;
+    font-size: var(--memory-font-control);
 }
 
 #memory-settings-panel .storage-location-manage-btn span,
@@ -4036,7 +3503,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     background: var(--memory-surface);
     color: var(--memory-text-secondary);
     box-shadow: var(--memory-shadow-float);
-    font-size: 12px;
+    font-size: var(--memory-font-caption);
     font-weight: 500;
     line-height: 18px;
     opacity: 0;
@@ -4062,7 +3529,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memory-settings-section-title {
     margin: 20px 0 10px;
     color: var(--memory-text);
-    font-size: 14px;
+    font-size: var(--memory-font-body);
     line-height: 20px;
 }
 
@@ -4076,7 +3543,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 
 #memory-settings-panel .storage-location-section .file-list-title {
     margin-bottom: 12px;
-    font-size: 14px;
+    font-size: var(--memory-font-body);
     line-height: 20px;
 }
 
@@ -4092,10 +3559,10 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 }
 
 #memory-settings-panel .storage-location-manage-btn:not(:disabled):hover {
-    background: #22b3ff;
+    background: var(--memory-accent-brand);
     color: var(--memory-on-accent);
     filter: none;
-    box-shadow: 0 2px 8px rgba(64, 197, 241, 0.24);
+    box-shadow: var(--memory-primary-shadow);
 }
 
 @keyframes memory-aux-panel-in {
@@ -4107,121 +3574,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
         opacity: 1;
         transform: translateX(0);
     }
-}
-
-#memory-role-panel-trigger {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 36px;
-    width: 36px;
-    max-width: 36px;
-    height: 36px;
-    min-height: 36px;
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: var(--memory-radius-control);
-    background: transparent;
-    color: var(--memory-accent-foreground);
-    box-shadow: none;
-    font: inherit;
-    font-size: 13px;
-    font-weight: 650;
-    overflow: visible;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, color var(--memory-motion-fast) ease;
-}
-
-.memory-role-panel-trigger-icon {
-    width: 20px;
-    height: 20px;
-    flex: 0 0 auto;
-    color: var(--memory-accent-brand);
-    fill: currentColor;
-    pointer-events: none;
-}
-
-.memory-role-panel-trigger-divider {
-    transform-box: fill-box;
-    transform-origin: center;
-    transition: transform var(--memory-motion-fast) var(--memory-ease-standard);
-}
-
-#memory-role-panel-trigger[aria-expanded="false"] .memory-role-panel-trigger-divider {
-    transform: translateX(-1.3px);
-}
-
-.memory-role-panel-trigger-label {
-    position: absolute;
-    z-index: 50;
-    top: 50%;
-    left: calc(100% + 8px);
-    width: max-content;
-    max-width: 240px;
-    height: auto;
-    padding: 5px 8px;
-    margin: 0;
-    overflow: visible;
-    clip: auto;
-    clip-path: none;
-    border: 1px solid var(--memory-border);
-    border-radius: 6px;
-    background: var(--memory-surface);
-    color: var(--memory-text-secondary);
-    box-shadow: 0 4px 12px rgba(14, 116, 144, 0.12);
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 16px;
-    opacity: 0;
-    visibility: hidden;
-    transform: translate(2px, -50%);
-    white-space: nowrap;
-    pointer-events: none;
-    transition:
-        opacity var(--memory-motion-instant) ease,
-        transform var(--memory-motion-instant) var(--memory-ease-out),
-        visibility 0s linear var(--memory-motion-instant);
-}
-
-#memory-role-panel-trigger:hover .memory-role-panel-trigger-label,
-#memory-role-panel-trigger:focus-visible .memory-role-panel-trigger-label {
-    opacity: 1;
-    visibility: visible;
-    transform: translate(0, -50%);
-}
-
-#memory-role-panel-trigger:hover .memory-role-panel-trigger-label {
-    transition-delay: 280ms, 280ms, 280ms;
-}
-
-#memory-role-panel-trigger:focus-visible .memory-role-panel-trigger-label {
-    transition-delay: 0ms;
-}
-
-#memory-role-panel-trigger:hover {
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-hover);
-}
-
-#memory-role-panel-trigger:active {
-    background: var(--memory-accent-soft-hover);
-}
-
-#memory-role-panel-trigger:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    box-shadow: none;
-}
-
-.main {
-    position: relative;
-    display: grid;
-    grid-template-columns: 216px minmax(0, 1fr);
-    gap: 16px;
-    min-height: 0;
-    overflow: hidden;
 }
 
 .memory-unsaved-switch-blocker {
@@ -4253,15 +3605,15 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memory-unsaved-switch-dialog h3 {
     margin: 0;
     color: var(--memory-text);
-    font-size: 18px;
-    font-weight: 650;
+    font-size: var(--memory-font-title);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 26px;
 }
 
 .memory-unsaved-switch-dialog p {
     margin: 14px 0 18px;
     color: var(--memory-text-secondary);
-    font-size: 14px;
+    font-size: var(--memory-font-body);
     font-weight: 500;
     line-height: 21px;
     overflow-wrap: anywhere;
@@ -4292,8 +3644,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     background: var(--memory-surface);
     color: var(--memory-accent-foreground);
     font: inherit;
-    font-size: 14px;
-    font-weight: 650;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
@@ -4356,71 +3708,14 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 
 .memory-unsaved-switch-actions .memory-unsaved-switch-save:hover:not(:disabled) {
     border-color: transparent;
-    background: #22b3ff;
+    background: var(--memory-accent-brand);
     color: var(--memory-on-accent);
-    box-shadow: 0 2px 8px rgba(64, 197, 241, 0.24);
+    box-shadow: var(--memory-primary-shadow);
 }
 
 .memory-unsaved-switch-actions .memory-unsaved-switch-save:active:not(:disabled) {
-    background: #1aa6f0;
+    background: var(--memory-accent-brand);
     box-shadow: inset 0 1px 3px rgba(14, 116, 144, 0.18);
-}
-
-.left-column {
-    width: auto;
-    min-width: 0;
-    min-height: 0;
-    overflow-x: hidden;
-    overflow-y: auto;
-    padding-right: 4px;
-}
-
-body.is-memory-responsive-transitioning .main,
-body.is-memory-manual-sidebar-transitioning .main {
-    transition: grid-template-columns var(--memory-motion-fast) var(--memory-ease-standard), gap var(--memory-motion-fast) var(--memory-ease-standard);
-}
-
-body.is-memory-responsive-transitioning .left-column,
-body.is-memory-manual-sidebar-transitioning .left-column {
-    transition: opacity var(--memory-motion-fast) var(--memory-ease-standard), transform var(--memory-motion-fast) var(--memory-ease-standard);
-}
-
-body.is-memory-responsive-collapsing .main,
-body.is-memory-responsive-wide-start .main,
-body.is-memory-manual-sidebar-collapsing .main,
-body.is-memory-manual-sidebar-wide-start .main {
-    grid-template-columns: 0 minmax(0, 1fr);
-    gap: 0;
-}
-
-body.is-memory-responsive-collapsing .left-column,
-body.is-memory-responsive-wide-start .left-column,
-body.is-memory-manual-sidebar-collapsing .left-column,
-body.is-memory-manual-sidebar-wide-start .left-column {
-    opacity: 0;
-    transform: translateX(-12px);
-    pointer-events: none;
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="expanded"] #memory-role-panel[hidden] {
-    display: block;
-}
-
-.editor {
-    position: relative;
-    isolation: isolate;
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    max-height: none;
-    padding: 16px;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-panel);
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-panel);
 }
 
 body.is-memory-switch-confirming .editor::after {
@@ -4440,7 +3735,6 @@ body.is-memory-switch-confirming .editor::after {
     margin-right: 0;
     padding-right: 8px;
     overflow-y: auto;
-    scrollbar-gutter: stable;
     /* 底部 16px 渐隐，告诉用户「下面还有」，而不是让最后一条气泡看起来被切断。
      * 用 mask 而不是伪元素遮罩，滚动条不会被盖住。 */
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent 100%);
@@ -4474,15 +3768,15 @@ body.is-memory-switch-confirming .editor::after {
 
 .memory-empty-state-title {
     color: var(--memory-text-secondary);
-    font-size: 14px;
-    font-weight: 650;
+    font-size: var(--memory-font-body);
+    font-weight: var(--memory-font-weight-strong);
     line-height: 20px;
 }
 
 .memory-empty-state-hint {
     max-width: 30ch;
     color: var(--memory-text-tertiary);
-    font-size: 12px;
+    font-size: var(--memory-font-caption);
     line-height: 18px;
 }
 
@@ -4491,124 +3785,6 @@ body.is-memory-switch-confirming .editor::after {
     margin-top: 12px;
     padding-top: 10px;
     border-top: 1px solid var(--memory-divider);
-}
-
-body[data-memory-layout="compact"] .container-content {
-    grid-template-rows: auto auto minmax(0, 1fr);
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"] .main {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"] .left-column {
-    position: absolute;
-    z-index: 210;
-    inset: 0 auto 0 0;
-    display: block;
-    width: 216px;
-    min-height: 0;
-    padding-right: 0;
-    overflow: hidden;
-    opacity: 0;
-    visibility: hidden;
-    transform: translateX(-12px);
-    pointer-events: none;
-    transition:
-        opacity var(--memory-motion-fast) var(--memory-ease-out),
-        transform var(--memory-motion-fast) var(--memory-ease-out),
-        visibility 0s linear var(--memory-motion-fast);
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"] #memory-role-hover-target {
-    position: absolute;
-    z-index: 205;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    display: block;
-    width: 12px;
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"].is-memory-role-hover-preview-open .left-column {
-    opacity: 1;
-    visibility: visible;
-    transform: translateX(0);
-    pointer-events: auto;
-    transition-delay: 0s;
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"].is-memory-role-hover-preview-open #memory-role-panel[hidden] {
-    display: flex;
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"].is-memory-role-hover-preview-open .left-column > .file-list {
-    box-sizing: border-box;
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    overflow: hidden;
-    padding: var(--memory-space-3);
-    background: var(--memory-sidebar);
-    box-shadow: var(--memory-shadow-float);
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"].is-memory-role-hover-preview-open #memory-role-sidebar,
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"].is-memory-role-hover-preview-open #memory-role-panel {
-    min-height: 0;
-    height: 100%;
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"].is-memory-role-hover-preview-open #memory-role-panel {
-    flex-direction: column;
-}
-
-body[data-memory-layout="wide"][data-memory-sidebar="collapsed"].is-memory-role-hover-preview-open #memory-file-list {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-}
-
-body[data-memory-layout="compact"] .main {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-}
-
-body[data-memory-layout="compact"] .left-column,
-body[data-memory-layout="compact"] .left-column > .file-list:first-child,
-body[data-memory-layout="compact"] #memory-role-sidebar {
-    display: contents;
-}
-
-body[data-memory-layout="compact"] .left-column > .file-list:not(:first-child),
-body[data-memory-layout="compact"] .left-column > .file-list:first-child > .review-toggle {
-    display: none;
-}
-
-body[data-memory-layout="compact"] #memory-role-panel[hidden] {
-    display: none;
-}
-
-body[data-memory-layout="compact"] #memory-role-panel:not([hidden]) {
-    position: fixed;
-    z-index: 220;
-    box-sizing: border-box;
-    top: var(--memory-role-panel-top);
-    left: 10px;
-    width: min(320px, calc(100vw - 20px));
-    max-height: min(420px, calc(100vh - var(--memory-role-panel-top) - 18px));
-    overflow-y: auto;
-    padding: 14px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-panel);
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-float);
-    animation: memory-role-panel-in var(--memory-motion-panel) var(--memory-ease-out);
-}
-
-body[data-memory-layout="compact"] .editor {
-    grid-column: 1 / -1;
 }
 
 @media (max-width: 839px) {
@@ -4621,13 +3797,13 @@ body[data-memory-layout="compact"] .editor {
     #memory-settings-panel {
         bottom: auto;
         width: min(320px, calc(100vw - 16px));
-        max-height: calc(100vh - var(--memory-floating-panel-top, 148px) - 8px);
+        max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 8px);
     }
 
     #memory-insights-panel {
         bottom: auto;
         width: min(360px, calc(100vw - 16px));
-        max-height: calc(100vh - var(--memory-floating-panel-top, 148px) - 8px);
+        max-height: calc(100vh - var(--memory-floating-panel-top, 70px) - 8px);
     }
 
     .memory-insights-fields {
@@ -4643,35 +3819,9 @@ body[data-memory-layout="compact"] .editor {
         grid-column: auto;
     }
 
-    #memory-role-panel .file-list-title {
-        margin-bottom: 10px;
-        color: var(--memory-text);
-        font-size: 16px;
-        line-height: 24px;
-    }
-
-    #memory-file-list {
-        max-height: min(330px, calc(100vh - 182px));
-        overflow-y: auto;
-    }
-
-    .cat-btn {
-        min-height: 40px;
-        padding: 8px 10px;
-        border-radius: var(--memory-radius-control);
-    }
-
-    .cat-btn[aria-current="true"] {
-        transform: none;
-    }
-
-    .editor {
-        padding: 12px;
-    }
-
     .editor-title {
         margin-bottom: 8px;
-        font-size: 16px;
+        font-size: var(--memory-font-title);
         line-height: 24px;
     }
 
@@ -4684,19 +3834,14 @@ body[data-memory-layout="compact"] .editor {
     .save-btn,
     .clear-btn {
         padding: 0 16px;
-        font-size: 14px;
-    }
-}
+        font-size: var(--memory-font-body);
+    }}
 
 @media (max-height: 620px) {
-    body[data-memory-layout="compact"] #memory-role-panel:not([hidden]) {
-        max-height: calc(100vh - var(--memory-role-panel-top) - 18px);
-    }
 
     .chat-item {
         margin-bottom: 12px;
-    }
-}
+    }}
 
 @keyframes memory-save-toast-in {
     from {
@@ -4731,17 +3876,6 @@ body[data-memory-layout="compact"] .editor {
     }
 }
 
-@keyframes memory-role-panel-in {
-    from {
-        opacity: 0;
-        transform: translateX(-8px);
-    }
-    to {
-        opacity: 1;
-        transform: translateX(0);
-    }
-}
-
 @keyframes memory-unsaved-switch-in {
     from {
         opacity: 0;
@@ -4759,17 +3893,6 @@ body[data-memory-layout="compact"] .editor {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    body.is-memory-responsive-transitioning .main,
-    body.is-memory-responsive-transitioning .left-column,
-    body.is-memory-manual-sidebar-transitioning .main,
-    body.is-memory-manual-sidebar-transitioning .left-column,
-    body[data-memory-layout="wide"][data-memory-sidebar="collapsed"] .left-column {
-        transition: none;
-    }
-
-    .memory-role-panel-trigger-divider {
-        transition: none;
-    }
 
     #memory-role-panel:not([hidden]),
     .memory-aux-panel,
@@ -4794,8 +3917,7 @@ body[data-memory-layout="compact"] .editor {
 
     #memory-export-logs-trigger[data-export-state="pending"]::before {
         animation-duration: 1.4s;
-    }
-}
+    }}
 
 #memory-visit-discard-unreadable {
     align-self: flex-start;
@@ -4804,4 +3926,603 @@ body[data-memory-layout="compact"] .editor {
 
 #memory-visit-discard-unreadable[hidden] {
     display: none;
+}
+
+/* ---------- 3. 新骨架 ----------
+ * 页头（标题、四个只有字的入口、窗口按钮）下面是一条（#memory-bar）：
+ *   左端是她（小圆像、名字、小箭头，整颗是换角色的按钮），中间四个页签，右端「记忆管理」。
+ * 这一条下面整块是面板区（.main > .editor），占满剩下的高度。
+ *   「我们的印记」面板不留内边距、不套框、自己不滚，铺到窗口左右两边（里面的两页各管各的，归印记那份样式表）；
+ *   另外三个面板照页边留白、自己滚。
+ * 窗口宽不到 1080 时这一条折成两行：第一行她和「记忆管理」，第二行四个页签。
+ * 小圆像里的图、「记忆管理」的菜单、角色浮层的开合和定位都归主脚本（memory_browser.js）。
+ * 选择器都带 body.memory-browser-page：印记那份样式表排在这份后面，壳的规则要压得过它。
+ */
+
+/* 她的字体：手写体，借聊天窗带着的那一份字体文件（.nk-voice 用的 --nk-font-voice-hand 第一项） */
+@font-face {
+    font-family: "Neko Voice Hand";
+    src: url("../react/neko-chat/assets/Yozai-Medium.ttf") format("truetype");
+    font-style: normal;
+    font-weight: 400 500;
+    font-display: swap;
+}
+
+html:has(> body.memory-browser-page),
+body.memory-browser-page {
+    width: 100%;
+    height: 100%;
+    min-width: var(--memory-page-min-width);
+    overflow: hidden;
+}
+
+body.memory-browser-page {
+    display: flex;
+    flex-direction: column;
+}
+
+body.memory-browser-page img,
+body.memory-browser-page svg {
+    -webkit-user-drag: none;
+    user-select: none;
+}
+
+body.memory-browser-page .container {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: var(--memory-page-min-width);
+    max-width: none;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+}
+
+/* 页头右边：四个只有字的入口，再右是窗口按钮 */
+body.memory-browser-page .container-header {
+    flex: 0 0 auto;
+}
+
+/* 窗口窄、文字长的语言里页头放不下时让的是标题，四个入口和窗口按钮不动。
+   放得下整句都在；放不下整句不出、只留那颗星，不截成半个词：
+   这一行允许折行、只露第一行，那句话放不下就折到第二行被裁掉 */
+body.memory-browser-page .nk-page-header__title {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    height: 1lh;
+    overflow: clip;
+    overflow-clip-margin: var(--nk-s-1);
+}
+
+/* 那句话折走以后，星还在原来的高度（18px 是样式库给这颗星的大小） */
+body.memory-browser-page .nk-page-header__title::before {
+    margin-block: calc((1lh - 18px) / 2);
+}
+
+body.memory-browser-page .nk-page-header__title > span {
+    white-space: nowrap;
+}
+
+body.memory-browser-page .header-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--nk-s-3);
+}
+
+body.memory-browser-page .memory-global-actions {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-1);
+    min-width: 0;
+}
+
+body.memory-browser-page #memory-export-logs-trigger[data-export-state="pending"],
+body.memory-browser-page #memory-export-logs-trigger[data-export-state="success"],
+body.memory-browser-page #memory-export-logs-trigger[data-export-state="error"] {
+    gap: var(--nk-s-2);
+}
+
+body.memory-browser-page .container-content {
+    --memory-page-inline: var(--nk-s-8);
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0;
+    overflow: hidden;
+}
+
+/* ---- 页头下面那一条：她是谁、看哪一面。不带底、不带框，和面板区是同一块玻璃 ---- */
+body.memory-browser-page .memory-bar {
+    position: relative;
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--nk-s-6);
+    min-height: 56px;
+    padding: 0 var(--memory-page-inline);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+/* 她：卡面裁成的小圆像加名字加小箭头，整颗是一颗按钮，点了在它下沿弹出角色列表。
+   这一条放不下时让的是名字（截断，指针移上去滚动着露出来），页签和「记忆管理」不动 */
+body.memory-browser-page .memory-her-id {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    min-width: 112px;
+}
+
+body.memory-browser-page .memory-her-who {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    min-width: 0;
+    max-width: 100%;
+    padding: var(--nk-s-1) var(--nk-s-3) var(--nk-s-1) var(--nk-s-1);
+    border-radius: var(--nk-r-pill);
+    color: var(--nk-ink);
+    transition: background-color var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+body.memory-browser-page .memory-her-who:hover,
+body.memory-browser-page .memory-her-who[aria-expanded="true"] {
+    background: var(--nk-primary-soft);
+}
+
+body.memory-browser-page .memory-her-who:active {
+    transform: scale(var(--nk-press));
+}
+
+/* 小圆像：没有图时是同样大小的一个圆，一颗星居中。图还没问到（pending）和有图的时候星不露出来 */
+body.memory-browser-page .memory-her-face {
+    position: relative;
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    overflow: hidden;
+    border: var(--nk-stroke) solid var(--nk-orb-edge);
+    border-radius: 50%;
+    background: var(--nk-card);
+}
+
+body.memory-browser-page .memory-her-face img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 28%;
+    animation: memory-her-image-in var(--nk-t-slow) var(--nk-ease) backwards;
+}
+
+body.memory-browser-page .memory-her-face-mark {
+    width: 16px;
+    height: 16px;
+    color: var(--nk-ink-3);
+    opacity: .6;
+    transition: opacity var(--nk-t-base) var(--nk-ease);
+}
+
+body.memory-browser-page .memory-her-face:not([data-state="empty"]) .memory-her-face-mark {
+    opacity: 0;
+}
+
+@keyframes memory-her-image-in {
+    from { opacity: 0; }
+}
+
+body.memory-browser-page .memory-her-name {
+    min-width: 0;
+    overflow: hidden;
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 还没选中角色时名字的位置写「角色列表」 */
+body.memory-browser-page .memory-her-name:empty,
+body.memory-browser-page .memory-her-name:not(:empty) + .memory-her-name-empty {
+    display: none;
+}
+
+body.memory-browser-page .memory-her-caret {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--nk-ink-2);
+    transition: rotate var(--nk-t-base) var(--nk-ease);
+}
+
+body.memory-browser-page .memory-her-who[aria-expanded="true"] .memory-her-caret {
+    rotate: 180deg;
+}
+
+/* 四个页签挂样式库的 .nk-tabs：撑满这一条的高度，选中的那条线压在这一条的底线上 */
+body.memory-browser-page .memory-view-tabs {
+    display: flex;
+    flex: none;
+    align-self: stretch;
+    gap: var(--nk-s-1);
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    background: none;
+}
+
+body.memory-browser-page .memory-view-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    height: 56px;
+    padding: 0 var(--nk-s-4);
+    border-radius: 0;
+    background: none;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+    white-space: nowrap;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+body.memory-browser-page .memory-view-tab:hover,
+body.memory-browser-page .memory-view-tab[aria-selected="true"] {
+    background: none;
+    color: var(--nk-ink);
+}
+
+/* 页签上的数字：要处理的事有几件 */
+body.memory-browser-page .memory-view-tab .memory-tab-badge {
+    display: inline-grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-primary-soft);
+    color: var(--nk-primary-ink);
+    font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+    letter-spacing: 0;
+}
+
+/* 「记忆管理」：这一条右端的一颗次按钮，点了在它下方弹出一张小菜单。里面四行就是原来的四颗入口按钮；
+   最下面是留给当前页签的空位（#memory-manage-extra），页签的脚本往里放自己的按钮，样子和上面的行一样 */
+body.memory-browser-page .memory-manage {
+    position: relative;
+    flex: none;
+    margin-inline-start: auto;
+}
+
+body.memory-browser-page .memory-manage-menu {
+    position: absolute;
+    z-index: 275;   /* 在边窗（270）上面、浮动面板的遮罩（280）下面 */
+    top: calc(100% + var(--nk-s-2));
+    /* 比按钮的右边缘再出去一点：正下方那颗主按钮角上的星会探出这一列，菜单要把它整颗盖住，不留一个尖 */
+    inset-inline-end: calc(-1 * var(--nk-s-3));
+    display: flex;
+    flex-direction: column;
+    min-width: 200px;
+    padding: var(--nk-s-2);
+    border: var(--nk-stroke) solid var(--nk-line-strong);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-2);
+    animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+body.memory-browser-page :is(.memory-manage-item, .memory-manage-extra > button) {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    min-height: 40px;
+    padding: 0 var(--nk-s-3);
+    border-radius: var(--nk-r-row);
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    text-align: start;
+    white-space: nowrap;
+    transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease);
+}
+
+body.memory-browser-page :is(.memory-manage-item, .memory-manage-extra > button):hover:not(:disabled) {
+    background: var(--nk-primary-soft);
+}
+
+body.memory-browser-page :is(.memory-manage-item, .memory-manage-extra > button):active:not(:disabled) {
+    background: var(--nk-tonal-hover-bg);
+}
+
+body.memory-browser-page .memory-manage-item[aria-expanded="true"] {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+body.memory-browser-page :is(.memory-manage-item, .memory-manage-extra > button):disabled {
+    cursor: not-allowed;
+    opacity: .45;
+}
+
+/* 空位：空着的时候不占高度、不出分隔线；放了东西才和上面四行隔一条线 */
+body.memory-browser-page .memory-manage-extra {
+    display: flex;
+    flex-direction: column;
+    margin-top: var(--nk-s-2);
+    padding-top: var(--nk-s-2);
+    border-top: 1px solid var(--nk-line);
+}
+
+body.memory-browser-page .memory-manage-extra:not(:has(> *)) {
+    display: none;
+}
+
+/* 没带图标的行：字和上面几行的字对齐 */
+body.memory-browser-page .memory-manage-extra > button:not(:has(> svg)) {
+    padding-inline-start: calc(var(--nk-s-3) * 2 + 18px);
+}
+
+body.memory-browser-page .memory-manage-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    color: var(--nk-primary-ink);
+}
+
+/* 角色列表：贴着名字按钮下沿弹出的浮层（位置由主脚本量了写进两个变量）。两处外壳不占位，只有浮层自己有盒子 */
+body.memory-browser-page #memory-role-library,
+body.memory-browser-page #memory-role-sidebar {
+    display: contents;
+}
+
+body.memory-browser-page #memory-role-panel:not([hidden]) {
+    --memory-role-panel-width: min(320px, calc(100vw - 24px));
+    position: fixed;
+    z-index: 220;
+    top: var(--memory-role-panel-top, 116px);
+    left: min(var(--memory-role-panel-left, 32px), calc(100vw - var(--memory-role-panel-width) - 12px));
+    display: flex;
+    flex-direction: column;
+    width: var(--memory-role-panel-width);
+    max-height: min(420px, calc(100vh - var(--memory-role-panel-top, 116px) - 18px));
+    padding: var(--nk-s-4);
+    overflow: hidden;
+    border: var(--nk-stroke) solid var(--nk-line-strong);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-2);
+    animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+body.memory-browser-page #memory-role-panel .file-list-title {
+    flex: none;
+    margin-bottom: var(--nk-s-3);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+body.memory-browser-page #memory-file-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+body.memory-browser-page #memory-file-list .cat-btn {
+    min-height: 40px;
+    padding: var(--nk-s-2) var(--nk-s-3);
+}
+
+/* ---- 面板区：这一条下面的整块 ---- */
+body.memory-browser-page .main {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+body.memory-browser-page .main > .editor {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+}
+
+body.memory-browser-page .memory-tab-panel {
+    padding-inline: var(--memory-page-inline);
+}
+
+/* 我们的印记：面板自己不留白、不套框、不滚，占满这一条下面的整块；里面的两页各管各的滚动 */
+body.memory-browser-page #memory-panel-imprint {
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+}
+
+/* TA 眼中的你：整块自己滚，滚上去的内容在那一条的底线下面 20 像素里淡出，不硬切在线上。
+   蒙版里的 #000 只表示「不透明」，不是界面上的颜色 */
+body.memory-browser-page #memory-panel-profile {
+    padding-block: var(--nk-s-6) var(--nk-s-10);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
+}
+
+/* 近期对话：顶上两行说明，下面的对话清单自己滚（同样在说明下面淡出），底下是保存那一行 */
+body.memory-browser-page .memory-panel-recent-shell {
+    padding-block: var(--nk-s-5) var(--nk-s-6);
+}
+
+body.memory-browser-page .memory-recent-hints {
+    display: grid;
+    flex: none;
+    gap: 2px;
+}
+
+body.memory-browser-page .memory-recent-hints p {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+body.memory-browser-page #memory-chat-edit {
+    padding-top: var(--nk-s-5);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5), #000 calc(100% - 16px), transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5), #000 calc(100% - 16px), transparent);
+}
+
+body.memory-browser-page #memory-chat-edit.is-scrolled-to-end,
+body.memory-browser-page #memory-chat-edit.is-not-scrollable {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
+}
+
+/* 历史对话：筛选条、清单、页脚是一整块，落在一张卡上（这一页的样子后面再重写） */
+body.memory-browser-page .memory-panel-history-shell {
+    margin: var(--nk-s-5) var(--memory-page-inline) var(--nk-s-6);
+    padding: 0;
+    border-radius: var(--nk-r-card);
+    background: var(--nk-card);
+    box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+}
+
+/* 五个浮动面板共用的遮罩 */
+body.memory-browser-page .memory-aux-panel-backdrop {
+    background: var(--nk-scrim);
+}
+
+/* 边窗（记忆保险箱、角色初始设定）：从「记忆管理」里的行打开，浮在面板区的右侧，不挤动页面。
+   它从那一条的下面起，不盖住「记忆管理」：边窗开着的时候还能再点开菜单，换另一样或把它收起来 */
+body.memory-browser-page .memory-side {
+    position: absolute;
+    z-index: 270;
+    inset: var(--nk-s-3) var(--nk-s-3) var(--nk-s-3) auto;
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+}
+
+body.memory-browser-page .memory-side-panel {
+    display: flex;
+    flex-direction: column;
+    width: min(360px, calc(100vw - 24px));
+    min-height: 0;
+    max-height: 100%;
+    overflow: hidden;
+    border: 1px solid var(--memory-divider);
+    border-radius: var(--memory-radius-panel);
+    background: var(--memory-surface);
+    box-shadow: var(--memory-shadow-float);
+    pointer-events: auto;
+}
+
+body.memory-browser-page .memory-side-header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nk-s-3);
+    padding: 14px var(--nk-s-4);
+    border-bottom: 1px solid var(--memory-divider);
+}
+
+body.memory-browser-page .memory-side-title {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+}
+
+body.memory-browser-page .memory-side-toggle {
+    margin: 0;
+}
+
+body.memory-browser-page .memory-side-body {
+    padding: var(--nk-s-4);
+}
+
+/* ---- 窗口宽不到 1080：那一条折成两行 ----
+ * 第一行她和「记忆管理」（留在右端），第二行四个页签；页边的留白收一档。
+ * 1080 是按字最长的语言量出来的：再窄，一行里放不下她、四个页签和「记忆管理」。 */
+@media (max-width: 1079px) {
+    body.memory-browser-page .container-content {
+        --memory-page-inline: var(--nk-s-6);
+    }
+
+    body.memory-browser-page .memory-bar {
+        padding-top: var(--nk-s-1);
+    }
+
+    body.memory-browser-page .memory-view-tabs {
+        flex: 1 0 100%;
+        order: 3;
+    }
+
+    body.memory-browser-page .memory-view-tab {
+        height: 44px;
+    }
+
+    /* 第一个页签往左探出一格内边距，它的字和上一行小圆像的左边对齐 */
+    body.memory-browser-page .memory-view-tab:first-child {
+        margin-inline-start: calc(var(--nk-s-4) * -1);
+    }
+
+    body.memory-browser-page #memory-panel-profile {
+        padding-block: var(--nk-s-5) var(--nk-s-8);
+    }
+
+    body.memory-browser-page .memory-panel-recent-shell {
+        padding-block: var(--nk-s-3) var(--nk-s-4);
+    }
+
+    body.memory-browser-page .memory-panel-history-shell {
+        margin-block: var(--nk-s-3) var(--nk-s-4);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    body.memory-browser-page .memory-her-who,
+    body.memory-browser-page .memory-her-caret,
+    body.memory-browser-page .memory-her-face-mark,
+    body.memory-browser-page :is(.memory-manage-item, .memory-manage-extra > button) {
+        transition: none;
+    }
+
+    body.memory-browser-page .memory-her-face img,
+    body.memory-browser-page .memory-manage-menu,
+    body.memory-browser-page #memory-role-panel:not([hidden]) {
+        animation: none;
+    }
+
+    body.memory-browser-page .memory-her-who:active {
+        transform: none;
+    }
 }

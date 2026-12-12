@@ -104,7 +104,78 @@ def _assert_tutorial_reset_notice(page: Page, message: str) -> None:
     expect(notice).to_have_count(0)
 
 
+def _settle_animations(locator) -> None:
+    """Entrance animations move the box (``translate``); measure only after they have run out."""
+    locator.evaluate(
+        "element => Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => null)))"
+    )
+
+
+def _library_color(page: Page, name: str) -> str:
+    """Resolved colour of a style-library token (``--nk-*``) in the page's current theme."""
+    return page.evaluate(
+        """
+        name => {
+            const probe = document.createElement('span');
+            probe.style.color = `var(${name})`;
+            document.body.appendChild(probe);
+            const color = getComputedStyle(probe).color;
+            probe.remove();
+            return color;
+        }
+        """,
+        name,
+    )
+
+
+HANDWRITING_FONT_URL = "/static/react/neko-chat/assets/Yozai-Medium.ttf"
+
+
+def _serve_handwriting_font(page: Page) -> None:
+    """Serve her handwriting font from the source tree when the chat build is absent.
+
+    The page borrows the font file that the chat window's build copies into ``static/react``.
+    A checkout without that build (a fresh worktree) has no such file; a test that insists on a
+    clean console would then trip over the missing font instead of over the page.
+    """
+    project_root = Path(__file__).parents[2]
+    built = project_root / "static/react/neko-chat/assets/Yozai-Medium.ttf"
+    source = project_root / "frontend/react-neko-chat/public/assets/Yozai-Medium.ttf"
+
+    def handle(route):
+        if built.exists() or not source.exists():
+            route.continue_()
+        else:
+            route.fulfill(status=200, content_type="font/ttf", path=str(source))
+
+    page.route(f"**{HANDWRITING_FONT_URL}", handle)
+
+
+def _open_role_list(page: Page) -> None:
+    """The role list is folded behind her name at every width: open it before picking a role."""
+    panel = page.locator("#memory-role-panel")
+    if not panel.is_visible():
+        page.locator("#memory-role-panel-trigger").click()
+    expect(panel).to_be_visible()
+
+
+# Guide, insights, export logs and settings sit in the page header. The other four entry buttons are the
+# rows of the small menu behind the "manage" button at the right end of the bar under the header.
+MANAGE_MENU_ENTRIES = frozenset({"vault", "character-card", "visit", "import"})
+
+
+def _open_manage_menu(page: Page) -> None:
+    menu = page.locator("#memory-manage-menu")
+    trigger = page.locator("#memory-manage-trigger")
+    if not menu.is_visible():
+        trigger.click()
+    expect(menu).to_be_visible()
+    expect(trigger).to_have_attribute("aria-expanded", "true")
+
+
 def _open_auxiliary_panel(page: Page, panel_name: str) -> None:
+    if panel_name in MANAGE_MENU_ENTRIES:
+        _open_manage_menu(page)
     trigger = page.locator(f"#memory-{panel_name}-trigger")
     panel = page.locator(f"#memory-{panel_name}-panel")
     expect(trigger).to_be_enabled()
@@ -372,6 +443,7 @@ def seed_memory_file(clean_user_data_dir, running_server):
 
 def _open_side_window(page: Page, view: str) -> None:
     """Open the vault or the character card in the side window."""
+    _open_manage_menu(page)
     trigger = page.locator(f"#memory-{view}-trigger")
     expect(trigger).to_be_enabled()
     trigger.click()
@@ -888,6 +960,7 @@ def test_storage_location_link_waits_for_unsaved_memory_confirmation(
     draft = mock_page.locator("#memory-chat-edit .memo-textarea").first
     draft.fill("unsaved memory draft")
     target = mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘")
+    _open_role_list(mock_page)
     target.click()
 
     confirmation = mock_page.locator("#memory-unsaved-switch-dialog")
@@ -918,9 +991,12 @@ def test_memory_browser_page_load(mock_page: Page, running_server: str, seed_mem
 
     # Navigate to the memory browser page
     mock_page.goto(f"{running_server}/memory_browser")
-    expect(mock_page.locator(".memory-tip-scope")).to_have_text(
+    recent_hints = mock_page.locator("#memory-panel-recent .memory-recent-hints p")
+    expect(recent_hints).to_have_count(2)
+    expect(recent_hints.nth(1)).to_have_text(
         "可浏览与 TA 共同留下的印记，校准长期印象，或编辑近期对话。"
     )
+    expect(mock_page.locator(".memory-tip-scope, .tips-container")).to_have_count(0)
     expect(mock_page.locator("#memory-tab-imprint")).to_have_attribute("aria-selected", "true")
     expect(mock_page.locator("#memory-panel-imprint")).to_be_visible()
 
@@ -1215,6 +1291,7 @@ def test_repetition_insights_runs_only_on_request_and_is_session_scoped(
     expect(mock_page.locator(".memory-insights-card")).to_have_count(2)
     close_button.click()
 
+    _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="备用猫娘").click()
     expect(mock_page.locator("#memory-insights-character")).to_have_text("备用猫娘")
     _open_auxiliary_panel(mock_page, "insights")
@@ -1286,7 +1363,7 @@ def test_repetition_insights_runs_only_on_request_and_is_session_scoped(
 @pytest.mark.frontend
 @pytest.mark.parametrize(
     ("width", "role_panel_initially_open"),
-    [(840, True), (720, False)],
+    [(1280, False), (840, False), (720, False)],
 )
 def test_memory_browser_tutorial_frames_current_surfaces_and_restores_panels(
     mock_page: Page,
@@ -1339,10 +1416,15 @@ def test_memory_browser_tutorial_frames_current_surfaces_and_restores_panels(
                 const verticalBorder = parseFloat(frameStyle.borderTopWidth)
                     + parseFloat(frameStyle.borderBottomWidth);
                 const padding = 8;
+                // The page wears the style library, which sizes every box by its border: the frame's
+                // own border sits inside the padded box instead of being added around it.
+                const borderInside = frameStyle.boxSizing === 'border-box';
+                const extraWidth = borderInside ? 0 : horizontalBorder;
+                const extraHeight = borderInside ? 0 : verticalBorder;
                 return Math.abs(frameRect.left - (targetRect.left - padding)) <= 3
                     && Math.abs(frameRect.top - (targetRect.top - padding)) <= 3
-                    && Math.abs(frameRect.width - (targetRect.width + padding * 2 + horizontalBorder)) <= 4
-                    && Math.abs(frameRect.height - (targetRect.height + padding * 2 + verticalBorder)) <= 4
+                    && Math.abs(frameRect.width - (targetRect.width + padding * 2 + extraWidth)) <= 4
+                    && Math.abs(frameRect.height - (targetRect.height + padding * 2 + extraHeight)) <= 4
                     && popoverRect.left >= 8
                     && popoverRect.top >= 8
                     && popoverRect.right <= window.innerWidth - 8
@@ -1355,10 +1437,9 @@ def test_memory_browser_tutorial_frames_current_surfaces_and_restores_panels(
 
     expect(title).to_have_text("🐱 角色记忆库")
     expect(role_panel).to_be_visible()
-    role_library_target = (
-        "#memory-role-library" if width >= 840 else "#memory-role-panel"
-    )
-    assert_highlight_matches(role_library_target)
+    # The role list is a popup at every width: the tutorial opens it and frames the popup itself.
+    _settle_animations(role_panel)
+    assert_highlight_matches("#memory-role-panel")
 
     mock_page.locator(".driver-next").click()
     expect(title).to_have_text("📝 浏览与校对记忆")
@@ -1490,56 +1571,65 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
     mock_page.set_viewport_size({"width": width, "height": height})
     mock_page.goto(f"{running_server}/memory_browser")
 
-    utility_bar = mock_page.locator(".memory-utility-bar")
-    expect(utility_bar).to_have_count(1)
-    expect(mock_page.locator(".container-header .memory-global-actions")).to_have_count(0)
-    expect(utility_bar.locator(".memory-global-actions")).to_have_count(1)
-    expect(utility_bar.locator("#memory-export-logs-status")).to_have_count(1)
-    expect(mock_page.locator(".tips-container")).to_be_in_viewport()
+    # The tool bar and the standing tip bar are gone. The page wears the standalone-page shell: the four
+    # text entries sit in its header, one bar under it holds her, the four tabs and "manage"; the two
+    # tips are the first lines of the recent tab.
+    expect(mock_page.locator(".memory-utility-bar")).to_have_count(0)
+    expect(mock_page.locator(".tips-container")).to_have_count(0)
+    expect(mock_page.locator("body.nk.nk-standalone-page.memory-browser-page")).to_have_count(1)
+    header = mock_page.locator(".container-header.nk-page-header")
+    expect(header).to_have_count(1)
+    expect(header.locator(".nk-page-header__title")).to_have_text("记忆浏览")
+    expect(header.locator(".memory-global-actions")).to_have_count(1)
+    expect(header.locator(".memory-global-actions #memory-export-logs-status")).to_have_count(1)
+    expect(mock_page.locator("#memory-panel-recent .memory-recent-hints p")).to_have_count(2)
 
     expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("测试猫娘")
 
     result = mock_page.evaluate(
         """
         () => {
-            const bar = document.querySelector('.memory-utility-bar');
+            const header = document.querySelector('.container-header');
             const actions = document.querySelector('.memory-global-actions');
-            const notice = document.querySelector('.tips-container');
-            const tipIcon = notice.querySelector('img');
-            const tipText = notice.querySelector('.tip-text');
-            const barRect = bar.getBoundingClientRect();
+            const title = document.querySelector('.nk-page-header__title');
+            const controls = document.querySelector('.neko-window-controls');
+            const headerRect = header.getBoundingClientRect();
             const actionRect = actions.getBoundingClientRect();
-            const noticeRect = notice.getBoundingClientRect();
-            const tipIconRect = tipIcon.getBoundingClientRect();
-            const tipTextRect = tipText.getBoundingClientRect();
-            const tipTextStyle = getComputedStyle(tipText);
-            const barStyle = getComputedStyle(bar);
-            const actionSizes = Array.from(actions.querySelectorAll('.memory-header-action')).map(button => {
+            const titleRect = title.getBoundingClientRect();
+            const controlsRect = controls.getBoundingClientRect();
+            const buttons = Array.from(actions.querySelectorAll('.memory-header-action'));
+            const sizes = buttons.map(button => {
                 const rect = button.getBoundingClientRect();
                 return [Math.round(rect.width), Math.round(rect.height)];
             });
             return {
-                barHeight: Math.round(barRect.height),
-                barHasCardShape: barStyle.borderTopWidth === '1px'
-                    && barStyle.borderRightWidth === '1px'
-                    && barStyle.borderBottomWidth === '1px'
-                    && barStyle.borderLeftWidth === '1px'
-                    && barStyle.borderRadius === '12px'
-                    && barStyle.boxShadow !== 'none',
-                actionsSingleRow: Math.round(actionRect.height) <= 36,
-                actionsEqualSize: actionSizes.length === 4
-                    && actionSizes.every(size =>
-                        size[0] === actionSizes[0][0] && size[1] === 36
-                    ),
-                actionsInsideBar: actionRect.top >= barRect.top && actionRect.bottom <= barRect.bottom,
-                noticeBelowBar: noticeRect.top >= barRect.bottom,
-                noticeContentsInside: tipIconRect.top >= noticeRect.top
-                    && tipIconRect.bottom <= noticeRect.bottom
-                    && tipTextRect.top >= noticeRect.top
-                    && tipTextRect.bottom <= noticeRect.bottom,
-                noticeSingleLine: tipTextStyle.whiteSpace === 'nowrap'
-                    && tipTextRect.height <= parseFloat(tipTextStyle.lineHeight) + 0.5,
-                noActionOverflow: actions.scrollWidth <= actions.clientWidth,
+                headerOnTop: Math.round(headerRect.top) === 0 && Math.round(headerRect.height) === 58,
+                actionsSingleRow: Math.round(actionRect.height) <= 32,
+                actionsAreFourTextButtons: sizes.length === 4
+                    && sizes.every(size => size[1] === 32)
+                    && buttons.every(button => {
+                        const style = getComputedStyle(button);
+                        return style.backgroundColor === 'rgba(0, 0, 0, 0)'
+                            && style.borderTopColor === 'rgba(0, 0, 0, 0)'
+                            && style.boxShadow === 'none';
+                    }),
+                actionsInsideHeader: actionRect.top >= headerRect.top && actionRect.bottom <= headerRect.bottom,
+                titleClearOfActions: titleRect.right <= actionRect.left,
+                actionsBeforeWindowControls: buttons.every(button => {
+                    const rect = button.getBoundingClientRect();
+                    return rect.left >= titleRect.right && rect.right <= controlsRect.left;
+                }) && controlsRect.right <= window.innerWidth,
+                labelsFit: buttons.every(button => {
+                    const label = button.querySelector('span');
+                    const buttonRect = button.getBoundingClientRect();
+                    const labelRect = label.getBoundingClientRect();
+                    return labelRect.left >= buttonRect.left && labelRect.right <= buttonRect.right;
+                }),
+                noHeaderOverflow: header.scrollWidth <= header.clientWidth,
+                pageOwnsNoGround:
+                    getComputedStyle(document.querySelector('.container')).backgroundColor === 'rgba(0, 0, 0, 0)'
+                    && getComputedStyle(document.querySelector('.container-content')).backgroundColor === 'rgba(0, 0, 0, 0)',
+                floatingScrollbar: document.documentElement.getAttribute('data-nk-scrollbar'),
                 noPageOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
                 pageMinWidth: getComputedStyle(document.documentElement).minWidth,
             };
@@ -1547,103 +1637,160 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
         """
     )
     assert result == {
-        "barHeight": 52,
-        "barHasCardShape": True,
+        "headerOnTop": True,
         "actionsSingleRow": True,
-        "actionsEqualSize": True,
-        "actionsInsideBar": True,
-        "noticeBelowBar": True,
-        "noticeContentsInside": True,
-        "noticeSingleLine": True,
-        "noActionOverflow": True,
+        "actionsAreFourTextButtons": True,
+        "actionsInsideHeader": True,
+        "titleClearOfActions": True,
+        "actionsBeforeWindowControls": True,
+        "labelsFit": True,
+        "noHeaderOverflow": True,
+        "pageOwnsNoGround": True,
+        "floatingScrollbar": "float",
         "noPageOverflow": True,
         "pageMinWidth": "720px",
     }
 
+    # Her name is the button that opens the role list, at every width.
     role_trigger = mock_page.locator("#memory-role-panel-trigger")
     expect(role_trigger).to_be_visible()
-    expect(role_trigger).to_have_text("角色列表 · 测试猫娘")
+    expect(role_trigger).to_have_text("测试猫娘", use_inner_text=True)
     expect(role_trigger).to_have_attribute("aria-label", "角色列表 · 测试猫娘")
     expect(role_trigger).not_to_have_attribute("title", re.compile(r".+"))
-    role_icon = role_trigger.locator(".memory-role-panel-trigger-icon")
-    expect(role_icon).to_be_visible()
-    expect(role_icon).to_have_attribute("viewBox", "0 0 20 20")
-    expect(role_icon).to_have_css("width", "20px")
-    expect(role_icon).to_have_css("color", "rgb(64, 197, 241)")
-    expect(role_icon.locator(".memory-role-panel-trigger-frame")).to_have_count(1)
-    header_action = mock_page.locator(".memory-header-action").first
-    import_action = mock_page.locator("#memory-import-trigger")
-    expect(header_action).to_have_css("color", "rgb(20, 126, 166)")
-    expect(import_action).to_have_css("color", "rgb(20, 126, 166)")
+    expect(role_trigger.locator(".memory-her-caret")).to_be_visible()
+    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute("data-memory-layout", "compact")
+    expect(role_trigger).to_have_attribute("aria-expanded", "false")
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+
+    # Colours come from the style library and follow the theme; none is written into the page.
+    def ink() -> dict:
+        # Colours ease over when the theme flips; wait until both have arrived.
+        return mock_page.wait_for_function(
+            """
+            () => {
+                const token = (host, name) => {
+                    const probe = document.createElement('span');
+                    probe.style.color = `var(${name})`;
+                    host.appendChild(probe);
+                    const color = getComputedStyle(probe).color;
+                    probe.remove();
+                    return color;
+                };
+                const actions = document.querySelector('.memory-global-actions');
+                const column = document.getElementById('memory-bar');
+                const name = document.getElementById('memory-compact-current-role-name');
+                const action = document.getElementById('memory-settings-trigger');
+                const state = {
+                    name: getComputedStyle(name).color,
+                    action: getComputedStyle(action).color,
+                };
+                return state.name === token(column, '--nk-ink') && state.action === token(actions, '--nk-ink-2')
+                    ? state
+                    : null;
+            }
+            """,
+            timeout=5000,
+        ).json_value()
+
+    day = ink()
     mock_page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
-    expect(role_icon).to_have_css("color", "rgb(56, 189, 248)")
-    expect(header_action).to_have_css("color", "rgb(125, 211, 252)")
-    expect(import_action).to_have_css("color", "rgb(125, 211, 252)")
+    night = ink()
     mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
-    expect(role_trigger).to_have_css("width", "36px")
+    assert day["name"] != night["name"] and day["action"] != night["action"]
+    ink()
+
     expect(role_trigger).to_have_css("background-color", "rgba(0, 0, 0, 0)")
-    expect(role_trigger).to_have_css("border-color", "rgba(0, 0, 0, 0)")
     expect(role_trigger).to_have_css("box-shadow", "none")
     role_trigger.hover()
     expect(role_trigger).not_to_have_css("background-color", "rgba(0, 0, 0, 0)")
-    role_tooltip = role_trigger.locator(".memory-role-panel-trigger-label")
-    expect(role_tooltip).to_be_visible()
-    expect(role_tooltip).to_have_css("opacity", "1")
-    expect(role_tooltip).to_have_css("background-color", "rgb(255, 255, 255)")
-    expect(role_tooltip).to_have_css("color", "rgb(92, 111, 126)")
-    tooltip_position = role_tooltip.evaluate(
+    mock_page.mouse.move(width // 2, height - 4)
+
+    # Under the header: her (round face, name, caret) at the left end, the four tabs, "manage" at the
+    # right end. Below 1080 wide the tabs drop to a second row and "manage" stays where it was.
+    bar_on_one_row = width >= 1080
+    bar = mock_page.evaluate(
         """
-        tooltip => {
-            const tooltipRect = tooltip.getBoundingClientRect();
-            const triggerRect = tooltip.parentElement.getBoundingClientRect();
+        () => {
+            const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const header = rect('.container-header');
+            const bar = rect('#memory-bar');
+            const who = rect('#memory-role-panel-trigger');
+            const tabs = rect('#memory-view-tabs');
+            const manage = rect('#memory-manage-trigger');
+            const face = rect('#memory-her-face');
+            const editor = rect('.editor');
+            const folded = tabs.top >= who.bottom - 1;
             return {
-                belowTrigger: tooltipRect.top >= triggerRect.bottom,
-                afterTrigger: tooltipRect.left >= triggerRect.right,
-                alignedLeft: Math.abs(tooltipRect.left - triggerRect.left) <= 1,
-                alignedMiddle: Math.abs(
-                    (tooltipRect.top + tooltipRect.height / 2)
-                    - (triggerRect.top + triggerRect.height / 2)
-                ) <= 1,
+                barBelowHeader: Math.abs(bar.top - header.bottom) <= 1,
+                panelsFillTheRest: Math.abs(editor.top - bar.bottom) <= 1
+                    && Math.abs(window.innerHeight - editor.bottom) <= 1
+                    && Math.round(editor.left) === 0 && Math.round(editor.right) === window.innerWidth,
+                folded,
+                herAtTheStart: Math.round(who.left - bar.left),
+                manageAtTheEnd: Math.round(bar.right - manage.right),
+                manageOnFirstRow: manage.top < who.bottom && manage.bottom > who.top,
+                nothingOverlaps: folded
+                    ? who.right <= manage.left
+                    : who.right <= tabs.left && tabs.right <= manage.left,
+                tabsRestOnBarLine: Math.round(bar.bottom - tabs.bottom),
+                face: [
+                    Math.round(face.width),
+                    Math.round(face.height),
+                    getComputedStyle(document.getElementById('memory-her-face')).borderTopLeftRadius,
+                ],
+                nameFontSize: getComputedStyle(document.getElementById('memory-compact-current-role-name')).fontSize,
+                manageIsSecondary: document.getElementById('memory-manage-trigger').classList.contains('nk-btn--secondary'),
+                tabsInBar: document.getElementById('memory-view-tabs').parentElement.id,
+                leftColumnGone: document.getElementById('memory-her-col') === null
+                    && document.getElementById('memory-page-nav') === null,
+                noBarOverflow: document.getElementById('memory-bar').scrollWidth
+                    <= document.getElementById('memory-bar').clientWidth,
             };
         }
         """
     )
-    assert tooltip_position == {
-        "belowTrigger": False,
-        "afterTrigger": True,
-        "alignedLeft": False,
-        "alignedMiddle": True,
+    assert bar == {
+        "barBelowHeader": True,
+        "panelsFillTheRest": True,
+        "folded": not bar_on_one_row,
+        "herAtTheStart": 32 if bar_on_one_row else 24,
+        "manageAtTheEnd": 32 if bar_on_one_row else 24,
+        "manageOnFirstRow": True,
+        "nothingOverlaps": True,
+        "tabsRestOnBarLine": 1,
+        "face": [36, 36, "50%"],
+        "nameFontSize": "17px",
+        "manageIsSecondary": True,
+        "tabsInBar": "memory-bar",
+        "leftColumnGone": True,
+        "noBarOverflow": True,
     }
-    if width >= 840:
-        expect(role_trigger).to_have_attribute("aria-expanded", "true")
-        expect(role_trigger.locator(".memory-role-panel-trigger-divider")).to_have_css("transform", "none")
-        expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
-    else:
-        expect(role_trigger).to_have_attribute("aria-expanded", "false")
-        expect(role_trigger.locator(".memory-role-panel-trigger-divider")).not_to_have_css("transform", "none")
-        if width <= 767:
-            expect(mock_page.locator(".memory-header-action").first).to_have_css(
-                "white-space",
-                "nowrap",
-            )
+    # Her face comes from one replaceable function; without a card face the round frame shows the
+    # star mark instead of a broken image.
+    face = mock_page.locator("#memory-her-face")
+    expect(face).to_have_attribute("data-state", re.compile(r"^(empty|image)$"), timeout=5000)
+    assert mock_page.evaluate(
+        "typeof window.nekoMemoryHer.image === 'function' && window.nekoMemoryHer.image('x') instanceof Promise"
+    )
+    assert face.locator("img").count() == (1 if face.get_attribute("data-state") == "image" else 0)
 
-        locale_dir = Path(__file__).parents[2] / "static" / "locales"
-        locale_files = sorted(locale_dir.glob("*.json"))
-        compact_labels = {
-            locale_file.name: json.loads(locale_file.read_text(encoding="utf-8"))["memory"]["compactLibraryLabel"]
-            for locale_file in locale_files
-        }
-        assert set(compact_labels) == {
-            "en.json",
-            "es.json",
-            "ja.json",
-            "ko.json",
-            "pt.json",
-            "ru.json",
-            "zh-CN.json",
-            "zh-TW.json",
-        }
-        assert all(label.strip() for label in compact_labels.values())
+    locale_dir = Path(__file__).parents[2] / "static" / "locales"
+    locale_files = sorted(locale_dir.glob("*.json"))
+    compact_labels = {
+        locale_file.name: json.loads(locale_file.read_text(encoding="utf-8"))["memory"]["compactLibraryLabel"]
+        for locale_file in locale_files
+    }
+    assert set(compact_labels) == {
+        "en.json",
+        "es.json",
+        "ja.json",
+        "ko.json",
+        "pt.json",
+        "ru.json",
+        "zh-CN.json",
+        "zh-TW.json",
+    }
+    assert all(label.strip() for label in compact_labels.values())
 
     mock_page.locator("body").click(position={"x": 1, "y": 1})
     mock_page.locator("#memory-guide-trigger").focus()
@@ -1686,31 +1833,102 @@ def test_memory_browser_header_controls_do_not_jump_at_layout_boundary(
         return mock_page.evaluate(
             """
             () => {
-                const bar = document.querySelector('.memory-utility-bar').getBoundingClientRect();
+                const header = document.querySelector('.container-header').getBoundingClientRect();
                 const actions = document.querySelector('.memory-global-actions').getBoundingClientRect();
-                const trigger = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
+                const title = document.querySelector('.nk-page-header__title').getBoundingClientRect();
+                const controls = document.querySelector('.neko-window-controls').getBoundingClientRect();
                 return {
-                    barLeft: bar.left,
-                    barRight: window.innerWidth - bar.right,
-                    actionsRight: bar.right - actions.right,
-                    actionsTop: actions.top - bar.top,
-                    triggerLeft: trigger.left - bar.left,
-                    triggerTop: trigger.top - bar.top,
+                    headerHeight: header.height,
+                    titleLeft: title.left,
+                    titleTop: title.top - header.top,
+                    actionsRight: window.innerWidth - actions.right,
+                    actionsTop: actions.top - header.top,
+                    actionsWidth: actions.width,
+                    controlsRight: window.innerWidth - controls.right,
                 };
             }
             """
         )
 
-    compact_alignment = header_alignment()
+    def body_alignment() -> dict:
+        return mock_page.evaluate(
+            """
+            () => {
+                const rect = selector => document.querySelector(selector).getBoundingClientRect();
+                const bar = rect('#memory-bar');
+                const trigger = rect('#memory-role-panel-trigger');
+                const tabs = rect('#memory-view-tabs');
+                const manage = rect('#memory-manage-trigger');
+                const editor = rect('.editor');
+                return {
+                    barTop: bar.top,
+                    barHeight: bar.height,
+                    triggerLeft: trigger.left,
+                    triggerTop: trigger.top,
+                    tabsLeft: tabs.left,
+                    tabsTop: tabs.top,
+                    manageRight: window.innerWidth - manage.right,
+                    manageTop: manage.top,
+                    editorTop: editor.top,
+                };
+            }
+            """
+        )
+
+    def bar_layout() -> str:
+        return mock_page.evaluate(
+            """
+            () => {
+                const who = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
+                const tabs = document.getElementById('memory-view-tabs').getBoundingClientRect();
+                return tabs.top >= who.bottom - 1 ? 'folded' : 'row';
+            }
+            """
+        )
+
+    # 839 / 840 used to switch between a role popup and a fixed role column. Nothing changes there now.
+    header_before, body_before = header_alignment(), body_alignment()
     mock_page.set_viewport_size({"width": 840, "height": 720})
     expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
         "data-memory-layout",
-        "wide",
+        "compact",
     )
-    wide_alignment = header_alignment()
+    expect(mock_page.locator("#memory-role-panel-trigger")).to_have_attribute("aria-expanded", "false")
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+    header_after, body_after = header_alignment(), body_alignment()
+    for key in header_before:
+        assert abs(header_before[key] - header_after[key]) <= 0.1, key
+    for key in body_before:
+        assert abs(body_before[key] - body_after[key]) <= 0.1, key
+    assert bar_layout() == "folded"
 
-    for key in compact_alignment:
-        assert abs(compact_alignment[key] - wide_alignment[key]) <= 0.1
+    # The one boundary is at 1080 now: the tabs come up beside her, "manage" and the header stay put.
+    mock_page.set_viewport_size({"width": 1079, "height": 720})
+    assert bar_layout() == "folded"
+    narrow_header, narrow_body = header_alignment(), body_alignment()
+    mock_page.set_viewport_size({"width": 1080, "height": 720})
+    mock_page.wait_for_function(
+        """
+        () => {
+            const who = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
+            const tabs = document.getElementById('memory-view-tabs').getBoundingClientRect();
+            return tabs.top < who.bottom - 1;
+        }
+        """
+    )
+    wide_header, wide_body = header_alignment(), body_alignment()
+    for key in narrow_header:
+        assert abs(narrow_header[key] - wide_header[key]) <= 0.1, key
+    assert abs(narrow_body["manageTop"] - wide_body["manageTop"]) <= 8
+    assert wide_body["tabsTop"] < narrow_body["tabsTop"]
+    assert wide_body["barHeight"] < narrow_body["barHeight"]
+    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
+        "data-memory-layout",
+        "compact",
+    )
+    assert mock_page.evaluate(
+        "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+    )
 
 
 @pytest.mark.frontend
@@ -1744,52 +1962,69 @@ def test_memory_browser_header_actions_fit_all_localized_labels_without_clipping
         )
         mock_page.wait_for_function(
             """
-            () => {
-                const panel = document.getElementById('memory-settings-panel');
-                const utilityBar = document.querySelector('.memory-utility-bar');
-                return panel.getBoundingClientRect().top
-                    >= utilityBar.getBoundingClientRect().bottom;
-            }
-            """
+            (expected) => document.querySelector('#memory-guide-trigger span').textContent.trim() === expected
+            """,
+            arg=expected_labels[locale][0],
         )
         geometry_by_locale[locale] = mock_page.evaluate(
             """
             () => {
+                const header = document.querySelector('.container-header');
                 const actions = document.querySelector('.memory-global-actions');
                 const buttons = Array.from(
                     actions.querySelectorAll('.memory-header-action')
                 );
-                const widths = buttons.map(
-                    button => Math.round(button.getBoundingClientRect().width)
-                );
-                const utilityBarRect = document.querySelector(
-                    '.memory-utility-bar'
+                const headerRect = header.getBoundingClientRect();
+                const actionRect = actions.getBoundingClientRect();
+                const titleRect = document.querySelector(
+                    '.nk-page-header__title'
+                ).getBoundingClientRect();
+                const controlsRect = document.querySelector(
+                    '.neko-window-controls'
                 ).getBoundingClientRect();
                 const panelRect = document.getElementById(
                     'memory-settings-panel'
                 ).getBoundingClientRect();
                 return {
                     labels: buttons.map(button => button.textContent.trim()),
-                    equalWidths:
-                        widths.length === 4
-                        && widths.every(width => width === widths[0]),
                     labelsFit: buttons.every(button => {
                         const label = button.querySelector('span');
                         const buttonRect = button.getBoundingClientRect();
                         const labelRect = label.getBoundingClientRect();
                         return labelRect.left >= buttonRect.left
                             && labelRect.right <= buttonRect.right
-                            && label.scrollWidth <= label.clientWidth;
+                            && label.scrollWidth <= label.clientWidth + 1;
                     }),
                     singleRow:
-                        Math.round(actions.getBoundingClientRect().height) === 36,
-                    noActionOverflow:
-                        actions.scrollWidth <= actions.clientWidth,
+                        Math.round(actionRect.height) === 32,
+                    titleClearOfActions: titleRect.right <= actionRect.left,
+                    actionsBeforeWindowControls: buttons.every(button => {
+                        const rect = button.getBoundingClientRect();
+                        return rect.left >= titleRect.right && rect.right <= controlsRect.left;
+                    }) && controlsRect.right <= window.innerWidth,
+                    titleKeepsItsStart: titleRect.width >= 96,
+                    noHeaderOverflow: header.scrollWidth <= header.clientWidth,
                     noPageOverflow:
                         document.documentElement.scrollWidth
                         <= document.documentElement.clientWidth,
-                    panelBelowUtilityBar:
-                        panelRect.top >= utilityBarRect.bottom,
+                    barHolds: (() => {
+                        const bar = document.getElementById('memory-bar');
+                        const barRect = bar.getBoundingClientRect();
+                        const inside = selector => {
+                            const rect = document.querySelector(selector).getBoundingClientRect();
+                            return rect.left >= barRect.left && rect.right <= barRect.right;
+                        };
+                        return bar.scrollWidth <= bar.clientWidth
+                            && inside('#memory-role-panel-trigger')
+                            && inside('#memory-view-tabs')
+                            && inside('#memory-manage-trigger')
+                            && Array.from(document.querySelectorAll('.memory-view-tab')).every(tab => {
+                                const rect = tab.getBoundingClientRect();
+                                return rect.right <= barRect.right && tab.scrollWidth <= tab.clientWidth + 1;
+                            });
+                    })(),
+                    panelBelowHeader:
+                        panelRect.top >= headerRect.bottom,
                     panelInsideViewport:
                         panelRect.bottom <= window.innerHeight - 8,
                 };
@@ -1800,12 +2035,15 @@ def test_memory_browser_header_actions_fit_all_localized_labels_without_clipping
     assert geometry_by_locale == {
         locale: {
             "labels": expected_labels[locale],
-            "equalWidths": True,
             "labelsFit": True,
             "singleRow": True,
-            "noActionOverflow": True,
+            "titleClearOfActions": True,
+            "actionsBeforeWindowControls": True,
+            "titleKeepsItsStart": True,
+            "noHeaderOverflow": True,
             "noPageOverflow": True,
-            "panelBelowUtilityBar": True,
+            "barHolds": True,
+            "panelBelowHeader": True,
             "panelInsideViewport": True,
         }
         for locale in expected_labels
@@ -1829,26 +2067,33 @@ def test_memory_browser_horizontal_insets_do_not_jump_at_density_boundary(
         return mock_page.evaluate(
             """
             () => {
-                const bar = document.querySelector('.memory-utility-bar').getBoundingClientRect();
+                const header = document.querySelector('.container-header').getBoundingClientRect();
                 const actions = document.querySelector('.memory-global-actions').getBoundingClientRect();
                 const action = document.querySelector('.memory-header-action');
-                const trigger = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
-                const notice = document.querySelector('.tips-container').getBoundingClientRect();
-                const tipIcon = document.querySelector('.tips-container img').getBoundingClientRect();
-                const tipStyle = getComputedStyle(document.querySelector('.tip-text'));
                 const actionRect = action.getBoundingClientRect();
-                const actionStyle = getComputedStyle(action);
+                const face = document.getElementById('memory-her-face').getBoundingClientRect();
+                const manage = document.getElementById('memory-manage-trigger').getBoundingClientRect();
+                const trigger = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
+                const name = document.getElementById('memory-compact-current-role-name');
+                const tabs = document.getElementById('memory-view-tabs').getBoundingClientRect();
+                const tab = document.querySelector('.memory-view-tab');
+                const tabRect = tab.getBoundingClientRect();
                 return {
-                    barLeft: bar.left,
-                    barRight: window.innerWidth - bar.right,
-                    actionsRight: bar.right - actions.right,
-                    triggerLeft: trigger.left - bar.left,
-                    noticeHeight: notice.height,
-                    tipIconWidth: tipIcon.width,
-                    tipFontSize: parseFloat(tipStyle.fontSize),
+                    headerHeight: header.height,
+                    actionsRight: window.innerWidth - actions.right,
                     actionWidth: actionRect.width,
                     actionHeight: actionRect.height,
-                    actionFontSize: parseFloat(actionStyle.fontSize),
+                    actionFontSize: parseFloat(getComputedStyle(action).fontSize),
+                    faceLeft: face.left,
+                    faceHeight: face.height,
+                    manageRight: window.innerWidth - manage.right,
+                    triggerLeft: trigger.left,
+                    nameFontSize: parseFloat(getComputedStyle(name).fontSize),
+                    tabsLeft: tabs.left,
+                    tabsRight: window.innerWidth - tabs.right,
+                    tabWidth: tabRect.width,
+                    tabHeight: tabRect.height,
+                    tabFontSize: parseFloat(getComputedStyle(tab).fontSize),
                 };
             }
             """
@@ -1858,7 +2103,7 @@ def test_memory_browser_horizontal_insets_do_not_jump_at_density_boundary(
     mock_page.set_viewport_size({"width": 768, "height": 720})
     wider_alignment = horizontal_insets()
     for key in narrow_alignment:
-        assert abs(narrow_alignment[key] - wider_alignment[key]) <= 0.1
+        assert abs(narrow_alignment[key] - wider_alignment[key]) <= 0.1, key
 
 
 @pytest.mark.frontend
@@ -1890,7 +2135,7 @@ def test_memory_browser_auxiliary_panels_keep_mounted_controls_operable_and_rest
     expect(storage_manage).to_have_css("box-shadow", "none")
     expect(mock_page.locator("#storage-location-open-btn")).to_have_css(
         "color",
-        "rgb(20, 126, 166)",
+        _library_color(mock_page, "--nk-primary-ink"),
     )
 
     settings_geometry = mock_page.evaluate(
@@ -2057,7 +2302,7 @@ def test_memory_browser_auxiliary_panels_keep_mounted_controls_operable_and_rest
     expect(import_tooltip).to_be_hidden()
     expect(mock_page.locator("#external-memory-pick-btn")).to_have_css(
         "color",
-        "rgb(20, 126, 166)",
+        _library_color(mock_page, "--nk-primary-ink"),
     )
     expect(mock_page.locator("#external-memory-target")).to_contain_text("测试猫娘")
     format_cascader = mock_page.locator("#external-memory-format-cascader")
@@ -2088,26 +2333,31 @@ def test_memory_browser_auxiliary_panels_keep_mounted_controls_operable_and_rest
 
     mock_page.keyboard.press("Escape")
     expect(mock_page.locator("#memory-import-panel")).to_be_hidden()
-    expect(import_trigger).to_be_focused()
-    assert import_trigger.evaluate("button => button.matches(':focus-visible')") is True
+    # The import entry is a row of the "manage" menu, and the menu is closed again by now:
+    # focus goes back to the button that opens the menu.
+    manage_trigger = mock_page.locator("#memory-manage-trigger")
+    expect(manage_trigger).to_be_focused()
+    assert manage_trigger.evaluate("button => button.matches(':focus-visible')") is True
     expect(guide_trigger).to_have_attribute("aria-expanded", "false")
 
     _open_auxiliary_panel(mock_page, "import")
     import_panel.locator("[data-memory-panel-close]").click()
     expect(import_panel).to_be_hidden()
-    expect(import_trigger).to_be_focused()
-    pointer_focus = import_trigger.evaluate(
+    expect(manage_trigger).to_be_focused()
+    # A style-library button draws its focus ring only for keyboard focus: closed by pointer, no
+    # ring is drawn (the outline has no style) and no glow is added.
+    pointer_focus = manage_trigger.evaluate(
         """
         button => ({
             focusVisible: button.matches(':focus-visible'),
-            outlineWidth: getComputedStyle(button).outlineWidth,
+            outlineStyle: getComputedStyle(button).outlineStyle,
             boxShadow: getComputedStyle(button).boxShadow,
         })
         """
     )
     assert pointer_focus == {
         "focusVisible": False,
-        "outlineWidth": "0px",
+        "outlineStyle": "none",
         "boxShadow": "none",
     }
 
@@ -2145,7 +2395,7 @@ def test_memory_browser_guide_panel_skips_hidden_options_when_trapping_tab(
     close_button = panel.locator("[data-memory-panel-close]")
     tutorial_trigger = panel.locator("#tutorial-reset-cascader > .tutorial-cascader-trigger")
     reset_button = panel.locator("#tutorial-reset-btn")
-    expect(tutorial_trigger).to_have_css("color", "rgb(20, 126, 166)")
+    expect(tutorial_trigger).to_have_css("color", _library_color(mock_page, "--nk-primary-ink"))
     geometry = panel.evaluate(
         """
         panel => {
@@ -2188,15 +2438,18 @@ def test_memory_browser_guide_panel_skips_hidden_options_when_trapping_tab(
 
     tutorial_trigger.click()
     tutorial_option = panel.locator("[data-tutorial-page='memory_browser']")
-    expect(tutorial_option).to_have_css("color", "rgb(20, 126, 166)")
+    day_accent = _library_color(mock_page, "--nk-primary-ink")
+    expect(tutorial_option).to_have_css("color", day_accent)
     mock_page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
-    expect(tutorial_trigger).to_have_css("color", "rgb(125, 211, 252)")
-    expect(tutorial_option).to_have_css("color", "rgb(125, 211, 252)")
+    night_accent = _library_color(mock_page, "--nk-primary-ink")
+    assert night_accent != day_accent
+    expect(tutorial_trigger).to_have_css("color", night_accent)
+    expect(tutorial_option).to_have_css("color", night_accent)
     expect(tutorial_trigger).to_have_css("box-shadow", "none")
     mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
     tutorial_option.click()
     expect(reset_button).to_be_enabled()
-    expect(reset_button).to_have_css("color", "rgb(20, 126, 166)")
+    expect(reset_button).to_have_css("color", _library_color(mock_page, "--nk-primary-ink"))
 
 
 @pytest.mark.frontend
@@ -2234,16 +2487,23 @@ def test_memory_browser_wide_workspace_keeps_roles_and_save_actions_in_view(
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
 
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
+    # Her, the tabs and "manage" share one row under the header; the role list stays folded behind her name.
+    _assert_memory_layout(mock_page, bar="row")
     role_trigger = mock_page.locator("#memory-role-panel-trigger")
     expect(role_trigger).to_be_visible()
-    expect(role_trigger).to_have_attribute("aria-expanded", "true")
-    expect(role_trigger).to_have_text("角色列表 · 测试猫娘")
+    expect(role_trigger).to_have_attribute("aria-expanded", "false")
+    expect(role_trigger).to_have_text("测试猫娘", use_inner_text=True)
     expect(mock_page.locator("#memory-file-list button.cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    expect(mock_page.locator(".tips-container")).to_be_in_viewport()
+    expect(mock_page.locator("#memory-her-face")).to_be_in_viewport()
+    expect(mock_page.locator("#memory-manage-trigger")).to_be_in_viewport()
+    # The two standing tips are the first lines of this tab now.
+    hints = mock_page.locator("#memory-panel-recent .memory-recent-hints p")
+    expect(hints).to_have_count(2)
+    expect(hints.first).to_be_in_viewport()
+    expect(hints.last).to_be_in_viewport()
     expect(mock_page.locator("#save-row")).to_be_in_viewport()
     result = _run_and_observe_row_exit(mock_page, "#clear-memory-btn", 1)
     assert result["elapsed"] <= 320
@@ -2268,54 +2528,86 @@ def test_memory_browser_wide_role_button_toggles_the_full_sidebar(
 
     trigger = mock_page.locator("#memory-role-panel-trigger")
     sidebar = mock_page.locator("#memory-role-sidebar")
-    expect(sidebar).to_be_visible(timeout=10000)
+    panel = mock_page.locator("#memory-role-panel")
+    expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
+        1,
+        timeout=10000,
+    )
     expect(trigger).to_be_visible()
-    expect(trigger).to_have_attribute("aria-expanded", "true")
-    expect(trigger.locator(".memory-role-panel-trigger-divider")).to_have_css("transform", "none")
-
-    trigger.click()
     expect(trigger).to_have_attribute("aria-expanded", "false")
     expect(sidebar).to_be_hidden()
-    expect(trigger.locator(".memory-role-panel-trigger-divider")).not_to_have_css("transform", "none")
-    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
+
+    def workspace() -> dict:
+        return mock_page.evaluate(
+            """
+            () => {
+                const bar = document.getElementById('memory-bar').getBoundingClientRect();
+                const editor = document.querySelector('.editor').getBoundingClientRect();
+                return {
+                    barHeight: bar.height,
+                    editorTop: editor.top,
+                    editorLeft: editor.left,
+                    editorWidth: editor.width,
+                    noPageOverflow:
+                        document.documentElement.scrollWidth
+                        <= document.documentElement.clientWidth,
+                };
+            }
+            """
+        )
+
+    closed_workspace = workspace()
+
+    # Wide windows used to fold a whole role column away. Now the list is a popup under her name:
+    # it floats over the page and the workspace does not move.
+    trigger.click()
+    expect(trigger).to_have_attribute("aria-expanded", "true")
+    expect(sidebar).to_be_visible()
+    expect(panel).to_be_visible()
+    expect(mock_page.locator("body.memory-browser-page")).not_to_have_attribute(
         "data-memory-sidebar",
-        "collapsed",
+        re.compile(r".*"),
     )
-    collapsed_geometry = mock_page.evaluate(
+    assert workspace() == closed_workspace
+    _settle_animations(panel)
+    popup = mock_page.evaluate(
         """
         () => {
-            const main = document.querySelector('.main').getBoundingClientRect();
-            const editor = document.querySelector('.editor').getBoundingClientRect();
+            const panel = document.getElementById('memory-role-panel').getBoundingClientRect();
+            const trigger = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
             return {
-                editorUsesFullRow: Math.abs(editor.left - main.left) <= 1
-                    && Math.abs(editor.right - main.right) <= 1,
-                noPageOverflow:
-                    document.documentElement.scrollWidth
-                    <= document.documentElement.clientWidth,
+                floats: getComputedStyle(document.getElementById('memory-role-panel')).position === 'fixed',
+                belowName: panel.top >= trigger.bottom && panel.top - trigger.bottom <= 9,
+                alignedWithName: Math.abs(panel.left - trigger.left) <= 1,
+                insideViewport: panel.right <= window.innerWidth - 12 && panel.bottom <= window.innerHeight - 12,
             };
         }
         """
     )
-    assert collapsed_geometry == {
-        "editorUsesFullRow": True,
-        "noPageOverflow": True,
+    assert popup == {
+        "floats": True,
+        "belowName": True,
+        "alignedWithName": True,
+        "insideViewport": True,
     }
 
     trigger.click()
-    expect(trigger).to_have_attribute("aria-expanded", "true")
+    expect(trigger).to_have_attribute("aria-expanded", "false")
+    expect(sidebar).to_be_hidden()
+    assert workspace() == closed_workspace
+
+    trigger.click()
     expect(sidebar).to_be_visible()
-    expect(trigger.locator(".memory-role-panel-trigger-divider")).to_have_css("transform", "none")
-    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
-        "data-memory-sidebar",
-        "expanded",
-    )
-    mock_page.locator(".tips-container").click()
-    expect(trigger).to_have_attribute("aria-expanded", "true")
-    expect(sidebar).to_be_visible()
+    mock_page.locator(".nk-page-header__title").click()
+    expect(trigger).to_have_attribute("aria-expanded", "false")
+    expect(sidebar).to_be_hidden()
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize(("width", "height"), [(720, 560), (768, 600), (839, 600)])
+@pytest.mark.parametrize(
+    ("width", "height"),
+    [(720, 560), (768, 600), (839, 600), (1280, 720)],
+)
 def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
     mock_page: Page,
     running_server: str,
@@ -2331,7 +2623,7 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
     selected_role = mock_page.locator("#memory-file-list button.cat-btn[aria-current='true']")
     expect(selected_role).to_have_count(1, timeout=10000)
     expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
-    expect(mock_page.locator(".tips-container")).to_be_in_viewport()
+    expect(mock_page.locator("#memory-panel-recent .memory-recent-hints p").first).to_be_in_viewport()
     expect(mock_page.locator("#memory-compact-current-role-name")).not_to_be_empty()
     expect(mock_page.locator("#save-row")).to_be_in_viewport()
 
@@ -2346,13 +2638,14 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
     expect(panel).to_be_visible()
     expect(trigger).to_have_attribute("aria-expanded", "true")
     expect(panel).to_have_css("transform", "none")
+    _settle_animations(panel)
     geometry = mock_page.evaluate(
         """
         () => {
             const panel = document.getElementById('memory-role-panel');
-            const utilityBar = document.querySelector('.memory-utility-bar');
+            const trigger = document.getElementById('memory-role-panel-trigger');
             const panelRect = panel.getBoundingClientRect();
-            const utilityBarRect = utilityBar.getBoundingClientRect();
+            const triggerRect = trigger.getBoundingClientRect();
             const isHit = (element) => {
                 const rect = element.getBoundingClientRect();
                 const hit = document.elementFromPoint(
@@ -2362,23 +2655,32 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
                 return element.contains(hit);
             };
             return {
-                panelBelowUtilityBar: panelRect.top >= utilityBarRect.bottom,
-                panelUsesLeftDrawerWidth:
-                    Math.abs(panelRect.left - 10) <= 1 && panelRect.width <= 321,
-                triggerHit: isHit(document.getElementById('memory-role-panel-trigger')),
+                panelBelowName: panelRect.top >= triggerRect.bottom,
+                panelStartsAtName:
+                    Math.abs(panelRect.left - triggerRect.left) <= 1 && panelRect.width <= 321,
+                panelInsideViewport:
+                    panelRect.right <= window.innerWidth && panelRect.bottom <= window.innerHeight - 12,
+                triggerHit: isHit(trigger),
                 guideHit: isHit(document.getElementById('memory-guide-trigger')),
-                exportHit: isHit(document.getElementById('memory-export-logs-trigger')),
+                // No desktop host in this test, so the export entry is disabled and takes no hits:
+                // check by geometry that the popup leaves it uncovered.
+                exportClear: (() => {
+                    const rect = document.getElementById('memory-export-logs-trigger').getBoundingClientRect();
+                    return rect.bottom <= panelRect.top || rect.left >= panelRect.right
+                        || rect.right <= panelRect.left || rect.top >= panelRect.bottom;
+                })(),
                 settingsHit: isHit(document.getElementById('memory-settings-trigger')),
             };
         }
         """
     )
     assert geometry == {
-        "panelBelowUtilityBar": True,
-        "panelUsesLeftDrawerWidth": True,
+        "panelBelowName": True,
+        "panelStartsAtName": True,
+        "panelInsideViewport": True,
         "triggerHit": True,
         "guideHit": True,
-        "exportHit": True,
+        "exportClear": True,
         "settingsHit": True,
     }
 
@@ -2436,63 +2738,116 @@ def test_memory_browser_compact_role_panel_stays_inside_low_viewport(
     panel = mock_page.locator("#memory-role-panel")
     trigger.click()
     expect(panel).to_be_visible()
+    _settle_animations(panel)
 
     geometry = mock_page.evaluate(
         """
         () => {
             const panelRect = document.getElementById('memory-role-panel').getBoundingClientRect();
-            const utilityBarRect = document.querySelector('.memory-utility-bar').getBoundingClientRect();
+            const triggerRect = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
+            const list = document.getElementById('memory-file-list');
             return {
-                panelBelowUtilityBar: panelRect.top >= utilityBarRect.bottom,
+                panelBelowName: panelRect.top >= triggerRect.bottom,
                 panelWithinViewport: panelRect.bottom <= window.innerHeight - 12,
+                listScrollsInside: list.scrollHeight > list.clientHeight,
             };
         }
         """
     )
-    assert geometry == {"panelBelowUtilityBar": True, "panelWithinViewport": True}
+    assert geometry == {
+        "panelBelowName": True,
+        "panelWithinViewport": True,
+        "listScrollsInside": True,
+    }
 
 
 @pytest.mark.frontend
 @pytest.mark.parametrize(
-    ("width", "layout"),
-    [(839, "compact"), (840, "wide")],
+    ("width", "height", "bar"),
+    [
+        (720, 560, "folded"),
+        (839, 600, "folded"),
+        (840, 600, "folded"),
+        (1079, 720, "folded"),
+        (1080, 720, "row"),
+        (1240, 560, "row"),
+    ],
 )
 def test_memory_browser_role_layout_uses_exact_two_state_boundary(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
     width: int,
-    layout: str,
+    height: int,
+    bar: str,
 ):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.set_viewport_size({"width": width, "height": 600})
+    mock_page.set_viewport_size({"width": width, "height": height})
 
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout=layout)
+    _assert_memory_layout(mock_page, bar=bar)
 
 
-def _assert_memory_layout(page: Page, layout: str) -> None:
-    assert layout in {"wide", "compact"}
+def _assert_memory_layout(page: Page, bar: str) -> None:
+    """The role list is a popup at every width; ``bar`` says how the bar under the header sits.
+
+    ``row``: her, the four tabs and "manage" on one row (window at least 1080 wide). ``folded``: her
+    and "manage" on the first row, the tabs on a second one.
+    """
+    assert bar in {"row", "folded"}
     expect(page.locator("body.memory-browser-page")).to_have_attribute(
         "data-memory-layout",
-        layout,
+        "compact",
     )
-    if layout == "compact":
-        expect(page.locator("#memory-role-panel-trigger")).to_be_visible()
-        expect(page.locator("#memory-role-sidebar")).to_be_hidden()
-        expected_expanded = "false"
-    else:
-        expect(page.locator("#memory-role-panel-trigger")).to_be_visible()
-        expect(page.locator("#memory-role-sidebar")).to_be_visible()
-        expect(page.locator(
-            "#memory-file-list .cat-btn[aria-current='true'] .memory-role-name"
-        )).to_be_visible()
-        expected_expanded = "true"
-    assert page.locator("#memory-role-panel-trigger").get_attribute("aria-expanded") == expected_expanded
+    expect(page.locator("#memory-role-panel-trigger")).to_be_visible()
+    assert page.locator("#memory-role-panel-trigger").get_attribute("aria-expanded") == "false"
+    expect(page.locator("#memory-role-panel")).to_be_hidden()
+    page.wait_for_function(
+        """
+        (bar) => {
+            const who = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
+            const tabs = document.getElementById('memory-view-tabs').getBoundingClientRect();
+            return (tabs.top >= who.bottom - 1) === (bar === 'folded');
+        }
+        """,
+        arg=bar,
+    )
+    geometry = page.evaluate(
+        """
+        () => {
+            const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const bar = rect('#memory-bar');
+            const who = rect('#memory-role-panel-trigger');
+            const tabs = rect('#memory-view-tabs');
+            const manage = rect('#memory-manage-trigger');
+            const editor = rect('.editor');
+            const folded = tabs.top >= who.bottom - 1;
+            return {
+                manageOnFirstRow: manage.top < who.bottom && manage.bottom > who.top,
+                manageAtTheEnd: bar.right - manage.right <= 32 && manage.right <= bar.right,
+                nothingOverlaps: folded
+                    ? who.right <= manage.left
+                    : who.right <= tabs.left && tabs.right <= manage.left,
+                barInsideViewport: bar.left >= 0 && bar.right <= window.innerWidth,
+                panelsBelowBar: Math.abs(editor.top - bar.bottom) <= 1
+                    && Math.abs(window.innerHeight - editor.bottom) <= 1,
+                leftColumnGone: document.getElementById('memory-her-col') === null,
+            };
+        }
+        """
+    )
+    assert geometry == {
+        "manageOnFirstRow": True,
+        "manageAtTheEnd": True,
+        "nothingOverlaps": True,
+        "barInsideViewport": True,
+        "panelsBelowBar": True,
+        "leftColumnGone": True,
+    }
     assert page.evaluate(
         "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
     )
@@ -2520,14 +2875,14 @@ def test_memory_browser_responsive_breakpoint_does_not_use_view_transition(
         })();
         """
     )
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    mock_page.set_viewport_size({"width": 1080, "height": 720})
 
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
     mock_page.evaluate(
         """
         () => {
@@ -2538,22 +2893,21 @@ def test_memory_browser_responsive_breakpoint_does_not_use_view_transition(
             });
             window.__memoryResponsiveClassObserver.observe(body, {
                 attributes: true,
-                attributeFilter: ['class'],
+                attributeFilter: ['class', 'data-memory-layout', 'data-memory-sidebar'],
             });
         }
         """
     )
 
-    mock_page.set_viewport_size({"width": 839, "height": 600})
+    mock_page.set_viewport_size({"width": 1079, "height": 720})
 
-    _assert_memory_layout(mock_page, layout="compact")
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    _assert_memory_layout(mock_page, bar="folded")
+    mock_page.set_viewport_size({"width": 1080, "height": 720})
 
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
     assert mock_page.evaluate("window.__memoryLayoutTransitionCalls") == 0
-    expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-layout-transitioning\b")
-    )
+    # Crossing the boundary is plain CSS: the script neither stages a transition on <body>
+    # nor rewrites the layout attributes.
     snapshots = mock_page.evaluate(
         """
         () => {
@@ -2562,11 +2916,9 @@ def test_memory_browser_responsive_breakpoint_does_not_use_view_transition(
         }
         """
     )
-    assert any("is-memory-responsive-collapsing" in value for value in snapshots)
-    assert any("is-memory-responsive-wide-start" in value for value in snapshots)
-    assert any("is-memory-responsive-expanding" in value for value in snapshots)
+    assert not any("is-memory-" in value for value in snapshots), snapshots
     expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-responsive-transitioning\b")
+        re.compile(r"\bis-memory-(?:layout|responsive|manual-sidebar)-")
     )
 
 
@@ -2592,23 +2944,38 @@ def test_memory_browser_responsive_transition_reverses_without_snapshot_restart(
         })();
         """
     )
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    mock_page.set_viewport_size({"width": 1080, "height": 720})
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
 
-    mock_page.set_viewport_size({"width": 839, "height": 600})
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-responsive-collapsing\b")
+    # Back and forth across the boundary without waiting in between, with the role popup open.
+    mock_page.locator("#memory-role-panel-trigger").click()
+    expect(mock_page.locator("#memory-role-panel")).to_be_visible()
+    for width in (1079, 1080, 1079, 1080):
+        mock_page.set_viewport_size({"width": width, "height": 720})
+    mock_page.wait_for_function(
+        """
+        () => {
+            const panel = document.getElementById('memory-role-panel').getBoundingClientRect();
+            const trigger = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
+            const tabs = document.getElementById('memory-view-tabs').getBoundingClientRect();
+            return tabs.top < trigger.bottom - 1
+                && document.getElementById('memory-role-panel').getAnimations().length === 0
+                && Math.abs(panel.left - trigger.left) <= 1
+                && panel.top >= trigger.bottom && panel.top - trigger.bottom <= 9;
+        }
+        """
     )
-    mock_page.set_viewport_size({"width": 840, "height": 600})
-
-    _assert_memory_layout(mock_page, layout="wide")
+    # The popup followed her name to its new place and is still the one open thing.
+    expect(mock_page.locator("#memory-role-panel-trigger")).to_have_attribute("aria-expanded", "true")
+    mock_page.keyboard.press("Escape")
+    _assert_memory_layout(mock_page, bar="row")
     expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-responsive-transitioning\b")
+        re.compile(r"\bis-memory-(?:layout|responsive|manual-sidebar)-")
     )
     assert mock_page.evaluate("window.__memoryLayoutTransitionCalls") == 0
 
@@ -2635,14 +3002,14 @@ def test_memory_browser_manual_wide_sidebar_toggle_uses_live_layout_transition(
         })();
         """
     )
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
 
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
     mock_page.evaluate(
         """
         () => {
@@ -2660,57 +3027,37 @@ def test_memory_browser_manual_wide_sidebar_toggle_uses_live_layout_transition(
     )
 
     trigger = mock_page.locator("#memory-role-panel-trigger")
-    expect(trigger).to_contain_text("角色列表")
+    expect(trigger).to_have_attribute("aria-label", "角色列表 · 测试猫娘")
     expect(trigger).to_contain_text("测试猫娘")
-    collapse_start = mock_page.evaluate(
+    # Opening is settled in the same task as the click: there is no staged collapse any more.
+    open_start = mock_page.evaluate(
         """
         () => {
             const trigger = document.getElementById('memory-role-panel-trigger');
             trigger.click();
             return {
                 ariaExpanded: trigger.getAttribute('aria-expanded'),
-                sidebarState: document.body.dataset.memorySidebar,
-                isCollapsing: document.body.classList.contains(
-                    'is-memory-manual-sidebar-collapsing'
-                ),
+                panelHidden: document.getElementById('memory-role-panel').hidden,
+                sidebarState: document.body.dataset.memorySidebar || null,
+                staged: /\\bis-memory-(?:manual-sidebar|responsive)-/.test(document.body.className),
+                marksOpen: document.body.classList.contains('memory-role-panel-open'),
             };
         }
         """
     )
-    assert collapse_start == {
-        "ariaExpanded": "false",
-        "sidebarState": "expanded",
-        "isCollapsing": True,
+    assert open_start == {
+        "ariaExpanded": "true",
+        "panelHidden": False,
+        "sidebarState": None,
+        "staged": False,
+        "marksOpen": True,
     }
-
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-collapsing\b")
-    )
-    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
-        "data-memory-sidebar",
-        "expanded",
-    )
-    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
-        "data-memory-sidebar",
-        "collapsed",
-    )
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
-    expect(trigger).to_have_attribute("aria-expanded", "false")
-    expect(trigger).to_contain_text("角色列表")
-    expect(trigger).to_contain_text("测试猫娘")
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
 
     trigger.click()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
-        "data-memory-sidebar",
-        "expanded",
-    )
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
-    expect(trigger).to_have_attribute("aria-expanded", "true")
-    expect(trigger).to_contain_text("角色列表")
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+    expect(trigger).to_have_attribute("aria-expanded", "false")
     expect(trigger).to_contain_text("测试猫娘")
-    expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
-    )
     snapshots = mock_page.evaluate(
         """
         () => {
@@ -2719,9 +3066,9 @@ def test_memory_browser_manual_wide_sidebar_toggle_uses_live_layout_transition(
         }
         """
     )
-    assert any("is-memory-manual-sidebar-collapsing" in value for value in snapshots)
-    assert any("is-memory-manual-sidebar-wide-start" in value for value in snapshots)
-    assert any("is-memory-manual-sidebar-expanding" in value for value in snapshots)
+    assert any("memory-role-panel-open" in value for value in snapshots)
+    assert not any("is-memory-manual-sidebar-" in value for value in snapshots), snapshots
+    assert not any("is-memory-responsive-" in value for value in snapshots), snapshots
     assert mock_page.evaluate("window.__memoryLayoutTransitionCalls") == 0
 
 
@@ -2742,169 +3089,67 @@ def test_memory_browser_wide_collapsed_sidebar_has_hover_preview_without_reflow(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="folded")
 
     trigger = mock_page.locator("#memory-role-panel-trigger")
-    hover_target = mock_page.locator("#memory-role-hover-target")
     sidebar = mock_page.locator("#memory-role-sidebar")
     editor = mock_page.locator(".editor")
-    main = mock_page.locator(".main")
-    utility_bar = mock_page.locator(".memory-utility-bar")
+    body = mock_page.locator("body.memory-browser-page")
+
+    # The left-edge hover preview is retired together with the fixed role column: there is no
+    # invisible strip to hit, and no pointer path along the left edge opens the list.
+    expect(mock_page.locator("#memory-role-hover-target")).to_have_count(0)
+    expect(mock_page.locator(".left-column")).to_have_count(0)
+    editor_box = editor.bounding_box()
+    assert editor_box is not None
 
     mock_page.evaluate(
         """
         () => {
-            const target = document.getElementById('memory-role-hover-target');
-            const original = target.getBoundingClientRect.bind(target);
-            window.__memoryHoverRectReads = 0;
-            target.getBoundingClientRect = () => {
-                window.__memoryHoverRectReads += 1;
-                return original();
-            };
-            const event = new MouseEvent('mousemove', {
-                bubbles: true,
-                clientX: 80,
-                clientY: 200,
-            });
-            Object.defineProperty(event, 'movementX', { value: 100 });
-            document.dispatchEvent(event);
+            const move = new MouseEvent('mousemove', { bubbles: true, clientX: 80, clientY: 200 });
+            Object.defineProperty(move, 'movementX', { value: 100 });
+            document.dispatchEvent(move);
+            document.dispatchEvent(new MouseEvent('mouseleave', { clientX: 0, clientY: 300, relatedTarget: null }));
+            document.dispatchEvent(new MouseEvent('mouseenter', { clientX: 0, clientY: 300 }));
         }
         """
     )
-    assert mock_page.evaluate("window.__memoryHoverRectReads") == 0
-
-    trigger.click()
+    mock_page.mouse.move(2, 300)
+    mock_page.mouse.move(40, 300)
+    mock_page.wait_for_timeout(200)
     expect(sidebar).to_be_hidden()
-    expect(hover_target).to_be_visible()
-    collapsed_editor_box = editor.bounding_box()
-    collapsed_hover_box = hover_target.bounding_box()
-    assert collapsed_editor_box is not None
-    assert collapsed_hover_box is not None
-
-    mock_page.evaluate(
-        """
-        y => document.dispatchEvent(new MouseEvent('mouseleave', {
-            clientX: 0,
-            clientY: y,
-            relatedTarget: null,
-        }))
-        """,
-        collapsed_hover_box["y"] - 8,
-    )
-    expect(sidebar).to_be_hidden()
-
-    mock_page.evaluate(
-        """
-        y => document.dispatchEvent(new MouseEvent('mouseleave', {
-            clientX: 0,
-            clientY: y,
-            relatedTarget: null,
-        }))
-        """,
-        collapsed_hover_box["y"] + 100,
-    )
-    expect(sidebar).to_be_visible()
-    editor.evaluate(
-        "element => element.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: null }))"
-    )
-    expect(sidebar).to_be_hidden(timeout=1000)
-
-    mock_page.evaluate("window.__memoryHoverRectReads = 0")
-    mock_page.evaluate(
-        """
-        ({ x, y }) => {
-            const event = new MouseEvent('mousemove', {
-                bubbles: true,
-                clientX: x,
-                clientY: y,
-            });
-            Object.defineProperty(event, 'movementX', { value: x + 20 });
-            document.dispatchEvent(event);
-        }
-        """,
-        {
-            "x": collapsed_hover_box["x"] + 80,
-            "y": collapsed_hover_box["y"] + 100,
-        },
-    )
-    expect(sidebar).to_be_visible()
-    assert mock_page.evaluate("window.__memoryHoverRectReads") == 1
-    editor.evaluate(
-        "element => element.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: null }))"
-    )
-    expect(sidebar).to_be_hidden(timeout=1000)
-
-    mock_page.mouse.move(collapsed_hover_box["x"] + 4, collapsed_hover_box["y"] + 100)
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-role-hover-preview-open\b")
-    )
-    expect(sidebar).to_be_visible()
     expect(trigger).to_have_attribute("aria-expanded", "false")
-    mock_page.wait_for_timeout(180)
-    main_box = main.bounding_box()
-    preview_box = mock_page.locator(".left-column").bounding_box()
-    hover_box = hover_target.bounding_box()
+    expect(body).not_to_have_class(re.compile(r"\bis-memory-role-hover-preview-open\b"))
+
+    # The list opens from her name only, floats over the page and leaves the editor where it was.
+    trigger.click()
+    expect(sidebar).to_be_visible()
+    expect(trigger).to_have_attribute("aria-expanded", "true")
+    open_editor_box = editor.bounding_box()
+    assert open_editor_box is not None
+    assert open_editor_box["x"] == pytest.approx(editor_box["x"], abs=0.5)
+    assert open_editor_box["width"] == pytest.approx(editor_box["width"], abs=0.5)
     role_list_box = mock_page.locator("#memory-file-list").bounding_box()
     selected_role_box = mock_page.locator(
         "#memory-file-list .cat-btn[aria-current='true']"
     ).bounding_box()
-    assert main_box is not None
-    assert preview_box is not None
-    assert hover_box is not None
     assert role_list_box is not None
     assert selected_role_box is not None
-    assert preview_box["x"] == pytest.approx(main_box["x"], abs=0.5)
-    assert preview_box["y"] == pytest.approx(main_box["y"], abs=0.5)
-    assert preview_box["height"] == pytest.approx(main_box["height"], abs=0.5)
-    assert hover_box["y"] == pytest.approx(main_box["y"], abs=0.5)
-    assert hover_box["height"] == pytest.approx(main_box["height"], abs=0.5)
     assert selected_role_box["y"] >= role_list_box["y"] - 0.5
-    preview_editor_box = editor.bounding_box()
-    assert preview_editor_box is not None
-    assert preview_editor_box["x"] == pytest.approx(collapsed_editor_box["x"], abs=0.5)
-    assert preview_editor_box["width"] == pytest.approx(collapsed_editor_box["width"], abs=0.5)
 
-    mock_page.locator(".left-column").hover()
-    mock_page.wait_for_timeout(150)
+    # Hovering does not close it either: only a click outside, Escape or her name do.
+    editor.hover()
+    mock_page.wait_for_timeout(200)
     expect(sidebar).to_be_visible()
-
-    mock_page.locator(".left-column").evaluate(
-        "element => element.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: null }))"
-    )
-    mock_page.wait_for_timeout(180)
-    expect(sidebar).to_be_visible()
-
     mock_page.evaluate("window.dispatchEvent(new Event('blur'))")
     mock_page.wait_for_timeout(180)
     expect(sidebar).to_be_visible()
-
-    utility_bar.evaluate(
-        "element => element.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: null }))"
-    )
-    mock_page.wait_for_timeout(180)
-    expect(sidebar).to_be_visible()
-
-    editor.evaluate(
-        "element => element.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: null }))"
-    )
-    expect(sidebar).to_be_hidden(timeout=1000)
-
-    mock_page.mouse.move(collapsed_hover_box["x"] + 4, collapsed_hover_box["y"] + 100)
-    expect(sidebar).to_be_visible()
-    trigger.click()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
-        "data-memory-sidebar",
-        "expanded",
-    )
-    expect(sidebar).to_be_visible()
-    expect(trigger).to_have_attribute("aria-expanded", "true")
-    expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-role-hover-preview-open\b")
-    )
+    mock_page.keyboard.press("Escape")
+    expect(sidebar).to_be_hidden()
+    expect(trigger).to_be_focused()
 
     mock_page.set_viewport_size({"width": 839, "height": 700})
-    _assert_memory_layout(mock_page, layout="compact")
-    expect(hover_target).to_be_hidden()
+    _assert_memory_layout(mock_page, bar="folded")
 
 
 @pytest.mark.frontend
@@ -2924,22 +3169,24 @@ def test_memory_browser_manual_sidebar_does_not_require_view_transition(
         })();
         """
     )
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
 
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
 
     trigger = mock_page.locator("#memory-role-panel-trigger")
     trigger.click()
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
-    trigger.click()
     expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
+    trigger.click()
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+    mock_page.set_viewport_size({"width": 900, "height": 720})
+    _assert_memory_layout(mock_page, bar="folded")
     expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
+        re.compile(r"\bis-memory-(?:layout|responsive|manual-sidebar)-")
     )
 
 
@@ -2957,48 +3204,52 @@ def test_memory_browser_compact_drawer_coalesces_position_measurement(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="compact")
+    _assert_memory_layout(mock_page, bar="folded")
+    # The popup hangs under her name and the floating panels under the page header: both anchors
+    # are measured together, once per frame.
     mock_page.evaluate(
         """
         (() => {
-            const utilityBar = document.querySelector('.memory-utility-bar');
-            const original = utilityBar.getBoundingClientRect.bind(utilityBar);
-            window.__memoryRolePanelPositionReads = 0;
-            utilityBar.getBoundingClientRect = () => {
-                window.__memoryRolePanelPositionReads += 1;
-                return original();
+            window.__memoryRolePanelPositionReads = { name: 0, header: 0 };
+            const watch = (element, key) => {
+                const original = element.getBoundingClientRect.bind(element);
+                element.getBoundingClientRect = () => {
+                    window.__memoryRolePanelPositionReads[key] += 1;
+                    return original();
+                };
             };
+            watch(document.getElementById('memory-role-panel-trigger'), 'name');
+            watch(document.querySelector('.container-header'), 'header');
         })()
         """
     )
 
-    mock_page.evaluate(
-        """
+    burst = """
         Promise.all([
             ...Array.from({ length: 5 }, () => window.dispatchEvent(new Event('resize'))),
             new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
         ])
         """
-    )
+    mock_page.evaluate(burst)
     # The shared measurement also positions settings/guide/import panels, so it
-    # runs while the compact role drawer is closed, but burst events coalesce.
-    assert mock_page.evaluate("window.__memoryRolePanelPositionReads") == 1
+    # runs while the role popup is closed, but burst events coalesce.
+    assert mock_page.evaluate("window.__memoryRolePanelPositionReads") == {"name": 1, "header": 1}
 
     mock_page.locator("#memory-role-panel-trigger").click()
     expect(mock_page.locator("#memory-role-panel")).to_be_visible()
-    mock_page.evaluate("window.__memoryRolePanelPositionReads = 0")
-    mock_page.evaluate(
-        """
-        Promise.all([
-            ...Array.from({ length: 5 }, () => window.dispatchEvent(new Event('resize'))),
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-        ])
-        """
-    )
+    mock_page.evaluate("window.__memoryRolePanelPositionReads = { name: 0, header: 0 }")
+    mock_page.evaluate(burst)
 
-    assert mock_page.evaluate("window.__memoryRolePanelPositionReads") == 1
-    assert mock_page.locator("#memory-role-panel").evaluate(
+    assert mock_page.evaluate("window.__memoryRolePanelPositionReads") == {"name": 1, "header": 1}
+    panel = mock_page.locator("#memory-role-panel")
+    assert panel.evaluate(
         "element => element.style.getPropertyValue('--memory-role-panel-top')"
+    ).endswith("px")
+    assert panel.evaluate(
+        "element => element.style.getPropertyValue('--memory-role-panel-left')"
+    ).endswith("px")
+    assert mock_page.evaluate(
+        "document.body.style.getPropertyValue('--memory-floating-panel-top')"
     ).endswith("px")
 
 
@@ -3009,53 +3260,76 @@ def test_memory_browser_manual_sidebar_rapidly_reverses_without_stuck_state(
     seed_memory_file,
 ):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
 
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
     trigger = mock_page.locator("#memory-role-panel-trigger")
+    panel = mock_page.locator("#memory-role-panel")
+    body = mock_page.locator("body.memory-browser-page")
 
-    trigger.click()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-collapsing\b")
-    )
-    trigger.click()
+    def state() -> dict:
+        return mock_page.evaluate(
+            """
+            () => {
+                const trigger = document.getElementById('memory-role-panel-trigger');
+                const panel = document.getElementById('memory-role-panel');
+                return {
+                    expanded: trigger.getAttribute('aria-expanded'),
+                    hidden: panel.hidden,
+                    isOpen: panel.classList.contains('is-open'),
+                    marksOpen: document.body.classList.contains('memory-role-panel-open'),
+                    staged: /\\bis-memory-(?:manual-sidebar|responsive)-/.test(document.body.className),
+                };
+            }
+            """
+        )
 
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_attribute(
-        "data-memory-sidebar",
-        "expanded",
-    )
-    expect(mock_page.locator("#memory-role-panel")).not_to_have_class(
-        re.compile(r"\bis-open\b")
-    )
-    expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
-    )
+    closed = {"expanded": "false", "hidden": True, "isOpen": False, "marksOpen": False, "staged": False}
+    opened = {"expanded": "true", "hidden": False, "isOpen": True, "marksOpen": True, "staged": False}
 
-    trigger.click()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-collapsing\b")
+    # Clicks faster than any animation: every click lands on a settled state.
+    mock_page.evaluate(
+        """
+        () => {
+            const trigger = document.getElementById('memory-role-panel-trigger');
+            trigger.click();
+            trigger.click();
+        }
+        """
     )
+    assert state() == closed
+    mock_page.evaluate(
+        """
+        () => {
+            const trigger = document.getElementById('memory-role-panel-trigger');
+            trigger.click();
+            trigger.click();
+            trigger.click();
+        }
+        """
+    )
+    assert state() == opened
+    expect(panel).to_be_visible()
+
+    # Leaving the page (or a cancelled attempt to) finds nothing half-done to commit.
     mock_page.evaluate("window.dispatchEvent(new Event('beforeunload'))")
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
-    expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
-    )
+    assert state() == opened
+    trigger.click()
+    assert state() == closed
+    expect(panel).to_be_hidden()
 
     trigger.click()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-wide-start\b|\bis-memory-manual-sidebar-expanding\b")
-    )
     mock_page.evaluate("window.dispatchEvent(new Event('pagehide'))")
-    expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
-    )
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
+    expect(body).not_to_have_class(re.compile(r"\bis-memory-(?:manual-sidebar|responsive)-"))
+    mock_page.keyboard.press("Escape")
+    assert state() == closed
+    trigger.click()
+    assert state() == opened
 
 
 @pytest.mark.frontend
@@ -3066,41 +3340,39 @@ def test_memory_browser_manual_sidebar_respects_reduced_motion(
 ):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.emulate_media(reduced_motion="reduce")
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
 
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
     trigger = mock_page.locator("#memory-role-panel-trigger")
-    trigger.click()
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+    panel = mock_page.locator("#memory-role-panel")
     trigger.click()
     expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
-    expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
-    )
+    expect(panel).to_have_css("animation-name", "none")
+    trigger.click()
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
 
     mock_page.emulate_media(reduced_motion="no-preference")
     trigger.click()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-collapsing\b")
-    )
+    expect(panel).to_be_visible()
+    expect(panel).not_to_have_css("animation-name", "none")
     mock_page.emulate_media(reduced_motion="reduce")
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
-    expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
-    )
+    expect(panel).to_be_visible()
+    expect(panel).to_have_css("animation-name", "none")
+    expect(trigger).to_have_attribute("aria-expanded", "true")
 
     css = (
         Path(__file__).parents[2] / "static/css/memory_browser.css"
     ).read_text(encoding="utf-8")
     reduced_motion_css = css.rsplit("@media (prefers-reduced-motion: reduce)", 1)[1]
-    assert "body.is-memory-manual-sidebar-transitioning .main" in reduced_motion_css
-    assert "body.is-memory-manual-sidebar-transitioning .left-column" in reduced_motion_css
-    assert ".memory-role-panel-trigger-divider" in reduced_motion_css
+    assert "body.memory-browser-page #memory-role-panel:not([hidden])" in reduced_motion_css
+    assert "body.memory-browser-page .memory-manage-menu" in reduced_motion_css
+    assert "body.memory-browser-page .memory-her-who" in reduced_motion_css
+    assert "animation: none" in reduced_motion_css
     assert "transition: none" in reduced_motion_css
 
 
@@ -3111,27 +3383,31 @@ def test_memory_browser_runtime_reduced_motion_commits_pending_sidebar_toggle(
     seed_memory_file,
 ):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
 
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
 
-    mock_page.locator("#memory-role-panel-trigger").click()
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-collapsing\b")
-    )
+    # Reduced motion switched on right after a click: the popup is already fully open (nothing was
+    # pending), it only stops animating; closing it works as before.
+    trigger = mock_page.locator("#memory-role-panel-trigger")
+    trigger.click()
+    expect(trigger).to_have_attribute("aria-expanded", "true")
 
     mock_page.emulate_media(reduced_motion="reduce")
 
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
+    expect(mock_page.locator("#memory-role-panel")).to_have_css("animation-name", "none")
     expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
+        re.compile(r"\bis-memory-(?:manual-sidebar|responsive)-")
     )
+    trigger.click()
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+    expect(trigger).to_have_attribute("aria-expanded", "false")
 
 
 @pytest.mark.frontend
@@ -3141,29 +3417,33 @@ def test_memory_browser_cancelled_beforeunload_commits_pending_sidebar_toggle(
     seed_memory_file,
 ):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
-    mock_page.set_viewport_size({"width": 840, "height": 600})
+    mock_page.set_viewport_size({"width": 1280, "height": 720})
 
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-file-list .cat-btn[aria-current='true']")).to_have_count(
         1,
         timeout=10000,
     )
-    _assert_memory_layout(mock_page, layout="wide")
+    _assert_memory_layout(mock_page, bar="row")
 
-    mock_page.locator("#memory-role-panel-trigger").click()
+    trigger = mock_page.locator("#memory-role-panel-trigger")
+    trigger.click()
     expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
-    expect(mock_page.locator("body.memory-browser-page")).to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-collapsing\b")
-    )
 
+    # A leave attempt that the user cancels changes nothing: the popup stays as the click left it
+    # and keeps answering to her name, Escape and outside clicks.
     mock_page.evaluate(
         "window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"
     )
 
-    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_visible()
+    expect(trigger).to_have_attribute("aria-expanded", "true")
     expect(mock_page.locator("body.memory-browser-page")).not_to_have_class(
-        re.compile(r"\bis-memory-manual-sidebar-transitioning\b")
+        re.compile(r"\bis-memory-(?:manual-sidebar|responsive)-")
     )
+    mock_page.locator(".nk-page-header__title").click()
+    expect(mock_page.locator("#memory-role-sidebar")).to_be_hidden()
+    expect(trigger).to_have_attribute("aria-expanded", "false")
 
 
 @pytest.mark.frontend
@@ -3390,49 +3670,62 @@ def test_memory_browser_responsive_motion_static_performance_contract() -> None:
     css = (project_root / "static/css/memory_browser.css").read_text(encoding="utf-8")
     js = (project_root / "static/js/memory_browser.js").read_text(encoding="utf-8")
     template = (project_root / "templates/memory_browser.html").read_text(encoding="utf-8")
-    responsive_live_css = css.split(
-        "body.is-memory-responsive-transitioning .main", 1
-    )[1].split('body[data-memory-layout="wide"][data-memory-sidebar="expanded"]', 1)[0]
-    responsive_motion_js = js.split(
-        "function getMemoryLayoutMode", 1
-    )[1].split("function setMemoryCurrentRoleName", 1)[0]
 
-    assert "grid-template-columns var(--memory-motion-fast)" in responsive_live_css
-    assert "gap var(--memory-motion-fast)" in responsive_live_css
-    assert "opacity var(--memory-motion-fast)" in responsive_live_css
-    assert "transform var(--memory-motion-fast)" in responsive_live_css
-    assert "grid-template-columns: 0 minmax(0, 1fr)" in responsive_live_css
-    assert "transform: translateX(-12px)" in responsive_live_css
-    assert "body.is-memory-manual-sidebar-transitioning .main" in responsive_live_css
-    assert "body.is-memory-manual-sidebar-transitioning .left-column" in responsive_live_css
-    assert "body.is-memory-manual-sidebar-collapsing .main" in responsive_live_css
-    assert "body.is-memory-manual-sidebar-wide-start .main" in responsive_live_css
-    assert re.search(r"transition\s*:\s*all\b", responsive_live_css) is None
-    assert re.search(r"\bfilter\s*:", responsive_live_css) is None
-    assert re.search(r"\bblur\s*\(", responsive_live_css) is None
+    # The role list is a popup under the name at every width. The fixed left column, its collapse
+    # toggle and the left-edge hover preview are retired, together with their layout transitions.
+    for retired in (
+        "is-memory-responsive-",
+        "is-memory-manual-sidebar-",
+        "is-memory-role-hover-preview-open",
+        'data-memory-layout="wide"',
+        "data-memory-sidebar",
+        ".left-column",
+        "memory-role-hover-target",
+        ".memory-utility-bar",
+    ):
+        assert retired not in css, retired
+    for retired in (
+        "MEMORY_RESPONSIVE_LAYOUT_MS",
+        "memoryWideSidebarExpanded",
+        "updateMemoryLayoutMode",
+        "updateWideMemorySidebarExpanded",
+        "runMemoryLayoutTransition",
+        "setMemoryRoleHoverPreviewOpen",
+        "memorySidebar",
+        "memory-utility-bar",
+    ):
+        assert retired not in js, retired
+    assert "memory-role-hover-target" not in template
+    assert "data-memory-sidebar" not in template and "memorySidebar" not in template
+    assert re.search(r"transition\s*:\s*all\b", css) is None
     assert "::view-transition" not in css
     assert "document.startViewTransition" not in js
-    assert "getBoundingClientRect" not in responsive_motion_js
-    assert re.search(r"MEMORY_RESPONSIVE_LAYOUT_MS\s*=\s*170", js)
-    assert "window.addEventListener('pagehide', teardownMemoryLayoutTransitionAndCommit)" in js
 
-    responsive_update = re.search(
-        r"function updateMemoryLayoutMode\(mode\)\s*\{(?P<body>[\s\S]*?)\n    \}",
+    # One switch decides the layout, and it always matches.
+    assert template.count("window.__memoryRoleCompactMediaQuery = 'all';") == 1
+    assert "document.body.dataset.memoryLayout = 'compact';" in template
+    assert "'(max-width: 839px)'" not in template
+    assert "window.__memoryRoleCompactMediaQuery" in js
+    open_panel = re.search(
+        r"function setMemoryRolePanelOpen\(open, restoreFocus\)\s*\{(?P<body>[\s\S]*?)\n    \}",
         js,
     )
-    assert responsive_update is not None
-    assert "runMemoryLayoutTransition" not in responsive_update.group("body")
-    assert "runMemoryResponsiveLayoutTransition(mode)" in responsive_update.group("body")
-    assert "applyMemoryLayoutMode(mode)" in responsive_update.group("body")
+    assert open_panel is not None
+    assert "isCompactRolePanelMode()" in open_panel.group("body")
+    assert "memoryLayout" not in open_panel.group("body")
 
-    manual_update = re.search(
-        r"function updateWideMemorySidebarExpanded\(expanded\)\s*\{(?P<body>[\s\S]*?)\n    \}",
+    # The popup hangs under the name button, the floating panels under the page header; both are
+    # measured in one coalesced frame.
+    position_sync = re.search(
+        r"function syncMemoryRolePanelPosition\(\)\s*\{(?P<body>[\s\S]*?)\n    \}",
         js,
     )
-    assert manual_update is not None
-    assert "runMemoryWideSidebarTransition(nextExpanded)" in manual_update.group("body")
-    assert "runMemoryLayoutTransition" not in manual_update.group("body")
-
+    assert position_sync is not None
+    assert "document.querySelector('.container-header')" in position_sync.group("body")
+    assert "document.getElementById('memory-role-panel-trigger')" in position_sync.group("body")
+    assert "--memory-floating-panel-top" in position_sync.group("body")
+    assert "--memory-role-panel-top" in position_sync.group("body")
+    assert "--memory-role-panel-left" in position_sync.group("body")
     position_scheduler = re.search(
         r"function scheduleMemoryRolePanelPositionSync\(\)\s*\{(?P<body>[\s\S]*?)\n    \}",
         js,
@@ -3440,17 +3733,88 @@ def test_memory_browser_responsive_motion_static_performance_contract() -> None:
     assert position_scheduler is not None
     assert "requestAnimationFrame" in position_scheduler.group("body")
     assert "trigger.getAttribute('aria-expanded') !== 'true'" not in position_scheduler.group("body")
-    assert "--memory-floating-panel-top" in js
     assert "window.addEventListener('resize', scheduleMemoryRolePanelPositionSync)" in js
     assert "window.addEventListener('localechange', scheduleMemoryRolePanelPositionSync)" in js
     assert "window.addEventListener('resize', syncMemoryRolePanelPosition)" not in js
     assert "new ResizeObserver(syncMemoryRolePanelPosition)" not in js
     assert "@media (max-width: 767px)" not in css
     assert "@media (max-width: 839px)" in css
-    assert "var(--memory-floating-panel-top, 148px)" in css
-    assert template.count("'(max-width: 839px)'") == 1
-    assert "window.__memoryRoleCompactMediaQuery" in template
-    assert "window.__memoryRoleCompactMediaQuery" in js
+    assert "var(--memory-floating-panel-top, 70px)" in css
+    assert "var(--memory-floating-panel-top, 148px)" not in css
+    assert "top: var(--memory-role-panel-top, 116px);" in css
+
+    # The page takes its ground, scrollbars and focus ring from the style library.
+    for own in ("::-webkit-scrollbar", "scrollbar-width", "scrollbar-color", "scrollbar-gutter", "base.css"):
+        assert own not in css, own
+    assert re.search(r"^\[data-theme=\"dark\"\]\s*\{", css, flags=re.M) is None
+    assert '<body class="nk nk-standalone-page memory-browser-page"' in template
+    assert 'class="container-header nk-page-header"' in template
+    for sheet in ("neko-ui.css", "window_controls.css", "neko-page.css", "memory_browser.css"):
+        assert f"/static/css/{sheet}?v=" in template, sheet
+    assert template.index("/static/css/neko-ui.css") < template.index("/static/css/neko-page.css")
+    assert template.index("/static/css/neko-page.css") < template.index("/static/css/memory_browser.css")
+    assert "/static/neko-ui.js?v=" in template
+    assert "/static/common_dialogs.js?v=" in template
+    assert "dark-mode.css" not in template
+
+    # One bar under the page header: her (the button that opens the role list), the four tabs,
+    # "manage" with its small menu. Below 1080 wide the tabs fold to a second row.
+    bar = template[template.index('<div id="memory-bar"'):template.index('<div class="main">')]
+    order = [
+        bar.index(marker)
+        for marker in (
+            'id="memory-role-panel-trigger"',
+            'id="memory-her-face"',
+            'id="memory-compact-current-role-name"',
+            'id="memory-role-panel"',
+            'id="memory-view-tabs"',
+            'id="memory-manage-trigger"',
+            'id="memory-manage-menu"',
+            'id="memory-vault-trigger"',
+            'id="memory-character-card-trigger"',
+            'id="memory-visit-trigger"',
+            'id="memory-import-trigger"',
+            'id="memory-manage-extra"',
+        )
+    ]
+    assert order == sorted(order)
+    # The slot at the foot of the menu ships empty: the current tab's script fills it.
+    assert '<div id="memory-manage-extra" class="memory-manage-extra"></div>' in bar
+    assert css.count("@media (max-width: 1079px)") == 1
+
+    # The left column of the abandoned layout, its page nav and its script are gone for good.
+    for dropped in (
+        "memory-her-col",
+        "memory-her-card",
+        "memory-her-stage",
+        "memory-her-stats",
+        "memory-page-nav",
+        "memory_browser_sidebar",
+        "nekoMemorySidebar",
+        "memory_browser_screens",
+        "nekoMemoryScreens",
+    ):
+        assert dropped not in template and dropped not in css and dropped not in js, dropped
+    assert not (project_root / "static/js/memory_browser_sidebar.js").exists()
+
+    # Her image comes from one replaceable function; the round face asks through the global.
+    assert "window.nekoMemoryHer = { image: resolveMemoryHerImage };" in js
+    render_face = re.search(
+        r"function renderMemoryHerFace\(name\)\s*\{(?P<body>[\s\S]*?)\n    \}",
+        js,
+    )
+    assert render_face is not None
+    assert "window.nekoMemoryHer.image(name)" in render_face.group("body")
+    assert "resolveMemoryHerImage(" not in render_face.group("body")
+
+    # The imprint panel is a bare region: no padding, no frame, no scrolling of its own.
+    imprint_panel = re.search(
+        r"body\.memory-browser-page #memory-panel-imprint \{(?P<body>[^}]*)\}",
+        css,
+    )
+    assert imprint_panel is not None
+    for declaration in ("padding: 0;", "overflow: hidden;", "border: 0;", "background: none;", "box-shadow: none;"):
+        assert declaration in imprint_panel.group("body"), declaration
 
 
 def test_memory_browser_post_merge_cleanup_static_contract() -> None:
@@ -3497,7 +3861,33 @@ def test_memory_browser_tutorial_cascader_dark_mode_uses_readable_text(
             const popup = tutorial.querySelector(':scope > .tutorial-cascader-popup');
             const column = popup.querySelector('.tutorial-cascader-column');
             const option = tutorial.querySelector('.tutorial-cascader-option[data-tutorial-page="home"]');
+            const token = name => {
+                const probe = document.createElement('span');
+                probe.style.color = `var(${name})`;
+                document.body.appendChild(probe);
+                const color = getComputedStyle(probe).color;
+                probe.remove();
+                return color;
+            };
+            const luminance = color => {
+                const [r, g, b] = color.match(/[0-9.]+/g).slice(0, 3).map(Number).map(value => {
+                    const channel = value / 255;
+                    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+                });
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            };
+            const contrast = (first, second) => {
+                const [light, dark] = [luminance(first), luminance(second)].sort((a, b) => b - a);
+                return (light + 0.05) / (dark + 0.05);
+            };
                 return {
+                    tokens: Object.fromEntries([
+                        '--memory-surface', '--memory-border', '--memory-divider', '--memory-text',
+                        '--memory-accent-foreground',
+                        '--nk-surface-solid', '--nk-line', '--nk-ink', '--nk-primary-ink',
+                    ].map(name => [name, token(name)])),
+                    triggerContrast: contrast(getComputedStyle(trigger).color, getComputedStyle(popup).backgroundColor),
+                    textContrast: contrast(token('--memory-text'), getComputedStyle(popup).backgroundColor),
                     theme: document.documentElement.getAttribute('data-theme'),
                     triggerColor: getComputedStyle(trigger).color,
                     popupBackground: getComputedStyle(popup).backgroundColor,
@@ -3517,14 +3907,6 @@ def test_memory_browser_tutorial_cascader_dark_mode_uses_readable_text(
                     importSectionRadius: getComputedStyle(
                         document.querySelector('#memory-import-panel .file-list')
                     ).borderRadius,
-                    semanticSurface: getComputedStyle(document.documentElement)
-                        .getPropertyValue('--memory-surface').trim(),
-                    semanticBorder: getComputedStyle(document.documentElement)
-                        .getPropertyValue('--memory-border').trim(),
-                    semanticDivider: getComputedStyle(document.documentElement)
-                        .getPropertyValue('--memory-divider').trim(),
-                    semanticText: getComputedStyle(document.documentElement)
-                        .getPropertyValue('--memory-text').trim(),
                 };
         }
         """
@@ -3536,15 +3918,25 @@ def test_memory_browser_tutorial_cascader_dark_mode_uses_readable_text(
     assert colors["guideSectionRadius"] == "0px"
     assert colors["importSectionBackground"] == "rgba(0, 0, 0, 0)"
     assert colors["importSectionRadius"] == "0px"
-    assert colors["popupBackground"] == "rgb(31, 42, 54)"
-    assert colors["popupBorder"] == "rgba(125, 211, 252, 0.28)"
-    assert colors["columnBorder"] == "rgba(125, 211, 252, 0.16)"
-    assert colors["semanticSurface"] == "#1f2a36"
-    assert colors["semanticBorder"] == "rgba(125, 211, 252, 0.28)"
-    assert colors["semanticDivider"] == "rgba(125, 211, 252, 0.16)"
+    # The page no longer carries a night palette of its own: every --memory-* colour is the style
+    # library's token for the active theme, and the picker is painted with those.
+    tokens = colors["tokens"]
+    for memory_name, library_name in (
+        ("--memory-surface", "--nk-surface-solid"),
+        ("--memory-border", "--nk-line"),
+        ("--memory-divider", "--nk-line"),
+        ("--memory-text", "--nk-ink"),
+        ("--memory-accent-foreground", "--nk-primary-ink"),
+    ):
+        assert tokens[memory_name] == tokens[library_name], memory_name
+    assert colors["popupBackground"] == tokens["--nk-surface-solid"]
+    assert colors["popupBorder"] == tokens["--nk-line"]
+    assert colors["columnBorder"] == tokens["--nk-line"]
     assert colors["triggerColor"] == colors["optionColor"]
-    assert colors["semanticText"] == "#e6edf3"
-    assert colors["triggerColor"] == "rgb(125, 211, 252)"
+    assert colors["triggerColor"] == tokens["--nk-primary-ink"]
+    # "Readable" is measured, not assumed: text against the popup's own ground.
+    assert colors["triggerContrast"] >= 4.5, colors["triggerContrast"]
+    assert colors["textContrast"] >= 4.5, colors["textContrast"]
 
 
 @pytest.mark.frontend
@@ -3563,6 +3955,10 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
     expect(memo).to_have_css("outline-width", "0px")
     expect(memo).to_have_css("box-shadow", "none")
     mock_page.evaluate("document.activeElement.blur()")
+    # The page no longer carries night overrides of its own: every component below is painted with
+    # the same rules by day and by night, through --memory-* tokens that resolve to the style
+    # library's. The role list is a popup now; open it so that its surface can be read.
+    _open_role_list(mock_page)
     styles = mock_page.evaluate(
         """
         () => {
@@ -3598,9 +3994,10 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
                     clearSurface: resolveToken('--memory-clear-surface'),
                 },
                 actual: {
-                    noticeSurface: read('.tips-container', 'backgroundColor'),
-                    noticeText: read('.tip-text', 'color'),
-                    fileListSurface: read('.left-column > .file-list', 'backgroundColor'),
+                    retiredShell: document.querySelectorAll('.tips-container, .tip-text, .left-column').length,
+                    noticeSurface: read('#memory-panel-recent .memory-recent-hints', 'backgroundColor'),
+                    noticeText: read('#memory-panel-recent .memory-recent-hints p', 'color'),
+                    fileListSurface: read('#memory-role-panel', 'backgroundColor'),
                     fileTitleText: read('#memory-role-panel-title', 'color'),
                     storageSectionSurface: read(
                         '#memory-settings-panel .storage-location-section',
@@ -3615,7 +4012,8 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
                     memoText: read('.memo-textarea:not(.memo-textarea--older)', 'color'),
                     memoBorder: read('.memo-textarea:not(.memo-textarea--older)', 'borderTopColor'),
                     memoResize: read('.memo-textarea:not(.memo-textarea--older)', 'resize'),
-                    speakerText: read('.chat-speaker', 'color'),
+                    speakerText: read('.chat-item[data-role="ai"] .chat-speaker', 'color'),
+                    humanSpeakerText: read('.chat-item[data-role="human"] .chat-speaker', 'color'),
                     timeText: read('.chat-time', 'color'),
                     saveSurface: read('.save-btn', 'backgroundColor'),
                     saveText: read('.save-btn', 'color'),
@@ -3637,27 +4035,33 @@ def test_memory_browser_dark_components_resolve_from_semantic_tokens(
     assert styles["scopedBody"] is True
     tokens = styles["tokens"]
     actual = styles["actual"]
-    assert actual["noticeSurface"] == tokens["surface"]
+    # The standing notice bar and the fixed role column are gone: the two hints are plain lines at
+    # the top of this tab, the role list is a popup on the opaque surface with a quiet group label.
+    assert actual["retiredShell"] == 0
+    assert actual["noticeSurface"] == "rgba(0, 0, 0, 0)"
     assert actual["noticeText"] == tokens["secondary"]
-    assert actual["fileListSurface"] == tokens["sidebar"]
-    assert actual["fileTitleText"] == tokens["text"]
+    assert actual["fileListSurface"] == tokens["surface"]
+    assert actual["fileTitleText"] == tokens["tertiary"]
     assert actual["storageSectionSurface"] == tokens["surfaceSubtle"]
     assert actual["storageSectionRadius"] == tokens["controlRadius"]
-    assert actual["editorSurface"] == tokens["surface"]
+    # The panels sit straight on the page's glass; the editor is no card of its own any more.
+    assert actual["editorSurface"] == "rgba(0, 0, 0, 0)"
     assert actual["memoSurface"] == tokens["surface"]
     assert actual["memoText"] == tokens["text"]
     assert actual["memoBorder"] == tokens["border"]
     assert actual["memoResize"] == "none"
     assert actual["speakerText"] == tokens["accentForeground"]
+    assert actual["humanSpeakerText"] == tokens["secondary"]
     assert actual["timeText"] == tokens["tertiary"]
-    assert actual["saveSurface"] == tokens["accent"]
+    assert actual["saveSurface"] == tokens["accentBrand"]
     assert actual["saveText"] == tokens["onBrand"]
     assert actual["clearSurface"] == tokens["clearSurface"]
     assert actual["deleteSurface"] == tokens["dangerSoft"]
     assert actual["reviewTitle"] == tokens["text"]
     assert actual["settingsPrimaryText"] == tokens["onBrand"]
-    assert actual["tutorialDisabledOpacity"] == "0.74"
-    assert actual["importDisabledOpacity"] == "0.74"
+    # Disabled buttons keep the same dimming by day and by night.
+    assert actual["tutorialDisabledOpacity"] == "0.6"
+    assert actual["importDisabledOpacity"] == "0.72"
 
 
 @pytest.mark.frontend
@@ -3700,9 +4104,25 @@ def test_memory_browser_contextual_delete_labels_and_quiet_panel_close(
         "border": "rgba(0, 0, 0, 0)",
     }
 
+    hover_tokens = mock_page.evaluate(
+        """
+        () => {
+            const token = name => {
+                const probe = document.createElement('span');
+                probe.style.color = `var(${name})`;
+                document.body.appendChild(probe);
+                const color = getComputedStyle(probe).color;
+                probe.remove();
+                return color;
+            };
+            return { ground: token('--nk-primary-soft'), edge: token('--nk-primary') };
+        }
+        """
+    )
+    assert hover_tokens["ground"] != "rgba(0, 0, 0, 0)"
     close_button.hover()
-    expect(close_button).to_have_css("background-color", "rgb(234, 248, 255)")
-    expect(close_button).to_have_css("border-top-color", "rgb(64, 197, 241)")
+    expect(close_button).to_have_css("background-color", hover_tokens["ground"])
+    expect(close_button).to_have_css("border-top-color", hover_tokens["edge"])
 
 
 @pytest.mark.frontend
@@ -4036,6 +4456,7 @@ def test_memory_browser_select_file(mock_page: Page, running_server: str, seed_m
     # Click the cat button to load the memory file
     target_cat_btn = mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘")
     expect(target_cat_btn).to_have_count(1, timeout=5000)
+    _open_role_list(mock_page)
     target_cat_btn.first.click()
     
     # Wait for the chat content to render in the editor area
@@ -4223,31 +4644,38 @@ def test_memory_browser_command_buttons_use_consistent_desktop_styles(
         }
         """
     )
+    # Metrics follow the design language now (control radius 14, body text 15 at weight 500) and
+    # colours are the style library's tokens instead of values written into this page.
+    danger = _library_color(mock_page, "--nk-danger")
+    danger_soft = _library_color(mock_page, "--nk-danger-soft")
+    primary = _library_color(mock_page, "--nk-primary")
+    on_primary = _library_color(mock_page, "--nk-on-lit")
     assert editor_actions["clear"] == {
         "width": 88,
         "height": 40,
-        "radius": "8px",
-        "background": "rgba(255, 82, 82, 0.06)",
+        "radius": "14px",
+        "background": danger_soft,
         "backgroundImage": "none",
-        "color": "rgb(255, 82, 82)",
-        "fontSize": "14px",
-        "fontWeight": "650",
+        "color": danger,
+        "fontSize": "15px",
+        "fontWeight": "500",
         "transform": "none",
         "transitionProperty": "background-color, border-color, box-shadow, color",
         "whiteSpace": "nowrap",
     }
     assert editor_actions["save"]["width"] == 88
     assert editor_actions["save"]["height"] == 40
-    assert editor_actions["save"]["radius"] == "8px"
-    assert editor_actions["save"]["fontSize"] == "14px"
-    assert editor_actions["save"]["fontWeight"] == "650"
+    assert editor_actions["save"]["radius"] == "14px"
+    assert editor_actions["save"]["fontSize"] == "15px"
+    assert editor_actions["save"]["fontWeight"] == "500"
     assert editor_actions["save"]["transform"] == "none"
     assert editor_actions["save"]["whiteSpace"] == "nowrap"
-    assert editor_actions["save"]["background"] == "rgb(64, 197, 241)"
+    assert editor_actions["save"]["background"] == primary
     assert editor_actions["save"]["backgroundImage"] == "none"
-    assert editor_actions["save"]["color"] == "rgb(255, 255, 255)"
+    assert editor_actions["save"]["color"] == on_primary
 
     mock_page.locator("#clear-memory-btn").click()
+    _open_role_list(mock_page)
     mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
     dialog = mock_page.locator("#memory-unsaved-switch-dialog")
     expect(dialog).to_be_visible()
@@ -4289,7 +4717,7 @@ def test_memory_browser_command_buttons_use_consistent_desktop_styles(
     ] == pytest.approx([40, 40, 40], abs=1.2)
     assert [
         dialog_styles[name]["radius"] for name in ("cancel", "discard", "save")
-    ] == ["8px", "8px", "8px"]
+    ] == ["14px", "14px", "14px"]
     assert [
         dialog_styles[name]["transform"] for name in ("cancel", "discard", "save")
     ] == ["none", "none", "none"]
@@ -4297,15 +4725,16 @@ def test_memory_browser_command_buttons_use_consistent_desktop_styles(
         dialog_styles[name]["whiteSpace"] for name in ("cancel", "discard", "save")
     ] == ["nowrap", "nowrap", "nowrap"]
     assert dialog_styles["cancel"]["width"] == pytest.approx(88, abs=1.2)
-    assert dialog_styles["cancel"]["color"] == "rgb(20, 126, 166)"
+    assert dialog_styles["cancel"]["color"] == _library_color(mock_page, "--nk-primary-ink")
     assert dialog_styles["discard"]["width"] == pytest.approx(104, abs=1.2)
-    assert dialog_styles["discard"]["background"] == "rgba(255, 82, 82, 0.06)"
-    assert dialog_styles["discard"]["borderColor"] == "rgba(255, 82, 82, 0.34)"
-    assert dialog_styles["discard"]["color"] == "rgb(255, 82, 82)"
+    assert dialog_styles["discard"]["background"] == danger_soft
+    # The danger button is a tinted fill without an outline, the same as "clear" above.
+    assert dialog_styles["discard"]["borderColor"] == "rgba(0, 0, 0, 0)"
+    assert dialog_styles["discard"]["color"] == danger
     assert dialog_styles["save"]["width"] == pytest.approx(116, abs=1.2)
-    assert dialog_styles["save"]["background"] == "rgb(64, 197, 241)"
+    assert dialog_styles["save"]["background"] == primary
     assert dialog_styles["save"]["backgroundImage"] == "none"
-    assert dialog_styles["save"]["color"] == "rgb(255, 255, 255)"
+    assert dialog_styles["save"]["color"] == on_primary
 
 
 @pytest.mark.frontend
@@ -4435,6 +4864,7 @@ def test_memory_browser_stale_save_response_does_not_overwrite_new_selection(
     mock_page.locator("#save-memory-btn").click()
     mock_page.wait_for_function("window.__firstMemorySaveStarted === true")
 
+    _open_role_list(mock_page)
     target.click()
     expect(target).to_have_attribute("aria-current", "true", timeout=5000)
     memo = mock_page.locator("#memory-chat-edit .memo-textarea").first
@@ -4605,6 +5035,7 @@ def test_memory_browser_unsaved_role_switch_dialog_guards_discard_and_save(
     mock_page.locator("#clear-memory-btn").click()
     expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
     expect(mock_page.locator("#memory-chat-edit .chat-item")).to_have_count(1, timeout=3000)
+    _open_role_list(mock_page)
     target.click()
 
     dialog = mock_page.locator("#memory-unsaved-switch-dialog")
@@ -4663,6 +5094,7 @@ def test_memory_browser_unsaved_role_switch_dialog_guards_discard_and_save(
     expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
     expect(current).to_have_attribute("aria-current", "true")
 
+    _open_role_list(mock_page)
     target.click()
     expect(dialog).to_be_visible()
     target.evaluate(
@@ -4683,6 +5115,7 @@ def test_memory_browser_unsaved_role_switch_dialog_guards_discard_and_save(
     memo.fill("备用猫娘的新备忘录")
     memo.press("Tab")
     expect(mock_page.locator("#memory-unsaved-status")).to_be_visible()
+    _open_role_list(mock_page)
     current.click()
     expect(dialog).to_be_visible()
     with mock_page.expect_response(
@@ -4718,6 +5151,7 @@ def test_memory_browser_unsaved_switch_dialog_keeps_compact_role_panel_open_on_c
     expect(trigger).to_have_attribute("aria-expanded", "true")
     expect(mock_page.locator("#memory-role-panel")).to_be_visible()
     mock_page.locator("#memory-chat-edit .memo-textarea").first.fill("尚未保存")
+    _open_role_list(mock_page)
     mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
     expect(mock_page.locator("#memory-unsaved-switch-dialog")).to_be_visible()
 
@@ -4756,6 +5190,7 @@ def test_memory_browser_unsaved_switch_dialog_stays_open_when_save_fails(
     memo = mock_page.locator("#memory-chat-edit .memo-textarea").first
     memo.fill("无法保存的修改")
     memo.press("Tab")
+    _open_role_list(mock_page)
     target.click()
     dialog = mock_page.locator("#memory-unsaved-switch-dialog")
     expect(dialog).to_be_visible()
@@ -4794,6 +5229,7 @@ def test_memory_browser_unsaved_switch_dialog_uses_dark_theme_tokens(
     ).to_have_attribute("aria-current", "true", timeout=10000)
 
     mock_page.locator("#memory-chat-edit .delete-btn").first.click()
+    _open_role_list(mock_page)
     mock_page.locator("#memory-file-list .cat-btn", has_text="备用猫娘").click()
     dialog = mock_page.locator("#memory-unsaved-switch-dialog")
     expect(dialog).to_be_visible()
@@ -4813,13 +5249,16 @@ def test_memory_browser_unsaved_switch_dialog_uses_dark_theme_tokens(
         }
         """
     )
+    # No night palette of the page's own any more: the dialog wears the library's night tokens.
     assert colors == {
         "theme": "dark",
-        "dialogBackground": "rgb(31, 42, 54)",
-        "dialogText": "rgb(230, 237, 243)",
-        "messageText": "rgb(203, 213, 225)",
-        "editorScrim": "rgba(7, 12, 18, 0.58)",
+        "dialogBackground": _library_color(mock_page, "--nk-surface-solid"),
+        "dialogText": _library_color(mock_page, "--nk-ink"),
+        "messageText": _library_color(mock_page, "--nk-ink-2"),
+        "editorScrim": _library_color(mock_page, "--nk-scrim"),
     }
+    assert colors["dialogBackground"] != "rgb(255, 255, 255)"
+    assert colors["editorScrim"] != "rgba(0, 0, 0, 0)"
 
 
 @pytest.mark.frontend
@@ -4956,9 +5395,17 @@ def test_memory_browser_delete_respects_reduced_motion_synchronously(
     assert result["sawLeaving"] is False
     assert result["particle"] is False
     assert result["rowTransform"] == "none"
-    assert set(result["rowTransitionDuration"].split(", ")) == {"0s"}
+    # Under reduced motion the style library clamps every transition to 0.01ms instead of removing
+    # it; either way there is nothing left to wait for.
+    assert all(
+        float(value.rstrip("s")) <= 0.00001
+        for value in result["rowTransitionDuration"].split(", ")
+    ), result["rowTransitionDuration"]
     assert result["deleteTransform"] == "none"
-    assert set(result["deleteTransitionDuration"].split(", ")) == {"0s"}
+    assert all(
+        float(value.rstrip("s")) <= 0.00001
+        for value in result["deleteTransitionDuration"].split(", ")
+    ), result["deleteTransitionDuration"]
 
 
 @pytest.mark.frontend
@@ -4999,6 +5446,7 @@ def test_memory_browser_reclick_does_not_reselect(
         """
     )
     with mock_page.expect_request("**/api/memory/recent_file?**"):
+        _open_role_list(mock_page)
         selected.click()
     mock_page.wait_for_timeout(25)
     mutations = mock_page.evaluate(
@@ -5080,6 +5528,9 @@ def test_memory_browser_role_sources_and_overflow_name_have_compact_feedback(
         )
     ).to_have_count(1)
 
+    # The role list is folded behind her name: open it, then look at the rows.
+    _open_role_list(mock_page)
+    _settle_animations(mock_page.locator("#memory-role-panel"))
     source_layout = mock_page.locator(
         "#memory-file-list .cat-btn[data-catname='外部角色']"
     ).evaluate(
@@ -5089,6 +5540,7 @@ def test_memory_browser_role_sources_and_overflow_name_have_compact_feedback(
             const sourceRect = button.querySelector('.memory-role-source').getBoundingClientRect();
             const buttonRect = button.getBoundingClientRect();
             return {
+                rowIsLaidOut: buttonRect.width > 0 && sourceRect.width > 0,
                 sourceAfterName: sourceRect.left >= nameRect.right,
                 sourceAtTrailingEdge: buttonRect.right - sourceRect.right <= 13,
             };
@@ -5096,6 +5548,7 @@ def test_memory_browser_role_sources_and_overflow_name_have_compact_feedback(
         """
     )
     assert source_layout == {
+        "rowIsLaidOut": True,
         "sourceAfterName": True,
         "sourceAtTrailingEdge": True,
     }
@@ -5226,9 +5679,27 @@ def test_memory_browser_task4_static_visual_contract() -> None:
     )[0]
     row_exit_duration = int(re.search(r"MEMORY_ROW_EXIT_MS\s*=\s*(\d+)", js).group(1))
     assert 140 <= row_exit_duration <= 180
-    memory_dark_section = dark_css.split("Memory Browser ", 1)[1].split("当前角色", 1)[0]
-    assert "body.memory-browser-page" in memory_dark_section
-    assert re.search(r"#[0-9a-fA-F]{3,8}\b", memory_dark_section) is None
+    # Both themes come from the style-library variables now: the page does not load dark-mode.css,
+    # the block that page had in it is gone, and the page's own tokens are a bridge onto --nk-*
+    # with no colour of their own and no second set for the dark theme.
+    assert "memory-browser-page" not in dark_css
+    assert "dark-mode.css" not in template
+    bridge = css.split("/* ---------- 2.", 1)[0]
+    assert bridge.count(":root {") == 1 and "[data-theme" not in bridge
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b", bridge) is None
+    assert re.search(r"\brgba?\(", bridge) is None
+    for token, source in (
+        ("--memory-text", "var(--nk-ink)"),
+        ("--memory-text-secondary", "var(--nk-ink-2)"),
+        ("--memory-divider", "var(--nk-line)"),
+        ("--memory-surface", "var(--nk-surface-solid)"),
+        ("--memory-accent-foreground", "var(--nk-primary-ink)"),
+        ("--memory-on-accent", "var(--nk-on-lit)"),
+        ("--memory-danger", "var(--nk-danger)"),
+        ("--memory-font-body", "var(--nk-fs-md)"),
+        ("--memory-font-weight-strong", "500"),
+    ):
+        assert re.search(rf"{re.escape(token)}:\s*{re.escape(source)};", bridge), token
 
     ids = re.findall(r'\bid="([^"]+)"', template)
     assert len(ids) == len(set(ids))
@@ -5310,6 +5781,7 @@ def test_memory_browser_renders_older_section_when_divider_present(
 
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
+    _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘").first.click()
     mock_page.wait_for_selector("#memory-chat-edit .chat-item", timeout=5000)
 
@@ -5360,6 +5832,7 @@ def test_memory_browser_splits_non_canonical_divider_spacing(
 
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
+    _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘").first.click()
     mock_page.wait_for_selector("#memory-chat-edit .chat-item", timeout=5000)
 
@@ -5444,6 +5917,7 @@ def test_memory_browser_saves_memo_with_divider_roundtrip(
 
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
+    _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘").first.click()
     mock_page.wait_for_selector(".memo-textarea--older", timeout=5000)
 
@@ -5536,6 +6010,7 @@ def test_memory_browser_preserves_leading_indent_in_older_section(
 
     mock_page.goto(f"{running_server}/memory_browser?tab=recent")
     mock_page.wait_for_selector("#memory-file-list button.cat-btn", state="attached", timeout=10000)
+    _open_role_list(mock_page)
     mock_page.locator("#memory-file-list button.cat-btn", has_text="测试猫娘").first.click()
     mock_page.wait_for_selector(".memo-textarea--older", timeout=5000)
 
@@ -5898,9 +6373,13 @@ def test_memory_browser_storage_combined_restart_reports_preflight_blocking(mock
     mock_page.locator("#storage-location-manage-btn").click()
     expect(mock_page.locator("#storage-location-modal")).to_be_visible()
     storage_pick = mock_page.locator("#storage-location-pick-btn")
-    expect(storage_pick).to_have_css("color", "rgb(64, 197, 241)")
+    # The brand accent is the style library's primary colour of the active theme now.
+    day_brand = _library_color(mock_page, "--nk-primary")
+    expect(storage_pick).to_have_css("color", day_brand)
     mock_page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
-    expect(storage_pick).to_have_css("color", "rgb(125, 211, 252)")
+    night_brand = _library_color(mock_page, "--nk-primary")
+    assert night_brand != day_brand
+    expect(storage_pick).to_have_css("color", night_brand)
     mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
     mock_page.locator("#storage-target-root-input").fill("/tmp/stage2-target")
     expect(mock_page.locator("#storage-location-preflight-btn")).to_have_count(0)
@@ -6716,6 +7195,7 @@ def test_memory_browser_edits_local_memory_without_chat_sync(
     assert posts == []
     expect(mock_page.locator('#memory-unsaved-status')).to_be_visible()
     if operation == "discard":
+        _open_role_list(mock_page)
         mock_page.locator('.cat-btn', has_text='备用猫娘').click()
         mock_page.locator('#memory-unsaved-switch-discard').click()
         expect(rows).to_have_count(3)
@@ -7050,13 +7530,25 @@ def test_memory_browser_toggle_legacy_repair_is_not_resent_after_timeout(
     assert state["posts"] == [{"enabled": False}]
 
 
+# The memory behind the selected star is read on the right page of the map: the row that is open there.
+SELECTED_MEMORY = "#memory-cluster-page .cluster-page-item.is-current .cluster-page-text"
+
+
+def _turn_imprint_page(page: Page, name: str) -> None:
+    """Flip the imprint panel to its other page the way a person does, and wait until it is the one showing."""
+    panel = page.locator("#memory-panel-imprint")
+    panel.locator(".imprint-turn" if name == "letter" else ".imprint-back").click()
+    expect(panel).to_have_attribute("data-imprint-page", name)
+    expect(panel.locator(f".imprint-page-{name}")).to_be_visible()
+
+
 @pytest.mark.frontend
-def test_memory_browser_defaults_to_imprint_tab_with_warm_summary_and_radar(
+def test_memory_browser_defaults_to_imprint_tab_with_the_map_and_her_letter_one_page_over(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
-    """Opening /memory_browser defaults to Our Imprint with warm copy, stats, radar, and manual note refresh."""
+    """Opening /memory_browser lands on Our Imprint's map page; her letter, dimensions and trail are the page after."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     note_requests: list[dict] = []
 
@@ -7082,34 +7574,233 @@ def test_memory_browser_defaults_to_imprint_tab_with_warm_summary_and_radar(
     mock_page.goto(f"{running_server}/memory_browser")
 
     expect(mock_page.locator("#memory-tab-imprint")).to_have_attribute("aria-selected", "true")
-    expect(mock_page.locator("#memory-panel-imprint")).to_be_visible()
+    panel = mock_page.locator("#memory-panel-imprint")
+    expect(panel).to_be_visible()
     expect(mock_page.locator("#memory-panel-recent")).to_be_hidden()
 
-    # Wait for overview hydration
-    expect(mock_page.locator(".imprint-hero-card")).to_be_visible(timeout=10_000)
-    expect(mock_page.locator(".imprint-stage-pill")).to_have_text("深厚羁绊")
-    expect(mock_page.locator(".imprint-summary-text")).to_contain_text("四十二天里")
-    expect(mock_page.locator(".imprint-stat-card")).to_have_count(4)
-    expect(mock_page.locator(".imprint-radar-svg")).to_be_visible()
-    expect(mock_page.locator(".imprint-timeline-item")).to_have_count(2)
+    # Wait for overview hydration. The star map is ready, so the panel opens on the map page:
+    # the map on the left, what she noted in the selected cluster on the right
+    expect(panel.locator(".imprint-spread")).to_be_visible(timeout=10_000)
+    expect(panel).to_have_attribute("data-imprint-page", "map")
+    expect(panel.locator(".imprint-page-letter")).to_be_hidden()
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("最近改喝燕麦拿铁")
     expect(mock_page.locator("#memory-profile-tab-badge")).to_have_text("3")
+    # one lit button on the screen, and it is the reminder's
+    assert panel.locator(".nk-btn--primary:visible").all_text_contents() == ["去看看"]
+
+    # the bottom row carries the beginning of her letter and turns the page
+    expect(panel.locator(".imprint-turn")).to_contain_text("四十二天里")
+    _turn_imprint_page(mock_page, "letter")
+    expect(panel.locator(".imprint-page-map")).to_be_hidden()
+    expect(panel.locator(".imprint-back")).to_be_focused()
+
+    # the letter is hers, signed with her name and the day it was written; one quiet line of numbers under it
+    letter = panel.locator(".imprint-letter")
+    expect(letter.locator(".imprint-summary-text")).to_contain_text("四十二天里")
+    expect(letter.locator(".imprint-letter-sign")).to_contain_text("测试猫娘")
+    expect(letter.locator(".imprint-letter-sign")).to_contain_text("11月21日")
+    for number in ("42", "368", "27"):
+        expect(letter.locator(".imprint-letter-stats")).to_contain_text(number)
+    expect(panel.locator(".imprint-her-name")).to_have_text("测试猫娘")
+    expect(panel.locator(".imprint-her-stage")).to_have_text("深厚羁绊")
+    # nothing on this page is lit: the two actions under the signature are text-only buttons
+    expect(panel.locator(".nk-btn--primary:visible")).to_have_count(0)
+
+    # three sections down the page, and the same three in the navigation under her card
+    assert panel.locator("[data-imprint-sec]").evaluate_all(
+        "nodes => nodes.map(node => node.dataset.imprintSec)"
+    ) == ["letter", "dims", "trail"]
+    assert panel.locator(".imprint-her-nav button").all_text_contents() == ["寄语", "维度", "足迹"]
+    expect(panel.locator(".imprint-her-nav button").first).to_have_attribute("aria-current", "true")
+
+    # dimensions: the radar, and the six of them ranked by how much she knows
+    expect(panel.locator(".imprint-radar-svg")).to_be_attached()
+    assert panel.locator(".imprint-dims-count").all_text_contents() == ["7", "6", "5", "4", "4", "3"]
+    expect(panel.locator(".imprint-dims-total")).to_contain_text("9")
+    expect(panel.locator(".imprint-timeline-item")).to_have_count(2)
 
     # Manual trigger for refreshing warm relationship note (no automatic LLM call on open)
     assert len(note_requests) == 0
     mock_page.locator("#memory-generate-note-btn").click()
-    expect(mock_page.locator(".imprint-summary-text")).to_contain_text("重新整理后的关系总结", timeout=5_000)
+    expect(panel.locator(".imprint-summary-text")).to_contain_text("重新整理后的关系总结", timeout=5_000)
     assert len(note_requests) == 1
+    # the whole panel was repainted, and it is still on the page the reader was on; so it is after leaving the tab
+    expect(panel).to_have_attribute("data-imprint-page", "letter")
+    mock_page.locator("#memory-tab-recent").click()
+    mock_page.locator("#memory-tab-imprint").click()
+    expect(panel.locator(".imprint-page-letter")).to_be_visible()
 
-    mock_page.locator(".imprint-attention-banner").get_by_role("button", name="去看看").click()
+    _turn_imprint_page(mock_page, "map")
+    panel.locator(".imprint-attention-banner").get_by_role("button", name="去看看").click()
     expect(mock_page.locator("#memory-tab-profile")).to_have_attribute("aria-selected", "true")
     expect(mock_page.locator("#memory-attention-title")).to_be_focused()
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("pending", [3, 0])
+def test_memory_browser_imprint_without_a_letter_offers_to_write_one(
+    mock_page: Page, running_server: str, seed_memory_file, pending,
+):
+    """With no letter yet the map's bottom row invites one, and the letter page has a line saying so and a lit button."""
+    overview = _build_default_memory_overview()
+    overview["imprint"]["warm_summary"]["cached_note"] = None
+    overview["imprint"]["stats"]["pending_attention_count"] = pending
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    mock_page.goto(f"{running_server}/memory_browser")
+
+    panel = mock_page.locator("#memory-panel-imprint")
+    expect(panel.locator(".imprint-turn")).to_contain_text("测试猫娘", timeout=10_000)
+    # on the map page the only lit button is the reminder's, when there is one
+    assert panel.locator(".nk-btn--primary:visible").all_text_contents() == (["去看看"] if pending else [])
+    expect(panel.locator(".imprint-attention-banner")).to_have_count(1 if pending else 0)
+
+    _turn_imprint_page(mock_page, "letter")
+    letter = panel.locator(".imprint-letter")
+    expect(letter.locator(".imprint-letter-empty")).to_contain_text("测试猫娘")
+    expect(letter.locator(".imprint-letter-text")).to_have_count(0)
+    expect(letter.locator(".imprint-letter-sign")).to_have_count(0)
+    expect(letter.locator("#memory-export-keepsake-btn")).to_be_visible()
+    # nothing else on this page is lit, so the invitation to write is
+    assert panel.locator(".nk-btn--primary:visible").all_text_contents() == ["生成专属寄语"]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("letter", ["short", "long", "none"])
+def test_memory_browser_imprint_letter_is_centred_on_her_card_when_it_is_the_shorter(
+    mock_page: Page, running_server: str, seed_memory_file, letter,
+):
+    """What stands beside her card is centred on it when it is the shorter one, and starts under the back link when taller."""
+    overview = _build_default_memory_overview()
+    if letter == "long":
+        note = overview["imprint"]["warm_summary"]["cached_note"]
+        note["summary"] = note["summary"] * 12
+    elif letter == "none":
+        overview["imprint"]["warm_summary"]["cached_note"] = None
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _turn_imprint_page(mock_page, "letter")
+
+    panel = mock_page.locator("#memory-panel-imprint")
+    card = panel.locator(".imprint-her-card").bounding_box()
+    back = panel.locator(".imprint-back").bounding_box()
+    # the letter with its signature, the line of numbers and the two quiet buttons; or the invitation to write one
+    top, bottom = panel.locator(".imprint-letter-main").evaluate(
+        "main => [main.firstElementChild.getBoundingClientRect().top, main.lastElementChild.getBoundingClientRect().bottom]"
+    )
+    if letter == "long":
+        assert bottom - top > card["height"]
+        assert top == pytest.approx(back["y"] + back["height"], abs=1)
+    else:
+        assert bottom - top < card["height"]
+        assert (top + bottom) / 2 == pytest.approx(card["y"] + card["height"] / 2, abs=1.5)
+    if letter == "none":
+        # the line saying there is no letter yet is set like a title
+        assert panel.locator(".imprint-letter-empty").evaluate(
+            """node => [getComputedStyle(node).fontSize,
+                getComputedStyle(node).fontFamily === getComputedStyle(document.querySelector('.imprint-sec-title')).fontFamily]"""
+        ) == ["22px", True]
+
+
+@pytest.mark.frontend
+def test_memory_browser_imprint_right_page_lists_the_cluster_and_follows_the_map(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The right page lists what she noted in the selected star's cluster; picking there and on the map stay in step."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_map_payload()
+    for index, point in enumerate(payload["points"]):
+        point["created_at"] = f"2026-11-{index + 1:02d}T10:00:00"
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.emulate_media(reduced_motion="reduce")
+    # a short window: the four rows do not all fit, so the list has to scroll inside itself
+    mock_page.set_viewport_size({"width": 1280, "height": 560})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    page = mock_page.locator("#memory-cluster-page")
+    rows = page.locator(".cluster-page-row")
+    legend = mock_page.locator(".starmap-legend-pill")
+
+    # the map opens on the cluster of its first star, with the latest memory there selected: the list is at its
+    # top, the latest memory first, and that first row is the open one
+    expect(page.locator(".cluster-page-title")).to_have_text("星团 0", timeout=10_000)
+    assert rows.locator(".cluster-page-text").all_text_contents() == [f"第 0 团第 {k} 颗" for k in (3, 2, 1, 0)]
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("第 0 团第 3 颗")
+    expect(page.locator(".cluster-page-item").first).to_have_class(re.compile(r"\bis-current\b"))
+    expect(page.locator(".cluster-page-count")).to_contain_text("4")
+    # the star map draws no card of its own for the selected star
+    expect(mock_page.locator(".starmap-detail-card")).to_have_count(0)
+    cluster_list = page.locator(".cluster-page-list")
+    assert cluster_list.evaluate("list => list.scrollHeight > list.clientHeight && list.scrollTop === 0")
+    # nothing sits on the canvas until the view was moved, and the camera still shows the whole map:
+    # no line runs from the selected star to its row yet
+    expect(mock_page.get_by_role("button", name="重置视角")).to_be_hidden()
+    assert (mock_page.locator(".imprint-link path").get_attribute("d") or "") == ""
+
+    def top_fade() -> list:
+        # how much of the list's top edge fades out, as the script set it and as the mask uses it
+        return cluster_list.evaluate(
+            """list => [list.scrollTop, list.style.getPropertyValue('--cluster-list-fade-top'),
+                getComputedStyle(list).maskImage || getComputedStyle(list).webkitMaskImage]"""
+        )
+
+    # not scrolled, the first row is whole: the top edge does not fade
+    scroll_top, fade, mask = top_fade()
+    assert (scroll_top, fade) == (0, "0px") and "rgb(0, 0, 0) 0px," in mask
+
+    # the legend picks the cluster's first star, which is the last row here: it is brought into sight, clear of the
+    # edges that fade, and a thin line ties the star to it now that the camera is on its cluster
+    legend.nth(0).click()
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("第 0 团第 0 颗")
+    assert page.locator(".cluster-page-item.is-current .cluster-page-row").evaluate(
+        """row => {
+            const list = row.closest('.cluster-page-list').getBoundingClientRect();
+            const box = row.getBoundingClientRect();
+            return box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+        }"""
+    )
+    assert (mock_page.locator(".imprint-link path").get_attribute("d") or "").startswith("M")
+    expect(mock_page.get_by_role("button", name="重置视角")).to_be_visible()
+    # scrolled, the top edge fades like the bottom one: by as much as was scrolled, 32px at most
+    mock_page.wait_for_function(
+        "() => document.querySelector('.cluster-page-list').style.getPropertyValue('--cluster-list-fade-top') !== '0px'"
+    )
+    scroll_top, fade, mask = top_fade()
+    assert scroll_top > 0 and fade == f"{min(scroll_top, 32):g}px" and f"rgb(0, 0, 0) {fade}," in mask
+
+    # a row picks its star on the map; the keyboard focus follows to the row that opened
+    rows.nth(1).click()
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("第 0 团第 2 颗")
+    expect(page.locator(".cluster-page-item.is-current .cluster-page-row")).to_be_focused()
+    expect(legend.nth(0)).to_have_attribute("aria-pressed", "true")
+    # the open row offers the memories linked to it (two at most), and they jump
+    linked = page.locator(".cluster-page-rel")
+    expect(linked).to_have_count(2)
+    linked.first.click()
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("第 0 团第 0 颗")
+
+    # the footer turns to the next and the previous cluster, by name
+    expect(page.locator(".cluster-page-next")).to_have_text("星团 1")
+    page.locator(".cluster-page-next").click()
+    expect(page.locator(".cluster-page-title")).to_have_text("星团 1")
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("第 1 团第 0 颗")
+    expect(legend.nth(1)).to_have_attribute("aria-pressed", "true")
+    page.locator(".cluster-page-prev").click()
+    page.locator(".cluster-page-prev").click()
+    expect(page.locator(".cluster-page-title")).to_have_text("星团 4")
+
+    # and the map leads the page: a legend entry, then a star on the canvas
+    legend.nth(2).click()
+    expect(page.locator(".cluster-page-title")).to_have_text("星团 2")
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("第 2 团第 0 颗")
+    expect(rows).to_have_count(4)
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("width", [1440, 720])
-def test_memory_browser_imprint_long_timeline_keeps_radar_compact(
+def test_memory_browser_imprint_long_trail_reads_down_the_page(
     mock_page: Page, running_server: str, seed_memory_file, width,
 ):
+    """On the letter page dimensions and trail are two sections, one under the other; a long trail only lengthens it."""
     overview = _build_default_memory_overview()
     long_text = "夏夜的风很轻，我们聊了好多没来得及说的事。" * 55
     evolution = overview["imprint"]["evolution"][0]
@@ -7118,28 +7809,27 @@ def test_memory_browser_imprint_long_timeline_keeps_radar_compact(
     _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
     mock_page.set_viewport_size({"width": width, "height": 1400})
     mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    _turn_imprint_page(mock_page, "letter")
 
-    grid = mock_page.locator(".imprint-visual-grid")
-    chart = grid.locator(".imprint-radar-svg")
-    timeline = grid.locator(".imprint-timeline-list")
+    panel = mock_page.locator("#memory-panel-imprint")
+    scroller = panel.locator(".imprint-letter-scroll")
+    dims = panel.locator('[data-imprint-sec="dims"]')
+    trail = panel.locator('[data-imprint-sec="trail"]')
+    timeline = trail.locator(".imprint-timeline-list")
     expect(timeline.locator(".imprint-evolution-old")).to_have_text(long_text)
-    radar_box, timeline_box = [card.bounding_box() for card in grid.locator(":scope > section").all()]
-    chart_box = chart.bounding_box()
-    assert radar_box["y"] + radar_box["height"] - chart_box["y"] - chart_box["height"] < 30
 
-    if width > 980:
-        assert radar_box["y"] == pytest.approx(timeline_box["y"], abs=1)
-        assert radar_box["height"] == pytest.approx(timeline_box["height"], abs=1)
-        assert timeline.evaluate("list => list.scrollHeight > list.clientHeight")
-        timeline.focus()
-        timeline.press("End")
-        mock_page.wait_for_function("""() => {
-            const list = document.querySelector('.imprint-timeline-list');
-            return Math.abs(list.scrollTop + list.clientHeight - list.scrollHeight) <= 1;
-        }""")
-    else:
-        assert timeline_box["y"] >= radar_box["y"] + radar_box["height"]
-        assert timeline.evaluate("list => list.scrollHeight === list.clientHeight")
+    # the radar is drawn at its own size whatever sits below it
+    chart_box = dims.locator(".imprint-radar-svg").bounding_box()
+    assert chart_box["width"] == pytest.approx(280, abs=1) and chart_box["height"] == pytest.approx(240, abs=1)
+    dims_box, trail_box = dims.bounding_box(), trail.bounding_box()
+    assert trail_box["y"] >= dims_box["y"] + dims_box["height"] - 1
+    # the trail is not a scroll box of its own: the page scrolls, and the long text wraps instead of pushing it sideways
+    assert timeline.evaluate("list => list.scrollHeight === list.clientHeight")
+    assert scroller.evaluate("node => node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth + 1")
+    # the navigation under her card follows the reading and takes it there
+    panel.locator(".imprint-her-nav button").nth(2).click()
+    expect(panel.locator(".imprint-her-nav button").nth(2)).to_have_attribute("aria-current", "true")
+    assert scroller.evaluate("node => node.scrollTop") > 0
 
 
 @pytest.mark.frontend
@@ -7177,7 +7867,7 @@ def test_memory_browser_profile_tab_diagnostics_and_search(
 
     mock_page.route("**/api/memory/search/**", handle_search)
     mock_page.goto(f"{running_server}/memory_browser")
-    expect(mock_page.locator(".imprint-hero-card")).to_be_visible(timeout=10_000)
+    expect(mock_page.locator("#memory-panel-imprint .imprint-spread")).to_be_visible(timeout=10_000)
 
     mock_page.locator("#memory-tab-profile").click()
     expect(mock_page.locator("#memory-panel-profile")).to_be_visible()
@@ -7303,7 +7993,7 @@ def test_memory_browser_slow_search_cannot_overwrite_a_newer_one(
 def test_memory_browser_side_window_opens_from_its_icons(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """The vault and the character card fold out next to every tab; Escape or the arrows fold them back."""
+    """The vault and the character card open next to every tab from the "manage" menu; Escape or the close button fold them back."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.route("**/api/visit/**", lambda route: route.fulfill(json={"ok": True, "peers": [], "items": []}))
     mock_page.set_viewport_size({"width": 1440, "height": 900})
@@ -7314,57 +8004,81 @@ def test_memory_browser_side_window_opens_from_its_icons(
 
     side = mock_page.locator("#memory-side")
     panel = side.locator("#memory-side-panel")
-    toggle = side.locator("#memory-side-toggle")
-    card_icon = side.get_by_role("button", name="角色初始设定")
-    vault_icon = side.get_by_role("button", name="记忆保险箱")
-    for name in ("记忆保险箱", "角色初始设定", "串门记忆", "导入记忆"):
-        expect(side.get_by_role("button", name=name)).to_be_visible()
+    close = side.locator("#memory-side-toggle")
+    manage = mock_page.locator("#memory-manage-trigger")
+    menu = mock_page.locator("#memory-manage-menu")
+    card_entry = menu.get_by_role("button", name="角色初始设定")
+    vault_entry = menu.get_by_role("button", name="记忆保险箱")
+    # The icon rail on the right is gone: the four entries are the rows of the "manage" menu.
+    expect(mock_page.locator(".memory-side-rail")).to_have_count(0)
+    expect(menu).to_be_hidden()
     expect(panel).to_be_hidden()
-    expect(toggle).to_have_attribute("aria-label", "展开")
+    _open_manage_menu(mock_page)
+    for name in ("记忆保险箱", "角色初始设定", "串门记忆", "导入记忆"):
+        expect(menu.get_by_role("button", name=name)).to_be_visible()
 
-    card_icon.press("Enter")
+    page_before = profile.bounding_box()
+    card_entry.press("Enter")
+    # Picking a row folds the menu and puts focus into the side window.
+    expect(menu).to_be_hidden()
     expect(panel.get_by_role("heading", name="角色初始设定（受保护 · 1）")).to_be_visible()
+    expect(panel).to_be_focused()
     card = panel.locator(".memory-entry-card")
     expect(card).to_contain_text("性格温柔细心，喜欢泡茶和听雨声")
     expect(card.get_by_role("button")).to_have_count(0)
     expect(panel.locator("#memory-vault-section")).to_be_hidden()
-    expect(card_icon).to_have_attribute("aria-expanded", "true")
-    expect(toggle).to_have_attribute("aria-label", "收起")
-    # Wide enough: the page makes room instead of being covered
-    assert profile.bounding_box()["x"] + profile.bounding_box()["width"] <= panel.bounding_box()["x"] + 1
+    expect(mock_page.locator("#memory-character-card-trigger")).to_have_attribute("aria-expanded", "true")
+    expect(close).to_have_attribute("aria-label", "收起")
+    # It floats over the page at every width now (the page keeps its place), starts below the bar
+    # and leaves "manage" uncovered, so the menu can be reached while it is open.
+    assert profile.bounding_box() == page_before
+    bar_box = mock_page.locator("#memory-bar").bounding_box()
+    side_box = panel.bounding_box()
+    assert side_box["y"] >= bar_box["y"] + bar_box["height"]
+    assert side_box["x"] + side_box["width"] <= 1440
+    assert side_box["y"] + side_box["height"] <= 900
 
-    # The other icon swaps the content, the same icon folds it
-    vault_icon.click()
+    # The other row swaps the content, the same row folds it
+    _open_manage_menu(mock_page)
+    vault_entry.click()
     expect(panel.locator("#memory-vault-section")).to_be_visible()
     expect(card).to_be_hidden()
     mock_page.locator("#memory-tab-recent").click()
     expect(panel).to_be_visible()
-    vault_icon.click()
+    _open_manage_menu(mock_page)
+    expect(vault_entry).to_have_attribute("aria-expanded", "true")
+    vault_entry.click()
     expect(panel).to_be_hidden()
+    expect(manage).to_be_focused()
 
-    # Escape folds it and gives focus back to the icon that opened it
-    vault_icon.click()
+    # Escape folds it and gives focus back to the button that leads to it (its row sits in the folded menu)
+    _open_manage_menu(mock_page)
+    vault_entry.click()
     panel.locator("#memory-snapshot-label-input").focus()
     mock_page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
-    expect(vault_icon).to_be_focused()
+    expect(manage).to_be_focused()
 
     # A dialog opened over it goes first
-    toggle.click()
+    _open_manage_menu(mock_page)
+    vault_entry.click()
     expect(panel).to_be_visible()
     _open_auxiliary_panel(mock_page, "visit")
     mock_page.keyboard.press("Escape")
     expect(mock_page.locator("#memory-visit-panel")).to_be_hidden()
     expect(panel).to_be_visible()
-    expect(side.get_by_role("button", name="串门记忆")).to_be_focused()
-    toggle.click()
+    expect(manage).to_be_focused()
+    # The button in its own header folds it
+    close.click()
     expect(panel).to_be_hidden()
+    expect(manage).to_be_focused()
 
-    # Narrow: it lies over the page, whose width stays put
+    # Narrow: the same, it lies over the page, whose width stays put
     mock_page.set_viewport_size({"width": 1100, "height": 720})
     mock_page.locator("#memory-tab-profile").click()
     before = profile.bounding_box()
-    card_icon.click()
+    _open_manage_menu(mock_page)
+    card_entry.click()
     expect(panel).to_be_visible()
     assert profile.bounding_box() == before
     assert panel.bounding_box()["x"] >= mock_page.locator(".editor").bounding_box()["x"]
@@ -7447,7 +8161,7 @@ def test_memory_browser_advanced_diagnostics_setting_auto_expands_health_panel(
     """Enabling Advanced Memory Diagnostics in Settings persists and auto-expands the health panel."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
-    expect(mock_page.locator(".imprint-hero-card")).to_be_visible(timeout=10_000)
+    expect(mock_page.locator("#memory-panel-imprint .imprint-spread")).to_be_visible(timeout=10_000)
 
     _open_auxiliary_panel(mock_page, "settings")
     adv_checkbox = mock_page.locator("#advanced-diagnostics-toggle-checkbox")
@@ -7545,19 +8259,25 @@ def test_memory_browser_star_map_renders_constellations_and_manual_theme_refresh
     legend = mock_page.locator(".starmap-legend-pill")
     expect(canvas).to_be_visible(timeout=10_000)
     expect(legend).to_have_count(2)
-    expect(mock_page.locator(".starmap-detail-text")).to_contain_text("燕麦拿铁")
+    expect(mock_page.locator(SELECTED_MEMORY)).to_contain_text("燕麦拿铁")
     expect(legend.first).to_have_attribute("aria-pressed", "true")
     legend.last.click()
-    expect(mock_page.locator(".starmap-detail-text")).to_contain_text("约定每周五晚上一起看电影")
+    expect(mock_page.locator(SELECTED_MEMORY)).to_contain_text("约定每周五晚上一起看电影")
     expect(legend.last).to_have_attribute("aria-pressed", "true")
     expect(legend.first).to_have_attribute("aria-pressed", "false")
     assert len(label_calls) == 0
 
-    mock_page.locator("#memory-starmap-card").get_by_role("button", name="刷新星团名称").click()
+    _refresh_star_cluster_names(mock_page)
     expect(mock_page.locator(".starmap-legend-pill").first).to_contain_text("早安咖啡时光", timeout=5_000)
     assert len(label_calls) == 1
+    # the note saying so floats over the map, clear of the reminder's button on the right page
+    toast = mock_page.locator("#memory-imprint-toast-slot .memory-profile-toast")
+    expect(toast).to_be_visible()
+    toast_box = toast.bounding_box()
+    review_box = mock_page.locator(".imprint-attention-banner .nk-btn--primary").bounding_box()
+    assert toast_box["x"] + toast_box["width"] <= review_box["x"]
     # The redraw keeps the star the user was looking at
-    expect(mock_page.locator(".starmap-detail-text")).to_contain_text("约定每周五晚上一起看电影")
+    expect(mock_page.locator(SELECTED_MEMORY)).to_contain_text("约定每周五晚上一起看电影")
 
     # A theme switch repaints the canvas, once the camera and the first paint have settled
     mock_page.evaluate("window.nekoTheme.apply(false, {persist: false})")
@@ -7573,23 +8293,85 @@ def test_memory_browser_star_map_renders_constellations_and_manual_theme_refresh
     )
 
 
+def _refresh_star_cluster_names(page: Page) -> None:
+    """Press "刷新星团名称": the entry the imprint tab adds at the end of the 记忆管理 menu."""
+    slot = page.locator("#memory-manage-extra")
+    if not slot.is_visible():
+        page.locator("#memory-manage-trigger").click()
+    slot.get_by_role("button", name="刷新星团名称").click()
+
+
+# Every frame of the star map canvas: where each star is (starFrames), what it was drawn with (starMarks),
+# and the cluster names written on it (starNames).
+# A star is a dot (arcs) or a four-pointed path; its rays, glow, body and ring all share one centre.
+# ink: how opaque its plain fills were, in drawing order: the body first, then the companion if it has one.
 STAR_FRAMES_PROBE = """(() => {
     const proto = CanvasRenderingContext2D.prototype;
-    const { clearRect, arc } = proto;
+    const { clearRect, arc, moveTo, lineTo, bezierCurveTo, closePath, fill, fillText } = proto;
     window.starFrames = [];
+    window.starMarks = [];
+    window.starNames = [];
     const onMap = (ctx) => ctx.canvas.classList.contains('starmap-canvas');
+    // a canvas reads a colour back as #rrggbb when it is opaque, and as rgba(r, g, b, a) otherwise
+    const opacity = (colour) => (colour.startsWith('rgba') ? Number(colour.slice(colour.lastIndexOf(',') + 1, -1)) : 1);
+    let pen = null;
+    const star = (x, y) => {
+        const frame = window.starFrames.at(-1);
+        const last = frame.at(-1);
+        if (!last || Math.abs(last[0] - x) > 0.01 || Math.abs(last[1] - y) > 0.01) {
+            frame.push([x, y]);
+            window.starMarks.at(-1).push({ arcs: 0, rays: [], star4: 0, companion: false, ink: [] });
+        }
+        return window.starMarks.at(-1).at(-1);
+    };
     proto.clearRect = function (...args) {
-        if (onMap(this)) window.starFrames.push([]);
+        if (onMap(this)) {
+            window.starFrames.push([]);
+            window.starMarks.push([]);
+            window.starNames.push([]);
+        }
         return clearRect.apply(this, args);
     };
-    proto.arc = function (x, y, ...args) {
-        // glow, core and ring of one star share a centre
+    proto.fill = function (...args) {
+        // glows are gradients; the body of a star and its companion are plain colours
+        const mark = onMap(this) && typeof this.fillStyle === 'string' && window.starMarks.at(-1).at(-1);
+        if (mark) mark.ink.push(opacity(this.fillStyle));
+        return fill.apply(this, args);
+    };
+    proto.fillText = function (text, x, y, ...args) {
         if (onMap(this)) {
-            const frame = window.starFrames.at(-1);
-            const last = frame.at(-1);
-            if (!last || last[0] !== x || last[1] !== y) frame.push([x, y]);
+            window.starNames.at(-1).push({ text, x, y, size: parseFloat(this.font.match(/([0-9.]+)px/)[1]), ink: opacity(this.fillStyle) });
         }
+        return fillText.call(this, text, x, y, ...args);
+    };
+    proto.arc = function (x, y, ...args) {
+        // the glow (night only), the dot and the ring
+        if (onMap(this)) star(x, y).arcs += 1;
         return arc.call(this, x, y, ...args);
+    };
+    proto.moveTo = function (x, y) {
+        if (onMap(this)) pen = { x, y, curves: [] };
+        return moveTo.call(this, x, y);
+    };
+    proto.lineTo = function (x, y) {
+        // a ray is one straight stroke through the star, from tip to tip; links between stars are curves
+        if (onMap(this) && pen) star((pen.x + x) / 2, (pen.y + y) / 2).rays.push(Math.hypot(x - pen.x, y - pen.y) / 2);
+        return lineTo.call(this, x, y);
+    };
+    proto.bezierCurveTo = function (...args) {
+        if (onMap(this) && pen) pen.curves.push(args);
+        return bezierCurveTo.apply(this, args);
+    };
+    proto.closePath = function () {
+        // a four-pointed star: four curves from the top tip round to the top tip; the first ends level with the centre
+        if (onMap(this) && pen && pen.curves.length === 4) {
+            const radius = pen.curves[0][5] - pen.y;
+            // the tiny one sits beside the star drawn just before it and is not a star of its own
+            if (radius < 4.5) window.starMarks.at(-1).at(-1).companion = true;
+            else star(pen.x, pen.y + radius).star4 = radius;
+        }
+        pen = null;
+        return closePath.call(this);
     };
 })()"""
 
@@ -7609,13 +8391,32 @@ def _star_map_payload() -> dict:
     return {"success": True, "ready": True, "points": points, "clusters": clusters}
 
 
+def _settle_star_map(page: Page) -> None:
+    """Wait until the star map has stopped repainting (the camera and the lights have arrived)."""
+    page.evaluate("window.lastCount = -1")
+    page.wait_for_function(
+        "() => { const n = window.starFrames.length;"
+        " if (window.lastCount === n) return true; window.lastCount = n; return false; }",
+        polling=200,
+    )
+
+
+def _assert_camera_is_on(members: list, picked: list, w: float, h: float) -> None:
+    """The camera sits on a cluster: its bounding box is in the middle of the canvas, the picked star well inside."""
+    xs, ys = [x for x, _ in members], [y for _, y in members]
+    assert abs((min(xs) + max(xs)) / 2 - w / 2) <= w * 0.15
+    assert abs((min(ys) + max(ys)) / 2 - h / 2) <= h * 0.15
+    # 48px from every edge; half a pixel of slack for the arithmetic
+    assert 47.5 <= picked[0] <= w - 47.5 and 47.5 <= picked[1] <= h - 47.5
+
+
 @pytest.mark.frontend
 @pytest.mark.parametrize("width", [1440, 1100])
 @pytest.mark.parametrize("reduced_motion", ["no-preference", "reduce"])
 def test_memory_browser_star_map_frames_every_star_then_zooms_to_one_cluster(
     mock_page: Page, running_server: str, seed_memory_file, width, reduced_motion,
 ):
-    """The first look shows every star; picking one zooms in no further than its own cluster allows."""
+    """The first look shows every star; picking one puts the camera on its cluster, as close as the rule allows."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     payload = _star_map_payload()
     mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
@@ -7636,12 +8437,7 @@ def test_memory_browser_star_map_frames_every_star_then_zooms_to_one_cluster(
             assert 30 <= x <= w - 30 and 24 <= y <= h - 24
 
     def settle():
-        mock_page.evaluate("window.lastCount = -1")
-        mock_page.wait_for_function(
-            "() => { const n = window.starFrames.length;"
-            " if (window.lastCount === n) return true; window.lastCount = n; return false; }",
-            polling=200,
-        )
+        _settle_star_map(mock_page)
 
     settle()
     initial = mock_page.evaluate(frame)
@@ -7655,10 +8451,18 @@ def test_memory_browser_star_map_frames_every_star_then_zooms_to_one_cluster(
         stars = mock_page.evaluate(frame)
         members = stars[cluster * 4:cluster * 4 + 4]
         assert_inside(members)
+        # the legend picks the cluster's first star
+        _assert_camera_is_on(members, members[0], w, h)
         spread = max(x for x, _ in members) - min(x for x, _ in members)
         home = initial[cluster * 4:cluster * 4 + 4]
-        zoom = spread / (max(x for x, _ in home) - min(x for x, _ in home))
-        assert 1.2 < zoom <= 1.41
+        home_width = max(x for x, _ in home) - min(x for x, _ in home)
+        home_height = max(y for _, y in home) - min(y for _, y in home)
+        zoom = spread / home_width
+        # the longer side of the cluster takes six tenths of the canvas's shorter side, capped at 2.6 times;
+        # these clusters are four stars huddled together, so they stop at the cap
+        wanted = min(2.6, max(1.0, 0.6 * min(w, h) / max(home_width, home_height)))
+        assert wanted == 2.6
+        assert zoom == pytest.approx(wanted, abs=0.01)
         moved = mock_page.evaluate("window.starFrames.length") - frames_before
         assert (moved > 4) == (reduced_motion == "no-preference")
 
@@ -7682,14 +8486,14 @@ def test_memory_browser_star_map_frames_every_star_then_zooms_to_one_cluster(
     # A click on the canvas itself picks the star under it
     last = initial[-1]
     canvas.click(position={"x": last[0], "y": last[1]})
-    expect(mock_page.locator(".starmap-detail-text")).to_have_text(payload["points"][-1]["text"])
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text(payload["points"][-1]["text"])
 
 
 @pytest.mark.frontend
 def test_memory_browser_star_map_stays_on_the_picked_star_when_the_canvas_shrinks(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """Opening the side window narrows the canvas; the star the user picked must not drift off."""
+    """A narrower window narrows the canvas; the star the user picked must not drift off."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     payload = _star_map_payload()
     mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
@@ -7702,12 +8506,396 @@ def test_memory_browser_star_map_stays_on_the_picked_star_when_the_canvas_shrink
     mock_page.wait_for_function("n => window.starFrames.at(-1)?.length === n", arg=total)
     wide = canvas.evaluate("node => node.clientWidth")
     mock_page.locator(".starmap-legend-pill").nth(3).click()
-    _open_side_window(mock_page, "vault")
+    # the window itself, not a side panel: where the panels open from is not this test's business
+    mock_page.set_viewport_size({"width": 1100, "height": 1000})
     mock_page.wait_for_function("w => document.querySelector('.starmap-canvas').clientWidth < w - 100", arg=wide)
     mock_page.wait_for_timeout(300)
-    width = canvas.evaluate("node => node.clientWidth")
-    x, _y = mock_page.evaluate("window.starFrames.at(-1)")[12]
-    assert abs(x - width / 2) < width * 0.2
+    width, height = canvas.evaluate("node => [node.clientWidth, node.clientHeight]")
+    stars = mock_page.evaluate("window.starFrames.at(-1)")
+    # the camera is still on the cluster of the picked star (the fourth one), in the canvas as it is now
+    _assert_camera_is_on(stars[12:16], stars[12], width, height)
+
+
+def _camera_rule_payload() -> dict:
+    """Three clusters the camera's rule treats differently: one as large as the map, one mid-sized, one tiny."""
+    shapes = [
+        # from corner to corner of the map: the camera cannot go further out than the overview
+        [(-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)],
+        # mid-sized: neither limit applies, so its longer side takes six tenths of the canvas's shorter side
+        [(-0.2, -0.1), (0.3, 0.2), (0.3, -0.1), (-0.2, 0.2)],
+        # two stars side by side: the camera stops at its closest
+        [(0.6, 0.6), (0.62, 0.61)],
+    ]
+    points, clusters = [], []
+    for cid, shape in enumerate(shapes):
+        uids = [f"c{cid}_{k}" for k in range(len(shape))]
+        for uid, (x, y) in zip(uids, shape):
+            points.append({
+                "uid": uid, "id": uid, "kind": "persona", "entity": "master", "text": f"记忆 {uid}",
+                "strength": 1, "x": x, "y": y, "cluster_id": cid, "neighbors": [],
+            })
+        clusters.append({"id": cid, "label": f"星团 {cid}", "count": len(uids), "cx": 0, "cy": 0, "medoid_uid": uids[0]})
+    return {"success": True, "ready": True, "points": points, "clusters": clusters}
+
+
+@pytest.mark.frontend
+def test_memory_browser_star_map_camera_goes_as_close_as_the_cluster_allows(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Six tenths of the canvas's shorter side for the cluster, never closer than 2.6 times, never beyond the overview."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _camera_rule_payload()
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.set_viewport_size({"width": 1440, "height": 1000})
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.add_init_script(STAR_FRAMES_PROBE)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    canvas = mock_page.locator(".starmap-canvas")
+    mock_page.wait_for_function("n => window.starFrames.at(-1)?.length === n", arg=len(payload["points"]))
+    _settle_star_map(mock_page)
+    w, h = canvas.evaluate("node => [node.clientWidth, node.clientHeight]")
+    initial = mock_page.evaluate("window.starFrames.at(-1)")
+    spans = [(0, 4), (4, 8), (8, 10)]
+
+    def longer_side(stars):
+        return max(max(x for x, _ in stars) - min(x for x, _ in stars), max(y for _, y in stars) - min(y for _, y in stars))
+
+    seen = []
+    for cluster, (start, end) in enumerate(spans):
+        mock_page.locator(".starmap-legend-pill").nth(cluster).click()
+        _settle_star_map(mock_page)
+        stars = mock_page.evaluate("window.starFrames.at(-1)")
+        _assert_camera_is_on(stars[start:end], stars[start], w, h)
+        seen.append((longer_side(stars[start:end]) / longer_side(initial[start:end]), longer_side(stars[start:end]) / min(w, h)))
+
+    (large_zoom, large_share), (mid_zoom, mid_share), (tiny_zoom, tiny_share) = seen
+    # larger than six tenths of the canvas already: it stays at the overview's scale
+    assert large_zoom == pytest.approx(1.0, abs=0.01) and large_share > 0.6
+    # the rule itself
+    assert 1.0 < mid_zoom < 2.6 and mid_share == pytest.approx(0.6, abs=0.01)
+    # the cap: a tiny cluster is not blown up to fill the canvas
+    assert tiny_zoom == pytest.approx(2.6, abs=0.01) and tiny_share < 0.1
+
+
+@pytest.mark.frontend
+def test_memory_browser_star_map_lights_one_cluster_only_while_the_camera_is_on_it(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Opening shows the whole map evenly; the other clusters step back, and the line to the list is drawn, once a pick moved the camera."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_map_payload()
+    for index, point in enumerate(payload["points"]):
+        point["created_at"] = f"2026-11-{index + 1:02d}T10:00:00"
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.set_viewport_size({"width": 1440, "height": 1000})
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.add_init_script(STAR_FRAMES_PROBE)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    mock_page.wait_for_function("n => window.starFrames.at(-1)?.length === n", arg=len(payload["points"]))
+    _settle_star_map(mock_page)
+    page = mock_page.locator("#memory-cluster-page")
+    reset = mock_page.get_by_role("button", name="重置视角")
+    w, h = mock_page.locator(".starmap-canvas").evaluate("node => [node.clientWidth, node.clientHeight]")
+
+    def bodies() -> list:
+        return [mark["ink"][0] for mark in mock_page.evaluate("window.starMarks.at(-1)")]
+
+    def names() -> dict:
+        return {name["text"]: name for name in mock_page.evaluate("window.starNames.at(-1)")}
+
+    def link() -> str:
+        return mock_page.locator(".imprint-link path").get_attribute("d") or ""
+
+    # opening: the latest memory of the first star's cluster is selected, which is the first row of the list;
+    # the camera shows everything, every cluster is drawn at full strength, and no line crosses to the right page
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("第 0 团第 3 颗")
+    expect(page.locator(".cluster-page-item").first).to_have_class(re.compile(r"\bis-current\b"))
+    assert page.locator(".cluster-page-list").evaluate("list => list.scrollTop") == 0
+    expect(reset).to_be_hidden()
+    assert min(bodies()) > 0.9
+    assert link() == ""
+    opening = names()
+    assert sorted(opening) == [f"星团 {k}" for k in range(5)]
+    assert all(name["ink"] == pytest.approx(0.9) for name in opening.values())
+    assert opening["星团 0"]["size"] == 15 and {opening[f"星团 {k}"]["size"] for k in range(1, 5)} == {13}
+
+    # a pick puts the camera on that cluster: the other clusters' stars step back, no name does, and the line is drawn
+    mock_page.locator(".starmap-legend-pill").nth(2).click()
+    _settle_star_map(mock_page)
+    expect(reset).to_be_visible()
+    inks = bodies()
+    assert min(inks[8:12]) > 0.9
+    assert max(inks[:8] + inks[12:]) == pytest.approx(0.49, abs=0.02)
+    focused = names()
+    # zoomed in, the name of the cluster the camera is on is still on the canvas, one size up
+    assert focused["星团 2"]["size"] == 15
+    assert 0 < focused["星团 2"]["x"] < w and 0 < focused["星团 2"]["y"] < h
+    assert all(name["ink"] == pytest.approx(0.9) for name in focused.values())
+    assert link().startswith("M")
+
+    # 重置视角 goes back to the whole map: full strength everywhere and no line; what is selected stays
+    reset.click()
+    _settle_star_map(mock_page)
+    assert min(bodies()) > 0.9
+    assert link() == ""
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_text("第 2 团第 0 颗")
+
+    # the open row itself takes the camera to its cluster again
+    page.locator(".cluster-page-item.is-current .cluster-page-row").click()
+    _settle_star_map(mock_page)
+    expect(reset).to_be_visible()
+    assert link().startswith("M")
+    assert max(bodies()[:8]) < 0.6
+
+
+@pytest.mark.frontend
+def test_memory_browser_star_map_wheel_is_left_to_a_page_that_has_to_scroll(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Stacked in a narrow window the wheel over the map scrolls the page and Ctrl + wheel zooms; side by side the wheel zooms."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_map_payload()
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.set_viewport_size({"width": 720, "height": 560})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    canvas = mock_page.locator(".starmap-canvas")
+    expect(canvas).to_be_visible(timeout=10_000)
+    map_page = mock_page.locator(".imprint-page-map")
+    reset = mock_page.get_by_role("button", name="重置视角")
+    # the map and the list are stacked and do not fit: the page they are on scrolls
+    assert map_page.evaluate("node => node.scrollHeight > node.clientHeight")
+
+    def point_at_the_canvas() -> None:
+        # its lower part: once the page has scrolled, the top of the canvas is under the tabs
+        box = canvas.bounding_box()
+        mock_page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] - 40)
+
+    point_at_the_canvas()
+    mock_page.mouse.wheel(0, 100)
+    mock_page.wait_for_function("() => document.querySelector('.imprint-page-map').scrollTop > 0")
+    mock_page.wait_for_timeout(400)
+    scrolled = map_page.evaluate("node => node.scrollTop")
+    expect(reset).to_be_hidden()
+
+    # with Ctrl held (a pinch on a touchpad arrives the same way) the wheel zooms the map and the page stays put
+    point_at_the_canvas()
+    mock_page.keyboard.down("Control")
+    mock_page.mouse.wheel(0, -100)
+    mock_page.keyboard.up("Control")
+    expect(reset).to_be_visible()
+    mock_page.wait_for_timeout(400)
+    assert map_page.evaluate("node => node.scrollTop") == scrolled
+
+    # side by side nothing around the map scrolls, and the wheel over it zooms as it always did
+    mock_page.set_viewport_size({"width": 1280, "height": 800})
+    reset.click()
+    expect(reset).to_be_hidden()
+    assert map_page.evaluate("node => node.scrollHeight <= node.clientHeight + 1")
+    point_at_the_canvas()
+    mock_page.mouse.wheel(0, -100)
+    expect(reset).to_be_visible()
+
+
+def _star_rules_payload() -> dict:
+    """One star of every kind the drawing rules tell apart, and two more three-star ones to compare rays."""
+    def noted(days_ago: int) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - days_ago * 86400))
+
+    kinds = [
+        # uid, strength, kept by the user, noted how many days ago
+        ("first", 1, False, 40),
+        ("one", 1, False, 40),
+        ("two", 2, False, 40),
+        ("three", 3, False, 40),
+        ("three_b", 3, False, 40),
+        ("three_c", 3, False, 40),
+        ("kept_one", 1, True, 40),
+        ("kept_three", 3, True, 40),
+        # the latest of the cluster: selected when the map opens, so it carries the ring
+        ("this_week", 1, False, 2),
+    ]
+    points = [
+        {
+            "uid": uid, "id": uid, "kind": "persona", "entity": "master", "text": f"记忆 {uid}",
+            "strength": strength, "user_pinned": kept, "created_at": noted(days_ago),
+            "x": -0.6 + 0.15 * index, "y": 0.3 if index % 2 else -0.3, "cluster_id": 0, "neighbors": [],
+        }
+        for index, (uid, strength, kept, days_ago) in enumerate(kinds)
+    ]
+    clusters = [{"id": 0, "label": "星团", "count": len(points), "cx": 0, "cy": 0, "medoid_uid": "first"}]
+    return {"success": True, "ready": True, "points": points, "clusters": clusters}
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+def test_memory_browser_star_map_draws_each_star_by_its_rules(
+    mock_page: Page, running_server: str, seed_memory_file, dark,
+):
+    """Strength, "kept" and "noted this week" each change how a star is drawn; by day nothing glows."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_rules_payload()
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.set_viewport_size({"width": 1440, "height": 1000})
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.add_init_script(STAR_FRAMES_PROBE)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    uids = [point["uid"] for point in payload["points"]]
+    mock_page.wait_for_function("n => window.starFrames.at(-1)?.length === n", arg=len(uids))
+
+    def last_frame() -> dict:
+        # the pointer leaving the canvas repaints the map there and then
+        mock_page.locator(".starmap-canvas").dispatch_event("pointerleave")
+        marks = mock_page.evaluate("window.starMarks.at(-1)")
+        assert len(marks) == len(uids)
+        return dict(zip(uids, marks))
+
+    mock_page.evaluate("dark => window.nekoTheme.apply(dark, {persist: false})", dark)
+    marks = last_frame()
+    glow = 1 if dark else 0  # at night a tight glow sits behind the body; by day there is none
+
+    # a dot for an ordinary star, a four-pointed star for one the user asked to keep
+    for uid in ("first", "one", "two", "three", "three_b", "three_c"):
+        assert marks[uid]["arcs"] == glow + 1 and marks[uid]["star4"] == 0, uid
+    assert marks["this_week"]["arcs"] == glow + 2  # its dot and the selection ring
+    for uid in ("kept_one", "kept_three"):
+        assert marks[uid]["arcs"] == glow and marks[uid]["star4"] > 4.5, uid
+
+    # rays: none on one star, long ones on three, short ones on two at night only
+    for uid in ("first", "one", "kept_one", "this_week"):
+        assert marks[uid]["rays"] == [], uid
+    for uid in ("three", "three_b", "three_c", "kept_three"):
+        across, upright = marks[uid]["rays"]
+        assert upright > across * 1.1, uid
+    if dark:
+        short, _upright = marks["two"]["rays"]
+        assert short < marks["three"]["rays"][0] * 0.6
+    else:
+        assert marks["two"]["rays"] == []
+
+    # each star's rays differ a little by its id, and a star is drawn the same way every time
+    assert len({round(marks[uid]["rays"][0], 2) for uid in ("three", "three_b", "three_c")}) > 1
+    assert last_frame() == marks
+
+    # only the memory noted within the last seven days carries the small companion
+    assert [uid for uid in uids if marks[uid]["companion"]] == ["this_week"]
+
+
+@pytest.mark.frontend
+def test_memory_browser_star_map_says_when_it_fails_and_retries(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """A star map that cannot be fetched says so and offers a retry, instead of loading forever."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_map_payload()
+    pending: list = []
+    mock_page.route("**/api/memory/star_map/**", lambda route: pending.append(route))
+    mock_page.goto(f"{running_server}/memory_browser")
+    host = mock_page.locator("#memory-starmap-host")
+
+    def answer(**response) -> None:
+        mock_page.wait_for_function("() => true")  # let the page send what it is about to send
+        for _ in range(50):
+            if pending:
+                break
+            mock_page.wait_for_timeout(100)
+        assert pending
+        while pending:
+            pending.pop().fulfill(**response)
+
+    expect(host.get_by_role("status")).to_have_text("正在展开星图", timeout=10_000)
+    answer(status=500, json={"success": False, "error": "embedding store is busy"})
+    expect(host.get_by_role("alert")).to_contain_text("星图没能加载出来")
+    expect(host.locator("canvas")).to_have_count(0)
+
+    host.get_by_role("button", name="重试").click()
+    expect(host.get_by_role("status")).to_have_text("正在展开星图")
+    answer(json=payload)
+    expect(host.locator("canvas.starmap-canvas")).to_be_visible()
+    expect(host.get_by_role("alert")).to_have_count(0)
+    expect(mock_page.locator(".starmap-legend-pill")).to_have_count(len(payload["clusters"]))
+
+
+@pytest.mark.frontend
+def test_memory_browser_star_map_cold_start_shows_progress_only(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Under the threshold there is no map yet: a title with the count, a progress bar, and nothing to pick."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json={
+        "success": True, "ready": False, "embedded_count": 6, "min_required": 15, "clusters": [], "points": [],
+    }))
+    mock_page.goto(f"{running_server}/memory_browser")
+    panel = mock_page.locator("#memory-panel-imprint")
+    # no map to open on yet: the panel opens on her letter, with a line under it saying the map is still growing
+    expect(panel).to_have_attribute("data-imprint-page", "letter", timeout=10_000)
+    growing = panel.locator(".imprint-letter-growing")
+    expect(growing).to_contain_text("6 / 15")
+    expect(growing.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "6")
+
+    # the map page says the same in its own way: the unfinished constellation on the left, the progress on the right
+    _turn_imprint_page(mock_page, "map")
+    info = mock_page.locator("#memory-cluster-page .starmap-coldstart-info")
+    # the title says one thing and fits on one line; how many are lit has a small line of its own under it
+    title = info.locator(".starmap-coldstart-title")
+    expect(title).not_to_contain_text("15")
+    assert title.evaluate("node => node.offsetHeight < 30")
+    expect(info.locator(".starmap-coldstart-count")).to_contain_text("6 / 15")
+    assert info.locator(".starmap-coldstart-count").evaluate("node => getComputedStyle(node).fontSize") == "12px"
+    meter = info.get_by_role("progressbar")
+    expect(meter).to_have_attribute("aria-valuenow", "6")
+    expect(meter).to_have_attribute("aria-valuemax", "15")
+    assert meter.evaluate("node => node.style.getPropertyValue('--p')") == "40%"
+    # six of the fifteen stars of the outline are lit
+    cold = mock_page.locator("#memory-starmap-host .starmap-coldstart")
+    expect(cold.locator(".starmap-coldstart-star")).to_have_count(6)
+    expect(cold.locator(".starmap-coldstart-seat")).to_have_count(9)
+    # the constellation is sized by the left page: the cat's outline (232 of the drawing's 320 units across)
+    # takes about four tenths of the page's shorter side
+    sky = cold.locator(".starmap-coldstart-sky").bounding_box()
+    left_page = mock_page.locator("#memory-starmap-card").bounding_box()
+    cat_share = sky["width"] * 232 / 320 / min(left_page["width"], left_page["height"])
+    assert 0.35 <= cat_share <= 0.45
+    expect(mock_page.locator(".starmap-canvas")).to_have_count(0)
+    expect(mock_page.locator(".cluster-page-row")).to_have_count(0)
+    expect(mock_page.locator("button", has_text="刷新星团名称")).to_have_count(0)
+
+
+@pytest.mark.frontend
+def test_memory_browser_star_map_reports_the_selected_star(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """mount() tells its caller which star is selected: once when mounted, then on every pick."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_map_payload()
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_count(1)
+    expect(mock_page.locator(".starmap-detail-text")).to_have_count(0)
+    result = mock_page.evaluate("""data => {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const calls = [];
+        const unmount = window.nekoMemoryStarMap.mount(host, data, {
+            onSelect: (point, info) => calls.push([point && point.uid, info.picked, info.initial]),
+        });
+        host.querySelectorAll('.starmap-legend-pill')[2].click();
+        const drewItsOwnCard = host.querySelectorAll('.starmap-detail-text').length;
+        // the function handed back selects a star from outside, the way a click on it would
+        const jumped = unmount.select('s4_1') && !unmount.select('no-such-star');
+        const view = unmount();
+        // the call shapes from before the option existed still work
+        const plain = window.nekoMemoryStarMap.mount(host, data)();
+        host.remove();
+        return { calls, view, plain, drewItsOwnCard, jumped };
+    }""", payload)
+    assert result["calls"] == [["s0_0", False, True], ["s2_0", True, False], ["s4_1", True, False]]
+    assert result["drewItsOwnCard"] == 1 and result["jumped"] is True
+    assert result["view"]["selectedUid"] == "s4_1" and result["view"]["picked"] is True
+    assert result["plain"]["selectedUid"] == "s0_0" and result["plain"]["picked"] is False
+    # the card of the throwaway map went away with it; the page's own right page is untouched
+    expect(mock_page.locator(".starmap-detail-text")).to_have_count(0)
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_count(1)
 
 
 @pytest.mark.frontend
@@ -7726,7 +8914,7 @@ def test_memory_browser_star_map_correct_lands_on_the_results(
     }))
     mock_page.set_viewport_size({"width": 1440, "height": 900})
     mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
-    mock_page.locator("#memory-starmap-card").get_by_role("button", name="去校准").click()
+    mock_page.locator("#memory-cluster-page").get_by_role("button", name="去校准").click()
 
     expect(mock_page.locator("#memory-tab-profile")).to_have_attribute("aria-selected", "true")
     section = mock_page.locator("#memory-browse-section")
@@ -7864,7 +9052,9 @@ def test_memory_browser_phase3_vault_snapshots_and_keepsake_export(
     )
 
     mock_page.goto(f"{running_server}/memory_browser")
-    expect(mock_page.locator("#memory-export-keepsake-btn")).to_be_visible(timeout=10_000)
+    expect(mock_page.locator("#memory-panel-imprint .imprint-turn")).to_be_visible(timeout=10_000)
+    _turn_imprint_page(mock_page, "letter")
+    expect(mock_page.locator("#memory-export-keepsake-btn")).to_be_visible()
     mock_page.locator("#memory-export-keepsake-btn").click()
     mock_page.wait_for_timeout(150)
     assert "keepsake" in export_modes
@@ -7959,7 +9149,9 @@ def test_memory_browser_vault_deletes_one_backup_after_confirming(
 
     # The note about it outlives the side window, on whichever tab is in front
     mock_page.locator("#memory-tab-recent").click()
+    _open_manage_menu(mock_page)
     mock_page.locator("#memory-vault-trigger").click()
+    expect(mock_page.locator("#memory-side-panel")).to_be_hidden()
     expect(mock_page.locator("#memory-recent-toast-slot")).to_contain_text("已删除备份")
 
 
@@ -8056,6 +9248,7 @@ def test_memory_browser_history_tab_search_context_and_focus_restore(
 ):
     """History tab lazy-loads on activation, guards markup, continues empty scans, retries errors, and restores context focus."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    _serve_handwriting_font(mock_page)
     requests_seen: list[dict[str, str]] = []
     char_requests_seen: list[str] = []
     console_errors: list[str] = []
