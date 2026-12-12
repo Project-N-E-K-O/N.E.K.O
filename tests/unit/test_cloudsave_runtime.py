@@ -5597,6 +5597,31 @@ def test_clearing_read_only_keeps_a_directory_traversable(tmp_path, monkeypatch)
         assert mode & stat_module.S_IEXEC, "a directory was left untraversable"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory write permissions")
+def test_staging_cleanup_does_not_chmod_the_outer_directory_or_link_target(tmp_path):
+    from utils.config_manager.migrations import _force_rmtree
+
+    outside = tmp_path / "outside"
+    outside.write_text("preserved", encoding="utf-8")
+    outside.chmod(0o400)
+    parent = tmp_path / "parent"
+    staging = parent / "staging"
+    staging.mkdir(parents=True)
+    (staging / "link").symlink_to(outside)
+    staging.chmod(0o500)
+    parent.chmod(0o500)
+    try:
+        _force_rmtree(staging)
+        assert not (staging / "link").is_symlink()
+        assert outside.read_text(encoding="utf-8") == "preserved"
+        assert outside.stat().st_mode & 0o777 == 0o400
+        assert parent.stat().st_mode & 0o777 == 0o500
+    finally:
+        parent.chmod(0o700)
+        if staging.exists():
+            staging.chmod(0o700)
+
+
 def test_a_deletion_is_recorded_even_with_cloudsave_disabled(tmp_path, monkeypatch):
     """The tombstone stopped being a cloudsave artifact.
 
