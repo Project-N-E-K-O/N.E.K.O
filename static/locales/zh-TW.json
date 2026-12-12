@@ -1662,6 +1662,7 @@
             "cheaperinference": "Cheaper Inference（模型閘道，國內無法使用）",
             "martllm": "MartLLM（模型閘道，國內無法使用）",
             "worldrouter": "WorldRouter（多模型閘道，國內版不支援）",
+            "nodecode": "Nodecode（Cyber v1，國內版不支援）",
             "vllm_omni": "vLLM-Omni（TTS）",
             "gptsovits": "GPT-SoVITS（自部署）"
         },
@@ -1752,6 +1753,7 @@
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
+            "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni（TTS）"
         },
         "freeVersionNoApiKey": "免費版無需API Key",
