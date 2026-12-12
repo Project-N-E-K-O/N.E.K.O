@@ -117,6 +117,14 @@
         return shortName(selectedLabel(type === 'core' ? coreSelect : assistSelect)) || provider;
     }
 
+    // 这一边的 Key 填在哪个框里。通用服务商开着 MiMo Token Plan 时用的是它自己那一个，普通的 Key 框是锁着的
+    function keyField(type) {
+        if (type === 'core') return coreKeyInput;
+        const tokenPlanInput = $('mimoTokenPlanKeyInput');
+        const tokenPlanOn = assistKeyInput && assistKeyInput.disabled && tokenPlanInput && !tokenPlanInput.disabled;
+        return tokenPlanOn ? tokenPlanInput : assistKeyInput;
+    }
+
     function resolveKey(type) {
         // ConnectivityManager 是 api_key_settings.js 顶层的常量：哪一项实际用哪把 Key（输入框里的，还是管理簿里的）它最清楚
         try {
@@ -125,7 +133,7 @@
                 return { has: Boolean(resolved.key) || Boolean(resolved.secretMasked), masked: Boolean(resolved.secretMasked) };
             }
         } catch (_) {}
-        const input = type === 'core' ? coreKeyInput : assistKeyInput;
+        const input = keyField(type);
         return { has: Boolean(input && String(input.value || '').trim()), masked: false };
     }
 
@@ -282,7 +290,7 @@
         if (missing) {
             return Object.assign(base, {
                 kind: 'wait', statusKind: 'warn', status: 'stMissing', say: 'sayMissing', missing: true,
-                action: ['actFill', 'primary', () => openKey('own', missing.type === 'core' ? coreKeyInput : assistKeyInput)],
+                action: ['actFill', 'primary', () => openKey('own', keyField(missing.type))],
             });
         }
         const lights = [lightStatus('core'), lightStatus('assist')];
@@ -418,6 +426,13 @@
             try { target.focus({ preventScroll: true }); } catch (_) {}
         }
     }
+    // 从首屏进来的那颗入口：回首屏时把键盘焦点还给它。不是从首屏进来的，或者它已经不在了，就给这一屏自己的入口
+    const HOME_ENTRY = { key: 'ai-plan-own', plans: 'ai-plan-sub', advanced: 'ai-open-advanced' };
+    let homeOpener = '';
+    function homeEntry(from) {
+        const opener = homeOpener ? $(homeOpener) : null;
+        return opener && !opener.disabled ? opener : $(HOME_ENTRY[from]);
+    }
 
     // 滚动区上下沿：哪一侧有内容被卷走，就在 data-ai-clip 里记上 up / down，样式表只在那一侧淡出一小段
     function updateClip() {
@@ -450,6 +465,11 @@
             render();
             return;
         }
+        const from = view;
+        if (from === 'home') {
+            const active = document.activeElement;
+            homeOpener = active && active.closest && active.closest('.ai-home') ? active.id : '';
+        }
         const seq = ++swapSeq;
         const leave = opts.instant ? null : UI.beginSwapLeave(main);
         if (leave) UI.beginSwapLeave(headBox);
@@ -458,7 +478,9 @@
             applyView(next);
             UI.revealSwap([main, headBox]);
             // 淡出期间这一块是不可操作的（inert），放开以后才聚焦得上
-            focusOn(opts.focus || (next === 'home' ? null : head.back));
+            focusOn(opts.focus || (next === 'home' ? homeEntry(from) : head.back));
+            // 要去填的那个框可能在窗口下沿外面
+            if (opts.focus && typeof opts.focus.scrollIntoView === 'function') opts.focus.scrollIntoView({ block: 'nearest' });
         };
         if (leave && leave.done && typeof leave.done.then === 'function') leave.done.then(finish, finish);
         else {
@@ -544,6 +566,8 @@
     // 用户在表单里改了东西：记成「有改动还没保存」。订阅那一块是点了就生效的，不算。
     document.addEventListener('pointerdown', (event) => { if (event.isTrusted) lastUserAct = Date.now(); }, true);
     document.addEventListener('keydown', (event) => { if (event.isTrusted) lastUserAct = Date.now(); }, true);
+    // 自绘下拉在 click 里改值：按住很久才松手的，从按下那一刻算就过时了
+    document.addEventListener('click', (event) => { if (event.isTrusted) lastUserAct = Date.now(); }, true);
     function onEdit(event) {
         if (!ready || isBusy()) return;
         const target = event.target;

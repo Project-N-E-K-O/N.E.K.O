@@ -5320,18 +5320,34 @@ function initTooltips() {
             }, 180);
         }
 
-        icon.addEventListener('mouseenter', function () {
+        function showTooltip() {
             cancelHide();
             tooltip.style.visibility = 'visible';
             tooltip.style.opacity = '0';
 
-            requestAnimationFrame(() => {
+            requestAnimationFrame(function place() {
+                if (tooltip.style.visibility !== 'visible' || !icon.getClientRects().length) return;
+                // 换屏动效没播完时样式表让气泡不参与排版，量不到尺寸：等它有了再定位
+                if (!tooltip.getClientRects().length) {
+                    requestAnimationFrame(place);
+                    return;
+                }
                 positionTooltip(icon, tooltip);
                 tooltip.style.opacity = '1';
             });
-        });
+        }
 
+        icon.addEventListener('mouseenter', showTooltip);
         icon.addEventListener('mouseleave', scheduleHide);
+        // 键盘：焦点到了问号上就打开，离开才收。内容放不下时气泡自己能滚、也能接住焦点，所以听的是整个容器；
+        // 鼠标还停在上面时（比如正在气泡里选字）焦点走了不收
+        icon.addEventListener('focus', () => {
+            if (tooltip.style.visibility !== 'visible') showTooltip();
+        });
+        container.addEventListener('focusin', cancelHide);
+        container.addEventListener('focusout', () => {
+            if (!container.matches(':hover')) scheduleHide();
+        });
         tooltip.addEventListener('mouseenter', function () {
             cancelHide();
             tooltip.style.visibility = 'visible';

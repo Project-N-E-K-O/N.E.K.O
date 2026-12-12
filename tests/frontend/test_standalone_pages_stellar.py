@@ -5602,3 +5602,193 @@ def test_api_key_plans_screen_dresses_the_generated_controls_in_library_style(pa
         "() => { const box = document.querySelector('#subscription-cards .subscription-tier-label > input'); return !!box.nextElementSibling && box.nextElementSibling.classList.contains('nk-pawmark'); }",
         timeout=5000,
     )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("viewport", [(1240, 940), (720, 560)])
+def test_api_key_fill_key_lands_on_the_field_the_general_provider_really_uses(page: Page, viewport: tuple[int, int]) -> None:
+    """With the MiMo Token Plan on, the ordinary key field is locked: the missing key goes into the plan's own field."""
+    api = _api_key_page_api()
+    api["/api/config/core_api"].update(assistApi="mimo", useMimoTokenPlan=True, assistApiKeyMimoTokenPlan="")
+    _mount_page(page, "api_key", viewport=viewport, api_key_api=api)
+    assert page.evaluate("() => document.querySelector('#ai-state-action span').dataset.i18n") == "api.ai.action.fillKey"
+    page.click("#ai-state-action")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    page.wait_for_timeout(700)
+    landed = page.evaluate(
+        """() => {
+            const field = document.activeElement.getBoundingClientRect();
+            const stage = document.querySelector('.container-content').getBoundingClientRect();
+            return {
+                id: document.activeElement.id,
+                locked: document.getElementById('assistApiKeyInput').disabled,
+                onScreen: field.height > 0 && field.top >= stage.top && field.bottom <= stage.bottom,
+            };
+        }"""
+    )
+    assert landed == {"id": "mimoTokenPlanKeyInput", "locked": True, "onScreen": True}, landed
+
+
+@pytest.mark.frontend
+def test_api_key_going_back_returns_the_keyboard_to_where_it_left_the_home_screen(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(key_missing=True))
+
+    def focused() -> str:
+        return page.evaluate("() => document.activeElement ? document.activeElement.id : ''")
+
+    for opener, view in (("ai-open-advanced", "advanced"), ("ai-plan-free", "key"), ("ai-plan-sub", "plans"), ("ai-state-action", "key")):
+        page.focus(f"#{opener}")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(f'#ai-main[data-view="{view}"]', timeout=5000)
+        page.wait_for_timeout(120)
+        page.focus("#ai-back")
+        page.keyboard.press("Enter")
+        page.wait_for_selector('#ai-main[data-view="home"]', timeout=5000)
+        page.wait_for_function("(id) => document.activeElement && document.activeElement.id === id", arg=opener, timeout=5000)
+
+    # A deep link did not start from a control on the home screen: land on the entry of the screen being left.
+    page.evaluate("() => { document.activeElement.blur(); expandAndScrollToKeyBook(); }")
+    page.wait_for_selector('#ai-main[data-view="advanced"]', timeout=5000)
+    page.focus("#ai-back")
+    page.keyboard.press("Enter")
+    page.wait_for_selector('#ai-main[data-view="home"]', timeout=5000)
+    page.wait_for_function("() => document.activeElement && document.activeElement.id === 'ai-open-advanced'", timeout=5000)
+    assert focused() == "ai-open-advanced"
+
+
+@pytest.mark.frontend
+def test_api_key_a_provider_picked_with_a_long_press_is_still_an_unsaved_edit(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    _open_api_key_screen(page, "key")
+    page.click("#assistApiSelect-dropdown-trigger")
+    option = page.locator("#assistApiSelect").locator("xpath=ancestor::*[contains(@class,'api-provider-dropdown')][1]").locator('.api-provider-dropdown-option[data-value="openai"]')
+    option.scroll_into_view_if_needed()
+    option.hover()
+    page.mouse.down()
+    page.wait_for_timeout(1700)
+    page.mouse.up()
+    page.wait_for_function("() => document.getElementById('assistApiSelect').value === 'openai'", timeout=5000)
+    assert page.evaluate("() => document.body.dataset.aiDirty") == "true"
+    page.click("#ai-back")
+    page.wait_for_selector('#ai-main[data-view="home"]', timeout=5000)
+    assert page.is_visible("#save-settings-btn")
+
+
+@pytest.mark.frontend
+def test_api_key_model_cards_open_from_the_keyboard_and_keep_folded_fields_out_of_the_tab_order(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True))
+    _open_api_key_screen(page, "advanced")
+    page.click("#custom-api-toggle-btn")
+    page.wait_for_timeout(200)
+
+    def spot() -> dict:
+        return page.evaluate(
+            """() => {
+                const el = document.activeElement;
+                const content = el.closest('.model-content');
+                return { header: el.matches('.model-header') ? el.getAttribute('aria-controls') : null, inside: content ? content.id : null };
+            }"""
+        )
+
+    page.focus('.model-header[aria-controls="conversation-model-content"]')
+    page.keyboard.press("Tab")
+    assert spot() == {"header": "memory-model-content", "inside": None}, spot()
+
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#memory-model-content.expanded", timeout=5000)
+    page.wait_for_timeout(400)
+    page.keyboard.press("Tab")
+    assert spot() == {"header": None, "inside": "memory-model-content"}, spot()
+
+    page.focus('.model-header[aria-controls="memory-model-content"]')
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#memory-model-content:not(.expanded):not(.is-collapsing)", state="attached", timeout=5000)
+    page.keyboard.press("Tab")
+    assert spot()["inside"] is None and spot()["header"], spot()
+
+    # Every one of the twelve cards and the three nested ones folds the same way.
+    folded = page.evaluate(
+        """() => Array.from(document.querySelectorAll('.model-content')).map((content) => ({
+            id: content.id,
+            header: content.previousElementSibling.tagName,
+            reachable: Array.from(content.querySelectorAll('input, select, button, a, textarea')).filter((el) => getComputedStyle(el).visibility !== 'hidden').length,
+        }))"""
+    )
+    assert len(folded) >= 15, folded
+    assert [item for item in folded if item["header"] != "BUTTON" or item["reachable"]] == []
+
+
+@pytest.mark.frontend
+def test_api_key_help_bubbles_open_from_the_keyboard(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    _open_api_key_screen(page, "key")
+    page.focus("#ai-back")
+
+    def bubble(index: int) -> dict:
+        return page.evaluate(
+            """(index) => {
+                const tip = document.querySelectorAll('.tooltip-content')[index];
+                const icon = document.querySelectorAll('.tooltip-icon')[index];
+                const style = getComputedStyle(tip);
+                const named = (attr) => document.getElementById(icon.getAttribute(attr));
+                const box = tip.getBoundingClientRect();
+                const mark = icon.getBoundingClientRect();
+                return {
+                    clear: box.height > 40 && (box.top >= mark.bottom || box.bottom <= mark.top),
+                    shown: style.visibility === 'visible' && Number(style.opacity) > 0.9,
+                    focused: document.activeElement === icon,
+                    named: !!named('aria-labelledby') && tip.contains(named('aria-describedby')),
+                };
+            }""",
+            index,
+        )
+
+    # The helper above leaves the screen still coming in: the bubble must wait for its size before it is placed.
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(700)
+    assert bubble(0) == {"clear": True, "shown": True, "focused": True, "named": True}, bubble(0)
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(500)
+    assert bubble(0)["shown"] is False and bubble(0)["focused"] is False, bubble(0)
+
+    # With the pointer in the bubble (selecting text, say), losing the focus does not close it.
+    page.click(".tooltip-icon >> nth=0")
+    page.wait_for_timeout(300)
+    page.hover("#ai-core-tip")
+    page.mouse.down()
+    page.mouse.up()
+    page.wait_for_timeout(500)
+    assert bubble(0)["shown"] is True, bubble(0)
+
+
+@pytest.mark.frontend
+def test_api_key_error_hints_can_be_selected_and_copied(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    selectable = page.evaluate(
+        """() => ['bailianWorkspaceIdError', 'legacyVisionNoticeText', 'bailianWorkspaceRow']
+            .map((id) => getComputedStyle(document.getElementById(id)).userSelect)"""
+    )
+    assert selectable == ["text", "text", "none"], selectable
+
+
+@pytest.mark.frontend
+def test_guide_button_shows_the_label_that_goes_with_its_action(page: Page) -> None:
+    """Before the language pack arrives two calls can share a key and differ only in the fallback label."""
+    _mount_page(page, "api_key", viewport=(1240, 940))
+    shown = page.evaluate(
+        """() => {
+            const guide = NekoUI.createGuide({});
+            document.body.appendChild(guide.element);
+            const button = guide.element.querySelector('.nk-guide__action');
+            const ran = [];
+            const out = [];
+            for (const label of ['first', 'second']) {
+                guide.say('same line', 'demo.notLoaded.line', { label, labelKey: 'demo.notLoaded.action', onClick: () => ran.push(label) });
+                button.click();
+                out.push([button.textContent, ran[ran.length - 1]]);
+            }
+            guide.element.remove();
+            return out;
+        }"""
+    )
+    assert shown == [["first", "first"], ["second", "second"]], shown

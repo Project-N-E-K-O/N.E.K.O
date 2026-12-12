@@ -137,7 +137,7 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 #status.error { border-color: var(--nk-danger); }
 
 /* 全站默认不让拖选界面上的字（样式库的规矩）；报错、状态和各家的说明要能选中复制出去 */
-#status, .connectivity-error-msg, .subscription-message, .subscription-state, #chatgpt-status, #asrSlotTestResult,
+#status, .ai-hint--error, .connectivity-error-msg, .subscription-message, .subscription-state, #chatgpt-status, #asrSlotTestResult,
 .api-protocol-migration-notice-text, .tooltip-scroll-content { -webkit-user-select: text; user-select: text; }
 
 /* 读配置时盖住整页的那一层。脚本把它的内联 display 在 flex 和 none 之间换 */
@@ -347,7 +347,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   font: 500 var(--nk-fs-xs)/1 var(--nk-font); letter-spacing: 0;
   transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease;
 }
-.tooltip-icon:hover { background: var(--nk-primary); color: var(--nk-surface-solid); }
+.tooltip-icon:is(:hover, :focus-visible) { background: var(--nk-primary); color: var(--nk-surface-solid); }
+.tooltip-icon:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
 .tooltip-content {
   position: fixed; z-index: var(--nk-z-toast); box-sizing: border-box; width: min(560px, calc(100vw - 40px)); max-width: calc(100vw - 40px); padding: 0;
   opacity: 0; visibility: hidden; pointer-events: auto; white-space: normal;
@@ -375,8 +376,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 /* 百炼 API Host 的填写说明 */
 .bailian-host-help { display: flex; flex-direction: column; gap: 8px; width: 100%; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .bailian-host-help p { margin: 0; }
-/* 展开两步时脚本把这一格带进视野：停在离上下沿远一点的地方，别落在淡出的那一小段里 */
-#bailianWorkspaceRow { scroll-margin-block: calc(var(--ai-clip-size, 28px) + 12px); }
+/* 脚本把这几格带进视野时（展开 Host 的两步、首屏「去填 Key」）：停在离上下沿远一点的地方，别落在淡出的那一小段里 */
+#bailianWorkspaceRow, #assistApiKeyInput, #mimoTokenPlanKeyInput { scroll-margin-block: calc(var(--ai-clip-size, 28px) + 12px); }
 /* 「怎么找到 Host」点开的两步：接在说明小字下面的一块凹底 */
 .bailian-host-guide { padding: 12px 18px; border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); color: var(--nk-ink); }
 .bailian-host-guide ol { margin: 0 0 8px; padding-inline-start: 1.4em; }
@@ -520,6 +521,8 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 }
 /* 内容区：收着是 max-height 0，脚本加 expanded 展开，收起的过程中是 is-collapsing，同一行另一张也开着时是 is-reflowing */
 .model-content { box-sizing: border-box; max-height: 0; overflow: hidden; transition: max-height 300ms ease-in-out, margin-top 300ms ease-in-out; }
+/* 收着的卡里面的东西不能被 Tab 到；收起的动效播完（is-collapsing 拿掉）才藏 */
+.model-content:not(.expanded, .is-collapsing) { visibility: hidden; }
 .model-content.is-reflowing {
   transition: max-height 300ms ease-in-out, margin-top 300ms ease-in-out, width .24s ease-in-out, margin-left .24s ease-in-out;
 }

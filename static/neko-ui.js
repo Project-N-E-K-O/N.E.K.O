@@ -3099,7 +3099,7 @@
         };
         let said = '';
         const say = (text, key, action) => {
-            const next = JSON.stringify([translate(key, text), key || '', action ? (action.labelKey || action.label || '') : '']);
+            const next = JSON.stringify([translate(key, text), key || '', action ? [translate(action.labelKey, action.label), action.labelKey || ''] : '']);
             if (next === said) {
                 // 同一句话：只换点了以后做什么，不重播进场
                 if (action && typeof action.onClick === 'function') onAction = action.onClick;

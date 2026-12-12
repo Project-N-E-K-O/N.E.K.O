@@ -72,9 +72,9 @@
                                 <span class="ai-block__icon" data-ai-icon="wave" aria-hidden="true"></span>
                                 <span id="ai-core-title" data-i18n="api.ai.card.voice">语音模型</span>
                                 <div class="tooltip-container">
-                                    <span class="tooltip-icon">?</span>
+                                    <span class="tooltip-icon" tabindex="0" role="img" aria-labelledby="ai-core-title" aria-describedby="ai-core-tip">?</span>
                                     <div class="tooltip-content">
-                                        <div class="tooltip-scroll-content">
+                                        <div id="ai-core-tip" class="tooltip-scroll-content">
                                             <strong data-i18n="api.coreApiTitle">语音模型供应商负责语音对话：</strong><br>
                                             • <span data-i18n="api.freeVersionCore">免费版：免费，无需 API Key，有使用限额</span><br>
                                             • <span data-i18n="api.aliCore">阿里：功能全面，速度快</span><br>
@@ -123,9 +123,9 @@
                             <span class="ai-block__icon" data-ai-icon="chat" aria-hidden="true"></span>
                             <span id="ai-assist-title" data-i18n="api.ai.card.general">通用模型</span>
                             <div class="tooltip-container">
-                                <span class="tooltip-icon">?</span>
+                                <span class="tooltip-icon" tabindex="0" role="img" aria-labelledby="ai-assist-title" aria-describedby="ai-assist-tip">?</span>
                                 <div class="tooltip-content">
-                                    <div class="tooltip-scroll-content">
+                                    <div id="ai-assist-tip" class="tooltip-scroll-content">
                                         <strong data-i18n="api.assistApiTitle">通用模型供应商负责聊天、记忆整理和使魔：</strong><br>
                                         • <span data-i18n="api.freeVersionAssist">免费版：免费，无需 API Key；使魔每天有免费次数</span><br>
                                         • <span data-i18n="api.aliAssist">阿里：推荐选择，功能最全面，支持使魔</span><br>
@@ -300,7 +300,8 @@
 
                                 <!-- 聊天模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('conversation')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('conversation')"
+                                        aria-controls="conversation-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/correction_model_icon.png"
                                                 data-i18n-alt="api.conversationModelConfig"
@@ -308,7 +309,7 @@
                                             <span data-i18n="api.conversationModelConfig">聊天模型</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="conversation-model-content" class="model-content">
                                         <div class="field-row">
                                             <em data-i18n="api.conversationModelVisionHint" class="ai-hint">需要能看图：截图、一起看、小游戏画面和你发的图片都交给它</em>
@@ -348,14 +349,15 @@
 
                                 <!-- 记忆整理模型（原摘要、纠错两档合并） -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('memory')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('memory')"
+                                        aria-controls="memory-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/summary_model_icon.png"
                                                 data-i18n-alt="api.summaryModelConfig" class="model-title-icon">
                                             <span data-i18n="api.summaryModelConfig">记忆整理（大模型）</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="memory-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="memoryModelProvider" data-i18n="api.providerLabel">服务商</label>
@@ -385,14 +387,15 @@
 
                                 <!-- 情感模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('recognition')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('recognition')"
+                                        aria-controls="recognition-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/emotion_model_icon.png"
                                                 data-i18n-alt="api.emotionModelConfig" class="model-title-icon">
                                             <span data-i18n="api.emotionModelConfig">识别模型（小模型）</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="recognition-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="recognitionModelProvider" data-i18n="api.providerLabel">服务商</label>
@@ -422,14 +425,15 @@
 
                                 <!-- 决策模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('decision')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('decision')"
+                                        aria-controls="decision-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/model_type_icon.png"
                                                 data-i18n-alt="api.decisionModelConfig" class="model-title-icon">
                                             <span data-i18n="api.decisionModelConfig">决策模型（专用接口）</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="decision-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="decisionModelProvider" data-i18n="api.providerLabel">服务商</label>
@@ -459,14 +463,15 @@
 
                                 <!-- 实时全模态模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('omni')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('omni')"
+                                        aria-controls="omni-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/omni_model_icon.png"
                                                 data-i18n-alt="api.realtimeModelConfig" class="model-title-icon">
                                             <span data-i18n="api.realtimeModelConfig">实时语音（本地）</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="omni-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="omniModelProvider" data-i18n="api.providerLabel">服务商</label>
@@ -498,14 +503,15 @@
 
                                 <!-- TTS模型 -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('tts')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('tts')"
+                                        aria-controls="tts-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/tts_model_icon.png"
                                                 data-i18n-alt="api.ttsModelConfig" class="model-title-icon">
                                             <span data-i18n="api.ttsModelConfig">语音合成</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="tts-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="ttsModelProvider" data-i18n="api.providerLabel">服务商</label>
@@ -699,14 +705,15 @@
 
                                 <!-- Agent API -->
                                 <div class="model-config-container">
-                                    <div class="model-header" onclick="toggleModelConfig('agent')">
+                                    <button type="button" class="model-header" onclick="toggleModelConfig('agent')"
+                                        aria-controls="agent-model-content" aria-expanded="false">
                                         <span class="model-title">
                                             <img src="/static/icons/correction_model_icon.png"
                                                 data-i18n-alt="api.agentApiConfigTitle" class="model-title-icon">
                                             <span data-i18n="api.agentApiConfigTitle">使魔模型·通用</span>
                                         </span>
                                         <span class="toggle-icon">▼</span>
-                                    </div>
+                                    </button>
                                     <div id="agent-model-content" class="model-content">
                                         <div class="field-row">
                                             <label for="agentModelProvider" data-i18n="api.providerLabel">服务商</label>
