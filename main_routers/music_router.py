@@ -542,6 +542,93 @@ async def classify_music_mood(request: Request):
     return await music_mood_classifier.classify(track)
 
 
+async def _ambient_request(request: Request):
+    """Bind both clip requests and playback acknowledgements to the active character."""
+    from main_logic import ambient_voice
+    from main_routers.shared_state import get_config_manager, get_session_manager
+    from main_routers.system_router._shared import _validate_local_mutation_request
+
+    rejected = _validate_local_mutation_request(
+        request, error_defaults={"error_code": "csrf_validation_failed"},
+    )
+    if rejected is not None:
+        return rejected
+    try:
+        data = await request.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("language"), str):
+        return Response(status_code=422)
+    language = ambient_voice.locale(data["language"][:32])
+    config = get_config_manager()
+    name = (await asyncio.to_thread(config.load_characters)).get("当前猫娘")
+    manager = get_session_manager().get(name)
+    if not manager or not name or name != data.get("character"):
+        return Response(status_code=204)
+    return data, language, config, manager
+
+
+@router.post("/api/music/groove/context")
+async def ambient_audio_context(request: Request):
+    """Passive listening changes and one-use acknowledgements, never free-form text."""
+    from main_logic import ambient_context
+
+    result = await _ambient_request(request)
+    if isinstance(result, Response):
+        return result
+    data, language, config, manager = result
+    event = data.get("event")
+    if event not in ("listening", "stopped", "played"):
+        return Response(status_code=422)
+    evidence = (None, "")
+    if event == "listening":
+        evidence = await ambient_context.listening_evidence(manager, data.get("includeSelf") is True)
+        from main_routers.shared_state import get_session_manager
+        if ((await asyncio.to_thread(config.load_characters)).get("当前猫娘") != data["character"]
+                or get_session_manager().get(data["character"]) is not manager):
+            return Response(status_code=204)
+    return {"accepted": ambient_context.report(manager, language, event, data.get("receipt"), evidence=evidence)}
+
+
+@router.post("/api/music/groove/voice")
+async def ambient_voice_clip(request: Request):
+    """Prepare the fixed localized set, or return a cached reaction only."""
+    from pathlib import Path
+
+    from main_logic import ambient_context, ambient_voice
+    from main_routers.shared_state import get_session_manager
+
+    result = await _ambient_request(request)
+    if isinstance(result, Response):
+        return result
+    data, language, config, manager = result
+    name = data["character"]
+    group = data.get("group")
+    scene = data.get("scene")
+    if group != "prepare" and (
+        not isinstance(scene, str) or not isinstance(group, str)
+        or group not in ambient_voice.phrases(language).get(scene, {})
+    ):
+        return Response(status_code=422)
+    if config.get_core_config().get("DISABLE_TTS"):
+        return Response(status_code=204)
+    folder = Path(config.app_docs_dir) / "cache" / "ambient_voice"
+    try:
+        if group == "prepare":
+            return {"ready": await ambient_voice.prepare(manager, folder, language)}
+        clip = await ambient_voice.pick(manager, folder, language, scene, group)
+    except Exception:
+        # Optional reactions must stay silent when the provider/cache is unavailable.
+        return Response(status_code=503)
+    if (not clip or (await asyncio.to_thread(config.load_characters)).get("当前猫娘") != name
+            or manager is not get_session_manager().get(name) or config.get_core_config().get("DISABLE_TTS")):
+        return Response(status_code=204)
+    audio, line = clip
+    receipt = ambient_context.issue_receipt(manager, language, scene, group, line)
+    return Response(audio, media_type="audio/ogg" if audio.startswith(b"OggS") else "audio/wav",
+                    headers={"Cache-Control": "no-store", "X-Ambient-Receipt": receipt})
+
+
 _GROOVE_PUSH_HZ = 20.0
 
 
@@ -574,7 +661,7 @@ async def music_groove_stream(request: Request, include_self: bool = Query(False
             while not await request.is_disconnected():
                 seq, snap = monitor.snapshot(include_self)
                 # Idle snapshots repeat; send them only when the mode changes.
-                if seq != last_seq and (snap.get("mode") == "music" or snap.get("mode") != last_mode):
+                if seq != last_seq and (snap.get("mode") in ("music", "game") or snap.get("mode") != last_mode):
                     last_seq, last_mode = seq, snap.get("mode")
                     yield "event: groove\ndata: " + json.dumps(snap, separators=(",", ":")) + "\n\n"
                 await asyncio.sleep(1.0 / _GROOVE_PUSH_HZ)

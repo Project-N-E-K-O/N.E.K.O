@@ -918,7 +918,12 @@ class VRMManager {
 
             // 9. 渲染场景
             if (this.renderer && this.scene && this.camera) {
-                this.renderer.render(this.scene, this.camera);
+                const restorePose = window.nekoMusicGroove?.pose3D?.(this);
+                try {
+                    this.renderer.render(this.scene, this.camera);
+                } finally {
+                    restorePose?.();
+                }
             }
             window.nekoVisitParentBridge?.onExternalRender?.();
 
