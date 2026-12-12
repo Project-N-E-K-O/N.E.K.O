@@ -1122,11 +1122,23 @@ def _history_with_pending(history, pending, file_path=None):
     return result
 
 
-def _write_compressed_prefix_unlocked(file_path, current, cutoff_idx, memo, preserved_messages):
-    """Replace a verified prefix without letting a pending boundary follow its old row number."""
+def _prepare_boundary_rewrite_unlocked(file_path, current):
+    """Resolve before rows change. Publish this ledger copy only after the write succeeds."""
     pending = recent_file.get_recent_pending_unlocked(file_path)
     boundary_id = pending.disk_boundary_id
     target = _pending_boundary_target(current, pending, file_path)
+    if target is not None:
+        pending.disk_boundary_id = pending.disk_boundary_anchor = None
+    elif (pending.disk_boundary_anchor or "").startswith("row:"):
+        # The old row was already unconfirmed. An identical later turn may
+        # now occupy its position, so never retry that positional match.
+        pending.disk_boundary_anchor = None
+    return pending, boundary_id, target
+
+
+def _write_compressed_prefix_unlocked(file_path, current, cutoff_idx, memo, preserved_messages):
+    """Replace a verified prefix without letting a pending boundary follow its old row number."""
+    pending, boundary_id, target = _prepare_boundary_rewrite_unlocked(file_path, current)
     prefix = [memo, *preserved_messages]
     tail_start = cutoff_idx + 1
     history = prefix + current[tail_start:]
@@ -1134,11 +1146,6 @@ def _write_compressed_prefix_unlocked(file_path, current, cutoff_idx, memo, pres
         # A dialogue absorbed by the memo has no surviving row to mark.
         moved = len(prefix) + target - tail_start if target >= tail_start else None
         _stamp_summary_boundary(history, boundary_id, moved)
-        pending.disk_boundary_id = pending.disk_boundary_anchor = None
-    elif (pending.disk_boundary_anchor or "").startswith("row:"):
-        # The old row was already unconfirmed. An identical later turn may
-        # now occupy its position, so never retry that positional match.
-        pending.disk_boundary_anchor = None
 
     recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(history))
     if boundary_id:
@@ -3914,6 +3921,11 @@ class CompressedRecentHistoryManager:
                 logger.info(f"[RecentReview] {lanlan_name}: 审阅结果里有来源不明的消息，范围内又有串门日记，放弃本次审阅")
                 return ('failed', None, 'visit diary not traceable through review')
 
+            # The review may rewrite or remove the very row a failed settlement
+            # identified. Carry its marker through the same verified sources.
+            pending, boundary_id, target = _prepare_boundary_rewrite_unlocked(file_path, current)
+            if target is not None:
+                _stamp_summary_boundary(current, boundary_id, target)
             if not _restore_review_boundaries(current, review_slots, first_source, final_retained, final_sources):
                 return ('failed', None, 'ambiguous_review_boundary')
 
@@ -3946,7 +3958,9 @@ class CompressedRecentHistoryManager:
             recent_file.write_recent_payload_unlocked(
                 file_path, messages_to_dict(new_history),
             )
-            self._cache_history_view(file_path, lanlan_name, new_history)
+            if boundary_id:
+                recent_file.set_recent_pending_unlocked(file_path, pending)
+            self._cache_history_view(file_path, lanlan_name, new_history, pending)
 
             # Anchor the persisted replacements, excluding interleaved theater capsules.
             reviewed_prefix = [

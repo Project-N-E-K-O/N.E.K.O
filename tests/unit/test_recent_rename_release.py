@@ -139,6 +139,98 @@ async def test_repeated_settlement_id_does_not_recapture_the_synced_tail(recent,
     assert not recent_file.get_recent_pending(recent).replaces_boundary
 
 
+@pytest.mark.parametrize("edit", ["rewrite", "delete", "outside"])
+@pytest.mark.parametrize("with_text", [False, True])
+async def test_review_preserves_pending_settlement_across_rename(recent, monkeypatch, edit, with_text):
+    manager = runtime.recent_history_manager
+    snapshot = [HumanMessage("first", metadata={_BOUNDARY: "prior"}), HumanMessage("repeat")]
+    recent_file.write_recent_payload(recent, messages_to_dict(snapshot))
+    await _queue_settlement(monkeypatch, [])
+    queued = ["queued"] if with_text else []
+    if with_text:
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "write_recent_payload_unlocked", Mock(side_effect=OSError("busy")))
+            await manager.update_history([HumanMessage("queued")], "Old", compress=False)
+    # A separate writer appends the same text while the review is in flight.
+    with recent_file.recent_file_access(recent) as path:
+        recent_file.write_recent_payload_unlocked(path, messages_to_dict([*snapshot, HumanMessage("repeat")]))
+
+    corrected = [HumanMessage("revised")]
+    if edit == "rewrite":
+        corrected.append(HumanMessage("reworded"))
+    if edit == "outside":
+        snapshot = snapshot[:1]
+
+    def commit():
+        return manager._commit_review_locked(
+            recent, "Old", snapshot, corrected, source_indexes=list(range(len(corrected))),
+        )
+
+    before = recent.read_bytes()
+    anchor = recent_file.get_recent_pending(recent).disk_boundary_anchor
+    assert anchor.startswith("row:")
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", Mock(side_effect=OSError("review busy")))
+        with pytest.raises(OSError, match="review busy"):
+            commit()
+    assert recent.read_bytes() == before
+    pending = recent_file.get_recent_pending(recent)
+    assert (pending.disk_boundary_id, pending.disk_boundary_anchor) == ("settled", anchor)
+    assert [m.content for m in pending] == queued
+
+    assert commit()[0] == "patched"
+    pending = recent_file.get_recent_pending(recent)
+    disk = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    visible = manager.user_histories["Old"]
+    assert (await _release("review")).status_code == 200
+    assert (pending.disk_boundary_id, pending.disk_boundary_anchor) == (None, None)
+    assert [m.content for m in pending] == queued
+    expected = {
+        "rewrite": [("revised", None), ("reworded", "settled")],
+        "delete": [("revised", "settled")],
+        "outside": [("revised", None), ("repeat", "settled")],
+    }[edit] + [("repeat", None)]
+    assert [(m.content, m.metadata.get(_BOUNDARY)) for m in disk] == expected
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    expected.extend((text, None) for text in queued)
+    for history in (visible, saved):
+        assert [(m.content, m.metadata.get(_BOUNDARY)) for m in history] == expected
+    assert not recent_file.get_recent_pending(recent)
+
+
+async def test_review_never_moves_unconfirmed_boundary_to_identical_later_row(recent, monkeypatch):
+    manager = runtime.recent_history_manager
+    recent_file.write_recent_payload(recent, messages_to_dict([HumanMessage("first"), HumanMessage("repeat")]))
+    await _queue_settlement(monkeypatch, [])
+    snapshot = [HumanMessage("first"), HumanMessage("changed")]
+    with recent_file.recent_file_access(recent) as path:
+        recent_file.write_recent_payload_unlocked(path, messages_to_dict([*snapshot, HumanMessage("repeat")]))
+    status, _, _ = manager._commit_review_locked(
+        recent, "Old", snapshot, snapshot[:1], source_indexes=[0],
+    )
+    assert status == "patched"
+    visible = await manager.aget_recent_history("Old")
+    assert [m.metadata.get(_BOUNDARY) for m in visible] == [None, None]
+    assert (await _release("unconfirmed")).status_code == 200
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    assert [(m.content, m.metadata.get(_BOUNDARY)) for m in saved] == [("first", None), ("repeat", None)]
+
+
+async def test_review_rejects_unknown_sources_for_pending_settlement(recent, monkeypatch):
+    manager = runtime.recent_history_manager
+    snapshot = [HumanMessage("original")]
+    recent_file.write_recent_payload(recent, messages_to_dict(snapshot))
+    await _queue_settlement(monkeypatch, [])
+    before = recent.read_bytes()
+    result = manager._commit_review_locked(recent, "Old", snapshot, [HumanMessage("new")], source_indexes=[-1])
+    assert result == ("failed", None, "ambiguous_review_boundary")
+    assert recent.read_bytes() == before
+    assert recent_file.get_recent_pending(recent).disk_boundary_id == "settled"
+    assert (await _release("retry")).status_code == 200
+    [saved] = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    assert (saved.content, saved.metadata.get(_BOUNDARY)) == ("original", "settled")
+
+
 @pytest.mark.parametrize("unreadable", [True, False])
 async def test_unconfirmed_boundary_never_moves_to_an_identical_replacement(recent, monkeypatch, unreadable):
     manager = runtime.recent_history_manager
