@@ -1909,17 +1909,23 @@ class CompressedRecentHistoryManager:
                 try:
                     rows = json.loads(recent_file.read_recent_text_unlocked(file_path))
                 except FileNotFoundError:
+                    if pending.disk_boundary_id:
+                        # A missing file cannot confirm that there was no dialogue.
+                        raise RecentHistoryPendingError("Missing history for pending settlement") from None
                     rows = []
                 if not isinstance(rows, list):
                     raise RecentHistoryPendingError("Invalid recent history during rename")
                 disk_history = messages_from_dict(rows)
                 if pending.disk_boundary_id and not any(map(is_summary_boundary_dialogue, disk_history)):
-                    raise RecentHistoryPendingError("Missing dialogue for pending settlement")
+                    # An empty settlement during a read outage may have queued
+                    # a marker for a memo-only file. Never move it to a later turn.
+                    pending.disk_boundary_id = None
                 history = _history_with_pending(disk_history, pending)
                 payload = messages_to_dict(history)
                 if time.monotonic() >= worker_deadline:
                     raise TimeoutError
-                recent_file.write_recent_payload_unlocked(file_path, payload)
+                if pending or pending.disk_boundary_id:
+                    recent_file.write_recent_payload_unlocked(file_path, payload)
                 self._set_pending_batches(lanlan_name, [], file_path)
                 self._cache_history_view(file_path, lanlan_name, history)
 

@@ -289,6 +289,38 @@ async def test_rename_does_not_wait_for_a_dialogue_that_never_existed(recent, mo
     assert json.loads(recent.read_text(encoding="utf-8")) == messages_to_dict(history)
 
 
+@pytest.mark.parametrize("disk", [[], [SystemMessage("memo")], [HumanMessage("dialogue")]])
+@pytest.mark.parametrize("tail", [False, True])
+async def test_rename_recovers_boundary_queued_during_read_outage(recent, monkeypatch, disk, tail):
+    recent_file.write_recent_payload(recent, messages_to_dict(disk))
+    manager = runtime.recent_history_manager
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "read_recent_text_unlocked", Mock(side_effect=OSError("busy")))
+        with pytest.raises(RecentHistoryPendingError):
+            await manager.update_history([], "Old", defer_summary=True, boundary_id="settled")
+        if tail:
+            await manager.update_history([HumanMessage("later")], "Old", compress=False)
+        assert (await _release("unreadable")).status_code == 503
+        pending = recent_file.get_recent_pending(recent)
+        assert pending.disk_boundary_id == "settled"
+        assert [m.content for m in pending] == (["later"] if tail else [])
+
+    # Only the original disk dialogue is eligible. A later cache turn must
+    # survive recovery without inheriting a boundary from the empty session.
+    write = Mock(wraps=recent_file.write_recent_payload_unlocked)
+    monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", write)
+    assert (await _release("recovered")).status_code == 200
+    target = bool(disk and isinstance(disk[0], HumanMessage))
+    assert write.call_count == int(tail or target)
+    pending = recent_file.get_recent_pending(recent)
+    assert not pending and not pending.replaces_boundary
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    expected = [(m.content, "settled" if target else None) for m in disk]
+    if tail:
+        expected.append(("later", None))
+    assert [(m.content, m.metadata.get(_BOUNDARY)) for m in saved] == expected
+
+
 async def test_rename_release_cannot_acknowledge_a_boundary_without_its_disk_dialogue(recent, monkeypatch):
     await _queue_settlement(monkeypatch, [])
     recent.unlink()
