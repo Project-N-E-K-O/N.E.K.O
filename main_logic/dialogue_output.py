@@ -18,6 +18,8 @@ class DialogueOutput(Protocol):
     must not mutate them: the same events also belong to the memory sync lane.
     Exceptions and cancellation propagate to Core's existing delivery boundary.
     Implementations must not redirect failed deliveries to a different target.
+    ``desktop_payload`` preserves legacy wire shapes for exceptional entry points;
+    non-desktop ports use the complete canonical message instead.
     """
 
     async def send_text(
@@ -29,7 +31,9 @@ class DialogueOutput(Protocol):
         tts_cutover: bool = False,
     ) -> bool: ...
 
-    async def send_turn_end(self, message: Mapping[str, Any]) -> bool: ...
+    async def send_turn_end(
+        self, message: Mapping[str, Any], *, desktop_payload: Mapping[str, Any] | None = None,
+    ) -> bool: ...
 
 
 class WebSocketDialogueOutput:
@@ -93,8 +97,12 @@ class WebSocketDialogueOutput:
                 return await deliver()
         return await deliver()
 
-    async def send_turn_end(self, message: Mapping[str, Any]) -> bool:
-        if message["data"] == "turn end":
+    async def send_turn_end(
+        self, message: Mapping[str, Any], *, desktop_payload: Mapping[str, Any] | None = None,
+    ) -> bool:
+        if desktop_payload is not None:
+            payload = dict(desktop_payload)
+        elif message["data"] == "turn end":
             payload = {
                 "type": "system",
                 "data": "turn end",

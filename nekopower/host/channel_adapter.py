@@ -1231,16 +1231,20 @@ class ExternalChannelAdapter:
                 "enabled = excluded.enabled, updated_at = excluded.updated_at",
                 (clean_plugin, clean_platform, 1 if enabled else 0, now),
             )
+            # Retire pending work, but retain uncertain delivery evidence. Clear
+            # the lease so an in-flight failed ACK cannot resurrect either kind.
             if not enabled:
                 conn.execute(
-                    "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_disabled' "
-                    "WHERE plugin_id = ? AND status = 'pending'",
+                    "UPDATE channel_outbox SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END, "
+                    "last_error = 'plugin_disabled', lease_token = '' "
+                    "WHERE plugin_id = ? AND status IN ('pending', 'unknown_delivery')",
                     (clean_plugin,),
                 )
             elif prev_platform and prev_platform != clean_platform:
                 conn.execute(
-                    "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_rebound' "
-                    "WHERE plugin_id = ? AND platform = ? AND status = 'pending'",
+                    "UPDATE channel_outbox SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END, "
+                    "last_error = 'plugin_rebound', lease_token = '' "
+                    "WHERE plugin_id = ? AND platform = ? AND status IN ('pending', 'unknown_delivery')",
                     (clean_plugin, prev_platform),
                 )
             return {
@@ -1374,10 +1378,11 @@ class ExternalChannelAdapter:
                     (clean_platform, clean_chat),
                 )
             else:
-                # Changing a channel's chat_type (e.g. group -> dm) invalidates pending outbox rows of the old type.
+                # Retire old-type replies without erasing uncertain delivery evidence.
                 conn.execute(
-                    "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_type_changed' "
-                    "WHERE platform = ? AND external_chat_id = ? AND status = 'pending' AND chat_type != ?",
+                    "UPDATE channel_outbox SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END, "
+                    "last_error = 'channel_type_changed', lease_token = '' "
+                    "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery') AND chat_type != ?",
                     (clean_platform, clean_chat, clean_type),
                 )
                 # Reassigning a channel to another character invalidates pending outbox replies
@@ -1428,8 +1433,9 @@ class ExternalChannelAdapter:
                 (clean_platform, clean_chat),
             )
             conn.execute(
-                "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_deleted' "
-                "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
+                "UPDATE channel_outbox SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END, "
+                "last_error = 'channel_deleted', lease_token = '' "
+                "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery')",
                 (clean_platform, clean_chat),
             )
             return cur.rowcount > 0

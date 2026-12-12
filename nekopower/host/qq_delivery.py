@@ -75,7 +75,8 @@ class QQTextDelivery:
             from utils.connection.qq.open_platform import QQOpenPlatformAPIError, QQMessageNotSent
             if isinstance(exc, QQMessageNotSent) or (
                 isinstance(exc, QQOpenPlatformAPIError) and (
-                    400 <= exc.http_status < 500 or (exc.http_status < 500 and exc.err_code))
+                    exc.request_not_sent or 400 <= exc.http_status < 500
+                    or (exc.http_status < 500 and exc.err_code))
             ):
                 ack["status"] = "failed"
             code = getattr(exc, "err_code", None)

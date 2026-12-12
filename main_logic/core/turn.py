@@ -1340,13 +1340,12 @@ class TurnMixin:
         )
         turn_end_msg = self._queue_agent_callback_turn_end(close_tool_state=not user_turn_began)
         try:
-            if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
-                await self.websocket.send_json(turn_end_msg)
-                logger.debug("[%s] handle_proactive_complete: turn_end (agent_callback) sent to frontend", self.lanlan_name)
+            if await self._get_dialogue_output().send_turn_end(turn_end_msg):
+                logger.debug("[%s] handle_proactive_complete: turn_end (agent_callback) delivered", self.lanlan_name)
             else:
-                logger.warning("[%s] handle_proactive_complete: websocket not connected, turn_end NOT sent", self.lanlan_name)
+                logger.warning("[%s] handle_proactive_complete: output did not deliver turn_end", self.lanlan_name)
         except Exception as e:
-            logger.warning("[%s] handle_proactive_complete: WS send turn_end error: %s", self.lanlan_name, e)
+            logger.warning("[%s] handle_proactive_complete: output turn_end error: %s", self.lanlan_name, e)
 
     def _queue_turn_end(
         self,
@@ -3802,12 +3801,9 @@ class TurnMixin:
                 turn_end_msg["acted_through_tools"] = True
         self.sync_message_queue.put(turn_end_msg)
         try:
-            if (
-                self.websocket
-                and hasattr(self.websocket, "client_state")
-                and self.websocket.client_state == self.websocket.client_state.CONNECTED
-            ):
-                await self.websocket.send_json(turn_end_msg)
+            await self._get_dialogue_output().send_turn_end(
+                turn_end_msg, desktop_payload=turn_end_msg,
+            )
         except Exception as e:
             logger.warning("[%s] %s turn_end send failed: %s", self.lanlan_name, log_context or "mirror", e)
 

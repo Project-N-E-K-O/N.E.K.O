@@ -216,3 +216,99 @@ async def test_real_outbox_fence_never_replays_uncertain_or_retired_delivery(tmp
             assert (await adapter.pull_outbound(PLUGIN_ID, {}))["items"] == []
     finally:
         await host.shutdown()
+
+
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize("operation,reason", [
+    ("disable", "plugin_disabled"), ("rebind", "plugin_rebound"),
+    ("delete", "channel_deleted"), ("chat_type", "channel_type_changed"),
+])
+async def test_retired_outbox_cannot_be_revived_by_failed_ack(tmp_path, started, operation, reason):
+    from tests.unit.nekopower.host_fakes import make_host
+
+    host = make_host(tmp_path)
+    adapter = host.channel_adapter
+    now = [1000.0]
+    adapter._clock = lambda: now[0]
+    policy = dict(platform="qq_official", external_chat_id="g", chat_type="group", lanlan_name="cat", authorized=True)
+    try:
+        await adapter.bind_plugin_platform(PLUGIN_ID, "qq_official")
+        await adapter.set_channel_policy(**policy)
+        queued = await adapter.enqueue_outbound(
+            channel_slug="send-test", plugin_id=PLUGIN_ID, platform="qq_official",
+            external_chat_id="g", text="reply", reply_to_message_id="anchor",
+            semantic_key="send-test", chat_type="group",
+        )
+        assert queued["queued"] is True
+        item, = (await adapter.pull_outbound(PLUGIN_ID, {}))["items"]
+        if started:
+            assert (await adapter.begin_outbound_delivery(PLUGIN_ID, item))["ok"] is True
+        if operation == "disable":
+            await adapter.bind_plugin_platform(PLUGIN_ID, "qq_official", enabled=False)
+        elif operation == "rebind":
+            await adapter.bind_plugin_platform(PLUGIN_ID, "other_platform")
+        elif operation == "delete":
+            assert await adapter.delete_channel_policy("qq_official", "g")
+        else:
+            await adapter.set_channel_policy(**dict(policy, chat_type="dm"))
+        row = await adapter._ledger.run(lambda conn: dict(conn.execute(
+            "SELECT status, last_error, lease_token FROM channel_outbox WHERE id = ?", (item["outbox_id"],),
+        ).fetchone()))
+        expected = "unknown_delivery" if started else "expired"
+        assert row == dict(status=expected, last_error=reason, lease_token="")
+        # Restore the original policy before a late ACK and let all backoff expire.
+        await adapter.bind_plugin_platform(PLUGIN_ID, "qq_official")
+        await adapter.set_channel_policy(**policy)
+        result = await adapter.ack_outbound(PLUGIN_ID, dict(item, status="failed"))
+        assert result["status"] == expected and result["changed"] is False
+        assert (await adapter.release_outbound_delivery(PLUGIN_ID, item))["changed"] is False
+        now[0] += 600
+        assert (await adapter.pull_outbound(PLUGIN_ID, {}))["items"] == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.parametrize("chat_type", ["group", "dm"])
+@pytest.mark.parametrize("failure,expected", [
+    ("refresh_success", "delivered"),
+    ("refresh_transport", "failed"), ("refresh_api", "failed"),
+    ("retry_token", "failed"), ("retry_transport", "unknown_delivery"),
+    ("retry_5xx", "unknown_delivery"), ("transport", "unknown_delivery"),
+    ("5xx", "unknown_delivery"), ("5xx_token_code", "unknown_delivery"),
+])
+async def test_real_token_refresh_preserves_definitive_rejection(tmp_path, chat_type, failure, expected):
+    import httpx
+    from tests.unit.test_qq_open_platform_api_v2 import _conn, _Response
+    from utils.connection.qq.open_platform import ERR_TOKEN_INVALID, QQOpenPlatformAPIError
+
+    rejected = _Response({"err_code": ERR_TOKEN_INVALID}, status_code=401)
+    timeout = httpx.ReadTimeout("private transport details")
+    server_error = _Response({"err_code": 1}, status_code=503)
+    if failure in ("transport", "5xx", "5xx_token_code"):
+        response = {"transport": timeout, "5xx": server_error,
+                    "5xx_token_code": _Response({"err_code": ERR_TOKEN_INVALID}, status_code=503)}[failure]
+        script = [response]
+    else:
+        script = [rejected]
+        if failure == "retry_transport":
+            script.append(timeout)
+        elif failure == "retry_5xx":
+            script.append(server_error)
+    conn = _conn(script)
+    conn._ensure_token = AsyncMock()
+    conn._refresh_token = AsyncMock()
+    if failure == "refresh_transport":
+        conn._refresh_token.side_effect = timeout
+    elif failure == "refresh_api":
+        conn._refresh_token.side_effect = QQOpenPlatformAPIError(method="POST", path="/token", http_status=503)
+    elif failure == "retry_token":
+        conn._ensure_token.side_effect = [None, None, timeout]
+    service = await configured(tmp_path)
+    await service._send_item(conn, {
+        "outbox_id": 1, "attempt_token": "lease", "reply_to_message_id": "anchor",
+        "external_chat_id": "target", "chat_type": chat_type, "text": "hello",
+    })
+    assert service.bridge.ack_outbound.call_args.args[1]["status"] == expected
+    assert len(conn._http.calls) == (2 if failure in ("refresh_success", "retry_transport", "retry_5xx") else 1)
+    assert conn._refresh_token.await_count == (0 if failure in ("transport", "5xx", "5xx_token_code") else 1)
+    assert "private" not in service.last_delivery

@@ -29,7 +29,7 @@ class RecordingOutput:
             raise self.error
         return self.result
 
-    async def send_turn_end(self, message):
+    async def send_turn_end(self, message, *, desktop_payload=None):
         self.frames.append(("end", deepcopy(message)))
         if self.error is not None:
             raise self.error
@@ -133,4 +133,64 @@ async def test_core_does_not_swallow_delivery_cancellation(make_manager, termina
             await manager._emit_turn_end("request-A")
         else:
             await publish(manager)
+    assert manager.websocket.messages == []
+
+
+async def publish_special(manager, entry):
+    manager.use_tts = False
+    if entry == "mirror":
+        await manager.mirror_assistant_output(
+            "hello", metadata={"source": "test"}, request_id="request-A", finalize_turn=True,
+        )
+    elif entry == "callback":
+        await publish(manager)
+        await manager.handle_proactive_complete()
+    else:
+        assert await manager.finish_proactive_delivery("hello")
+
+
+@pytest.mark.parametrize("entry", ["mirror", "callback", "proactive"])
+@pytest.mark.parametrize("desktop_connected", [False, True])
+async def test_special_entry_text_and_end_use_same_output(make_manager, entry, desktop_connected):
+    port = RecordingOutput()
+    manager = make_manager(port)
+    socket = manager.websocket
+    if not desktop_connected:
+        manager.websocket = None
+    await publish_special(manager, entry)
+    assert [frame[0] for frame in port.frames] == ["text", "end"]
+    queued = list(manager.sync_message_queue.queue)
+    assert port.frames[-1][1] == queued[-1]
+    assert queued[-1]["data"].startswith("turn end")
+    assert socket.messages == []
+
+
+@pytest.mark.parametrize("entry", ["mirror", "callback", "proactive"])
+async def test_special_entry_keeps_legacy_desktop_terminal_shape(make_manager, entry):
+    manager = make_manager()
+    await publish_special(manager, entry)
+    terminal = list(manager.sync_message_queue.queue)[-1]
+    expected = {"type": "system", "data": "turn end"} if entry == "proactive" else terminal
+    assert manager.websocket.messages[-1] == expected
+
+
+@pytest.mark.parametrize("entry", ["mirror", "callback", "proactive"])
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_special_terminal_failure_never_falls_back_or_loses_memory(make_manager, entry, error):
+    port = RecordingOutput()
+    original_end = port.send_turn_end
+
+    async def fail_end(message, **kwargs):
+        await original_end(message, **kwargs)
+        raise error()
+
+    port.send_turn_end = fail_end
+    manager = make_manager(port)
+    if error is asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError):
+            await publish_special(manager, entry)
+    else:
+        await publish_special(manager, entry)
+    assert [frame[0] for frame in port.frames] == ["text", "end"]
+    assert list(manager.sync_message_queue.queue)[-1] == port.frames[-1][1]
     assert manager.websocket.messages == []

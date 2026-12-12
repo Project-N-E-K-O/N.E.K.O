@@ -2095,10 +2095,9 @@ class ProactiveMixin:
                 turn_end_msg['chat_original_id'] = proof['recordId']
             self.sync_message_queue.put(turn_end_msg)
             try:
-                if (self.websocket
-                        and hasattr(self.websocket, 'client_state')
-                        and self.websocket.client_state == self.websocket.client_state.CONNECTED):
-                    await self.websocket.send_json({'type': 'system', 'data': 'turn end'})
+                await self._get_dialogue_output().send_turn_end(
+                    turn_end_msg, desktop_payload={'type': 'system', 'data': 'turn end'},
+                )
             except Exception:
                 # Turn-end push is best-effort; the client may have gone away.
                 pass

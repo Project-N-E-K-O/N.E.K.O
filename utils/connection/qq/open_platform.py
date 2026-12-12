@@ -79,7 +79,10 @@ class QQOpenPlatformAPIError(RuntimeError):
     """
 
     def __init__(self, *, method: str, path: str, http_status: int = 0, err_code: int = 0,
-                 message: str = "", trace_id: str = ""):
+                 message: str = "", trace_id: str = "", request_not_sent: bool = False):
+        # Token preparation failed before a send, or after an explicit rejection.
+        # A timeout/5xx from the message request itself must never set this flag.
+        self.request_not_sent = request_not_sent
         self.method = method
         self.path = path
         self.http_status = int(http_status or 0)
@@ -2479,9 +2482,11 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             # and the reply falls back to text) only work when the error is the type
             # they catch.
             if isinstance(exc, QQOpenPlatformAPIError):
+                exc.request_not_sent = True
                 raise
             raise QQOpenPlatformAPIError(
-                method=method, path=path, message=f"token unavailable: {exc}") from exc
+                method=method, path=path, request_not_sent=True,
+                message=f"token unavailable: {exc}") from exc
         query = {k: v for k, v in (params or {}).items() if v not in (None, "")}
         url = f"{self._API_BASE}{path}" + (f"?{urlencode(query)}" if query else "")
         headers = self._auth_headers()
@@ -2500,7 +2505,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         err_code = _to_int(body.get("err_code") or body.get("code"))
         if 200 <= status < 300 and not err_code:
             return body
-        if err_code == ERR_TOKEN_INVALID and retry_on_token:
+        if err_code == ERR_TOKEN_INVALID and status < 500 and retry_on_token:
             # One refresher at a time, and the old value is replaced rather than
             # blanked: two concurrent sends that both saw 40011027 used to clear the
             # shared token and then fire, so the second one posted an empty
@@ -2509,7 +2514,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                 self._token_expires_at = 0
                 try:
                     await self._refresh_token()
-                except QQOpenPlatformAPIError:
+                except QQOpenPlatformAPIError as exc:
+                    # The message was explicitly rejected; the refresh is not a send.
+                    exc.request_not_sent = True
                     raise
                 except Exception as exc:
                     # The first token call of _api is wrapped; this one was not. A
@@ -2517,7 +2524,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
                     # the media senders catch only the classified type, so a public
                     # voice send raised instead of answering its documented None.
                     raise QQOpenPlatformAPIError(
-                        method=method, path=path,
+                        method=method, path=path, request_not_sent=True,
                         message=f"token refresh failed: {exc}") from exc
             return await self._api(
                 method, path, params=params, payload=payload, retry_on_token=False)
