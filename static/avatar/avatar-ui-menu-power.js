@@ -164,7 +164,7 @@
         onActivate(go, open);
         row.appendChild(go);
 
-        const view = { row, popup, go, status, text, kind: '', toggle: null, checking: false };
+        const view = { row, popup, go, status, text, kind: '', words: '', toggle: null, checking: false };
         view.toggle = window.NekoUI.createStarSwitch({
             id: `${prefix}-power-switch`,
             ariaLabelKey: `${K}switch`, ariaLabel: '喵能力总开关',
@@ -184,7 +184,9 @@
         status.removeAttribute('title');
         go.removeAttribute('aria-label');
         delete status.dataset.tight;
-        if (!text.textContent || !go.clientWidth) return;
+        // 从完整的写法量起：上一次缩短过的，字体加载完、换了宽度以后可能又放得下了
+        text.textContent = view.words;
+        if (!view.words || !go.clientWidth) return;
         // 按钮左右各有一截留边（给焦点框的），字挤进留边里 scrollWidth 看不出来：直接量字的右沿过没过按钮放内容那一块的右沿
         const over = () => {
             const box = go.getBoundingClientRect();
@@ -226,7 +228,7 @@
         if (view.painted !== key || !animate) {
             const apply = () => {
                 view.kind = kind;
-                view.text.textContent = next;
+                view.words = next;
                 if (TONE[kind]) view.status.dataset.tone = TONE[kind];
                 else delete view.status.dataset.tone;
                 fit(view);
@@ -315,7 +317,8 @@
         paint(false);
     });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && active) void tick(); });
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (active) fit(active); }, () => {});
+    // 字体晚到：字的宽窄变了，重新量
+    if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', () => { if (active) fit(active); });
 
     // ── 按总开关 ────────────────────────────────────────────
 
@@ -360,7 +363,9 @@
         if (enabled && active === view && view.toggle.state === 'on') view.toggle.flash();
         const outcome = await going;
         if (outcome.ok || outcome.stale) return;
-        const said = tr(`${K}failed`, '没有换成：喵能力服务没有回应，等一会儿再试');
+        // 原因（没回应、没接受）后端给的是代码，说给人听没有用：记在控制台里
+        console.warn('[QuickPanel] switching NekoPower did not take:', outcome.error && outcome.error.message);
+        const said = tr(`${K}failed`, '没有换成，等一会儿再试');
         if (typeof window.showStatusToast === 'function') window.showStatusToast(said, 4000);
     }
 
@@ -376,8 +381,10 @@
         if (!counts.waiting) return words('busy');
         const first = counts.first || {};
         const preset = String(first.preset || '');
+        // 有自己名字的叫名字；没有的按它是哪一种来叫，用户自己写的模板用模板上写的称呼
         const name = String(first.name || '').trim()
-            || (/^[a-z_]+$/.test(preset) ? tr(`agent.taskHud.roles.${preset}`, '') : '');
+            || (/^[a-z_]+$/.test(preset) ? tr(`agent.taskHud.roles.${preset}`, '') : '')
+            || String(first.label || '').trim();
         if (!name) return fullWords('waiting');
         return counts.waiting === 1
             ? tr(`${K}ask.waitingOne`, '{{name}}在等你一句话', { name })

@@ -8731,7 +8731,7 @@
                     "waitingOne": "{{name}} espera uma palavra sua",
                     "waitingMany": "{{name}} e mais {{count}} esperam sua resposta"
                 },
-                "failed": "Não foi possível mudar: o NekoPower não respondeu. Tente de novo daqui a pouco"
+                "failed": "Não foi possível mudar. Tente de novo daqui a pouco"
             },
             "tiles": {
                 "character": "Personagem",

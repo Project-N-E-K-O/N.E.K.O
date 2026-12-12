@@ -8731,7 +8731,7 @@
                     "waitingOne": "{{name}} is waiting for a word from you",
                     "waitingMany": "{{name}} and {{count}} more are waiting for you"
                 },
-                "failed": "That did not go through: NekoPower did not answer. Try again in a moment"
+                "failed": "That did not go through. Try again in a moment"
             },
             "tiles": {
                 "character": "Character",

@@ -226,6 +226,20 @@ def test_every_word_fits_its_row(page: Page, language: str) -> None:
             assert row["title"] in row["name"]
 
 
+@pytest.mark.frontend
+def test_a_word_cut_short_is_whole_again_once_there_is_room(page: Page) -> None:
+    agent = Agent(busy=3)
+    _mount(page, agent)
+    _open(page)
+    row = "document.querySelector('.nk-quick__power')"
+    # A font that came in late: it is measured anew, with letters of another width.
+    page.evaluate(f"{row}.style.width = '210px'; document.fonts.dispatchEvent(new Event('loadingdone'))")
+    assert page.evaluate(ROW)["text"] == "在忙"
+    page.evaluate(f"{row}.style.width = ''; document.fonts.dispatchEvent(new Event('loadingdone'))")
+    assert page.evaluate(ROW)["text"] == "3 只在忙"
+    assert page.evaluate(ROW)["title"] == ""
+
+
 CARD = """() => {
     const box = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }; };
     const card = document.querySelector('.nk-powerask');

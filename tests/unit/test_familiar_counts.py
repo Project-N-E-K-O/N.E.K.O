@@ -70,7 +70,7 @@ def test_everyone_on_the_board_is_counted_but_those_of_archived_projects():
         "channels": [{"card": card("working")}, {"card": None}],
     }
     assert familiar_counts.count(board) == {
-        "busy": 3, "waiting": 1, "first_waiting": {"name": "", "preset": "general"},
+        "busy": 3, "waiting": 1, "first_waiting": {"name": "", "preset": "general", "label": ""},
     }
 
 
@@ -88,10 +88,10 @@ def test_nobody_there_is_nobody_at_work():
     ],
 )
 def test_who_waits_first_goes_by_the_name_the_console_gives_it(named, expected):
-    board = {"projects": [], "loose": [card("idle"), card("waiting_user", preset="scout", **named), card("held")]}
+    board = {"projects": [], "loose": [card("idle"), card("waiting_user", preset="scout", label="Scout", **named), card("held")]}
     counted = familiar_counts.count(board)
     assert counted["waiting"] == 2
-    assert counted["first_waiting"] == {"name": expected, "preset": "scout"}
+    assert counted["first_waiting"] == {"name": expected, "preset": "scout", "label": "Scout"}
 
 
 BESIDE = {"status": "waiting_user", "session_id": "", "project": "shop", "ask": {"detail": {"tool": "beside"}}}
@@ -107,7 +107,7 @@ def test_a_question_of_nekopower_itself_waits_for_the_user_as_well():
     assert familiar_counts.project_may_ask(board) is True
     counted = familiar_counts.count(board, [BESIDE, LEADER, {**BESIDE, "session_id": "s1"}, {**BESIDE, "ask": None}])
     # Not the one of a task agent (it is on that one's card), nor one without a question.
-    assert counted == {"busy": 1, "waiting": 2, "first_waiting": {"name": "shop", "preset": ""}}
+    assert counted == {"busy": 1, "waiting": 2, "first_waiting": {"name": "shop", "preset": "", "label": ""}}
 
     # Whether another is to be opened beside a busy one is taken back once that one is done.
     calm = {"projects": [project(card("idle"))], "loose": []}
@@ -154,7 +154,7 @@ async def test_the_page_is_told_the_numbers_and_nothing_else_of_the_board(router
     monkeypatch.setattr(router, "_get_http_client", lambda: _client({"board": board, "commissions": {"commissions": [BESIDE]}}, calls))
 
     assert await router.proxy_familiar_counts() == {
-        "success": True, "busy": 1, "waiting": 1, "first_waiting": {"name": "shop", "preset": ""},
+        "success": True, "busy": 1, "waiting": 1, "first_waiting": {"name": "shop", "preset": "", "label": ""},
     }
     assert [(path, params) for path, params, _ in calls] == [("board", None), ("commissions", {"status": "waiting_user"})]
     assert all(headers == {"X-CSRF-Token": AUTOSTART_CSRF_TOKEN} for *_, headers in calls)
@@ -186,6 +186,24 @@ async def test_what_could_not_be_read_is_not_told_as_nobody(router, monkeypatch,
     assert answer.status_code == 502
     told = json.loads(answer.body)
     assert told["success"] is False and "busy" not in told and "waiting" not in told
+
+
+async def test_the_page_is_answered_while_it_still_waits(router, monkeypatch):
+    import asyncio
+
+    source = (ROOT / "static" / "avatar" / "avatar-ui-menu-power.js").read_text(encoding="utf-8")
+    waits = int(re.search(r"COUNTS_TIMEOUT_MS = (\d+)", source).group(1)) / 1000
+    assert router._FAMILIAR_COUNTS_DEADLINE_S < waits
+
+    async def get(*_args: Any, **_kwargs: Any):
+        await asyncio.Event().wait()
+
+    client = MagicMock()
+    client.get = get
+    monkeypatch.setattr(router, "_get_http_client", lambda: client)
+    monkeypatch.setattr(router, "_FAMILIAR_COUNTS_DEADLINE_S", 0.01)
+
+    assert (await asyncio.wait_for(router.proxy_familiar_counts(), 5)).status_code == 502
 
 
 def test_the_route_only_reads(router):

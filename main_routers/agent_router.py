@@ -28,6 +28,7 @@ See ``main_routers/characters_router.py`` docstring or
 enforced by ``scripts/check_api_trailing_slash.py``.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -849,6 +850,10 @@ async def proxy_questions(local_only: bool = False):
         return JSONResponse({"questions": [], "error": f"proxy error: {e}"}, status_code=502)
 
 
+# The quick panel waits four seconds.
+_FAMILIAR_COUNTS_DEADLINE_S = 3.5
+
+
 @router.get('/familiars/counts')
 async def proxy_familiar_counts():
     """Return how many task agents are at work and how many wait for the user, for the quick panel beside her.
@@ -857,7 +862,9 @@ async def proxy_familiar_counts():
     counted as it counts (``familiar_counts``). No model is asked. The page
     asks only while the panel is open and NekoPower is on. Where anything
     could not be read, 502 and no numbers: a count that leaves some out
-    would be taken for what is so.
+    would be taken for what is so. Both readings together are given less
+    time than the page waits (``COUNTS_TIMEOUT_MS`` in
+    ``static/avatar/avatar-ui-menu-power.js``), so that it is told.
     """
     from config import AUTOSTART_CSRF_TOKEN
 
@@ -874,10 +881,11 @@ async def proxy_familiar_counts():
         return payload
 
     try:
-        board = await read("board")
-        waiting: list = []
-        if familiar_counts.project_may_ask(board):
-            waiting = (await read("commissions", {"status": "waiting_user"})).get("commissions") or []
+        async with asyncio.timeout(_FAMILIAR_COUNTS_DEADLINE_S):
+            board = await read("board")
+            waiting: list = []
+            if familiar_counts.project_may_ask(board):
+                waiting = (await read("commissions", {"status": "waiting_user"})).get("commissions") or []
         return {"success": True, **familiar_counts.count(board, waiting)}
     except Exception as e:
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)

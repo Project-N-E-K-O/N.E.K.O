@@ -396,6 +396,26 @@ test('nor does one from before the service started anew, though its revision is 
     assert.equal(page.spark.state, 'on');
 });
 
+test('an answer asked for early and taken for its revision lets no older one in after it', async () => {
+    const page = load({ agent: { revision: 48 } });
+    await page.open();
+    page.hold(STATE);
+    page.agent.revision = 51;   // 先问的，后端处理得晚：说的是后来的事
+    const first = page.window.nekoAgentPower.refresh();
+    Object.assign(page.agent, { revision: 49, enabled: false });   // 后问的，后端处理得早
+    const second = page.window.nekoAgentPower.refresh();
+    page.letGo(STATE);
+    const [early, stale] = page.agent.held;
+    await page.push({ revision: 49, enabled: true });   // 推送到了：版本 50
+    await early.deliver();
+    await stale.deliver();
+    await Promise.all([first, second]);
+    assert.equal(page.spark.state, 'on');
+    assert.equal(page.window.agent_ui_v2_state.revision, 51);
+    // 也没有被当成服务重启过
+    assert.equal(page.window.agent_ui_v2_state.restartedAt, 0);
+});
+
 test('an answer that is not taken does not say the service is there again', async () => {
     const page = load({ agent: { revision: 40 } });
     await page.open();
@@ -477,7 +497,8 @@ for (const [name, agent, now] of [
     ['busy', { busy: 3 }, '3 只在忙'],
     ['waiting', { waiting: 1, first: { name: '', preset: 'scout' } }, '侦察猫在等你一句话'],
     ['several waiting', { waiting: 3, first: { name: '小测', preset: 'scout' } }, '小测和另外 2 只在等你回话'],
-    ['waiting, of a kind this page has no word for', { waiting: 2, first: { name: '', preset: 'x-1' } }, '2 件等你回话'],
+    ['waiting, of a kind the user made', { waiting: 1, first: { name: '', preset: 'mine', label: '翻译猫' } }, '翻译猫在等你一句话'],
+    ['waiting, of a kind nobody has a word for', { waiting: 2, first: { name: '', preset: 'x-1', label: '' } }, '2 件等你回话'],
     ['not ready with something under way', { ready: false, busy: 1 }, '1 只在忙']
 ]) {
     test(`${name}: the press asks first, and only the card switches it off`, async () => {

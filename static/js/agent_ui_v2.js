@@ -222,7 +222,7 @@
     // 两遍都没问到，这期间也没有推送送来新状态，才算连不上。返回问到没有
     const REACH_RETRY_MS = 600;
     async function refreshPower() {
-        const before = state.appliedAt;
+        const before = state.snapshot;
         for (let attempt = 0; attempt < 2; attempt += 1) {
             if (attempt) await new Promise((resolve) => setTimeout(resolve, REACH_RETRY_MS));
             try {
@@ -230,7 +230,7 @@
                 return true;
             } catch (_) { /* 再问一遍，或者下面记成连不上 */ }
         }
-        if (before === state.appliedAt && state.reachable !== false) {
+        if (before === state.snapshot && state.reachable !== false) {
             state.reachable = false;
             render('unreachable');
         }
@@ -357,10 +357,11 @@
         // 面板开着时每几秒问一次，多半什么也没变：状态记下，界面不重画（render 会连带重新判断任务悬浮窗要不要开）
         const same = rev <= state.revision && state.reachable === true && sameForUi(state.snapshot, snapshot);
         state.reachable = true;
-        state.appliedAt = askedAt || (state.clock += 1);
+        // 只往前走：问得早、凭版本号大收下的，不能把它往回拨，不然更旧的答复会被当成最新的
+        state.appliedAt = Math.max(state.appliedAt, askedAt || (state.clock += 1));
         state.snapshot = snapshot;
         if (Number.isFinite(rev)) {
-            if (rev < state.revision) state.restartedAt = state.appliedAt;
+            if (newest && rev < state.revision) state.restartedAt = state.appliedAt;
             state.revision = rev;
         }
         window._agentStatusSnapshot = snapshot;

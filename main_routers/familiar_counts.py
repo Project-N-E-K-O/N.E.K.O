@@ -123,7 +123,8 @@ def count(board: Mapping[str, Any], waiting_commissions: Iterable[Mapping[str, A
 
     ``first_waiting`` is who the console names first of those that wait:
     ``name`` where it goes by one (empty for one that goes by what kind it
-    is, which ``preset`` tells); None when nobody waits.
+    is, which ``preset`` tells, or ``label`` for a kind the user made);
+    None when nobody waits.
     """
     cards = _cards(board)
     waiting = [card for card in cards if mood_of(card) == "waiting"]
@@ -133,9 +134,9 @@ def count(board: Mapping[str, Any], waiting_commissions: Iterable[Mapping[str, A
         card = waiting[0]
         # One another task agent started has its starter's name with a number: the console tells its kind instead.
         name = card.get("title") or ("" if card.get("parent") else card.get("name")) or ""
-        first = {"name": str(name), "preset": str(card.get("preset") or "")}
+        first = {"name": str(name), "preset": str(card.get("preset") or ""), "label": str(card.get("label") or "")}
     elif questions:
-        first = {"name": questions[0], "preset": ""}
+        first = {"name": questions[0], "preset": "", "label": ""}
     return {
         "busy": sum(1 for card in cards if mood_of(card) == "busy"),
         "waiting": len(waiting) + len(questions),
