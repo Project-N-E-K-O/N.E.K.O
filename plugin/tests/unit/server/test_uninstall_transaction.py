@@ -22,6 +22,7 @@ from plugin.server.application.plugins.installation_transactions.transaction imp
     uninstall_plugin,
 )
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.runtime_overrides import runtime_override_key
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     make_default_permissions_entry,
@@ -239,6 +240,49 @@ class _UninstallHarness:
             runtime_data_root=self.runtime_data_root,
             check_root_separation=False,
         )
+
+
+@pytest.mark.asyncio
+async def test_uninstall_leaves_toggles_shared_with_an_active_generation(tmp_path):
+    harness = _UninstallHarness(tmp_path)
+    old = harness.plugin_dir
+    newer = harness.make_plugin("demo")
+    scoped = runtime_override_key("demo", newer / "plugin.toml", conflicting=True)
+
+    def seed(draft):
+        entry = draft["plugins"][scoped] = make_default_plugin_entry()
+        entry["runtime"].update(enabled=False, auto_start=False)
+
+    harness.store.mutate(seed)
+    await harness.build_tx().uninstall("demo", plugin_dir=old)
+    assert not old.exists() and newer.exists()
+    assert harness.store.get_runtime_record(scoped)["enabled"] is False
+    assert harness.store.get_runtime_record(scoped)["auto_start"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_owner", [False, True])
+async def test_uninstall_clears_only_the_removed_generations_preferences(tmp_path, other_owner):
+    harness = _UninstallHarness(tmp_path)
+    scoped = runtime_override_key("demo", harness.plugin_dir / "plugin.toml", conflicting=True)
+    sibling = runtime_override_key("demo", tmp_path / "another" / "plugin.toml", conflicting=True)
+
+    def seed(draft):
+        entry = draft["plugins"][scoped] = make_default_plugin_entry()
+        entry["runtime"].update(enabled=False, auto_start=False)
+        if other_owner:
+            draft["plugins"]["demo"]["runtime"]["preference_source"] = sibling
+
+    harness.store.mutate(seed)
+    result = await harness.build_tx().uninstall("demo")
+    assert result.preference_action == "cleared"
+    assert harness.store.get_plugin_entry(scoped) is None
+    if other_owner:
+        retained = harness.store.get_runtime_record("demo")
+        assert retained["enabled"] is True and retained["auto_start"] is True
+        assert retained["preference_source"] == sibling
+    else:
+        assert harness.store.get_plugin_entry("demo") is None
 
 
 @pytest.mark.asyncio

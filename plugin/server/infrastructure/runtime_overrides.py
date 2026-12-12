@@ -110,7 +110,8 @@ def _entry_is_empty(entry: Mapping[str, Any]) -> bool:
     )
 
 
-def _clear_plugin_override_in_draft(draft: dict[str, Any], plugin_id: str) -> None:
+def clear_plugin_override_in_draft(draft: dict[str, Any], plugin_id: str) -> None:
+    """Clear only explicit toggles in an existing host-state transaction."""
     plugins = draft["plugins"]
     entry = plugins.get(plugin_id)
     if not isinstance(entry, dict):
@@ -231,7 +232,7 @@ def separate_conflicting_preferences(
             for field in ("enabled", "auto_start"):
                 if target.get(field) is None:
                     target[field] = runtime.get(field)
-            _clear_plugin_override_in_draft(draft, plugin_id)
+            clear_plugin_override_in_draft(draft, plugin_id)
 
         _mutate_host_state(_apply)
 
@@ -306,7 +307,7 @@ def migrate_runtime_override(
                 _extract_single_override(draft, target_plugin_id),
             )
             for plugin_id in stale_ids:
-                _clear_plugin_override_in_draft(draft, plugin_id)
+                clear_plugin_override_in_draft(draft, plugin_id)
             target_entry = draft["plugins"].setdefault(
                 target_plugin_id, make_default_plugin_entry()
             )
@@ -329,7 +330,7 @@ def clear_runtime_override(plugin_id: str) -> None:
         return
     with _cache_lock:
         def _apply(draft: dict[str, Any]) -> None:
-            _clear_plugin_override_in_draft(draft, plugin_id)
+            clear_plugin_override_in_draft(draft, plugin_id)
 
         _mutate_host_state(_apply)
 
@@ -365,7 +366,7 @@ def restore_runtime_override(
             if current == restored:
                 return True
             if restored is None:
-                _clear_plugin_override_in_draft(draft, plugin_id)
+                clear_plugin_override_in_draft(draft, plugin_id)
                 return True
             entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
             if isinstance(restored, bool):

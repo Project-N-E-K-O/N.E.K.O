@@ -100,6 +100,10 @@ from plugin.server.infrastructure.host_state_store import (
     make_default_runtime_entry,
     make_install_key,
 )
+from plugin.server.infrastructure.runtime_overrides import (
+    clear_plugin_override_in_draft,
+    runtime_override_key,
+)
 from plugin.settings import ensure_plugin_exec_state_roots_separated
 from plugin.utils.long_path import rmtree_long, to_long_path
 
@@ -1239,16 +1243,25 @@ class PluginInstallationTransaction:
                 for install_key in keys_to_remove:
                     installs.pop(install_key, None)
 
-                still_active_user_pids: set[str] = {
-                    str(inst.get("plugin_id") or "").strip()
-                    for _k, inst in iter_installs_in_doc(
-                        draft, root_id="user", include_removed=False
-                    )
-                    if str(inst.get("plugin_id") or "").strip()
-                }
+                still_active_user_pids: set[str] = set()
+                retained_sources: set[str] = set()
+                for _, inst in iter_installs_in_doc(draft, root_id="user", include_removed=False):
+                    pid = str(inst.get("plugin_id") or "").strip()
+                    if pid not in affected_ids:
+                        continue
+                    still_active_user_pids.add(pid)
+                    # A newer generation in this root shares the same preference key.
+                    try:
+                        active_dir = catalog.resolve_rel_code_path(inst["rel_code_path"])
+                    except ValueError:
+                        continue
+                    retained_sources.add(runtime_override_key(pid, active_dir / "plugin.toml", conflicting=True))
                 plugin_still_active = plugin_id in still_active_user_pids
 
                 for key in sorted(affected_ids):
+                    source = runtime_override_key(key, resolved_plugin_dir / "plugin.toml", conflicting=True)
+                    if source not in retained_sources:
+                        clear_plugin_override_in_draft(draft, source)
                     if key in still_active_user_pids:
                         continue
                     key_restores_builtin = (
@@ -1267,7 +1280,13 @@ class PluginInstallationTransaction:
                     else:
                         entry = draft["plugins"].get(key)
                         if isinstance(entry, dict):
-                            entry["runtime"] = make_default_runtime_entry()
+                            runtime = entry["runtime"]
+                            if runtime.get("preference_source") in (None, source):
+                                entry["runtime"] = make_default_runtime_entry()
+                            else:
+                                # Another copy owns these toggles, but approvals
+                                # for the removed installation must still go.
+                                runtime["autostart_gate"] = "none"
 
                     if _plugin_permissions.forget_permissions_in_draft(draft, key):
                         uninstall_perm_affected_ids.add(key)
