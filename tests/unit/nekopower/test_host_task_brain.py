@@ -2573,8 +2573,8 @@ def test_the_note_exists_in_every_language_and_stays_short():
         "zh": "派发",
         "zh-TW": "派發",
         "en": "dispatch",
-        "ja": "任せ",
-        "ko": "맡기",
+        "ja": "任せてください",
+        "ko": "맡기세요",
         "ru": "поручите",
         "es": "encárgalo",
         "pt": "encarregue",
@@ -2586,6 +2586,7 @@ def test_the_note_exists_in_every_language_and_stays_short():
         assert len(words["empty_asked"]) > len(words["empty"]) + 10, lang
         assert count_tokens(words["empty_asked"]) <= 60, lang
         assert dispatch_verbs[lang] in words["empty_asked"], lang
+        assert words["empty_asked"].count(dispatch_verbs[lang]) == 1, lang
 
 
 async def test_query_lists_only_her_own_commissions(server, hosts, tmp_path):
