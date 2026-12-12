@@ -100,7 +100,7 @@ test('detail panel requests use the shared host and leaving the page closes an o
   await frame.getByRole('button', { name: 'Exit', exact: true }).click()
   await expect(page.locator('.app-sidebar')).toBeVisible()
   await frame.getByRole('button', { name: 'Fullscreen', exact: true }).click()
-  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Enter fullscreen?' })).toBeVisible()
   // A plugin can navigate to logs (another page: the panel goes away with this one) while another
   // async operation has a display prompt open.
   await frame.locator('body').evaluate(() => parent.postMessage({ type: 'neko-hosted-surface-open-logs' }, location.origin))
@@ -119,7 +119,7 @@ test('Escape declines a fullscreen upgrade without leaving the detail panel focu
   await page.getByTestId('display-confirm').click()
   await expect(frame.locator('#mode')).toHaveText('focus')
   await frame.getByRole('button', { name: 'Fullscreen', exact: true }).click()
-  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Enter fullscreen?' })).toBeVisible()
 
   await page.keyboard.press('Escape')
 
@@ -192,7 +192,7 @@ test('host confirmation leaves the old fullscreen target when the browser exits 
   await page.getByTestId('display-confirm').click()
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true)
   await frame.getByRole('button', { name: 'Focus', exact: true }).click()
-  await expect(page.getByTestId('display-confirm')).toBeVisible()
+  await expect(page.locator('.el-overlay-dialog:not(.is-closing)').getByTestId('display-confirm')).toBeVisible()
   await page.evaluate(() => document.exitFullscreen())
   await expect.poll(() => page.getByRole('dialog').evaluate(element => !!element.closest('.hosted-surface-frame'))).toBe(false)
   await page.getByTestId('display-cancel').click()
@@ -320,6 +320,27 @@ export default function Panel(props) {
   await expect(page.locator('.app-sidebar')).toBeHidden()
   await expect(frame.locator('#mode')).toHaveText('focus')
   await frame.getByRole('button', { name: 'Focus', exact: true }).press('Escape')
+  await expect(page.locator('.app-sidebar')).toBeVisible()
+  await expect(frame.locator('#mode')).toHaveText('normal')
+})
+
+test('closing confirmation overlay does not swallow an immediate iframe Exit click', async ({ page }) => {
+  const frame = await fixture(page, 'static', true)
+  // Initial panel mount uses sideStep=0 (fade in place) and must not set a no-op transform.
+  expect(await page.locator('.plugin-detail__side--panel').evaluate((el) => getComputedStyle(el).transform)).toBe('none')
+  // Keep the leave animation active long enough to cover the immediate follow-up click.
+  await page.addStyleTag({
+    content: '.dialog-fade-leave-active, .dialog-fade-leave-active .el-overlay-dialog { animation-duration: 3s !important; }',
+  })
+  await frame.getByRole('button', { name: 'Focus', exact: true }).click()
+  await page.getByTestId('display-confirm').click()
+  await expect(page.locator('.plugin-detail')).toHaveClass(/plugin-detail--focus/)
+  // Even if an ancestor carries a real transform during a lateral transition, the closing
+  // dialog overlay must be pointer-events: none so it never eats the click into the iframe.
+  await page.locator('.plugin-detail__side--panel').evaluate((el) => {
+    ;(el as HTMLElement).style.transform = 'translate3d(0px, 0, 0)'
+  })
+  await frame.getByRole('button', { name: 'Exit', exact: true }).click()
   await expect(page.locator('.app-sidebar')).toBeVisible()
   await expect(frame.locator('#mode')).toHaveText('normal')
 })
