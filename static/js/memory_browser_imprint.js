@@ -1499,7 +1499,6 @@
             if (starMapData && window.nekoMemoryStarMap && typeof window.nekoMemoryStarMap.mount === 'function') {
                 unmountStarMap = window.nekoMemoryStarMap.mount(starMapHost, starMapData, {
                     view: starMapView,
-                    detail: false,
                     spotlight: true,
                     coldStartInfoHost: pageBody,
                     onSelect: function (point, info) { renderClusterPageBody(pageBody, point, !info.initial); },

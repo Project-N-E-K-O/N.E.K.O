@@ -288,31 +288,6 @@
         return text;
     }
 
-    function uiLanguage() {
-        const candidates = [
-            window.i18n && window.i18n.language,
-            window.i18next && window.i18next.language,
-            document.documentElement && document.documentElement.lang,
-        ];
-        for (let i = 0; i < candidates.length; i += 1) {
-            if (typeof candidates[i] === 'string' && candidates[i].trim()) return candidates[i].trim();
-        }
-        return 'zh-CN';
-    }
-
-    // 「11月25日」这种不带年份的日子；不是今年的带上年份。月日的写法跟着界面语言走。
-    function formatNotedDay(iso) {
-        const date = new Date(iso || NaN);
-        if (Number.isNaN(date.getTime())) return String(iso || '').slice(0, 10);
-        const parts = { month: 'short', day: 'numeric' };
-        if (date.getFullYear() !== new Date().getFullYear()) parts.year = 'numeric';
-        try {
-            return new Intl.DateTimeFormat(uiLanguage(), parts).format(date);
-        } catch (_e) {
-            return (parts.year ? date.getFullYear() + '-' : '') + (date.getMonth() + 1) + '-' + date.getDate();
-        }
-    }
-
     function labelledButton(className, label) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -412,10 +387,8 @@
 
     // opts：
     //   view        上一次卸载时交还的镜头和选中状态，原样传回来
-    //   onTrace(point)    点了「为什么这么记？」
-    //   onCorrect(point)  点了「去校准」
-    //   onSelect(point, info)  选中的星变了。info.picked：是不是用户自己挑的；info.initial：是不是刚挂上时的那一次
-    //   detail: false     不生成选中那颗星的详情（调用的人自己另有地方显示）
+    //   onSelect(point, info)  选中的星变了。info.picked：是不是用户自己挑的；info.initial：是不是刚挂上时的那一次。
+    //                     星图自己不显示选中那颗星的详情，调用的人拿这个回调另找地方显示
     //   coldStartInfoHost 记忆还不到门槛时，进度那几行放到哪；没给就排在星座下面
     //   spotlight: true   镜头对到一个星团以后别的星团退后（全景时都照常画）；选中的星所在的星团名字大一档
     //   onSelectedAt(at)  每画一帧说一次选中的那颗星在画布的哪里：{ x, y, color, focused }（画布左上角起算的像素；
@@ -461,8 +434,6 @@
         const ambientEdgeStep = Math.max(1, Math.ceil(ambientEdges.length / 240));
         const normX = normalizer(points.length ? points.map(function (p) { return Number(p.x) || 0; }) : [0]);
         const normY = normalizer(points.length ? points.map(function (p) { return Number(p.y) || 0; }) : [0]);
-        const clusterById = {};
-        clusters.forEach(function (c) { clusterById[c.id] = c; });
         // 两颗星是不是一团的。不属于任何星团的（编号是负数）算在一起。
         const sameCluster = function (a, b) {
             return a.cluster_id === b.cluster_id || (a.cluster_id < 0 && b.cluster_id < 0);
@@ -498,15 +469,8 @@
         controls.appendChild(resetBtn);
         stage.appendChild(controls);
 
-        // 选中那颗星背后的记忆，排在图例下面。调用的人传了 detail: false 就不生成。
-        const detail = options.detail === false ? null : document.createElement('aside');
-        if (detail) detail.className = 'starmap-detail-card';
-        // 详情里带星团颜色的小圆点：颜色跟着日夜换，和图例一起在 draw 里上色。
-        let detailDots = [];
-
         mapColumn.appendChild(stage);
         layout.appendChild(mapColumn);
-        if (detail) layout.appendChild(detail);
         hostEl.appendChild(layout);
 
         const legendItems = [];
@@ -633,9 +597,6 @@
             legendItems.forEach(function ({ button, dot, clusterId }) {
                 dot.style.backgroundColor = colorForCluster(clusterId, dark);
                 button.setAttribute('aria-pressed', String(clusterId === selectedCluster));
-            });
-            detailDots.forEach(function ({ dot, clusterId }) {
-                dot.style.backgroundColor = colorForCluster(clusterId, dark);
             });
 
             const screen = new Map(points.map(function (p) { return [p.uid, worldToScreen(p.x, p.y, w, h)]; }));
@@ -777,114 +738,6 @@
             return best;
         }
 
-        // 详情：左边是这条记忆（星团和星级、正文用她的字体、哪天记下的、两颗按钮），右边是和它相连的几条。
-        function renderDetail(point) {
-            if (!detail) return;
-            detail.textContent = '';
-            detailDots = [];
-            if (!point) {
-                const empty = document.createElement('div');
-                empty.className = 'starmap-detail-empty';
-                empty.textContent = tr('memory.starMapClickHint', '点击任意一颗星，查看背后的记忆与相连片段');
-                detail.appendChild(empty);
-                return;
-            }
-
-            const cluster = clusterById[point.cluster_id];
-            const strength = Math.max(1, Math.min(3, Number(point.strength || 1)));
-            const clusterDot = function (clusterId) {
-                const dot = document.createElement('i');
-                dot.className = 'starmap-legend-dot';
-                detailDots.push({ dot: dot, clusterId: clusterId });
-                return dot;
-            };
-
-            const main = document.createElement('div');
-            main.className = 'starmap-detail-main';
-            detail.appendChild(main);
-
-            const meta = document.createElement('div');
-            meta.className = 'starmap-detail-meta';
-            if (cluster) {
-                const tag = document.createElement('span');
-                tag.className = 'starmap-detail-cluster';
-                const name = document.createElement('span');
-                name.textContent = cluster.label;
-                tag.appendChild(clusterDot(cluster.id));
-                tag.appendChild(name);
-                meta.appendChild(tag);
-            }
-            const stars = document.createElement('span');
-            stars.className = 'starmap-detail-strength';
-            stars.setAttribute('role', 'img');
-            const strengthLabel = tr('memory.strengthHint', '记忆深刻度') + ' ' + strength + ' / 3';
-            stars.setAttribute('aria-label', strengthLabel);
-            stars.title = strengthLabel;
-            for (let i = 0; i < strength; i += 1) {
-                const mark = document.createElement('i');
-                mark.className = 'nk-star';
-                stars.appendChild(mark);
-            }
-            meta.appendChild(stars);
-            main.appendChild(meta);
-
-            const text = document.createElement('p');
-            text.className = 'starmap-detail-text nk-voice';
-            text.textContent = point.text;
-            main.appendChild(text);
-
-            if (point.created_at) {
-                const when = document.createElement('div');
-                when.className = 'starmap-detail-date';
-                when.textContent = tr('memory.starMapNotedOn', '{{date}}记下', { date: formatNotedDay(point.created_at) });
-                main.appendChild(when);
-            }
-
-            const actions = document.createElement('div');
-            actions.className = 'starmap-detail-actions';
-            if (point.id && typeof options.onTrace === 'function') {
-                const traceBtn = labelledButton('nk-btn nk-btn--secondary nk-btn--sm', tr('memory.actionWhyRemember', '为什么这么记？'));
-                traceBtn.addEventListener('click', function () { options.onTrace(point); });
-                actions.appendChild(traceBtn);
-            }
-            if (typeof options.onCorrect === 'function') {
-                const fixBtn = labelledButton('nk-btn nk-btn--tonal nk-btn--sm', tr('memory.starMapGoCorrect', '去校准'));
-                fixBtn.addEventListener('click', function () { options.onCorrect(point); });
-                actions.appendChild(fixBtn);
-            }
-            main.appendChild(actions);
-
-            // Related stars jump links
-            const neighbors = (point.neighbors || [])
-                .map(function (uid) { return pointByUid[uid]; })
-                .filter(Boolean);
-            if (neighbors.length) {
-                const rel = document.createElement('div');
-                rel.className = 'starmap-rel';
-                const relTitle = document.createElement('div');
-                relTitle.className = 'starmap-rel-title';
-                relTitle.textContent = tr('memory.starMapRelatedStars', '与之相连的记忆');
-                rel.appendChild(relTitle);
-
-                const relList = document.createElement('div');
-                relList.className = 'starmap-rel-list';
-                neighbors.slice(0, 3).forEach(function (nb) {
-                    const btn = document.createElement('button');
-                    btn.type = 'button';
-                    btn.className = 'starmap-rel-item';
-                    const label = document.createElement('span');
-                    label.className = 'starmap-rel-text nk-voice';
-                    label.textContent = nb.text;
-                    btn.appendChild(clusterDot(nb.cluster_id));
-                    btn.appendChild(label);
-                    btn.addEventListener('click', function () { selectPoint(nb); });
-                    relList.appendChild(btn);
-                });
-                rel.appendChild(relList);
-                detail.appendChild(rel);
-            }
-        }
-
         function announceSelection(initial) {
             if (typeof options.onSelect !== 'function') return;
             options.onSelect(pointByUid[selectedUid] || null, { picked: picked, initial: Boolean(initial) });
@@ -897,7 +750,6 @@
             selectedUid = point ? point.uid : null;
             picked = Boolean(point);
             tracking = picked;
-            renderDetail(point);
             if (point) focusCameraOn(point);
             else draw();
             announceSelection(false);
@@ -1080,8 +932,6 @@
             draw();
         });
 
-        const selectedPoint = pointByUid[selectedUid] || null;
-        renderDetail(selectedPoint);
         if (tracking) reframe();
         window.requestAnimationFrame(draw);
         announceSelection(true);

@@ -139,15 +139,14 @@
 
 /* ── 「我们的印记」的两页 ────────────────────────────────────────── */
 /* 这一段是新做的：颜色、字、间距直接用样式库的变量（--nk-*）。面板里是两页：星图那一页（对开，不滚）
-   和她写给你的话那一页（会滚）。面板上的 data-imprint-page 决定露哪一页；面板自己不滚、不带内边距。 */
+   和她写给你的话那一页（会滚）。面板上的 data-imprint-page 决定露哪一页；面板自己不滚、不带内边距
+   （这两样由外壳定，在 memory_browser.css 的「面板区」那一段）。 */
 
 #memory-panel-imprint {
     /* 对开的右页多宽：收窄一些，画布多占。 */
     --cluster-page-width: clamp(380px, 36.1%, 480px);
     position: relative;
     gap: 0;
-    padding: 0;
-    overflow: hidden;
 }
 
 .imprint-page {
@@ -2068,13 +2067,12 @@
 }
 
 /* ── Phase 2: Memory Star Map ───────────────────────────────────── */
-/* 这一段是重做过的：直接用样式库的变量。画布直接落在页面的玻璃上，不套卡片、不套框；下面是图例，
-   再下面是选中那颗星的详情（调用的人另有地方显示时不生成）。在对开里怎么铺满左页，见上面「第一页」那一段。 */
+/* 这一段是重做过的：直接用样式库的变量。画布直接落在页面的玻璃上，不套卡片、不套框；下面是图例。
+   选中那颗星的详情星图自己不画，由调用的人另找地方显示。在对开里怎么铺满左页，见上面「第一页」那一段。 */
 
 .starmap-layout {
     display: flex;
     flex-direction: column;
-    gap: var(--nk-s-5);
 }
 
 .starmap-map-column {
@@ -2211,138 +2209,6 @@
     flex-shrink: 0;
 }
 
-/* 选中那颗星的详情：横着分两列，左边是这条记忆，右边是和它相连的几条。窄了右边折到下面。 */
-.starmap-detail-card {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--nk-s-5) var(--nk-s-10);
-    min-width: 0;
-}
-
-.starmap-detail-main {
-    flex: 1 1 360px;
-    min-width: 0;
-    display: grid;
-    justify-items: start;
-    gap: var(--nk-s-2);
-}
-
-.starmap-detail-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--nk-s-1) var(--nk-s-3);
-    min-height: 20px;
-    color: var(--nk-ink-2);
-    font: var(--nk-type-label);
-    letter-spacing: var(--nk-type-label-track);
-}
-
-.starmap-detail-cluster {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--nk-s-2);
-}
-
-.starmap-detail-strength {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    color: var(--nk-primary-ink);
-    font-size: 12px;
-}
-
-/* 正文用她的字体，一行二十四五个字，窗口再宽也不拉成一长行。 */
-.starmap-detail-text {
-    max-width: 25em;
-    margin: var(--nk-s-1) 0 0;
-    color: var(--nk-ink);
-    font-size: var(--nk-fs-xl);
-    line-height: 1.6;
-    letter-spacing: calc(var(--nk-ls, 1) * .04em);
-    text-wrap: pretty;
-    overflow-wrap: anywhere;
-}
-
-.starmap-detail-date {
-    color: var(--nk-ink-2);
-    font: var(--nk-type-note);
-    letter-spacing: var(--nk-type-note-track);
-}
-
-.starmap-detail-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--nk-s-2);
-    margin-top: var(--nk-s-2);
-}
-
-.starmap-detail-empty {
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-}
-
-.starmap-rel {
-    flex: 1 1 280px;
-    max-width: 320px;
-    min-width: 0;
-}
-
-.starmap-rel-title {
-    display: flex;
-    align-items: center;
-    min-height: 20px;
-    color: var(--nk-ink-3);
-    font: var(--nk-type-group);
-    letter-spacing: var(--nk-type-group-track);
-}
-
-.starmap-rel-list {
-    display: flex;
-    flex-direction: column;
-    margin-top: var(--nk-s-2);
-}
-
-/* 相连的记忆：安静的一行一条，行与行之间一条细线，点了跳到那颗星。最多露两行字。 */
-.starmap-rel-item {
-    display: flex;
-    align-items: baseline;
-    gap: var(--nk-s-2);
-    padding: var(--nk-s-3) 0;
-    border: 0;
-    border-top: 1px solid var(--nk-line);
-    background: none;
-    color: var(--nk-ink-2);
-    text-align: start;
-    cursor: pointer;
-    transition: color var(--nk-t-base) var(--nk-ease);
-}
-
-.starmap-rel-item:hover {
-    color: var(--nk-hover-ink, var(--nk-primary-ink));
-}
-
-.starmap-rel-item:active {
-    opacity: .7;
-}
-
-.starmap-rel-item > .starmap-legend-dot {
-    translate: 0 -1px;
-}
-
-.starmap-rel-text {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-    min-width: 0;
-    font-size: var(--nk-fs-md);
-    line-height: 1.5;
-    letter-spacing: calc(var(--nk-ls, 1) * .04em);
-}
-
 /* 舞台中央的状态：没选角色、加载中、出错（印记页签整块的，和星图那一节的，是同一个样子）。 */
 .memory-stage-note {
     margin: auto;
@@ -2468,8 +2334,7 @@
 
 @media (prefers-reduced-motion: reduce) {
     .starmap-legend-pill,
-    .starmap-legend-pill::after,
-    .starmap-rel-item {
+    .starmap-legend-pill::after {
         transition: none;
     }
 

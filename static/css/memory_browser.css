@@ -4373,7 +4373,7 @@ body.memory-browser-page #memory-panel-profile {
     mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
 }
 
-/* 近期对话：顶上两行说明，下面的对话清单自己滚（同样在说明下面淡出），底下是保存那一行 */
+/* 近期对话：顶上一行说明，下面的对话清单自己滚（同样在说明下面淡出），底下是保存那一行 */
 body.memory-browser-page .memory-panel-recent-shell {
     padding-block: var(--nk-s-5) var(--nk-s-6);
 }

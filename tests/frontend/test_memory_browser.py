@@ -991,11 +991,14 @@ def test_memory_browser_page_load(mock_page: Page, running_server: str, seed_mem
 
     # Navigate to the memory browser page
     mock_page.goto(f"{running_server}/memory_browser")
+    # The recent tab opens with one line of its own. The line that spoke for the whole page is on no tab.
     recent_hints = mock_page.locator("#memory-panel-recent .memory-recent-hints p")
-    expect(recent_hints).to_have_count(2)
-    expect(recent_hints.nth(1)).to_have_text(
-        "可浏览与 TA 共同留下的印记，校准长期印象，或编辑近期对话。"
+    expect(recent_hints).to_have_count(1)
+    expect(recent_hints).to_have_text(
+        "刚刚结束的对话内容要稍等片刻才会载入，可以重新点击猫娘名称刷新。"
     )
+    expect(mock_page.locator('[data-i18n="memory.tip2"]')).to_have_count(0)
+    expect(mock_page.get_by_text("可浏览与 TA 共同留下的印记")).to_have_count(0)
     expect(mock_page.locator(".memory-tip-scope, .tips-container")).to_have_count(0)
     expect(mock_page.locator("#memory-tab-imprint")).to_have_attribute("aria-selected", "true")
     expect(mock_page.locator("#memory-panel-imprint")).to_be_visible()
@@ -1572,8 +1575,8 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
     mock_page.goto(f"{running_server}/memory_browser")
 
     # The tool bar and the standing tip bar are gone. The page wears the standalone-page shell: the four
-    # text entries sit in its header, one bar under it holds her, the four tabs and "manage"; the two
-    # tips are the first lines of the recent tab.
+    # text entries sit in its header, one bar under it holds her, the four tabs and "manage"; the one
+    # tip that is about recent chats is the first line of the recent tab.
     expect(mock_page.locator(".memory-utility-bar")).to_have_count(0)
     expect(mock_page.locator(".tips-container")).to_have_count(0)
     expect(mock_page.locator("body.nk.nk-standalone-page.memory-browser-page")).to_have_count(1)
@@ -1582,7 +1585,7 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
     expect(header.locator(".nk-page-header__title")).to_have_text("记忆浏览")
     expect(header.locator(".memory-global-actions")).to_have_count(1)
     expect(header.locator(".memory-global-actions #memory-export-logs-status")).to_have_count(1)
-    expect(mock_page.locator("#memory-panel-recent .memory-recent-hints p")).to_have_count(2)
+    expect(mock_page.locator("#memory-panel-recent .memory-recent-hints p")).to_have_count(1)
 
     expect(mock_page.locator("#memory-compact-current-role-name")).to_have_text("测试猫娘")
 
@@ -2050,6 +2053,121 @@ def test_memory_browser_header_actions_fit_all_localized_labels_without_clipping
     }
 
 
+# What the header's title looks like right now. The title clips at its own box: `shown` is how much of the
+# sentence's box lies inside that (1 is all of it, 0 is none).
+HEADER_TITLE_PROBE = """() => {
+    const header = document.querySelector('.container-header');
+    const title = header.querySelector('.nk-page-header__title');
+    const text = title.querySelector('span');
+    const box = title.getBoundingClientRect();
+    const rect = text.getBoundingClientRect();
+    const style = getComputedStyle(title);
+    const margin = parseFloat(style.overflowClipMargin) || 0;
+    const overlap = (from, to, low, high) => Math.max(0, Math.min(to, high) - Math.max(from, low));
+    const shown = style.overflowY === 'visible' ? 1
+        : overlap(rect.left, rect.right, box.left - margin, box.right + margin)
+            * overlap(rect.top, rect.bottom, box.top - margin, box.bottom + margin) / (rect.width * rect.height);
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const star = getComputedStyle(title, '::before');
+    const controls = document.querySelector('.neko-window-controls');
+    const controlsRect = controls.getBoundingClientRect();
+    const headerRect = header.getBoundingClientRect();
+    const actions = Array.from(header.querySelectorAll('.memory-header-action'));
+    const windowButtons = Array.from(controls.querySelectorAll('button')).filter(node => node.getClientRects().length);
+    return {
+        // every letter is there to read: on the title's own line, not shortened, and it is what the pointer finds
+        whole: shown > 0.999 && text.scrollWidth <= text.clientWidth + 1 && (hit === text || hit === title),
+        // none of it is: nothing of the sentence is let through, and the pointer finds something else there
+        gone: shown === 0 && hit !== text && hit !== title,
+        starBox: star.display !== 'none' && star.visibility === 'visible' && star.width === '18px'
+            && star.height === '18px' && box.width >= 18 && box.left >= headerRect.left,
+        actionsWhole: actions.length === 4 && actions.every(button => {
+            const label = button.querySelector('span');
+            const at = button.getBoundingClientRect();
+            return at.width > 0 && at.left >= box.right && at.right <= controlsRect.left
+                && at.top >= headerRect.top && at.bottom <= headerRect.bottom
+                && label.scrollWidth <= label.clientWidth + 1;
+        }),
+        windowButtonsWhole: windowButtons.length >= 3 && windowButtons.every(button => {
+            const at = button.getBoundingClientRect();
+            return at.width > 0 && at.left >= controlsRect.left && at.right <= window.innerWidth
+                && at.top >= headerRect.top && at.bottom <= headerRect.bottom;
+        }),
+        noOverflow: header.scrollWidth <= header.clientWidth
+            && document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    };
+}"""
+
+
+@pytest.mark.frontend
+def test_memory_browser_header_title_is_whole_or_gone_never_cut_short(
+    mock_page: Page,
+    running_server: str,
+    seed_memory_file,
+):
+    """The title shows the whole sentence when there is room; when there is not, only its star stays."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.set_viewport_size({"width": 720, "height": 560})
+    mock_page.goto(f"{running_server}/memory_browser")
+    mock_page.wait_for_function("window.i18next && window.i18next.isInitialized")
+    title = mock_page.locator(".nk-page-header__title")
+    sentences = {"zh-CN": "记忆浏览", "es": "Explorador de memoria"}
+
+    def settle() -> None:
+        """Let the transitions a change has started run out before looking.
+
+        With reduced motion the style library keeps every transition but makes it last 0.01ms. Until the next
+        frame such a transition still reports the value it started from: letter spacing of the language before,
+        a star that was hidden a moment ago.
+        """
+        mock_page.evaluate(
+            """() => Promise.all(document.getAnimations()
+                .filter(animation => animation instanceof CSSTransition)
+                .map(animation => animation.finished.catch(() => null)))"""
+        )
+
+    def header_at(locale: str, width: int) -> dict:
+        mock_page.set_viewport_size({"width": width, "height": 560})
+        mock_page.evaluate("(locale) => window.i18next.changeLanguage(locale)", locale)
+        mock_page.wait_for_function("(locale) => window.i18next.language === locale", arg=locale)
+        expect(title.locator("span")).to_have_text(sentences[locale])
+        # whatever is drawn, the heading keeps its name
+        expect(title).to_have_attribute("aria-label", sentences[locale])
+        settle()
+        return mock_page.evaluate(HEADER_TITLE_PROBE)
+
+    def star_is_drawn() -> bool:
+        """Whether the pixels where the star sits change when the star is taken away."""
+        box = title.bounding_box()
+        spot = {"x": box["x"], "y": box["y"], "width": 18, "height": box["height"]}
+        with_star = mock_page.screenshot(clip=spot)
+        hidden = mock_page.add_style_tag(
+            content=".nk-page-header__title::before { visibility: hidden !important; }"
+        )
+        settle()
+        without_star = mock_page.screenshot(clip=spot)
+        hidden.evaluate("node => node.remove()")
+        settle()
+        return with_star != without_star
+
+    everything_else_holds = {
+        "starBox": True, "actionsWhole": True, "windowButtonsWhole": True, "noOverflow": True,
+    }
+    # Chinese at 720: the four characters fit beside the four entries
+    assert header_at("zh-CN", 720) == {"whole": True, "gone": False, **everything_else_holds}
+    assert star_is_drawn()
+    # Spanish at 720: the sentence does not fit. None of it shows (not half a word and an ellipsis); the star
+    # is still there, the four entries and the window buttons are whole, nothing runs over
+    assert header_at("es", 720) == {"whole": False, "gone": True, **everything_else_holds}
+    assert star_is_drawn()
+    # Spanish at 1240: the whole sentence is back
+    assert header_at("es", 1240) == {"whole": True, "gone": False, **everything_else_holds}
+    assert star_is_drawn()
+    # and it goes again when the window narrows again: this is the layout's doing, not a one-off
+    assert header_at("es", 720) == {"whole": False, "gone": True, **everything_else_holds}
+
+
 @pytest.mark.frontend
 def test_memory_browser_horizontal_insets_do_not_jump_at_density_boundary(
     mock_page: Page,
@@ -2499,11 +2617,10 @@ def test_memory_browser_wide_workspace_keeps_roles_and_save_actions_in_view(
     )
     expect(mock_page.locator("#memory-her-face")).to_be_in_viewport()
     expect(mock_page.locator("#memory-manage-trigger")).to_be_in_viewport()
-    # The two standing tips are the first lines of this tab now.
+    # The standing tip about recent chats is the first line of this tab now.
     hints = mock_page.locator("#memory-panel-recent .memory-recent-hints p")
-    expect(hints).to_have_count(2)
-    expect(hints.first).to_be_in_viewport()
-    expect(hints.last).to_be_in_viewport()
+    expect(hints).to_have_count(1)
+    expect(hints).to_be_in_viewport()
     expect(mock_page.locator("#save-row")).to_be_in_viewport()
     result = _run_and_observe_row_exit(mock_page, "#clear-memory-btn", 1)
     assert result["elapsed"] <= 320
@@ -7532,6 +7649,9 @@ def test_memory_browser_toggle_legacy_repair_is_not_resent_after_timeout(
 
 # The memory behind the selected star is read on the right page of the map: the row that is open there.
 SELECTED_MEMORY = "#memory-cluster-page .cluster-page-item.is-current .cluster-page-text"
+# The star map used to draw a card of its own for the selected star (the memory, its buttons, what it links to).
+# It no longer does, however it is mounted: nothing with these class names may turn up anywhere.
+STAR_MAP_OWN_DETAIL = '[class*="starmap-detail"], [class*="starmap-rel"]'
 
 
 def _turn_imprint_page(page: Page, name: str) -> None:
@@ -7728,7 +7848,7 @@ def test_memory_browser_imprint_right_page_lists_the_cluster_and_follows_the_map
     expect(page.locator(".cluster-page-item").first).to_have_class(re.compile(r"\bis-current\b"))
     expect(page.locator(".cluster-page-count")).to_contain_text("4")
     # the star map draws no card of its own for the selected star
-    expect(mock_page.locator(".starmap-detail-card")).to_have_count(0)
+    expect(mock_page.locator(STAR_MAP_OWN_DETAIL)).to_have_count(0)
     cluster_list = page.locator(".cluster-page-list")
     assert cluster_list.evaluate("list => list.scrollHeight > list.clientHeight && list.scrollTop === 0")
     # nothing sits on the canvas until the view was moved, and the camera still shows the whole map:
@@ -8865,14 +8985,14 @@ def test_memory_browser_star_map_cold_start_shows_progress_only(
 def test_memory_browser_star_map_reports_the_selected_star(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """mount() tells its caller which star is selected: once when mounted, then on every pick."""
+    """mount() tells its caller which star is selected, and draws nothing about that star besides the canvas."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     payload = _star_map_payload()
     mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
     mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
     expect(mock_page.locator(SELECTED_MEMORY)).to_have_count(1)
-    expect(mock_page.locator(".starmap-detail-text")).to_have_count(0)
-    result = mock_page.evaluate("""data => {
+    expect(mock_page.locator(STAR_MAP_OWN_DETAIL)).to_have_count(0)
+    result = mock_page.evaluate("""([data, ownDetail]) => {
         const host = document.createElement('div');
         document.body.appendChild(host);
         const calls = [];
@@ -8880,21 +9000,47 @@ def test_memory_browser_star_map_reports_the_selected_star(
             onSelect: (point, info) => calls.push([point && point.uid, info.picked, info.initial]),
         });
         host.querySelectorAll('.starmap-legend-pill')[2].click();
-        const drewItsOwnCard = host.querySelectorAll('.starmap-detail-text').length;
         // the function handed back selects a star from outside, the way a click on it would
         const jumped = unmount.select('s4_1') && !unmount.select('no-such-star');
         const view = unmount();
         // the call shapes from before the option existed still work
         const plain = window.nekoMemoryStarMap.mount(host, data)();
+        // whatever it is handed (the options its own card used to take included), the map draws no detail of
+        // the selected star: no card, no text of that memory, no button besides the legend and "reset view"
+        const shapes = [undefined, {}, { detail: true }, { detail: false }, { detail: true, onTrace() {}, onCorrect() {} }];
+        const drawn = shapes.map(options => {
+            const done = window.nekoMemoryStarMap.mount(host, data, options);
+            host.querySelectorAll('.starmap-legend-pill')[1].click();
+            const selected = done.select('s4_1');
+            const found = {
+                selected,
+                ownDetail: host.querySelectorAll(ownDetail).length,
+                layout: Array.from(host.querySelector('.starmap-layout').children, node => node.className),
+                column: Array.from(host.querySelector('.starmap-map-column').children, node => node.className),
+                otherButtons: Array.from(host.querySelectorAll('button'))
+                    .filter(node => !node.matches('.starmap-legend-pill') && !node.closest('.starmap-canvas-controls')).length,
+                saysTheMemory: host.textContent.includes('第 4 团第 1 颗'),
+            };
+            done();
+            return found;
+        });
         host.remove();
-        return { calls, view, plain, drewItsOwnCard, jumped };
-    }""", payload)
+        return { calls, view, plain, jumped, drawn };
+    }""", [payload, STAR_MAP_OWN_DETAIL])
     assert result["calls"] == [["s0_0", False, True], ["s2_0", True, False], ["s4_1", True, False]]
-    assert result["drewItsOwnCard"] == 1 and result["jumped"] is True
+    assert result["jumped"] is True
     assert result["view"]["selectedUid"] == "s4_1" and result["view"]["picked"] is True
     assert result["plain"]["selectedUid"] == "s0_0" and result["plain"]["picked"] is False
-    # the card of the throwaway map went away with it; the page's own right page is untouched
-    expect(mock_page.locator(".starmap-detail-text")).to_have_count(0)
+    assert result["drawn"] == [{
+        "selected": True,
+        "ownDetail": 0,
+        "layout": ["starmap-map-column"],
+        "column": ["starmap-stage", "starmap-legend"],
+        "otherButtons": 0,
+        "saysTheMemory": False,
+    }] * 5
+    # nothing of the throwaway maps is left on the page; the page's own right page is untouched
+    expect(mock_page.locator(STAR_MAP_OWN_DETAIL)).to_have_count(0)
     expect(mock_page.locator(SELECTED_MEMORY)).to_have_count(1)
 
 
