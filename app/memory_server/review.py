@@ -877,6 +877,24 @@ def _mutate_reset_compress_backup_backoff(
     return True, 'proceed'
 
 
+def _backup_is_current(lanlan_name, admission_generation) -> bool:
+    return (
+        not asyncio.current_task().cancelling()
+        and lanlan_name not in _retired_derived_task_names
+        and _generation_is_current(admission_generation)
+    )
+
+
+def _next_queued_summary(snapshot):
+    """A duplicate or delayed shorter prefix needs no additional model call."""
+    from memory.recent import history_has_prefix
+
+    queued = _queued_summaries.get(asyncio.current_task())
+    if queued is not None and not history_has_prefix(snapshot, queued[0]):
+        return queued
+    return None
+
+
 async def _run_backup_compress(
     lanlan_name: str, snapshot: list, detailed: bool, admission_generation=None,
 ):
@@ -891,15 +909,13 @@ async def _run_backup_compress(
                 merged_prefix = await _compress_backup_snapshot(
                     lanlan_name, snapshot, detailed, admission_generation,
                 )
-            queued = _queued_summaries.pop(task, None)
-            if (queued is None or task.cancelling() or not _generation_is_current(admission_generation)
-                    or lanlan_name in _retired_derived_task_names):
+            queued = _next_queued_summary(snapshot)
+            if queued is None or not _backup_is_current(lanlan_name, admission_generation):
                 return
+            _queued_summaries.pop(task)
             latest, detailed, language = queued
             # Only compress the admitted prefix. Reading all of recent.json
             # again could pull in /cache turns beyond the latest settlement.
-            if history_has_prefix(snapshot, latest):
-                return
             if merged_prefix is not None and history_has_prefix(latest, snapshot):
                 latest = merged_prefix + latest[len(snapshot):]
             snapshot = latest
@@ -937,7 +953,7 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_g
         except Exception as e:
             logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩抛异常，按失败处理: {e}")
             result = None
-        if not _generation_is_current(admission_generation):
+        if not _backup_is_current(lanlan_name, admission_generation):
             return
         if result is None:
             attempts = await _record_compress_backup_failure(
@@ -946,9 +962,12 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_g
             if attempts is None:
                 return
             logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts}")
-            # Best effort also failed: discard only as a last resort. If history still exceeds the hard cap, trim oldest uncompressed
-            # originals as fallback (serialized writes under lock). Temporary failures recover in background and never reach here.
+            # A settlement can queue more work while we wait for its lock.
+            # Trimming the head now would make that snapshot impossible to merge.
             async with runtime._get_settle_lock(lanlan_name):
+                if (not _backup_is_current(lanlan_name, admission_generation)
+                        or _next_queued_summary(snapshot) is not None):
+                    return
                 await runtime.recent_history_manager.enforce_hard_cap(
                     lanlan_name,
                     expected_generation=admission_generation,

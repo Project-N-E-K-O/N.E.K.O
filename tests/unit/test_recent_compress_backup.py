@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from utils.llm_client import AIMessage, HumanMessage, SystemMessage
+from utils.llm_client import AIMessage, HumanMessage, SystemMessage, messages_from_dict
 from tests.fastapi_routes import iter_routes
 
 
@@ -1774,6 +1775,120 @@ async def test_run_backup_compress_failure_bumps_backoff():
     assert state["compress_backup_fail_fp"] == build_review_fingerprint(snapshot)
     fake_mgr.enforce_hard_cap.assert_awaited_once()  # Background compression also fails -> trimming fallback.
     memory_server.gates._maint_state.pop(name, None)
+
+
+@pytest.fixture
+def deferred_history(tmp_path, monkeypatch):
+    from app.memory_server import gates, long_term_sync, review, runtime
+    from memory import recent
+
+    name = "Deferred"
+    data = (None, None, None, None, {}, None, None, None, {name: str(tmp_path / "recent.json")})
+    config = MagicMock()
+    config.get_character_data.return_value = data
+    config.aget_character_data = AsyncMock(return_value=data)
+    monkeypatch.setattr(recent, "get_config_manager", lambda: config)
+    monkeypatch.setattr(recent, "assert_cloudsave_writable", lambda *a, **kw: None)
+    manager = recent.CompressedRecentHistoryManager(max_history_length=3, compress_threshold=4)
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(runtime, "_settle_locks", {})
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(gates, "_maint_state", {})
+    monkeypatch.setattr(gates, "_persist_maint_state_locked", MagicMock())
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    settle = partial(
+        manager.update_history, lanlan_name=name, defer_summary=True,
+        on_compress_done=partial(review._on_compress_done, deferred=True),
+    )
+    return name, manager, settle
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["recovered", "failed", "duplicate"])
+async def test_failed_backup_tries_queued_prefix_before_hard_cap(
+    tmp_path, monkeypatch, deferred_history, outcome,
+):
+    from app.memory_server import gates, review
+    from memory.recent import build_review_fingerprint
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    manager.enforce_hard_cap = AsyncMock(wraps=manager.enforce_hard_cap)
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, *_):
+        calls.append(messages)
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            return None
+        return None if outcome == "failed" else (SystemMessage("memo"), "memo")
+
+    manager.compress_history = compress
+    await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await settle([] if outcome == "duplicate" else [HumanMessage("u6")])
+        await manager.update_history([AIMessage("live")], name, compress=False)
+        release.set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    assert calls == ([_history(4)] if outcome == "duplicate" else [_history(4), _history(5)])
+    history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
+    state = gates._maint_view(name)
+    if outcome == "recovered":
+        assert [m.content for m in history] == ["memo", "a5", "u6", "live"]
+        manager.enforce_hard_cap.assert_not_awaited()
+        assert not state["compress_backup_fail_attempts"]
+    else:
+        tail = ["u4", "a5", "live"] if outcome == "duplicate" else ["a5", "u6", "live"]
+        assert [m.content for m in history] == tail
+        manager.enforce_hard_cap.assert_awaited_once()
+        assert state["compress_backup_fail_fp"] == build_review_fingerprint(calls[-1])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancelled_backup_cannot_trim_or_retry_when_model_returns_failure(deferred_history):
+    from app.memory_server import gates, review
+
+    name, manager, settle = deferred_history
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def compress(*_):
+        if started.is_set():
+            return None
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            return None
+
+    manager.compress_history = AsyncMock(side_effect=compress)
+    manager.enforce_hard_cap = AsyncMock()
+    await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await settle([HumanMessage("u6")])
+        worker.cancel()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    manager.compress_history.assert_awaited_once()
+    manager.enforce_hard_cap.assert_not_awaited()
+    assert not gates._maint_view(name).get("compress_backup_fail_attempts")
+    assert name not in review.compress_backup_tasks
 
 
 @pytest.mark.unit
