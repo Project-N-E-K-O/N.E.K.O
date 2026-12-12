@@ -41,8 +41,10 @@
         }
         document.querySelectorAll('[data-power-entry="true"]').forEach((row) => { row.hidden = hidden; });
         if (!changed) return;
-        if (hidden) closeAsk(false, true);
-        else if (active) {
+        if (hidden) {
+            cancelPress();
+            closeAsk(false, true);
+        } else if (active) {
             paint(false);   // 藏着的时候量不了宽窄
             void tick();
         }
@@ -270,7 +272,7 @@
     function onPower(now) {
         // 刚开：数要马上问，不等下一轮；刚关：旧的数作废，还在路上的答复也不要了
         if (now.enabled && !wasEnabled && !hidden) void loadCounts();
-        if (!now.enabled) { counts = null; countsAsked += 1; }
+        if (!now.enabled) { counts = null; countsAsked += 1; cancelPress(); }
         wasEnabled = now.enabled;
         paint(true);
     }
@@ -287,6 +289,7 @@
 
     function deactivate(view) {
         if (!view || active !== view) return;
+        cancelPress();
         closeAsk(false, true);
         active = null;
         countsAsked += 1;
@@ -316,6 +319,14 @@
 
     // ── 按总开关 ────────────────────────────────────────────
 
+    // 按下去以后、答复回来以前：面板收了、入口被隐藏了、在别处关掉了，这一下就作罢，
+    // 之后又打开、又显示出来也不接着算
+    let pressing = 0;
+    function cancelPress() {
+        pressing += 1;
+        if (active) active.checking = false;
+    }
+
     async function press(view) {
         if (asking) { closeAsk(true); return; }
         const power = window.nekoAgentPower;
@@ -325,6 +336,7 @@
         let work = counts;
         if (!working(work)) {
             // 面板上写着空闲，那是几秒前问的：关掉会停下在办的事，按下去这一刻再问一遍
+            const mine = ++pressing;
             view.checking = true;
             paint(true);
             let asked = loadCounts();
@@ -334,10 +346,9 @@
                 asked = newestCounts;
                 work = await asked;
             }
+            if (mine !== pressing) return;
             view.checking = false;
             paint(true);
-            // 等的这一下里：面板收了、入口被隐藏了、在别处关掉了，就算了
-            if (active !== view || hidden || !readPower().enabled) return;
         }
         // 没问到有没有事在办，也先问一句（使魔模型没配好时也一样：配置中途掉了，之前派出去的可能还在办）
         if (!work || working(work)) openAsk(view);

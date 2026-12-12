@@ -551,22 +551,56 @@ for (const [name, later, asks] of [
     }
 }
 
-test('a press that is still asking comes to nothing once the row is hidden or the panel is gone', async () => {
-    for (const leave of [(page) => page.window.nekoPowerEntry.setHidden(true), (page) => page.close()]) {
-        for (const busy of [0, 1]) {
-            const page = load();
-            await page.open();
-            page.hold(COUNTS);
-            page.agent.busy = busy;
-            page.spark.element.fire('click');
-            await settle();
-            const mine = page.agent.held.pop();
-            await leave(page);
-            await mine.deliver();
-            assert.equal(page.card(), null);
-            assert.deepEqual(page.commands(), []);
-        }
+for (const [name, away, back] of [
+    ['the row is hidden', (page) => page.window.nekoPowerEntry.setHidden(true), (page) => page.window.nekoPowerEntry.setHidden(false)],
+    ['the panel is closed', (page) => page.close(), (page) => page.open()],
+    ['it is switched off elsewhere', (page) => page.push({ enabled: false }), (page) => page.push({ enabled: true })]
+]) {
+    for (const returned of [false, true]) {
+        test(`a press that is still asking comes to nothing once ${name}${returned ? ', also when that is undone before the answer' : ''}`, async () => {
+            for (const busy of [0, 1]) {
+                const page = load();
+                await page.open();
+                page.hold(COUNTS);
+                page.agent.busy = busy;
+                page.spark.element.fire('click');
+                await settle();
+                const mine = page.agent.held.pop();
+                page.letGo(COUNTS);
+                await away(page);
+                if (returned) {
+                    await back(page);
+                    assert.equal(page.spark.busy, false, 'can be pressed again at once');
+                }
+                await mine.deliver();
+                assert.equal(page.card(), null);
+                assert.deepEqual(page.commands(), []);
+            }
+        });
     }
+}
+
+test('an old press that is answered late does not end a new one that is still asking', async () => {
+    const page = load();
+    await page.open();
+    page.hold(COUNTS);
+    page.agent.busy = 1;
+    page.spark.element.fire('click');
+    await settle();
+    const old = page.agent.held.pop();
+    await page.close();
+    page.agent.busy = 0;
+    await page.open();
+    page.spark.element.fire('click');
+    await settle();
+    await old.deliver();   // 说的是有事在办，是上一次按下的
+    page.window.dispatchEvent({ type: 'localechange' });   // 随便什么事让这一行重画一遍
+    assert.equal(page.spark.busy, true);
+    assert.equal(page.card(), null);
+    assert.deepEqual(page.commands(), []);
+    for (const each of page.agent.held) await each.deliver();
+    assert.equal(page.card(), null);
+    assert.deepEqual(page.commands(), ['/api/agent/command set_agent_enabled false'], 'sent once, for the new press');
 });
 
 test('a switch that is never answered: both switches stay busy, then show what is so and can be pressed again', async () => {
