@@ -1893,6 +1893,55 @@ async def test_cancelled_backup_cannot_trim_or_retry_when_model_returns_failure(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True], ids=["in-flight", "queued"])
+async def test_same_settlement_prefix_refreshes_only_queued_options(deferred_history, monkeypatch, queued):
+    from app.memory_server import review
+    from utils.language_utils import get_global_language_full, language_context
+
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+    name, manager, settle = deferred_history
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, _, detailed):
+        calls.append(([m.content for m in messages], detailed, get_global_language_full()))
+        started.set()
+        await release.wait()
+        return SystemMessage("memo"), "memo"
+
+    manager.compress_history = compress
+    with language_context("en"):
+        await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if queued:
+            # Delay one /process callback until a longer prefix has been queued.
+            delayed = AsyncMock()
+            await manager.update_history(
+                [HumanMessage("u6")], name, defer_summary=True, on_compress_done=delayed,
+            )
+            with language_context("ja"):
+                await settle([AIMessage("a7")], detailed=False)
+        # /settle has no new messages but requests a detailed summary in its locale.
+        with language_context("zh-TW"):
+            await settle([], detailed=True)
+        if queued:
+            with language_context("en"):
+                await review._on_compress_done(*delayed.await_args.args, deferred=True)
+        assert review.compress_backup_tasks[name] is worker
+        release.set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    assert calls[0] == (["u0", "a1", "u2", "a3"], False, "en")
+    assert calls[1:] == ([(["memo", "u4", "a5"], True, "zh-TW")] if queued else [])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_run_backup_compress_merges_and_clears_backoff(tmp_path):
     from app import memory_server
     from utils import recent_file

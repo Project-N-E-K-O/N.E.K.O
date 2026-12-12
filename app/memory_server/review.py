@@ -1112,10 +1112,13 @@ async def _on_compress_done(
             if (compress_backup_task_generations.get(lanlan_name) == admission_generation
                     and not existing.cancelling()):
                 if deferred:
-                    # A delayed /process callback can arrive after a longer prefix.
+                    # A delayed /process must not shorten the queued prefix.
+                    # An equal prefix can carry newer /settle options and locale.
                     queued = _queued_summaries.get(existing)
-                    if queued is None or not history_has_prefix(queued[0], snapshot):
-                        _queued_summaries[existing] = (list(snapshot), detailed, get_global_language_full())
+                    if (queued is not None and len(snapshot) < len(queued[0])
+                            and history_has_prefix(queued[0], snapshot)):
+                        return
+                    _queued_summaries[existing] = (list(snapshot), detailed, get_global_language_full())
                 return
             existing.cancel()
         task = runtime._spawn_background_task(
