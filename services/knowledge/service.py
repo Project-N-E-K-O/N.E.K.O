@@ -484,9 +484,10 @@ class KnowledgeService(
                         published = job.result is not None
                     else:
                         record = self._registry.packs.get(job.pack_id)
-                        # A broken pack was not repaired by this task, even
-                        # when its registry digest matches the staged bytes.
+                        # An older install can match every content field during
+                        # repair. Only this job's registry commit proves success.
                         published = (record is not None and job.pack_id not in self._broken_packs
+                                     and record.import_job_id == job.job_id
                                      and record.pack_sha256 == job.staged_sha256
                                      and record.subscription == job.subscription
                                      and record.archive_sha256 == job.archive_sha256)
