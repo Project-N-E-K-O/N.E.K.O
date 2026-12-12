@@ -5,6 +5,7 @@ the pace must use a monotonic clock, the last 429 must not back off, the sources
 must cover read → merge → replace, and ``sources_get`` must answer from one snapshot.
 """
 
+import errno
 import os
 import threading
 import time
@@ -15,6 +16,8 @@ import pytest
 from services.theater.stage_media import scene_media
 from services.theater.stage_media import service as stage_service
 from services.theater.stage_media import sources as gen_sources
+from tests.fake_clock import patch_module_clock
+from utils import file_utils
 
 
 class _NoThreads:
@@ -210,9 +213,14 @@ def test_two_tabs_changing_different_sources_keep_both_changes(tmp_path):
         gate = threading.Barrier(2, timeout=5)
         results = []
 
+        errors = []
+
         def save(payload):
-            gate.wait()
-            results.append(svc.sources_put(payload))
+            try:
+                gate.wait()
+                results.append(svc.sources_put(payload))
+            except BaseException as exc:   # a save that dies must fail the test with its reason
+                errors.append(exc)
 
         threads = [threading.Thread(target=save, args=({'image': 'off'},)),
                    threading.Thread(target=save, args=({'music': 'plugin'},))]
@@ -220,6 +228,8 @@ def test_two_tabs_changing_different_sources_keep_both_changes(tmp_path):
             t.start()
         for t in threads:
             t.join(10)
+        assert all(not t.is_alive() for t in threads)
+        assert errors == []
         assert [state for state, _ in results] == [200, 200]
         # The later write must not put back what the earlier one removed.
         assert svc._sources_prefs() == {'image': 'off', 'music': 'plugin'}
@@ -234,6 +244,163 @@ def test_sources_put_changes_only_the_fields_it_is_given(tmp_path):
     assert status == 200 and body['image'] == 'api' and body['music'] == 'plugin'
     assert svc.sources_put({'music': 'loud'})[0] == 400
     assert svc._sources_prefs() == {'image': 'api', 'music': 'plugin'}
+
+
+def _busy_error():
+    """The error Windows raises while another handle holds the target of a replace."""
+    exc = PermissionError(errno.EACCES, 'Access is denied')
+    exc.winerror = 5
+    return exc
+
+
+def test_sources_put_retries_a_busy_replace_and_answers_from_what_it_saved(tmp_path, monkeypatch):
+    """A busy sources.json must not kill the save, and the answer must not reopen the file.
+
+    The reply is built from the merged snapshot after the lock is released: reading the
+    file back there would open it while a waiting save is about to replace it.
+    """
+    svc = _service(tmp_path)
+    _allow_all_sources(svc)
+    os.makedirs(svc.data_dir)
+    Path(svc.prefs_file).write_text('{"image": "api", "music": "off"}', encoding='utf-8')
+    prefs_reads, status_reads, sleeps = [], [], []
+    real_prefs, real_image_status = svc._sources_prefs, svc._image_status
+
+    def prefs_spy():
+        prefs_reads.append(gen_sources._lock.locked())
+        return real_prefs()
+
+    def image_status_spy():
+        status_reads.append(gen_sources._lock.locked())
+        return real_image_status()
+
+    real_replace = os.replace
+    replace_calls = []
+
+    def flaky_replace(src, dst):
+        replace_calls.append(1)
+        if len(replace_calls) == 1:
+            raise _busy_error()
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(svc, '_sources_prefs', prefs_spy)
+    monkeypatch.setattr(svc, '_image_status', image_status_spy)
+    monkeypatch.setattr(os, 'replace', flaky_replace)
+    patch_module_clock(monkeypatch, file_utils, sleep=sleeps.append)
+
+    status, body = svc.sources_put({'music': 'plugin'})
+
+    assert status == 200
+    assert body['image'] == 'api' and body['music'] == 'plugin'
+    assert body['effective'] == {'image': True, 'music': True}
+    assert len(replace_calls) == 2
+    assert sleeps == [file_utils._REPLACE_RETRY_BACKOFF_S[0]]
+    # One read, inside the lock, to merge into; the answer does not read the file again.
+    assert prefs_reads == [True]
+    # The availability checks stay outside the lock.
+    assert status_reads == [False]
+    monkeypatch.undo()
+    assert svc._sources_prefs() == {'image': 'api', 'music': 'plugin'}
+    assert [name for name in os.listdir(svc.data_dir) if name != 'sources.json'] == []
+
+
+def test_sources_put_succeeds_while_a_reader_briefly_holds_the_file(tmp_path, monkeypatch):
+    """A reader that has the file open for a moment (Windows refuses the replace then) is waited out."""
+    svc = _service(tmp_path)
+    _allow_all_sources(svc)
+    os.makedirs(svc.data_dir)
+    Path(svc.prefs_file).write_text('{"image": "api", "music": "off"}', encoding='utf-8')
+    reader_opened, release_reader, reader_closed = (threading.Event() for _ in range(3))
+    reader_errors = []
+
+    def read_slowly():
+        try:
+            with open(svc.prefs_file, 'r', encoding='utf-8') as handle:
+                reader_opened.set()
+                release_reader.wait(5)
+                handle.read()
+        except BaseException as exc:
+            reader_errors.append(exc)
+        finally:
+            reader_closed.set()
+
+    def release_while_backing_off(seconds):
+        # The writer is backing off because the reader still has the file: let it go now.
+        release_reader.set()
+        reader_closed.wait(5)
+
+    patch_module_clock(monkeypatch, file_utils, sleep=release_while_backing_off)
+    reader = threading.Thread(target=read_slowly)
+    reader.start()
+    try:
+        assert reader_opened.wait(5)
+        status, body = svc.sources_put({'image': 'off'})
+    finally:
+        release_reader.set()
+        reader.join(10)
+    assert not reader.is_alive()
+    assert reader_errors == []
+    assert status == 200
+    assert body['image'] == 'off' and body['music'] == 'off'
+    monkeypatch.undo()
+    assert svc._sources_prefs() == {'image': 'off', 'music': 'off'}
+
+
+def test_sources_prefs_rides_out_a_busy_read(tmp_path, monkeypatch):
+    """A read that hits a replace in progress is retried, not turned into the defaults."""
+    svc = _service(tmp_path)
+    os.makedirs(svc.data_dir)
+    Path(svc.prefs_file).write_text('{"image": "api", "music": "plugin"}', encoding='utf-8')
+    real_read = file_utils.read_json
+    reads, sleeps = [], []
+
+    def flaky_read(path, **kwargs):
+        reads.append(1)
+        if len(reads) == 1:
+            raise _busy_error()
+        return real_read(path, **kwargs)
+
+    monkeypatch.setattr(file_utils, 'read_json', flaky_read)
+    patch_module_clock(monkeypatch, file_utils, sleep=sleeps.append)
+    assert svc._sources_prefs() == {'image': 'api', 'music': 'plugin'}
+    assert len(reads) == 2
+    assert sleeps == [file_utils._REPLACE_RETRY_BACKOFF_S[0]]
+
+
+def test_sources_put_aborts_on_a_persistent_read_error_without_overwriting_the_file(tmp_path, monkeypatch):
+    """A read that stays busy must abort the save, not merge into defaults and write back.
+
+    Only a missing or malformed file means "no choices yet"; the read-only answers keep
+    falling back to the defaults, but a save that cannot see the stored choices must not
+    replace the fields the request did not mention.
+    """
+    svc = _service(tmp_path)
+    _allow_all_sources(svc)
+    os.makedirs(svc.data_dir)
+    Path(svc.prefs_file).write_text('{"image": "api", "music": "off"}', encoding='utf-8')
+    sleeps = []
+
+    def always_busy(path, **kwargs):
+        raise _busy_error()
+
+    monkeypatch.setattr(file_utils, 'read_json', always_busy)
+    patch_module_clock(monkeypatch, file_utils, sleep=sleeps.append)
+    with pytest.raises(PermissionError):
+        svc.sources_put({'music': 'plugin'})
+    assert len(sleeps) == len(file_utils._REPLACE_RETRY_BACKOFF_S)
+    # The read-only answers do not fail: they fall back to the defaults.
+    status, body = svc.sources_get()
+    assert status == 200 and body['image'] == 'off' and body['music'] == 'off'
+    assert svc.source_allows('image') is False
+    monkeypatch.undo()
+    # The stored choices were not replaced by the defaults.
+    assert svc._sources_prefs() == {'image': 'api', 'music': 'off'}
+
+    # A malformed file is still "no choices yet": the save goes ahead from the defaults.
+    Path(svc.prefs_file).write_text('{not json', encoding='utf-8')
+    status, body = svc.sources_put({'music': 'plugin'})
+    assert status == 200 and body['image'] == 'off' and body['music'] == 'plugin'
+    assert svc._sources_prefs() == {'image': 'off', 'music': 'plugin'}
 
 
 # ---------------------------------------------------------------- sources: one snapshot
