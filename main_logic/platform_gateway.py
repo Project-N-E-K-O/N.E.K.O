@@ -26,6 +26,7 @@ class OwnerDialogueRequest:
     contents: list[dict] = field(default_factory=list)
     memory_text: str | None = None
     recover_only: bool = False
+    collect_only: bool = False
     message_ids: list[int] = field(default_factory=list)
     stored_transcriptions: list[dict[str, str]] = field(default_factory=list)
 
@@ -46,7 +47,8 @@ class OwnerDialogueGateway:
         # Recheck even a cached response: an unbound owner cannot collect it.
         authorized = await self.authorize(request)
         if authorized is not True:
-            return outcome("session_busy" if authorized is None else "owner_not_authorized")
+            reason = "core_result_pending" if request.collect_only else "session_busy"
+            return outcome(reason if authorized is None else "owner_not_authorized", started=request.collect_only)
         key = (request.character, request.platform, request.sender_id, request.chat_id, request.request_id)
         fingerprint = hashlib.sha256(json.dumps([request.text, request.contents, request.memory_text, request.message_ids],
             ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
@@ -57,7 +59,7 @@ class OwnerDialogueGateway:
         entry = self.entries.get(key)
         if entry is not None:
             task = entry[1]
-            if self._confirmed_unstarted(task):
+            if self._confirmed_unstarted(task) and not request.collect_only:
                 # Retain proof of non-execution until replacement. In particular,
                 # a recovered Host may retry with recover_only still set. Swap
                 # atomically before awaiting so concurrent retries join one task.
@@ -72,7 +74,7 @@ class OwnerDialogueGateway:
         else:
             # A recovered executing lease may already have committed history. A
             # lost/expired cache (including Main restart) is not permission to replay.
-            if request.recover_only:
+            if request.recover_only or request.collect_only:
                 return outcome("core_delivery_unknown", started=True)
             if not self._make_room():
                 return outcome("session_busy")
@@ -82,7 +84,8 @@ class OwnerDialogueGateway:
         result = await asyncio.shield(task)
         authorized = await self.authorize(request)
         if authorized is not True:
-            reason = ("core_delivery_unknown" if result["started"] else "session_busy")
+            reason = ("core_result_pending" if result["ok"] else
+                      "core_delivery_unknown" if result["started"] else "session_busy")
             return outcome(reason if authorized is None else "owner_not_authorized",
                            started=result["started"])
         return dict(result)
@@ -134,7 +137,13 @@ class OwnerDialogueGateway:
                     return outcome("session_busy")
                 # Startup, trust and media I/O must not reserve the desktop lane.
                 if not manager.is_active or not manager.session_ready:
-                    await manager.start_session(manager.websocket, new=False, input_mode="text")
+                    try:
+                        await manager.start_session(manager.websocket, new=False, input_mode="text")
+                    except asyncio.CancelledError as exc:
+                        consume = getattr(manager, "_consume_start_retirement_cancellation", None)
+                        if not callable(consume) or not consume(exc):
+                            raise
+                        return outcome("session_busy")
                 if not manager.is_active or not manager.session_ready or self._busy(manager):
                     return outcome("session_busy")
                 admitted_session = manager.session
@@ -284,6 +293,9 @@ class OwnerDialogueGateway:
                                 "memory_text": memory_text, "source": "platform_owner",
                                 "request_id": wire_id,
                             })
+                            if output.dispatch_rejected:
+                                started = False
+                                return outcome("session_busy")
                             await asyncio.wait_for(output.ended.wait(), timeout=2.0)
                             text = "".join(output.parts).strip()
                             if (manager.session is not admitted_session

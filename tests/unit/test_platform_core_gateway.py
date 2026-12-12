@@ -245,9 +245,10 @@ async def test_history_copy_does_not_duplicate_owner_fact_extraction_or_dispatch
                            {"role": "assistant", "content": "reply"}]) is None
 
 
+@pytest.mark.parametrize("retirement", [None, "session", "epoch"])
 @pytest.mark.parametrize("with_media", [False, True])
 @pytest.mark.parametrize("playback", ["idle", "active", "stale"])
-async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch, with_media, playback):
+async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch, with_media, playback, retirement):
     from time import monotonic
     from main_logic import core, public_knowledge, turn_context as tc
     from tests.unit.test_core_game_route_memory_contract import (
@@ -314,6 +315,32 @@ async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch
         resolve.assert_not_awaited()
         assert session.history == ["desktop earlier"]
         manager._voice_playback_active = False
+    if retirement:
+        original_collect = manager._collect_turn_context
+        original_epoch = getattr(manager, "_user_session_abandon_epoch", 0)
+        successor = _make_offline_session_for_callback_media()
+        successor.stream_text = AsyncMock()
+
+        async def collect_then_retire(*args, **kwargs):
+            context = await original_collect(*args, **kwargs)
+            if retirement == "session":
+                manager.session = successor
+            else:
+                manager._user_session_abandon_epoch = original_epoch + 1
+            return context
+
+        manager._collect_turn_context = collect_then_retire
+        rejected = await gateway.submit(request(text=canonical, contents=contents))
+        assert rejected == {"ok": False, "text": "", "reason": "session_busy", "started": False}
+        session.stream_text.assert_not_awaited()
+        successor.stream_text.assert_not_awaited()
+        manager._finalize_turn_after_emit.assert_not_awaited()
+        assert session.history == ["desktop earlier"]
+        manager.session = session
+        manager._user_session_abandon_epoch = original_epoch
+        manager._collect_turn_context = original_collect
+        manager._clear_tts_pipeline.reset_mock()
+        manager.send_user_activity.reset_mock()
     result = await gateway.submit(request(text=canonical, contents=contents))
     assert not manager._voice_playback_active
     manager._clear_tts_pipeline.assert_awaited_once()
@@ -623,13 +650,15 @@ async def test_failed_started_turn_finalizes_after_context_reset():
     manager = Manager()
     async def fail(message):
         raise RuntimeError("provider failed")
+    finalized_contexts = []
     async def finalize():
-        assert current_platform_turn(manager) is None
+        finalized_contexts.append(current_platform_turn(manager))
     manager._process_stream_input = fail
     manager._finalize_turn_after_emit.side_effect = finalize
     result = await OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True)).submit(request())
     assert result["started"] and result["reason"] == "core_unavailable"
     manager._finalize_turn_after_emit.assert_awaited_once()
+    assert finalized_contexts == [None]
 
 
 async def test_canonical_platform_history_is_not_media_guidance():
@@ -719,16 +748,22 @@ async def test_stale_desktop_queue_releases_capacity_before_platform_finishes():
         _should_drop_live_vision_stream=lambda _: False,
         _user_input_ingress_time=lambda _: 123, send_status=AsyncMock())
     lane = manager._dialogue_ingress
-    async with lane.platform():
-        for _ in range(32):
-            await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "old"})
-        manager._user_session_abandon_epoch += 1
-        await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "new"})
-        worker = lane._desktop_worker
-        manager.send_status.assert_not_awaited()
-        assert len(lane._desktop_queue) == 1
-    await worker
-    assert [c.args[0]["data"] for c in manager._stream_data_now.await_args_list] == ["new"]
+    worker = None
+    try:
+        async with lane.platform():
+            for _ in range(32):
+                await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "old"})
+            manager._user_session_abandon_epoch += 1
+            await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "new"})
+            worker = lane._desktop_worker
+            manager.send_status.assert_not_awaited()
+            assert len(lane._desktop_queue) == 1
+        await asyncio.wait_for(asyncio.shield(worker), timeout=2.0)
+        assert [c.args[0]["data"] for c in manager._stream_data_now.await_args_list] == ["new"]
+    finally:
+        if worker is not None:
+            worker.cancel()
+            await asyncio.wait_for(asyncio.gather(worker, return_exceptions=True), timeout=2.0)
 
 
 async def test_live_frames_do_not_fill_backlog_after_platform_releases():
@@ -1742,3 +1777,72 @@ async def test_multiple_long_platform_transcripts_reach_core_without_annotation_
         assert a["transcript"] in captured[0]["data"]
     asr.assert_not_awaited()
     downloader.assert_not_awaited()
+
+
+async def test_completed_reply_can_be_collected_after_transient_authorization_failure():
+    manager = Manager()
+    auth = AsyncMock(return_value=True)
+    original = manager._process_stream_input
+
+    async def generate(message):
+        await original(message)
+        auth.return_value = None
+
+    manager._process_stream_input = generate
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)
+    first = await gateway.submit(request())
+    assert first == {"ok": False, "text": "", "reason": "core_result_pending", "started": True}
+    assert (await gateway.submit(request(collect_only=True)))["reason"] == "core_result_pending"
+    auth.return_value = False
+    revoked = await gateway.submit(request(collect_only=True))
+    assert revoked["reason"] == "owner_not_authorized" and not revoked["text"]
+    auth.return_value = True
+    conflict = await gateway.submit(request(text="changed", collect_only=True))
+    assert conflict["reason"] == "request_conflict" and not conflict["text"]
+    result = await gateway.submit(request(collect_only=True, recover_only=True))
+    assert result["ok"] and result["text"] == "desktop earlier / QQ text"
+    assert manager.calls == 1
+
+
+@pytest.mark.parametrize("cached", [False, True])
+async def test_read_only_collection_never_starts_or_restarts_a_turn(cached):
+    manager = Manager()
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    if cached:
+        manager.input_mode = "audio"
+        assert (await gateway.submit(request()))["reason"] == "session_busy"
+        manager.input_mode = "text"
+    collected = await gateway.submit(request(collect_only=True))
+    assert not collected["ok"] and not collected["text"] and manager.calls == 0
+    gateway.entries.clear()
+    missing = await gateway.submit(request(collect_only=True))
+    assert missing["reason"] == "core_delivery_unknown" and missing["started"]
+    assert manager.calls == 0
+
+
+@pytest.mark.parametrize("kind", ["operation", "retired", "external"])
+async def test_start_retirement_is_retryable_but_external_cancellation_propagates(kind):
+    from main_logic.core.session_lifecycle import SessionOwnershipMixin
+    manager = Manager()
+    manager.is_active = manager.session_ready = False
+    manager._consume_start_retirement_cancellation = (
+        SessionOwnershipMixin._consume_start_retirement_cancellation.__get__(manager)
+    )
+
+    async def start(*args, **kwargs):
+        if kind == "operation":
+            raise asyncio.CancelledError("session start operation retired")
+        asyncio.current_task().cancel("session start retired" if kind == "retired" else "external")
+        await asyncio.sleep(0)
+
+    manager.start_session = AsyncMock(side_effect=start)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    if kind == "external":
+        with pytest.raises(asyncio.CancelledError):
+            await gateway.submit(request())
+    else:
+        result = await gateway.submit(request())
+        assert result == {"ok": False, "text": "", "reason": "session_busy", "started": False}
+        manager.is_active = manager.session_ready = True
+        assert (await gateway.submit(request()))["ok"]
+        assert manager.calls == 1

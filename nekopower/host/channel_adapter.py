@@ -6299,7 +6299,8 @@ class ExternalChannelAdapter:
                 "    AND p.authorized = 1"
                 ") AS has_dm_policy "
                 "FROM channel_outbox o "
-                "WHERE o.status = 'pending' AND o.platform = ? AND o.chat_type = 'dm' AND o.peer_sender_id = ?",
+                "WHERE (o.status = 'pending' OR (o.status = 'unknown_delivery' AND o.last_error = 'delivery_started')) "
+                "AND o.platform = ? AND o.chat_type = 'dm' AND o.peer_sender_id = ?",
                 (platform, peer_id),
             ).fetchall()
             expire_ids: list[int] = []
@@ -6317,8 +6318,8 @@ class ExternalChannelAdapter:
                 return 0
             placeholders = ",".join("?" for _ in expire_ids)
             cur = conn.execute(
-                f"UPDATE channel_outbox SET status = 'expired', last_error = 'owner_unbound' "
-                f"WHERE status = 'pending' AND id IN ({placeholders})",
+                f"UPDATE channel_outbox SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END, "
+                f"last_error = 'owner_unbound', lease_token = '' WHERE id IN ({placeholders})",
                 tuple(expire_ids),
             )
             return int(cur.rowcount or 0)

@@ -1776,7 +1776,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         return expanded
 
     async def send_group_message_segments(
-        self, group_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, keyboard: str = "", expand_cq: bool = True
+        self, group_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, keyboard: str = "", expand_cq: bool = True, markdown: bool = True
     ) -> Optional[str]:
         """Send segments; raise_errors opts host callers into failure reporting.
 
@@ -1842,7 +1842,9 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             # Auto-detect Markdown syntax (only clear format markers, avoid misjudging plain text).
             _MD_PATTERNS = (r'\*\*[^*]+\*\*', r'\*[^*]+\*', r'~~[^~]+~~', r'^> ', r'`[^`]+`', r'\[.+\]\(.+\)', r'^#{1,3} ')
             import re as _re
-            is_md = any(_re.search(p, content, _re.MULTILINE) for p in _MD_PATTERNS)
+            is_md = markdown and any(_re.search(p, content, _re.MULTILINE) for p in _MD_PATTERNS)
+            if not markdown:
+                body["msg_type"] = 0
             if is_md:
                 body["msg_type"] = 2
                 body["markdown"] = {"content": content}

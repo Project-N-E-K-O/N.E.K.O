@@ -1167,6 +1167,12 @@ class StreamingMixin:
                                 # _focus_thinking_active set and notification queued,
                                 # but skips cleanup forever, leaving the bubble lit until some later turn happens to clear it.
                                 await self._push_focus_thinking(True)
+                            # Context collection and thinking UI can yield to a desktop
+                            # session replacement. Reject before touching the new client.
+                            platform_turn = current_platform_turn(self)
+                            if platform_turn is not None and not platform_turn.can_dispatch():
+                                platform_turn.output.dispatch_rejected = True
+                                return
                             if callable(on_dispatch_attempted):
                                 on_dispatch_attempted()
                             # Several awaits (thinking bubble, etc.) follow context collection; recheck immediately before the actual call,

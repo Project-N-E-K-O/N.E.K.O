@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 def builtin_qq_settings(root: Callable[[], Path]) -> LocalSettings:
     return LocalSettings(lambda: root() / "qq_official.json", {
         "app_id": "", "client_secret": "", "sandbox": False, "auto_connect": False,
+        "account_switch_pending": False,
     })
 
 
@@ -110,6 +111,7 @@ class BuiltinQQ:
         self.lock = asyncio.Lock()
         self.qr_login = QQQrLogin()
         self._closed = False
+        self._disconnecting = False
         self.lifecycle_generation = 0
         self.task: asyncio.Task | None = None
         self.connection: Any = None
@@ -158,14 +160,15 @@ class BuiltinQQ:
             if self._closed or not self.enabled() or generation != self.lifecycle_generation:
                 return
             try:
+                await self._join_exiting_connection()
                 config = await self.store.get()
-                if generation != self.lifecycle_generation:
+                if self._closed or not self.enabled() or generation != self.lifecycle_generation:
                     return
                 if not config["auto_connect"] or not config["app_id"] or not config["client_secret"]:
                     return
                 await self._start_locked()
             except Exception as exc:
-                code = str(exc) if isinstance(exc, ValueError) else ""
+                code = str(exc).split(":", 1)[0] if isinstance(exc, ValueError) else ""
                 self.error = code if code in {"nekopower_disabled", "platform_already_bound"} else type(exc).__name__
                 self.state = "error"
                 logger.warning("Built-in QQ auto-connect failed (%s)", self.error)
@@ -184,19 +187,29 @@ class BuiltinQQ:
                 changes["client_secret"] = client_secret.strip()
             elif current["app_id"] != app_id and current["client_secret"]:
                 raise ValueError("new_app_requires_secret")
-            await self._retire_changed_account(current, app_id, revision)
-            await self.store.update(changes, revision)
+            await self._save_credentials(current, changes, revision)
             self.qr_login.cancel()
             return await self.snapshot()
 
-    async def _retire_changed_account(self, current, app_id, revision):
-        """Retire old-bot inbound leases and outbox before changing credentials."""
-        if revision != current["revision"]:
-            raise SettingsConflict()
-        if current["app_id"] and current["app_id"] != app_id:
-            # stop() already disables the binding, but its independent channel
-            # runners may still be generating. Retire even an inactive binding.
+    async def _save_credentials(self, current, changes, revision):
+        """Persist the switch intent before irreversibly retiring old-bot work."""
+        switching = bool(current["app_id"] and current["app_id"] != changes["app_id"])
+        config = await self.store.update({**changes, "account_switch_pending":
+            current["account_switch_pending"] or switching}, revision)
+        await self._complete_account_switch(config)
+
+    async def _complete_account_switch(self, config):
+        # A crash or ledger failure leaves a durable intent. No connection may
+        # use the saved credentials until retirement completes (also on reboot).
+        if config["account_switch_pending"]:
             await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM, enabled=False, retire_inbound=True)
+            config = await self.store.update({"account_switch_pending": False}, config["revision"])
+        return config
+
+    async def _join_exiting_connection(self):
+        task = self.task
+        if task and not task.done() and (self._disconnecting or task.cancelling()):
+            await asyncio.shield(asyncio.gather(task, return_exceptions=True))
 
     async def qr_start(self, *, revision: int) -> dict:
         async with self.lock:
@@ -216,8 +229,7 @@ class BuiltinQQ:
                 revision = credentials.pop("revision")
                 user_openid = credentials.pop("user_openid", None)
                 current = await self.store.get()
-                await self._retire_changed_account(current, credentials["app_id"], revision)
-                await self.store.update(credentials, revision)
+                await self._save_credentials(current, credentials, revision)
                 # QR onboarding binds only the identity returned by this task.
                 # Bind before starting receive workers so the first DM sees it.
                 try:
@@ -233,7 +245,7 @@ class BuiltinQQ:
                 except Exception as exc:
                     # Binding succeeded even when transport startup is blocked.
                     # Return saved state for retry, not a misleading QR failure.
-                    code = str(exc) if isinstance(exc, ValueError) else ""
+                    code = str(exc).split(":", 1)[0] if isinstance(exc, ValueError) else ""
                     self.error = code if code in {"nekopower_disabled", "platform_already_bound"} else type(exc).__name__
                     self.state = "error"
                     result["status"] = await self.snapshot()
@@ -252,7 +264,9 @@ class BuiltinQQ:
 
     async def _start_locked(self) -> dict:
         """Caller holds self.lock (also used by successful QR binding)."""
-        if not self.enabled():
+        generation = self.lifecycle_generation
+        await self._join_exiting_connection()
+        if self._closed or not self.enabled() or generation != self.lifecycle_generation:
             raise ValueError("nekopower_disabled")
         if self.task and not self.task.done():
             return await self.snapshot()
@@ -261,11 +275,16 @@ class BuiltinQQ:
             raise ValueError("qq_credentials_required")
         # Existing plugin ownership is never stolen. Users must explicitly
         # stop/unbind the old bridge before switching to the built-in one.
+        config = await self._complete_account_switch(config)
         await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM)
+        if self._closed or not self.enabled() or generation != self.lifecycle_generation:
+            self.state = "stopped"
+            raise ValueError("nekopower_disabled")
         self.qr_login.cancel()
         self.bridge.kick_recovery()
         self.error = ""
         self.state = "connecting"
+        self._disconnecting = False
         self.task = asyncio.create_task(self._run(config), name="builtin-qq-official")
         return await self.snapshot()
 
@@ -295,6 +314,9 @@ class BuiltinQQ:
     async def _run(self, config: dict) -> None:
         connection = None
         try:
+            if self._closed or not self.enabled():
+                self.state = "stopped"
+                return
             factory = self.factory
             if factory is None:
                 from utils.connection.qq.open_platform import QQOpenPlatformConnection
@@ -305,6 +327,9 @@ class BuiltinQQ:
             # Keep connect in this task: wait_for can swallow cancellation when
             # its child finishes concurrently, leaving stop waiting on live workers.
             async with asyncio.timeout(30):
+                if not self.enabled():
+                    self.state = "stopped"
+                    return
                 await connection.connect()
             if not connection.is_connected():
                 raise RuntimeError("connection_not_ready")
@@ -314,6 +339,11 @@ class BuiltinQQ:
             try:
                 await asyncio.gather(*workers)
             finally:
+                # Cleanup can wait for final ACK/SQLite work before disconnect().
+                # Auto-restore must not mistake that draining task for a live one.
+                self._disconnecting = True
+                if self.state in {"connecting", "connected", "reconnecting"}:
+                    self.state = "stopped"
                 for worker in workers:
                     # gather forwards parent cancellation; do not interrupt an
                     # already-cancelling worker while it joins its final ACK.
@@ -321,6 +351,7 @@ class BuiltinQQ:
                         worker.cancel()
                 await asyncio.gather(*workers, return_exceptions=True)
         except asyncio.CancelledError:
+            self.state = "stopped"
             raise
         except Exception as exc:
             # Transport exceptions may contain HTTP bodies/tokens. Never expose them.
@@ -328,6 +359,9 @@ class BuiltinQQ:
             self.state = "error"
             logger.warning("Built-in QQ stopped (%s)", type(exc).__name__)
         finally:
+            self._disconnecting = True
+            if self.state in {"connecting", "connected", "reconnecting"}:
+                self.state = "stopped"
             if connection:
                 try:
                     await asyncio.wait_for(connection.disconnect(), timeout=10)
@@ -467,8 +501,11 @@ class BuiltinQQ:
             begun = await self._bridge_retry(self.bridge.begin_outbound_delivery, PLUGIN_ID, item)
             if not begun.get("ok"):
                 return
-            if not self.enabled() or asyncio.current_task().cancelling():
+            if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError
+            if not self.enabled():
+                await self._ack_item(item, stopping=True, operation=self.bridge.release_outbound_delivery)
+                raise RuntimeError("nekopower_disabled")
         except asyncio.CancelledError:
             # No sender was entered. Ledger work continues after cancellation;
             # queue the token-bound release behind that transaction, even when
@@ -482,7 +519,8 @@ class BuiltinQQ:
         try:
             sender = (connection.send_group_message_segments if item["chat_type"] == "group"
                       else connection.send_private_message_segments)
-            message_id = await asyncio.wait_for(sender(item["external_chat_id"], segments, raise_errors=True, expand_cq=False), timeout=30)
+            message_id = await asyncio.wait_for(sender(item["external_chat_id"], segments, raise_errors=True, expand_cq=False,
+                **({"markdown": False} if item["chat_type"] == "group" else {})), timeout=30)
             if message_id:
                 ack.update(status="delivered", external_msg_id=str(message_id))
                 self.sent += 1

@@ -32,6 +32,7 @@ class PlatformTurnOutput:
         self.parts: list[str] = []
         self.ended = asyncio.Event()
         self.closed = False
+        self.dispatch_rejected = False
 
     async def send_text(self, message, *, ui_enabled=True, tts_enabled=True, tts_cutover=False):
         if self.closed or message.get("request_id") != self.request_id:
@@ -59,6 +60,12 @@ class PlatformTurn:
     manager: Any
     output: PlatformTurnOutput
     access: OwnerTurnAccess
+    session: Any
+    abandon_epoch: int
+
+    def can_dispatch(self):
+        return (self.manager.session is self.session
+                and getattr(self.manager, "_user_session_abandon_epoch", 0) == self.abandon_epoch)
 
 
 _current: ContextVar[PlatformTurn | None] = ContextVar("platform_owner_turn", default=None)
@@ -76,7 +83,8 @@ def dialogue_access_for(manager):
 
 @asynccontextmanager
 async def bind_platform_turn(manager, output, access):
-    token = _current.set(PlatformTurn(manager, output, access))
+    token = _current.set(PlatformTurn(manager, output, access, getattr(manager, "session", None),
+                                    getattr(manager, "_user_session_abandon_epoch", 0)))
     try:
         yield
     finally:

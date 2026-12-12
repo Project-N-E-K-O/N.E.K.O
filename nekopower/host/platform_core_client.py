@@ -60,27 +60,43 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
     media_payload = {"contents": contents, "message_ids": [item["id"] for item in batch],
                      "stored_transcriptions": stored_transcriptions} if has_media and media_fits else {}
     started_at = time.monotonic()
+    collecting = False
+    payload = {"character": character, "platform": platform, "sender_id": sender_id,
+               "chat_id": chat_id, "request_id": request_id, "text": text,
+               "memory_text": memory_text,
+               "recover_only": any(item.get("interruptions", 0) > 0 for item in batch), **media_payload}
     try:
-        response = await get_internal_http_client().post(
-            f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/dialogue",
-            json={"character": character, "platform": platform, "sender_id": sender_id,
-                  "chat_id": chat_id, "request_id": request_id, "text": text,
-                  "memory_text": memory_text,
-                  "recover_only": any(item.get("interruptions", 0) > 0 for item in batch), **media_payload},
-            headers={instance_access.INTERNAL_SERVICE_HEADER: proof},
-            timeout=settings.PLATFORM_CORE_HTTP_TIMEOUT_SECONDS,
-        )
-        if (response.status_code == 403
-                and response.json() == {"detail": "internal_service_required"}):
-            # This specific denial is before Core admission, not ambiguous delivery.
-            return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
-        response.raise_for_status()
-        result = response.json()
-        if not isinstance(result, dict) or not isinstance(result.get("started"), bool):
-            raise ValueError("invalid_core_result")
+        # A result awaiting authorization is not permission to regenerate. Only
+        # bounded, read-only collection of the same cached request is allowed.
+        async with asyncio.timeout(settings.PLATFORM_CORE_HTTP_TIMEOUT_SECONDS):
+            for attempt in range(4):
+                response = await get_internal_http_client().post(
+                    f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/dialogue",
+                    json=dict(payload), headers={instance_access.INTERNAL_SERVICE_HEADER: proof},
+                    timeout=settings.PLATFORM_CORE_HTTP_TIMEOUT_SECONDS,
+                )
+                if (response.status_code == 403
+                        and response.json() == {"detail": "internal_service_required"} and not collecting):
+                    return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
+                response.raise_for_status()
+                result = response.json()
+                if not isinstance(result, dict) or not isinstance(result.get("started"), bool):
+                    raise ValueError("invalid_core_result")
+                if collecting:
+                    # Even a cached unstarted outcome cannot reopen generation
+                    # after collection began; losing proof is always no-replay.
+                    result = {**result, "started": True}
+                if result.get("reason") != "core_result_pending" or result.get("started") is not True:
+                    break
+                collecting = True
+                if attempt == 3:
+                    break
+                payload.update(collect_only=True, recover_only=True)
+                await asyncio.sleep(0.25 * (2 ** attempt))
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
         # Definitely not sent; let the existing inbound queue retry later.
-        return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
+        return DialogueTurnResult(ok=False, fallback=False, tool_used=collecting,
+                                  reason="core_delivery_unknown" if collecting else "session_busy")
     except Exception:
         # Delivery is ambiguous. The existing tool_used flag also serves as the
         # adapter's no-replay fence. Do not silently generate the same turn again.

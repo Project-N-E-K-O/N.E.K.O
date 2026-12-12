@@ -1148,3 +1148,18 @@ def test_cq_images_are_turned_into_text_by_the_expansion_itself():
     )
     assert [seg["type"] for seg in expanded] == ["text", "text", "text"]
     assert "".join(seg["data"]["text"] for seg in expanded) == "a[图片]b"
+
+
+@pytest.mark.parametrize("text", ["*蹭蹭* 好的喵", "`code`", "> quote", "[label](https://example.com)"])
+@pytest.mark.parametrize("host", [False, True])
+def test_native_group_plaintext_does_not_require_markdown_permission(text, host):
+    connection = _make_connection(lambda method, url, body: {"id": "sent"})
+    segments = [{"type": "text", "data": {"text": text}}]
+    assert _run(connection.send_group_message_segments("group", segments,
+        **({"markdown": False, "expand_cq": False, "raise_errors": True} if host else {}))) == "sent"
+    body = connection._http.posts()[-1][1]
+    assert body.get("msg_type") == (0 if host else 2)
+    if host:
+        assert body["content"] == text and "markdown" not in body
+    else:
+        assert body["markdown"]["content"] == text

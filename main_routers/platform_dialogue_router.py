@@ -51,6 +51,7 @@ class OwnerTextBody(PlatformContentBody):
     text: str = Field(min_length=1, max_length=settings.PLATFORM_CORE_MAX_TEXT_CHARS)
     memory_text: str | None = Field(default=None, max_length=settings.PLATFORM_CORE_MAX_TEXT_CHARS)
     recover_only: bool = False
+    collect_only: bool = False
     message_ids: list[int] = Field(default_factory=list, max_length=settings.PLATFORM_MEDIA_MAX_MESSAGES)
     stored_transcriptions: list[dict[str, str]] = Field(default_factory=list, max_length=settings.PLATFORM_MEDIA_MAX_MESSAGES)
 

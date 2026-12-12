@@ -815,3 +815,71 @@ async def test_compact_ingress_reaches_core_and_reply_without_losing_words(tmp_p
         rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
         assert len(rows) == 1
         assert json.loads(rows[0][0])["text"] == "complete reply"
+
+
+@pytest.mark.parametrize("completion", ["failed", "release", "delivered"])
+@pytest.mark.parametrize("authorized_dm", [False, True])
+async def test_owner_unbind_retires_fenced_reply_without_losing_delivery_ack(tmp_path, completion, authorized_dm):
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        adapter._owner_core_turn = AsyncMock(return_value=DialogueTurnResult(
+            ok=True, fallback=False, text="old owner reply", tool_used=True))
+        if not authorized_dm:
+            await host.ledger.run(lambda c: c.execute("DELETE FROM channel_policies"))
+        await send(host, source, 1)
+        item = (await adapter.pull_outbound(source.binding_id, {"limit": 1}))["items"][0]
+        assert (await adapter.begin_outbound_delivery(source.binding_id, item))["ok"]
+        memory.owner = False
+        assert await adapter.expire_outbox_for_owner_unbind(source.platform + ":owner") == 1
+        if completion == "release":
+            await adapter.release_outbound_delivery(source.binding_id, item)
+        else:
+            await adapter.ack_outbound(source.binding_id, {**item, "status": completion, "external_msg_id": "sent"})
+        memory.owner = True
+        adapter._clock = lambda: 9999999999.0
+        assert not (await adapter.pull_outbound(source.binding_id, {"limit": 1}))["items"]
+        row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_outbox WHERE id=?", (item["outbox_id"],)).fetchone()))
+        assert row["status"] == ("delivered" if completion == "delivered" else "unknown_delivery")
+        assert row["lease_token"] == ""
+
+
+async def test_cached_core_collection_reaches_real_outbox_exactly_once(tmp_path, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from main_routers import platform_dialogue_router as routes
+    from main_logic.platform_gateway import OwnerDialogueGateway
+    from nekopower.host import platform_core_client as client
+    from tests.unit.test_platform_core_gateway import Manager
+    from utils import instance_access
+    monkeypatch.setattr(instance_access, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    manager = Manager()
+    auth = AsyncMock(return_value=True)
+    original = manager._process_stream_input
+    async def generate(message):
+        await original(message)
+        auth.return_value = None
+    manager._process_stream_input = generate
+    gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, auth)
+    original_submit = gateway.submit
+    requests = []
+    async def submit(request):
+        requests.append(request)
+        if request.collect_only:
+            auth.return_value = True
+        return await original_submit(request)
+    gateway.submit = submit
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_dialogue_gateway = gateway
+    async with setup(tmp_path) as (host, memory, source):
+        host.channel_adapter._owner_core_turn = client.run_owner_core_turn
+        host.channels.run_dialogue_turn = AsyncMock()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))) as http:
+            monkeypatch.setattr(client, "get_internal_http_client", lambda: http)
+            await send(host, source, 1)
+        assert manager.calls == 1 and len(requests) == 2
+        assert requests[1].collect_only and requests[0].request_id == requests[1].request_id
+        host.channels.run_dialogue_turn.assert_not_awaited()
+        items = (await host.channel_adapter.pull_outbound(source.binding_id, {"limit": 10}))["items"]
+        assert len(items) == 1 and "Remember my favorite drink?" in items[0]["text"]

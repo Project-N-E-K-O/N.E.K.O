@@ -162,7 +162,7 @@ async def test_delivery_anchor_and_ack(tmp_path, chat_type, method):
     await service._send_item(connection, item)
     getattr(connection, method).assert_awaited_once_with("peer", [
         {"type": "reply", "data": {"id": "incoming-1"}}, {"type": "text", "data": {"text": "喵"}},
-    ], raise_errors=True, expand_cq=False)
+    ], raise_errors=True, expand_cq=False, **({"markdown": False} if chat_type == "group" else {}))
     ack = service.bridge.ack_outbound.call_args.args[1]
     assert ack["status"] == "delivered" and ack["attempt_token"] == "lease"
     getattr(connection, method).return_value = None
@@ -446,6 +446,7 @@ async def test_native_group_admission_never_grants_owner_or_overrides_revoke(tmp
         assert (await adapter.handle_platform_inbound(QQ_SOURCE, dm))["reason"] == "unauthorized_dm"
     finally:
         await adapter.shutdown()
+        await host.shutdown()
         trust_store.reset_for_tests()
 
 
@@ -520,7 +521,7 @@ async def test_auto_connect_respects_startup_guards(tmp_path, condition):
     elif condition == "closed":
         await service.close()
     else:
-        service.bridge.bind_plugin_platform.side_effect = ValueError("platform_already_bound")
+        service.bridge.bind_plugin_platform.side_effect = ValueError("platform_already_bound:legacy-private-plugin")
     await service.restore_connection()
     assert service.task is None
     if condition == "bound_elsewhere":
@@ -745,7 +746,7 @@ async def test_shutdown_then_configure_retires_only_different_bot(tmp_path, chan
 
 
 @pytest.mark.asyncio
-async def test_qr_switch_retires_old_bot_before_persisting_credentials(tmp_path):
+async def test_qr_switch_persists_recovery_intent_before_retiring_old_bot(tmp_path):
     service = await configured(tmp_path)
     seen = []
     async def retire(*args, **kwargs):
@@ -755,7 +756,7 @@ async def test_qr_switch_retires_old_bot_before_persisting_credentials(tmp_path)
         "client_secret": "new-secret", "sandbox": False, "user_openid": "owner"}))
     service._start_locked = AsyncMock(return_value={})
     await service.qr_poll(session_id="qr")
-    assert seen == [({"enabled": False, "retire_inbound": True}, "123456")]
+    assert seen == [({"enabled": False, "retire_inbound": True}, "999999")]
     assert (await service.store.get())["app_id"] == "999999"
 
 @pytest.mark.asyncio
@@ -2070,3 +2071,237 @@ async def test_trust_retry_can_recover_just_before_deadline(tmp_path, monkeypatc
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
         await service.close()
+
+
+@pytest.mark.parametrize("qr", [False, True])
+async def test_account_save_failure_preserves_real_old_work(tmp_path, monkeypatch, qr):
+    from nekopower.host.channel import DialogueTurnResult
+    from tests.unit.nekopower.test_platform_owner_memory import setup, send
+    async with setup(tmp_path) as (host, memory, source):
+        host.channel_adapter._owner_core_turn = AsyncMock(return_value=DialogueTurnResult(
+            ok=True, fallback=False, text="old reply", tool_used=True))
+        native = BuiltinQQ(lambda: tmp_path / "credentials", host.channel_adapter, factory=Connection)
+        await native.configure(app_id="123", client_secret="old", sandbox=False, revision=0)
+        await send(host, source, 1)
+        from tests.unit.nekopower.messenger_dispatch_helpers import store_message
+        for state in ("pending", "running"):
+            await store_message(host.ledger, channel_slug="old-inbound-" + state,
+                plugin_id=source.binding_id, platform=source.platform, chat_type="dm",
+                external_chat_id="owner", sender_id="owner", lanlan_name="Neko",
+                text="old input", created_at=1.0, external_message_id="old-" + state, status=state,
+                stage="executing" if state == "running" else "",
+                lease_host="old-host", lease_token="old-lease-" + state)
+        async def rows():
+            return await host.ledger.run(lambda conn: [
+                [tuple(row) for row in conn.execute("SELECT * FROM " + table)]
+                for table in ("channel_messages", "channel_outbox")])
+        before = await rows()
+        assert before[0] and before[1]
+        def disk_full(value):
+            raise OSError("disk full")
+        monkeypatch.setattr(native.store, "_write", disk_full)
+        if qr:
+            native.qr_login.poll = AsyncMock(return_value=({"state": "bound"}, {
+                "app_id": "456", "client_secret": "new", "sandbox": False, "revision": 1}))
+            action = native.qr_poll(session_id="qr")
+        else:
+            action = native.configure(app_id="456", client_secret="new", sandbox=False, revision=1)
+        with pytest.raises(OSError):
+            await action
+        assert await rows() == before
+        assert (await native.store.get())["app_id"] == "123"
+        assert native.task is None
+        assert (await host.channel_adapter.pull_outbound(source.binding_id, {"limit": 1}))["items"]
+
+
+@pytest.mark.parametrize("failure", ["retire", "clear_intent"])
+async def test_account_switch_recovers_before_connecting_new_bot(tmp_path, monkeypatch, failure):
+    service = await configured(tmp_path)
+    await service.set_auto_connect(auto_connect=True, revision=1)
+    original_write = service.store._write
+    def write(value):
+        if value["app_id"] == "456" and not value["account_switch_pending"]:
+            raise OSError("disk full clearing intent")
+        original_write(value)
+    if failure == "retire":
+        service.bridge.bind_plugin_platform.side_effect = sqlite3.OperationalError("locked")
+    else:
+        monkeypatch.setattr(service.store, "_write", write)
+    with pytest.raises((OSError, sqlite3.OperationalError)):
+        await service.configure(app_id="456", client_secret="new", sandbox=False, revision=2)
+    saved = await service.store.get()
+    assert saved["app_id"] == "456" and saved["account_switch_pending"]
+    assert service.task is None
+    recovered = BuiltinQQ(lambda: tmp_path, bridge(), factory=Connection)
+    order = []
+    async def bind(*args, **kwargs):
+        order.append("retire" if kwargs.get("retire_inbound") else "enable")
+    recovered.bridge.bind_plugin_platform.side_effect = bind
+    class CheckedConnection(Connection):
+        async def connect(self):
+            order.append("connect")
+            await super().connect()
+    recovered.factory = CheckedConnection
+    try:
+        await recovered.restore_connection()
+        await until(lambda: recovered.state == "connected")
+        assert order == ["retire", "enable", "connect"]
+        assert not (await recovered.store.get())["account_switch_pending"]
+    finally:
+        await recovered.close()
+
+
+@pytest.mark.parametrize("phase", ["worker", "transport"])
+@pytest.mark.parametrize("stop", [False, True])
+async def test_auto_restore_joins_disconnecting_generation(tmp_path, stop, phase):
+    enabled = True
+    entered, release = asyncio.Event(), asyncio.Event()
+    class SlowDisconnect(Connection):
+        async def disconnect(self):
+            entered.set()
+            await release.wait()
+            await super().disconnect()
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    if phase == "transport":
+        service.factory = SlowDisconnect
+    else:
+        async def receive(connection):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                entered.set()
+                await release.wait()
+        service._receive = receive
+    await service.set_auto_connect(auto_connect=True, revision=1)
+    restore = stopper = None
+    try:
+        await service.start()
+        await until(lambda: service.state == "connected")
+        old = service.task
+        enabled = False
+        await asyncio.wait_for(entered.wait(), 2)
+        enabled = True
+        # Remove unrelated filesystem scheduling: after one loop turn the old
+        # implementation has reused the draining task and returned already.
+        service.store.get = AsyncMock(return_value=await service.store.get())
+        restore = asyncio.create_task(service.restore_connection())
+        await asyncio.sleep(0)
+        assert not restore.done()
+        if stop:
+            stopper = asyncio.create_task(service.stop())
+            await asyncio.sleep(0)
+        release.set()
+        await asyncio.wait_for(restore, 2)
+        if stop:
+            await asyncio.wait_for(stopper, 2)
+            assert service.task is None and service.state == "stopped"
+        else:
+            await until(lambda: service.state == "connected")
+            assert old.done() and service.task is not old
+            current = service.task
+            await service.restore_connection()
+            assert service.task is current
+    finally:
+        release.set()
+        for task in (restore, stopper):
+            if task is not None:
+                task.cancel()
+                await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
+        await service.close()
+
+
+async def test_disable_while_binding_never_creates_transport(tmp_path):
+    enabled = True
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    service.factory = Mock(side_effect=AssertionError("transport must not start"))
+    async def bind(*args):
+        nonlocal enabled
+        enabled = False
+    service.bridge.bind_plugin_platform.side_effect = bind
+    with pytest.raises(ValueError, match="nekopower_disabled"):
+        await service.start()
+    assert service.task is None and service.state == "stopped"
+    await service._run(await service.store.get())
+    service.factory.assert_not_called()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_fence_exit_releases_unsent_and_publishes_disconnected(tmp_path, cancel):
+    enabled = True
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def begin(*args):
+        entered.set()
+        await release.wait()
+        return {"ok": True}
+    service.bridge.begin_outbound_delivery.side_effect = begin
+    service.bridge.pull_outbound.return_value = {"items": [{
+        "outbox_id": 1, "attempt_token": "lease", "reply_to_message_id": "in",
+        "text": "hello", "external_chat_id": "peer", "chat_type": "group"}]}
+    try:
+        await service.start()
+        await asyncio.wait_for(entered.wait(), 2)
+        connection = service.connection
+        if cancel:
+            service.task.cancel()
+        else:
+            enabled = False
+        release.set()
+        result = await asyncio.wait_for(asyncio.gather(service.task, return_exceptions=True), 2)
+        assert isinstance(result[0], asyncio.CancelledError) is cancel
+        assert (await service.snapshot())["state"] not in {"connected", "connecting", "reconnecting"}
+        assert service.connection is None and connection.disconnected
+        service.bridge.release_outbound_delivery.assert_awaited_once()
+        connection.send_group_message_segments.assert_not_awaited()
+        service.bridge.ack_outbound.assert_not_awaited()
+    finally:
+        release.set()
+        await service.close()
+
+
+async def test_qr_start_failure_redacts_binding_conflict_suffix(tmp_path):
+    service = await configured(tmp_path)
+    service.qr_login.poll = AsyncMock(return_value=({"state": "bound"}, {
+        "app_id": "123456", "client_secret": "new", "sandbox": True, "revision": 1}))
+    service.bridge.bind_plugin_platform.side_effect = ValueError("platform_already_bound:private-plugin-id")
+    result = await service.qr_poll(session_id="qr")
+    assert result["status"]["error"] == "platform_already_bound"
+    assert "private-plugin-id" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("failure", ["retire", "clear_intent"])
+async def test_recovered_account_never_receives_old_accounts_real_outbox(tmp_path, monkeypatch, failure):
+    from nekopower.host.channel import DialogueTurnResult
+    from tests.unit.nekopower.test_platform_owner_memory import setup, send
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        adapter._owner_core_turn = AsyncMock(return_value=DialogueTurnResult(
+            ok=True, fallback=False, text="old reply", tool_used=True))
+        native = BuiltinQQ(lambda: tmp_path / "credentials", adapter, factory=Connection)
+        await native.configure(app_id="123", client_secret="old", sandbox=False, revision=0)
+        await send(host, source, 1)
+        bind, write = adapter.bind_plugin_platform, native.store._write
+        if failure == "retire":
+            monkeypatch.setattr(adapter, "bind_plugin_platform", AsyncMock(side_effect=sqlite3.OperationalError("locked")))
+        else:
+            def fail_clear(value):
+                if not value["account_switch_pending"]:
+                    raise OSError("disk full")
+                write(value)
+            monkeypatch.setattr(native.store, "_write", fail_clear)
+        with pytest.raises((OSError, sqlite3.OperationalError)):
+            await native.configure(app_id="456", client_secret="new", sandbox=False, revision=1)
+        assert (await native.store.get())["account_switch_pending"]
+        assert native.task is None
+        monkeypatch.setattr(adapter, "bind_plugin_platform", bind)
+        recovered = BuiltinQQ(lambda: tmp_path / "credentials", adapter, factory=Connection)
+        try:
+            await recovered.start()
+            await until(lambda: recovered.state == "connected")
+            assert not (await recovered.store.get())["account_switch_pending"]
+            assert not (await adapter.pull_outbound(source.binding_id, {"limit": 10}))["items"]
+            recovered.connection.send_private_message_segments.assert_not_awaited()
+            row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_outbox").fetchone()))
+            assert row["status"] == "expired" and row["lease_token"] == ""
+        finally:
+            await recovered.close()

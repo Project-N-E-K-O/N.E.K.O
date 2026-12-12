@@ -642,3 +642,70 @@ async def test_omitted_video_limitations_are_scoped_away_from_attached_image(mon
     assert rendered.index('"body_status": "not_read"') < rendered.index("attachments listed in the preceding platform input metadata block")
     assert "For unread attachments in that metadata block" in rendered
     assert "For these attachments" not in rendered
+
+
+@pytest.mark.parametrize("completion", ["ok", "pending", "connect_error", "unstarted", "revoked"])
+async def test_pending_result_collection_is_bounded_read_only_and_never_replayed(monkeypatch, completion):
+    pending = {"ok": False, "started": True, "text": "", "reason": "core_result_pending"}
+    final = {
+        "ok": {"ok": True, "started": True, "text": "cached reply", "reason": ""},
+        "pending": pending,
+        "unstarted": {"ok": False, "started": False, "text": "", "reason": "session_busy"},
+        "revoked": {"ok": False, "started": True, "text": "", "reason": "owner_not_authorized"},
+    }
+    payloads = []
+
+    async def post(url, *, json, **kwargs):
+        payloads.append(dict(json))
+        if len(payloads) > 1 and completion == "connect_error":
+            raise httpx.ConnectError("offline")
+        body = pending if len(payloads) == 1 else final[completion]
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(bridge.asyncio, "sleep", AsyncMock())
+    result = await bridge.run_owner_core_turn(**inputs())
+    assert len(payloads) == (4 if completion == "pending" else 2)
+    assert all(p == {**payloads[0], "recover_only": True, "collect_only": True} for p in payloads[1:])
+    assert result.tool_used and not result.fallback
+    assert result.ok is (completion == "ok")
+    assert result.text == ("cached reply" if completion == "ok" else "")
+
+
+async def test_real_route_collects_completed_core_reply_without_second_generation(monkeypatch):
+    from fastapi import FastAPI
+    from main_routers import platform_dialogue_router as routes
+    from main_logic.platform_gateway import OwnerDialogueGateway
+    from tests.unit.test_platform_core_gateway import Manager
+    manager = Manager()
+    auth = AsyncMock(return_value=True)
+    original = manager._process_stream_input
+    collection_calls = []
+
+    async def generate(message):
+        await original(message)
+        auth.return_value = None
+
+    manager._process_stream_input = generate
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)
+    original_submit = gateway.submit
+
+    async def submit(request):
+        collection_calls.append(request)
+        if request.collect_only:
+            auth.return_value = True
+        return await original_submit(request)
+
+    gateway.submit = submit
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_dialogue_gateway = gateway
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))) as client:
+        monkeypatch.setattr(bridge, "get_internal_http_client", lambda: client)
+        result = await bridge.run_owner_core_turn(**inputs())
+    assert result.ok and result.text == "desktop earlier / hello" and result.tool_used
+    assert manager.calls == 1 and len(collection_calls) == 2
+    assert not collection_calls[0].collect_only
+    assert collection_calls[1].collect_only and collection_calls[1].recover_only
+    assert collection_calls[0].request_id == collection_calls[1].request_id
