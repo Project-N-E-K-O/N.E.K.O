@@ -684,7 +684,10 @@
         }).find(height => height > 1) || 0;
         const contentHeight = Math.min(body.scrollHeight, Math.max(36, controlHeight));
         const gap = toNumber(window.getComputedStyle(container).rowGap);
-        return (header.offsetHeight + insets.height + gap + contentHeight) * scale;
+        // offsetHeight 不含外边距：抬头下面那条空隙也占高度，漏算的话正文会少掉这几像素，放不下一整行控件
+        const headerStyle = window.getComputedStyle(header);
+        const headerHeight = header.offsetHeight + toNumber(headerStyle.marginTop) + toNumber(headerStyle.marginBottom);
+        return (headerHeight + insets.height + gap + contentHeight) * scale;
     }
 
     function positionAdaptiveSidePanel(container, anchor, options) {
