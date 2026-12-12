@@ -1858,6 +1858,60 @@ async def test_failed_backup_tries_queued_prefix_before_hard_cap(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("arrival", ["before_failure", "after_failure"])
+async def test_deferred_gate_checks_queued_prefix_after_failure(
+    tmp_path, monkeypatch, deferred_history, arrival,
+):
+    from app.memory_server import gates, review, runtime
+    from memory.recent import build_review_fingerprint
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    manager.enforce_hard_cap = AsyncMock(wraps=manager.enforce_hard_cap)
+    release, recorded = asyncio.Event(), asyncio.Event()
+    record = review._record_compress_backup_failure
+
+    async def fail(*_):
+        await release.wait()
+        return None
+
+    async def record_and_signal(*args):
+        attempts = await record(*args)
+        recorded.set()
+        return attempts
+
+    manager.compress_history = AsyncMock(side_effect=fail)
+    monkeypatch.setattr(review, "_record_compress_backup_failure", record_and_signal)
+    # The admitted prefix grows from four to six messages with the same tail.
+    turn = _history(2)
+    assert build_review_fingerprint(turn * 2) == build_review_fingerprint(turn * 3)
+    await settle(turn * 3)
+    worker = review.compress_backup_tasks[name]
+    try:
+        async with runtime._get_settle_lock(name):
+            if arrival == "after_failure":
+                release.set()
+                await asyncio.wait_for(recorded.wait(), 2)
+            await asyncio.wait_for(settle(turn), 2)
+            assert review.compress_backup_tasks[name] is worker
+            assert len(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8"))) == 8
+            manager.enforce_hard_cap.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        release.set()
+        await _cleanup_task(worker)
+
+    manager.compress_history.assert_awaited_once()
+    assert gates._maint_view(name)["compress_backup_fail_attempts"] == 1
+    manager.enforce_hard_cap.assert_awaited_once()
+    assert len(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8"))) == 3
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_cancelled_backup_cannot_trim_or_retry_when_model_returns_failure(deferred_history):
     from app.memory_server import gates, review
 

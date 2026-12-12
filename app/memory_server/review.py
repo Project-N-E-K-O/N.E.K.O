@@ -877,6 +877,33 @@ def _mutate_reset_compress_backup_backoff(
     return True, 'proceed'
 
 
+async def _compress_backup_gate(lanlan_name, snapshot, admission_generation) -> str:
+    """Apply Gate 6 to both newly submitted and queued compression inputs."""
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from memory.recent import build_review_fingerprint
+
+    state = gates._maint_view(lanlan_name)
+    attempts = state.get('compress_backup_fail_attempts', 0) or 0
+    if (attempts < MEMORY_LIVENESS_MAX_ATTEMPTS
+            or state.get('compress_backup_generation') != _generation_marker(admission_generation)):
+        return 'proceed'
+    # Recheck and reset in a single mutation. Never acquire the settle lock in
+    # the mutator: the submitting callback may already hold it.
+    decision = await gates._amutate_maint_state(
+        lanlan_name,
+        functools.partial(
+            _mutate_reset_compress_backup_backoff, build_review_fingerprint(snapshot),
+            MEMORY_LIVENESS_MAX_ATTEMPTS, admission_generation=admission_generation,
+        ),
+    )
+    if decision == 'dead_letter':
+        logger.debug(
+            f"[CompressBackup] {lanlan_name} 失败退避 dead-letter"
+            f"（连续失败 {attempts} 次且输入未变），跳过"
+        )
+    return decision
+
+
 def _backup_is_current(lanlan_name, admission_generation) -> bool:
     return (
         not asyncio.current_task().cancelling()
@@ -893,6 +920,18 @@ def _next_queued_summary(snapshot):
     if queued is not None and not history_has_prefix(snapshot, queued[0]):
         return queued
     return None
+
+
+async def _trim_failed_backup(lanlan_name, snapshot, admission_generation):
+    # A settlement can queue more work while we wait for its lock.
+    # Trimming the head now would make that snapshot impossible to merge.
+    async with runtime._get_settle_lock(lanlan_name):
+        if (not _backup_is_current(lanlan_name, admission_generation)
+                or _next_queued_summary(snapshot) is not None):
+            return
+        await runtime.recent_history_manager.enforce_hard_cap(
+            lanlan_name, expected_generation=admission_generation,
+        )
 
 
 async def _run_backup_compress(
@@ -929,6 +968,14 @@ async def _run_backup_compress(
 async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_generation):
     """Return the replacement prefix only when it actually landed on disk."""
     try:
+        # The previous attempt may have exhausted the budget after this
+        # snapshot was queued. Check the actual input after any prefix splice.
+        decision = await _compress_backup_gate(lanlan_name, snapshot, admission_generation)
+        if decision == 'stale' or not _backup_is_current(lanlan_name, admission_generation):
+            return
+        if decision == 'dead_letter':
+            await _trim_failed_backup(lanlan_name, snapshot, admission_generation)
+            return
         # 1) Compress outside lock. Theater capsules bypass the ordinary summary model but remain in the full snapshot for commit alignment.
         preserved_theater = [
             message
@@ -962,16 +1009,7 @@ async def _compress_backup_snapshot(lanlan_name, snapshot, detailed, admission_g
             if attempts is None:
                 return
             logger.warning(f"[CompressBackup] {lanlan_name} 后台压缩失败，退避计数 → {attempts}")
-            # A settlement can queue more work while we wait for its lock.
-            # Trimming the head now would make that snapshot impossible to merge.
-            async with runtime._get_settle_lock(lanlan_name):
-                if (not _backup_is_current(lanlan_name, admission_generation)
-                        or _next_queued_summary(snapshot) is not None):
-                    return
-                await runtime.recent_history_manager.enforce_hard_cap(
-                    lanlan_name,
-                    expected_generation=admission_generation,
-                )
+            await _trim_failed_backup(lanlan_name, snapshot, admission_generation)
             return
         # 2) Merge back under lock (fast). merge_backup_memo aligns fingerprints; if the primary path already compressed
         #    or cleared the backlog, return 'moot' and discard the redundant work.
@@ -1048,41 +1086,45 @@ async def _on_compress_done(
         return
     if not snapshot:
         return
-    existing = compress_backup_tasks.get(lanlan_name)
-    if not deferred and existing is not None and not existing.done():
-        if compress_backup_task_generations.get(lanlan_name) == admission_generation:
-            return  # In-flight: same identity already has background compression; do not duplicate.
-        existing.cancel()
-    # Failure backoff (Gate 6): consecutive failures ≥ N with unchanged input → dead-letter; stop spawning,
-    # preventing doomed background tasks every round during persistent summary-model failure.
-    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
-    from memory.recent import build_review_fingerprint, history_has_prefix
-    state_view = gates._maint_view(lanlan_name)
-    state_marker = state_view.get('compress_backup_generation')
-    generation_marker = _generation_marker(admission_generation)
-    fail_attempts = 0
-    if state_marker == generation_marker:
-        fail_attempts = state_view.get('compress_backup_fail_attempts', 0) or 0
-    if fail_attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS:
-        cur_fp = build_review_fingerprint(snapshot)
-        # Dead-letter check and reset are one RMW (see _mutate_reset_compress_backup_backoff).
-        # The synchronous mutator can neither await nor acquire
-        # _get_settle_lock while locked; this callback may already run inside /renew·/settle's settle lock,
-        # and this structural constraint prevents reverse lock-order deadlocks.
-        decision = await gates._amutate_maint_state(
-            lanlan_name,
-            functools.partial(
-                _mutate_reset_compress_backup_backoff, cur_fp, MEMORY_LIVENESS_MAX_ATTEMPTS,
-                admission_generation=admission_generation,
-            ),
-        )
-        if decision == 'stale':
+
+    def _join_existing() -> bool:
+        existing = compress_backup_tasks.get(lanlan_name)
+        if existing is None or existing.done():
+            return False
+        if compress_backup_task_generations.get(lanlan_name) != admission_generation:
+            existing.cancel()
+            return False
+        if not deferred:
+            return True
+        if existing.cancelling():
+            return False
+        from memory.recent import history_has_prefix
+
+        # A delayed /process must not shorten the queued prefix.
+        # An equal prefix can carry newer /settle options and locale.
+        queued = _queued_summaries.get(existing)
+        if (queued is not None and len(snapshot) < len(queued[0])
+                and history_has_prefix(queued[0], snapshot)):
+            return True
+        _queued_summaries[existing] = (list(snapshot), detailed, get_global_language_full())
+        return True
+
+    # A running worker owns the retry decision and any last-resort trim.
+    if _join_existing():
+        return
+    decision = await _compress_backup_gate(lanlan_name, snapshot, admission_generation)
+    if decision == 'stale':
+        return
+    # The gate can yield to release or to another submission. Recheck both
+    # before trimming or registering work under the admission lock.
+    async with _get_review_spawn_lock(lanlan_name):
+        if (
+            lanlan_name in _retired_derived_task_names
+            or not _generation_is_current(admission_generation)
+            or _join_existing()
+        ):
             return
         if decision == 'dead_letter':
-            logger.debug(
-                f"[CompressBackup] {lanlan_name} 失败退避 dead-letter"
-                f"（连续失败 {fail_attempts} 次且输入未变），跳过"
-            )
             # Dead-letter: background recovery cannot help → only now trim as last resort. Do not acquire
             # settle lock: this callback may already run under /renew·/settle's lock (reentry would deadlock);
             # enforce_hard_cap writes best effort.
@@ -1098,29 +1140,6 @@ async def _on_compress_done(
                 expected_generation=admission_generation,
             )
             return
-    # The dead-letter RMW / hard cap above may await; a character lifecycle transaction may
-    # retire the old name and drain the registry meanwhile. Recheck spawn + register under
-    # the admission lock shared with release; never reinsert old-identity tasks after draining completes.
-    async with _get_review_spawn_lock(lanlan_name):
-        if (
-            lanlan_name in _retired_derived_task_names
-            or not _generation_is_current(admission_generation)
-        ):
-            return
-        existing = compress_backup_tasks.get(lanlan_name)
-        if existing is not None and not existing.done():
-            if (compress_backup_task_generations.get(lanlan_name) == admission_generation
-                    and not existing.cancelling()):
-                if deferred:
-                    # A delayed /process must not shorten the queued prefix.
-                    # An equal prefix can carry newer /settle options and locale.
-                    queued = _queued_summaries.get(existing)
-                    if (queued is not None and len(snapshot) < len(queued[0])
-                            and history_has_prefix(queued[0], snapshot)):
-                        return
-                    _queued_summaries[existing] = (list(snapshot), detailed, get_global_language_full())
-                return
-            existing.cancel()
         task = runtime._spawn_background_task(
             _run_backup_compress(
                 lanlan_name,
