@@ -17,8 +17,9 @@ from fastapi import FastAPI
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from nekopower.dsh import DshUnavailable
+from nekopower.dsh.profile import DshPluginError
 
-from .host_fakes import make_host
+from .host_fakes import FakeDshPlugins, make_host
 
 TOKEN = "token-of-this-launch"
 HEADERS = {TOKEN_HEADER: TOKEN}
@@ -35,6 +36,7 @@ class Installation:
         self.hold: asyncio.Event | None = None
         self.last_error: str | None = None
         self.downloading = False
+        self.plugin_manager = FakeDshPlugins(({"name": "a-plugin", "version": "1.0.0", "enabled": True},))
 
     def installed(self) -> bool:
         return self.is_installed
@@ -55,9 +57,6 @@ class Installation:
         if value not in ("auto", "builtin"):
             raise ValueError(value)
         self.preference_now = value
-
-    def plugins(self) -> list[dict[str, Any]]:
-        return [{"name": "a-plugin", "version": "1.0.0", "enabled": True}]
 
     def forget_session(self, session_dir: Path) -> bool:
         return True
@@ -190,6 +189,41 @@ async def test_a_download_that_fails_is_told_with_a_code_the_page_has_words_for(
     assert (await _until(client, lambda dsh: dsh["installed"]))["last_error_code"] is None
 
 
+async def test_the_plugins_of_dsh_are_changed_behind_the_request(console):
+    client, host, _ = console
+    plugins = host.installation.plugin_manager
+
+    async def post(route: str, **payload: Any) -> httpx.Response:
+        return await client.post(f"/console/runtime/dsh/{route}", headers=HEADERS, json=payload)
+
+    started = await post("plugins/install", package="dsh-free-search", confirmed=True)
+    assert started.status_code == 200 and started.json()["plugins"] == plugins.plugins
+    # Only ``true`` confirms: a page that sends something else did not have the user say so.
+    for confirmed in ("true", 1, None, False):
+        await post("plugins/install", package="x", confirmed=confirmed)
+    await post("plugins/install", confirmed=True)
+    await post("plugins/enable", name="x")
+    await post("plugins/enable", name="x", confirmed=True)
+    await post("plugins/disable", name="x", confirmed=True)
+    await post("plugins/remove", name=["x"])
+    await post("restart")
+    assert plugins.started == [
+        ("install", "dsh-free-search", True), *[("install", "x", False)] * 4, ("install", "", True),
+        ("enable", "x", False), ("enable", "x", True), ("disable", "x", False), ("remove", "", False), ("restart", "", False),
+    ]
+
+    plugins.stoppable = True
+    assert (await post("plugins/cancel")).status_code == 200
+    plugins.stoppable = False
+    refused = await post("plugins/cancel")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "dsh_plugin_not_stoppable"
+    for code, status in (("dsh_plugin_unconfirmed", 400), ("dsh_plugin_bad_package", 400), ("dsh_plugin_busy", 409)):
+        plugins.refusal = DshPluginError(code, "why")
+        refused = await post("plugins/install", package="x", confirmed=True)
+        assert refused.status_code == status and refused.json()["detail"] == {"code": code, "message": "why"}
+    assert (await client.post("/console/runtime/dsh/restart", headers={TOKEN_HEADER: ""})).status_code == 403
+
+
 async def test_removing_dsh_passes_on_whether_what_it_kept_goes_too(console):
     client, host, _ = console
     host.installation.is_installed = True
@@ -214,7 +248,7 @@ async def test_the_permission_table_shows_each_category_and_what_auto_comes_to(c
     rows = {row["category"]: row for row in seen["categories"]}
     assert list(rows) == [
         "workdir_files", "outside_read", "outside_write", "run_command",
-        "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session", "open_beside",
+        "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "github_pr", "other", "open_session", "open_beside",
         "plugin_run",
     ]
     assert all(row["mode"] == "auto" for row in rows.values()) and seen["unreadable"] is False

@@ -4916,7 +4916,8 @@ class TaskAgentSession(SessionInbox):
             self._reset_recovery_nudges()
 
         has_open_todos = bool(self.todos.open_items())
-        has_open_tasks = bool(self.tasks is not None and self.tasks.has_open_tasks())
+        # (Not for an entry the host keeps for a member of a leader's team: its status follows the member.)
+        has_open_tasks = bool(self.tasks is not None and self.tasks.has_open_tasks(skip_host_kept=True))
         todo_due = (
             has_open_todos
             and self._turns_since_todo_write >= TASK_AGENT_TODO_NUDGE_TURNS

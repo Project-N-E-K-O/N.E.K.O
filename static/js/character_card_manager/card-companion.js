@@ -413,7 +413,7 @@ function _companionBuildPanel(state) {
     inputRow.className = 'card-companion-input-row';
 
     const input = document.createElement('textarea');
-    input.className = 'card-companion-input';
+    input.className = 'card-companion-input nk-textarea';
     input.rows = 1;
     input.placeholder = _cardAssistT('character.aiCompanionPlaceholder',
         '说点什么…（Enter 发送、Shift+Enter 换行）');
@@ -429,7 +429,7 @@ function _companionBuildPanel(state) {
 
     const sendBtn = document.createElement('button');
     sendBtn.type = 'button';
-    sendBtn.className = 'card-companion-send';
+    sendBtn.className = 'card-companion-send nk-btn nk-btn--primary';
     sendBtn.textContent = _cardAssistT('character.aiCompanionSend', '发送');
     sendBtn.addEventListener('click', function (e) {
         e.preventDefault();
@@ -1061,6 +1061,8 @@ function _companionApplyActions(state, actions) {
     // reload 后复活。所以只要真发生了删除（纯 remove、没有 update/create 顺带亮按钮的场景）
     // 就把 Save / Cancel 显式亮出来，让那条 fallback 提示是可操作的。
     if (removedTags.length && state.form) {
+        const fl = state.form.querySelector('.panel-profile-fields-list');
+        if (fl && typeof fl._syncGridLayout === 'function') fl._syncGridLayout();
         const sb = state.form.querySelector('#save-button');
         const cb = state.form.querySelector('#cancel-button');
         if (sb) sb.style.display = '';
@@ -1220,6 +1222,8 @@ async function _companionTryAutoSave(state) {
             // autosave 一旦失败、提示用户「手动点 Save 重试」时按钮却不可见 → 删除丢失
             //（Codex #3328942158）。跟直连 remove_field 路径一样，这里把 Save/Cancel 亮出。
             if (expectedRemovals.length) {
+                const rfl = state.form.querySelector('.panel-profile-fields-list');
+                if (rfl && typeof rfl._syncGridLayout === 'function') rfl._syncGridLayout();
                 const rsb = state.form.querySelector('#save-button');
                 const rcb = state.form.querySelector('#cancel-button');
                 if (rsb) rsb.style.display = '';
@@ -1640,7 +1644,7 @@ function _cardAssistApplyToForm(form, generated, selectedKeys, originalName, isN
         }
         // 字段不存在 → 复用「新增设定」分支的 DOM 构造
         const wrapper = document.createElement('div');
-        wrapper.className = 'field-row-wrapper custom-row';
+        wrapper.className = 'field-row-wrapper custom-row setting-field-row';
 
         const labelEl = document.createElement('label');
         if (typeof _panelSetFieldLabel === 'function') {
@@ -1656,18 +1660,34 @@ function _cardAssistApplyToForm(form, generated, selectedKeys, originalName, isN
         textareaEl.name = key;
         textareaEl.rows = 1;
         textareaEl.value = value;
+        textareaEl.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                textareaEl.blur();
+            }
+        });
         fr.appendChild(textareaEl);
         wrapper.appendChild(fr);
 
+        if (typeof _panelCreateFieldEditButton === 'function') {
+            wrapper.appendChild(_panelCreateFieldEditButton(textareaEl));
+        }
+
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'btn sm delete';
-        const delLabel = (window.t && typeof window.t === 'function')
-            ? window.t('character.deleteField')
-            : '删除设定';
-        delBtn.innerHTML = '<img src="/static/icons/delete.png" alt="" class="delete-icon"> <span data-i18n="character.deleteField">' + delLabel + '</span>';
+        delBtn.className = 'btn sm delete row-action-btn delete-action setting-field-delete nk-btn nk-btn--danger';
+        if (typeof _panelConfigureFieldDeleteButton === 'function') {
+            _panelConfigureFieldDeleteButton(delBtn);
+        } else {
+            const delLabel = (window.t && typeof window.t === 'function')
+                ? window.t('character.deleteField')
+                : '删除设定';
+            delBtn.innerHTML = '<img src="/static/icons/delete.png" alt="" class="delete-icon"> <span data-i18n="character.deleteField">' + delLabel + '</span>';
+        }
         delBtn.addEventListener('click', function () {
             wrapper.remove();
+            const fl = form.querySelector('.panel-profile-fields-list');
+            if (fl && typeof fl._syncGridLayout === 'function') fl._syncGridLayout();
             // 镜像普通自定义字段删除路径（见 buildCatgirlDetailForm 里 ~5041）：删掉 AI
             // 新建的字段后也要把 Save / Cancel 亮出来。否则已保存卡上这次删除既不触发
             // autosave、也没有可见的手动保存入口，reload 后字段复活（Codex #3328901018）。
@@ -1678,7 +1698,11 @@ function _cardAssistApplyToForm(form, generated, selectedKeys, originalName, isN
         });
         wrapper.appendChild(delBtn);
 
-        if (addFieldArea && addFieldArea.parentNode === form) {
+        const fieldsList = form.querySelector('.panel-profile-fields-list');
+        if (fieldsList) {
+            fieldsList.appendChild(wrapper);
+            if (typeof fieldsList._syncGridLayout === 'function') fieldsList._syncGridLayout();
+        } else if (addFieldArea && addFieldArea.parentNode === form) {
             form.insertBefore(wrapper, addFieldArea);
         } else {
             form.appendChild(wrapper);

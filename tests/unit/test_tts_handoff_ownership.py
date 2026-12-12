@@ -771,7 +771,7 @@ async def test_runtime_handoff_drains_status_blocked_inside_websocket_send():
         release_status.set()
         await asyncio.wait_for(runtime.handoff_safe.wait(), 1)
         assert len(manager.websocket.calls) == 1
-        assert manager.sync_message_queue.empty(), "retired status cannot mirror after delivery"
+        assert manager.sync_message_queue.empty(), "status notifications must not enqueue into sync_message_queue"
         manager.websocket.calls.append(("new_session", None))
         await asyncio.sleep(0)
         assert manager.websocket.calls[-1] == ("new_session", None)

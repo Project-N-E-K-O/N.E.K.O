@@ -138,7 +138,7 @@
     <template v-else>
       <div v-if="shape === 'confirmation'" class="choices">
         <el-button type="primary" plain :disabled="held" data-confirm="yes" @click="confirm(true)">{{ t('power.ask.confirm.yes') }}</el-button>
-        <el-button type="danger" plain :disabled="held" data-confirm="no" @click="confirm(false)">{{ t('power.ask.confirm.no') }}</el-button>
+        <el-button :disabled="held" data-confirm="no" @click="confirm(false)">{{ t('power.ask.confirm.no') }}</el-button>
       </div>
       <div class="say">
         <el-input
@@ -370,20 +370,20 @@ defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
 </script>
 
 <style scoped>
-.ask { margin-top: 10px; padding: 12px; border: 1px solid var(--el-color-warning); border-radius: 10px; background: var(--el-color-warning-light-9); }
+.ask { margin-top: 10px; padding: 12px; border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-warn); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
 .text { margin: 6px 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.muted { color: var(--el-text-color-secondary); font-size: 12px; }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-xs); }
 .warning { margin: 6px 0; }
 .whole-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
-.copy { font: inherit; font-size: 12px; color: var(--el-color-primary); background: none; border: 0; padding: 0; cursor: pointer; }
-.whole { margin: 4px 0 8px; padding: 10px 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.6 Consolas, Menlo, monospace; border-radius: 8px; background: var(--el-fill-color); }
-.plan-preview { margin: 8px 0; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-bg-color); padding: 6px 10px; }
-.plan-head { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
-.plan-path { font-weight: 400; font-family: Consolas, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.copy { font: inherit; font-size: var(--nk-fs-xs); color: var(--nk-primary-ink); background: none; border: 0; padding: 0; cursor: pointer; }
+.whole { margin: 4px 0 8px; padding: 10px 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); line-height: 1.6; letter-spacing: 0; border-radius: var(--nk-r-row); background: var(--nk-surface-sunken); }
+.plan-preview { margin: 8px 0; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); padding: 6px 10px; }
+.plan-head { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: var(--nk-fs-xs); font-weight: 500; }
+.plan-path { font-weight: 400; font-family: var(--nk-font-mono); letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .plan-body { max-height: 280px; margin-bottom: 2px; word-break: break-word; }
-.facts { margin: 0 0 8px; font-size: 12px; }
+.facts { margin: 0 0 8px; font-size: var(--nk-fs-xs); }
 .facts div { display: flex; gap: 8px; }
-.facts dt { flex: none; color: var(--el-text-color-secondary); }
+.facts dt { flex: none; color: var(--nk-ink-2); }
 .facts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .hint { margin: 0 0 8px; line-height: 1.6; }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
@@ -391,23 +391,23 @@ defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
 .note { margin-top: 8px; }
 .question + .question { margin-top: 8px; }
 .options { display: flex; flex-wrap: wrap; gap: 8px; }
-.option { display: flex; flex-direction: column; gap: 2px; max-width: 100%; padding: 6px 12px; font: inherit; text-align: left; cursor: pointer; color: inherit; border: 1px solid var(--el-border-color); border-radius: 8px; background: var(--el-bg-color); }
-.option:hover:not(:disabled), .option:focus-visible { border-color: var(--el-color-primary); outline: none; }
+.option { display: flex; flex-direction: column; gap: 2px; max-width: 100%; padding: 6px 12px; font: inherit; text-align: left; cursor: pointer; color: inherit; border: 1px solid var(--nk-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); }
+.option:hover:not(:disabled), .option:focus-visible { border-color: var(--nk-primary); outline: none; }
 .option:disabled { cursor: default; opacity: 0.6; }
-.option.on { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-.option .label { font-weight: 600; color: var(--el-color-primary); overflow-wrap: anywhere; }
-.option .about { font-size: 12px; color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
+.option.on { border-color: var(--nk-primary); background: var(--nk-primary-soft); }
+.option .label { font-weight: 500; color: var(--nk-primary-ink); overflow-wrap: anywhere; }
+.option .about { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); overflow-wrap: anywhere; }
 .say { display: flex; gap: 8px; margin-top: 8px; }
-.setting-change { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-bg-color); }
+.setting-change { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); }
 .setting-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
-.setting-key { font-weight: 600; font-size: 13px; }
+.setting-key { font-weight: 500; font-size: var(--nk-fs-sm); }
 .setting-diffs { margin-top: 4px; }
-.setting-diffs-head { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); }
+.setting-diffs-head { cursor: pointer; font-size: var(--nk-fs-xs); font-weight: 500; color: var(--nk-ink-2); }
 .diff-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.diff-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12.5px; line-height: 1.5; }
-.diff-field { font-weight: 600; color: var(--el-text-color-regular); }
+.diff-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: var(--nk-fs-xs); line-height: 1.5; }
+.diff-field { font-weight: 500; color: var(--nk-ink); }
 .diff-values { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
-.diff-before { color: var(--el-text-color-secondary); text-decoration: line-through; background: var(--el-fill-color-lighter); padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; }
-.diff-arrow { color: var(--el-text-color-secondary); }
-.diff-after { color: var(--el-color-primary); font-weight: 500; background: var(--el-color-primary-light-9); padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; }
+.diff-before { color: var(--nk-ink-2); text-decoration: line-through; background: var(--nk-surface-sunken); padding: 1px 6px; border-radius: var(--nk-r-mark); white-space: pre-wrap; }
+.diff-arrow { color: var(--nk-ink-2); }
+.diff-after { color: var(--nk-primary-ink); font-weight: 500; background: var(--nk-primary-soft); padding: 1px 6px; border-radius: var(--nk-r-mark); white-space: pre-wrap; }
 </style>

@@ -450,9 +450,14 @@ class ModelExecutor:
                         if index == 1:
                             # Materialize a host-follow backup only now: its configuration
                             # problems must not have rejected the healthy primary earlier.
-                            from plugin.server.infrastructure.host_model_slots import resolve_host_slot
+                            # Manual backups are already materialized; avoid a worker-thread
+                            # hop that can burn a tight remaining deadline.
+                            if call.fallback_slot.source == "host_follow":
+                                from plugin.server.infrastructure.host_model_slots import resolve_host_slot
 
-                            fallback = await asyncio.to_thread(resolve_host_slot, call.fallback_slot)
+                                fallback = await asyncio.to_thread(resolve_host_slot, call.fallback_slot)
+                            else:
+                                fallback = call.fallback_slot
                             if not set(slot.capabilities).issubset(fallback.capabilities):
                                 raise ModelGatewayError(
                                     "model_capability_mismatch",

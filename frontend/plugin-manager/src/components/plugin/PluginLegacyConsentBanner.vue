@@ -1,18 +1,11 @@
 <template>
-  <div v-if="denied" class="legacy-consent" data-tone="danger" data-test="legacy-consent">
-    <el-icon class="legacy-consent__icon" :size="16">
-      <CircleCloseFilled />
-    </el-icon>
-    <strong class="legacy-consent__title">{{ t('pluginConsent.decision.denied') }}</strong>
-    <span class="legacy-consent__desc" :title="t('pluginConsent.banner.deniedDesc')">
-      {{ t('pluginConsent.banner.deniedDesc') }}
-    </span>
-    <span class="legacy-consent__actions">
-      <el-button size="small" text :loading="busy" :disabled="busy" data-test="legacy-revoke" @click="revoke">
-        {{ t('pluginConsent.revokeDecision') }}
-      </el-button>
-    </span>
-  </div>
+  <p v-if="denied" class="legacy-consent" data-test="legacy-consent">
+    <span class="legacy-consent__title">{{ t('pluginConsent.decision.denied') }}</span>
+    <span class="legacy-consent__desc">{{ t('pluginConsent.banner.deniedDesc') }}</span>
+    <el-button size="small" :loading="busy" :disabled="busy" data-test="legacy-revoke" @click="revoke">
+      {{ t('pluginConsent.revokeDecision') }}
+    </el-button>
+  </p>
 </template>
 
 <script setup lang="ts">
@@ -24,7 +17,6 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
-import { CircleCloseFilled } from '@element-plus/icons-vue'
 import { getPluginConsent, revokePluginConsent, type PluginConsent } from '@/api/pluginConsent'
 import { consentSaveErrorKey } from '@/utils/pluginCapabilities'
 
@@ -67,45 +59,8 @@ async function revoke() {
 </script>
 
 <style scoped>
-.legacy-consent {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  min-width: 0;
-  padding: 6px 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-left: 3px solid var(--legacy-tone);
-  border-radius: 6px;
-  background: var(--el-bg-color);
-  font-size: 13px;
-}
-.legacy-consent[data-tone='warning'] {
-  --legacy-tone: var(--el-color-warning);
-}
-.legacy-consent[data-tone='danger'] {
-  --legacy-tone: var(--el-color-danger);
-}
-.legacy-consent[data-tone='success'] {
-  --legacy-tone: var(--el-color-success);
-}
-.legacy-consent__icon {
-  flex-shrink: 0;
-  color: var(--legacy-tone);
-}
-.legacy-consent__title {
-  flex-shrink: 0;
-}
-.legacy-consent__desc {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--el-text-color-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.legacy-consent__actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: 4px;
-  margin-left: auto;
-}
+/* One line of words with a small dot, not a banner. */
+.legacy-consent { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--nk-s-3); margin: var(--nk-s-3) 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.legacy-consent::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-danger); }
+.legacy-consent__title { color: var(--nk-danger); font-weight: 500; }
 </style>

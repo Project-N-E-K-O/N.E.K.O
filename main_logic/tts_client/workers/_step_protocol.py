@@ -59,6 +59,11 @@ from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
 
+_STEP_REALTIME_TTS_MODEL = "stepaudio-3-tts"
+_STEP_REALTIME_TTS_URL = (
+    f"wss://api.stepfun.com/v1/realtime/audio?model={_STEP_REALTIME_TTS_MODEL}"
+)
+
 _FINISH_RETRY_SENTINEL = "__step_finish_retry__"
 # Request-queue ids that are control messages, not speech rounds.
 _NON_SPEECH_REQUEST_IDS = frozenset({
@@ -135,7 +140,14 @@ def _get_tts_language_code() -> str:
     from utils.language_utils import get_tts_language_code
     return get_tts_language_code()
 
-def _build_step_tts_create_data(sid_: str, voice_id: str, lang_hint, is_lanlan_app: bool) -> dict:
+def _build_step_tts_create_data(
+    sid_: str,
+    voice_id: str,
+    lang_hint,
+    is_lanlan_app: bool,
+    *,
+    is_free: bool = False,
+) -> dict:
     """Assemble the shared wire payload from the endpoint and language hint."""
     data = {
         "session_id": sid_,
@@ -147,8 +159,9 @@ def _build_step_tts_create_data(sid_: str, voice_id: str, lang_hint, is_lanlan_a
         # Send actual voice_id already present in data; www.lanlan.app forwards it to
         # Gemini and maps it, without forcing Leda on the client.
         data["language_code"] = "ja-JP" if lang_hint == "ja" else _get_tts_language_code()
-    else:
-        # lanlan.tech free and standard StepFun currently both accept voice_label.
+    elif is_free:
+        # lanlan.tech free proxy still accepts the legacy voice_label language hint;
+        # standard StepFun (stepaudio-3-tts) does not support voice_label.
         if lang_hint == "ja":
             data["voice_label"] = {"language": "日语"}
     return data
@@ -217,7 +230,7 @@ def run_step_protocol_tts_worker(
         if is_free:
             tts_url = _adjust_free_tts_url("wss://www.lanlan.tech/tts")
         else:
-            tts_url = "wss://api.stepfun.com/v1/realtime/audio?model=step-tts-2"
+            tts_url = _STEP_REALTIME_TTS_URL
         is_lanlan_app = is_free_overseas_route(is_free, tts_url)
         tts_host = urlparse(tts_url).hostname or tts_url
         ws = None
@@ -371,9 +384,16 @@ def run_step_protocol_tts_worker(
         def _build_tts_create_data(sid_: str, lang_hint):
             """Assemble the tts.create data field from the URL and language hint.
             - lanlan.app: language_code (Gemini streaming-TTS style; overrides the global language on a ja hit)
-            - lanlan.tech / self-hosted StepFun: protocol-symmetric, voice_label.language="Japanese" (on a ja hit)
+            - lanlan.tech free: voice_label.language="Japanese" on a ja hit
+            - standard StepFun (stepaudio-3-tts): omits voice_label, which is unsupported by the model
             """
-            return _build_step_tts_create_data(sid_, voice_id, lang_hint, is_lanlan_app)
+            return _build_step_tts_create_data(
+                sid_,
+                voice_id,
+                lang_hint,
+                is_lanlan_app,
+                is_free=is_free,
+            )
 
         async def _reconnect_after_buffered_delta_failure() -> bool:
             """Replace a dead socket while retaining the current text buffer."""
@@ -616,7 +636,7 @@ def run_step_protocol_tts_worker(
                 return False
             if not force and len(pending_text_buffer) < TTS_LANG_DETECT_MIN_CHARS:
                 return False
-            lang_hint = detect_tts_language_hint(pending_text_buffer)
+            lang_hint = detect_tts_language_hint(pending_text_buffer) if is_free else None
             if lang_hint:
                 logger.info("%s TTS 语言提示: %s", provider_label, lang_hint)
             create_data = _build_tts_create_data(session_id, lang_hint)

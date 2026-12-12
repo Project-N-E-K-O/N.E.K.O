@@ -121,6 +121,9 @@ class PluginContext:
     sdk_conflicts_list: List[str]
     enabled: bool
     auto_start: bool
+    activation: str = "always"
+    idle_freeze_seconds: Optional[int] = None
+    runtime_timeout: Optional[float] = None
     python_requirements: List[str] = field(default_factory=list)
     python_requirement_paths: List[Path] = field(default_factory=list)
 
@@ -236,30 +239,70 @@ def is_builtin_plugin_dir(plugin_dir: Path) -> bool:
         return False
 
 
-def lock_dependencies_stale(plugin_dir: Path) -> bool:
+def lock_dependencies_stale(plugin_dir: Path, *, plugin_id: str | None = None) -> bool:
     """A lock-installed vendor/ made for another uv.lock, Python or platform.
 
     Its versions may still satisfy the declared requirements, so the missing
     check alone would list the plugin as stopped; the start gate refuses it
     and the plugin manager offers to install again, so the list says so too.
     """
-    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies
 
     try:
-        return (
-            lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
-            and lock_vendor_stale(plugin_dir)
-        )
+        if not (
+            lock_install_applies(plugin_dir)
+            and not is_builtin_plugin_dir(plugin_dir)
+        ):
+            return False
     except OSError:
         return False
+
+    try:
+        from plugin.server.application.plugin_lock_dependencies import dependencies_pending
+
+        return bool(dependencies_pending(plugin_dir, plugin_id=plugin_id))
+    except Exception:
+        return True
 
 
 def _plugin_vendor_path(toml_path: Path) -> Path:
     return toml_path.parent / "vendor"
 
 
-def _collect_plugin_python_requirement_paths(toml_path: Path) -> List[Path]:
+def _collect_plugin_python_requirement_paths(
+    toml_path: Path,
+    plugin_id: str | None = None,
+) -> List[Path]:
+    plugin_dir = toml_path.parent
     vendor_dir = _plugin_vendor_path(toml_path)
+    try:
+        from plugin.neko_plugin_cli.core.uv_lock_install import (
+            lock_install_applies,
+            lock_vendor_stale,
+        )
+        from plugin.server.application.plugin_lock_dependencies import (
+            dependencies_pending,
+            resolve_effective_vendor_dir,
+        )
+
+        if lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir):
+            if lock_vendor_stale(plugin_dir):
+                if not dependencies_pending(plugin_dir, plugin_id=plugin_id):
+                    ext_vendor = resolve_effective_vendor_dir(plugin_dir, plugin_id=plugin_id)
+                    if (
+                        ext_vendor is not None
+                        and ext_vendor.resolve(strict=False) != vendor_dir.resolve(strict=False)
+                        and ext_vendor.is_dir()
+                    ):
+                        return [ext_vendor]
+                return []
+            if not dependencies_pending(plugin_dir, plugin_id=plugin_id):
+                ext_vendor = resolve_effective_vendor_dir(plugin_dir, plugin_id=plugin_id)
+                if ext_vendor is not None and ext_vendor.is_dir():
+                    return [ext_vendor]
+            return []
+    except (ImportError, OSError):
+        pass
     if vendor_dir.is_dir():
         return [vendor_dir]
     return []
@@ -1527,9 +1570,25 @@ def _parse_single_plugin_config(
     enabled_val = True
     # 没写 plugin_runtime.auto_start 时默认关闭，和 PluginRuntimeSchema 一致。
     auto_start_val = False
+    activation_val = "always"
+    idle_freeze_seconds_val: Optional[int] = None
+    runtime_timeout_val: Optional[float] = None
     if isinstance(runtime_cfg, dict):
         enabled_val = parse_bool_config(runtime_cfg.get("enabled"), default=True)
         auto_start_val = parse_bool_config(runtime_cfg.get("auto_start"), default=False)
+        raw_activation = runtime_cfg.get("activation")
+        if isinstance(raw_activation, str):
+            norm_activation = raw_activation.strip().lower()
+            if norm_activation in {"always", "on_demand"}:
+                activation_val = norm_activation
+        raw_idle = runtime_cfg.get("idle_freeze_seconds")
+        if isinstance(raw_idle, int) and not isinstance(raw_idle, bool) and 10 <= raw_idle <= 86400:
+            idle_freeze_seconds_val = raw_idle
+        raw_timeout = runtime_cfg.get("timeout")
+        if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool):
+            t_float = float(raw_timeout)
+            if 0 < t_float <= 300.0:
+                runtime_timeout_val = t_float
 
     # Apply plugin_runtime_overrides.json user enablement written by plugin-manager
     # disable/enable buttons, with precedence manifest -> profile overlay ->
@@ -1579,7 +1638,7 @@ def _parse_single_plugin_config(
     dependencies = _parse_plugin_dependencies(conf, logger, pid)
     # Parse third-party Python runtime dependencies.
     python_requirements = _collect_plugin_python_requirements(conf, toml_path, logger, pid)
-    python_requirement_paths = _collect_plugin_python_requirement_paths(toml_path)
+    python_requirement_paths = _collect_plugin_python_requirement_paths(toml_path, plugin_id=pid)
     
     return PluginContext(
         pid=pid,
@@ -1594,6 +1653,9 @@ def _parse_single_plugin_config(
         sdk_conflicts_list=sdk_conflicts_list,
         enabled=enabled_val,
         auto_start=auto_start_val,
+        activation=activation_val,
+        idle_freeze_seconds=idle_freeze_seconds_val,
+        runtime_timeout=runtime_timeout_val,
         python_requirements=python_requirements,
         python_requirement_paths=python_requirement_paths,
     )
@@ -2328,7 +2390,10 @@ def load_plugins_from_roots(
         )
         if (unsatisfied_python_requirements and missing_dependencies_error_type(toml_path.parent) == (
             PYTHON_DEPENDENCIES_PENDING
-        )) or (not unsatisfied_python_requirements and lock_dependencies_stale(toml_path.parent)):
+        )) or (
+            not unsatisfied_python_requirements
+            and lock_dependencies_stale(toml_path.parent, plugin_id=pid)
+        ):
             logger.info(
                 "Plugin {}: Python dependencies not installed yet; they install from its uv.lock on first start: {}",
                 pid,

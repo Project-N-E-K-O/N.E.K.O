@@ -2,12 +2,17 @@
   <div class="entry-list">
     <EmptyState v-if="entries.length === 0" :description="$t('plugins.noEntries')" />
     <el-table v-else :data="entries" stripe>
-      <el-table-column prop="name" :label="$t('plugins.entryName')" width="200" />
+      <el-table-column prop="name" :label="$t('plugins.entryName')" min-width="180">
+        <template #default="{ row }">
+          <span class="entry-list__name nk-mono">{{ row.name }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="description" :label="$t('plugins.entryDescription')" />
-      <el-table-column :label="$t('plugins.actions')" width="120">
+      <el-table-column :label="$t('plugins.actions')" min-width="140">
         <template #default="{ row }">
           <el-button
             type="primary"
+            plain
             size="small"
             :disabled="!isRunning"
             @click="openExecuteDialog(row)"
@@ -22,17 +27,17 @@
       <div v-if="currentEntry">
         <el-alert
           v-if="!isRunning"
+          class="entry-list__alert"
           type="warning"
           :closable="false"
           :title="$t('plugins.triggerFailed')"
           :description="$t('status.stopped')"
           show-icon
-          style="margin-bottom: 12px"
         />
-        <p>
-          {{ $t('plugins.entryName') }}: {{ currentEntry.name }}
+        <p class="entry-list__meta">
+          {{ $t('plugins.entryName') }}: <code class="nk-mono">{{ currentEntry.name }}</code>
         </p>
-        <p>
+        <p class="entry-list__meta">
           {{ $t('plugins.entryDescription') }}: {{ currentEntry.description || '-' }}
         </p>
 
@@ -67,6 +72,7 @@
           <el-form-item :label="$t('plugins.argsJson')">
             <el-input
               v-model="argsText"
+              class="entry-list__json"
               type="textarea"
               :rows="6"
               placeholder="{ }"
@@ -76,7 +82,7 @@
       </div>
 
       <template #footer>
-        <el-button @click="dialogVisible = false">{{ $t('common.cancel') }}</el-button>
+        <el-button text @click="dialogVisible = false">{{ $t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="submitting" :disabled="!isRunning" @click="handleExecute">
           {{ $t('plugins.trigger') }}
         </el-button>
@@ -196,7 +202,29 @@ async function handleExecute() {
 
 <style scoped>
 .entry-list {
-  padding: 20px 0;
+  padding: var(--nk-s-5) 0;
+}
+
+.entry-list__name {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.entry-list__alert {
+  margin-bottom: var(--nk-s-3);
+}
+
+.entry-list__meta {
+  margin: 0 0 var(--nk-s-2);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+
+.entry-list__json :deep(textarea) {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
 }
 </style>
 

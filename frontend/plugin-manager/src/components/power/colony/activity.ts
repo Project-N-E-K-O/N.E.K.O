@@ -26,6 +26,27 @@ export interface SceneCat {
 /** How long what a familiar said stays above it, in seconds of the timeline. */
 export const SAID_SECONDS = 30
 
+/** New successful deliveries only; kept/discarded/expired trees are not successes. */
+export function newLandingCues(previous: TimelineEntry[], current: TimelineEntry[], historicalThrough?: string): Map<string, string> {
+  const known = new Set(previous.map(entry => entry.cursor))
+  const cues = new Map<string, string>()
+  // Landed is an event-table entry; message row IDs do not order successful deliveries.
+  const eventRow = (cursor: string) => {
+    const match = /^e(\d+)\.m\d+$/.exec(cursor)
+    return match ? BigInt(match[1]!) : null
+  }
+  const baseline = historicalThrough === undefined ? undefined : eventRow(historicalThrough)
+  for (const entry of current) {
+    if (known.has(entry.cursor) || entry.kind !== 'landed' || !entry.session_id) continue
+    if (baseline !== undefined) {
+      const row = eventRow(entry.cursor)
+      if (baseline === null || row === null || row <= baseline) continue
+    }
+    cues.set(entry.session_id, entry.cursor)
+  }
+  return cues
+}
+
 const SAYS = new Set(['reported', 'message', 'asked_session', 'asked_user'])
 // How the host says a familiar stood where the entries begin.
 const LOOKS_AT_START = new Set(['working', 'waiting_user', 'resting', 'queued'])

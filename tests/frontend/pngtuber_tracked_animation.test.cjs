@@ -172,10 +172,11 @@ function fixture({ fakeTimers = false } = {}) {
         set src(value) { this.url = value; images.push(this); }
     }
     const window = { location: { pathname: '/' }, lanlan_config: {model_type: 'pngtuber'}, dispatchEvent: () => {} };
-    vm.runInNewContext(source, { window, document: { getElementById: () => null, createElement: () => ({ getContext: () => context }), body: { classList: { contains: () => false } } },
+    const sandbox = vm.createContext({ window, document: { getElementById: () => null, createElement: () => ({ getContext: () => context }), body: { classList: { contains: () => false } } },
         console, Image, fetch: (...args) => fetchImplementation(...args), Date: class extends Date { static now() { return 1_000_000 + clock; } }, CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } }, performance: { now: () => clock },
         requestAnimationFrame: fn => { callbacks.set(++next, fn); return next; },
         cancelAnimationFrame: id => callbacks.delete(id), setTimeout: timerSet, clearTimeout: timerClear });
+    vm.runInContext(source, sandbox);
     const manager = new window.PNGTuberManager();
     manager.layeredImages = new Map([[0, { name: 'body' }], [1, { name: 'mouth' }]]);
     const metadata = { tracked_animation: { duration_ms: 2000, mouth_crop: [0, 0, 30, 20],
@@ -188,7 +189,9 @@ function fixture({ fakeTimers = false } = {}) {
     manager.stopTalkingHopAnimation = () => {};
     manager.syncLayeredSpeechSlot = () => {};
     manager.setState = () => {};
-    return { setFetch: fn => { fetchImplementation = fn; }, window, manager, metadata, context, callbacks, images, wallNow: () => 1_000_000 + clock, timers, advance };
+    return { setFetch: fn => { fetchImplementation = fn; }, window, manager, metadata, context, callbacks, images, wallNow: () => 1_000_000 + clock, timers, advance,
+        runScript: (src, filename) => vm.runInContext(src, sandbox, { filename })
+    };
 }
 
 test('rejects a discontinuous frame clock before starting playback', () => {
@@ -213,6 +216,55 @@ test('real analyser amplitude drives continuous opening and silence closes it', 
     manager.stopLipSync();
     assert.equal(manager.lipSyncFrame, null);
     assert.equal(manager.lipSyncMouthOpen, 0);
+});
+
+test('PNGTuber model reload and load cancellation retire only simulated speech', async () => {
+    const { window, manager, runScript, advance } = fixture({ fakeTimers: true });
+    const pacedFrames = new Set();
+    Object.assign(window, {
+        pngtuberManager: manager,
+        appState: { incomingAudioEpoch: 0 },
+        appAudioPlayback: { getActiveAvatarModelType: () => 'pngtuber' },
+        appVolume: { voice: { isSilent: () => true, subscribe() {} } },
+        nekoFramePacing: {
+            requestPacedFrame(fn) {
+                pacedFrames.add(fn);
+                return () => pacedFrames.delete(fn);
+            }
+        },
+        addEventListener() {}
+    });
+    manager.setState = state => { manager.state = state; };
+    manager.setupLayeredAdapter = async () => {};
+    const driver = '../../static/app/app-muted-lipsync.js';
+    runScript(fs.readFileSync(path.join(__dirname, driver), 'utf8'), driver);
+
+    window.appMutedLipSync.appendText('静音时的旧回复', 'old-turn', true);
+    assert.ok(manager.speakingMouthTimer);
+    const load = manager.load({}, { isCurrent: () => false });
+    assert.equal(manager.isSpeaking, false);
+    assert.equal(manager.speakingMouthTimer, null);
+    assert.equal(pacedFrames.size, 0);
+    assert.equal(await load, false);
+
+    window.appMutedLipSync.appendText('新一轮静音回复', 'new-turn', true);
+    assert.ok(manager.speakingMouthTimer);
+    manager.cancelInFlightLoad();
+    assert.equal(manager.isSpeaking, false);
+    assert.equal(manager.speakingMouthTimer, null);
+    assert.equal(pacedFrames.size, 0);
+    advance(260);
+    assert.equal(manager.state, 'idle');
+
+    window.appMutedLipSync.appendText('随后收到真实音频', 'audio-turn', true);
+    window.appState.lipSyncActive = true;
+    manager.startLipSync({ fftSize: 32, getByteTimeDomainData: data => data.fill(145) });
+    const audioFrame = manager.lipSyncFrame;
+    manager.cancelInFlightLoad();
+    assert.ok(manager.isSpeaking);
+    assert.equal(manager.lipSyncFrame, audioFrame);
+    assert.equal(pacedFrames.size, 0);
+    manager.stopSpeakingMouthAnimation();
 });
 
 test('speech cancellation releases the mouth gradually without restarting body time', () => {

@@ -1549,9 +1549,8 @@ async def test_offline_passive_media_uses_call_local_images_without_touching_que
 
 async def test_partial_native_passive_media_staging_requires_session_retirement():
     session = _make_voice_sess()
-    session._is_gemini = False
-    session._supports_native_image = True
-    session._visual_delivery_mode = "native"
+    session.supports_async_native_image_rejection = lambda: True
+    session.uses_websocket_native_image_delivery = lambda: True
 
     async def stream_image(image_b64, **_kwargs):
         if image_b64 == "callback-image-2":
@@ -1587,9 +1586,8 @@ async def test_partial_native_passive_media_staging_requires_session_retirement(
 
 async def test_first_native_passive_media_exception_requires_session_retirement():
     session = _make_voice_sess()
-    session._is_gemini = False
-    session._supports_native_image = True
-    session._visual_delivery_mode = "native"
+    session.supports_async_native_image_rejection = lambda: True
+    session.uses_websocket_native_image_delivery = lambda: True
     session.stream_image = AsyncMock(
         side_effect=RuntimeError("ambiguous first-image write failure")
     )
@@ -1620,9 +1618,8 @@ async def test_first_native_passive_media_exception_requires_session_retirement(
 
 async def test_partial_gemini_passive_media_staging_requires_session_retirement():
     session = _make_voice_sess()
-    session._is_gemini = True
-    session._supports_native_image = True
-    session._visual_delivery_mode = "native"
+    session.supports_async_native_image_rejection = lambda: False
+    session.uses_websocket_native_image_delivery = lambda: False
 
     async def stream_image(image_b64, **_kwargs):
         if image_b64 == "callback-image-2":
@@ -1657,7 +1654,8 @@ async def test_partial_gemini_passive_media_staging_requires_session_retirement(
 
 async def test_passive_native_async_rejection_invalidates_live_stage_outcome():
     session = _make_voice_sess()
-    session._is_gemini = False
+    session.supports_async_native_image_rejection = lambda: True
+    session.uses_websocket_native_image_delivery = lambda: False
     rejection_handlers = []
 
     async def stream_image(_image_b64, *, on_rejected=None, **_kwargs):
@@ -2131,16 +2129,15 @@ async def test_voice_mode_callback_image_rejection_before_inject_keeps_cb():
 async def test_partial_proactive_native_rejection_retires_active_session():
     """A raw callback prefix cannot survive without its paired callback text."""
     sess = _make_voice_sess()
-    sess._is_gemini = False
-    sess._supports_native_image = True
-    sess._visual_delivery_mode = "native"
+    ws_native = [True]
+    sess.uses_websocket_native_image_delivery = lambda: ws_native[0]
     sess._fatal_error_occurred = False
     sess.close = AsyncMock()
 
     async def _stream_image(image_b64, **_kwargs):
         if image_b64 == "callback-image-1":
             return ImageStageResult(accepted=True, mode="native")
-        sess._visual_delivery_mode = "external_description"
+        ws_native[0] = False
         return ImageStageResult(
             accepted=False,
             mode="external_description",

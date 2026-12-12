@@ -1,139 +1,291 @@
 <template>
-  <el-drawer :model-value="modelValue" :title="exportsOnly ? t('knowledge.exportHistoryTitle') : pack?.source.name || pack?.pack_id" size="min(760px, 96vw)" @close="emit('update:modelValue', false)">
-    <template v-if="pack || exportsOnly">
-      <div v-if="pack && !exportsOnly" class="pack-summary">
-        <el-tag :type="pack.enabled === false ? 'info' : 'success'">{{ t(pack.enabled === false ? 'knowledge.entryDisabled' : 'knowledge.entryEnabled') }}</el-tag>
-        <span>{{ t('knowledge.vectorCounts', { ready: pack.chunks_ready, total: pack.chunks_total }) }}</span>
-      </div>
-      <template v-if="pack && !exportsOnly && pack.sources_managed === true">
-      <h3>{{ t('knowledge.sourceDocuments') }}</h3>
-      <input ref="sourceInput" type="file" accept=".txt,.md,.docx,.pdf" hidden @change="selectSource" />
-      <el-button v-if="!pack.retained" type="primary" plain @click="chooseSource()">{{ t('knowledge.addSource') }}</el-button>
-      <el-table :data="documents" v-loading="loading" :empty-text="t('knowledge.noSources')">
-        <el-table-column :label="t('knowledge.sourceName')" min-width="180"><template #default="scope">{{ scope.row.name }} <el-tag v-if="scope.row.removed" type="info" size="small">{{ t('knowledge.removedSource') }}</el-tag></template></el-table-column>
-        <el-table-column prop="chars" :label="t('knowledge.sourceChars')" width="100" />
-        <el-table-column :label="t('knowledge.sourceVersion')" width="90"><template #default="scope">{{ scope.row.current_version ?? '—' }}</template></el-table-column>
-        <el-table-column :label="t('knowledge.actions')" min-width="210">
-          <template #default="scope">
-            <el-button link type="primary" @click="showVersions(scope.row)">{{ t('knowledge.sourceHistory') }}</el-button>
-            <el-button v-if="!pack.retained && !scope.row.removed" link type="primary" @click="chooseSource(scope.row)">{{ t('knowledge.replaceSource') }}</el-button>
-            <el-button v-if="!pack.retained && !scope.row.removed" link type="danger" :disabled="mutating" @click="removeSource(scope.row)">{{ t('knowledge.remove') }}</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      </template>
+  <!-- One pack, opened from its row: how she uses it, the documents it was made of, and exporting it.
+       One section at a time under a row of section tabs. -->
+  <ConsoleDrawer
+    ref="drawer"
+    :model-value="modelValue"
+    :title="title"
+    :close-label="t('common.close')"
+    size="min(640px, calc(100vw - 48px))"
+    drawer-class="knowledge-pack-drawer"
+    testid="knowledge-pack-drawer"
+    @update:model-value="emit('update:modelValue', $event)"
+  >
+    <template #sub>
+      <span v-if="pack" class="pack-summary">
+        <StateDot v-if="pack.broken" kind="error" :text="t('knowledge.brokenTag')" />
+        <StateDot v-else-if="!pack.retained" :kind="pack.enabled === false ? 'off' : 'on'" :text="pack.enabled === false ? w('pack.notUsed') : t('knowledge.packEnabled')" data-testid="pack-summary-state" />
+        <span v-if="pack.broken || pack.retained">{{ t(pack.broken ? 'knowledge.brokenHint' : 'knowledge.retainedPack') }}</span>
+        <span v-else class="pack-summary__count">{{ w('packs.rowCount', { count: pack.entries ?? 0 }, pack.entries ?? 0) }}<template v-if="pack.disabled_entries > 0"> · {{ w('overview.entriesOff', { count: pack.disabled_entries }) }}</template></span>
+      </span>
+    </template>
 
-      <section class="export-panel">
-        <div v-if="pack && !exportsOnly" class="export-create">
-          <div class="export-heading">
-            <span class="export-icon" aria-hidden="true"><el-icon :size="22"><FolderOpened /></el-icon></span>
-            <div class="export-heading-copy">
-              <h3>{{ t('knowledge.exportTitle') }}</h3>
-              <p>{{ t('knowledge.exportScope') }}</p>
-            </div>
-            <div v-if="!pack.retained" class="export-actions">
-              <!-- Export still uses the existing task and vector-readiness gate. -->
-              <el-button type="primary" :loading="exporting" :disabled="exporting || !exportReady" @click="exportPack()">
-                <el-icon><Download /></el-icon><span>{{ t('knowledge.exportPackage') }}</span>
+    <template #tabs>
+      <SectionTabs v-if="tabs.length > 1" v-model="section" :items="tabs" :label="title" id-prefix="knowledge-pack" />
+    </template>
+
+    <div v-if="pack" id="knowledge-pack-panel" class="pack-drawer" role="tabpanel" :aria-labelledby="tabs.length > 1 ? `knowledge-pack-tab-${section}` : undefined">
+      <MotionTransition preset="page" :side="side" @before-leave="rememberScroll" @leave="keepFrame">
+        <div :key="section" class="pack-drawer__section" :data-section="section">
+          <template v-if="section === 'settings'">
+            <KnowledgeRow :name="t('knowledge.packEnabled')" :hint="w('pack.useHint')">
+              <el-switch
+                :model-value="pack.enabled !== false" :disabled="locked" :aria-label="t('knowledge.packEnabled')"
+                data-testid="pack-drawer-enabled" @change="emit('enabled', pack, Boolean($event))"
+              />
+            </KnowledgeRow>
+            <KnowledgeRow :name="t('knowledge.localVectors')">
+              <template #hint>
+                {{ t('knowledge.localVectorsHint') }}
+                <span class="pack-drawer__index" data-testid="pack-drawer-index">
+                  <StateDot :kind="indexKind" :text="vectorStateLabel(pack.vector_state)" />
+                  <span v-if="pack.chunks_total > 0" :title="t('knowledge.vectorCounts', { ready: pack.chunks_ready, total: pack.chunks_total })">{{ pack.chunks_ready }} / {{ pack.chunks_total }}</span>
+                  <span v-if="pack.chunks_failed > 0" class="pack-drawer__warn">{{ t('knowledge.chunksFailed', { count: pack.chunks_failed }) }}</span>
+                </span>
+              </template>
+              <el-switch
+                :model-value="pack.local_embedding === true" :disabled="locked" :aria-label="t('knowledge.localVectors')"
+                data-testid="pack-drawer-vectors" @change="emit('index-policy', pack, Boolean($event))"
+              />
+            </KnowledgeRow>
+            <KnowledgeRow :name="t('knowledge.autoContext')" :hint="t('knowledge.autoContextHint')">
+              <el-switch
+                :model-value="pack.auto_context === true" :disabled="locked" :aria-label="t('knowledge.autoContext')"
+                data-testid="pack-drawer-auto" @change="emit('auto-context', pack, Boolean($event))"
+              />
+            </KnowledgeRow>
+            <KnowledgeRow :name="t('knowledge.materialType')" :hint="w('pack.materialHint')">
+              <el-select
+                class="pack-drawer__material" :model-value="pack.material_type_override ?? MATERIAL_FOLLOW" :disabled="locked"
+                :aria-label="t('knowledge.materialType')" data-testid="pack-drawer-material" @change="emit('material-type', pack, String($event))"
+              >
+                <el-option :value="MATERIAL_FOLLOW" :label="t('knowledge.materialFollow', { type: t(pack.declared_material_type === 'corpus' ? 'knowledge.typeCorpus' : 'knowledge.typeKnowledge') })" />
+                <el-option value="knowledge" :label="t('knowledge.typeKnowledge')" />
+                <el-option value="corpus" :label="t('knowledge.typeCorpus')" />
+              </el-select>
+            </KnowledgeRow>
+            <dl class="pack-facts">
+              <template v-for="fact in facts" :key="fact.id">
+                <dt>{{ fact.label }}</dt>
+                <dd :class="{ 'pack-facts__mono': fact.mono }">
+                  <a v-if="fact.href" href="#" class="pack-facts__link" @click.prevent="openExternalUrl(fact.href)">{{ fact.value }}</a>
+                  <template v-else>{{ fact.value }}</template>
+                </dd>
+              </template>
+            </dl>
+            <p v-if="pack.subscription" class="pack-drawer__subscribed">{{ t('knowledge.subscribedHint') }}</p>
+            <KnowledgeRow class="pack-drawer__remove" :name="w('pack.removePack')" :hint="w('pack.removeHint')">
+              <el-button type="danger" :disabled="pack.retained || busy" data-testid="pack-drawer-remove" @click="emit('remove-pack', pack)">
+                {{ t('knowledge.remove') }}
               </el-button>
-            </div>
-          </div>
-          <template v-if="!pack.retained">
-            <div class="export-readiness" :class="{ 'is-ready': exportReady }" role="status">
-              <el-icon><CircleCheck v-if="exportReady" /><Clock v-else /></el-icon>
-              <span>{{ t(exportReadinessHint) }}</span>
-            </div>
-            <p class="export-version-hint">{{ t('knowledge.exportAutoVersionHint') }}</p>
+            </KnowledgeRow>
           </template>
-        </div>
-        <p v-if="exportsOnly" class="export-version-hint">{{ t('knowledge.retainedExportsHint') }}</p>
-        <div class="export-history-heading">
-          <h4>{{ t('knowledge.exportHistoryTitle') }}</h4>
-          <span class="export-count">{{ exports.length }}</span>
-        </div>
-        <div v-if="!exports.length" class="export-empty">
-          <el-icon :size="24" aria-hidden="true"><Document /></el-icon>
-          <span>{{ t('knowledge.exportEmpty') }}</span>
-        </div>
-        <div class="export-history">
-          <article v-for="job in exports" :key="job.job_id" class="artifact-row">
-            <span class="artifact-icon" aria-hidden="true"><el-icon :size="22"><Document /></el-icon></span>
-            <div class="artifact-info">
-              <!-- Opaque task/release identities remain protocol metadata, never card titles. -->
-              <div class="artifact-name">{{ job.result?.name || pack?.source.name || t('knowledge.pack') }}</div>
-              <div class="artifact-meta">
-                <time :datetime="job.created_at" :title="t('knowledge.exportTime')">{{ formatTime(job.created_at, true) }}</time>
-                <span v-if="job.result" :title="t('knowledge.exportSize')">{{ formatSize(job.result.bytes) }}</span>
-                <span v-if="job.result" class="artifact-format">ZIP</span>
+
+          <template v-else-if="section === 'documents'">
+            <div v-if="!pack.retained" class="pack-drawer__bar">
+              <input ref="sourceInput" type="file" accept=".txt,.md,.docx,.pdf" hidden @change="selectSource" />
+              <el-button size="small" data-testid="pack-drawer-add-document" @click="chooseSource()">{{ t('knowledge.addSource') }}</el-button>
+            </div>
+            <div v-loading="loading" class="pack-drawer__docs">
+              <p v-if="!documents.length && !loading" class="pack-drawer__none">{{ t('knowledge.noSources') }}</p>
+              <ul class="doc-rows">
+                <li v-for="row in documents" :key="row.doc_id" class="doc-row" :data-doc-id="row.doc_id">
+                  <div class="doc-row__main">
+                    <div class="doc-row__name">{{ row.name }}</div>
+                    <div class="doc-row__meta">
+                      {{ row.current_version === null ? w('pack.docMetaRemoved', { chars: grouped(row.chars) }) : w('pack.docMeta', { chars: grouped(row.chars), version: row.current_version }) }}
+                      <template v-if="row.removed"> · {{ t('knowledge.removedSource') }}</template>
+                    </div>
+                  </div>
+                  <div class="doc-row__actions">
+                    <el-button size="small" @click="showVersions(row)">{{ t('knowledge.sourceHistory') }}</el-button>
+                    <template v-if="!pack.retained && !row.removed">
+                      <el-button size="small" @click="chooseSource(row)">{{ t('knowledge.replaceSource') }}</el-button>
+                      <KnowledgeIconButton icon="trash" danger :label="t('knowledge.remove')" :disabled="mutating" data-testid="pack-drawer-remove-document" @click="removeSource(row)" />
+                    </template>
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </template>
+
+          <template v-else>
+            <!-- Export still uses the existing task and vector-readiness gate. -->
+            <div v-if="!pack.retained" class="export-create">
+              <p class="export-scope">{{ t('knowledge.exportScope') }} {{ t('knowledge.exportAutoVersionHint') }}</p>
+              <div class="export-actions">
+                <span class="export-readiness" role="status">
+                  <StateDot :kind="exportReady ? 'on' : 'wait'"><span class="export-readiness__text">{{ t(exportReadinessHint) }}</span></StateDot>
+                </span>
+                <el-button type="primary" :loading="exporting" :disabled="exporting || !exportReady" @click="exportPack()">{{ t('knowledge.exportPackage') }}</el-button>
               </div>
             </div>
-            <el-tag class="artifact-status" :type="job.state === 'active' ? 'success' : job.state === 'failed' ? 'danger' : 'info'" effect="light">
-              {{ t(job.state === 'active' ? 'knowledge.exportCompleted' : `knowledge.${job.state === 'queued' ? 'jobQueued' : job.state === 'building' ? 'jobBuilding' : job.state === 'failed' ? 'jobFailed' : 'jobCancelled'}`) }}
-            </el-tag>
-            <div v-if="job.state === 'active' && job.result?.artifact_id" class="artifact-actions">
-              <el-button type="primary" :loading="downloading === job.job_id" :disabled="deleting === job.job_id" @click="download(job)">
-                <el-icon><Download /></el-icon><span>{{ t('knowledge.downloadExport') }}</span>
-              </el-button>
-              <el-button plain :disabled="deleting === job.job_id" @click="preparePublication(job)">{{ t('knowledge.publishMarket') }}</el-button>
-              <el-button class="artifact-delete" type="danger" text :loading="deleting === job.job_id"
-                :disabled="downloading === job.job_id || publishing || (publicationOpen && publicationJob?.job_id === job.job_id)"
-                @click="deleteExport(job)">{{ t('knowledge.deleteExport') }}</el-button>
-            </div>
-          </article>
+            <h3 class="pack-drawer__title">{{ t('knowledge.exportHistoryTitle') }}<span v-if="packExports.length" class="pack-drawer__title-count">{{ packExports.length }}</span></h3>
+            <p v-if="!packExports.length" class="pack-drawer__none">{{ t('knowledge.exportEmpty') }}</p>
+            <KnowledgeExportRows v-else class="pack-drawer__exports" :jobs="packExports" />
+          </template>
         </div>
-      </section>
-    </template>
+      </MotionTransition>
+    </div>
+
     <KnowledgeSourceImport v-model="sourceDialog" :file="sourceFile" :pack="pack" :doc-id="replacing?.doc_id" @committed="sourceCommitted" />
-    <el-dialog v-model="historyOpen" :title="t('knowledge.sourceHistory')" append-to-body width="min(640px, 94vw)">
-      <template v-if="requiresAcknowledgment">
-        <el-alert :title="t('knowledge.enabledPackDisclosure')" type="warning" :closable="false" show-icon />
-        <el-checkbox v-model="acknowledged" data-testid="source-restore-privacy-confirm">{{ t('knowledge.acknowledgeEnabledPack') }}</el-checkbox>
-      </template>
-      <el-table :data="versions" v-loading="versionsLoading">
-        <el-table-column prop="version" :label="t('knowledge.sourceVersion')" width="90" />
-        <el-table-column prop="name" :label="t('knowledge.sourceName')" min-width="160" />
-        <el-table-column :label="t('knowledge.time')" min-width="170"><template #default="scope">{{ formatTime(scope.row.created_at) }}</template></el-table-column>
-        <el-table-column :label="t('knowledge.actions')" width="100"><template #default="scope"><el-button link type="primary" :disabled="scope.row.current || mutating || (requiresAcknowledgment && !acknowledged)" @click="restore(scope.row)">{{ t('knowledge.restoreSource') }}</el-button></template></el-table-column>
-      </el-table>
+
+    <el-dialog v-model="historyOpen" :title="t('knowledge.sourceHistory')" append-to-body width="min(600px, 94vw)">
+      <div class="history">
+        <template v-if="requiresAcknowledgment">
+          <KnowledgeNote>{{ t('knowledge.enabledPackDisclosure') }}</KnowledgeNote>
+          <el-checkbox v-model="acknowledged" class="history__check" data-testid="source-restore-privacy-confirm">
+            {{ t('knowledge.acknowledgeEnabledPack') }}
+          </el-checkbox>
+        </template>
+        <ul v-loading="versionsLoading" class="doc-rows history__rows">
+          <li v-for="version in versions" :key="version.version" class="doc-row" :data-version="version.version">
+            <div class="doc-row__main">
+              <div class="history__version">
+                <span>{{ w('pack.versionName', { version: version.version }) }}</span>
+                <StateDot v-if="version.current" kind="on" :text="w('pack.current')" />
+              </div>
+              <div class="doc-row__meta">{{ version.name }} · {{ w('pack.docMetaRemoved', { chars: grouped(version.chars) }) }} · {{ formatKnowledgeTime(version.created_at) }}</div>
+            </div>
+            <div class="doc-row__actions">
+              <el-button size="small" :disabled="version.current || mutating || (requiresAcknowledgment && !acknowledged)" @click="restore(version)">
+                {{ t('knowledge.restoreSource') }}
+              </el-button>
+            </div>
+          </li>
+        </ul>
+      </div>
     </el-dialog>
-    <el-dialog v-model="publicationOpen" :title="t('knowledge.publishMarket')" append-to-body width="min(640px, 94vw)" :close-on-click-modal="!publishing" :close-on-press-escape="!publishing" :show-close="!publishing">
-      <el-alert type="warning" :closable="false" show-icon :title="t('knowledge.publishDisclosure')" />
-      <p class="publication-pack-name">{{ publicationJob?.result?.name || pack?.source.name || t('knowledge.pack') }}</p>
-      <el-form label-position="top">
-        <el-form-item :label="t('knowledge.publishTitle')"><el-input v-model="publicationTitle" :disabled="publicationStarted" maxlength="120" /></el-form-item>
-        <el-form-item :label="t('knowledge.publishDescription')"><el-input v-model="publicationDescription" :disabled="publicationStarted" type="textarea" maxlength="2000" :rows="4" /></el-form-item>
-        <el-checkbox v-if="publicationMarketReady" v-model="publicationConfirmed" data-testid="knowledge-publish-confirm">{{ t('knowledge.publishConfirmation') }}</el-checkbox>
-      </el-form>
-      <p v-if="!publicationMarketReady" role="status">
-        {{ t(authCheck === 'loading' ? 'common.loading' : authCheck === 'unpaired' ? 'market.pairRequired' : authCheck === 'failed' ? 'market.loginFailed'
-          : marketAuthStateMessageKey || (marketAuthBusy ? 'market.loginStarted' : 'knowledge.reasons.market_auth_required')) }}
-      </p>
-      <template #footer>
-        <el-button :disabled="publishing" @click="publicationOpen = false">{{ t('common.cancel') }}</el-button>
-        <el-button v-if="publicationMarketReady" type="primary" :disabled="!publicationConfirmed || !publicationTitle.trim()" :loading="publishing" @click="publish">{{ t('knowledge.publishMarket') }}</el-button>
-        <el-button v-else-if="authCheck === 'ready' && (!marketAuthStateMessageKey || marketAuth.market_state === 'token_rejected')"
-          type="primary" :loading="marketAuthBusy" @click="startMarketLogin()">{{ t('knowledge.loginToMarket') }}</el-button>
-        <el-button v-else type="primary" :loading="authCheck === 'loading' || marketAuthBusy" @click="checkPublicationAuth">{{ t('common.refresh') }}</el-button>
-      </template>
-    </el-dialog>
-  </el-drawer>
+  </ConsoleDrawer>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { CircleCheck, Clock, Document, Download, FolderOpened } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
-import dayjs from 'dayjs'
-import { createKnowledgePublicationId, knowledgeApi, knowledgeFailureReason, type KnowledgeDocument, type KnowledgeDocumentVersion, type KnowledgeImportResponse, type KnowledgePack, type KnowledgePackJob } from '@/api/knowledge'
+import { knowledgeApi, knowledgeFailureReason, type KnowledgeDocument, type KnowledgeDocumentVersion, type KnowledgeImportResponse, type KnowledgePack, type KnowledgePackJob, type KnowledgeVectorState } from '@/api/knowledge'
+import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
+import SectionTabs, { type SectionTab } from '@/components/console/SectionTabs.vue'
+import StateDot, { type StateKind } from '@/components/console/StateDot.vue'
+import { useKnowledgeExports } from '@/composables/useKnowledgeExports'
+import MotionTransition from '@/motion/MotionTransition.vue'
+import { formatKnowledgeTime } from '@/utils/knowledgeDisplay'
+import { openExternalUrl } from '@/utils/openExternal'
+import KnowledgeExportRows from './KnowledgeExportRows.vue'
+import KnowledgeIconButton from './KnowledgeIconButton.vue'
+import KnowledgeNote from './KnowledgeNote.vue'
+import KnowledgeRow from './KnowledgeRow.vue'
 import KnowledgeSourceImport from './KnowledgeSourceImport.vue'
-import { useMarketAuth } from '@/composables/useMarketAuth'
+import { useKnowledgeWords } from './words'
 
-// The global export history has no live pack. Reuse this instance's existing
-// deletion tombstones and frozen publication requests when switching modes.
-const props = defineProps<{ modelValue: boolean; pack: KnowledgePack | null; jobs: KnowledgePackJob[]; exportsOnly?: boolean }>()
-const emit = defineEmits<{ 'update:modelValue': [boolean]; updated: [response?: KnowledgeImportResponse] }>()
+const props = defineProps<{
+  modelValue: boolean
+  pack: KnowledgePack | null
+  jobs: KnowledgePackJob[]
+  /** A change to this pack is on its way to the server. */
+  busy?: boolean
+}>()
+const emit = defineEmits<{
+  'update:modelValue': [boolean]
+  updated: [response?: KnowledgeImportResponse]
+  enabled: [pack: KnowledgePack, enabled: boolean]
+  'material-type': [pack: KnowledgePack, value: string]
+  'index-policy': [pack: KnowledgePack, enabled: boolean]
+  'auto-context': [pack: KnowledgePack, enabled: boolean]
+  'remove-pack': [pack: KnowledgePack]
+}>()
+const MATERIAL_FOLLOW = '__follow__'
 const { t, locale } = useI18n()
+const { w } = useKnowledgeWords()
+const grouped = (count: number) => new Intl.NumberFormat(locale.value).format(count)
+
+// ── what is shown ────────────────────────────────────────────────────
+
+const drawer = ref<InstanceType<typeof ConsoleDrawer> | null>(null)
+// The name stays while the drawer slides out after its pack is gone.
+const lastTitle = ref('')
+const title = computed(() => props.pack?.source?.name || props.pack?.pack_id || lastTitle.value)
+watch(title, (name) => { lastTitle.value = name })
+
+const locked = computed(() => Boolean(props.pack && (props.pack.broken || props.pack.retained || props.busy)))
+const exportsDesk = useKnowledgeExports()
+const packExports = computed(() => exportsDesk.ofPack(props.pack?.pack_id))
+
+type Section = 'settings' | 'documents' | 'exports'
+const tabs = computed<(SectionTab & { id: Section })[]>(() => {
+  const pack = props.pack
+  if (!pack) return []
+  return [
+    // A removed pack has only its documents and exports left.
+    ...(pack.retained ? [] : [{ id: 'settings' as const, label: w('pack.settings') }]),
+    ...(pack.sources_managed === true ? [{ id: 'documents' as const, label: t('knowledge.sourceDocuments') }] : []),
+    { id: 'exports' as const, label: w('pack.exports'), count: packExports.value.length },
+  ]
+})
+const section = ref('settings')
+/** Which side the new section comes in from. */
+const side = ref(0)
+watch(section, (to, from) => {
+  const order = tabs.value.map((tab) => tab.id as string)
+  side.value = Math.sign(order.indexOf(to) - order.indexOf(from))
+}, { flush: 'sync' })
+// A section that is no longer there (the pack's documents gone) gives way to the first.
+watch(tabs, (now) => {
+  if (now.length && !now.some((tab) => tab.id === section.value)) section.value = now[0]!.id
+})
+
+/** A section switch goes back to the top; the one fading out stays where it was seen. */
+let scrolled = 0
+function rememberScroll() { scrolled = drawer.value?.body?.scrollTop ?? 0 }
+function keepFrame(element: Element) {
+  const body = drawer.value?.body
+  if (!body || scrolled <= 0) return
+  const leaving = element as HTMLElement
+  leaving.style.top = `${(Number.parseFloat(leaving.style.top) || 0) - scrolled}px`
+  body.scrollTop = 0
+}
+
+const VECTOR_KEYS: Record<KnowledgeVectorState, string> = {
+  // This is the same repair state already described by the pack badge.
+  unavailable: 'knowledge.brokenTag',
+  none: 'knowledge.vectorNone',
+  complete: 'knowledge.vectorComplete',
+  building: 'knowledge.vectorBuilding',
+  waiting: 'knowledge.vectorWaiting',
+  paused: 'knowledge.vectorPaused',
+  off: 'knowledge.vectorOff',
+  partial: 'knowledge.vectorPartial',
+}
+function vectorStateLabel(state: KnowledgeVectorState): string {
+  return VECTOR_KEYS[state] ? t(VECTOR_KEYS[state]) : String(state || '—')
+}
+const indexKind = computed<StateKind>(() => {
+  switch (props.pack?.vector_state) {
+    case 'unavailable': return 'error'
+    case 'complete': return 'on'
+    case 'building': return 'update'
+    case 'partial': return 'wait'
+    default: return 'off'
+  }
+})
+
+interface Fact { id: string; label: string; value: string; href?: string; mono?: boolean }
+const facts = computed<Fact[]>(() => {
+  const pack = props.pack
+  if (!pack) return []
+  const origin = pack.origin ?? (pack.subscription ? 'market' : 'builtin')
+  const all: Fact[] = [
+    { id: 'origin', label: w('pack.origin'), value: origin === 'imported' ? w('packs.own') : origin === 'market' ? w('packs.market') : t('knowledge.originBuiltin') },
+    { id: 'version', label: w('pack.version'), value: pack.subscription?.version ?? '' },
+    { id: 'license', label: t('knowledge.license'), value: pack.source?.license ?? '' },
+    { id: 'homepage', label: t('knowledge.homepage'), value: pack.source?.homepage ?? '', href: pack.source?.homepage },
+    { id: 'id', label: w('pack.id'), value: pack.pack_id, mono: true },
+  ]
+  return all.filter((fact) => fact.value)
+})
+
+// ── documents and exporting ──────────────────────────────────────────
+
 const documents = ref<KnowledgeDocument[]>([])
 const loading = ref(false)
 const mutating = ref(false)
@@ -162,64 +314,28 @@ const exportReadinessHint = computed(() => {
     && pack.chunks_ready < pack.chunks_total
   return pack?.local_embedding === false && missing ? 'knowledge.exportLocalVectorsOff' : 'knowledge.exportVectorWaiting'
 })
-const downloading = ref('')
-const deleting = ref('')
-// A successful durable deletion must not reappear while parent polling catches up.
-const deletedExports = ref(new Set<string>())
-const publicationOpen = ref(false)
-const publicationJob = ref<KnowledgePackJob | null>(null)
-const publicationTitle = ref('')
-const publicationDescription = ref('')
-const publicationConfirmed = ref(false)
-const publicationStarted = ref(false)
-const publishing = ref(false)
-const { marketAuth, marketAuthBusy, marketAuthCheck: authCheck, marketAuthStateMessageKey,
-  loadMarketAuthStatus, startMarketLogin, onExternalAccountChange } = useMarketAuth()
-const publicationMarketReady = computed(() => authCheck.value === 'ready' && marketAuth.value.authenticated && !marketAuthStateMessageKey.value)
-let marketAccountGeneration = 0
-let publicationId = ''
-// Keep uncertain requests per immutable artifact, even after opening another form.
-const publicationRequests = new Map<string, { id: string; title: string; description: string }>()
 let generation = 0
 let historyGeneration = 0
-// Retain old tasks on disk without exposing a retired JSON artifact's download.
-const exports = computed(() => props.jobs.filter(job => job.kind === 'pack_export'
-  && (props.exportsOnly ? job.state === 'active' && Boolean(job.result?.artifact_id) : job.pack_id === props.pack?.pack_id)
-  && !deletedExports.value.has(job.job_id)
-  && (!job.result || job.result.format_version === 2)))
 
-watch([() => props.modelValue, () => props.pack?.pack_id, () => props.exportsOnly], () => {
+watch([() => props.modelValue, () => props.pack?.pack_id], () => {
   generation += 1
   historyGeneration += 1
   documents.value = []
   historyOpen.value = false
   acknowledged.value = false
   sourceDialog.value = false
-  if (props.modelValue && props.pack && !props.exportsOnly) void loadDocuments()
+  if (props.modelValue && props.pack) {
+    section.value = tabs.value[0]?.id ?? 'settings'
+    void loadDocuments()
+  }
 }, { immediate: true })
 watch(requiresAcknowledgment, () => { acknowledged.value = false })
-watch(publicationOpen, (open, _, onCleanup) => {
-  if (!open) return
-  onCleanup(onExternalAccountChange(() => {
-    marketAccountGeneration += 1
-    publicationConfirmed.value = false
-    void loadMarketAuthStatus()
-  }))
-})
 watch(() => props.jobs.map(job => `${job.job_id}:${job.state}`).join('|'), () => {
-  if (props.modelValue && props.pack && !props.exportsOnly) void loadDocuments()
+  if (props.modelValue && props.pack) void loadDocuments()
 })
 onBeforeUnmount(() => { generation += 1; historyGeneration += 1 })
 
 function failure(error: unknown) { ElMessage.error(t(`knowledge.reasons.${knowledgeFailureReason(error)}`)) }
-function formatTime(value: string, seconds = false) { const date = value ? dayjs(value) : null; return date?.isValid() ? date.format(seconds ? 'YYYY-MM-DD HH:mm:ss' : 'YYYY-MM-DD HH:mm') : '—' }
-function formatSize(bytes: number) {
-  if (!Number.isFinite(bytes) || bytes < 0) return '—'
-  const unit = bytes >= 1024 * 1024 ? 'MiB' : bytes >= 1024 ? 'KiB' : 'B'
-  const size = unit === 'MiB' ? bytes / (1024 * 1024) : unit === 'KiB' ? bytes / 1024 : bytes
-  return `${new Intl.NumberFormat(locale.value, { maximumFractionDigits: 1 }).format(size)} ${unit}`
-}
-
 async function loadDocuments() {
   // Local source ownership is a fact about this installation, not the origin label.
   if (!props.pack || props.pack.sources_managed !== true) {
@@ -317,138 +433,51 @@ async function exportPack() {
   } catch (error) { failure(error) }
   finally { exporting.value = false }
 }
-
-async function download(job: KnowledgePackJob) {
-  if (!job.result || downloading.value || deleting.value === job.job_id) return
-  downloading.value = job.job_id
-  try {
-    const { blob, filename } = await knowledgeApi.artifact(job.result.artifact_id)
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    // The response names the immutable artifact, including older exports whose
-    // task records still contain internal identifiers in their old filenames.
-    link.download = filename || job.result.filename
-    link.click()
-    // Let the browser start reading before releasing the local object URL.
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-  } catch (error) { failure(error) }
-  finally { downloading.value = '' }
-}
-
-async function deleteExport(job: KnowledgePackJob) {
-  if (job.state !== 'active' || !job.result?.artifact_id || deleting.value || downloading.value === job.job_id
-    || publishing.value || (publicationOpen.value && publicationJob.value?.job_id === job.job_id)) return
-  // Reserve this row before confirmation to prevent duplicate dialogs/actions.
-  deleting.value = job.job_id
-  try {
-    try {
-      await ElMessageBox.confirm(t('knowledge.deleteExportConfirm', {
-        name: job.result.name || props.pack?.source.name || t('knowledge.pack'), time: formatTime(job.created_at, true),
-      }), t('knowledge.deleteExportTitle'), {
-        type: 'warning', confirmButtonText: t('knowledge.deleteExport'), cancelButtonText: t('common.cancel'),
-      })
-    } catch { return }
-    const result = await knowledgeApi.deleteExport({ job_id: job.job_id })
-    deletedExports.value.add(job.job_id)
-    ElMessage.success(t(result.artifact_retained ? 'knowledge.exportDeletedRetained' : 'knowledge.exportDeleted'))
-    emit('updated')
-  } catch (error) { failure(error) }
-  finally { deleting.value = '' }
-}
-
-function checkPublicationAuth() {
-  if (authCheck.value !== 'loading') void loadMarketAuthStatus()
-}
-
-function preparePublication(job: KnowledgePackJob) {
-  if (!job.result || deleting.value === job.job_id) return
-  const frozen = publicationRequests.get(job.result.artifact_id)
-  publicationJob.value = job
-  publicationId = frozen?.id ?? createKnowledgePublicationId()
-  // Count Unicode code points like the market contract, preserving surrogate pairs.
-  publicationTitle.value = frozen?.title ?? Array.from(job.result.name || props.pack?.source.name || job.pack_id).slice(0, 120).join('')
-  publicationDescription.value = frozen?.description ?? ''
-  publicationStarted.value = Boolean(frozen)
-  publicationConfirmed.value = false
-  publicationOpen.value = true
-  void checkPublicationAuth()
-}
-
-async function publish() {
-  const job = publicationJob.value
-  if (!job?.result || !publicationMarketReady.value || !publicationConfirmed.value || publishing.value || !publicationTitle.value.trim()) return
-  const accountGeneration = marketAccountGeneration
-  publishing.value = true
-  publicationStarted.value = true
-  const frozen = publicationRequests.get(job.result.artifact_id) ?? {
-    id: publicationId, title: publicationTitle.value.trim(), description: publicationDescription.value,
-  }
-  publicationRequests.set(job.result.artifact_id, frozen)
-  try {
-    // A retry reuses the frozen artifact, payload and UUID after a response loss.
-    // Credentials remain in the existing plugin bridge, never in this form.
-    await knowledgeApi.publish({
-      pack_id: job.pack_id, artifact_id: job.result.artifact_id, publish_confirmed: true,
-      client_request_id: frozen.id, title: frozen.title, description: frozen.description,
-    })
-    ElMessage.success(t('knowledge.publishSucceeded'))
-    publicationOpen.value = false
-  } catch (error) {
-    if (knowledgeFailureReason(error) === 'market_auth_required') {
-      // An account change already triggered a status check for the new session.
-      if (accountGeneration !== marketAccountGeneration) return
-      marketAuth.value = { authenticated: false }
-      publicationConfirmed.value = false
-    } else failure(error)
-  }
-  finally { publishing.value = false }
-}
 </script>
 
 <style scoped>
-.pack-summary { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.export-panel { margin-top: 28px; color: var(--el-text-color-primary); }
-.export-create { padding: 20px; border: 1px solid var(--el-color-primary-light-7); border-radius: 16px; background: var(--el-color-primary-light-9); }
-.export-heading { display: flex; align-items: flex-start; gap: 14px; }
-.export-icon, .artifact-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 12px; background: var(--el-bg-color); color: var(--el-color-primary); }
-.export-heading-copy { flex: 1; min-width: 0; }
-.export-heading h3 { margin: 0 0 7px; font-size: 17px; font-weight: 600; line-height: 1.4; }
-.export-heading p { margin: 0; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.65; }
-.export-actions { flex: 0 0 auto; padding-top: 2px; }
-.export-actions .el-button, .artifact-actions .el-button { min-height: 36px; border-radius: 10px; }
-.export-actions .el-icon, .artifact-actions .el-icon { margin-right: 6px; }
-.export-readiness { display: flex; align-items: flex-start; gap: 7px; margin-top: 18px; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.6; }
-.export-readiness .el-icon { flex-shrink: 0; margin-top: 3px; }
-.export-readiness.is-ready { color: var(--el-text-color-regular); }
-.export-readiness.is-ready .el-icon { color: var(--el-color-success); }
-.export-version-hint { margin: 6px 0 0 21px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.export-history-heading { display: flex; align-items: center; gap: 8px; margin: 26px 0 12px; }
-.export-history-heading h4 { margin: 0; font-size: 14px; font-weight: 600; }
-.export-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 7px; background: var(--el-fill-color); color: var(--el-text-color-secondary); font-size: 12px; }
-.export-history { display: grid; gap: 12px; }
-.artifact-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 16px; border: 1px solid var(--el-border-color-lighter); border-radius: 14px; background: var(--el-bg-color); }
-.artifact-icon { width: 40px; height: 44px; border-radius: 10px; background: var(--el-fill-color-light); }
-.artifact-info { min-width: 0; }
-.artifact-name, .publication-pack-name { font-size: 14px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; }
-.artifact-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 7px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
-.artifact-format { padding: 0 5px; border: 1px solid var(--el-border-color-lighter); border-radius: 4px; font-size: 10px; letter-spacing: .5px; }
-.artifact-status { margin-top: 1px; }
-.artifact-status.el-tag--success { color: var(--el-text-color-regular); }
-.artifact-actions { grid-column: 2 / -1; display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
-.artifact-actions .el-button + .el-button { margin-left: 0; }
-.export-empty { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 26px 18px; border: 1px dashed var(--el-border-color); border-radius: 14px; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
-@media (max-width: 600px) {
-  .export-create { padding: 16px; }
-  .export-heading { flex-wrap: wrap; gap: 12px; }
-  .export-icon { width: 38px; height: 38px; }
-  .export-heading-copy { flex-basis: calc(100% - 50px); }
-  .export-actions { width: 100%; padding-top: 4px; }
-  .export-actions .el-button { width: 100%; }
-  .artifact-row { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 14px; }
-  .artifact-icon { display: none; }
-  .artifact-actions { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .artifact-actions .el-button { flex: 1; min-width: 0; height: auto; white-space: normal; }
-  .artifact-actions .artifact-delete { grid-column: 1 / -1; justify-self: end; }
-}
+.pack-summary { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px var(--nk-s-4); }
+.pack-summary__count { font-variant-numeric: tabular-nums; }
+
+.pack-drawer { position: relative; }
+.pack-drawer__section { background: none; }
+.pack-drawer__section > :deep(.knowledge-row:first-child) { padding-top: 0; }
+.pack-drawer__material { width: 220px; }
+.pack-drawer__index { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--nk-s-4); margin-top: 8px; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); font-variant-numeric: tabular-nums; }
+.pack-drawer__warn { color: var(--nk-warn); }
+
+.pack-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px var(--nk-s-5); margin: 0; padding: var(--nk-s-5) 0; border-top: 1px solid var(--nk-line); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.pack-facts dt { color: var(--nk-ink-3); }
+.pack-facts dd { margin: 0; min-width: 0; color: var(--nk-ink); overflow-wrap: anywhere; }
+.pack-facts__mono { font-family: var(--nk-font-mono); letter-spacing: 0; }
+.pack-facts__link { color: var(--nk-primary-ink); letter-spacing: 0; }
+.pack-drawer__subscribed { margin: calc(var(--nk-s-3) * -1) 0 var(--nk-s-5); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.pack-drawer__remove { border-top: 1px solid var(--nk-line); }
+
+.pack-drawer__bar { display: flex; justify-content: flex-end; margin-bottom: var(--nk-s-2); }
+.pack-drawer__docs { min-height: 64px; }
+.pack-drawer__none { margin: 0; padding: var(--nk-s-5) 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.doc-rows { margin: 0; padding: 0; list-style: none; }
+.doc-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px var(--nk-s-4); padding: 12px 0; }
+.doc-row + .doc-row { border-top: 1px solid var(--nk-line); }
+.doc-row__main { flex: 1 1 200px; min-width: 0; }
+.doc-row__name { color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
+.doc-row__meta { margin-top: 3px; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.doc-row__actions { display: flex; align-items: center; gap: var(--nk-s-2); margin-inline-start: auto; }
+.doc-row__actions :deep(.el-button + .el-button), .doc-row__actions .el-button + .el-button { margin-left: 0; }
+
+.export-create { padding-bottom: var(--nk-s-5); border-bottom: 1px solid var(--nk-line); }
+.export-scope { margin: 0 0 var(--nk-s-4); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.export-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-3) var(--nk-s-5); }
+.export-actions .el-button { margin-inline-start: auto; }
+.export-readiness { flex: 1 1 220px; min-width: 0; }
+.export-readiness :deep(.state-dot) { white-space: normal; }
+.pack-drawer__title { display: flex; align-items: baseline; gap: 8px; margin: var(--nk-s-5) 0 0; color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
+.pack-drawer__title-count { color: var(--nk-ink-3); font: var(--nk-type-value); }
+.pack-drawer__exports :deep(.artifact-row) { padding-inline: 0; }
+
+.history { display: flex; flex-direction: column; gap: var(--nk-s-4); }
+.history__check { height: auto; white-space: normal; }
+.history__rows { min-height: 64px; }
+.history__version { display: flex; align-items: center; gap: var(--nk-s-4); color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 </style>

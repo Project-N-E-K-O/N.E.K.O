@@ -1,5 +1,6 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<!-- data-nk-scrollbar="float"：自带滚动条从第一帧起就藏掉（规则在核心样式里），不占版面宽度；画细圆头的脚本挂载以后才加载（main.ts） -->
+<html lang="zh-CN" data-nk-scrollbar="float">
   <head>
     <meta charset="UTF-8">
     <link rel="icon" href="favicon.ico">
@@ -7,8 +8,9 @@
     <title>N.E.K.O 喵能力</title>
     <script>
       (() => {
-        // Keep this pre-bundle subset aligned with useDarkMode.ts so the static shell
-        // matches the Vue application theme before main.ts is downloaded and evaluated.
+        // Keep this pre-bundle subset aligned with static/theme-manager.js and
+        // src/composables/useDarkMode.ts so the static shell matches 晴窗 / 星辉
+        // (and any registered dark palette such as blackgold) before main.ts loads.
         let savedTheme = null
         try {
           savedTheme = window.localStorage.getItem('neko-dark-mode')
@@ -22,15 +24,42 @@
         }
 
         const dark = savedTheme === null ? prefersDark : savedTheme === 'true'
-        document.documentElement.classList.toggle('dark', dark)
+        const html = document.documentElement
+        html.classList.toggle('dark', dark)
         if (dark) {
-          document.documentElement.setAttribute('data-theme', 'dark')
+          html.setAttribute('data-theme', 'dark')
         } else {
-          document.documentElement.removeAttribute('data-theme')
+          html.removeAttribute('data-theme')
         }
+
+        const paletteKey = dark ? 'neko-palette-dark' : 'neko-palette-light'
+        const allowed = dark ? ['xinghui', 'blackgold'] : ['qingchuang']
+        let palette = allowed[0]
+        try {
+          const savedPalette = window.localStorage.getItem(paletteKey)
+          if (savedPalette && allowed.includes(savedPalette)) {
+            palette = savedPalette
+          }
+        } catch (_) {}
+        html.setAttribute('data-nk-palette', palette)
       })()
     </script>
     <style>
+      :root {
+        --boot-bg: #ffffff;
+        --boot-ink: #223751;
+      }
+
+      [data-theme="dark"] {
+        --boot-bg: #17163b;
+        --boot-ink: #eeeafa;
+      }
+
+      [data-theme="dark"][data-nk-palette="blackgold"] {
+        --boot-bg: #131211;
+        --boot-ink: #f3eee4;
+      }
+
       #plugin-manager-boot-shell {
         position: fixed;
         inset: 0;
@@ -38,21 +67,16 @@
         display: grid;
         place-items: center;
         box-sizing: border-box;
-        background: #ffffff;
-        color: #2c3e50;
+        background: var(--boot-bg);
+        color: var(--boot-ink);
         pointer-events: none;
       }
 
-      html.dark #plugin-manager-boot-shell {
-        background: #181818;
-        color: #f8f8f8;
-      }
-
       #plugin-manager-boot-shell .boot-shell__label {
-        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        font-size: 15px;
-        font-weight: 600;
-        letter-spacing: 0.04em;
+        font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+        font-size: 17px;
+        font-weight: 500;
+        letter-spacing: 0.2em;
       }
     </style>
   </head>

@@ -5,7 +5,9 @@
     @click="$emit('click')"
     @contextmenu.prevent="$emit('contextmenu', $event)"
   >
-    <div class="plugin-card__surface" data-reflow="surface" aria-hidden="true" />
+    <div class="plugin-card__surface" data-reflow="surface" aria-hidden="true">
+      <PluginCardMotif :plugin-id="plugin.id" />
+    </div>
     <div class="plugin-card__content" data-reflow="content">
       <header class="plugin-card-header">
         <div class="plugin-heading">
@@ -25,15 +27,12 @@
         </div>
         <div class="plugin-statuses">
           <StatusIndicator :status="plugin.status || 'stopped'" />
-          <PluginAutoStartBadge v-if="plugin.autoStart === true" />
-          <el-tag
+          <span
             v-if="isPartlyUnconfirmed(plugin.consent)"
-            size="small"
-            type="info"
-            effect="plain"
+            class="plugin-partial-note"
             :title="t('pluginConsent.findings.partialTagHint')"
             data-testid="plugin-blind-spots"
-          >{{ t('pluginConsent.findings.partialTag') }}</el-tag>
+          >{{ t('pluginConsent.findings.partialTag') }}</span>
         </div>
       </header>
 
@@ -53,15 +52,18 @@
 
       <footer class="plugin-card-footer" data-reflow="bottom">
         <div class="plugin-card-footer__main">
-          <el-tag size="small" type="info" class="plugin-version-tag" :title="`v${plugin.version}`">
+          <span class="plugin-version-tag" :title="`v${plugin.version}`">
             <span class="plugin-version-tag__label">v{{ plugin.version }}</span>
-          </el-tag>
+          </span>
+          <span v-if="hasVisibleSource" class="plugin-meta-sep" aria-hidden="true">·</span>
           <SourceTag
             :source="plugin.install_source?.source"
             :registry-source="plugin.source"
             :has-update="hasUpdate"
             compact
           />
+          <span v-if="plugin.autoStart === true" class="plugin-meta-sep" aria-hidden="true">·</span>
+          <PluginAutoStartBadge v-if="plugin.autoStart === true" />
         </div>
         <el-button
           v-if="availableUiAction"
@@ -72,7 +74,10 @@
           type="primary"
           plain
           @click.stop="$emit('open-ui', availableUiAction)"
-        >{{ t('plugins.ui.open') }}</el-button>
+        >
+          <span>{{ t('plugins.ui.open') }}</span>
+          <ArrowRight class="plugin-ui-action__arrow" aria-hidden="true" />
+        </el-button>
       </footer>
     </div>
   </article>
@@ -81,8 +86,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ArrowRight } from '@element-plus/icons-vue'
 import StatusIndicator from '@/components/common/StatusIndicator.vue'
 import PluginAutoStartBadge from './PluginAutoStartBadge.vue'
+import PluginCardMotif from './PluginCardMotif.vue'
 import PluginMetricsInline from '@/components/plugin/PluginMetricsInline.vue'
 import SourceTag from '@/components/plugin/SourceTag.vue'
 import SourceDetailRow from '@/components/plugin/SourceDetailRow.vue'
@@ -144,6 +151,11 @@ const latestVersion = computed<string | null>(() => {
   return marketVersions.latest(detail.plugin_market_id, detail.channel)
 })
 
+const hasVisibleSource = computed<boolean>(() => {
+  const source = props.plugin.source === 'project' ? 'project' : props.plugin.install_source?.source
+  return Boolean(source && source !== 'unknown')
+})
+
 const hasUpdate = computed<boolean>(() => {
   const src = props.plugin.install_source
   if (!src || src.source !== 'market') return false
@@ -158,14 +170,13 @@ const hasUpdate = computed<boolean>(() => {
  * or scaling the text (see motion/grid.ts). */
 .plugin-card {
   --plugin-card-control-height: 22px;
-  --plugin-card-radius: var(--plugin-entry-radius, var(--radius-card));
+  --plugin-card-radius: var(--plugin-entry-radius, var(--nk-r-card));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   gap: 0;
   min-width: 0;
   cursor: pointer;
-  transition: transform var(--motion-duration-normal) var(--motion-ease-standard);
 }
 
 .plugin-card__surface,
@@ -174,18 +185,21 @@ const hasUpdate = computed<boolean>(() => {
   min-width: 0;
   border: 1px solid transparent;
   border-radius: var(--plugin-card-radius);
-  background: var(--surface-card) padding-box;
-  transition: background-color var(--motion-duration-normal) var(--motion-ease-standard);
+  background: var(--nk-card) padding-box;
+  transition: background-color var(--nk-t-base) var(--nk-ease);
 }
 
 .plugin-card__surface {
-  border-color: var(--surface-border);
-  box-shadow: var(--surface-shadow);
+  position: relative;
+  overflow: hidden;
+  border-color: var(--nk-card-edge);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
   transform-origin: 0 0;
   transition:
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-normal) var(--motion-ease-standard),
-    border-color var(--motion-duration-normal) var(--motion-ease-standard);
+    background-color var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease);
 }
 
 /* Positioned so it stays above the surface while the surface is transformed. */
@@ -209,19 +223,25 @@ const hasUpdate = computed<boolean>(() => {
   }
 }
 
-.plugin-card:hover {
-  transform: translateY(-2px);
+.plugin-card:hover .plugin-card__surface {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
-.plugin-card:hover .plugin-card__surface {
-  border-color: color-mix(in srgb, var(--el-color-primary) 36%, var(--surface-border));
-  box-shadow: var(--surface-shadow-hover);
+.plugin-card:hover .plugin-card__surface :deep(.plugin-card-motif),
+.plugin-card--selected .plugin-card__surface :deep(.plugin-card-motif) {
+  opacity: var(--motif-hover-opacity);
+}
+
+.plugin-card:hover .plugin-card__surface :deep(.plugin-card-motif) {
+  transform: scale(1.03);
 }
 
 .plugin-card--selected .plugin-card__surface,
 .plugin-card--selected:hover .plugin-card__surface {
-  border-color: var(--el-color-primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--el-color-primary) 14%, transparent);
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow);
 }
 
 .plugin-card-header {
@@ -229,23 +249,22 @@ const hasUpdate = computed<boolean>(() => {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  padding: 16px 16px 0;
+  padding: var(--nk-s-4) var(--nk-s-4) 0;
 }
 
 .plugin-heading {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: var(--nk-s-1);
   min-width: 0;
 }
 
 .plugin-name {
   margin: 0;
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-  line-height: 1.35;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
   overflow-wrap: anywhere;
 }
 
@@ -254,10 +273,11 @@ const hasUpdate = computed<boolean>(() => {
   max-width: 100%;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--nk-r-mark);
   background: transparent;
   color: inherit;
   font: inherit;
+  letter-spacing: inherit;
   line-height: inherit;
   text-align: left;
   overflow-wrap: inherit;
@@ -266,12 +286,12 @@ const hasUpdate = computed<boolean>(() => {
 
 .plugin-name__button:focus-visible,
 .plugin-ui-action:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 3px;
 }
 
 .plugin-card:focus-within .plugin-card__surface {
-  border-color: color-mix(in srgb, var(--el-color-primary) 36%, var(--surface-border));
+  border-color: var(--nk-primary);
 }
 
 .plugin-statuses {
@@ -289,24 +309,33 @@ const hasUpdate = computed<boolean>(() => {
   overflow-wrap: anywhere;
 }
 
-.plugin-identity {
-  color: var(--el-text-color-secondary);
-  font-size: 0.75rem;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
+.plugin-partial-note {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.plugin-partial-note::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--nk-ink-3);
 }
 
 .plugin-identity {
   max-width: 100%;
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
-  font-size: 0.6875rem;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .plugin-card-body {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 12px 16px 0;
+  padding: var(--nk-s-3) var(--nk-s-4) 0;
 }
 
 .plugin-card-body :deep(.metrics-cell),
@@ -329,9 +358,9 @@ const hasUpdate = computed<boolean>(() => {
 
 .plugin-description {
   margin: 0;
-  color: var(--el-text-color-regular);
-  font-size: 0.875rem;
-  line-height: 1.5;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -347,20 +376,28 @@ const hasUpdate = computed<boolean>(() => {
   flex-wrap: wrap;
   align-items: center;
   align-self: end;
-  gap: 8px;
-  padding: 12px 16px 16px;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-4);
   min-width: 0;
-  font-size: 0.75rem;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 .plugin-card-footer__main {
   display: flex;
   align-items: center;
-  gap: 4px 8px;
+  gap: 2px 6px;
   flex-wrap: wrap;
   min-width: 0;
   max-width: 100%;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.plugin-meta-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
 }
 
 .plugin-ui-action {
@@ -369,47 +406,126 @@ const hasUpdate = computed<boolean>(() => {
   height: auto;
   min-height: var(--plugin-card-control-height);
   padding: 2px 10px;
-  font-size: 0.75rem;
+  font-size: var(--nk-fs-xs);
   line-height: 1.4;
   white-space: normal;
   overflow-wrap: anywhere;
   transition:
-    color var(--motion-duration-normal) var(--motion-ease-standard),
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    border-color var(--motion-duration-normal) var(--motion-ease-standard);
+    color var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease);
 }
 
 .plugin-ui-action :deep(> span) {
   min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 
-.plugin-version-tag,
-.plugin-card-footer :deep(.source-tag),
-.plugin-statuses :deep(.status-tag) {
+.plugin-ui-action__arrow {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+/* 去胶囊化纯排版元信息条：版本号、来源、自动启动与有新版本共用 22px 行高，零边框零药丸底色。 */
+.plugin-version-tag {
+  display: inline-flex;
+  align-items: center;
   max-width: 100%;
-  height: auto;
   min-height: var(--plugin-card-control-height);
-  padding-block: 1px;
-  font-size: 0.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  font-weight: 400;
+  letter-spacing: 0;
   line-height: 1.4;
   white-space: normal;
 }
 
-.plugin-version-tag,
-.plugin-version-tag :deep(.el-tag__content),
 .plugin-version-tag__label {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
+.plugin-card-footer :deep(.source-tag-group) {
+  gap: 2px 6px;
+}
+
+.plugin-card-footer :deep(.source-tag) {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--plugin-card-control-height);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.4;
+  white-space: normal;
+  overflow: visible;
+}
+
+.plugin-card-footer :deep(.source-tag--channel .source-tag__icon) {
+  display: none;
+}
+
+.plugin-card-footer :deep(.source-tag--update) {
+  color: var(--nk-primary-ink);
+  font-weight: 500;
+}
+
+.plugin-card-footer :deep(.source-tag--update::before) {
+  content: "·";
+  margin-right: 6px;
+  color: var(--nk-ink-3);
+  font-weight: 400;
+}
+
+.plugin-card-footer :deep(.source-tag--update .source-tag__icon) {
+  margin-right: 2px;
+  font-size: 12px;
+}
+
+.plugin-card-footer :deep(.plugin-start-mode) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  min-height: var(--plugin-card-control-height);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.4;
+}
+
+.plugin-card-footer :deep(.plugin-start-mode__icon) {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .plugin-card,
   .plugin-card__surface,
+  .plugin-card__content,
   .plugin-ui-action {
     transition: none;
   }
 
-  .plugin-card:hover {
+  .plugin-card:hover .plugin-card__surface :deep(.plugin-card-motif) {
     transform: none;
   }
 }

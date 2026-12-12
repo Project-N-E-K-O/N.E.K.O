@@ -84,7 +84,7 @@ from typing import Any, Literal
 
 from nekopower.dsh import profile
 from nekopower.dsh.acp import AcpClosed, AcpConnection, AcpError
-from nekopower.dsh.endpoint import LocalEndpoint
+from nekopower.dsh.endpoint import LocalEndpoint, PluginCommand
 from nekopower.dsh.forward import ModelForwarder, unsupported_reason
 from nekopower.dsh.host_tools import HostTools
 from nekopower.dsh.profile import SESSION_FILE, DshLaunch, DshUnavailable, Shape
@@ -123,8 +123,14 @@ class _Process:
     # What this process sends as the key of its model requests.
     token: str
     free_slots: list[int]
+    # What it was started with, which it keeps whatever is changed since (``profile.plugin_state``).
+    plugins: tuple[profile.PluginState, ...] = ()
+    registry: Path | None = None
+    # dsh presents tools as it was made to: the groups for the devices are served from the first turn on.
     native_device_schemas: bool = False
-    stock_execution: bool = False
+    # Nothing runs in it but dsh's own and plugins the user confirmed: the host may let it do more than
+    # work on the files of a session's directory (``profile.has_only_confirmed_plugins``).
+    vouched_for: bool = False
     guard_ready: asyncio.Event = field(default_factory=asyncio.Event)
     sessions: dict[str, "_Session"] = field(default_factory=dict)
     # dsh session id -> session.
@@ -343,6 +349,7 @@ class DshRuntime:
         idle_exit_seconds: float | None = None,
         environment: Mapping[str, str] | None = None,
         model_transport: Any = None,
+        plugin_command: PluginCommand | None = None,
     ) -> None:
         from config.prompts.prompts_nekopower_dsh import HOST_TOOL_PREFIX
 
@@ -359,7 +366,10 @@ class DshRuntime:
             on_local_reply=self._on_local_reply,
             on_window=self._on_window,
         )
-        self._endpoint = LocalEndpoint(forwarder=self._forwarder, tools=self._tools, device_view=self._device_view, retained_output=self._retained_output)
+        self._endpoint = LocalEndpoint(
+            forwarder=self._forwarder, tools=self._tools, device_view=self._device_view,
+            retained_output=self._retained_output, plugin_command=plugin_command,
+        )
         self._sessions: dict[str, _Session] = {}
         self._processes: dict[Shape, _Process] = {}
         self._process_lock = asyncio.Lock()
@@ -392,6 +402,11 @@ class DshRuntime:
     def process_ids(self) -> list[int]:
         """Process ids of the dsh processes running right now."""
         return [pid for pid in (process.connection.pid for process in self._processes.values()) if pid is not None]
+
+    @property
+    def running_plugins(self) -> list[tuple[profile.PluginState, ...]]:
+        """The plugins each dsh process that takes sessions was started with."""
+        return [process.plugins for process in self._processes.values() if not process.retiring]
 
     @property
     def endpoint(self) -> LocalEndpoint:
@@ -494,6 +509,7 @@ class DshRuntime:
                 details=payload.get("details"),
                 delivery=payload.get("delivery"),
                 artifacts=payload.get("artifacts"),
+                create_pr=payload.get("create_pr") is True,
             ),
         )
 
@@ -579,10 +595,22 @@ class DshRuntime:
         async with self._process_lock:
             process = self._processes.get(shape)
             if process is not None and process.connection.alive and not process.retiring:
-                return process
+                changed = not process.sessions and await self._has_other_plugins(process)
+                # Looked at again: meanwhile it may have been ended for being idle.
+                if process.connection.alive and not process.retiring:
+                    if process.sessions or not changed:
+                        return process
+                    # Nobody is in it and the plugins were changed since it was
+                    # started: the next session gets one that has them as they are now.
+                    await self._retire(process)
             process = await self._start_process(shape)
             self._processes[shape] = process
             return process
+
+    @staticmethod
+    async def _has_other_plugins(process: _Process) -> bool:
+        """Whether a dsh started now would be given other plugins than this process was."""
+        return process.plugins != await asyncio.to_thread(profile.plugin_state, process.home, process.registry)
 
     async def _start_process(self, shape: Shape) -> _Process:
         from config.nekopower_settings import (
@@ -597,14 +625,21 @@ class DshRuntime:
         await self._endpoint.start()
         model_url = self._endpoint.model_url
 
-        def prepare() -> tuple[Path, Path]:
+        def prepare() -> tuple[Path, Path, tuple[profile.PluginState, ...], bool]:
             patch = profile.build_patch(
                 shape=shape, endpoint=model_url, slots=DSH_SESSION_SLOTS, home=launch.home,
                 managed_execution="native_execution_action" in self._host.capabilities,
             )
-            return profile.write_profile(launch.home, patch, tag=_shape_tag(shape)), profile.start_directory(launch.home)
+            return (
+                profile.write_profile(launch.home, patch, tag=_shape_tag(shape)),
+                profile.start_directory(launch.home),
+                profile.plugin_state(launch.home, launch.registry),
+                # dsh makes its profile when it has none: there is nothing in it yet.
+                not profile.profile_dir(launch.home).exists()
+                or profile.has_only_confirmed_plugins(launch.home, launch.registry),
+            )
 
-        patch_path, start_directory = await asyncio.to_thread(prepare)
+        patch_path, start_directory, plugins, vouched_for = await asyncio.to_thread(prepare)
         holder: list[_Process] = []
         connection = AcpConnection(
             on_notification=lambda method, params: self._on_notification(holder[0], method, params),
@@ -619,10 +654,14 @@ class DshRuntime:
             home=launch.home,
             token=self._endpoint.issue_process_token(),
             free_slots=list(range(DSH_SESSION_SLOTS)),
+            plugins=plugins,
+            registry=launch.registry,
         )
         holder.append(process)
         base = self._environment if self._environment is not None else os.environ
-        environment = profile.child_environment(base, home=launch.home, token=process.token, path=launch.path)
+        environment = profile.child_environment(
+            base, home=launch.home, token=process.token, path=launch.path, extra=self._endpoint.plugin_variables(process.token)
+        )
         try:
             await connection.open(
                 profile.launch_arguments(launch.executable, patch_path, launch.leading),
@@ -659,8 +698,17 @@ class DshRuntime:
             from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
 
             if FIRST_TURN_DEVICE_TOOLS or {"native_execution_action", "decide_permission"}.intersection(self._host.capabilities):
-                process.stock_execution = await asyncio.to_thread(profile.uses_stock_tool_presentation, launch.home)
-                process.native_device_schemas = process.native_device_schemas and FIRST_TURN_DEVICE_TOOLS and process.stock_execution
+                # What was there before it started and what is there now: a
+                # change in between tells nothing of what it has loaded.
+                process.vouched_for = vouched_for and await asyncio.to_thread(
+                    profile.has_only_confirmed_plugins, launch.home, launch.registry
+                )
+                # Stricter: a plugin the user confirmed may present tools its own way all the same.
+                process.native_device_schemas = (
+                    process.native_device_schemas
+                    and FIRST_TURN_DEVICE_TOOLS
+                    and await asyncio.to_thread(profile.uses_stock_tool_presentation, launch.home)
+                )
             else:
                 process.native_device_schemas = False
         except BaseException as exc:
@@ -1080,7 +1128,7 @@ class DshRuntime:
             readable = (profile.session_spill_dir(process.home, session.dsh_id),) if process is not None else ()
             request = classify(name, given, Path(session.spec.workdir), readable=readable)
             payload = {**request.to_json(), "default": default_permission_decision(request)}
-            if process is not None and process.stock_execution:
+            if process is not None and process.vouched_for:
                 payload["private_route"] = True
         elif name.startswith(HOST_TOOL_PREFIX):
             # One of the host's own tools the guard asks about
@@ -1133,7 +1181,7 @@ class DshRuntime:
             reply = await self._host.call(session.id, "native_execution_action", {
                 **{key: value for key, value in payload.items() if key != "arguments"}, "phase": "begin",
                 "scope_ref": await asyncio.to_thread(resource_ref, classified, given),
-                "private_route": bool(process and process.stock_execution),
+                "private_route": bool(process and process.vouched_for),
                 **({"origins": origins} if origins else {}),
             })
             receipt = reply.get("receipt")

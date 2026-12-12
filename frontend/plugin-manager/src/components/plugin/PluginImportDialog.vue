@@ -47,7 +47,7 @@
       <p class="plugin-import-dialog__limit">{{ t('plugins.importFileLimit') }}</p>
 
       <template #footer>
-        <el-button :disabled="importing" @click="dialogVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button text :disabled="importing" @click="dialogVisible = false">{{ t('common.cancel') }}</el-button>
         <el-button :disabled="importing" @click="triggerImportFile">{{ t('plugins.importChooseFile') }}</el-button>
         <el-button type="primary" :disabled="!selectedImportFile" :loading="importing" @click="importSelectedPluginPackage">
           {{ importing ? t('plugins.importing') : t('plugins.import') }}
@@ -176,59 +176,62 @@ async function importSelectedPluginPackage() {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 24px;
-  border: 1.5px dashed color-mix(in srgb, var(--el-color-primary) 46%, var(--el-border-color));
-  border-radius: var(--radius-panel);
-  background: color-mix(in srgb, var(--el-color-primary) 4%, var(--el-bg-color));
-  color: var(--el-text-color-secondary);
+  padding: var(--nk-s-6);
+  border: var(--nk-stroke) dashed var(--nk-edge);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
   cursor: pointer;
   text-align: center;
   transition:
-    border-color var(--motion-duration-fast) var(--motion-ease-standard),
-    background-color var(--motion-duration-fast) var(--motion-ease-standard),
-    transform var(--motion-duration-fast) var(--motion-ease-standard);
+    border-color var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease);
 }
 
 .plugin-import-dropzone:hover,
 .plugin-import-dropzone--active {
-  border-color: var(--el-color-primary);
-  background: color-mix(in srgb, var(--el-color-primary) 10%, var(--el-bg-color));
-  transform: translateY(-1px);
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+  box-shadow: var(--nk-hover-ring);
 }
 
 .plugin-import-dropzone--selected {
   border-style: solid;
-  border-color: color-mix(in srgb, var(--el-color-success) 62%, var(--el-border-color));
-  background: color-mix(in srgb, var(--el-color-success) 7%, var(--el-bg-color));
+  border-color: var(--nk-ok);
+  background: var(--nk-card);
+  box-shadow: 0 0 0 3px var(--nk-ok-soft);
 }
 
 .plugin-import-dropzone--disabled {
   cursor: not-allowed;
   opacity: 0.65;
   pointer-events: none;
-  transform: none;
 }
 
 .plugin-import-dropzone strong {
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
+  font-weight: 500;
 }
 
 .plugin-import-dropzone__icon {
-  font-size: 34px;
-  color: var(--el-color-primary);
+  font-size: var(--nk-fs-2xl);
+  color: var(--nk-primary-ink);
 }
 
 .plugin-import-dropzone__filename {
   max-width: 100%;
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .plugin-import-dialog__limit {
-  margin: 12px 2px 0;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  margin: var(--nk-s-3) 2px 0;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   text-align: center;
 }
 

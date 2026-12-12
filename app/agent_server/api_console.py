@@ -56,7 +56,7 @@ _SIZE_BUDGET_SECONDS = 1.5
 # MCP servers is not among them: it is shown with the servers (``/mcp``).
 _SHOWN_CATEGORIES: tuple[str, ...] = (
     "workdir_files", "outside_read", "outside_write", "run_command",
-    "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session",
+    "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "github_pr", "other", "open_session",
     # Another member for work that waits for a busy one: set here as well, or what was
     # allowed for good from its question could not be taken back.
     "open_beside",
@@ -69,6 +69,8 @@ _BESIDE_CHOICES: tuple[str, ...] = ("ask", "open", "queue")
 _UNSET = object()
 # No setting of a page is a number beyond this; the largest number a row of the ledger is counted by.
 _NUMBER_MAX = 10**15
+# Why dsh's plugins cannot be changed right now, rather than as asked.
+_PLUGIN_CONFLICTS = frozenset({"dsh_plugin_busy", "dsh_plugin_locked", "dsh_plugin_profile", "dsh_not_installed"})
 _ROW_MAX = 2**63 - 1
 # The longest text a page may send for one field (rules, an entry): what
 # is kept is a file a person wrote, not a store of documents.
@@ -267,7 +269,8 @@ def build_console_router(
         return {
             "success": True,
             "dsh": {**status, "last_error": error, "last_error_code": _error_code(error)},
-            "plugins": await host.dsh_plugins(),
+            # ``plugins``, and what else there is to show of them (``nekopower.dsh.plugins.DshPlugins.overview``).
+            **await host.dsh_plugins(),
         }
 
     @router.get("/runtime")
@@ -318,6 +321,58 @@ def build_console_router(
             raise _refuse(409, _error_code(str(exc)) or "dsh_install") from None
         install["error"] = None
         return await runtime_view(host)
+
+    # A change of dsh's plugins takes as long as fetching them does: each
+    # route starts it and answers with where things stand, and
+    # ``plugin_operation`` of ``GET /console/runtime`` says how it goes.
+
+    async def change_plugins(action: str, package: Any = "", *, confirmed: bool = False) -> dict[str, Any]:
+        from nekopower.dsh.profile import DshPluginError
+
+        host = await get_host()
+        try:
+            await host.dsh.plugin_manager.start(action, package if isinstance(package, str) else "", confirmed=confirmed)
+        except DshPluginError as exc:
+            status = 409 if exc.code in _PLUGIN_CONFLICTS else 400
+            raise _refuse(status, exc.code, message=str(exc)) from None
+        return await runtime_view(host)
+
+    @router.post("/runtime/dsh/plugins/install")
+    async def install_dsh_plugin(payload: dict[str, Any]) -> dict[str, Any]:
+        """Add a plugin to dsh and switch it on: ``package`` is a package of the npm registry or a directory here.
+
+        ``confirmed`` has to be ``true``: the user was told that a plugin
+        runs inside dsh with all its rights and no sandbox, and agreed.
+        """
+        return await change_plugins("install", payload.get("package"), confirmed=payload.get("confirmed") is True)
+
+    @router.post("/runtime/dsh/plugins/remove")
+    async def remove_dsh_plugin(payload: dict[str, Any]) -> dict[str, Any]:
+        """Remove the plugin ``name`` from dsh."""
+        return await change_plugins("remove", payload.get("name"))
+
+    @router.post("/runtime/dsh/plugins/enable")
+    async def enable_dsh_plugin(payload: dict[str, Any]) -> dict[str, Any]:
+        """Switch the plugin ``name`` on; one the user has not confirmed yet needs ``confirmed``, as for an install."""
+        return await change_plugins("enable", payload.get("name"), confirmed=payload.get("confirmed") is True)
+
+    @router.post("/runtime/dsh/plugins/disable")
+    async def disable_dsh_plugin(payload: dict[str, Any]) -> dict[str, Any]:
+        """Switch the plugin ``name`` off; it stays installed."""
+        return await change_plugins("disable", payload.get("name"))
+
+    @router.post("/runtime/dsh/plugins/cancel")
+    async def cancel_dsh_plugin() -> dict[str, Any]:
+        """Stop the change of the plugins that is under way; what it had done is undone."""
+        host = await get_host()
+        if not host.dsh.plugin_manager.cancel():
+            raise _refuse(409, "dsh_plugin_not_stoppable")
+        return await runtime_view(host)
+
+    @router.post("/runtime/dsh/restart")
+    async def restart_dsh() -> dict[str, Any]:
+        """End dsh now, so that the next commission has its plugins as they are; stops what is at work in it."""
+        return await change_plugins("restart")
 
     # -- permissions ------------------------------------------------------
 
@@ -514,6 +569,12 @@ def build_console_router(
         host = await get_host()
         return {"success": True, **(await host.storage_overview())}
 
+    @router.get("/storage/space")
+    async def get_disk_space() -> dict[str, Any]:
+        """Return how the disks NekoPower works on stand: the worst level, and those that are low."""
+        host = await get_host()
+        return {"success": True, **(await host.disk_overview())}
+
     @router.post("/storage/settings")
     async def set_storage_settings(payload: dict[str, Any]) -> dict[str, Any]:
         """Update automatic cleanup switches and retention days for working folders and worktrees."""
@@ -681,6 +742,29 @@ def build_console_router(
         host = await get_host()
         projects = await space_call(host.space.list_projects())
         return {"success": True, "projects": [project.to_json() for project in projects]}
+
+    @router.post("/space/projects/pr-delivery")
+    async def set_project_pr_delivery(payload: dict[str, Any]) -> dict[str, Any]:
+        """Set the delivery target of new worktrees for one project."""
+        from nekopower.host.space import ProjectPRDelivery
+
+        project, _ = scope(payload.get("project"))
+        if project is None or "delivery" not in payload:
+            raise _refuse(400, "bad_pr_delivery")
+        try:
+            delivery = ProjectPRDelivery.parse(payload["delivery"])
+        except ValueError as exc:
+            raise _refuse(400, str(exc)) from None
+        host = await get_host()
+        try:
+            changed = await host.space.set_project_pr_delivery(project, delivery)
+        except ValueError as exc:
+            raise _refuse(400, "pr_delivery_needs_workdir" if str(exc) == "pr_delivery_needs_workdir" else "bad_name") from None
+        except OSError:
+            raise _refuse(409, "space_refused") from None
+        if changed is None:
+            raise _refuse(404, "no_project")
+        return {"success": True, "project": changed.to_json()}
 
     @router.get("/space/stray-topics")
     async def list_stray_topics() -> dict[str, Any]:
@@ -1558,7 +1642,13 @@ def build_console_router(
         # can be discarded); ``not_opened``: it is there and git could not open it just now (try
         # again in a while); ``moved``: one the user sees to was made from where the project worked
         # before (it moved, or was put away), and is not merged there.
-        return _refuse(409, code if code in ("at_work", "busy", "gone", "not_opened", "moved") else "worktree_refused")
+        return _refuse(
+            409, code if code in (
+                "at_work", "busy", "gone", "not_opened", "moved",
+                "pr_confirmation_required", "pr_update_confirmation_required", "pr_repair_unavailable",
+                "pr_update_closed", "pr_update_merged", "pr_review_feedback_unavailable",
+            ) else "worktree_refused",
+        )
 
     @router.get("/worktrees")
     async def list_worktrees(project: str | None = None) -> dict[str, Any]:
@@ -1590,6 +1680,10 @@ def build_console_router(
                 ):
                     raise _refuse(400, "bad_landing")
                 landing = BranchCommit(branch=branch, message=message, remote=remote, base_branch=base_branch)
+            elif strategy == "update_pr":
+                from nekopower.host.worktrees import UpdatePullRequest
+
+                landing = UpdatePullRequest()
             elif strategy == "pr":
                 from nekopower.host.worktrees import PullRequest
 
@@ -1628,6 +1722,31 @@ def build_console_router(
         except (LookupError, ValueError) as exc:
             raise tree_refused(exc) from None
         return {"success": True, **landed}
+
+    @router.post("/worktrees/{tree_id}/auto-repair-pr")
+    async def set_worktree_pr_auto_repair(
+        tree_id: str, payload: dict[str, Any] | None = Body(default=None),
+    ) -> dict[str, Any]:
+        """Set whether GitHub can resume a familiar in this worktree."""
+        enabled = (payload or {}).get("enabled")
+        if not isinstance(enabled, bool):
+            raise _refuse(400, "bad_pr_auto_repair")
+        host = await get_host()
+        try:
+            await host.set_worktree_pr_auto_repair(tree_id, enabled)
+        except (LookupError, ValueError) as exc:
+            raise tree_refused(exc) from None
+        return {"success": True}
+
+    @router.post("/worktrees/{tree_id}/repair-pr")
+    async def repair_worktree_pr(tree_id: str) -> dict[str, Any]:
+        """Resume its existing task in the same worktree for failing checks or review feedback."""
+        host = await get_host()
+        try:
+            await host.repair_worktree_pr(tree_id)
+        except (LookupError, ValueError) as exc:
+            raise tree_refused(exc) from None
+        return {"success": True}
 
     @router.post("/worktrees/{tree_id}/resolve-conflict")
     async def resolve_worktree_conflict(
@@ -1876,6 +1995,27 @@ def build_console_router(
         if found is None:
             raise _refuse(404, "no_familiar")
         return {"success": True, **found}
+
+    @router.get("/familiars/{session_id}/team-tasks")
+    async def get_team_tasks(session_id: str, known_revision: str | None = None) -> dict[str, Any]:
+        """Return the task list a project's leader shares with its team, as it stands now; see ``NekoPowerHost.team_tasks``.
+
+        Read from the leader's ``tasks.json``; no task agent is asked. A
+        list that is not there or cannot be read comes back empty. With
+        ``known_revision``, ``{"revision", "unchanged": True}`` while the list
+        is as that revision had it.
+        """
+        host = await get_host()
+        found = await host.team_tasks(session_id, known_revision or None)
+        if found is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **found}
+
+    @router.get("/familiars/{session_id}/pull-request")
+    async def get_familiar_pull_request(session_id: str) -> dict[str, Any]:
+        """Read the status of the last GitHub pull request delivered by this familiar."""
+        host = await get_host()
+        return {"success": True, "pull_request": await host.latest_worktree_pull_request(session_id)}
 
     @router.get("/familiars/{session_id}/usage")
     async def get_session_usage(session_id: str) -> dict[str, Any]:

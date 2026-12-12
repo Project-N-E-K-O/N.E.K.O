@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from pathlib import Path
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -16,8 +17,11 @@ from typing import Any, Awaitable, Callable, ClassVar, Dict, Optional, TypeVar
 from plugin._types.entry_metadata import MAX_SCHEMA_DEPTH, entry_contract_fields, schema_depth_exceeds
 from plugin._types.exceptions import PluginExecutionError
 from plugin.core.call_registry import CallLink, current_delivery_link
+from plugin.core.child_settings import STARTUP_RESULT_REQ_ID
+from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.rpc import RpcPeer, RpcRemoteError
 from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
+from plugin.utils.long_path import is_symlink_or_junction
 from plugin.core.zmq_transport import (
     CH_COMM,
     CH_MSG,
@@ -40,7 +44,77 @@ from plugin.settings import (
 from plugin.utils.time_utils import now_iso
 
 _T = TypeVar("_T")
-STARTUP_RESULT_REQ_ID = "__plugin_startup__"
+
+
+def _has_symlink_or_junction_in_chain(target: Path, root: Path) -> bool:
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    if is_symlink_or_junction(current):
+        return True
+    for part in rel.parts:
+        current = current / part
+        if is_symlink_or_junction(current):
+            return True
+    return False
+
+
+def _resolve_contained_static_dir(
+    directory_obj: Any,
+    config_path_obj: Any,
+    plugin_id: str | None = None,
+) -> Path | None:
+    if not isinstance(directory_obj, str) or not directory_obj.strip():
+        return None
+    if not isinstance(config_path_obj, (str, Path)) or not str(config_path_obj).strip():
+        return None
+    try:
+        config_path = Path(config_path_obj)
+        if is_symlink_or_junction(config_path):
+            return None
+        resolved_config_path = config_path.resolve(strict=True)
+        if not resolved_config_path.is_file():
+            return None
+        raw_plugin_dir = config_path.parent
+        if is_symlink_or_junction(raw_plugin_dir):
+            return None
+        plugin_dir = raw_plugin_dir.resolve(strict=True)
+        if not plugin_dir.is_dir():
+            return None
+
+        allowed_roots: list[tuple[Path, Path]] = [(raw_plugin_dir, plugin_dir)]
+        if isinstance(plugin_id, str) and plugin_id.strip():
+            try:
+                raw_data_dir = resolve_plugin_layout(plugin_id.strip(), plugin_dir).data_dir
+            except ValueError:
+                raw_data_dir = None
+            if raw_data_dir is not None and not is_symlink_or_junction(raw_data_dir):
+                try:
+                    resolved_data_dir = raw_data_dir.resolve(strict=True)
+                    if resolved_data_dir.is_dir():
+                        allowed_roots.append((raw_data_dir, resolved_data_dir))
+                except (OSError, RuntimeError, ValueError):
+                    pass
+
+        raw_dir = Path(directory_obj)
+        if is_symlink_or_junction(raw_dir):
+            return None
+        resolved_dir = raw_dir.resolve(strict=True)
+        if not resolved_dir.is_dir():
+            return None
+        for raw_root, resolved_root in allowed_roots:
+            if not resolved_dir.is_relative_to(resolved_root):
+                continue
+            if _has_symlink_or_junction_in_chain(resolved_dir, resolved_root):
+                continue
+            if raw_dir.is_relative_to(raw_root) and _has_symlink_or_junction_in_chain(raw_dir, raw_root):
+                return None
+            return resolved_dir
+        return None
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 async def _cancel_and_wait(task: asyncio.Task[Any]) -> None:
@@ -95,6 +169,7 @@ class PluginCommunicationResourceManager:
     _shutdown_event: Optional[asyncio.Event] = None
     _owner_loop: Optional[asyncio.AbstractEventLoop] = None
     _startup_result: Optional[dict] = field(default=None, init=False, repr=False)
+    _startup_cancelled: bool = field(default=False, init=False, repr=False)
     _last_forward_log_key: Optional[tuple] = field(default=None, init=False, repr=False)
     _last_forward_log_time: float = field(default=0.0, init=False, repr=False)
     _last_forward_log_repeat_count: int = field(default=0, init=False, repr=False)
@@ -184,8 +259,25 @@ class PluginCommunicationResourceManager:
         await self._run_on_owner_loop(self._start_local())
 
     async def _prepare_startup_wait_local(self) -> None:
+        self._startup_cancelled = False
         self._startup_result = None
         self._startup_ready = asyncio.Event()
+
+    def reject_startup_results(self) -> None:
+        """Reject any subsequent late ``STARTUP_RESULT_REQ_ID`` frames (e.g. during abort/shutdown)."""
+        self._startup_cancelled = True
+        self._startup_result = None
+        ev = self._startup_ready
+        if ev is not None:
+            owner_loop = self._owner_loop
+            try:
+                cur_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                cur_loop = None
+            if owner_loop is not None and owner_loop is not cur_loop and owner_loop.is_running() and not owner_loop.is_closed():
+                owner_loop.call_soon_threadsafe(ev.set)
+            else:
+                ev.set()
 
     async def prepare_startup_wait(self) -> None:
         await self._run_on_owner_loop(self._prepare_startup_wait_local())
@@ -194,7 +286,8 @@ class PluginCommunicationResourceManager:
         if self._startup_result is None:
             if self._startup_ready is None:
                 self._startup_ready = asyncio.Event()
-            await asyncio.wait_for(self._startup_ready.wait(), timeout=timeout)
+            async with asyncio.timeout(timeout):
+                await self._startup_ready.wait()
         result, self._startup_result = self._startup_result, None
         self._startup_ready = None
         if not isinstance(result, dict):
@@ -468,6 +561,31 @@ class PluginCommunicationResourceManager:
             req_id, msg, timeout, f"custom event {event_type}.{event_id}",
             event_type=event_type, event_id=event_id, call_link=call_link,
         )
+
+    async def send_can_freeze_command(self, timeout: float = 5.0) -> Dict[str, Any]:
+        return await self._run_on_owner_loop(self._send_can_freeze_command_local(timeout))
+
+    async def _send_can_freeze_command_local(self, timeout: float = 5.0) -> Dict[str, Any]:
+        req_id = str(uuid.uuid4())
+        try:
+            result = await self._send_command_and_wait_local(
+                req_id,
+                {"type": "CAN_FREEZE", "req_id": req_id, "timeout": float(timeout)},
+                timeout,
+                "can_freeze",
+            )
+        except Exception as e:
+            return {"allow": False, "reason": str(e) or type(e).__name__, "wake_at": None}
+        if isinstance(result, dict):
+            if "allow" in result:
+                return result
+            nested = result.get("data")
+            if isinstance(nested, dict) and "allow" in nested:
+                return nested
+            return result
+        if isinstance(result, bool):
+            return {"allow": result, "reason": None, "wake_at": None}
+        return {"allow": False, "reason": "invalid can_freeze reply", "wake_at": None}
 
     async def send_freeze_command(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> Dict[str, Any]:
         return await self._run_on_owner_loop(self._send_freeze_command_local(timeout))
@@ -784,6 +902,8 @@ class PluginCommunicationResourceManager:
     def _dispatch_result(self, res: dict) -> None:
         req_id = res.get("req_id")
         if req_id == STARTUP_RESULT_REQ_ID:
+            if self._startup_cancelled or self._closed:
+                return
             self._startup_result = res
             if self._startup_ready is not None:
                 self._startup_ready.set()
@@ -961,14 +1081,30 @@ class PluginCommunicationResourceManager:
 
     # ── plugin-to-plugin comm routing ────────────────────────────
 
+    def _make_reply_sender(self) -> Callable[[dict], Any]:
+        """Return a connection-bound reply sender without exposing manager repr."""
+        from plugin.core.rpc import RpcClosedError
+
+        async def _send_reply(response: dict) -> None:
+            if self._closed:
+                raise RpcClosedError(
+                    f"Plugin {self.plugin_id} connection {self._connection_id} is closed"
+                )
+            await self.send_plugin_response(response)
+
+        return _send_reply
+
     async def _route_comm(self, msg: dict) -> None:
         """Forward a plugin-to-plugin request to the central comm queue."""
         try:
             from plugin.core.state import state
             from plugin.core.rpc import RpcClosedError, rpc_reply
             trusted_msg = dict(msg)
+            trusted_msg.pop("_rpc_reply_sender", None)
             trusted_msg["from_plugin"] = self.plugin_id
             trusted_msg["_rpc_connection_id"] = self._connection_id
+            if trusted_msg.get("type") not in {"RPC_CANCEL", "RPC_DISCONNECT"}:
+                trusted_msg["_rpc_reply_sender"] = self._make_reply_sender()
             try:
                 ingress = state.plugin_control_ingress
                 if ingress is None:
@@ -1060,19 +1196,73 @@ class PluginCommunicationResourceManager:
         try:
             from plugin.core.state import state
             plugin_id = self.plugin_id
+            incoming_pid = msg.get("plugin_id")
+            if incoming_pid and incoming_pid != plugin_id:
+                self.logger.warning(
+                    "STATIC_UI_REGISTER plugin_id mismatch: expected={}, got={}",
+                    plugin_id,
+                    incoming_pid,
+                )
+                return
             config = msg.get("config")
-            if not config:
-                self.logger.warning("STATIC_UI_REGISTER missing config from plugin {}", plugin_id)
+            if not isinstance(config, Mapping) or not config:
+                self.logger.warning("STATIC_UI_REGISTER missing or invalid config from plugin {}", plugin_id)
+                return
+            directory_obj = config.get("directory")
+            if not isinstance(directory_obj, str) or not directory_obj.strip():
+                self.logger.warning(
+                    "STATIC_UI_REGISTER rejected for plugin {}: missing or invalid directory {!r}",
+                    plugin_id,
+                    directory_obj,
+                )
                 return
             self.logger.info("Processing STATIC_UI_REGISTER: plugin_id={}", plugin_id)
+            config_path_obj: Any = None
+            with state.acquire_plugins_read_lock():
+                plugin_meta_snapshot = state.plugins.get(plugin_id)
+                if isinstance(plugin_meta_snapshot, Mapping):
+                    config_path_obj = plugin_meta_snapshot.get("config_path")
+            if config_path_obj is None:
+                with state.acquire_plugin_hosts_read_lock():
+                    host = state.plugin_hosts.get(plugin_id)
+                    if host is not None:
+                        config_path_obj = getattr(host, "config_path", None)
+
+            resolved_dir = _resolve_contained_static_dir(
+                directory_obj, config_path_obj, plugin_id=plugin_id
+            )
+            if resolved_dir is None:
+                self.logger.warning(
+                    "STATIC_UI_REGISTER rejected for plugin {}: directory {!r} is outside plugin directory or invalid (config_path={!r})",
+                    plugin_id,
+                    directory_obj,
+                    config_path_obj,
+                )
+                return
+
+            validated_config = dict(config)
+            validated_config["directory"] = str(resolved_dir)
+
             updated = False
             with state.acquire_plugins_write_lock():
                 plugin_meta = state.plugins.get(plugin_id)
                 if isinstance(plugin_meta, dict):
-                    plugin_meta["static_ui_config"] = config
+                    current_config_path = plugin_meta.get("config_path")
+                    if current_config_path is not None and current_config_path != config_path_obj:
+                        revalidated_dir = _resolve_contained_static_dir(
+                            directory_obj, current_config_path, plugin_id=plugin_id
+                        )
+                        if revalidated_dir is None:
+                            self.logger.warning(
+                                "STATIC_UI_REGISTER rejected for plugin {}: config_path changed during registration",
+                                plugin_id,
+                            )
+                            return
+                        validated_config["directory"] = str(revalidated_dir)
+                    plugin_meta["static_ui_config"] = validated_config
                     state.plugins[plugin_id] = plugin_meta
                     updated = True
-                    self.logger.info("Static UI registered for plugin {}: {}", plugin_id, config.get("directory"))
+                    self.logger.info("Static UI registered for plugin {}: {}", plugin_id, validated_config.get("directory"))
                 else:
                     self.logger.warning("Plugin {} not found in state.plugins", plugin_id)
                 if updated:

@@ -17,7 +17,7 @@ from __future__ import annotations
 import inspect
 import os
 import weakref
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 if TYPE_CHECKING:
     pass
@@ -575,6 +575,11 @@ class ChatOpenAI:
             tool_choice = overrides.pop("tool_choice", self.tool_choice)
             if tool_choice is not None:
                 p["tool_choice"] = tool_choice
+            if "extra_body" in p:
+                from config.providers import chat_tools_extra_body
+                p["extra_body"] = chat_tools_extra_body(
+                    self.model, getattr(self, "api_protocol", ""), p["extra_body"],
+                )
         else:
             # Don't leak tool_choice without tools — some endpoints 400 on it.
             overrides.pop("tool_choice", None)
@@ -877,7 +882,13 @@ class ChatOpenAI:
 
     # --- async streaming ---
 
-    async def astream(self, messages: Any, **overrides: Any) -> AsyncIterator[LLMStreamChunk]:
+    async def astream(
+        self,
+        messages: Any,
+        *,
+        before_cache_retry: Callable[[], Awaitable[bool]] | None = None,
+        **overrides: Any,
+    ) -> AsyncIterator[LLMStreamChunk]:
         """Stream chunks. Yields:
 
         - text-content chunks (``content`` non-empty)
@@ -887,6 +898,11 @@ class ChatOpenAI:
           the tools and appends a fresh assistant + tool turn before
           calling ``astream`` again.
         - terminal usage chunk
+
+        ``before_cache_retry``: an endpoint that rejects ``cache_control``
+        before the first chunk gets the same request once more without the
+        markers. When given, it is awaited first; ``False`` vetoes that resend
+        and the original error is raised instead.
         """
         self._ensure_not_closed()
         params = self._params(messages, stream=True, **overrides)
@@ -992,6 +1008,11 @@ class ChatOpenAI:
                     or downgraded
                     or not self._can_retry_without_cache_control(params, exc)
                 ):
+                    raise
+                # The retry resends the request built before the first attempt;
+                # a caller whose request carries consent-bound content (screen
+                # captures) may veto it, and then the original error stands.
+                if before_cache_retry is not None and not await before_cache_retry():
                     raise
                 params = {
                     **params,

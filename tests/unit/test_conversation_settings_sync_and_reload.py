@@ -459,6 +459,36 @@ async def test_persona_update_and_clear_mark_reload_pending_and_preserve_fast_re
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("at_start", [None, "v1"])
+async def test_active_manager_refresh_preserves_call_persona_after_switch(monkeypatch, at_start):
+    from app.main_server import character_runtime as cr
+
+    from main_logic.core import lifecycle
+
+    name = "Clara"
+    opening = "Call opening: the old postcard."
+    config = SimpleNamespace(aensure_region_resolved=AsyncMock(), aget_core_config=AsyncMock(return_value={"AUDIO_API_KEY": ""}),
+                             aget_model_api_config=AsyncMock(return_value={}), cleanup_invalid_voice_ids=lambda: (0, []),
+                             aget_character_data=AsyncMock(return_value=("Reader", None, None,
+                                 {name: {"_reserved": {"default_prompt_version": at_start}}}, None, {name: opening}, None, None, None)))
+    manager = MagicMock(is_active=True, is_starting=False, _reload_pending=False, lanlan_prompt=opening, voice_id="old",
+                        lanlan_name=name, _config_manager=config, _cleanup_pending_session_resources=AsyncMock(),
+                        _reset_preparation_state=AsyncMock(), send_session_preparing=AsyncMock())
+    monkeypatch.setattr(lifecycle, "ensure_default_yui_voice_for_free_api", AsyncMock())
+    await lifecycle.LifecycleMixin._start_session_prepare_runtime(manager, None, "audio", False, 0.0)
+    # Prewarming a replacement reads the new config before the model settings are saved.
+    manager.lanlan_basic_config = {name: {"_reserved": {"default_prompt_version": "v2"}}}
+    state = SimpleNamespace(session_manager=manager, websocket_lock=asyncio.Lock(), sync_task=SimpleNamespace(done=lambda: False))
+    monkeypatch.setitem(cr.role_state, name, state)
+    monkeypatch.setattr(cr, "master_name", "Reader")
+    monkeypatch.setattr(cr, "lanlan_prompt", {name: "Next call: the new postcard."})
+    monkeypatch.setattr(cr, "lanlan_basic_config", {name: {"_reserved": {"default_prompt_version": "v2", "voice_id": "new"}}})
+    await cr._init_character_resources(name, False)
+    assert manager.voice_id == "new"
+    assert manager.lanlan_prompt == "Call opening: the old postcard."
+
+
+@pytest.mark.asyncio
 async def test_character_runtime_reload_pending_skips_inheriting_dying_ws(monkeypatch):
     """_init_character_resources and init_one_catgirl drop dying WS when reload_pending is set."""
     from app.main_server import character_runtime as cr
@@ -802,9 +832,14 @@ async def test_websocket_drops_start_session_during_reload_pending_and_allows_re
     class _QueueWebSocket:
         client = ("127.0.0.1", 22222)
 
-        def __init__(self) -> None:
+        def __init__(self, pid: str) -> None:
             self.inbox: asyncio.Queue[dict] = asyncio.Queue()
             self.closed = False
+            # A reloaded page keeps its terminal id (sessionStorage) and gets a
+            # new page id; with both sockets open, that is what tells the
+            # server the reconnect is the same tab taking over, not a second
+            # terminal (which would be read-only).
+            self.query_params = {"tid": "tab-1", "pid": pid}
 
         async def accept(self) -> None:
             return None
@@ -829,7 +864,7 @@ async def test_websocket_drops_start_session_during_reload_pending_and_allows_re
     )
 
     # 1. Old socket is open; persona reload installs new_mgr with _reload_pending=True and websocket=None.
-    old_ws = _QueueWebSocket()
+    old_ws = _QueueWebSocket("page-before-reload")
     old_task = asyncio.create_task(ws_router.websocket_endpoint(old_ws, "LanStart"))
     await asyncio.sleep(0.02)
     assert old_mgr.websocket is old_ws
@@ -843,7 +878,7 @@ async def test_websocket_drops_start_session_during_reload_pending_and_allows_re
     new_mgr.start_session.assert_not_awaited()
 
     # 2. Reloaded page reconnects -> clears _reload_pending, binds new_mgr.websocket, and start_session succeeds.
-    new_ws = _QueueWebSocket()
+    new_ws = _QueueWebSocket("page-after-reload")
     new_task = asyncio.create_task(ws_router.websocket_endpoint(new_ws, "LanStart"))
     await asyncio.sleep(0.02)
     assert new_mgr.websocket is new_ws

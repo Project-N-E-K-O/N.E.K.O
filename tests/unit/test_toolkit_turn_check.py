@@ -862,3 +862,44 @@ def test_only_a_reply_under_way_pins_an_unnoted_id_when_carried():
         if "self._carry_reply_turn(" in line
     ]
     assert calls == ["self._carry_reply_turn(replaced_speech_id)"]
+
+
+def test_screen_only_turn_does_not_suppress_builtin_turn_check(monkeypatch):
+    from main_logic import screen_inspection
+    from main_logic.core.turn import TurnMixin
+
+    assert tc.counted_calls([("screen.overview", "captured")]) == []
+    assert tc.followup_reason("promised", (("screen.overview", "captured"),)) == "not_called"
+    assert tc.followup_reason("unable", (("screen.overview", "captured"),)) == "can_do"
+    assert tc.followup_reason("claimed_done", (("screen.overview", "captured"),)) == "not_done"
+    assert tc.counted_calls([("screen.overview", "captured"), ("music.status", "observation")]) == [
+        ("music.status", "observation"),
+    ]
+
+    async def fake_read_screen(manager, arguments):
+        return {
+            "output": {"status": "captured", "snapshot_id": "snap-1", "kind": "overview"},
+            "images": [],
+            "is_error": False,
+        }
+
+    monkeypatch.setattr(screen_inspection, "read_screen", fake_read_screen)
+    monkeypatch.setattr("main_logic.toolkit.screen.read_screen", fake_read_screen)
+
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr._user_turn_serial = 5
+
+    # Successful screen read must not mark toolkit_called or acted_through_tools.
+    ok = _call(mgr, {"component": "screen", "action": "overview"})
+    assert ok.output["status"] == "captured"
+    # Invalid screen arguments must not mark toolkit_called either.
+    bad = _call(mgr, {"component": "screen", "action": "overview", "snapshot_id": "s1", "region": [0, 0, 1, 1]})
+    assert bad.is_error is True and bad.output["reason"] == "invalid_request"
+
+    assert mgr._turn_toolkit_outcomes == []
+    assert mgr._turn_acted_through_tools is False
+    message: dict = {}
+    TurnMixin._note_turn_toolkit_state(mgr, message)
+    assert message == {"user_turn_serial": 5}
+    assert "toolkit_called" not in message

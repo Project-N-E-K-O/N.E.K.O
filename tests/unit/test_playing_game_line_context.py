@@ -446,7 +446,7 @@ async def test_cross_server_independent_metadata_multi_segment_first_stamp_and_r
     monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
     q: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(
-        cross_server.run_sync_connector(q, "Xiao8", config={"monitor": False, "bullet": False}),
+        cross_server.run_sync_connector(q, "Xiao8", config={"bullet": False}),
     )
     try:
         q.put_nowait({

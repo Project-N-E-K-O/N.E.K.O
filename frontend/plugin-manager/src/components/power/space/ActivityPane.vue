@@ -1,13 +1,19 @@
 <template>
-  <section class="panel" data-testid="activity-pane">
+  <section class="activity-pane nk-card" data-testid="activity-pane">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
-    <p class="muted">{{ t('power.activity.hint') }}</p>
-    <ActivityFeed :entries="entries" :current="null" :name-of="nameOf" :loading="loading" @pick="() => {}" />
-    <el-button v-if="!whole && !dropped && wholeFits && entries.length" size="small" class="earlier" data-testid="activity-whole" @click="fromBeginning">
-      {{ t('power.colony.fromBeginning') }}
-    </el-button>
-    <!-- More happened than is held: reading from the beginning would end with the same latest ones. -->
-    <p v-else-if="dropped || !wholeFits" class="muted" data-testid="activity-capped">{{ t('power.activity.onlyLatest', { count: KEPT_ENTRIES }) }}</p>
+    <header class="activity-pane__head">
+      <p class="activity-pane__hint">{{ t('power.activity.hint') }}</p>
+    </header>
+    <div class="activity-pane__stream">
+      <ActivityFeed :entries="entries" :current="null" :name-of="nameOf" :team-now="teamNow" :loading="loading" @pick="() => {}" />
+    </div>
+    <footer v-if="(!whole && !dropped && wholeFits && entries.length) || dropped || !wholeFits" class="activity-pane__foot">
+      <el-button v-if="!whole && !dropped && wholeFits && entries.length" size="small" data-testid="activity-whole" @click="fromBeginning">
+        {{ t('power.colony.fromBeginning') }}
+      </el-button>
+      <!-- More happened than is held: reading from the beginning would end with the same latest ones. -->
+      <p v-else-if="dropped || !wholeFits" class="activity-pane__cap" data-testid="activity-capped">{{ t('power.activity.onlyLatest', { count: KEPT_ENTRIES }) }}</p>
+    </footer>
   </section>
 </template>
 
@@ -39,6 +45,8 @@ const names = computed(() => {
   return made
 })
 const nameOf = (sessionId: string | null | undefined) => names.value.get(sessionId ?? '') || t('power.activity.someone')
+// The commission a leader is at now, as the board has it: the list its team shares is that one's.
+const teamNow = (sessionId: string | null | undefined) => cards.value.find(card => card.id === sessionId)?.commission?.id ?? null
 
 /**
  * The names are read with the board, again whenever something new happened: a familiar may have
@@ -65,8 +73,127 @@ watch(() => [props.project, entries.value.length], () => void readNames(), { imm
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-.muted { margin: 0 0 8px; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
-.block { margin-bottom: 12px; }
-.earlier { margin-top: 10px; }
+.activity-pane {
+  padding: var(--nk-s-5);
+}
+
+.activity-pane__head {
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.activity-pane__hint {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+}
+
+.activity-pane__stream {
+  padding-top: var(--nk-s-3);
+}
+
+.activity-pane__stream :deep(.rows) {
+  max-height: 440px;
+}
+
+.activity-pane__stream :deep(.row) {
+  position: relative;
+  padding-left: var(--nk-s-5);
+  border-top: 0;
+}
+
+.activity-pane__stream :deep(.row)::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--nk-line);
+}
+
+.activity-pane__stream :deep(.row:first-child)::before {
+  top: 18px;
+}
+
+.activity-pane__stream :deep(.row:last-child)::before {
+  bottom: auto;
+  height: 18px;
+}
+
+.activity-pane__stream :deep(.row:only-child)::before {
+  display: none;
+}
+
+.activity-pane__stream :deep(.row)::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 14px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  border: 1.5px solid var(--nk-primary);
+  box-sizing: border-box;
+}
+
+.activity-pane__stream :deep(.row-line) {
+  padding: 2px 0;
+}
+
+.activity-pane__stream :deep(.pick) {
+  align-items: baseline;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-row);
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.activity-pane__stream :deep(.pick time) {
+  width: 48px;
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-3);
+}
+
+.activity-pane__stream :deep(.line) {
+  color: var(--nk-ink);
+  line-height: 1.6;
+}
+
+.activity-pane__stream :deep(.pick:hover) {
+  background: var(--nk-primary-soft);
+}
+
+.activity-pane__foot {
+  margin-top: var(--nk-s-3);
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.activity-pane__cap {
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.5;
+}
+
+.block {
+  margin-bottom: var(--nk-s-3);
+}
+
+@media (max-width: 768px) {
+  .activity-pane {
+    padding: var(--nk-s-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-pane__stream :deep(.pick) {
+    transition: none;
+  }
+}
 </style>

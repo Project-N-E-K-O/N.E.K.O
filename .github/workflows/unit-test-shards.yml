@@ -234,6 +234,7 @@ jobs:
 
       - name: Run frontend contract tests
         run: |
+          node tests/frontend/screen_inspection.mjs
           node --test tests/frontend/power_save_model_cat_transition.test.cjs static/yui-guide-avatar-standin.test.cjs static/yui-guide-common.test.cjs
           node --test static/voice-identity.test.cjs static/voice-readiness.test.cjs
           node --test tests/frontend/asr_input_delivery_status.test.cjs
@@ -296,6 +297,11 @@ jobs:
           node --test tests/frontend/vrm_emotion_manager.test.cjs tests/frontend/vrm_emotion_source.test.cjs
           node --test tests/frontend/pr23_live2d_emotion_manager.test.cjs
 
+      # Pure Node static guard over Stellar Window stylesheets, UI scripts, and
+      # 8-locale hint copy (no browser, <1s).
+      - name: Run UI design static lint
+        run: node docs/design/ui-overhaul/tools/design-lint.cjs
+
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
     if: github.event_name != 'pull_request'
@@ -332,7 +338,11 @@ jobs:
         with:
           playwright: python -m playwright
 
-      - name: Run shared cat interactions on the actual page
+      # The floating scrollbar layout checks ride along in this existing browser job (no job of
+      # their own). They launch their own browser without --hide-scrollbars: headless Chromium
+      # hides scrollbars and takes away their width by default, so the layout shift they guard
+      # against could not show up otherwise.
+      - name: Run shared cat interactions and floating scrollbar layout on the actual page
         run: >-
           python -m pytest -c /dev/null --confcutdir=tests/frontend
           tests/frontend/test_avatar_ui_buttons_split.py
@@ -341,7 +351,93 @@ jobs:
           tests/frontend/test_cat_playground_small_move.py
           tests/frontend/test_cat_playground_yarn_movement.py
           tests/frontend/test_cat_playground_yarn_action.py
+          tests/frontend/test_neko_ui_float_scrollbar.py
           --browser chromium -q -o cache_dir=${{ runner.temp }}/cat-basic-pytest-cache
+
+  agent-task-hud-motion-browser:
+    name: task HUD motion (Chromium actual page)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install locked browser test dependencies
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys, tomllib
+          packages = tomllib.loads(pathlib.Path('uv.lock').read_text())['package']
+          names = {'pytest', 'pytest-playwright', 'playwright', 'pillow'}
+          pinned = [f"{p['name']}=={p['version']}" for p in packages if p['name'] in names]
+          assert len(pinned) == len(names), 'Browser test dependencies must be locked'
+          subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
+          PY
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
+
+      # 任务悬浮窗的动效合同：一个气泡、壳连续变形、回答后平滑收起、连点保护、近的先出现、减少动效直接到位、外框包住全部零件
+      # （tests/frontend/test_agent_task_hud_motion.py 开头有说明）。页面用路由从仓库读，不起后端
+      - name: Run task HUD motion contracts on the actual page
+        run: >-
+          python -m pytest -c /dev/null --confcutdir=tests/frontend
+          tests/frontend/test_agent_task_hud_motion.py
+          --browser chromium -q -o cache_dir=${{ runner.temp }}/agent-hud-pytest-cache
+
+  minimized-message-bubble-browser:
+    name: yarn-ball message bubble (Chromium actual page)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install locked browser test dependencies
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys, tomllib
+          packages = tomllib.loads(pathlib.Path('uv.lock').read_text())['package']
+          names = {'pytest', 'pytest-playwright', 'playwright'}
+          pinned = [f"{p['name']}=={p['version']}" for p in packages if p['name'] in names]
+          assert len(pinned) == len(names), 'Browser test dependencies must be locked'
+          subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
+          PY
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
+
+      # 毛线球上方的消息气泡：关闭钮和第一行并排、宽度跟着字收、尾巴对着球、贴边不出界、桌面端窗口里的高度和位置、
+      # 长消息的渐隐、日夜两套底色（tests/frontend/test_minimized_message_bubble.py 开头有说明）。页面用路由从仓库读，不起后端
+      - name: Run yarn-ball message bubble layout on the actual page
+        run: >-
+          python -m pytest -c /dev/null --confcutdir=tests/frontend
+          tests/frontend/test_minimized_message_bubble.py
+          --browser chromium -q -o cache_dir=${{ runner.temp }}/minimized-bubble-pytest-cache
 
   social-hub-presence-browser:
     name: social hub presence (Chromium actual page)
@@ -421,6 +517,11 @@ jobs:
           NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/voice-recovery-chromium
         run: node tests/frontend/voice_recovery_browser.cjs
+
+      - name: Run UI palette contrast check
+        env:
+          NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
+        run: node docs/design/ui-overhaul/tools/palette-check.cjs
 
       - name: Retain remote voice Chromium diagnostics
         if: always()

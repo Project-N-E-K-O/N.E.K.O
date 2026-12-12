@@ -513,6 +513,10 @@
     "duty": {
      "type": "string",
      "description": "Optional. One line on the kind of work this session takes from now on, for the card the user sees it by: its area and the kind of task, not what was just done. Only when this commission changed that; otherwise leave it out."
+    },
+    "create_pr": {
+     "type": "boolean",
+     "description": "Draft PR, when offered."
     }
    },
    "required": [

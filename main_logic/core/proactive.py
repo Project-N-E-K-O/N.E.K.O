@@ -62,6 +62,8 @@ from ._shared import (
     _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     FreshScreenshot,
+    _PendingScreenshot,
+    _screenshot_requests,
 )
 from .callback_render import (
     _VOICE_OUTCOME_ATTACH_WAIT_S,
@@ -1163,8 +1165,14 @@ class ProactiveMixin:
         switches only gate new requests in the browser; a round that already
         started (a voice nudge with vision, a text round with a screenshot)
         compares this epoch on every visual step and drops its screen once it
-        moved. Unlike a consent revocation, consent stays granted and no frame
-        cache is cleared: the switches do not govern manual screen sharing.
+        moved. Unlike a consent revocation, consent stays granted and this
+        method clears nothing itself: the switches do not govern manual screen
+        sharing. Screen inspection sends it too when a shared tab is switched
+        in place ("Share this tab instead"): evidence of the former tab, held
+        by the reply that read it, must not be sent on. That reply's next
+        consent recheck sees the moved epoch, releases its screen evidence and
+        empties its snapshot cache; with no such reply in flight, the cache
+        is emptied at the next screen call (owner change) or by expiry.
         """
         self._proactive_vision_revocation_epoch = (
             getattr(self, "_proactive_vision_revocation_epoch", 0) + 1
@@ -1374,21 +1382,46 @@ class ProactiveMixin:
         Neither path draws the avatar annotation; the caller owns that step.
         """
         # Service callers pass their own round ID, never borrow the shared ID.
-        # Standalone callers get a fresh ID on each request.
+        # Standalone callers get a fresh ID on each request and own only that
+        # request: they never take the proactive round's ID, so a main-chat
+        # capture and a proactive round can wait side by side.
         scoped = request_id is not None
         if not scoped:
             request_id = uuid4().hex
-            self._proactive_screenshot_request_id = request_id
+        records: list[_PendingScreenshot] = []
+        try:
+            return await ProactiveMixin._capture_fresh_screenshot(
+                self, timeout, allow_backend_fallback=allow_backend_fallback,
+                request_id=request_id, scoped=scoped, records=records,
+            )
+        finally:
+            # The record outlives the WebSocket wait: a decline arriving after
+            # the timeout, while the backend fallback still runs, finds it and
+            # vetoes that image. It goes when this request returns.
+            pending_requests = getattr(self, "_screenshot_requests", None)
+            for record in records:
+                if pending_requests and pending_requests.get(request_id) is record:
+                    del pending_requests[request_id]
+
+    async def _capture_fresh_screenshot(
+        self, timeout: float, *, allow_backend_fallback: bool, request_id: str,
+        scoped: bool, records: list,
+    ) -> FreshScreenshot:
+        """Body of ``request_fresh_screenshot``; its record is cleaned up by the caller."""
         # A revocation while capturing ends this request for good, even if consent
         # is granted again before the image would be returned (same rule as the
         # round-level consent checker).
         vision_epoch = getattr(self, "_proactive_vision_revocation_epoch", 0)
 
         def still_owned() -> bool:
+            if getattr(self, "_proactive_vision_revocation_epoch", 0) != vision_epoch:
+                return False
+            if not scoped:
+                # A standalone request ends only with its caller or a revocation.
+                return True
             return (
                 getattr(self, "_proactive_screenshot_request_id", None) == request_id
-                and getattr(self, "_proactive_vision_revocation_epoch", 0) == vision_epoch
-                and (not scoped or getattr(getattr(self, "state", None), "proactive_round_id", request_id) == request_id)
+                and getattr(getattr(self, "state", None), "proactive_round_id", request_id) == request_id
             )
 
         if not still_owned():
@@ -1398,25 +1431,26 @@ class ProactiveMixin:
 
         # Strategy 1: frontend WebSocket screenshot.
         if self.websocket:
-            future = None
+            pending = None
+            pending_requests = _screenshot_requests(self)
             try:
                 loop = asyncio.get_running_loop()
-                # Clear slots before arming futures so old request coordinates cannot leak into this one.
-                self._pending_screenshot_avatar_position = None
-                future = loop.create_future()
-                self._screenshot_future = future
+                # One record per request: its future and the avatar position
+                # that arrives with its reply. Another request never shares it.
+                pending = _PendingScreenshot(future=loop.create_future())
+                pending_requests[request_id] = pending
+                records.append(pending)
                 await self.websocket.send_json({
                     "type": "request_screenshot", "request_id": request_id,
                 })
-                reply = await asyncio.wait_for(future, timeout=timeout)
+                reply = await asyncio.wait_for(pending.future, timeout=timeout)
                 if not still_owned():
                     return FreshScreenshot(declined=True)
                 if reply.declined:
                     return reply
                 b64 = reply.b64
-                # Retrieve immediately after await, with no intervening await allowing other frames to overwrite.
-                # getattr matches other guards here; narrow manager doubles may lack this field.
-                ws_av_pos = getattr(self, "_pending_screenshot_avatar_position", None)
+                # The position resolved together with this request's image.
+                ws_av_pos = pending.avatar_position
                 if b64:
                     # Some frontend captures (e.g. Electron main-process captureSourceAsDataUrl) return native
                     # resolution without 720p scaling, reaching ~1.4MB base64, rejected by proxy nginx
@@ -1446,11 +1480,8 @@ class ProactiveMixin:
             except (asyncio.TimeoutError, Exception) as e:
                 logger.warning("[%s] request_fresh_screenshot WS failed: %s", self.lanlan_name, e)
             finally:
-                if future is not None and not future.done():
-                    future.cancel()
-                if future is not None and self._screenshot_future is future:
-                    self._screenshot_future = None
-                    self._pending_screenshot_avatar_position = None
+                if pending is not None and not pending.future.done():
+                    pending.future.cancel()
 
         # The initial request carries window constraints; frontend timeouts or disconnects must not expand capture to the desktop.
         if not still_owned():
@@ -1521,25 +1552,42 @@ class ProactiveMixin:
         share frame arriving between this call and the requester waking up would
         silently swap the coordinates.
         """
+        pending_requests = getattr(self, "_screenshot_requests", None) or {}
         active_id = getattr(self, "_proactive_screenshot_request_id", None)
-        if active_id is None or (request_id is not None and request_id != active_id):
+        if request_id is not None and not isinstance(request_id, str):
+            # Malformed (e.g. a JSON array): unhashable as a key, and no
+            # request ever has such an ID.
             return
-        # Legacy browsers omit the ID. Keep their capture/fallback contract;
-        # they cannot provide cross-round correlation until the frontend updates.
+        if request_id is None:
+            # Legacy browsers omit the ID. Such a reply is only attributable
+            # when one request could have asked for it: the lone waiting
+            # request, or the proactive round (which may already have timed
+            # out and still takes a late refusal). Ambiguous replies are
+            # dropped rather than handed to the wrong waiter.
+            candidates = set(pending_requests)
+            if active_id is not None:
+                candidates.add(active_id)
+            if len(candidates) != 1:
+                return
+            request_id = next(iter(candidates))
+        pending = pending_requests.get(request_id)
+        if pending is None and request_id != active_id:
+            # A reply for a finished or unknown request has no side effects.
+            return
         if declined:
             # A refusal arriving after the screenshot timeout still vetoes an
             # image waiting on model creation; it does not disable future rounds.
             self._proactive_vision_revocation_epoch = (
                 getattr(self, "_proactive_vision_revocation_epoch", 0) + 1
             )
-        if self._screenshot_future and not self._screenshot_future.done():
+        if pending is not None and not pending.future.done():
             self._avatar_position = avatar_position
             # Ordering matters: store coordinates before resolving so awakened waiters find matching values.
-            self._pending_screenshot_avatar_position = (
+            pending.avatar_position = (
                 avatar_position if isinstance(avatar_position, dict) and avatar_position else None
             )
             # An explicit refusal takes precedence over image content; do not treat it as an empty image and capture again.
-            self._screenshot_future.set_result(FreshScreenshot(
+            pending.future.set_result(FreshScreenshot(
                 b64="" if declined else b64,
                 source="websocket",
                 declined=declined,
@@ -4124,16 +4172,13 @@ class ProactiveMixin:
             streamed = 0
             for b64 in list(images):
                 explicit_rejection = False
+                uses_ws_native = getattr(
+                    session, "uses_websocket_native_image_delivery", None
+                )
                 attempted_websocket_native_delivery = bool(
                     isinstance(session, OmniRealtimeClient)
-                    and not getattr(session, "_is_gemini", False)
-                    and getattr(session, "_supports_native_image", False)
-                    and getattr(
-                        getattr(session, "_visual_delivery_mode", "native"),
-                        "value",
-                        getattr(session, "_visual_delivery_mode", "native"),
-                    )
-                    == "native"
+                    and callable(uses_ws_native)
+                    and uses_ws_native()
                 )
                 try:
                     # Deliberate cue image: bypass the native-vision frame-rate
@@ -4437,16 +4482,24 @@ class ProactiveMixin:
         session_id = self._session_media_identity(session)
         if session_id is None:
             return outcome
-        websocket_native_session = realtime_session and not getattr(
-            session,
-            "_is_gemini",
-            False,
+        supports_async_rejection = getattr(
+            session, "supports_async_native_image_rejection", None
         )
-        raw_visual_mode = getattr(session, "_visual_delivery_mode", "native")
-        websocket_native_delivery = (
-            websocket_native_session
-            and bool(getattr(session, "_supports_native_image", False))
-            and getattr(raw_visual_mode, "value", raw_visual_mode) == "native"
+        websocket_native_session = bool(
+            realtime_session
+            and (
+                supports_async_rejection()
+                if callable(supports_async_rejection)
+                else True
+            )
+        )
+        uses_ws_native = getattr(
+            session, "uses_websocket_native_image_delivery", None
+        )
+        websocket_native_delivery = bool(
+            realtime_session
+            and callable(uses_ws_native)
+            and uses_ws_native()
         )
         # Stage only the FIFO prefix drain will actually render.
         #

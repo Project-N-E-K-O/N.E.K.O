@@ -259,8 +259,8 @@ def test_failure_paths_keep_status_provided_asr_provider():
 def test_status_fanout_comment_states_the_real_delivery_contract():
     # An earlier round shipped a comment claiming status "fans out to every
     # window". It does not: send_status targets the manager's current socket,
-    # and sync_message_queue feeds the monitor process on a port no app window
-    # connects to. The fix routes mic control-plane codes to the lease holder
+    # and sync_message_queue feeds cross_server (memory ingest / turn checks)
+    # rather than app WebSocket connections. The fix routes mic control-plane codes to the lease holder
     # instead, and the comment must say so or the next reader repeats the
     # mistake.
     websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")

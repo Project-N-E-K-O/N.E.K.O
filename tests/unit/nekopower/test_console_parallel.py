@@ -130,6 +130,7 @@ async def test_none_of_these_routes_answers_without_the_token_of_this_launch(con
         ("post", "/console/familiars/member", {"project": "Garden"}),
         ("post", "/console/space/projects/leader", {"project": "Garden"}),
         ("get", "/console/familiars/x/transcript/search?q=beans", None),
+        ("get", "/console/familiars/x/pull-request", None),
     ]
     for method, path, payload in asked:
         answered = await console.client.request(method, path, headers={TOKEN_HEADER: "another"}, json=payload)
@@ -221,6 +222,211 @@ async def test_a_project_is_given_its_leader_once(consoles, tmp_path):
 # ---------------------------------------------------------------------------
 # The worktrees, and what the user decides on them
 # ---------------------------------------------------------------------------
+
+
+async def test_replacing_a_tracked_pr_does_not_transfer_its_auto_repair_permission(consoles, tmp_path):
+    console = consoles(tmp_path)
+    earlier = "https://github.com/org/repo/pull/42"
+    replacement = "https://github.com/org/repo/pull/43"
+    ledger = console.host.ledger
+    row = await ledger.add_tree(
+        id="tree", state="pr_open", path=str(tmp_path), project_dir=str(tmp_path), workdir=str(tmp_path),
+        pr_url=earlier, pr_repository="github.com/org/repo", pr_auto_repair=1, pr_last_auto_repair_head="a" * 40,
+    )
+    await ledger.record_project_pr(row, replacement)
+
+    recorded = await ledger.get_tree(row.id)
+    assert recorded.pr_url == replacement
+    assert not recorded.pr_auto_repair and not recorded.pr_last_auto_repair_head
+
+
+async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is_gone(consoles, tmp_path, monkeypatch):
+    console = consoles(tmp_path)
+    session = await _project(console)
+    path = f"/familiars/{session}/pull-request"
+    url = "https://github.com/org/repo/pull/42"
+    data = {
+        "state": "OPEN", "isDraft": True, "reviewDecision": "CHANGES_REQUESTED",
+        "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE"}, {"state": "PENDING"}],
+    }
+
+    async def run_gh(program, cwd, args, *, action, timeout):
+        assert program == "gh"
+        assert args[:6] == ["pr", "view", "42", "--repo", "github.com/org/repo", "--json"]
+        return 0, json.dumps(data).encode(), b""
+
+    monkeypatch.setattr(console.host.task_agents.worktrees, "_run_gh", run_gh)
+    assert (await console.get(path)).json()["pull_request"] is None
+    commission, _ = await console.host.ledger.create(
+        title="Deliver a change", dispatch_text="Deliver a change",
+        source="session", lanlan_name="Lan", session_id=session, status="done",
+    )
+    await console.host.ledger.append_event(commission.id, "landed", {"pr_url": url})
+    await console.host.ledger.append_event(commission.id, "landed", {"files": []})
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "draft", "checks": "checksFailed", "review": "changesRequested",
+    }
+
+    live = await console.host.task_agents.worktrees.pull_request_status(url)
+    assert live["auto_repair_checks_failed"] is True
+    data["statusCheckRollup"][0]["conclusion"] = "CANCELLED"
+    cancelled = await console.host.task_agents.worktrees.pull_request_status(url)
+    assert cancelled["checks"] == "checksFailed" and "auto_repair_checks_failed" not in cancelled
+
+    head = "a" * 40
+    data.update(headRefName="nekopower/copy", headRefOid=head, baseRefName="main", isCrossRepository=False)
+    assert (await console.get(path)).json()["pull_request"]["head"] == {
+        "repository": "github.com/org/repo", "branch": "nekopower/copy", "base_branch": "main", "commit": head,
+    }
+    data["isCrossRepository"] = True
+    assert "head" not in (await console.get(path)).json()["pull_request"]
+
+    data.update(state="MERGED", isDraft=False, reviewDecision="APPROVED", statusCheckRollup=[{"state": "SUCCESS"}])
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "merged", "checks": "checksPassed", "review": "approved",
+    }
+
+    from nekopower.host.worktrees import WorktreeError
+
+    async def github_unavailable(*args, **kwargs):
+        raise WorktreeError("gh failed")
+
+    monkeypatch.setattr(console.host.task_agents.worktrees, "_run_gh", github_unavailable)
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "unavailable", "checks": None, "review": None,
+    }
+
+
+@pytest.mark.parametrize("result", ["complete", "trusted", "head_changed", "unavailable"])
+async def test_github_review_feedback_pages_both_connections_and_replies(result):
+    from nekopower.host._github_pull_requests import ReviewHeadChanged, read_review_feedback
+
+    url = "https://github.com/org/repo/pull/42"
+    head = "a" * 40
+    older = "b" * 40
+
+    def connection(nodes, cursor=None):
+        return {"nodes": nodes, "pageInfo": {"hasPreviousPage": cursor is not None, "startCursor": cursor}}
+
+    def comment(
+        number, *, commit=head, state="COMMENTED", login="reviewer", reply=False, link=None,
+        association="CONTRIBUTOR", actor_type="User",
+    ):
+        return {
+            "url": link or f"{url}#discussion_r{number}", "author": {"login": login, "__typename": actor_type},
+            "authorAssociation": association,
+            "replyTo": {"id": "old-comment"} if reply else None,
+            "pullRequestReview": {
+                "state": state,
+                "submittedAt": None if state == "PENDING" else "2026-12-09T01:00:00Z",
+                "commit": {"oid": commit},
+            },
+        }
+
+    def thread(number, comments, *, cursor=None, resolved=False, outdated=False):
+        return {
+            "id": f"thread-{number}", "isResolved": resolved, "isOutdated": outdated,
+            "comments": connection(comments, cursor),
+        }
+
+    def response(*, reviews=None, threads=None, node=None, live_head=head):
+        pr = {
+            "headRefOid": live_head, "state": "OPEN", "isCrossRepository": False,
+            "author": {"login": "author"},
+        }
+        if reviews is not None:
+            pr["latestOpinionatedReviews"] = reviews
+        if threads is not None:
+            pr["reviewThreads"] = threads
+        return {"data": {"repository": {"pullRequest": pr}, "node": node}}
+
+    pages = iter([
+        response(
+            reviews=connection([
+                {"state": "APPROVED", "url": f"{url}#pullrequestreview-23", "commit": {"oid": head}},
+                {"state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-24", "commit": {"oid": older}},
+            ], "earlier-reviews"),
+            threads=connection([
+                thread(1, [comment(1)]), thread(2, [comment(2)], resolved=True),
+                thread(3, [comment(3)], outdated=True), thread(4, [comment(4, commit=older)]),
+                thread(5, [comment(5, state="PENDING")]),
+                thread(11, [comment(11, login="coderabbitai", actor_type="Bot")]),
+                thread(12, [comment(12, login="unknown-app", actor_type="Bot", association="MEMBER")]),
+                thread(6, [comment(6, link="https://github.com/org/elsewhere/pull/42#discussion_r6")]),
+                thread(7, [comment(7, reply=True, login="author")], cursor="earlier-replies"),
+            ], "earlier-threads"),
+        ),
+        response(node=thread(7, [comment(8, commit=older), comment(9, reply=True, association="COLLABORATOR")])),
+        response(
+            reviews=connection([], "oldest-reviews"),
+            threads=connection([thread(10, [comment(1)])]),
+        ),
+        response(
+            reviews=connection([
+                {
+                    "state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-22", "commit": {"oid": head},
+                    "authorAssociation": "OWNER", "author": {"login": "maintainer", "__typename": "User"},
+                },
+                {
+                    "state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-25", "commit": {"oid": head},
+                    "authorAssociation": "NONE", "author": {"login": "outside", "__typename": "User"},
+                },
+            ]),
+            live_head=older if result == "head_changed" else head,
+        ),
+    ])
+    queries = []
+
+    async def run(args):
+        queries.append(args)
+        assert args[:4] == ["api", "--hostname", "github.com", "graphql"]
+        assert all("body" not in arg for arg in args if arg.startswith("query="))
+        if len(queries) == 4 and result == "unavailable":
+            return 1, b"", b"temporary network failure"
+        return 0, json.dumps(next(pages)).encode(), b""
+
+    if result == "head_changed":
+        with pytest.raises(ReviewHeadChanged):
+            await read_review_feedback(url, head, run)
+    else:
+        observed = await read_review_feedback(url, head, run, trusted_only=result == "trusted")
+        if result == "trusted":
+            assert observed == (f"{url}#discussion_r11", f"{url}#discussion_r9", f"{url}#pullrequestreview-22")
+        elif result == "complete":
+            assert observed == (
+                f"{url}#discussion_r1", f"{url}#discussion_r11", f"{url}#discussion_r12",
+                f"{url}#discussion_r9", f"{url}#pullrequestreview-22", f"{url}#pullrequestreview-25",
+            )
+        else:
+            assert observed is None
+    assert len(queries) == 4
+    assert "before=earlier-replies" in queries[1] and "thread=thread-7" in queries[1]
+    assert "reviewBefore=earlier-reviews" in queries[2] and "threadBefore=earlier-threads" in queries[2]
+    assert "reviewBefore=oldest-reviews" in queries[3] and "threads=false" in queries[3]
+
+
+async def test_an_enterprise_pr_keeps_its_link_without_a_status_query(consoles, tmp_path, monkeypatch):
+    console = consoles(tmp_path)
+    session = await _project(console)
+    path = f"/familiars/{session}/pull-request"
+    commission, _ = await console.host.ledger.create(
+        title="Deliver a change", dispatch_text="Deliver a change",
+        source="session", lanlan_name="Lan", session_id=session, status="done",
+    )
+
+    async def no_query(*args, **kwargs):
+        pytest.fail("Only canonical GitHub.com links should trigger a status query")
+
+    monkeypatch.setattr(console.host.task_agents.worktrees, "_run_gh", no_query)
+    url = "https://github.example.org:8443/org/repo/pull/42"
+    await console.host.ledger.append_event(commission.id, "landed", {"pr_url": url})
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "unavailable", "checks": None, "review": None,
+    }
+
+    for unsafe_url in ("javascript:alert(1)", "https://user:secret@github.example.org/org/repo/pull/42"):
+        await console.host.ledger.append_event(commission.id, "landed", {"pr_url": unsafe_url})
+        assert (await console.get(path)).json()["pull_request"] is None
 
 
 async def test_the_worktrees_are_listed_of_a_project_or_of_all(consoles, tmp_path):

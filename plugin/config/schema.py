@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, StrictBool, StrictStr, TypeAdapter, ValidationError, field_validator, model_validator
@@ -243,6 +244,7 @@ class PluginSectionSchema(BaseModel):
     type: PluginType = "plugin"
     description: str = ""
     version: str = Field(default="0.1.0", pattern=r'^\d+\.\d+\.\d+.*$')
+    isolation: Optional[Literal["auto", "shared", "dedicated"]] = None
     
     # Nested configuration
     author: Optional[PluginAuthorSchema] = None
@@ -304,6 +306,17 @@ class PluginSectionSchema(BaseModel):
             raise ValueError("plugin.id 不能包含路径遍历字符")
         return v.strip()
 
+    @field_validator("isolation", mode="before")
+    @classmethod
+    def validate_isolation(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"auto", "shared", "dedicated"}:
+                return normalized
+        raise ValueError("plugin.isolation must be one of: auto, shared, dedicated")
+
     @field_validator('entry')
     @classmethod
     def validate_entry(cls, v: str) -> str:
@@ -322,6 +335,42 @@ class PluginRuntimeSchema(BaseModel):
     priority: Optional[int] = None
     timeout: Optional[float] = None
     startup_failure: Literal["warn", "fail", "ignore"] = "warn"
+    isolation: Literal["auto", "shared", "dedicated"] = "auto"
+    activation: Literal["always", "on_demand"] = "always"
+    idle_freeze_seconds: Optional[int] = None
+
+    @field_validator("isolation", mode="before")
+    @classmethod
+    def validate_isolation(cls, value: object) -> object:
+        if value is None:
+            return "auto"
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"auto", "shared", "dedicated"}:
+                return normalized
+        raise ValueError("plugin_runtime.isolation must be one of: auto, shared, dedicated")
+
+    @field_validator("activation", mode="before")
+    @classmethod
+    def validate_activation(cls, value: object) -> object:
+        if value is None:
+            return "always"
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"always", "on_demand"}:
+                return normalized
+        raise ValueError("plugin_runtime.activation must be one of: always, on_demand")
+
+    @field_validator("idle_freeze_seconds", mode="before")
+    @classmethod
+    def validate_idle_freeze_seconds(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("plugin_runtime.idle_freeze_seconds must be an integer between 10 and 86400")
+        if value < 10 or value > 86400:
+            raise ValueError("plugin_runtime.idle_freeze_seconds must be an integer between 10 and 86400")
+        return value
 
     @field_validator("timeout", mode="before")
     @classmethod
@@ -625,6 +674,33 @@ def _translate_error_message(msg: str, error_type: str) -> str:
 
 # ============ Convenience functions ============
 
+def extract_isolation_preference(config: Mapping[str, Any]) -> Literal["auto", "shared", "dedicated"]:
+    """Resolve the effective isolation preference across ``[plugin_runtime]`` and ``[plugin]``.
+
+    ``dedicated`` declared in either section always takes precedence so neither
+    table can weaken an explicit dedicated-process isolation requirement.
+    """
+    runtime_sec = config.get("plugin_runtime")
+    plugin_sec = config.get("plugin")
+    runtime_iso = (
+        str(runtime_sec.get("isolation") or "").strip().lower()
+        if isinstance(runtime_sec, Mapping)
+        else ""
+    )
+    plugin_iso = (
+        str(plugin_sec.get("isolation") or "").strip().lower()
+        if isinstance(plugin_sec, Mapping)
+        else ""
+    )
+    if runtime_iso == "dedicated" or plugin_iso == "dedicated":
+        return "dedicated"
+    if runtime_iso in {"auto", "shared"}:
+        return runtime_iso  # type: ignore[return-value]
+    if plugin_iso in {"auto", "shared"}:
+        return plugin_iso  # type: ignore[return-value]
+    return "auto"
+
+
 def is_valid_plugin_id(plugin_id: str) -> bool:
     """Check plugin ID validity"""
     import re
@@ -668,6 +744,7 @@ __all__ = [
     # Exceptions
     "ConfigValidationError",
     # Convenience functions
+    "extract_isolation_preference",
     "is_valid_plugin_id",
     "is_valid_entry_point",
 ]

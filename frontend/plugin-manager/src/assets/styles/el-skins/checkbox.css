@@ -1,0 +1,38 @@
+/** Element Plus Checkbox「晴窗与星辉」猫爪勾选框皮肤（随 el-checkbox 按需共置）。 */
+:root .el-checkbox { --el-checkbox-text-color: var(--nk-ink-2); --el-checkbox-checked-text-color: var(--nk-ink); --el-checkbox-font-weight: 400; }
+:root .el-checkbox__inner {
+  position: relative; display: inline-block; width: 20px; height: 20px;
+  border-radius: var(--nk-r-mark); border: var(--nk-stroke) solid var(--nk-edge); --nk-wash: 0;
+  background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box;
+  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base), box-shadow var(--nk-t-base), transform var(--nk-t-base);
+}
+:root .el-checkbox__inner::before,
+:root .el-checkbox__inner::after { content: ""; position: absolute; inset: 2px; width: auto; height: auto; border: 0; transform: none; opacity: 0; pointer-events: none; transition: opacity var(--nk-t-lit) ease; }
+:root .el-checkbox__inner::before { background: var(--nk-on-lit-mark-shadow, transparent); mask: var(--nk-paw-shadow-mask) center / contain no-repeat; }
+:root .el-checkbox__inner::after { background: var(--nk-on-lit-mark); mask: var(--nk-paw-mask) center / contain no-repeat; }
+:root .el-checkbox__input.is-checked .el-checkbox__inner { --nk-wash: 1; border-color: transparent; background-color: transparent; box-shadow: var(--nk-lit-glow); }
+:root .el-checkbox__input.is-checked .el-checkbox__inner::before,
+:root .el-checkbox__input.is-checked .el-checkbox__inner::after { opacity: 1; transform: none; }
+:root .el-checkbox__input.is-indeterminate .el-checkbox__inner { --nk-wash: 1; border-color: transparent; background-color: transparent; }
+:root .el-checkbox__input.is-indeterminate .el-checkbox__inner::before { inset: 50% 4px auto; height: 2px; margin-top: -1px; border-radius: 2px; background: var(--nk-on-lit); mask: none; opacity: 1; }
+:root .el-checkbox:not(.is-disabled):hover .el-checkbox__inner { border-color: var(--nk-primary); }
+:root .el-checkbox__inner.is-just-lit {
+  background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box !important;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
+  animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx) var(--nk-ease-fx) var(--nk-paw-fx-delay, 0ms) forwards, nk-paw-press var(--nk-t-paw-press) cubic-bezier(.3, 0, .3, 1) calc(var(--nk-t-paw) * .72);
+}
+:root .el-checkbox__inner.is-just-lit::after { animation: nk-paw-stamp var(--nk-t-paw) var(--nk-ease-paw) both; }
+:root .el-checkbox__inner.is-just-lit::before { animation: nk-paw-shade var(--nk-t-paw) var(--nk-ease-paw) both; }
+:root .el-checkbox__inner.is-just-unlit::before,
+:root .el-checkbox__inner.is-just-unlit::after { animation: nk-paw-lift var(--nk-t-paw-lift) ease-in both; }
+@media (prefers-reduced-motion: reduce) {
+  :root .el-checkbox__inner,
+  :root .el-checkbox__inner.is-just-lit,
+  :root .el-checkbox__inner::before,
+  :root .el-checkbox__inner::after,
+  :root .el-checkbox__inner.is-just-lit::before,
+  :root .el-checkbox__inner.is-just-lit::after,
+  :root .el-checkbox__inner.is-just-unlit::before,
+  :root .el-checkbox__inner.is-just-unlit::after { transition: none !important; animation: none !important; }
+}

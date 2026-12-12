@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, markRaw, nextTick } from 'vue'
+import { computed, createApp, defineComponent, h, markRaw, nextTick, provide, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import enUS from '@/i18n/locales/en-US'
-import { KnowledgeApiError, type KnowledgeDiagnosticQuery, type KnowledgePackJob } from '@/api/knowledge'
+import words from '@/i18n/knowledge-console/en-US'
+import { KnowledgeApiError, type KnowledgePackJob } from '@/api/knowledge'
 
 const api = vi.hoisted(() => ({
   status: vi.fn(),
@@ -12,7 +13,6 @@ const api = vi.hoisted(() => ({
   entry: vi.fn(),
   packs: vi.fn(),
   packJobs: vi.fn(),
-  diagnostics: vi.fn(),
   setEnabled: vi.fn(),
   setEntryDisabled: vi.fn(),
   importPack: vi.fn(),
@@ -38,6 +38,8 @@ vi.mock('@/api/knowledge', async (importOriginal) => ({
   knowledgeApi: api,
 }))
 
+import { CONSOLE_HEAD, CONSOLE_PLACE } from '@/components/layout/consoleNav'
+import { knowledgeHead, knowledgeView } from '@/components/knowledge/knowledgeView'
 import KnowledgeManager from './KnowledgeManager.vue'
 
 const NativeMutationObserver = globalThis.MutationObserver
@@ -50,10 +52,27 @@ async function flush() {
   }
 }
 
-async function mount() {
+/** The tab the console's head is on; the page under it follows. */
+const tab = ref('overview')
+/** The line it says in the head. */
+const headLine = ref<string | null>(null)
+
+async function mount(start = 'overview') {
   const container = document.createElement('div')
   document.body.append(container)
-  const app = createApp(KnowledgeManager)
+  tab.value = start
+  headLine.value = null
+  const app = createApp(defineComponent({
+    setup() {
+      provide(CONSOLE_HEAD, { status: headLine, actions: ref(null) })
+      provide(CONSOLE_PLACE, computed(() => ({ section: 'knowledge' as const, tab: tab.value })))
+      return () => h(KnowledgeManager)
+    },
+  }))
+  app.component('RouterLink', defineComponent({
+    props: { to: { type: String, required: true } },
+    setup: (props, { slots }) => () => h('a', { href: props.to }, slots.default?.()),
+  }))
   app.use(ElementPlus)
   app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } }))
   app.mount(container)
@@ -95,21 +114,6 @@ function readyStatus(enabled = true) {
   }
 }
 
-function query(result: KnowledgeDiagnosticQuery['result'], extra: Partial<KnowledgeDiagnosticQuery> = {}) {
-  return {
-    timestamp: '2026-10-10T08:00:00Z',
-    mode: 'lookup',
-    result,
-    retrieval_mode: '',
-    hits: 0,
-    entry_title: '',
-    pack_id: '',
-    elapsed_ms: 5,
-    error_type: '',
-    ...extra,
-  }
-}
-
 function job(state: KnowledgePackJob['state']): KnowledgePackJob {
   return {
     job_id: 'job-1',
@@ -134,10 +138,42 @@ function pack(enabled = false, packId = 'imp.test', digest = 'a'.repeat(64)) {
   }
 }
 
-async function openTab(name: string) {
-  const tab = document.querySelector<HTMLElement>(`#tab-${name}`)
-  expect(tab, `missing tab ${name}`).toBeTruthy()
-  tab!.click()
+async function openTab(name: 'overview' | 'entries' | 'packs') {
+  tab.value = name
+  await flush()
+  expect(document.querySelector('.knowledge-tab')?.getAttribute('data-tab-panel')).toBe(name)
+}
+
+/** The refresh in the head's "more" menu. */
+async function refresh() {
+  knowledgeHead.refresh()
+  await flush()
+}
+
+/** A file picked with the head's import button. */
+async function importFile(name = 'source.txt') {
+  knowledgeHead.importFile(new File(['Source notes.'], name))
+  await flush()
+}
+
+const searchField = (container: ParentNode) => container.querySelector<HTMLInputElement>('[data-testid="knowledge-search"]')!
+function pressEnter(container: ParentNode) {
+  searchField(container).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }))
+  searchField(container).dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true }))
+}
+
+/** Opens a pack's drawer by its row, on one of its sections. */
+async function openPack(section: 'settings' | 'documents' | 'exports' = 'settings', packId = 'imp.test') {
+  document.querySelector<HTMLElement>(`[data-pack-id="${packId}"] .pack-row__open`)!.click()
+  await flush()
+  if (section === 'settings') return
+  document.querySelector<HTMLElement>(`.knowledge-pack-drawer [data-tab="${section}"]`)!.click()
+  await flush()
+}
+
+async function pressRemovePack() {
+  await openPack()
+  document.querySelector<HTMLElement>('[data-testid="pack-drawer-remove"]')!.click()
   await flush()
 }
 
@@ -149,12 +185,15 @@ beforeEach(() => {
       markRaw(this)
     }
   })
+  // With reduced motion one tab gives way to the next at once: nothing left over from the last one.
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media, matches: media.includes('reduce'), addEventListener() {}, removeEventListener() {},
+  }))
   vi.clearAllMocks()
   api.status.mockResolvedValue(readyStatus())
   api.packs.mockResolvedValue({ ok: true, packs: [] })
   api.packJobs.mockResolvedValue({ ok: true, jobs: [] })
   api.entries.mockResolvedValue({ ok: true, total: 0, offset: 0, limit: 50, has_more: false, items: [] })
-  api.diagnostics.mockResolvedValue({ ok: true, queries: [], index_batches: [] })
   api.setEnabled.mockResolvedValue({ ok: true, enabled: false })
   api.previewSource.mockResolvedValue({ ok: true, pack_id: 'imp.source', preview: {
     preview_id: 'preview-source', doc_id: 'doc-source', sha256: 'source-digest',
@@ -185,36 +224,6 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-describe('KnowledgeManager diagnostics', () => {
-  it('shows failure records and hides only misses until asked', async () => {
-    api.diagnostics.mockResolvedValue({
-      ok: true,
-      queries: [
-        query('timeout', { error_type: 'TimeoutError' }),
-        query('miss'),
-        query('error', { error_type: 'RuntimeError' }),
-        query('matched', { entry_title: 'Fixture Entry', hits: 2, retrieval_mode: 'hybrid' }),
-        query('busy'),
-      ],
-      index_batches: [],
-    })
-    const container = await mount()
-    await openTab('diagnostics')
-
-    const results = () =>
-      [...container.querySelectorAll<HTMLElement>('.result-tag')].map((tag) => tag.dataset.result)
-    expect(results()).toEqual(['timeout', 'error', 'matched', 'busy'])
-    expect(container.textContent).toContain('TimeoutError')
-    expect(container.textContent).toContain('Fixture Entry')
-    expect(container.textContent).toContain('1 misses hidden')
-
-    container.querySelector<HTMLInputElement>('[data-testid="knowledge-show-misses"] input')!.click()
-    await flush()
-
-    expect(results()).toEqual(['timeout', 'miss', 'error', 'matched', 'busy'])
-  })
-})
-
 describe('KnowledgeManager overview', () => {
   it.each([true, false])('warns about retained content before removing an unavailable pack (confirm=%s)', async confirmed => {
     api.packs.mockResolvedValue({ packs: [{ ...pack(), broken: true, entries: 0, vector_state: 'unavailable' }] })
@@ -225,12 +234,9 @@ describe('KnowledgeManager overview', () => {
       cancel = reject
     }))
     api.removePack.mockResolvedValue({ ok: true })
-    const container = await mount()
+    await mount()
     await openTab('packs')
-    const remove = [...container.querySelectorAll<HTMLButtonElement>('.packs-table button')]
-      .find(button => button.textContent?.trim() === enUS.knowledge.remove)!
-    remove.click()
-    await flush()
+    await pressRemovePack()
     // Zero is a usability projection, not a count of retained content at risk.
     const message = confirmation.mock.calls[0]![0]
     expect(message).toContain('My notes')
@@ -256,21 +262,16 @@ describe('KnowledgeManager overview', () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
     const container = await mount()
     await openTab('packs')
-    const remove = [...container.querySelectorAll<HTMLButtonElement>('.packs-table button')]
-      .find(button => button.textContent?.trim() === enUS.knowledge.remove)!
-    remove.click()
-    await flush()
+    await pressRemovePack()
     expect(ElMessageBox.confirm).toHaveBeenCalledWith(
       'Remove data pack My notes? Its 1 entries will be deleted.', enUS.common.warning,
       expect.objectContaining({ confirmButtonText: enUS.knowledge.remove }),
     )
     expect(api.removePack).toHaveBeenCalledWith({ pack_id: 'imp.test' })
-    const exports = container.querySelector<HTMLButtonElement>('[data-testid="knowledge-completed-exports"]')
-    expect(exports).toBeTruthy()
-    exports!.click()
-    await flush()
-    expect(document.querySelector('.artifact-name')?.textContent).toBe('Retained after removal')
-    expect(document.querySelectorAll('.artifact-actions button')).toHaveLength(3)
+    // Listed on the packs tab, its pack gone and that pack's drawer closed.
+    expect(document.querySelector('.knowledge-pack-drawer')!.classList.contains('open')).toBe(false)
+    expect(container.querySelector('.artifact-name')?.textContent).toBe('Retained after removal')
+    expect(container.querySelectorAll('.artifact-actions button')).toHaveLength(3)
     expect(api.sources).not.toHaveBeenCalled()
   })
 
@@ -284,12 +285,9 @@ describe('KnowledgeManager overview', () => {
     api.removePack.mockReturnValue(new Promise(resolve => { finish = resolve }))
     const container = await mount()
     await openTab('packs')
-    const remove = [...container.querySelectorAll<HTMLButtonElement>('.packs-table button')]
-      .find(button => button.textContent?.trim() === enUS.knowledge.remove)!
-    remove.click()
-    await flush()
+    await pressRemovePack()
     expect(api.removePack).toHaveBeenCalledWith({ pack_id: 'imp.test' })
-    await openTab('catalog')
+    await openTab('entries')
     expect(container.textContent).toContain('Pending removal')
 
     api.packs.mockResolvedValue({ packs: [] })
@@ -304,43 +302,39 @@ describe('KnowledgeManager overview', () => {
       entries: 0, chunks_total: 0, chunks_ready: 0 }] })
     const container = await mount()
     await openTab('packs')
-    const tag = container.querySelector('.pack-count--left .el-tag')!
-    expect(tag.textContent).toBe(enUS.knowledge.brokenTag)
-    expect(tag.classList.contains('el-tag--danger')).toBe(true)
+    const state = container.querySelector('[data-pack-id="imp.test"] .state-dot')!
+    expect(state.textContent).toBe(enUS.knowledge.brokenTag)
+    expect(state.getAttribute('data-state')).toBe('error')
   })
 
   it('retries the same catalog page after a failed page request', async () => {
     const first = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
     const second = { ...first, title: 'Second page' }
-    api.entries.mockResolvedValueOnce({ ok: true, total: 51, offset: 0, has_more: true, items: [first] })
+    api.entries.mockResolvedValueOnce({ ok: true, total: 21, offset: 0, has_more: true, items: [first] })
       .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error'))
-      .mockResolvedValueOnce({ ok: true, total: 51, offset: 50, has_more: false, items: [second] })
+      .mockResolvedValueOnce({ ok: true, total: 21, offset: 20, has_more: false, items: [second] })
     const container = await mount()
-    await openTab('catalog')
-    const pager = container.querySelector('.pager')!
-    const next = [...pager.querySelectorAll<HTMLButtonElement>('button')]
-      .find(button => button.textContent?.trim() === enUS.knowledge.next)!
-    const initialRange = pager.textContent
+    await openTab('entries')
+    const pager = () => container.querySelector('.console-pager')!
+    const next = () => pager().querySelector<HTMLButtonElement>('[data-pager="next"]')!
+    const initialRange = pager().textContent
 
-    next.click()
+    next().click()
     await flush()
     expect(container.textContent).toContain('First page')
-    expect(pager.textContent).toBe(initialRange)
+    expect(pager().textContent).toBe(initialRange)
 
-    next.click()
+    next().click()
     await flush()
-    expect(api.entries.mock.calls.map(([request]) => request.offset)).toEqual([0, 50, 50])
+    expect(api.entries.mock.calls.map(([request]) => request.offset)).toEqual([0, 20, 20])
     expect(container.textContent).toContain('Second page')
 
     let finishSearch!: (value: object) => void
     api.entries.mockReturnValueOnce(new Promise(resolve => { finishSearch = resolve }))
       .mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [first] })
-    const search = [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(button => button.textContent?.trim() === enUS.common.search)!
-    search.click()
+    pressEnter(container)
     await flush()
-    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
-    await flush()
+    await refresh()
     finishSearch({ ok: true, total: 0, offset: 0, has_more: false, items: [] })
     await flush()
     expect(api.entries.mock.calls.slice(-2).map(([request]) => request.offset)).toEqual([0, 0])
@@ -351,32 +345,29 @@ describe('KnowledgeManager overview', () => {
     const first = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
     const second = { ...first, title: 'Second page' }
     const match = { ...first, title: 'Matching entry' }
-    api.entries.mockResolvedValueOnce({ ok: true, total: 101, offset: 0, has_more: true, items: [first] })
-      .mockResolvedValueOnce({ ok: true, total: 101, offset: 50, has_more: true, items: [second] })
+    api.entries.mockResolvedValueOnce({ ok: true, total: 41, offset: 0, has_more: true, items: [first] })
+      .mockResolvedValueOnce({ ok: true, total: 41, offset: 20, has_more: true, items: [second] })
       .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error'))
       .mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [match] })
     const container = await mount()
-    await openTab('catalog')
-    const next = [...container.querySelectorAll<HTMLButtonElement>('.pager button')]
-      .find(button => button.textContent?.trim() === enUS.knowledge.next)!
-    next.click()
+    await openTab('entries')
+    const next = () => container.querySelector<HTMLButtonElement>('.console-pager [data-pager="next"]')!
+    next().click()
     await flush()
     expect(container.textContent).toContain('Second page')
 
-    const input = container.querySelector<HTMLInputElement>('.toolbar .el-input input')!
+    const input = searchField(container)
     input.value = 'matching'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await flush()
-    const search = [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(button => button.textContent?.trim() === enUS.common.search)!
-    search.click()
+    pressEnter(container)
     await flush()
-    const expectedRequest = { query: 'matching', pack_id: '', limit: 50, offset: 0 }
+    const expectedRequest = { query: 'matching', pack_id: '', limit: 20, offset: 0 }
     expect(api.entries).toHaveBeenLastCalledWith(expectedRequest)
     expect(container.textContent).toContain('Second page')
 
-    const retry = action === 'refresh' ? container.querySelector<HTMLButtonElement>('.page-heading button')! : next
-    retry.click()
+    if (action === 'refresh') await refresh()
+    else next().click()
     await flush()
     expect(api.entries).toHaveBeenLastCalledWith(expectedRequest)
     expect(container.textContent).toContain('Matching entry')
@@ -414,23 +405,22 @@ describe('KnowledgeManager overview', () => {
       button!.click()
       await flush()
     }
-    if (operation !== 'new') await clickButton(enUS.knowledge.managePack)
+    if (operation !== 'new') await openPack('documents')
     if (operation === 'new' || operation === 'append') {
-      const inputs = [...document.querySelectorAll<HTMLInputElement>('input[type="file"]')]
-      const input = operation === 'new' ? inputs[0]! : inputs.at(-1)!
-      Object.defineProperty(input, 'files', { value: [new File(['Source notes.'], 'source.txt')], configurable: true })
-      input.dispatchEvent(new Event('change', { bubbles: true }))
-      await flush()
+      if (operation === 'new') await importFile()
+      else {
+        const input = document.querySelector<HTMLInputElement>('.knowledge-pack-drawer input[type="file"]')!
+        Object.defineProperty(input, 'files', { value: [new File(['Source notes.'], 'source.txt')], configurable: true })
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+        await flush()
+      }
       await clickButton(enUS.knowledge.previewDocument)
       await clickButton(enUS.knowledge.sourceCommit)
     } else if (operation === 'restore') {
       await clickButton(enUS.knowledge.sourceHistory)
       await clickButton(enUS.knowledge.restoreSource)
     } else {
-      const remove = [...document.querySelectorAll<HTMLButtonElement>('.el-drawer button')]
-        .find(row => row.textContent?.trim() === enUS.knowledge.remove)!
-      expect(remove).toBeTruthy()
-      remove.click()
+      document.querySelector<HTMLElement>('[data-testid="pack-drawer-remove-document"]')!.click()
       await flush()
     }
     expect(finishJobs).toBeTypeOf('function')
@@ -470,10 +460,7 @@ describe('KnowledgeManager overview', () => {
     })
     const container = await mount()
     await openTab('packs')
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
-    Object.defineProperty(input, 'files', { value: [new File(['Source notes.'], 'source.txt')], configurable: true })
-    input.dispatchEvent(new Event('change', { bubbles: true }))
-    await flush()
+    await importFile()
     for (const label of [enUS.knowledge.previewDocument, enUS.knowledge.sourceCommit]) {
       const action = [...document.querySelectorAll<HTMLButtonElement>('button')].find(row => row.textContent?.trim() === label)!
       action.click()
@@ -492,12 +479,9 @@ describe('KnowledgeManager overview', () => {
   it('does not register or refresh a source admission after the manager unmounts', async () => {
     let finish!: (value: object) => void
     api.commitSource.mockReturnValue(new Promise(resolve => { finish = resolve }))
-    const container = await mount()
+    await mount()
     await openTab('packs')
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
-    Object.defineProperty(input, 'files', { value: [new File(['Source notes.'], 'source.txt')], configurable: true })
-    input.dispatchEvent(new Event('change', { bubbles: true }))
-    await flush()
+    await importFile()
     for (const label of [enUS.knowledge.previewDocument, enUS.knowledge.sourceCommit]) {
       const action = [...document.querySelectorAll<HTMLButtonElement>('button')].find(row => row.textContent?.trim() === label)!
       action.click()
@@ -510,6 +494,20 @@ describe('KnowledgeManager overview', () => {
     finish({ ok: true, pack_id: 'imp.source', job_id: 'late-admission', state: 'queued' })
     await flush()
     expect([api.packs.mock.calls.length, api.packJobs.mock.calls.length]).toEqual(calls)
+  })
+
+  it.each([['pack_import', enUS.knowledge.cancelJob, 'Cancel importing fixture-pack?'], ['pack_export', words.packs.cancelExport, 'Cancel exporting fixture-pack?']] as const)(
+    'asks about what is being cancelled in its own words (%s)', async (kind, label, question) => {
+    api.packJobs.mockResolvedValue({ ok: true, jobs: [{ ...job('building'), kind }] })
+    api.cancelPackJob.mockResolvedValue({ ok: true })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const container = await mount('packs')
+    const cancel = container.querySelector<HTMLButtonElement>('[data-job-id="job-1"] button')!
+    expect(cancel.textContent?.trim()).toBe(label)
+    cancel.click()
+    await flush()
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(question, enUS.common.warning, expect.objectContaining({ confirmButtonText: label }))
+    expect(api.cancelPackJob).toHaveBeenCalledWith({ job_id: 'job-1' })
   })
 
   it('offers frozen retry only for failed or cancelled jobs, never a waiting job', async () => {
@@ -535,6 +533,38 @@ describe('KnowledgeManager overview', () => {
     retry('cancelled-1')!.click()
     await flush()
     expect(api.retryPackJob).toHaveBeenLastCalledWith({ job_id: 'cancelled-1' })
+  })
+
+  it.each([
+    { action: 'retry', listFails: false },
+    { action: 'retry', listFails: true },
+    { action: 'discard', listFails: false },
+  ])('shows the original ZIP recovered during $action when listFails=$listFails', async ({ action, listFails }) => {
+    const failed = { ...job('failed'), kind: 'pack_export', reason: 'process_interrupted' }
+    const digest = 'f'.repeat(64)
+    const recovered: KnowledgePackJob = {
+      ...job('active'), kind: 'pack_export',
+      result: { artifact_id: digest, sha256: digest, name: 'Recovered archive', filename: 'recovered.neko-knowledge.zip',
+        pack_id: 'fixture-pack', version: 'auto-job-1', format_version: 2, bytes: 1024 },
+    }
+    api.packJobs.mockResolvedValue({ ok: true, jobs: [failed] })
+    const request = action === 'retry' ? api.retryPackJob : api.discardPackJob
+    request.mockImplementationOnce(async () => {
+      if (listFails) api.packJobs.mockRejectedValueOnce(new KnowledgeApiError('knowledge_timeout'))
+      else api.packJobs.mockResolvedValue({ ok: true, jobs: [recovered] })
+      if (action === 'discard') throw new KnowledgeApiError()
+      return { ok: true, ...recovered }
+    })
+    const container = await mount()
+    await openTab('packs')
+    const label = action === 'retry' ? enUS.knowledge.retryJob : enUS.knowledge.discardJob
+    const button = [...container.querySelectorAll<HTMLButtonElement>('[data-job-id="job-1"] button')]
+      .find(button => button.textContent?.trim() === label)!
+    button.click()
+    await flush()
+    expect(request).toHaveBeenCalledWith({ job_id: 'job-1' })
+    expect(container.querySelector('[data-testid="knowledge-unfinished-jobs"]')).toBeNull()
+    expect(container.querySelector('.artifact-name')?.textContent).toBe('Recovered archive')
   })
 
   it('does not revive retry or discard actions from a stale post-retry polling snapshot', async () => {
@@ -636,8 +666,7 @@ describe('KnowledgeManager overview', () => {
     // Neither the in-flight snapshot nor a later refresh may revive a successful discard.
     finishList(stale)
     await flush()
-    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
-    await flush()
+    await refresh()
     expect(Boolean(retryRow())).toBe(!succeeds)
   })
 
@@ -695,7 +724,7 @@ describe('KnowledgeManager overview', () => {
     api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_unavailable'))
     const container = await mount()
 
-    expect(container.querySelector('[data-testid="knowledge-state"]')?.textContent).toContain('Unavailable')
+    expect(container.querySelector('[data-testid="knowledge-state"]')?.textContent).toContain(enUS.knowledge.unavailableHint)
     expect(container.textContent).toContain('The pack registry file is damaged or unreadable.')
   })
 
@@ -711,7 +740,7 @@ describe('KnowledgeManager overview', () => {
     api.setPackEnabled.mockResolvedValue({ ok: true, pack_id: 'imp.test', enabled: globalEnabled, pack_enabled: saved, policy_revision: { epoch: 'fixture-process', counter: 1 } })
     const container = await mount()
     await openTab('packs')
-    expect(container.textContent).toContain('Imported documents')
+    expect(container.textContent).toContain(words.packs.own)
     const toggle = container.querySelector<HTMLElement>('[data-testid="pack-enabled-imp.test"]')!
     expect(toggle.querySelector('input')!.getAttribute('aria-checked')).toBe(String(!requested))
     const initialPackLoads = api.packs.mock.calls.length
@@ -732,10 +761,10 @@ describe('KnowledgeManager overview', () => {
     expect(api.packs).toHaveBeenCalledTimes(initialPackLoads + 1)
     // A failed refresh leaves this response as the visible source of truth.
     expect(toggle.querySelector('input')!.getAttribute('aria-checked')).toBe(String(saved))
-    expect(container.querySelector('[data-testid="knowledge-global-switch"] input')!.getAttribute('aria-checked')).toBe(String(globalEnabled))
     expect(api.setPackAutoContext).not.toHaveBeenCalled()
     expect(api.setPackIndexPolicy).not.toHaveBeenCalled()
-    expect(container.querySelector<HTMLInputElement>('input[type="file"]')!.accept).toContain('.pdf')
+    await openTab('overview')
+    expect(container.querySelector('[data-testid="knowledge-global-switch"] input')!.getAttribute('aria-checked')).toBe(String(globalEnabled))
   })
 
   it('updates the current pack row and open drawer when a refresh replaces the saving row', async () => {
@@ -749,19 +778,15 @@ describe('KnowledgeManager overview', () => {
     const initialLoads = api.packs.mock.calls.length
     // This real refresh installs a new row object while the save is pending.
     api.packs.mockResolvedValue({ ok: true, packs: [pack(true)] })
-    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
-    await flush()
+    await refresh()
     expect(api.packs.mock.calls.length).toBeGreaterThan(initialLoads)
-    const manage = [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(button => button.textContent?.trim() === enUS.knowledge.managePack)!
-    manage.click()
-    await flush()
-    expect(document.querySelector('.pack-summary .el-tag')!.textContent).toBe(enUS.knowledge.entryEnabled)
+    await openPack()
+    expect(document.querySelector('[data-testid="pack-summary-state"]')!.textContent).toBe(enUS.knowledge.packEnabled)
     api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_error'))
     finish({ ok: true, pack_id: 'imp.test', enabled: true, pack_enabled: false, policy_revision: { epoch: 'fixture-process', counter: 1 } })
     await flush()
     expect(container.querySelector<HTMLInputElement>('[data-testid="pack-enabled-imp.test"] input')!.getAttribute('aria-checked')).toBe('false')
-    expect(document.querySelector('.pack-summary .el-tag')!.textContent).toBe(enUS.knowledge.entryDisabled)
+    expect(document.querySelector('[data-testid="pack-summary-state"]')!.textContent).toBe(words.pack.notUsed)
   })
 
   it.each([true, false])('does not restore a missing pack or change another row after a save (%s)', async showOther => {
@@ -773,8 +798,7 @@ describe('KnowledgeManager overview', () => {
     container.querySelector<HTMLElement>('[data-testid="pack-enabled-imp.test"]')!.click()
     await flush()
     api.packs.mockResolvedValue({ ok: true, packs: showOther ? [pack(true, 'other-pack')] : [] })
-    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
-    await flush()
+    await refresh()
     expect(container.querySelector('[data-testid="pack-enabled-imp.test"]')).toBeNull()
     api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_error'))
     finish({ ok: true, pack_id: 'imp.test', enabled: true, pack_enabled: false, policy_revision: { epoch: 'fixture-process', counter: 1 } })
@@ -803,8 +827,7 @@ describe('KnowledgeManager overview', () => {
     expect(api.setPackEnabled).not.toHaveBeenCalled()
     // Another window replaces the same ID while the original confirmation is open.
     api.packs.mockResolvedValue({ ok: true, packs: [pack(false, 'imp.test', newDigest)] })
-    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
-    await flush()
+    await refresh()
     const loadsBeforeRejection = api.packs.mock.calls.length
     acknowledge('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
     await flush()
@@ -831,8 +854,7 @@ describe('KnowledgeManager overview', () => {
     container.querySelector<HTMLElement>('[data-testid="pack-enabled-imp.test"]')!.click()
     await flush()
     api.packs.mockResolvedValue({ ok: true, packs: [pack(false, 'imp.test', (sameBody ? 'a' : 'b').repeat(64))] })
-    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
-    await flush()
+    await refresh()
     api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_error'))
     finish({ ok: true, pack_id: 'imp.test', enabled: false, pack_enabled: true, policy_revision: { epoch: 'fixture-process', counter: 1 } })
     await flush()
@@ -853,18 +875,14 @@ describe('KnowledgeManager overview', () => {
     // Another window can install and enable a new body before the old disable
     // response arrives. A failed follow-up refresh must not hide its active state.
     api.packs.mockResolvedValue({ ok: true, packs: [pack(true, 'imp.test', (sameBody ? 'a' : 'b').repeat(64))] })
-    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
-    await flush()
-    const manage = [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(button => button.textContent?.trim() === enUS.knowledge.managePack)!
-    manage.click()
-    await flush()
+    await refresh()
+    await openPack()
     api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_error'))
     finish({ ok: true, pack_id: 'imp.test', enabled: true, pack_enabled: false, policy_revision: { epoch: 'fixture-process', counter: 1 } })
     await flush()
     expect(container.querySelector<HTMLInputElement>('[data-testid="pack-enabled-imp.test"] input')!.getAttribute('aria-checked')).toBe(String(!sameBody))
-    expect(document.querySelector('.pack-summary .el-tag')!.textContent)
-      .toBe(sameBody ? enUS.knowledge.entryDisabled : enUS.knowledge.entryEnabled)
+    expect(document.querySelector('[data-testid="pack-summary-state"]')!.textContent)
+      .toBe(sameBody ? words.pack.notUsed : enUS.knowledge.packEnabled)
   })
 
   it.each([
@@ -888,19 +906,15 @@ describe('KnowledgeManager overview', () => {
     // The same body can acquire a newer policy while the save response waits.
     // Timestamps intentionally do not distinguish any of these snapshots.
     api.packs.mockResolvedValue({ ok: true, packs: [{ ...pack(!requested), policy_revision: { epoch, counter } }] })
-    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
-    await flush()
-    const manage = [...container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(button => button.textContent?.trim() === enUS.knowledge.managePack)!
-    manage.click()
-    await flush()
+    await refresh()
+    await openPack()
     api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_error'))
     finish({ ok: true, pack_id: 'imp.test', pack_enabled: requested, policy_revision: { epoch: 'fixture-process', counter: 1 } })
     await flush()
     const expected = epoch === 'fixture-process' && counter <= 1 ? requested : !requested
     expect(container.querySelector<HTMLInputElement>('[data-testid="pack-enabled-imp.test"] input')!.getAttribute('aria-checked')).toBe(String(expected))
-    expect(document.querySelector('.pack-summary .el-tag')!.textContent)
-      .toBe(expected ? enUS.knowledge.entryEnabled : enUS.knowledge.entryDisabled)
+    expect(document.querySelector('[data-testid="pack-summary-state"]')!.textContent)
+      .toBe(expected ? enUS.knowledge.packEnabled : words.pack.notUsed)
   })
 
   it('reloads without enabling when a pack has no content identity', async () => {
@@ -928,6 +942,205 @@ describe('KnowledgeManager overview', () => {
     await flush()
     expect(api.setPackEnabled).not.toHaveBeenCalled()
     expect(container.querySelector<HTMLInputElement>('[data-testid="pack-enabled-imp.test"] input')!.getAttribute('aria-checked')).toBe('false')
+  })
+})
+
+describe('KnowledgeManager under the console’s head', () => {
+  it('says in the head how many entries are in use, and nothing while there are none or it is off', async () => {
+    api.packs.mockResolvedValue({ ok: true, packs: [
+      { ...pack(true, 'a'), entries: 40, disabled_entries: 4 }, { ...pack(true, 'b'), entries: 8 }, { ...pack(false, 'c'), entries: 100 },
+    ] })
+    await mount()
+    expect(headLine.value).toBe('She has 44 entries to look up')
+    api.status.mockResolvedValue(readyStatus(false))
+    await refresh()
+    expect(headLine.value).toBeNull()
+    api.status.mockResolvedValue(readyStatus())
+    api.packs.mockResolvedValue({ ok: true, packs: [] })
+    await refresh()
+    expect(headLine.value).toBeNull()
+  })
+
+  it('keeps the tab it is on while the head moves on to another entry', async () => {
+    const container = await mount('packs')
+    expect(container.querySelector('[data-tab-panel="packs"]')).toBeTruthy()
+    tab.value = 'market'
+    await flush()
+    expect(container.querySelector('[data-tab-panel="packs"]')).toBeTruthy()
+  })
+
+  it.each(['entries', 'packs'] as const)('says on the %s that the knowledge base is still starting, not that there is nothing', async name => {
+    api.status.mockResolvedValue({ ok: true, status: { state: 'starting', error_code: '', ready: false, enabled: false, tool_available: false } })
+    api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_starting'))
+    api.entries.mockRejectedValue(new KnowledgeApiError('knowledge_starting'))
+    const container = await mount(name)
+    expect(container.querySelector('[data-testid="knowledge-not-ready"]')?.textContent).toContain(enUS.knowledge.startingHint)
+    expect(container.textContent).not.toContain(words.packs.empty)
+    expect(container.textContent).not.toContain(words.entries.empty)
+  })
+
+  it('does not take packs it could not read for none at all', async () => {
+    api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_error'))
+    const container = await mount('packs')
+    expect(container.textContent).not.toContain(words.packs.empty)
+    const failed = container.querySelector('[data-testid="knowledge-load-failed"]')!
+    api.packs.mockResolvedValue({ ok: true, packs: [] })
+    failed.querySelector('button')!.click()
+    await flush()
+    expect(container.querySelector('[data-testid="knowledge-load-failed"]')).toBeNull()
+    expect(container.textContent).toContain(words.packs.empty)
+    await openTab('overview')
+    expect(container.querySelector('[data-testid="knowledge-empty"]')).toBeTruthy()
+  })
+
+  it('closes a pack’s drawer once the pack is gone, not while the list cannot be read', async () => {
+    api.packs.mockResolvedValue({ ok: true, packs: [pack(true)] })
+    await mount('packs')
+    await openPack()
+    const open = () => document.querySelector('.knowledge-pack-drawer')!.classList.contains('open')
+    expect(open()).toBe(true)
+    api.packs.mockRejectedValueOnce(new KnowledgeApiError('knowledge_starting'))
+    await refresh()
+    expect(open()).toBe(true)
+    await refresh()
+    expect(document.querySelector('.knowledge-pack-drawer .console-drawer__title')?.textContent).toBe('My notes')
+    api.packs.mockResolvedValue({ ok: true, packs: [] })
+    await refresh()
+    expect(open()).toBe(false)
+  })
+
+  it('counts no packs before they were read', async () => {
+    api.status.mockResolvedValue({ ...readyStatus(), status: { ...readyStatus().status, packs: 4 } })
+    let finish!: (value: object) => void
+    api.packs.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const container = await mount()
+    const value = (id: string) => container.querySelector(`[data-number="${id}"] .knowledge-numbers__value`)?.textContent
+    expect([value('packs'), value('off')]).toEqual(['—', '—'])
+    finish({ ok: true, packs: [pack(false)] })
+    await flush()
+    expect([value('packs'), value('off')]).toEqual(['1', '1'])
+  })
+
+  it('goes to the top of a page turned to, not after one that could not be read', async () => {
+    const row = { pack_id: 'imp.test', title: 'Row', disabled: false, material_type: 'knowledge' }
+    const page = (offset: number) => ({ ok: true, total: 41, offset, has_more: true, items: [{ ...row, title: `Row ${offset}` }] })
+    api.entries.mockResolvedValueOnce(page(0)).mockResolvedValueOnce(page(20))
+      .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error')).mockResolvedValueOnce(page(0))
+    const container = await mount('entries')
+    container.classList.add('app-main')
+    const scrollTo = vi.fn()
+    Object.assign(container, { scrollTo })
+    container.querySelector<HTMLElement>('.knowledge-entries__tools')!.getBoundingClientRect = () => ({ top: -500 }) as DOMRect
+    const next = async () => { container.querySelector<HTMLButtonElement>('[data-pager="next"]')!.click(); await flush() }
+    await next()
+    expect(container.textContent).toContain('Row 20')
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    await next()
+    pressEnter(container)
+    await flush()
+    expect(container.textContent).toContain('Row 0')
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+  })
+
+  it('says how many packs of each kind there are once there are both', async () => {
+    api.packs.mockResolvedValue({ ok: true, packs: [
+      { ...pack(true, 'a'), entries: 30 }, { ...pack(true, 'b'), entries: 12 }, { ...pack(true, 'c'), entries: 7, effective_material_type: 'corpus' },
+      { ...pack(false, 'gone'), retained: true },
+    ] })
+    const container = await mount()
+    const packsNumber = container.querySelector('[data-number="packs"]')!
+    expect(packsNumber.textContent).toContain('Knowledge 2 · Corpus 1')
+    expect(packsNumber.getAttribute('title')).toBe('Knowledge: 2 packs · 42 entries, Corpus: 1 packs · 7 entries')
+  })
+
+  it('searches for what stands in the field after a pause, even when it stood there before', async () => {
+    vi.useFakeTimers()
+    const container = await mount('entries')
+    const type = async (value: string) => {
+      searchField(container).value = value
+      searchField(container).dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+    }
+    await type('A')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ query: 'A' })
+    // The list is read again for something else (a job finished, the head's refresh) while B stands there.
+    await type('B')
+    await refresh()
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ query: 'B' })
+    await type('A')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ query: 'A' })
+    // Emptied: at once.
+    await type('')
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ query: '' })
+    const calls = api.entries.mock.calls.length
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(api.entries).toHaveBeenCalledTimes(calls)
+  })
+
+  it('leaves the way back from a page that has become empty, the search kept', async () => {
+    const entry = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 21, offset: 0, has_more: true, items: [entry] })
+      .mockResolvedValueOnce({ ok: true, total: 21, offset: 20, has_more: false, items: [{ ...entry, title: 'Second page' }] })
+      // Made shorter in another window.
+      .mockResolvedValueOnce({ ok: true, total: 15, offset: 20, has_more: false, items: [] })
+      .mockResolvedValueOnce({ ok: true, total: 15, offset: 0, has_more: false, items: [entry] })
+    const container = await mount('entries')
+    container.querySelector<HTMLButtonElement>('[data-pager="next"]')!.click()
+    await flush()
+    await refresh()
+    expect(container.textContent).not.toContain('Second page')
+    container.querySelector<HTMLButtonElement>('[data-pager="prev"]')!.click()
+    await flush()
+    expect(api.entries.mock.calls.at(-1)![0]).toMatchObject({ offset: 0 })
+    expect(container.textContent).toContain('First page')
+  })
+
+  it('loads the entries when opened straight on them', async () => {
+    await mount('entries')
+    expect(api.entries).toHaveBeenCalledExactlyOnceWith({ query: '', pack_id: '', limit: 20, offset: 0 })
+  })
+
+  it.each(['pack.json', 'pack.zip'])('imports a ready pack at once (%s), the head’s button busy meanwhile', async name => {
+    let finish!: (value: object) => void
+    api.importPack.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    await mount()
+    await importFile(name)
+    expect(api.importPack).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.el-dialog')).toBeNull()
+    expect(knowledgeView.importing).toBe(true)
+    // A second file meanwhile is not taken.
+    await importFile(name)
+    expect(api.importPack).toHaveBeenCalledTimes(1)
+    finish({ ok: true, pack_id: 'imp.new', job_id: 'import-1', state: 'queued' })
+    await flush()
+    expect(knowledgeView.importing).toBe(false)
+  })
+
+  it('has the import in the middle of the page while there is no pack, and not once there is one', async () => {
+    const container = await mount()
+    expect(container.querySelector('[data-testid="knowledge-empty"] input[type="file"]')).toBeTruthy()
+    api.packs.mockResolvedValue({ ok: true, packs: [pack(true)] })
+    await refresh()
+    expect(container.querySelector('[data-testid="knowledge-empty"]')).toBeNull()
+    expect(container.querySelector('[data-pack-id="imp.test"]')).toBeTruthy()
+  })
+
+  it('counts the packs that are installed: one removed but for its documents is listed, not counted', async () => {
+    const status = readyStatus()
+    api.status.mockResolvedValue({ ...status, status: { ...status.status, packs: 3, entries: 50, disabled_entries: 2 } })
+    api.packs.mockResolvedValue({ ok: true, packs: [pack(true, 'a'), pack(false, 'b'),
+      { ...pack(false, 'gone'), retained: true, effective_material_type: 'corpus' }] })
+    const container = await mount()
+    // What was removed is no kind of pack either: both that are left are knowledge.
+    expect(container.querySelector('[data-number="packs"]')?.textContent).not.toContain(enUS.knowledge.typeKnowledge)
+    const numbers = () => [...container.querySelectorAll('.knowledge-numbers__value')].map(value => value.textContent)
+    expect(numbers()).toEqual(['50', '2', '1'])
+    expect(container.querySelector('[data-number="entries"]')?.textContent).toContain('2 of them off')
+    await openTab('packs')
+    expect(container.querySelector('[data-testid="knowledge-pack-count"]')?.textContent).toBe('2 data packs, 1 on')
+    expect(container.querySelectorAll('[data-pack-id]')).toHaveLength(3)
   })
 })
 
@@ -989,7 +1202,7 @@ describe('KnowledgeManager job polling', () => {
     api.status.mockResolvedValue(starting)
     api.entries.mockRejectedValue(new KnowledgeApiError('knowledge_starting'))
     await mount()
-    await openTab('catalog')
+    await openTab('entries')
     const entriesWhileStarting = api.entries.mock.calls.length
 
     api.status.mockResolvedValue(readyStatus())
@@ -997,6 +1210,26 @@ describe('KnowledgeManager job polling', () => {
     await vi.advanceTimersByTimeAsync(3_100)
     await flush()
     expect(api.entries.mock.calls.length).toBeGreaterThan(entriesWhileStarting)
+  })
+
+  it('says in the row at once that its entry was turned off, before the list is read again', async () => {
+    const entry = {
+      pack_id: 'fixture-pack', title: 'Kotatsu', terms: {}, tags: [], summary: '', content_preview: 'heated table', material_type: 'knowledge',
+      source: { name: 'Fixture', homepage: '', license: '' }, disabled: false,
+    }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 1, offset: 0, limit: 20, has_more: false, items: [entry] })
+      .mockReturnValue(new Promise(() => {}))
+    api.entry.mockResolvedValue({ ok: true, entry: { ...entry, content: 'A heated table.' } })
+    api.setEntryDisabled.mockResolvedValue({ ok: true, disabled: true })
+    const container = await mount('entries')
+    const row = () => container.querySelector<HTMLElement>('[data-entry="Kotatsu"]')!
+    expect(row().textContent).toContain(words.entries.on)
+    row().click()
+    await flush()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-entry-switch"]')!.click()
+    await flush()
+    expect(row().textContent).toContain(words.entries.off)
+    api.entries.mockReset()
   })
 
   it('reloads the catalog after toggling an entry', async () => {
@@ -1008,11 +1241,13 @@ describe('KnowledgeManager job polling', () => {
     api.entries.mockResolvedValue({ ok: true, total: 1, offset: 0, limit: 50, has_more: false, items: [entry] })
     api.setEntryDisabled.mockResolvedValue({ ok: true, pack_id: 'fixture-pack', disabled: true, disabled_entries: 1 })
     const container = await mount()
-    await openTab('catalog')
+    await openTab('entries')
     const before = api.entries.mock.calls.length
-    const toggle = container.querySelector<HTMLElement>('.el-table .el-switch')
-    expect(toggle).toBeTruthy()
-    toggle!.click()
+    api.entry.mockResolvedValue({ ok: true, entry: { ...entry, content: 'A heated table.' } })
+    container.querySelector<HTMLElement>('[data-entry="Kotatsu"]')!.click()
+    await flush()
+    expect(document.querySelector('[data-testid="knowledge-entry-content"]')?.textContent).toBe('A heated table.')
+    document.querySelector<HTMLElement>('[data-testid="knowledge-entry-switch"]')!.click()
     await flush()
     expect(api.setEntryDisabled).toHaveBeenCalledWith({ pack_id: 'fixture-pack', title: 'Kotatsu', disabled: true })
     expect(api.entries.mock.calls.length).toBeGreaterThan(before)
@@ -1023,8 +1258,8 @@ describe('KnowledgeManager job polling', () => {
     ['keyCode 229 alone', { key: 'Enter', keyCode: 229 }],
   ])('does not search the catalog at the Enter that picks a word of an input method (%s)', async (_name, picking) => {
     const container = await mount()
-    await openTab('catalog')
-    const search = container.querySelector<HTMLInputElement>('.toolbar .el-input input')
+    await openTab('entries')
+    const search = searchField(container)
     expect(search).toBeTruthy()
     search!.value = '被炉'
     search!.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1049,7 +1284,7 @@ describe('KnowledgeManager job polling', () => {
       .mockResolvedValueOnce({ ok: true, jobs: [job('building')] })
       .mockResolvedValue({ ok: true, jobs: [job('active')] })
     await mount()
-    await openTab('catalog')
+    await openTab('entries')
     const before = api.entries.mock.calls.length
     await vi.advanceTimersByTimeAsync(2_100)
     await flush()
@@ -1063,19 +1298,13 @@ describe('KnowledgeManager job polling', () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
     await mount()
     await openTab('packs')
-    const manage = [...document.querySelectorAll<HTMLButtonElement>('button')].find(row => row.textContent?.trim() === enUS.knowledge.managePack)
-    expect(manage).toBeTruthy()
-    manage!.click()
-    await flush()
-    const remove = [...document.querySelectorAll<HTMLButtonElement>('.el-drawer button')]
-      .find(row => row.textContent?.trim() === enUS.knowledge.remove)
-    expect(remove).toBeTruthy()
-    remove!.click()
+    await openPack('documents')
+    document.querySelector<HTMLElement>('[data-testid="pack-drawer-remove-document"]')!.click()
     await flush()
     expect(api.removeSource).toHaveBeenCalledTimes(1)
     // The user moves to the catalog while the removal is still in flight and
     // reads the rows from before it.
-    await openTab('catalog')
+    await openTab('entries')
     const before = api.entries.mock.calls.length
     finishRemoval({ ok: true, pack_id: 'imp.test', job_id: 'source-removed', state: 'active', entries_total: 0, chunks_total: 0 })
     await flush()

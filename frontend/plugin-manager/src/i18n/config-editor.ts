@@ -1,6 +1,7 @@
 // Loaded with the configuration editor, not the dashboard's initial bundle.
 export const configEditorMessages = {
   'zh-CN': {
+      addRootField: '新增顶层字段',
       undoShort: '撤销修改',
       usingBase: '当前沿用基础配置',
       saveAsProfile: '保存为方案',
@@ -53,6 +54,7 @@ export const configEditorMessages = {
       dataHint: '合并配置来自后端配置文件解析，不代表插件业务对象的实时内存状态。',
     },
   'zh-TW': {
+      addRootField: '新增頂層欄位',
       undoShort: '復原修改',
       usingBase: '目前沿用基礎設定',
       saveAsProfile: '儲存為方案',
@@ -105,6 +107,7 @@ export const configEditorMessages = {
       dataHint: '合併設定來自後端設定檔解析，不代表外掛業務物件的即時記憶體狀態。',
     },
   'en-US': {
+      addRootField: 'Add a top-level field',
       undoShort: 'Undo',
       usingBase: 'Using the base configuration',
       saveAsProfile: 'Save as profile',
@@ -157,6 +160,7 @@ export const configEditorMessages = {
       dataHint: 'Resolved configuration is parsed from configuration files; it is not a live snapshot of plugin business state.',
     },
   'ja': {
+      addRootField: '最上位の項目を追加',
       undoShort: '元に戻す',
       usingBase: '基本設定を使用中',
       saveAsProfile: 'プロファイルとして保存',
@@ -209,6 +213,7 @@ export const configEditorMessages = {
       dataHint: '統合設定は設定ファイルの解析結果です。プラグイン内部のリアルタイム状態ではありません。',
     },
   'ko': {
+      addRootField: '최상위 필드 추가',
       undoShort: '실행 취소',
       usingBase: '기본 설정 사용 중',
       saveAsProfile: '프로필로 저장',
@@ -261,6 +266,7 @@ export const configEditorMessages = {
       dataHint: '병합된 설정은 설정 파일의 해석 결과이며 플러그인의 실시간 내부 상태가 아닙니다.',
     },
   'ru': {
+      addRootField: 'Добавить поле верхнего уровня',
       undoShort: 'Отменить',
       usingBase: 'Используется базовая конфигурация',
       saveAsProfile: 'Сохранить как профиль',
@@ -313,6 +319,7 @@ export const configEditorMessages = {
       dataHint: 'Объединённая конфигурация получена из файлов, а не из текущего состояния объектов плагина.',
     },
   'es': {
+      addRootField: 'Añadir un campo de primer nivel',
       undoShort: 'Deshacer',
       usingBase: 'Usando la configuración base',
       saveAsProfile: 'Guardar como perfil',
@@ -365,6 +372,7 @@ export const configEditorMessages = {
       dataHint: 'La configuración combinada procede de archivos; no es una captura del estado interno del plugin.',
     },
   'pt': {
+      addRootField: 'Adicionar um campo de primeiro nível',
       undoShort: 'Desfazer',
       usingBase: 'Usando a configuração base',
       saveAsProfile: 'Salvar como perfil',

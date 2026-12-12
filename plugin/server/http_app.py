@@ -19,6 +19,7 @@ from starlette.responses import RedirectResponse, Response
 
 from plugin.logging_config import get_logger, setup_plugin_logging, ensure_plugin_log_collection
 from utils.host_origin_guard import HostOriginGuardMiddleware
+from utils.static_assets import register_stylesheet_mime_type
 from plugin.server.infrastructure.exceptions import register_exception_handlers
 from plugin.server.lifecycle import shutdown as lifecycle_shutdown
 from plugin.server.lifecycle import startup as lifecycle_startup
@@ -47,6 +48,7 @@ from plugin.server.routes import (
     plugin_ui_router,
     plugins_router,
     runs_router,
+    runtime_scheduler_router,
     websocket_router,
 )
 from plugin.server.application.plugins import capability_analysis_service
@@ -202,6 +204,24 @@ async def plugin_server_lifespan(app: FastAPI) -> AsyncIterator[None]:
     # silently returns to startup without any failure signal.
     if manage_lifecycle:
         await lifecycle_startup()
+
+    # Ensure plugin_host_state.json is imported from legacy files (or loaded)
+    # once at startup before StartupReconciler runs.
+    try:
+        from plugin.server.infrastructure.host_state_store import get_host_state_store
+        from plugin.server.infrastructure.legacy_host_state_import import (
+            ensure_imported_or_load,
+        )
+
+        await asyncio.to_thread(ensure_imported_or_load, get_host_state_store())
+    except Exception as exc:
+        if getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE":
+            logger.warning(
+                "HostStateStore legacy import deferred at startup due to maintenance mode: {}",
+                exc,
+            )
+        else:
+            logger.error("HostStateStore legacy import/load failed at startup: {}", exc)
 
     # Install-source lock subsystem: tracks plugin provenance (builtin/manual/
     # imported/market). Runs after lifecycle_startup so filesystem state is stable.
@@ -369,6 +389,7 @@ def build_plugin_server_app(
     )
 
     register_exception_handlers(app)
+    register_stylesheet_mime_type()
     mount_static_files(app)
 
     class _FrontendCacheHeadersMiddleware:
@@ -429,6 +450,7 @@ def build_plugin_server_app(
     app.include_router(runs_router)
     app.include_router(messages_router)
     app.include_router(metrics_router)
+    app.include_router(runtime_scheduler_router)
     app.include_router(config_router)
     app.include_router(model_config_router)
     app.include_router(model_gateway_router)

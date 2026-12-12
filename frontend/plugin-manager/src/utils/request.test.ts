@@ -343,6 +343,61 @@ describe('hosted panel error suppression', () => {
     consoleError.mockRestore()
   })
 
+  it('formats corruptFile with details.source_file when present and falls back to corrupt when absent', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { i18n, messageKeyReady } = await import('@/i18n')
+    const origT = i18n.global.t
+    const tSpy = vi.fn((key: string, params?: Record<string, unknown>) => (
+      params?.file ? `${key}:${String(params.file)}` : key
+    ))
+    i18n.global.t = tSpy as unknown as typeof i18n.global.t
+
+    try {
+      vi.mocked(messageKeyReady).mockClear()
+      await expect(rejectWith({
+        message: 'Request failed with status code 500',
+        response: {
+          status: 500,
+          data: {
+            detail: {
+              code: 'PLUGIN_HOST_STATE_CORRUPT',
+              details: {
+                file: 'plugin_host_state.json',
+                source_file: 'plugin_permissions.json',
+              },
+            },
+          },
+        },
+      })).rejects.toThrow('Request failed with status code 500')
+
+      expect(messageKeyReady).toHaveBeenCalledWith('pluginConsent.errors.corruptFile')
+      expect(tSpy).toHaveBeenCalledWith('pluginConsent.errors.corruptFile', { file: 'plugin_permissions.json' })
+      expect(requestMocks.errorMessage).toHaveBeenCalledWith('pluginConsent.errors.corruptFile:plugin_permissions.json')
+
+      requestMocks.errorMessage.mockClear()
+      vi.mocked(messageKeyReady).mockClear()
+      tSpy.mockClear()
+
+      await expect(rejectWith({
+        message: 'Request failed with status code 500',
+        response: {
+          status: 500,
+          data: {
+            detail: {
+              code: 'PLUGIN_HOST_STATE_CORRUPT',
+            },
+          },
+        },
+      })).rejects.toThrow('Request failed with status code 500')
+
+      expect(messageKeyReady).toHaveBeenCalledWith('pluginConsent.errors.corrupt')
+      expect(requestMocks.errorMessage).toHaveBeenCalledWith('pluginConsent.errors.corrupt')
+    } finally {
+      i18n.global.t = origT
+      consoleError.mockRestore()
+    }
+  })
+
   it('does not repeat a network error when shared probe waiters are already disconnected', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const healthProbe = vi.spyOn(axios, 'get').mockRejectedValue(new Error('health unavailable'))
@@ -483,6 +538,12 @@ describe('mutation CSRF guard', () => {
     ['put', '/plugin-projects/demo-project/python-packages/requirements'],
     ['post', '/plugin-projects/demo-project/python-packages/tasks'],
     ['post', '/plugin-projects/demo-project/python-packages/tasks/t1/cancel'],
+    ['post', '/plugin/runtime/pools'],
+    ['put', '/plugin/runtime/pools/custom_pool'],
+    ['delete', '/plugin/runtime/pools/custom_pool'],
+    ['put', '/plugin/runtime/assignments/demo'],
+    ['post', '/plugin/runtime/advisories/user:USER_CONSOLIDATE_TO_SHARED:demo/apply'],
+    ['delete', '/plugin/runtime/advisories/user:USER_CONSOLIDATE_TO_SHARED:demo/dismiss'],
   ] as const)('sends the token with a token-only plugin server route (%s %s)', async (method, url) => {
     vi.resetModules()
     const fresh = (await import('./request')).default

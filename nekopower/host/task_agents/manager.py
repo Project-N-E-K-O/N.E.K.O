@@ -32,6 +32,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from nekopower.host import call_audit
@@ -40,6 +41,7 @@ from nekopower.host.execution_audit import ExecutionAudit
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    UNDER_WAY_STATUSES,
     Commission,
     Ledger,
     Session,
@@ -53,7 +55,7 @@ from nekopower.host.plugin_runs import PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import CHANNEL_TASK_AGENT, Reporter
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Runtimes
-from nekopower.host.tree_work import TreeWork
+from nekopower.host.tree_work import PullRequestUnderReview, TreeWork
 from nekopower import TASK_CONTROL_TOOLS
 from .lifecycle import (
     ActiveSetFence,
@@ -276,6 +278,8 @@ class TaskAgentManager(
             dsh=dsh,
             **({"dsh_factory": dsh_runtime_factory} if dsh_runtime_factory is not None else {}),
         )
+        # Told each command line that adds a plugin to dsh which the user said yes to, and where it runs.
+        self._confirm_plugins: Callable[[str, str], None] | None = dsh.plugin_manager.approve if dsh is not None else None
         self._sessions: dict[str, _Session] = {}
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
@@ -410,6 +414,9 @@ class TaskAgentManager(
         # can include a short speech-recognition tolerance note without altering
         # the HUD instruction or plugin user_text.
         self._voice_dispatched: set[str] = set()
+        # Small-model split verdict and verbatim turn utterance for commissions
+        # dispatched via ``also_new`` alongside a permission reply.
+        self._also_new_context: dict[str, Any] = {}
         # Sessions whose record a runtime is making from another's right
         # now (``fork_session``), each with what waits for the runtime's word.
         self._forks: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -934,14 +941,21 @@ class TaskAgentManager(
         """Return the commissions whose sessions are in a runtime right now."""
         return [session.commission_id for session in self._sessions.values() if session.runtime_name == runtime_name]
 
-    async def stop_dsh(self, then: Any = None) -> bool:
+    @property
+    def dsh_runtime(self) -> Any:
+        """The dsh runtime, if it was created and not ended since."""
+        return self._runtimes.get(RUNTIME_DSH)
+
+    async def stop_dsh(self, then: Any = None, *, clear: Any = None) -> bool:
         """End the dsh runtime and its process, unless a session is in it. Returns whether it is stopped.
 
         For removing dsh or installing it anew: its program cannot be
         replaced while it runs. ``then`` (a coroutine function) does that,
-        and no commission starts dsh until it is done.
+        and no commission starts dsh until it is done. With ``clear`` (one as
+        well, which stops what is at work in dsh) it is ended whoever is in
+        it: their sessions are closed, and go on when they are taken up again.
         """
-        return await self._runtimes.retire_dsh(lambda: bool(self.sessions_in(RUNTIME_DSH)), then)
+        return await self._runtimes.retire_dsh(lambda: bool(self.sessions_in(RUNTIME_DSH)), then, clear=clear)
 
     async def available(self, session: Session | None = None) -> tuple[bool, str]:
         """Return whether a task agent could be started, and if not, why.
@@ -1453,6 +1467,19 @@ class TaskAgentManager(
             if not self._closed:
                 self._spawn_persist_session_taint(sid, True, gen=gen)
 
+    async def _inherit_pr_followup_taint(self, commission_id: str, session_id: str, earlier_id: str) -> None:
+        """Persist the earlier task's taint before handing its context to the PR worker."""
+        earlier = await self._ledger.get(earlier_id)
+        if earlier is None:
+            return
+        if self._is_externally_tainted(earlier) or await self._ledger.commission_is_space_tainted(
+            earlier_id, include_descendants=True,
+        ):
+            if await self._ledger.update_session(session_id, space_tainted=1) is None:
+                raise RuntimeError("the session receiving the PR follow-up is no longer on record")
+            self._tainted_sessions.add(session_id)
+            self._tainted_commissions.add(commission_id)
+
     async def _persist_session_taint(
         self, session_id: str, tainted: bool, *, gen: int | None = None
     ) -> None:
@@ -1808,6 +1835,7 @@ class TaskAgentManager(
         queued_still_ready: Callable[[], bool] | None = None,
         on_handoff: Callable[[], None] | None = None,
         on_launch_result: Callable[[bool, bool], Awaitable[None]] | None = None,
+        room_to_work: Callable[[Commission], Awaitable[bool]] | None = None,
     ) -> bool:
         """Hand a commission to a task agent: now if a place is free, else when one is.
 
@@ -1820,6 +1848,11 @@ class TaskAgentManager(
         any more (NekoPower was switched off meanwhile) is neither
         started nor queued, and is left as it is for whoever handed
         it over to say what became of it.
+
+        ``room_to_work`` is asked just before, once it is known which
+        project the commission is for and where it is worked on: whether
+        the disks have room for it. A commission without room is neither
+        started nor queued; who is asked has said what became of it.
         """
         self._candidates[commission.id] = tuple(str(item) for item in candidate_plugin_ids)
         # How often everything was stopped before it is given a session, which waits for a
@@ -1869,7 +1902,7 @@ class TaskAgentManager(
                         again={
                             "wait": wait, "queued_still_wanted": queued_still_wanted,
                             "queued_still_ready": queued_still_ready, "on_handoff": on_handoff,
-                            "on_launch_result": on_launch_result,
+                            "on_launch_result": on_launch_result, "room_to_work": room_to_work,
                         },
                     )
                 )
@@ -1888,6 +1921,15 @@ class TaskAgentManager(
                     except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                         logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
+        # (Not asked about what is no longer wanted: that is said of it below, and no disk is the reason.)
+        if (
+            room_to_work is not None and not self._closed and (still_wanted is None or still_wanted())
+            and not await room_to_work(commission)
+        ):
+            self._candidates.pop(commission.id, None)
+            self._excerpts.pop(commission.id, None)
+            self._session_of.pop(commission.id, None)
+            return False
         # Before the looks below, which nothing awaited may come between.
         await self._read_limit()
         if self._closed:
@@ -2131,6 +2173,23 @@ class TaskAgentManager(
             self._session_of[commission.id] = commission.session_id
             await self._note_writer(commission.session_id)
             return commission
+        if commission.pr_delivery_requested:
+            commission, session = await self._give_pr_worktree_session(commission)
+            self._session_of[commission.id] = session.id
+            await self._note_writer(session.id)
+            return commission
+        if commission.pr_auto_allowed:
+            commission = await self._file_under_project(commission)
+            if commission.project:
+                try:
+                    commission, session = await self._give_pr_worktree_session(commission)
+                except RuntimeError:
+                    # The usual project placement still works if an independent writer cannot be seated.
+                    pass
+                else:
+                    self._session_of[commission.id] = session.id
+                    await self._note_writer(session.id)
+                    return commission
         if (
             self._space is not None
             and commission.parent_id is None
@@ -2216,6 +2275,48 @@ class TaskAgentManager(
         # The model it is sent to is settled as the commission starts in it,
         # which is now unless it waits for a place (``_start``).
         return commission
+
+    async def _give_pr_worktree_session(self, commission: Commission) -> tuple[Commission, Session]:
+        """Give a PR task a worktree member of a known project."""
+        from config.nekopower_settings import PROJECT_MEMBERS_MAX
+        from nekopower.host.orchestrator import WORKING_PRESET
+        from nekopower.host.paths import same_directory
+
+        commission = await self._file_under_project(commission)
+        if self._space is None or not commission.project or commission.project == DEFAULT_PROJECT:
+            raise RuntimeError("Name a project with a Git working directory for PR delivery.")
+        project, readable = await self._space.read_project(commission.project)
+        if not readable or project is None or not project.workdir or not await asyncio.to_thread(Path(project.workdir).is_dir):
+            raise RuntimeError("Set the project's Git working directory before requesting PR delivery.")
+        if not commission.pr_delivery_requested and not await self.tree_possible(project.name, project.workdir):
+            raise RuntimeError("This project cannot currently make a PR worktree.")
+
+        async with self.families.placing:
+            members = [
+                member for member in await self._ledger.members(commission.lanlan_name, project.name)
+                if await self._ledger.session_alive(member)
+            ]
+            earlier = await self._ledger.get(commission.continues) if commission.continues else None
+            if earlier is not None:
+                members.sort(key=lambda member: member.id != earlier.session_id)
+            for member in members:
+                if member.seat != "tree" or not same_directory(member.workdir, project.workdir):
+                    continue
+                try:
+                    changes = (await self._template_of(member)).changes_files
+                except RuntimeError:
+                    continue
+                if changes:
+                    moved = await self._ledger.update(commission.id, session_id=member.id, workdir=project.workdir)
+                    return moved or commission, member
+            if len(members) >= PROJECT_MEMBERS_MAX:
+                raise RuntimeError("This project has no free member slot or worktree member for PR delivery.")
+            commission = await self._ledger.update(commission.id, workdir=project.workdir) or commission
+            name = await self._ledger.member_name(commission.lanlan_name, project.name, project.name)
+            return await self._ledger.give_session(
+                commission.id, kind="line", name=name, preset=WORKING_PRESET,
+                duty=project.description or commission.title, seat="tree",
+            )
 
     async def _project_home(self, commission: Commission) -> tuple[Commission, Session]:
         """Give a commission of a project that was not sent anywhere (``families.py``) its session; returns both.
@@ -2463,6 +2564,13 @@ class TaskAgentManager(
                 and (session.stands is None or session.stands.status not in ENDED_STATUSES)
             )
 
+        async def abandon_unwanted_start() -> None:
+            if not await self._restore_unstarted_pr_repair(commission, detach=True):
+                await self._ledger.transition(
+                    commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON,
+                    only_from=("queued", "working", "waiting_user"),
+                )
+
         brief_loaded = False
         loaded_space_fp: dict[str, Any] | None = None
         extra_carried: list[str] = []
@@ -2487,7 +2595,7 @@ class TaskAgentManager(
             if unwanted():
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                await abandon_unwanted_start()
                 self._discard(commission_id)
                 return False
             if paused():
@@ -2706,9 +2814,15 @@ class TaskAgentManager(
             # (``tree_work.py``). The session keeps the directory it has on
             # record: the next commission's worktree is made from there.
             home = workdir
-            tree = await self._tree_to_work_in(commission, kept, home, bool(template.changes_files))
+            try:
+                tree = await self._tree_to_work_in(commission, kept, home, bool(template.changes_files))
+            except PullRequestUnderReview:
+                self._discard(commission_id)
+                return False
             if tree is not None:
                 workdir = tree.workdir
+                if commission.pr_auto_allowed and commission.parent_id is None and not tree.pr_url:
+                    session.pr_repository = tree.pr_repository
             self._session_workdirs[commission_id] = workdir
             # Whether this commission was opened in its session before: the
             # message that says what it is was sent, and taken. And whether
@@ -2850,7 +2964,11 @@ class TaskAgentManager(
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
                 if commission.source == "cron" and commission.status not in ENDED_STATUSES:
-                    await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                    await abandon_unwanted_start()
+                elif commission.status == "queued":
+                    # A PR repair has a worktree reservation to give back. Other
+                    # commissions keep their status so a newer message can take over.
+                    await self._restore_unstarted_pr_repair(commission, detach=True)
                 self._notes.pop(commission.id, None)
                 self._discard(commission.id)
                 await self._tree_not_started(commission.id)
@@ -3088,6 +3206,7 @@ class TaskAgentManager(
                     space_prefetch=space_prefetch,
                     related=related,
                     role_note=role_note,
+                    pr_available=bool(session.pr_repository),
                 )
 
             # A session that holds nothing in the runtime that takes the
@@ -3136,6 +3255,8 @@ class TaskAgentManager(
 
             text, opens = first_message(runtime_name)
             self._note_merged_said(commission.id, opens)
+            if opens and (commission.pr_delivery_requested or commission.pr_auto_allowed) and commission.continues:
+                await self._inherit_pr_followup_taint(commission.id, session.session_id, commission.continues)
 
             async def stopped_meanwhile() -> bool:
                 current = await self._ledger.get(commission.id)
@@ -3150,7 +3271,7 @@ class TaskAgentManager(
                     # It is stopped here, as it would have been there.
                     if outcome is not None:
                         outcome[:] = ["unwanted"]
-                    await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                    await abandon_unwanted_start()
                     return True
                 if paused():
                     moved_back = await self._ledger.transition(commission.id, "queued", reason="deferred while paused")
@@ -3271,8 +3392,14 @@ class TaskAgentManager(
                         self._pending_prefetched[commission.id] = (next_input, list(prefetched_keys))
                     if any(isinstance(piece, self._TaintedNote) for piece in session.carried):
                         self._pending_input_taint.setdefault(commission.id, {})[next_input] = session.session_id
+                    repair = self._pr_repair_starts.get(commission.id)
+                    if repair is not None and repair.head_to_record:
+                        session.pr_repair = repair
+                        session.pr_repair_input = next_input
                     # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
                     await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
+                    if repair is not None:
+                        repair.prompt_sent = True
                     if outcome is not None:
                         outcome[:] = ["prompted"]
                 break
@@ -4137,6 +4264,8 @@ class TaskAgentManager(
         # handed to a session that is not there.
         back = [wake for wakes in session.handed.values() for wake in wakes] if session is not None else []
         if session is not None:
+            if session.pr_repair is not None:
+                await self._record_pr_repair_delivery(session.pr_repair)
             session.handed = {}
             # What copies finished that it was told of and did not take: told
             # with the next commission opened in it, or steered in again.
@@ -4233,7 +4362,14 @@ class TaskAgentManager(
                 # transient DB error can retry cancellation without ever starting it.
                 self._queued_wanted[commission_id] = lambda: False
                 try:
-                    await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                    queued = await self._ledger.get(commission_id)
+                    if (
+                        queued is not None and queued.status == "queued"
+                        and not await self._restore_unstarted_pr_repair(queued)
+                    ):
+                        await self._ledger.transition(
+                            commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON, only_from=("queued",),
+                        )
                 except Exception:  # noqa: BLE001 - keep queued state retryable on transient ledger failure
                     logger.warning(
                         "cancelling unwanted queued commission %s failed; keeping retryable",
@@ -4643,6 +4779,9 @@ class TaskAgentManager(
                 # Commit confirmed input taint synchronously before any await inside
                 # ``_on_taken`` so cancellation during shutdown cannot drop it.
                 self._commit_pending_input_taint(session.commission_id, taken_num)
+                repair = self._pr_repair_prompt_taken(session, taken_num)
+                if repair is not None:
+                    await self._record_pr_repair_delivery(repair)
             await self._on_taken(session, event)
             if taken_num is not None:
                 await self._note_space_delivered(session, number=taken_num)
@@ -5104,6 +5243,8 @@ class TaskAgentManager(
             else []
         )
         sent_before = session.sent
+        pr_permit = session.pr_permit if event.get("create_pr") is True else None
+        session.pr_permit = None
         await self._takes_its_question_back(session, status)
         if target == "done" and await self._lands_first(
             session,
@@ -5111,6 +5252,8 @@ class TaskAgentManager(
             reason=f"the task agent reported {status}",
             delivery=event.get("delivery"),
             artifacts=report_artifacts,
+            pr_repository=session.pr_repository if event.get("create_pr") is True else "",
+            pr_permit=pr_permit,
         ):
             # Worked on in a git worktree: what it changed is landed in its
             # project's directory first, and the commission is done then.
@@ -5988,7 +6131,8 @@ class TaskAgentManager(
         task agent was ever at work on it), ``quota_run`` (the same, once
         one was, now or before it was taken up again: part of the work may
         be done), ``start`` (the task agent
-        could not start on it: nothing of it was taken) or ``run`` (its run
+        could not start on it: nothing of it was taken), ``hostRestart``
+        (what it ran in was restarted under it) or ``run`` (its run
         stopped on an error). A ``start`` or ``run`` whose error says the
         provider refused the model's API key, or that its account has no
         quota or balance left, is told as that (``model_key``,
@@ -6272,6 +6416,7 @@ class TaskAgentManager(
         shown: str | None = None,
         ui_notice: dict[str, Any] | None = None,
         quiet: bool = False,
+        report_cancelled: bool = False,
         suggested_delivery: Any = None,
         report_artifacts: Sequence[str] = (),
         report_allowed_roots: Sequence[str] = (),
@@ -6338,8 +6483,8 @@ class TaskAgentManager(
                     TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
                 )
                 media_artifacts, output_hint = [], ""
-        if commission.parent_id is None and target != "cancelled":
-            # Whoever stopped it knows; the task brain reports a stop when one is due.
+        if commission.parent_id is None and (target != "cancelled" or report_cancelled):
+            # A stop normally has a caller's report. A PR closing on GitHub has none.
             # The commission's own setting decides; the task agent's wish is the fallback.
             # One that nobody dispatched (it was filed for a note from
             # another session) is told with her next turn unless its task
@@ -6683,6 +6828,43 @@ class TaskAgentManager(
 
     # -- driving ----------------------------------------------------------
 
+    async def interrupt(self, commission_id: str, reason: str) -> None:
+        """Fail a commission that is at work because its runtime is restarted, and let its session go.
+
+        ``reason`` goes on record. As when the process it ran in went away:
+        what was said is kept, and it goes on from there once the user says
+        something to it.
+        """
+        await self._fail(commission_id, reason, said="hostRestart")
+        await self._end_what_it_started(commission_id)
+        session = self._sessions.get(commission_id)
+        if session is not None:
+            await self._close_session(session)
+
+    async def interrupt_runs_in(self, runtime_name: str, reason: str) -> None:
+        """``interrupt`` the commissions whose session is in a run in a runtime, which is about to be ended.
+
+        Also one that waits for the user's answer to a question asked in the
+        middle of its run (whether it may run a command, say): that run is
+        what the answer would go to. Not those that wait with no run under
+        way, for an answer to what they reported, a time or a task agent
+        they started: they are taken up again when it comes, as after their
+        runtime was idle for long.
+        """
+        for session in list(self._sessions.values()):
+            if session.runtime_name != runtime_name or session.idle:
+                continue
+            # One that cannot be ended keeps neither the others nor the runtime from it.
+            try:
+                commission = await self._ledger.get(session.commission_id)
+                waits_in_run = session.question is not None
+                if commission is not None and (
+                    commission.status == "working" or (commission.status == "waiting_user" and waits_in_run)
+                ):
+                    await self.interrupt(session.commission_id, reason)
+            except Exception:  # noqa: BLE001 - its session is closed with the runtime all the same
+                logger.warning("interrupting commission %s failed", session.commission_id, exc_info=True)
+
     async def abort(self, commission_id: str) -> None:
         """Stop a commission's task agent, and the task agents it started.
 
@@ -6765,6 +6947,7 @@ class TaskAgentManager(
         still_wanted: Callable[[], bool] | None = None,
         recorded: bool = False,
         human: bool = True,
+        allow_queue: bool = True,
     ) -> bool:
         """Pass a sentence on to a commission's task agent. Returns whether it was delivered.
 
@@ -6777,12 +6960,15 @@ class TaskAgentManager(
         wait for and up to where it is given its work: False (everything
         was stopped meanwhile, or NekoPower switched off) leaves it as it
         is. Where its status was written just then, behind the back of the
-        stop, it is stopped instead.
+        stop, it is stopped instead. With ``allow_queue=False``, a wake that
+        cannot take up an ended commission immediately is left to its caller to retry.
         """
         if self._closed:
             return False
         commission = await self._ledger.get(commission_id)
         if commission is None or commission.route != "task_agent" or self._closed:
+            return False
+        if not allow_queue and commission.status not in ("blocked", "failed"):
             return False
         outbound = (
             text
@@ -6831,6 +7017,8 @@ class TaskAgentManager(
             await self._ledger.append_event(commission_id, "told", _told_payload(queued=True))
             return True
         if commission.status in ("blocked", "failed"):
+            if await self._ledger.awaits_project_pr(commission_id):
+                return False
             # Take it up again where its transcript ends: unless its session
             # has ended (a session of one commission, over for long), which
             # nothing is given to any more. What was said is then work of
@@ -6852,7 +7040,8 @@ class TaskAgentManager(
                 # through, and brings that itself (``_back_from_copy``).
                 await asyncio.wait([called_off])
                 return await self.tell(
-                    commission_id, outbound, still_wanted=still_wanted, recorded=recorded, human=human
+                    commission_id, outbound, still_wanted=still_wanted, recorded=recorded, human=human,
+                    allow_queue=allow_queue,
                 )
             # One that ended in a copy carried it on in is taken up in the
             # session itself, told what came of it in the copy.
@@ -6873,7 +7062,8 @@ class TaskAgentManager(
             # round keeps what was said before it began.
             fresh = self._said_before(commission)
             taken = await self._take_up_again(
-                commission_id, outbound, still_wanted=still_wanted, excerpt=fresh, from_copy=from_copy
+                commission_id, outbound, still_wanted=still_wanted, excerpt=fresh, from_copy=from_copy,
+                allow_queue=allow_queue,
             )
             if not taken and fresh and self._excerpts.get(commission_id) is fresh:
                 del self._excerpts[commission_id]
@@ -7036,12 +7226,13 @@ class TaskAgentManager(
         same_round: bool = False,
         excerpt: list[Any] | None = None,
         from_copy: list[str] | None = None,
+        allow_queue: bool = True,
     ) -> bool:
         """Start a commission's task agent again where its transcript ends, ``text`` its next work.
 
         Its old session is gone or on its way out. Without a free place it is
         queued, which a stop can still end. Returns whether it was started or
-        queued.
+        queued. A caller with ``allow_queue=False`` retries when there is a free place.
 
         ``same_round`` is for the answer to a question its task agent
         asked: more of the round it was at, not a new one (what was
@@ -7067,6 +7258,8 @@ class TaskAgentManager(
             # a commission that is over; taken up now, it would start its
             # work after the stop.
             return False
+        if await self._ledger.awaits_project_pr(commission_id):
+            return False
         # Which session it goes on in is read from the ledger when this
         # process has not had the commission in hand before.
         if not await self._know_session(commission_id) or self._closed:
@@ -7075,6 +7268,10 @@ class TaskAgentManager(
         await self._read_limit()
         if still_wanted is not None and not still_wanted():
             # Stopped while the ledger was read.
+            return False
+        if not allow_queue and (
+            commission_id in self._queue or commission_id in self._taking_up or commission_id in self._requeueing
+        ):
             return False
         if commission_id in self._queue:
             # An earlier sentence took it up again, and it waits for a place
@@ -7101,6 +7298,7 @@ class TaskAgentManager(
                     same_round=same_round,
                     excerpt=excerpt,
                     from_copy=from_copy,
+                    allow_queue=allow_queue,
                 )
             # An earlier sentence is taking it up again or queueing it right
             # now: this one goes along with that rather than starting or
@@ -7126,6 +7324,8 @@ class TaskAgentManager(
 
             launch.add_done_callback(taken_up)
             return await asyncio.shield(launch)
+        if not allow_queue:
+            return False
         # Its old session is still on its way out, or no place is free: it is
         # queued. That runs as a task shutting down waits for, so a shutdown
         # while the status is written still finds the commission afterwards.
@@ -7254,6 +7454,8 @@ class TaskAgentManager(
                 self._settle_hold_of(commission_id)
             return False
         self._resume[commission_id] = text
+        if still_wanted is not None and commission_id in self._pr_repair_starts:
+            self._queued_wanted[commission_id] = still_wanted
         if commission_id not in self._queue:
             self._queue.append(commission_id)
         # A place may have come free while the status was written; the queue
@@ -7271,8 +7473,10 @@ class TaskAgentManager(
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
-        also_new: str = "",
+        has_note: bool = False,
         user_text: str | None = None,
+        split_reason: str = "",
+        also_new: str = "",
     ) -> bool:
         """Give the user's answer to a commission that waits for it.
 
@@ -7320,10 +7524,14 @@ class TaskAgentManager(
                 "choice": choice,
                 "selected": selected,
                 "replied_in_chat": replied_in_chat,
-                "also_new": also_new,
+                "has_note": bool(has_note),
             }
             if user_text is not None:
                 answer_payload["user_text"] = user_text
+            if split_reason:
+                answer_payload["split_reason"] = split_reason
+            if also_new:
+                answer_payload["also_new"] = also_new
             session.question.set_result(answer_payload)
             return True
         if session.awaiting_prompt and self._runtime_of(session) is not None:
@@ -8333,8 +8541,10 @@ class TaskAgentManager(
         async def fail_queued() -> None:
             for commission_id in queued:
                 self._resume.pop(commission_id, None)
-                # Refused for one that was stopped meanwhile, and rightly so.
-                await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON)
+                # PR recovery can park a queued commission before this list is drained.
+                await self._ledger.transition(
+                    commission_id, "failed", reason=_SHUT_DOWN_REASON, only_from=UNDER_WAY_STATUSES,
+                )
 
         async def fail_open(commission_id: str) -> None:
             commission = await self._ledger.get(commission_id)
@@ -8436,7 +8646,9 @@ class TaskAgentManager(
         # ledger closes so restarts never lose confirmed taint.
         for sid, pending_gen in list(self._unpersisted_tainted_sessions.items()):
             await self._persist_session_taint(sid, True, gen=pending_gen)
-        for commission_id in list(self._sessions):
+        for commission_id, session in list(self._sessions.items()):
+            if session.pr_repair is not None:
+                await self._record_pr_repair_delivery(session.pr_repair)
             self._discard(commission_id)
         # Receipts and file cleanup share a grace period. A stalled worker keeps
         # its record or file claim while the rest of shutdown can proceed.
@@ -8449,6 +8661,7 @@ class TaskAgentManager(
             settling.add(self._spawn(correct_reads()))
         self._held_by.clear()
         self._voice_dispatched.clear()
+        self._also_new_context.clear()
         desk = getattr(self, "plugin_desk", None)
         if desk is not None:
             desk.forget_all()
@@ -8466,6 +8679,8 @@ class TaskAgentManager(
         await self._settle_at_close(TURNS_OWED_CLOSE_WAIT_SECONDS)
         # Likewise what requests used that the ledger did not take.
         await self._settle_usage()
+        # The PR watcher has stopped, and the ledger is still open for a final retry.
+        await self._flush_pr_repair_heads()
 
     def _owe_what_is_left(self) -> None:
         """Keep, as the host shuts down, what the senders of notes are still to be told of.
@@ -8514,6 +8729,7 @@ class TaskAgentManager(
                 _refusal(session, event)
             elif event.get("type") == "taken" and number is not None:
                 self._commit_pending_input_taint(session.commission_id, number)
+                self._pr_repair_prompt_taken(session, number)
                 receipt = session.answer_receipts.pop(number, None)
                 if receipt is not None:
                     self._settle_call_soon(receipt[0], "completed")

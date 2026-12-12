@@ -401,7 +401,6 @@ class MMDExpression {
     update(delta) {
         this.updateBlink(delta);
 
-        // 口型同步（如果动画模块有音频分析）
         const anim = this.manager.animationModule;
         if (anim && anim._lipSyncEnabled) {
             if (anim._formantAnalyzer) {
@@ -435,21 +434,25 @@ class MMDExpression {
                     willUpdate: lipValue > 0.05 
                 });
             }
-            if (lipValue > 0.05) {
-                // mixer.update 在本帧可能已写入待机 VMD 的 い/う/え 口型轨道，
-                // setMouth 之后只覆盖 あ/お，其余元音残留会与 lip sync 叠加成混合口型。
-                // 这里在写 あ/お 之前先把 lip sync 不主动驱动的 い/う/え 置 0，确保
-                // 语音口型同步期间嘴部完全由 lip sync 驱动。清零只在 lipValue>0.05
-                // 分支执行——非 lip sync 帧仍保留 VMD 口型轨道的正常播放。
-                for (const phoneme of ['i', 'u', 'e']) {
-                    for (const name of (this.lipMorphNames[phoneme] || [])) {
-                        this.setMorphWeight(name, 0);
-                    }
+            this._applyMouthOpen(lipValue);
+        } else {
+            const mouthOpen = window.appMutedLipSync?.mouthOpenFor('mmd', this.manager.currentModel);
+            if (mouthOpen != null) this._applyMouthOpen(mouthOpen);
+        }
+    }
+
+    _applyMouthOpen(lipValue) {
+        if (lipValue > 0.05) {
+            // 发声帧清除待机 VMD 的其他元音，让 setMouth 独立驱动 あ/お。
+            // 静默帧保留待机 VMD 的 い/う/え 轨道。
+            for (const phoneme of ['i', 'u', 'e']) {
+                for (const name of (this.lipMorphNames[phoneme] || [])) {
+                    this.setMorphWeight(name, 0);
                 }
-                this.setMouth(lipValue);
-            } else {
-                this.setMouth(0);
             }
+            this.setMouth(lipValue);
+        } else {
+            this.setMouth(0);
         }
     }
 

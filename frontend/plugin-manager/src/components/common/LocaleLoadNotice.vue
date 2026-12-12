@@ -32,27 +32,52 @@ const { t } = useI18n()
 <style scoped>
 .locale-load-notice {
   position: fixed;
-  right: 16px;
-  bottom: 16px;
+  right: var(--nk-s-4);
+  bottom: var(--nk-s-4);
   z-index: 12001;
   max-width: min(440px, calc(100vw - 32px));
-  padding: 10px 14px;
+  padding: var(--nk-s-3) var(--nk-s-4);
   display: flex;
-  gap: 8px;
+  gap: var(--nk-s-2);
   flex-wrap: wrap;
   align-items: center;
-  background: var(--el-bg-color-overlay);
-  color: var(--el-text-color-primary);
-  border: 1px solid var(--el-border-color);
-  border-radius: 8px;
-  font-size: 13px;
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  box-shadow: var(--nk-shadow-2);
+  font-size: var(--nk-fs-sm);
 }
 button {
   cursor: pointer;
-  padding: 4px 8px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 4px;
-  background: var(--el-bg-color);
-  color: var(--el-color-primary);
+  padding: 4px 12px;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+  transition:
+    background-color var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+button:hover {
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+button:active {
+  transform: scale(var(--nk-press));
+}
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
 }
 </style>

@@ -1164,7 +1164,12 @@ def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
     if not isinstance(value, dict):
         issues.append(("error", "[plugin_runtime] must be a table"))
         return
-    _warn_unknown_keys(value, {"enabled", "auto_start", "priority", "timeout", "startup_failure"}, "[plugin_runtime]", issues)
+    _warn_unknown_keys(
+        value,
+        {"enabled", "auto_start", "priority", "timeout", "startup_failure", "activation", "idle_freeze_seconds"},
+        "[plugin_runtime]",
+        issues,
+    )
     _check_optional_bool(value, "enabled", "[plugin_runtime].enabled", issues)
     _check_optional_bool(value, "auto_start", "[plugin_runtime].auto_start", issues)
     _check_optional_number(value, "priority", "[plugin_runtime].priority", issues, integer=True)
@@ -1180,6 +1185,14 @@ def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
     startup_failure = value.get("startup_failure")
     if startup_failure is not None:
         _check_enum(startup_failure, "[plugin_runtime].startup_failure", {"warn", "fail", "ignore"}, issues)
+    activation = value.get("activation")
+    if activation is not None:
+        _check_enum(activation, "[plugin_runtime].activation", {"always", "on_demand"}, issues)
+    _check_optional_number(value, "idle_freeze_seconds", "[plugin_runtime].idle_freeze_seconds", issues, integer=True)
+    idle_freeze = value.get("idle_freeze_seconds")
+    if isinstance(idle_freeze, int) and not isinstance(idle_freeze, bool):
+        if idle_freeze < 10 or idle_freeze > 86400:
+            issues.append(("error", "[plugin_runtime].idle_freeze_seconds must be between 10 and 86400"))
 
 
 def _check_plugin_state_table(value: object, issues: list[tuple[str, str]]) -> None:
@@ -1660,7 +1673,7 @@ def _check_python_decorators(
                         seen_ids[entry_id] = location
                 elif name == "lifecycle":
                     lifecycle_id = _decorator_keyword_string(decorator, "id")
-                    allowed = {"startup", "shutdown", "reload", "freeze", "unfreeze", "config_change"}
+                    allowed = {"startup", "shutdown", "reload", "freeze", "unfreeze", "can_freeze", "config_change"}
                     if not lifecycle_id:
                         issues.append(("error", f"@lifecycle in {relative}:{node.lineno} must declare a non-empty id"))
                     elif lifecycle_id not in allowed:
@@ -2270,6 +2283,61 @@ def collect_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
         issues.extend(("advisory", f"{code}: {location} -> AGENTS.md #{constraint}") for location in locations)
         issues.append(("advisory", _advisory_explanation(code)))
     return issues
+
+
+def collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
+    """Emit non-blocking runtime scheduling hints shared with ``/plugins/_runtime``."""
+    try:
+        from plugin.server.application.monitoring.advisor_service import (
+            analyze_plugin_dir_runtime_advisories,
+        )
+
+        raw = analyze_plugin_dir_runtime_advisories(plugin_dir)
+    except Exception:
+        return []
+
+    messages: dict[str, str] = {
+        "DEV_CANDIDATE_ON_DEMAND": (
+            'Pure request-response plugin candidate: consider adding activation = "on_demand" '
+            "and idle_freeze_seconds = 300 under [plugin_runtime] in config.example.toml (or plugin.toml)."
+        ),
+        "DEV_IDLE_WAKEUP_HINT": (
+            'Consider implementing @lifecycle(id="can_freeze") returning '
+            '{"allow": True, "wake_at": "<ISO8601>"} for clean idle hibernation.'
+        ),
+        "DEV_BLOCKED_FROM_SHARED_VENDOR": (
+            "Bundled vendor/ or private dependency lock restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_NATIVE": (
+            "Native extension or ctypes/cffi loader restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION": (
+            "Process-global state mutation (sys.path/os.environ/chdir/signal) restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_DYNAMIC_EXEC": (
+            "Dynamic execution (exec/eval/compile/__import__) restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_SERVICE": (
+            "Managed local [plugin.service] restricts this plugin to a dedicated process."
+        ),
+    }
+
+    result: list[tuple[str, str]] = []
+    for item in raw:
+        code = str(item.get("code") or "").strip()
+        if not code:
+            continue
+        summary = messages.get(code, code)
+        evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
+        findings = evidence.get("findings") if isinstance(evidence.get("findings"), list) else []
+        location = ""
+        if findings and isinstance(findings[0], dict):
+            file_part = str(findings[0].get("file") or "").strip()
+            line_part = findings[0].get("line")
+            if file_part:
+                location = f" ({file_part}:{line_part})" if line_part else f" ({file_part})"
+        result.append(("runtime-hint", f"runtime[{code}]{location}: {summary}"))
+    return result
 
 
 def _advisory_explanation(code: str) -> str:

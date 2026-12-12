@@ -23,7 +23,12 @@ from ..plugin_import_alias import PLUGIN_ID_ENV, PLUGIN_SOURCE_ENV
 from ..repo_state import committed_file_sizes, git_output, ignored_untracked_paths, worktree_dirty_paths
 from ..templates import agent_kit
 from ._resolve import parse_github_repository_remote, resolve_plugin_dir_candidate
-from .validate_cmd import SYMLINK_ERROR, collect_advisory_issues, validate_plugin_dir
+from .validate_cmd import (
+    SYMLINK_ERROR,
+    collect_advisory_issues,
+    collect_runtime_advisory_issues,
+    validate_plugin_dir,
+)
 
 
 Issue = tuple[str, str]
@@ -98,6 +103,7 @@ def handle_check(args: argparse.Namespace) -> int:
         # Advisory only: printed, never counted toward the exit code. Release
         # checks (and thus precheck and Market CI) do not run them.
         issues.extend(collect_advisory_issues(plugin_dir))
+        issues.extend(collect_runtime_advisory_issues(plugin_dir))
     except Exception as exc:
         print(f"[FAIL] {command_label}: {exc}", file=sys.stderr)
         return 1

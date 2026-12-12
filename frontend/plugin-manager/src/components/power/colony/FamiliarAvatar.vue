@@ -1,42 +1,38 @@
 <template>
   <Figure v-bind="props" />
 </template>
-
 <script lang="ts">
 let loadedFigure: (typeof import('./figure/FamiliarFigure.vue'))['default'] | undefined
 </script>
-
 <script setup lang="ts">
 import { defineAsyncComponent, defineComponent, h } from 'vue'
 import type { CatLook } from './activity'
-import ColonyFigure from './ColonyFigure.vue'
-
-const props = defineProps<{
+import FamiliarPlaceholder from './figure/FamiliarPlaceholder.vue'
+const props = withDefaults(defineProps<{
   avatar: string
+  profession?: string
   look: CatLook
   leader: boolean
   dragging?: boolean
   lean?: number
-}>()
-const Fallback = defineComponent(
-  () => () =>
-    h(ColonyFigure, {
-      avatar: props.avatar,
-      look: props.look === 'landing' || props.look === 'resolving' ? 'working' : props.look,
-      leader: props.leader,
-      style: {
-        display: 'block',
-        margin: '0 auto',
-        ...(props.look === 'unborn' ? { opacity: 0.45, filter: 'grayscale(1)' } : {}),
-      },
-    })
-)
+  successCue?: string
+  successEnabled?: boolean
+  /** Drawn this many pixels square, as the colony's canvas does (scaled from there); 42 or 54 otherwise. */
+  size?: number
+  /** How large it is shown on the screen where that differs from `size` (scaled down): its marks are sized for that. */
+  shownAt?: number
+}>(), { successEnabled: true })
+const Fallback = defineComponent({
+  inheritAttrs: false,
+  setup: () => () => h(FamiliarPlaceholder, {
+    avatar: props.avatar, look: props.look, leader: props.leader, dragging: props.dragging, size: props.size,
+  }),
+})
 const Figure =
   loadedFigure ??
   defineAsyncComponent({
     loader: async () => {
-      const module = await import('./figure/FamiliarFigure.vue')
-      loadedFigure = module.default
+      loadedFigure = (await import('./figure/FamiliarFigure.vue')).default
       return loadedFigure
     },
     loadingComponent: Fallback,

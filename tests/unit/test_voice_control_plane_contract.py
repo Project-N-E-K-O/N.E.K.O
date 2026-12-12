@@ -18,8 +18,8 @@ the DISPLAY plane -- "the newest window", not "the window holding the
 microphone". Three separate review rounds on #2345 were spent rediscovering
 the same missing invariant: a notification that stops or changes the
 microphone has to reach the voice-lease holder, and there is no broadcast to
-fall back on (``sync_message_queue`` feeds monitor viewers on a different
-port; no app window connects there).
+fall back on (``sync_message_queue`` feeds ``cross_server`` for memory ingest
+and turn checks; no app window connects there).
 
 Comments cannot enforce that, so this makes it a test failure:
 
@@ -312,8 +312,8 @@ def test_every_mic_teardown_notification_routes_to_the_lease_holder():
         "manager.websocket (the display plane, reassigned to every new "
         "socket). Route it with "
         f"{VOICE_OWNER_SENDER} -- there is no broadcast fallback; "
-        "sync_message_queue feeds monitor viewers on MONITOR_SERVER_PORT and "
-        "no app window connects there. Offenders:\n  "
+        "sync_message_queue feeds cross_server (memory ingest and turn checks) "
+        "and no app window connects there. Offenders:\n  "
         + "\n  ".join(offenders)
     )
 

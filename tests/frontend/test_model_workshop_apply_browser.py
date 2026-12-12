@@ -540,13 +540,14 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
             assert sorted(sad_motions.evaluate_all("(inputs) => inputs.map(i => i.getAttribute('aria-label'))")) == ['idle', 'wave hi']
             selected = page.locator('.emotion-expression-select[data-emotion="sad"] input:checked')
             assert selected.count() == 1 and selected.get_attribute('aria-label') == 'smile%2520wide'
-            group.locator(f'input[value="{motion}"]').check(timeout=6000)
-            group.get_by_role('checkbox', name='wave%20hi', exact=True).check()
+            # The redesigned pawmark sits over the checkbox, so force the native control.
+            group.locator(f'input[value="{motion}"]').check(timeout=6000, force=True)
+            group.get_by_role('checkbox', name='wave%20hi', exact=True).check(force=True)
             group.locator('.multiselect-header').click()
             happy_expressions = page.locator('.emotion-expression-select[data-emotion="happy"]')
             happy_expressions.locator('.multiselect-header').click()
             for name in new_expressions:
-                happy_expressions.locator(f'input[value="expressions/{quote(name)}.exp3.json"]').check(timeout=6000)
+                happy_expressions.locator(f'input[value="expressions/{quote(name)}.exp3.json"]').check(timeout=6000, force=True)
             happy_expressions.locator('.multiselect-header').click()
             with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as saved:
                 page.locator('#save-btn').click()
@@ -571,7 +572,7 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
                 assert wave == [dict(record, File=motion) for record in repeated]
             sad = page.locator('.emotion-motion-select[data-emotion="sad"]')
             sad.locator('.multiselect-header').click()
-            sad.get_by_role('checkbox', name='idle', exact=True).uncheck()
+            sad.get_by_role('checkbox', name='idle', exact=True).uncheck(force=True)
             with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as cleared:
                 page.locator('#save-btn').click()
             assert cleared.value.ok and cleared.value.json()['success']

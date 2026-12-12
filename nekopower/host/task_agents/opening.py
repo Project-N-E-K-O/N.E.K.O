@@ -154,12 +154,51 @@ class OpeningMixin:
         if tracked is not None:
             tracked.add(commission_id)
 
+    def note_also_new_context(self, commission_id: str, context: Any) -> None:
+        """Store small-model split verdict and verbatim turn reference for an ``also_new`` commission."""
+        tracked = getattr(self, "_also_new_context", None)
+        if tracked is not None:
+            tracked[commission_id] = context
+
+    async def _load_also_new_context(self, commission_id: str) -> Any:
+        """Return ``SplitTaskContext`` from memory, falling back to the ledger event after a restart."""
+        tracked = getattr(self, "_also_new_context", None)
+        if tracked is not None and commission_id in tracked:
+            return tracked[commission_id]
+        events_fn = getattr(getattr(self, "_ledger", None), "events", None)
+        if not callable(events_fn):
+            return None
+        try:
+            events = await events_fn(commission_id, limit=10)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort recovery
+            logger.warning("reading split_context event for commission %s failed", commission_id, exc_info=True)
+            return None
+        for event in events:
+            if getattr(event, "type", None) == "also_new_split" and isinstance(getattr(event, "payload", None), dict):
+                from nekopower.host.decision import SplitTaskContext
+
+                payload = event.payload
+                restored = SplitTaskContext(
+                    split_reason=str(payload.get("split_reason") or ""),
+                    original_user_text=str(payload.get("original_user_text") or ""),
+                    permission_choice=str(payload.get("permission_choice") or ""),
+                )
+                if tracked is not None:
+                    tracked[commission_id] = restored
+                return restored
+        return None
+
     def drop_excerpt(self, commission_id: str) -> None:
         """Drop what ``note_filed`` kept for a commission that no task agent takes."""
         self._excerpts.pop(commission_id, None)
         tracked = getattr(self, "_voice_dispatched", None)
         if tracked is not None:
             tracked.discard(commission_id)
+        split_ctx = getattr(self, "_also_new_context", None)
+        if split_ctx is not None:
+            split_ctx.pop(commission_id, None)
 
     def _keep_excerpt(self, commission: Commission, *, upto: float | None = None) -> None:
         """Keep what she and the user said just before a commission, until its session is opened.
@@ -536,6 +575,7 @@ class OpeningMixin:
         space_prefetch: str = "",
         related: str = "",
         role_note: str = "",
+        pr_available: bool = False,
     ) -> str:
         """Return the message that opens a commission in its session.
 
@@ -602,25 +642,24 @@ class OpeningMixin:
         if back:
             parts.append(texts.TASK_AGENT_COMMISSION_BACK)
         earlier = await self._ledger.get(commission.continues) if commission.continues else None
-        in_copy = ""
+        prior_context = ""
         if earlier is not None:
-            if cleared:
-                result = truncate_to_tokens(
-                    earlier.result_summary or earlier.status_reason or earlier.status,
-                    TASK_AGENT_CONTINUED_RESULT_MAX_TOKENS,
+            result = truncate_to_tokens(
+                earlier.result_summary or earlier.status_reason or earlier.status,
+                TASK_AGENT_CONTINUED_RESULT_MAX_TOKENS,
+            )
+            if (
+                (commission.pr_delivery_requested or commission.pr_auto_allowed)
+                and earlier.session_id and earlier.session_id != commission.session_id
+            ):
+                prior_context = texts.TASK_AGENT_COMMISSION_CONTINUES_IN_OTHER_SESSION.format(
+                    title=earlier.title, session_id=earlier.session_id, result=result,
                 )
+            elif cleared:
                 parts.append(texts.TASK_AGENT_COMMISSION_CONTINUES_CLEARED.format(title=earlier.title, result=result))
             elif commission.session_id and earlier.session_id and await self._not_above(earlier, commission.session_id):
-                # Worked on in a copy of this session, or of the session this
-                # is a copy of (it was followed up there, and this went to
-                # the session itself): nothing of it is above. Said past the
-                # cap below, whole: it is put on record as told
-                # (``_copies_said``), and is within a cap of its own.
-                result = truncate_to_tokens(
-                    earlier.result_summary or earlier.status_reason or earlier.status,
-                    TASK_AGENT_CONTINUED_RESULT_MAX_TOKENS,
-                )
-                in_copy = texts.TASK_AGENT_COMMISSION_CONTINUES_IN_COPY.format(title=earlier.title, result=result)
+                # The result from a copy is told whole, beyond the overall cap.
+                prior_context = texts.TASK_AGENT_COMMISSION_CONTINUES_IN_COPY.format(title=earlier.title, result=result)
             else:
                 parts.append(texts.TASK_AGENT_COMMISSION_CONTINUES.format(title=earlier.title))
         preferences = await self._preferences.render(f"{commission.dispatch_text}\n{commission.user_text}")
@@ -628,9 +667,43 @@ class OpeningMixin:
             parts.append(f"{texts.TASK_AGENT_BRIEF_PREFERENCES_HEADER}\n{preferences}")
         capped = truncate_to_tokens("\n\n".join(parts), TASK_AGENT_BRIEF_MAX_TOKENS) if parts else ""
         opening = "\n\n".join(part for part in (whole, capped) if part)
+        split_ctx = (
+            await self._load_also_new_context(commission.id)
+            if commission.parent_id is None and commission.source not in ("ask", "session")
+            else None
+        )
+        if split_ctx is not None:
+            from config.nekopower_settings import (
+                ANSWER_SPLIT_REASON_MAX_TOKENS,
+                DISPATCH_USER_TEXT_MAX_TOKENS,
+            )
+
+            also_note = texts.TASK_AGENT_ALSO_NEW_CONTEXT_TEMPLATE.format(
+                permission_choice=str(getattr(split_ctx, "permission_choice", "") or "once"),
+                split_reason=truncate_to_tokens(
+                    str(getattr(split_ctx, "split_reason", "") or "separated from a permission reply"),
+                    ANSWER_SPLIT_REASON_MAX_TOKENS,
+                ),
+                original_user_text=truncate_to_tokens(
+                    str(getattr(split_ctx, "original_user_text", "") or ""),
+                    DISPATCH_USER_TEXT_MAX_TOKENS,
+                ),
+            )
+            opening = f"{opening}\n\n{also_note}" if opening else also_note
+        if commission.pr_delivery_requested:
+            opening = f"{texts.TASK_AGENT_COMMISSION_PR_DELIVERY}\n\n{opening}"
+        if pr_available:
+            opening = (
+                "Draft PR delivery is available for this task. Decide from the user's request whether they want "
+                "a new PR for this work. If they do, finish and test your changes, then call report with "
+                "status ready and create_pr true to publish this worktree's changes to its configured GitHub "
+                "repository. Otherwise complete the task normally. If you do more work after a ready report, "
+                "make your choice again in a new ready report.\n\n"
+                + opening
+            )
         # After the cap above, each within a cap of its own.
-        if in_copy:
-            opening += "\n\n" + in_copy
+        if prior_context:
+            opening += "\n\n" + prior_context
         if copies:
             opening += "\n\n" + copies
         if excerpt:

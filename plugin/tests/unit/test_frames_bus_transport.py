@@ -515,8 +515,10 @@ def test_no_rpc_consumer_still_reads_the_frozen_constant() -> None:
     exactly the same way, and nothing would fail to say so.
     """
     import pathlib
+    import re
 
     root = pathlib.Path(__file__).resolve().parents[3]
+    frozen_const_re = re.compile(r"(?<![A-Z0-9_])MESSAGE_PLANE_ZMQ_RPC_ENDPOINT\b")
     offenders = []
     for path in (root / "plugin").rglob("*.py"):
         rel = path.relative_to(root).as_posix()
@@ -528,7 +530,7 @@ def test_no_rpc_consumer_still_reads_the_frozen_constant() -> None:
         if rel.startswith("plugin/message_plane/"):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if "MESSAGE_PLANE_ZMQ_RPC_ENDPOINT" in text:
+        if frozen_const_re.search(text):
             offenders.append(rel)
 
     assert offenders == [], (

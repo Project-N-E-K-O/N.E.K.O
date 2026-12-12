@@ -253,8 +253,8 @@ class FocusMixin:
         the screen-reader status node; the visible glow is charge-driven). Idempotent
         on the cached state so the event path and the per-turn reconcile never
         double-fire — except ``force=True`` (a new window re-sync) re-pushes even
-        when unchanged. Ephemeral UI state: pushed live over the websocket and
-        mirrored to the sync queue for cross-server, but never persisted to history.
+        when unchanged. Ephemeral UI state: pushed live over the websocket only,
+        never persisted to history.
         Best-effort: a ws failure must never disturb the caller."""
         # getattr default guards bypass-__init__ constructions (bare test mgrs,
         # cross-server / unpickled managers) — they simply have no badge to sync.
@@ -262,10 +262,6 @@ class FocusMixin:
             return
         self._focus_indicator_active = active
         msg = {"type": "focus_state", "active": active}
-        try:
-            self.sync_message_queue.put({"type": "json", "data": msg})
-        except Exception as e:
-            logger.debug("[%s] focus_state sync-queue push failed: %s", self.lanlan_name, e)
         try:
             ws = self.websocket
             if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
@@ -285,7 +281,7 @@ class FocusMixin:
         pushes for a smooth fade (no per-second server spam). Pushed on every
         charge change AND on (re)connect so a freshly-opened window (e.g. the
         separate /chat_full window) lands on the correct brightness immediately.
-        Ephemeral, ws + sync-queue only, never persisted. Best-effort.
+        Ephemeral, websocket only, never persisted. Best-effort.
 
         ``at_ms`` is the charge's LAST-CHANGE wall-clock (not "now"), so the
         frontend extrapolates the time decay from the right moment — a reconnect
@@ -309,10 +305,6 @@ class FocusMixin:
         msg = {"type": "focus_charge", "charge": round(max(0.0, float(charge)), 4),
                "at_ms": at_ms}
         try:
-            self.sync_message_queue.put({"type": "json", "data": msg})
-        except Exception as e:
-            logger.debug("[%s] focus_charge sync-queue push failed: %s", self.lanlan_name, e)
-        try:
             ws = self.websocket
             if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:
                 if self.websocket_lock:
@@ -332,7 +324,7 @@ class FocusMixin:
         cached state so per-chunk callers can clear blindly without spamming —
         except ``force=True`` (a new-window re-sync) re-pushes even when
         unchanged, mirroring _push_focus_indicator so a window opened mid-thinking
-        lands on the current bubble. Ephemeral: ws + sync-queue only, never
+        lands on the current bubble. Ephemeral: websocket only, never
         persisted. Best-effort — a ws failure must never disturb the caller.
 
         getattr default guards bypass-__init__ constructions (bare test mgrs,
@@ -341,10 +333,6 @@ class FocusMixin:
             return
         self._focus_thinking_active = active
         msg = {"type": "focus_thinking", "active": active}
-        try:
-            self.sync_message_queue.put({"type": "json", "data": msg})
-        except Exception as e:
-            logger.debug("[%s] focus_thinking sync-queue push failed: %s", self.lanlan_name, e)
         try:
             ws = self.websocket
             if ws and hasattr(ws, 'client_state') and ws.client_state == ws.client_state.CONNECTED:

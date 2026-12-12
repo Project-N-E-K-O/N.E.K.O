@@ -103,6 +103,9 @@ def test_build_plugin_list_reports_source_missing_status(monkeypatch: pytest.Mon
             "consent": {"state": "analyzing", "decision": None, "upgraded": False, "blind_spots": 0, "analysis_incomplete": False},
             "runtime_source_missing": True,
             "status": "source_missing",
+            "runtime_activation": "always",
+            "runtime_idle_freeze_seconds": None,
+            "lazy_activatable": False,
             "i18n": {"messages": {}},
             "entries": [],
             "list_actions": [],
@@ -140,17 +143,26 @@ def test_projection_reuses_failed_approval_read_and_retries_next_request(
     monkeypatch: pytest.MonkeyPatch, summary: bool,
 ) -> None:
     from plugin.server.infrastructure import autostart_approvals
-    from utils import config_manager
+
     monkeypatch.setattr(query_module, "consent_summary", lambda *_: {"state": "analyzing", "decision": None, "upgraded": False})
 
     reads = 0
 
-    def _unreadable_config():
-        nonlocal reads
-        reads += 1
-        raise OSError("approval store unavailable")
+    class _UnreadableHostStateStore:
+        def snapshot(self) -> dict[str, object]:
+            nonlocal reads
+            reads += 1
+            raise ServerDomainError(
+                code="PLUGIN_HOST_STATE_READ_FAILED",
+                message="approval store unavailable",
+                status_code=503,
+            )
 
-    monkeypatch.setattr(config_manager, "get_config_manager", _unreadable_config)
+        def reset_cache(self) -> None:
+            return None
+
+    unreadable_store = _UnreadableHostStateStore()
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: unreadable_store)
     monkeypatch.setattr(query_module.state, "get_plugins_snapshot_cached", lambda timeout=2.0: {
         plugin_id: {"id": plugin_id, "name": plugin_id}
         for plugin_id in ("one", "two", "three")

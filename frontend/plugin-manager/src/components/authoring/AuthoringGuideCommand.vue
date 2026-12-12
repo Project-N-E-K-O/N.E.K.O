@@ -3,7 +3,7 @@
     <figcaption v-if="label" class="authoring-small authoring-muted">{{ label }}</figcaption>
     <div class="authoring-guide-command__row">
       <code>{{ command }}</code>
-      <el-button size="small" text :icon="copied ? Check : CopyDocument" @click="copy">
+      <el-button size="small" :icon="copied ? Check : CopyDocument" @click="copy">
         {{ copied ? guide.labels.copied : guide.labels.copy }}
       </el-button>
     </div>
@@ -41,24 +41,38 @@ async function copy() {
 <style scoped>
 .authoring-guide-command {
   margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
+
 .authoring-guide-command__row {
   display: flex;
-  align-items: flex-start;
-  gap: var(--spacing-xs);
-  padding: 6px 6px 6px var(--spacing-sm);
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  border: 1px solid var(--surface-border);
+  align-items: center;
+  gap: var(--nk-s-2);
+  padding: 6px 8px 6px var(--nk-s-3);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-card-edge);
 }
+
+.authoring-guide-command__row :deep(.el-button) {
+  flex-shrink: 0;
+}
+
 .authoring-guide-command__note {
-  margin: 4px 0 0;
+  margin: 0;
   overflow-wrap: anywhere;
 }
+
 .authoring-guide-command__row code {
   flex: 1;
   min-width: 0;
-  padding-top: 3px;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  line-height: 1.6;
+  letter-spacing: 0;
+  color: var(--nk-ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

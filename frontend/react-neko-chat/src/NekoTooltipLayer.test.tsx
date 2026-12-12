@@ -212,17 +212,38 @@ describe('NekoTooltipLayer', () => {
     }
   });
 
-  it('keeps generic and compact-wheel tooltips in the same restrained frosted style', () => {
+  it('keeps one restrained frosted tooltip style (the compact drawer reuses it, no wheel-only bubble)', () => {
     const genericRule = chatStyles.match(/\.neko-chat-tooltip\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
-    const wheelRule = chatStyles.match(
-      /\.compact-input-tool-fan \.compact-input-tool-tooltip\s*\{[\s\S]*?\n\}/,
-    )?.[0] ?? '';
 
     expect(genericRule).toContain('border-radius: 10px');
     expect(genericRule).toContain('backdrop-filter: blur(16px)');
-    expect(wheelRule).toContain('border-radius: 9px');
-    expect(wheelRule).toContain('backdrop-filter: blur(16px)');
-    expect(wheelRule).not.toContain('border-radius: 0');
+    expect(chatStyles).not.toContain('.compact-input-tool-tooltip');
+  });
+
+  it('shows an only-truncated tooltip only while its label is cut off by an ellipsis', () => {
+    render(
+      <>
+        <button type="button" data-neko-tooltip="Import image" data-neko-tooltip-only-truncated=".label">
+          <span className="label">Import image</span>
+        </button>
+        <NekoTooltipLayer />
+      </>,
+    );
+    const button = screen.getByRole('button', { name: 'Import image' });
+    const label = button.querySelector('.label') as HTMLElement;
+    Object.defineProperty(label, 'clientWidth', { configurable: true, value: 60 });
+
+    // 字放得下：不出提示
+    Object.defineProperty(label, 'scrollWidth', { configurable: true, value: 60 });
+    act(() => button.focus());
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    act(() => button.blur());
+
+    // 被省略号截断：悬停提示里给完整名字
+    Object.defineProperty(label, 'scrollWidth', { configurable: true, value: 96 });
+    act(() => button.focus());
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Import image');
+    act(() => button.blur());
   });
 
   it('hides pointer focus chrome while preserving a custom keyboard focus indicator', () => {
@@ -230,7 +251,7 @@ describe('NekoTooltipLayer', () => {
       /\.compact-chat-minimize-ball:focus:not\(:focus-visible\)\s*\{[\s\S]*?outline: none;[\s\S]*?box-shadow: none;/,
     );
     expect(chatStyles).toMatch(
-      /\.compact-chat-minimize-ball:focus-visible\s*\{[\s\S]*?outline: 2px solid[\s\S]*?box-shadow: inset 0 0 0 3px/,
+      /\.compact-chat-minimize-ball:focus-visible\s*\{[\s\S]*?outline: 2px solid var\(--nk-primary-ink-base\);/,
     );
   });
 

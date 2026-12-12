@@ -283,9 +283,21 @@ def test_light_dark_narrow_panel_preserves_manager_theme(page, tmp_path):
             assert styles['entry'] == styles['original']
             assert styles['entryText'] == styles['originalText']
             assert styles['entryMask'] == styles['originalMask']
-            entry = page.locator('#model-workshop-btn').bounding_box()
-            original = page.locator('#upload-btn').bounding_box()
-            assert entry['x'] == original['x'] and entry['width'] == original['width']
+            # Wait for entrance animation and read both rects in the same frame to avoid cross-frame drift.
+            rects = page.evaluate('''async () => {
+                const sidebar = document.getElementById('sidebar');
+                if (sidebar && typeof sidebar.getAnimations === 'function') {
+                    await Promise.all(sidebar.getAnimations().map(anim => anim.finished.catch(() => {})));
+                }
+                const box = selector => {
+                    const rect = document.querySelector(selector).getBoundingClientRect();
+                    return {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
+                };
+                return {entry: box('#model-workshop-btn'), original: box('#upload-btn')};
+            }''')
+            entry, original = rects['entry'], rects['original']
+            assert abs(entry['y'] - original['y']) <= 1 and abs(entry['width'] - original['width']) <= 1
+            assert entry['x'] > original['x']
             page.screenshot(path=str(tmp_path / ('connected-' + theme + '-' + str(width) + '.png')))
 
 
