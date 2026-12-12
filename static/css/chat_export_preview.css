@@ -1,0 +1,141 @@
+/* 聊天导出预览窗口的底样式：标题栏、标题字、关闭按钮。
+   这个窗口是 static/app/app-chat-export.js 用脚本写出来的，以前借 AI 服务页（api_key_settings.css）的旧样式。
+   那一页换了新样子，这里把当时真正用到的规则原样留一份，窗口的样子不变。
+   加载顺序也照旧：排在 index.css、window_controls.css、dark-mode.css 前面，后面几份会盖掉其中一部分。 */
+:root {
+    --text-blue: #40C5F1;
+}
+
+html,
+body {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 100vh;
+    max-height: 100vh;
+    max-height: 100dvh;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background: #e1f4ff;
+    color: #222;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+body .container-header {
+    background: linear-gradient(to right, #4BD4FD, #17A7FF);
+    padding: 18px 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-radius: 0;
+    position: relative;
+    top: 0;
+    z-index: 100;
+    flex: 0 0 auto;
+    -webkit-app-region: drag;
+}
+
+/* 标题栏能拖动窗口；里面能点的要排除 */
+.container-header .close-btn {
+    -webkit-app-region: no-drag;
+}
+
+.container-header h2 {
+    margin: 0;
+    font-size: clamp(0.9rem, 2.5vw, 1.5rem);
+    font-weight: 600;
+    position: relative;
+    font-family: 'Comic Neue', 'Source Han Sans CN', 'Noto Sans SC', sans-serif;
+    letter-spacing: 1px;
+    color: transparent;
+    white-space: nowrap;
+    --button-text-stroke-color: #22b3ff;
+}
+
+.container-header h2::before {
+    content: attr(data-text);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    z-index: -1;
+    color: var(--button-text-stroke-color);
+    -webkit-text-stroke: 1px var(--button-text-stroke-color);
+    text-shadow:
+    2px 0 0 var(--button-text-stroke-color),
+    0 2px 0 var(--button-text-stroke-color),
+    -2px 0 0 var(--button-text-stroke-color),
+    0 -2px 0 var(--button-text-stroke-color),
+    1.4px 1.4px 0 var(--button-text-stroke-color),
+    -1.4px 1.4px 0 var(--button-text-stroke-color),
+    1.4px -1.4px 0 var(--button-text-stroke-color),
+    -1.4px -1.4px 0 var(--button-text-stroke-color),
+    1.8px 0.8px 0 var(--button-text-stroke-color),
+    -1.8px 0.8px 0 var(--button-text-stroke-color),
+    1.8px -0.8px 0 var(--button-text-stroke-color),
+    -1.8px -0.8px 0 var(--button-text-stroke-color),
+    0.8px 1.8px 0 var(--button-text-stroke-color),
+    -0.8px 1.8px 0 var(--button-text-stroke-color),
+    0.8px -1.8px 0 var(--button-text-stroke-color),
+    -0.8px -1.8px 0 var(--button-text-stroke-color),
+    1px 0 0 var(--button-text-stroke-color),
+    -1px 0 0 var(--button-text-stroke-color),
+    0 1px 0 var(--button-text-stroke-color),
+    0 -1px 0 var(--button-text-stroke-color);
+    white-space: nowrap;
+}
+
+.container-header h2::after {
+    content: attr(data-text);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 10;
+    background: linear-gradient(to bottom, #96e8ff, #e3f4ff, #ffffff);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    text-shadow: none;
+    white-space: nowrap;
+}
+
+.close-btn {
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    padding: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.2s ease, opacity 0.2s ease;
+    opacity: 0.9;
+}
+
+.close-btn img {
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
+    display: block;
+}
+
+.close-btn:hover:not(:disabled) {
+    transform: scale(1.1);
+    opacity: 1;
+}
+
+.close-btn:active:not(:disabled) {
+    transform: scale(0.95);
+}
+
+h2 {
+    margin-top: 0;
+    font-size: 1.5rem;
+    color: var(--text-blue);
+    font-weight: 600;
+}

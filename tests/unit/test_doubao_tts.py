@@ -314,8 +314,9 @@ async def test_doubao_voice_clone_client_requires_returned_voice_id(monkeypatch)
 def test_doubao_tts_frontend_and_config_are_wired():
     config = json.loads(Path("config/api_providers.json").read_text(encoding="utf-8"))
     assert "doubao_tts" not in config["assist_api_providers"]
-    assert "\u706b\u5c71\u65b9\u821f" in config["assist_api_providers"]["doubao"]["name"]
-    assert "\u706b\u5c71\u5f15\u64ce" in config["keybook_api_providers"]["doubao_tts"]["name"]
+    # Two keys of one brand: the model entry and the speech entry must read differently.
+    assert config["assist_api_providers"]["doubao"]["name"] == "\u8c46\u5305"
+    assert config["keybook_api_providers"]["doubao_tts"]["name"] == "\u8c46\u5305\u8bed\u97f3"
     assert config["keybook_api_providers"]["doubao_tts"]["tts_default_model"] == "seed-icl-2.0"
     assert config["keybook_api_providers"]["doubao_tts"]["tts_config_visible"] is False
 
