@@ -1362,6 +1362,7 @@ async def _record_settlement(
     # /renew and /settle serialize the recent write and time index with /cache.
     lock = nullcontext() if endpoint == "process" else runtime._get_settle_lock(lanlan_name)
     pending = False
+    index_error = None
     async with lock:
         try:
             await _write_settlement_history(
@@ -1373,7 +1374,12 @@ async def _record_settlement(
             pending = True
         if messages:
             # A later recent-file flush won't replay this turn into SQLite.
-            await runtime.time_manager.astore_conversation_strict(uid, messages, lanlan_name)
+            try:
+                await runtime.time_manager.astore_conversation_strict(uid, messages, lanlan_name)
+            except Exception as exc:
+                # The accepted turn still needs its independent outbox entry,
+                # the only fact extraction path when powerful memory is off.
+                index_error = exc
         elif index_turn:
             await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
 
@@ -1384,6 +1390,8 @@ async def _record_settlement(
             render_language=request.render_language,
             locale_admission_order=locale_admission_order,
         )
+    if index_error is not None:
+        raise index_error
     if pending:
         # Accepted in memory, not durable yet. Don't review stale disk data
         # or ask Main to send the same turn again.

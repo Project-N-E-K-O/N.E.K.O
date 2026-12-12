@@ -488,6 +488,7 @@ async def test_overlapping_deferred_summaries_share_one_worker(tmp_path, runtime
 @pytest.mark.asyncio
 async def test_pending_settlement_reports_a_failed_time_index_initialization(tmp_path, runtime, monkeypatch):
     from app import memory_server
+    from memory.outbox import OP_POST_TURN_SIGNALS, Outbox
     from memory.timeindex import TimeIndexedMemory
     from utils import recent_file
 
@@ -498,6 +499,13 @@ async def test_pending_settlement_reports_a_failed_time_index_initialization(tmp
     monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
     connect = MagicMock(side_effect=OSError("cannot initialize database"))
     monkeypatch.setattr("memory.timeindex.create_engine", connect)
+    # Leave the real outbox entry pending, as if the process stopped before delivery.
+    enqueue = memory_server.post_turn._spawn_outbox_post_turn_signals
+    outbox = Outbox()
+    monkeypatch.setattr(outbox, "_outbox_path", lambda _: str(tmp_path / "outbox.ndjson"))
+    monkeypatch.setattr(runtime, "outbox", outbox)
+    monkeypatch.setattr("memory.directive_extraction.snapshot_directive_context", lambda *_: [])
+    monkeypatch.setattr(memory_server.outbox_infra, "_spawn_outbox_op", lambda _, _id, op: op.close())
     request = memory_server.HistoryRequest(
         input_history=json.dumps([{"role": "user", "content": "accepted once"}]),
         summary_in_background=True,
@@ -506,15 +514,18 @@ async def test_pending_settlement_reports_a_failed_time_index_initialization(tmp
         for p in _route_patches(memory_server, manager.update_history):
             stack.enter_context(p)
         runtime.time_manager = index
+        memory_server.post_turn._spawn_outbox_post_turn_signals.side_effect = enqueue
         with monkeypatch.context() as fault:
             fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
             reply = await memory_server.process_conversation(request, name)
         connect.assert_called_once()
         assert reply["status"] == "error"
         assert "time index" in reply["message"]
-        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
         await manager.update_history([HumanMessage("later")], name, compress=False)
         assert [m.content for m in _read_recent(manager)[5:]] == ["accepted once", "later"]
+        [op] = await outbox.apending_ops(name)
+        assert op["type"] == OP_POST_TURN_SIGNALS
+        assert [m.content for m in messages_from_dict(op["payload"]["messages"])] == ["accepted once"]
 
 
 @pytest.mark.asyncio
@@ -531,21 +542,37 @@ async def test_index_failure_does_not_discard_settlement(tmp_path, runtime, monk
         await manager.update_history([HumanMessage("tail")], name, compress=False)
     request = memory_server.HistoryRequest(
         input_history=json.dumps([{"role": "user", "content": "tail"}]),
-        summary_in_background=True, boundary_id="index-failed",
+        summary_in_background=True, boundary_id="index-failed", language="zh-TW", render_language="ja",
     )
+    monkeypatch.setattr(memory_server.locale_state, "allocate_character_prompt_locale_order", lambda _: 314)
     async with AsyncExitStack() as stack:
         for p in _route_patches(memory_server, manager.update_history):
             stack.enter_context(p)
-        runtime.time_manager.astore_conversation.side_effect = OSError("index unavailable")
+        stored = runtime.time_manager.astore_conversation_strict
+        stored.side_effect = OSError("index unavailable")
+        spawn = memory_server.post_turn._spawn_outbox_post_turn_signals
+        at_enqueue = []
+
+        def observe_enqueue(*_args, **_kwargs):
+            at_enqueue.append((stored.await_count, runtime._get_settle_lock(name).locked()))
+
+        spawn.side_effect = observe_enqueue
         with monkeypatch.context() as fault:
             if disk_fails:
                 fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
             reply = await getattr(memory_server, endpoint)(request, name)
         assert reply == {"status": "error", "message": "index unavailable"}
-        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        assert at_enqueue == [(1, False)]
+        spawn.assert_awaited_once_with(
+            name, stored.await_args.args[1], language="zh-TW", render_language="ja", locale_admission_order=314,
+        )
+        memory_server.review.maybe_spawn_review.assert_not_awaited()
         if not disk_fails:
             assert _read_recent(manager, name)[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "index-failed"
-        await manager.update_history([HumanMessage("later")], name, compress=False)
+        stored.side_effect = None
+        later = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "later"}]))
+        assert await memory_server.cache_conversation(later, name) == {"status": "cached", "count": 1}
+        assert [call.args[1][0].content for call in spawn.await_args_list] == ["tail", "later"]
         assert [m.content for m in _read_recent(manager, name)][5:] == ["tail", "later"]
 
 
