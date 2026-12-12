@@ -492,6 +492,13 @@
         // ── 关键修复：先重置到默认右弹位置再测量 ──
         // 防止上一次 opensLeft 残留的 inline styles 干扰溢出检测
         let preserveDirection = options.preserveDirection === true && !!popup.dataset.opensLeft;
+        // 上一次两边都放不下、收窄过的面板：先还原宽度再从头算，窗口变宽以后才能恢复原来的样子
+        if (popup._placementMaxWidth !== undefined) {
+            popup.style.maxWidth = popup._placementMaxWidth;
+            delete popup._placementMaxWidth;
+            delete popup.dataset.narrowed;
+            preserveDirection = false;
+        }
         if (!preserveDirection) resetPopupPosition(popup);
         if (buttonId === 'mic' && !placementApi) {
             if (popup._placementMaxHeight === undefined) popup._placementMaxHeight = popup.style.maxHeight;
@@ -564,6 +571,36 @@
             popup.style.marginLeft = `${leftClearance}px`;
             popup.style.marginRight = '0';
         };
+        // 两边都放不下（手机宽度）：挑空地大的一边，面板收窄到那块空地里，不盖住圆钮。返回是否朝左。
+        const fitIntoWiderSide = () => {
+            // 离窗口边留 8px 就够：这里每一像素都要给面板。侧面板不预留，窄窗口里它叠在面板的上方或下方
+            const edge = topMargin;
+            applyOpensLeft();
+            const leftRect = getPopupPlacementRect(popup, placementApi);
+            applyOpensRight();
+            const rightRect = getPopupPlacementRect(popup, placementApi);
+            const roomLeft = leftRect.right - (viewport.left + edge);
+            const roomRight = (viewport.right - edge) - rightRect.left;
+            const goLeft = roomLeft > roomRight;
+            const room = Math.max(roomLeft, roomRight, 0);
+            if (goLeft) applyOpensLeft();
+            if (rightRect.width <= room) return goLeft;
+
+            const insets = getBoxInsets(popup);
+            popup._placementMaxWidth = popup.style.maxWidth;
+            popup.dataset.narrowed = 'true';   // 样式按它给里面的字腾地方
+            popup.style.maxWidth = `${Math.max(0, toLocalCssPx(room, sidePanelScale)
+                - (insets.borderBox ? 0 : insets.width))}px`;
+            // 宽度写死、收不窄的面板（语音面板）只能整个往里挪：宁可压住圆钮，也不能开到屏幕外面
+            const fitted = getPopupPlacementRect(popup, placementApi);
+            const shift = goLeft
+                ? Math.max(0, viewport.left + edge - fitted.left)
+                : Math.min(0, Math.max(viewport.right - edge - fitted.right, viewport.left + edge - fitted.left));
+            const side = goLeft ? 'marginRight' : 'marginLeft';
+            const inward = toLocalCssPx(goLeft ? -shift : shift, sidePanelScale);
+            popup.style[side] = `${toNumber(popup.style[side]) + inward}px`;
+            return goLeft;
+        };
         if (preserveDirection) {
             opensLeft = popup.dataset.opensLeft === 'true';
         } else {
@@ -578,12 +615,12 @@
             }
             if (goLeft) {
                 applyOpensLeft();
-                opensLeft = true;
-                if (triggerIcon) triggerIcon.style.transform = 'rotate(180deg)';
+                if (getPopupPlacementRect(popup, placementApi).left < viewport.left) goLeft = fitIntoWiderSide();
             } else {
                 applyOpensRight();
-                if (triggerIcon) triggerIcon.style.transform = 'rotate(0deg)';
             }
+            opensLeft = goLeft;
+            if (triggerIcon) triggerIcon.style.transform = goLeft ? 'rotate(180deg)' : 'rotate(0deg)';
         }
 
         popup.dataset.opensLeft = String(opensLeft);

@@ -564,6 +564,9 @@
   width: 100%; cursor: pointer; overflow-wrap: anywhere; text-align: center;
 }
 .nk.nk-quick .nk-tile .nk-icon { width: 24px; height: 24px; stroke-width: 1.4; color: var(--nk-menu-icon); }
+/* 面板两边都放不下、被收窄时（data-narrowed 由 positionPopup 写）：磁贴的留白让给字，免得最后一个字母单独折到下一行 */
+[data-narrowed="true"] > .nk-quick .nk-quick__tiles { column-gap: 0; }
+[data-narrowed="true"] > .nk.nk-quick .nk-tile { padding-inline: 0; }
 
 /* 一行一个设置（音量那一行） */
 .nk.nk-quick .nk-pillrow { min-height: 50px; padding: 0 6px; gap: 10px; box-sizing: border-box; }
@@ -573,7 +576,7 @@
 .nk.nk-quick .nk-pillrow > .nk-mutebtn > .nk-icon { width: 20px; height: 20px; }
 .nk.nk-quick .nk-pillrow > .nk-mutebtn[aria-pressed="true"] { color: var(--nk-ink-3); }
 .nk.nk-quick .nk-pillrow__label { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
-.nk.nk-quick .nk-pillrow input[type="range"].nk-slider { width: 132px; }
+.nk.nk-quick .nk-pillrow input[type="range"].nk-slider { width: 132px; min-width: 64px; }   /* 手机上面板会收窄：放不下时滑块先缩短 */
 
 /* 喵能力那一行（static/avatar/avatar-ui-menu-power.js）：和下面三行一样高。左边一整块是去控制台的按钮（行首图标、名字加一个小箭头、
    右端一句现状），行尾是星形总开关，管子和下面两行的猫爪开关一样长，左右两头都对齐 */
