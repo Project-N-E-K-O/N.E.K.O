@@ -533,10 +533,19 @@ async def test_pending_disk_boundary_survives_sync_assigning_message_ids(tmp_pat
         with pytest.raises(OSError):
             await manager.update_history([], "Neko", defer_summary=True, boundary_id="sync")
         await manager.update_history([HumanMessage("cached once")], "Neko", compress=False)
+    path = tmp_path / "recent.json"
+    pending = recent_file.get_recent_pending(path)
+    assert pending.disk_boundary_id == "sync"
+    assert [m.content for m in pending] == ["cached once"]
     adapter = RecentMemoryAdapter(manager._config_manager)
-    monkeypatch.setattr(adapter, "path", lambda _: tmp_path / "recent.json")
+    monkeypatch.setattr(adapter, "path", lambda _: path)
     monkeypatch.setattr("memory.recent_sync.assert_cloudsave_writable", lambda *a, **kw: None)
     adapter.read("Neko")
+    synced = _read_recent(manager)
+    assert [m.content for m in synced[5:]] == ["cached once"]
+    assert synced[4].metadata.get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY) == "sync"
+    remaining = recent_file.get_recent_pending(path)
+    assert not remaining and remaining.disk_boundary_id is None
     await manager.update_history([HumanMessage("cached twice")], "Neko", compress=False)
     saved = _read_recent(manager)
     assert [m.content for m in saved[5:]] == ["cached once", "cached twice"]
