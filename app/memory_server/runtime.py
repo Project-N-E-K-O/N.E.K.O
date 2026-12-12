@@ -761,6 +761,7 @@ async def release_character_resources(
     hold_derived_task_admission: bool = False,
     derived_task_claim_token: str | None = None,
     derived_task_claim_generation: int | None = None,
+    flush_recent_pending: bool = False,
 ):
     """Proactively release the corresponding SQLite handles before a character rename/delete."""
     try:
@@ -784,6 +785,12 @@ async def release_character_resources(
                 "character_name": lanlan_name,
                 "message": "derived task claim token and generation are required",
             },
+            status_code=400,
+        )
+
+    if flush_recent_pending and not hold_derived_task_admission:
+        return JSONResponse(
+            {"status": "error", "message": "pending flush requires a publication hold"},
             status_code=400,
         )
 
@@ -866,6 +873,27 @@ async def release_character_resources(
         if not await _acquire_within_deadline(_reload_lock, deadline):
             return await _fail_release("timed out acquiring the reload lock", 503)
         try:
+            # Only a rename needs the process-local recent batch on disk. Main takes its
+            # snapshot after this response and cannot see Memory Server's pending registry.
+            if flush_recent_pending and review.is_character_derived_task_claim_active(
+                lanlan_name, derived_task_claim_token,
+            ):
+                remaining = deadline - asyncio.get_running_loop().time()
+                if recent_history_manager is None or remaining <= 0:
+                    return await _fail_release("cannot flush pending recent history", 503)
+                try:
+                    await recent_history_manager.flush_pending_for_rename(
+                        lanlan_name, lock_timeout=remaining,
+                    )
+                except asyncio.CancelledError:
+                    await _fail_release("cancelled flushing pending recent history", 503)
+                    raise
+                except Exception as exc:
+                    return await _fail_release(
+                        f"failed to persist pending recent history ({type(exc).__name__})", 503,
+                    )
+                if asyncio.get_running_loop().time() >= deadline:
+                    return await _fail_release("timed out flushing pending recent history", 503)
             # Drain/lock waits may exceed caller timeout, after main-process compensation releases
             # this claim and reopens admission; do not secretly dispose afterward.
             if not review.is_character_derived_task_claim_active(
@@ -902,6 +930,7 @@ async def release_character_resources(
                     "character_name": lanlan_name,
                     "cancelled_derived_tasks": cancelled_tasks,
                     "derived_task_claim_token": derived_task_claim_token,
+                    **({"recent_pending_flushed": True} if flush_recent_pending else {}),
                 }
             except Exception as exc:
                 return await _fail_release(str(exc), 500)

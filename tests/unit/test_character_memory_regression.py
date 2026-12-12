@@ -2940,7 +2940,7 @@ async def test_rename_catgirl_moves_runtime_and_legacy_memory_storage(monkeypatc
             fake_response = type(
                 "Resp",
                 (),
-                {"status_code": 200, "json": lambda self: {"status": "success"}},
+                {"status_code": 200, "json": lambda self: {"status": "success", "recent_pending_flushed": True}},
             )()
             fake_client = AsyncMock()
             fake_client.__aenter__.return_value = fake_client
@@ -3307,7 +3307,7 @@ async def test_rename_catgirl_rolls_back_memory_and_suppresses_switch_notice_on_
             fake_response = type(
                 "Resp",
                 (),
-                {"status_code": 200, "json": lambda self: {"status": "success"}},
+                {"status_code": 200, "json": lambda self: {"status": "success", "recent_pending_flushed": True}},
             )()
             fake_client = AsyncMock()
             fake_client.__aenter__.return_value = fake_client
@@ -3380,7 +3380,8 @@ async def test_rename_catgirl_rolls_back_memory_and_suppresses_switch_notice_on_
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_release_fails():
+@pytest.mark.parametrize("release_status", [503, 200], ids=["failed", "legacy-without-flush-ack"])
+async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_release_fails(release_status):
     with TemporaryDirectory() as td:
         cm = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(cm)
@@ -3446,11 +3447,11 @@ async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_r
             )
 
             resume_memory = AsyncMock(return_value=True)
-            with patch.object(
-                characters_router_module,
-                "release_memory_server_character",
-                AsyncMock(return_value=False),
-            ) as mock_release, patch.object(
+            fake_client.post.reset_mock()
+            fake_response.status_code = release_status
+            with patch(
+                "utils.internal_http_client.get_internal_http_client", return_value=fake_client,
+            ), patch.object(
                 characters_router_module,
                 "notify_memory_server_reload",
                 resume_memory,
@@ -3464,10 +3465,10 @@ async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_r
             payload = json.loads(rename_result.body.decode("utf-8"))
             assert payload["success"] is False
             assert payload["code"] == "MEMORY_SERVER_RELEASE_FAILED"
-            mock_release.assert_awaited_once()
-            claim_token = mock_release.await_args.kwargs[
-                "derived_task_claim_token"
-            ]
+            fake_client.post.assert_awaited_once()
+            params = fake_client.post.await_args.kwargs["params"]
+            assert params["hold_derived_task_admission"] == params["flush_recent_pending"] == "true"
+            claim_token = params["derived_task_claim_token"]
             resume_memory.assert_awaited_once_with(
                 reason="角色重命名 release 失败补偿: 旧角色 -> 新角色",
                 release_derived_task_claims={

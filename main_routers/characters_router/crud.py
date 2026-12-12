@@ -1792,6 +1792,7 @@ async def _rename_catgirl_transaction(
                         reason=f"角色重命名前释放 SQLite 句柄: {old_name} -> {new_name}",
                         hold_derived_task_admission=True,
                         derived_task_claim_token=release_claim_token,
+                        flush_recent_pending=True,
                     )
                 )
             )

@@ -1841,6 +1841,37 @@ class CompressedRecentHistoryManager:
             thinking_on=True,
         )
 
+    async def flush_pending_for_rename(self, lanlan_name: str, *, lock_timeout: float) -> None:
+        """Make this process's accepted batch visible to the process moving the directory."""
+        path, generation = self._capture_recent_operation_admission(lanlan_name)
+
+        def _flush():
+            with recent_file.recent_file_access(
+                path, expected_generation=generation, timeout=lock_timeout,
+            ) as file_path:
+                pending = recent_file.get_recent_pending_unlocked(file_path)
+                if not pending and not pending.disk_boundary_id:
+                    return
+                assert_cloudsave_writable(
+                    self._config_manager, operation="save", target=f"memory/{lanlan_name}/recent.json",
+                )
+                # A release must not reset corrupt history or clear the batch on a failed read.
+                try:
+                    rows = json.loads(recent_file.read_recent_text_unlocked(file_path))
+                except FileNotFoundError:
+                    rows = []
+                if not isinstance(rows, list):
+                    raise RecentHistoryPendingError("Invalid recent history during rename")
+                disk_history = messages_from_dict(rows)
+                if pending.disk_boundary_id and not any(map(is_summary_boundary_dialogue, disk_history)):
+                    raise RecentHistoryPendingError("Missing dialogue for pending settlement")
+                history = _history_with_pending(disk_history, pending)
+                recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(history))
+                self._set_pending_batches(lanlan_name, [], file_path)
+                self._cache_history_view(file_path, lanlan_name, history)
+
+        await _await_recent_mutation_to_completion(_flush)
+
     def _append_and_persist_locked(
         self, file_path, lanlan_name, new_messages, expected_generation=None, boundary_id=None,
     ) -> tuple[list, bool]:
