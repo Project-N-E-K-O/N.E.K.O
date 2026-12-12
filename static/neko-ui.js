@@ -19,10 +19,10 @@
  *   NekoUI.createEars()                                   面板顶边上的一对猫耳
  *   NekoUI.createStatePill({ kind, title, statusText })   状态胶囊：一屏只回答「现在是好的吗」（圆记号、一句大的状态、小状态点、右端一个动作）
  *   NekoUI.createPlanCard({ icon, title, hint, current }) 大方案卡：几条路里选一条，并排放进 .nk-plancards
- *   NekoUI.createScreenHead({ title, onBack, steps })     屏标题那一行：返回圆钮、这一屏的名字、右边的步骤指示
+ *   NekoUI.createScreenHead({ title, onBack, extra })     屏标题那一行：返回圆钮、这一屏的名字、名字后面一个小标签
  *   NekoUI.createQuietLink({ label, onClick })            安静的文字入口：一般不用进去的地方（「进阶」）
  *   NekoUI.createGuide({ say, onPoke })                   她和气泡：页面角落里的她，加一句她说的话；图从哪来在 NekoUI.guideImage 一处定
- *   NekoUI.createChip({ label, tone })                    小胶囊标签（「一般不用改」），只用来看
+ *   NekoUI.createChip({ label })                          小胶囊标签（「一般不用改」），只用来看
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
  *   NekoUI.updateScrollbars()                             浮动滚动条马上重量一次（范围用 data-nk-scrollbar="float" 标，平时不用调）
@@ -2981,8 +2981,7 @@
     // 屏标题那一行：一步一屏的页面里每一屏最上面的一行。
     // title / titleKey：这一屏的名字；onBack：给了才有返回的圆钮（backLabel / backLabelKey 是它的读屏名字）。
     // extra：名字后面跟的东西（一个小标签），给现成的元素。
-    // steps：[{ label, labelKey }]，current 是现在在第几步（从 0 数）；前面的算走完了。不给 steps 就没有步骤指示。
-    // 返回 { element, setTitle(字, 文案键), setStep(第几步), back }。
+    // 返回 { element, back, title, setTitle(字, 文案键) }。
     function createScreenHead(options) {
         const opts = options || {};
         const root = document.createElement('div');
@@ -3010,37 +3009,15 @@
             extra.appendChild(opts.extra);
             root.appendChild(extra);
         }
-        let stepItems = [];
-        if (Array.isArray(opts.steps) && opts.steps.length) {
-            const list = document.createElement('ol');
-            list.className = 'nk-steps';
-            stepItems = opts.steps.map((step) => {
-                const item = document.createElement('li');
-                setText(item, step.labelKey, step.label);
-                list.appendChild(item);
-                return item;
-            });
-            root.appendChild(list);
-        }
-        const setStep = (index) => {
-            stepItems.forEach((item, at) => {
-                item.classList.toggle('is-done', at < index);
-                item.classList.toggle('is-now', at === index);
-                if (at === index) item.setAttribute('aria-current', 'step');
-                else item.removeAttribute('aria-current');
-            });
-        };
-        setStep(typeof opts.current === 'number' ? opts.current : 0);
-        return { element: root, back, title, setTitle: (text, key) => setText(title, key, text), setStep };
+        return { element: root, back, title, setTitle: (text, key) => setText(title, key, text) };
     }
 
-    // 安静的文字入口：一般不用进去的地方（「进阶」），或者一件不要紧的事（「先跳过这一件」）。一行带下划线的字加一个小箭头。一屏一两个。
-    // label / labelKey：字；href：给了就是链接，不给就是按钮；onClick：点了做什么。返回元素本身。
+    // 安静的文字入口：一般不用进去的地方（「进阶」）。一行带下划线的字加一个小箭头，是一颗按钮。一屏一两个。
+    // label / labelKey：字；onClick：点了做什么。返回元素本身。
     function createQuietLink(options) {
         const opts = options || {};
-        const root = document.createElement(opts.href ? 'a' : 'button');
-        if (opts.href) root.href = opts.href;
-        else root.type = 'button';
+        const root = document.createElement('button');
+        root.type = 'button';
         root.className = 'nk-quietlink';
         addClasses(root, opts.className);
         if (opts.id) root.id = opts.id;
@@ -3054,27 +3031,22 @@
 
     // 她和气泡：页面角落里的她，加一句她说的话。
     // 她的图从哪来只在这一处定：默认是内置形象包里的 Q 版待机图；那张图要跑过前端构建才有，
-    // 拿不到时换成仓库里现成的那张。要换成别的图（比如以后画当前角色），页面给 src / fallbackSrc，
-    // 或者整个产品一起换：NekoUI.guideImage.src = '…'。
+    // 拿不到时换成仓库里现成的那张，再拿不到就只出气泡、不留空白。要换成别的图改这里（或者 NekoUI.guideImage.src = '…'）。
     const guideImage = {
         src: '/static/pngtuber/yui-lolita/idle.png',
         fallbackSrc: '/static/icons/small_easter_egg.png'
     };
-    // say / sayKey：一开始说的那句；voice：'round'（默认，Q 版小人用圆体）或 'hand'（等身形象用手写体）。
-    // src / fallbackSrc：她的图的地址。不写 src 用上面默认的那张；写了 src: null 就是没有图：只出气泡，不留空白。
-    //   页面自己给了 src 的，拿不到时只退到页面给的 fallbackSrc，没给就只出气泡。
-    // tail：气泡的小尾巴朝哪。'down'（默认，朝着下面的她）、'side'（气泡在她左边，尾巴朝右对着她）、'none'。
+    // say / sayKey：一开始说的那句。她是 Q 版小人，气泡里的字用圆体。
     // compactQuery：一条媒体查询，比如 '(max-height: 620px)'；窗口小到满足它时只留气泡（一条横的，没有尾巴，贴在哪由页面摆）。
-    //   也可以自己调 setCompact(是不是)。
     // onPoke：给了，她就是一颗能点的按钮（pokeLabel / pokeLabelKey 是读屏名字）。
-    // 返回 { element, bubble, image, pet, say(字, 文案键), setImage(src, fallbackSrc), setTail(朝哪), setCompact(是不是) }。
+    // 返回 { element, bubble, image, pet, say(字, 文案键) }。
     // say() 换一句话，气泡重播一次进场；内容一样就什么都不做。「减少动效」下样式库不播。
     function createGuide(options) {
         const opts = options || {};
         const root = document.createElement('aside');
         root.className = 'nk-guide';
         addClasses(root, opts.className);
-        if (opts.voice !== 'hand') root.setAttribute('data-nk-avatar', 'pngtuber');
+        root.setAttribute('data-nk-avatar', 'pngtuber');
         const bubble = document.createElement('div');
         bubble.className = 'nk-bubble nk-guide__bubble';
         bubble.setAttribute('aria-live', 'polite');
@@ -3098,33 +3070,16 @@
         root.appendChild(bubble);
         root.appendChild(pet);
 
-        let fallback = '';
-        const show = (url, isFallback) => {
-            // 放大、收透明边那条规则只认样式库自带的回落图；页面自己给的回落图照原样放
-            image.toggleAttribute('data-nk-fallback', isFallback && url === guideImage.fallbackSrc);
-            image.src = url;
-        };
+        const fallback = guideImage.fallbackSrc || '';
         image.addEventListener('error', () => {
             // 只退一次：回落的那张也拿不到（或者没有回落）时不再换，收成只有气泡
-            if (fallback && image.getAttribute('src') !== fallback) show(fallback, true);
-            else root.setAttribute('data-nk-nopet', '');
-        });
-        const setImage = (src, fallbackSrc) => {
-            const url = src || '';
-            fallback = fallbackSrc || '';
-            if (!url && !fallback) {
+            if (fallback && image.getAttribute('src') !== fallback) {
+                image.setAttribute('data-nk-fallback', '');   // 回落的那张四周透明边多，样式库按这个记号把它放大一点
+                image.src = fallback;
+            } else {
                 root.setAttribute('data-nk-nopet', '');
-                image.removeAttribute('src');
-                return;
             }
-            root.removeAttribute('data-nk-nopet');
-            if (url) show(url, false);
-            else show(fallback, true);
-        };
-        const setTail = (direction) => {
-            if (direction && direction !== 'down') root.setAttribute('data-nk-tail', direction);
-            else root.removeAttribute('data-nk-tail');
-        };
+        });
         const setCompact = (value) => root.toggleAttribute('data-nk-compact', !!value);
         const fill = (text, key) => {
             setText(sayNode, key, text);
@@ -3140,9 +3095,11 @@
             void bubble.offsetWidth;
             if (!bubble.hasAttribute('data-nk-empty')) bubble.classList.add('nk-surface-enter');
         };
-        if ('src' in opts) setImage(opts.src, opts.fallbackSrc);
-        else setImage(guideImage.src, opts.fallbackSrc || guideImage.fallbackSrc);
-        setTail(opts.tail);
+        if (guideImage.src) image.src = guideImage.src;
+        else if (fallback) {
+            image.setAttribute('data-nk-fallback', '');
+            image.src = fallback;
+        } else root.setAttribute('data-nk-nopet', '');
         if (opts.compactQuery && typeof window.matchMedia === 'function') {
             const media = window.matchMedia(opts.compactQuery);
             setCompact(media.matches);
@@ -3150,16 +3107,15 @@
         }
         fill(opts.say, opts.sayKey);
         said = JSON.stringify([translate(opts.sayKey, opts.say), opts.sayKey || '']);
-        return { element: root, bubble, image, pet, say, setImage, setTail, setCompact };
+        return { element: root, bubble, image, pet, say };
     }
 
     // 小胶囊标签（「一般不用改」那种）：只用来看，不能点。
-    // label / labelKey：字；tone：不给是灰的，'blue'、'ok'、'warn' 是带颜色的三种。返回元素本身。
+    // label / labelKey：字。返回元素本身。
     function createChip(options) {
         const opts = options || {};
         const root = document.createElement('span');
         root.className = 'nk-chip';
-        if (opts.tone === 'blue' || opts.tone === 'ok' || opts.tone === 'warn') root.classList.add(`nk-chip--${opts.tone}`);
         addClasses(root, opts.className);
         setText(root, opts.labelKey, opts.label);
         return root;

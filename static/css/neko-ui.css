@@ -2520,19 +2520,14 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 :lang(en) .nk-plancard__title, :lang(ru) .nk-plancard__title, :lang(es) .nk-plancard__title, :lang(pt) .nk-plancard__title { font-size: var(--nk-plancard-title-latin, var(--nk-fs-xl)) !important; letter-spacing: calc(var(--nk-ls, 1) * .1em); }
 :lang(en) .nk-plancard__hint, :lang(ru) .nk-plancard__hint, :lang(es) .nk-plancard__hint, :lang(pt) .nk-plancard__hint { font-size: var(--nk-fs-md); }
 
-/* 屏标题那一行：一步一屏的页面里，每一屏最上面的一行。返回的圆钮、这一屏的名字（宋体）、名字后面可以跟一个小标签，
-   最右边是步骤指示（样式库的 .nk-steps）。 */
+/* 屏标题那一行：一步一屏的页面里，每一屏最上面的一行。返回的圆钮、这一屏的名字（宋体）、名字后面可以跟一个小标签。 */
 .nk-screenhead { display: flex; align-items: center; gap: 18px; min-height: 48px; }
 .nk-screenhead__title { margin: 0; min-width: 0; color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .16em); }
 .nk-screenhead__extra { display: flex; align-items: center; gap: 10px; }
-.nk-screenhead > .nk-steps { margin-inline-start: auto; gap: 10px; }
-.nk-screenhead > .nk-steps > li { gap: 10px; }
-.nk-screenhead > .nk-steps > li + li::after { width: 36px; }
 :lang(en) .nk-screenhead__title, :lang(ru) .nk-screenhead__title, :lang(es) .nk-screenhead__title, :lang(pt) .nk-screenhead__title { font-size: var(--nk-fs-xl); letter-spacing: calc(var(--nk-ls, 1) * .08em); }
 
 /* 安静的文字入口：一般不用进去的地方（「进阶」）只留一行带下划线的字和一个小箭头，不做成按钮。
-   它不是只有字的按钮（.nk-btn--ghost）：下划线和箭头说明它能点、点了去别处（链接）或者做一件不要紧的事（按钮）。
-   一屏一两个；再多就不「安静」了。 */
+   它不是只有字的按钮（.nk-btn--ghost）：下划线和箭头说明它能点、点了去别处。一屏一两个；再多就不「安静」了。 */
 :root .nk-quietlink {
   display: inline-flex; align-items: center; gap: 8px; padding: 0 0 5px; border-radius: 0;
   border-bottom: 1px solid var(--nk-line-strong); text-decoration: none; cursor: pointer;
@@ -2559,9 +2554,6 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   content: ""; position: absolute; left: calc(34% - 7px); bottom: -8.5px; width: 14px; height: 14px; rotate: 45deg;
   background: var(--nk-surface-solid); border: var(--nk-stroke) solid var(--nk-line-strong); border-top: 0; border-left: 0; border-bottom-right-radius: 3px;
 }
-.nk-guide[data-nk-tail="side"] { grid-auto-flow: column; align-items: end; width: auto; }
-.nk-guide[data-nk-tail="side"] > .nk-guide__bubble::after { left: auto; right: -8.5px; bottom: calc(50% - 7px); rotate: -45deg; }
-.nk-guide[data-nk-tail="none"] > .nk-guide__bubble::after { display: none; }
 :root .nk-guide__pet { display: block; padding: 0; border: 0; border-radius: 40%; background: none; cursor: default; }
 :root button.nk-guide__pet { cursor: pointer; }
 :root button.nk-guide__pet:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; }

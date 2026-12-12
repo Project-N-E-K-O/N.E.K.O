@@ -293,11 +293,11 @@
     function fitPill() {
         const element = pill.element;
         if (element.hidden || view !== 'home') return;
-        element.toggleAttribute('data-nk-stack', wantStack);
+        pill.update({ stack: wantStack });
         if (wantStack) return;
         const clipped = (node) => Boolean(node) && node.scrollWidth > node.clientWidth + 1;
         if (clipped(element.querySelector('.nk-statepill__title')) || clipped(element.querySelector('.nk-statepill__status > span:last-child'))) {
-            element.setAttribute('data-nk-stack', '');
+            pill.update({ stack: true });
         }
     }
     // 量和改放到下一帧：在尺寸回调里直接改版面，浏览器会报「ResizeObserver loop」
