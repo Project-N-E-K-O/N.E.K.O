@@ -39,12 +39,10 @@ RuntimeOverride = bool | dict[str, bool]
 def runtime_override_key(declared_id: str, manifest: Path, *, conflicting: bool) -> str:
     """Bind a conflicting copy's toggles to its source, never its transient suffix.
 
-    Canonical installs (including generation switches and user overrides of
-    builtins) keep their existing key. A colon cannot occur in a plugin ID.
+    The catalog distinguishes actual conflicts from a user installation
+    shadowing a builtin. A colon cannot occur in a plugin ID.
     Only the preferences use this key, never permissions or approval gates.
     """
-    if manifest.parent.name == declared_id:
-        return declared_id
     scoped = f"{declared_id}:source:{compute_exec_root_scope(manifest.parent)}"
     # A unique install can have any directory name (e.g. my-plugin for
     # my_plugin). Keep its legacy / install-time settings. If a previous

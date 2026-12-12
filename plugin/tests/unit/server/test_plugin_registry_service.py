@@ -840,10 +840,43 @@ async def test_runtime_settings_follow_a_conflicting_source_after_renumbering(mo
     assert prefs() == {"demo_copy": (True, True)}
 
 
+@pytest.mark.asyncio
+async def test_canonical_copies_in_two_custom_roots_keep_distinct_settings(monkeypatch, tmp_path):
+    from plugin.server.application.plugins import lifecycle_service
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        _write_ordered_plugin_fixture(root, "demo")
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+
+    async def refresh(*roots):
+        monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", roots)
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        runtime_overrides.reset_cache_for_testing()
+        assert (await registry.refresh_registry())["failed"] == []
+        with module.state.acquire_plugins_read_lock():
+            return {
+                Path(meta["config_path"]).parent.parent: meta["runtime_auto_start"]
+                for meta in module.state.plugins.values()
+            }
+
+    assert await refresh(first, second) == {first: True, second: True}
+    with module.state.acquire_plugins_read_lock():
+        toggled = Path(module.state.plugins["demo_1"]["config_path"]).parent.parent
+    await lifecycle_service.PluginLifecycleService().set_plugin_auto_start("demo_1", False)
+    expected = {root: root != toggled for root in (first, second)}
+    assert await refresh(first, second) == expected
+    assert await refresh(second, first) == expected
+    assert await refresh(toggled) == {toggled: False}
+
+
 def test_runtime_preference_keys_preserve_canonical_install_identity(tmp_path):
     key = runtime_overrides.runtime_override_key
-    assert key("demo", tmp_path / "builtin" / "demo" / "plugin.toml", conflicting=True) == "demo"
-    assert key("demo", tmp_path / ".g" / "1234abcd" / "demo" / "plugin.toml", conflicting=True) == "demo"
+    assert key("demo", tmp_path / "builtin" / "demo" / "plugin.toml", conflicting=False) == "demo"
+    assert key("demo", tmp_path / ".g" / "1234abcd" / "demo" / "plugin.toml", conflicting=False) == "demo"
     alias = key("demo", tmp_path / "demo_1" / "plugin.toml", conflicting=True)
     assert alias not in {"demo", "demo_1"}
     assert str(tmp_path) not in alias
@@ -994,6 +1027,7 @@ async def test_user_source_shadows_builtin_without_suffix_and_builtin_recovers_a
             market_meta = dict(module.state.plugins["study_companion"])
             assert "study_companion_1" not in module.state.plugins
         assert market_meta["version"] == "0.1.6"
+        assert market_meta["runtime_override_key"] == "study_companion"
         assert market_meta["effective_source"] == "user"
         assert market_meta["builtin_version"] == "0.1.5"
         assert Path(market_meta["config_path"]) == user_config
@@ -1006,6 +1040,7 @@ async def test_user_source_shadows_builtin_without_suffix_and_builtin_recovers_a
             builtin_meta = dict(module.state.plugins["study_companion"])
             assert "study_companion_1" not in module.state.plugins
         assert builtin_meta["version"] == "0.1.5"
+        assert builtin_meta["runtime_override_key"] == "study_companion"
         assert builtin_meta["effective_source"] == "builtin"
         assert Path(builtin_meta["config_path"]) == builtin_config
     finally:

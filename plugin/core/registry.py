@@ -1469,7 +1469,7 @@ def _parse_single_plugin_config(
     apply_user_overlays: bool = True,
     materialize_runtime_config: bool = True,
     allow_conflict_rename: bool = True,
-    conflicting_ids: frozenset[str] = frozenset(),
+    conflicting: bool = False,
     read_cache: PathResolutionCache | None = None,
 ) -> Optional[PluginContext]:
     """
@@ -1598,7 +1598,7 @@ def _parse_single_plugin_config(
     # manifests can have different settings even before a runtime ID is picked.
     preference_key = str(pid)
     if apply_user_overlays and allow_conflict_rename:
-        preference_key = runtime_override_key(str(pid), toml_path, conflicting=pid in conflicting_ids)
+        preference_key = runtime_override_key(str(pid), toml_path, conflicting=conflicting)
     override = get_runtime_override(preference_key) if apply_user_overlays else None
     if override is not None and override != enabled_val:
         logger.debug(

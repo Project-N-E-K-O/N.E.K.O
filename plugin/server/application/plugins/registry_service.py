@@ -458,9 +458,25 @@ def _collect_catalog_manifest_paths_sync(
     return ordered_paths
 
 
-def _conflicting_ids(manifests: Mapping[Path, str]) -> frozenset[str]:
-    # Use the IDs already read by the catalog, before building any previews.
-    return frozenset(pid for pid, count in Counter(manifests.values()).items() if count > 1)
+def _conflicting_manifests(
+    manifests: Mapping[Path, str], *, read_cache: PathResolutionCache | None = None,
+) -> set[Path]:
+    # Match _select_effective_records: a canonical user install shadows a
+    # builtin, but two canonical user roots remain separate effective plugins.
+    counts = Counter(manifests.values())
+    conflicts = set()
+    canonical_users: dict[str, list[Path]] = {}
+    for path, pid in manifests.items():
+        if counts[pid] == 1:
+            continue
+        if path.parent.name != pid:
+            conflicts.add(path)
+        elif _source_for_config_path(path, read_cache=read_cache) == "user":
+            canonical_users.setdefault(pid, []).append(path)
+    for paths in canonical_users.values():
+        if len(paths) > 1:
+            conflicts.update(paths)
+    return conflicts
 
 
 def _collect_plugin_contexts_from_roots_sync(
@@ -477,7 +493,7 @@ def _collect_plugin_contexts_from_roots_sync(
     processed_paths: set[Path] = set()
 
     manifests = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
-    conflicting_ids = _conflicting_ids(manifests)
+    conflicts = _conflicting_manifests(manifests, read_cache=read_cache)
     for config_path in manifests:
         try:
             ctx = _parse_single_plugin_config(
@@ -485,7 +501,7 @@ def _collect_plugin_contexts_from_roots_sync(
                 processed_paths,
                 logger,
                 materialize_runtime_config=False,
-                conflicting_ids=conflicting_ids,
+                conflicting=config_path in conflicts,
                 read_cache=read_cache,
             )
         except Exception as exc:
@@ -651,7 +667,7 @@ def _discover_registry_snapshot_sync(
     config_paths: set[Path] = set()
 
     found_toml_files = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
-    conflicting_ids = _conflicting_ids(found_toml_files)
+    conflicts = _conflicting_manifests(found_toml_files, read_cache=read_cache)
     logger.info(
         "Found {} plugin.toml files across configured catalog roots",
         len(found_toml_files),
@@ -669,7 +685,7 @@ def _discover_registry_snapshot_sync(
                 processed_paths,
                 logger,
                 materialize_runtime_config=False,
-                conflicting_ids=conflicting_ids,
+                conflicting=config_path in conflicts,
                 read_cache=read_cache,
             )
         except Exception as exc:
