@@ -4,6 +4,7 @@ import io
 import math
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import wave
 
 import pytest
@@ -178,13 +179,13 @@ async def test_voice_route_checks_local_access_active_character_and_mute(monkeyp
     assert (await music_router.ambient_voice_clip(request)).status_code == 403
     monkeypatch.setattr(_shared, "_validate_local_mutation_request", lambda *a, **k: None)
     config = SimpleNamespace(app_docs_dir=tmp_path, load_characters=lambda: {"当前猫娘": "Yui"},
-                             get_core_config=lambda: {"DISABLE_TTS": True})
+                             aget_core_config=AsyncMock(return_value={"DISABLE_TTS": True}))
     monkeypatch.setattr(shared_state, "get_config_manager", lambda: config)
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Yui": object()})
     assert (await music_router.ambient_voice_clip(request)).status_code == 204
     data["group"] = "any text"
     assert (await music_router.ambient_voice_clip(request)).status_code == 422
-    config.get_core_config = lambda: {}
+    config.aget_core_config.return_value = {}
     for scene, group in (("game", "rise"), ("game", "climax"), ("music", "surprise"), ("music", "impact")):
         data.update(scene=scene, group=group)
         assert (await music_router.ambient_voice_clip(request)).status_code == 422
@@ -255,13 +256,53 @@ def test_ambient_read_delivery_coalesces_and_keeps_scenes_separate(voice):
 
 
 @pytest.mark.asyncio
+async def test_voice_clip_reads_config_off_loop_and_rechecks_mute_after_pick(monkeypatch, tmp_path):
+    import threading
+
+    from main_routers import music_router, shared_state
+    from main_routers.system_router import _shared
+    from utils.config_manager.core_config import CoreConfigMixin
+
+    loop_thread = threading.get_ident()
+    reads = []
+
+    class Config(CoreConfigMixin):
+        app_docs_dir = tmp_path
+        muted = False
+
+        def load_characters(self):
+            return {"当前猫娘": "Yui"}
+
+        def get_core_config(self):
+            reads.append((threading.get_ident(), self.muted))
+            return {"DISABLE_TTS": self.muted}
+
+    config = Config()
+    manager = _context_manager()
+    monkeypatch.setattr(_shared, "_validate_local_mutation_request", lambda *a, **k: None)
+    monkeypatch.setattr(shared_state, "get_config_manager", lambda: config)
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Yui": manager})
+
+    async def pick(*args):
+        config.muted = True
+        return b"RIFFaudio", "哇塞！"
+
+    monkeypatch.setattr(ambient_voice, "pick", pick)
+    data = dict(character="Yui", language="zh-CN", scene="game", group="impact")
+    response = await music_router.ambient_voice_clip(SimpleNamespace(json=AsyncMock(return_value=data)))
+    assert response.status_code == 204 and "X-Ambient-Receipt" not in response.headers
+    assert [muted for _, muted in reads] == [False, True]
+    assert all(thread != loop_thread for thread, _ in reads)
+
+
+@pytest.mark.asyncio
 async def test_context_endpoint_only_accepts_confirmed_lines_for_current_character(monkeypatch, tmp_path):
     from main_routers import music_router, shared_state
     from main_routers.system_router import _shared
 
     manager = _context_manager()
     config = SimpleNamespace(app_docs_dir=tmp_path, load_characters=lambda: {"当前猫娘": "Yui"},
-                             get_core_config=lambda: {})
+                             aget_core_config=AsyncMock(return_value={}))
     monkeypatch.setattr(_shared, "_validate_local_mutation_request", lambda *a, **k: None)
     monkeypatch.setattr(shared_state, "get_config_manager", lambda: config)
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Yui": manager})
@@ -285,7 +326,7 @@ async def test_context_endpoint_only_accepts_confirmed_lines_for_current_charact
     data.update(character="Yui")
     assert (await music_router.ambient_audio_context(request))["accepted"]
     assert not (await music_router.ambient_audio_context(request))["accepted"]
-    config.get_core_config = lambda: {"DISABLE_TTS": True}
+    config.aget_core_config.return_value = {"DISABLE_TTS": True}
     for event in ("listening", "stopped"):
         data["event"] = event
         assert (await music_router.ambient_audio_context(request))["accepted"]
@@ -411,8 +452,6 @@ async def test_shell_uses_only_its_confirmed_music_record(monkeypatch):
 @pytest.mark.parametrize("reason", ["busy", "worker_cleanup_pending"])
 @pytest.mark.asyncio
 async def test_preload_rejected_before_start_can_retry(tmp_path, monkeypatch, reason):
-    from unittest.mock import AsyncMock
-
     monkeypatch.setattr(ambient_voice, "_retry", {})
     manager = SimpleNamespace(
         game_speech_audio_cache_identity=lambda line, **kwargs: (str(hash(line)), "voice"),
