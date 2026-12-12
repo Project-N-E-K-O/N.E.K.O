@@ -651,16 +651,20 @@ async def test_index_repair_counts_only_structural_failures(tmp_path, runtime, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ledger_available", [True, False])
+@pytest.mark.parametrize("endpoint", ["cache_conversation", "process_conversation"])
 async def test_cache_signal_repair_leaves_both_stores_alone(
-    tmp_path, runtime, monkeypatch, cache_outbox, ledger_available,
+    tmp_path, runtime, monkeypatch, cache_outbox, ledger_available, endpoint,
 ):
     from app import memory_server
 
     name = "Neko"
     manager = _make_manager(tmp_path)
     request = memory_server.HistoryRequest(
-        input_history=json.dumps([{"role": "user", "content": "once"}]), language="zh-TW",
+        input_history=json.dumps([{"role": "user", "content": "once"}]), language="zh-TW", summary_in_background=True,
     )
+    manager.compress_threshold = 20
+    context = MagicMock(return_value=["the previous turn"])
+    monkeypatch.setattr("memory.directive_extraction.snapshot_directive_context", context)
     monkeypatch.setattr(memory_server.locale_state, "allocate_character_prompt_locale_order", lambda _: 314)
     deliver = AsyncMock()
     monkeypatch.setattr(memory_server.post_turn, "_run_post_turn_signals_after_locale_reservation", deliver)
@@ -670,10 +674,15 @@ async def test_cache_signal_repair_leaves_both_stores_alone(
         for guard in _route_patches(memory_server, manager.update_history):
             stack.enter_context(guard)
         memory_server.post_turn._spawn_outbox_post_turn_signals.side_effect = OSError("signal queue busy")
-        result = await memory_server.cache_conversation(request, name)
-        assert result == {"status": "pending", "count": 1, "pending_steps": ["post_turn"]}
+        result = await getattr(memory_server, endpoint)(request, name)
+        if endpoint == "cache_conversation":
+            assert result == {"status": "pending", "count": 1, "pending_steps": ["post_turn"]}
+        else:
+            assert result == {"status": "pending"}
         await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
         deliver.assert_awaited_once()
+        context.assert_called_once()
+        assert deliver.await_args.kwargs["directive_context"] == context.return_value
         assert deliver.await_args.kwargs["language"] == "zh-TW"
         assert deliver.await_args.kwargs["admission_order"] == 314
         assert [m.content for m in deliver.await_args.args[0]] == ["once"]

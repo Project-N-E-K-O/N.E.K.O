@@ -1565,7 +1565,13 @@ async def _record_settlement(
             await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
 
     # Keep post-turn work outside the settle lock so /new_dialog can proceed.
-    if index_turn or is_supported_language_code(request.language):
+    if messages:
+        if await _queue_accepted_post_turn_signals(
+            lanlan_name, messages, uid=uid, turn_at=turn_at, language=request.language,
+            render_language=request.render_language, locale_admission_order=locale_admission_order,
+        ):
+            pending = True
+    elif index_turn or is_supported_language_code(request.language):
         await post_turn._spawn_outbox_post_turn_signals(
             lanlan_name, messages, language=request.language,
             render_language=request.render_language,
