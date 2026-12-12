@@ -20,7 +20,7 @@ Over the past year and a bit, more and more people have written a small part of 
 
 Today, we have an enormous piece of software.
 
-What makes us think that one day, all these abilities we’ve built separately will add up to someone we recognize as *her*?
+**But can so many of us, each writing a little bit of code, really bring her to life as a whole person?**
 
 To answer that, I’d like to start by looking at ourselves.
 
@@ -80,7 +80,7 @@ We call an environment she can perceive and act in a *world*. The game you play 
 
 There’s a lot to like about a small, self-contained core that makes sense of her surroundings, keeps her personality consistent, and makes decisions. Each world tells her what’s there, what she can do, and when something changes. You can swap games without touching the music player. A new contributor only has to learn one interface. Faced with something unfamiliar, the model can bring clues from several worlds together and come up with a solution none of us anticipated.
 
-That’s a great way to give her a new, independent skill.
+This works well when you’re adding a feature that can run on its own.
 
 Things get tricky when several worlds need a response at once. They share a few things. One face. One chance to speak at a time. And the time you have together today.
 
