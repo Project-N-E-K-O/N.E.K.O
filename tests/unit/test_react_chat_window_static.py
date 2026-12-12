@@ -3450,7 +3450,7 @@ def test_compact_drawer_names_the_galgame_toggle_inspiration_in_every_locale():
     assert names == {
         "en": "Ideas",
         "es": "Ideas",
-        "ja": "ヒント",
+        "ja": "着想",
         "ko": "영감",
         "pt": "Ideias",
         "ru": "Идеи",
