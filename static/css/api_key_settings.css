@@ -345,7 +345,11 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 :is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .bailian-host-guide { margin-top: 0; padding: 2px 16px 14px 50px; background: none; }
 .bailian-host-guide ol { margin: 0 0 8px; padding-inline-start: 1.4em; }
 .bailian-host-guide li + li { margin-top: 6px; }
-:is(.bailian-host-guide, .api-guide-steps, .subscription-card) a:not(.gsv-tutorial-link) { color: var(--nk-primary-ink); text-underline-offset: 3px; }
+/* 步骤里的链接要一眼看得出能点：新手引导的第一步就是点它 */
+:is(.bailian-host-guide, .api-guide-steps, .subscription-card) a:not(.gsv-tutorial-link) {
+  color: var(--nk-primary-ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--nk-line-strong);
+}
+:is(.bailian-host-guide, .api-guide-steps, .subscription-card) a:not(.gsv-tutorial-link):hover { text-decoration-color: var(--nk-primary); }
 
 /* ---------- 7. 连通性的灯、出错文字、测试按钮（都是脚本生成的） ---------- */
 /* Key 输入框和模型 ID 输入框会被脚本就地包一层 .connectivity-input-row：灯、输入框、出错文字、按钮、链接横着排 */
