@@ -102,6 +102,26 @@ async def test_path_a_evidence_failure_retries_then_advances_without_repeating_o
 
 
 @pytest.mark.unit
+def test_path_a_cold_start_keeps_only_current_window_failure(monkeypatch):
+    """Failures in successive sliding windows must not accumulate or skip pending turns."""
+    from app.memory_server import signal_extraction as signals
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+
+    name = 'cold_start'
+    state = {'turns_since': 2, 'last_check_ts': None}
+    monkeypatch.setitem(signals._signal_check_state, name, state)
+    now = datetime(2026, 5, 18, 11)
+    for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS + 1):
+        start = signals._signal_check_window_start(name, now)
+        key = start.isoformat(timespec='microseconds')
+        assert not signals._stage1_path_a_bump_failure(name, state, key, now)
+        assert state['a_extract_failures'] == {key: 1}
+        assert state['last_check_ts'] is None
+        assert state['turns_since'] == 2
+        now += timedelta(seconds=signals.EVIDENCE_SIGNAL_CHECK_INTERVAL_SECONDS)
+
+
+@pytest.mark.unit
 def test_path_a_bump_failure_under_threshold_returns_false():
     """N-1 failures return False, retaining the caller's keep-cursor-and-retry path."""
     from app import memory_server

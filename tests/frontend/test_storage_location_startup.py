@@ -1,5 +1,6 @@
 import json
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -879,6 +880,40 @@ def test_storage_location_restart_confirmation_enters_maintenance_page_and_recov
 
 
 @pytest.mark.frontend
+def test_external_maintenance_does_not_revive_a_pending_completion_poll(mock_page: Page):
+    page = mock_page
+    page.evaluate("""
+        () => {
+            const schedule = window.setTimeout;
+            window.rescheduled = 0;
+            window.setTimeout = (fn, ms, ...args) => {
+                if (ms === 500) window.rescheduled++;
+                return schedule(fn, ms, ...args);
+            };
+            window.fetch = async url => {
+                const status = ready => ({ok: true, json: async () => ({ok: true, ready})});
+                if (url === '/api/system/status') return status(true);
+                // Leave maintenance's own status request pending.
+                if (window.releaseCompletion) return new Promise(() => {});
+                return new Promise(resolve => {
+                    window.releaseCompletion = () => resolve(status(false));
+                });
+            };
+        }
+    """)
+    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    page.wait_for_function("() => !!window.releaseCompletion")
+    page.evaluate("""
+        () => {
+            window.appStorageLocation.enterExternalMaintenanceMode({target_root: '/new/N.E.K.O'});
+            window.releaseCompletion();
+        }
+    """)
+    page.wait_for_function("() => document.body.classList.contains('storage-location-modal-open')")
+    assert page.evaluate("window.rescheduled") == 0
+
+
+@pytest.mark.frontend
 def test_storage_location_external_restart_notice_reuses_maintenance_overlay(
     mock_page: Page,
     running_server: str,
@@ -1346,6 +1381,14 @@ def test_storage_location_overlay_keeps_react_chat_window_closed_before_startup_
     assert _page_config_state(page) == "pending"
 
 
+def _use_returning_user_for_completion_notice(page: Page) -> None:
+    # The first-run persona chooser otherwise opens above the card after the tutorial gate.
+    page.route(
+        "**/api/characters/persona-onboarding-state",
+        lambda route: route.fulfill(json={"success": True, "state": {"status": "completed"}}),
+    )
+
+
 @pytest.mark.frontend
 def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_cleanup(
     mock_page: Page,
@@ -1353,6 +1396,7 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
     tmp_path,
 ):
     page = mock_page
+    _use_returning_user_for_completion_notice(page)
     cleanup_requests = {"count": 0, "payload": ""}
 
     source_root = str((tmp_path / "source-root" / "N.E.K.O").resolve())
@@ -1637,6 +1681,7 @@ def test_storage_location_completion_notice_close_is_remembered_and_defer_is_ses
     tmp_path,
 ):
     page = mock_page
+    _use_returning_user_for_completion_notice(page)
 
     source_root = str((tmp_path / "source-root" / "N.E.K.O").resolve())
     target_root = str((tmp_path / "target-root" / "N.E.K.O").resolve())

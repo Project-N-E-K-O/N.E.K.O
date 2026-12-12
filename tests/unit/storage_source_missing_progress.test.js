@@ -35,6 +35,22 @@ function loadStorageLocation(locale) {
 }
 
 for (const locale of ['en', 'zh-CN']) {
+  test(locale + ': the server supplies the transaction path even if the root contains a backslash', () => {
+    const { model, messages } = loadStorageLocation(locale);
+    const migration = {
+      status: 'rollback_required',
+      error_code: 'migration_publish_conflict',
+      target_root: '/tmp/a\\b/N.E.K.O',
+      txid: '0123456789abcdef0123456789abcdef',
+      transaction_root: '/tmp/a\\b/N.E.K.O/.smtx/server-directory',
+    };
+    assert.strictEqual(model({ lifecycle_state: 'maintenance', migration }).label,
+      messages.storage.progressPublishConflict + ' ' + migration.transaction_root);
+    delete migration.transaction_root;
+    assert.strictEqual(model({ lifecycle_state: 'maintenance', migration }).label,
+      messages.storage.progressPublishConflict + ' /tmp/a\\b/N.E.K.O/.smtx/0123456789ab');
+  });
+
   test(`${locale}: paused migration names the directory to restore`, () => {
     const { model, messages } = loadStorageLocation(locale);
     const progress = model({

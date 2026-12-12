@@ -18,6 +18,23 @@ def host_state_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return state_path
 
 
+def test_separating_preferences_preserves_approval_and_newer_explicit_choices(host_state_path, tmp_path):
+    from plugin.server.infrastructure.autostart_approvals import is_autostart_approved, mark_autostart_pending
+
+    source = ro.runtime_override_key("demo", tmp_path / "original" / "plugin.toml", conflicting=True)
+    other = ro.runtime_override_key("demo", tmp_path / "copy" / "plugin.toml", conflicting=True)
+    ro.set_runtime_override("demo", False, auto_start=False, preference_source=source)
+    ro.set_runtime_auto_start_override(source, True)
+    assert mark_autostart_pending("demo")
+    ro.separate_conflicting_preferences("demo", {source, other}, registered_source=other)
+    assert ro.get_runtime_override_entry("demo") is None
+    assert ro.get_runtime_override_entry(other) is None
+    assert ro.get_runtime_override_entry(source) == {"enabled": False, "auto_start": True}
+    assert not is_autostart_approved("demo")
+    assert is_autostart_approved(source)
+    assert str(tmp_path) not in host_state_path.read_text(encoding="utf-8")
+
+
 def test_runtime_preferences_do_not_request_unrelated_application_migrations(
     monkeypatch, tmp_path: Path
 ):

@@ -3,6 +3,7 @@
 Backed by :class:`HostStateStore` (``plugin_host_state.json``) under
 ``plugins.<plugin_id>.runtime.{enabled, auto_start}``.
 
+Conflicting copies use a source-specific key in place of the runtime ID.
 Only entries the user actually toggled are stored as non-null fields; untouched
 plugins inherit their manifest defaults. Legacy boolean representations remain
 accepted by the public API and represent an ``enabled`` override only.
@@ -14,7 +15,9 @@ to ``None`` (manifest defaults) while writes fail closed with
 
 from __future__ import annotations
 
+import re
 import threading
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from plugin.logging_config import get_logger
@@ -26,11 +29,34 @@ from plugin.server.infrastructure.host_state_store import (
     make_default_plugin_entry,
     make_default_runtime_entry,
 )
+from utils.plugin_host_state import compute_exec_root_scope
 
 logger = get_logger("server.infrastructure.runtime_overrides")
 
 _cache_lock = threading.Lock()
 RuntimeOverride = bool | dict[str, bool]
+
+
+def runtime_override_key(declared_id: str, manifest: Path, *, conflicting: bool) -> str:
+    """Bind a conflicting copy's toggles to its source, never its transient suffix.
+
+    The catalog distinguishes actual conflicts from a user installation
+    shadowing a builtin. A colon cannot occur in a plugin ID.
+    Only the preferences use this key, never permissions or approval gates.
+    """
+    directory = manifest.parent
+    # A managed upgrade replaces .g/<generation>/<id> within one
+    # execution root. Flat and versioned installs there share an identity.
+    if (directory.name == declared_id and directory.parent.parent.name == ".g"
+            and re.fullmatch(r"[0-9a-f]{8}", directory.parent.name)):
+        directory = directory.parents[2] / declared_id
+    scoped = f"{declared_id}:source:{compute_exec_root_scope(directory)}"
+    # A unique install can have any directory name (e.g. my-plugin for
+    # my_plugin). Keep its legacy / install-time settings. If a previous
+    # conflict went away, keep the surviving copy's explicit preferences.
+    if conflicting or get_runtime_override_entry(scoped) is not None:
+        return scoped
+    return declared_id
 
 
 class RuntimeOverridePersistenceError(OSError):
@@ -84,7 +110,8 @@ def _entry_is_empty(entry: Mapping[str, Any]) -> bool:
     )
 
 
-def _clear_plugin_override_in_draft(draft: dict[str, Any], plugin_id: str) -> None:
+def clear_plugin_override_in_draft(draft: dict[str, Any], plugin_id: str) -> None:
+    """Clear only explicit toggles in an existing host-state transaction."""
     plugins = draft["plugins"]
     entry = plugins.get(plugin_id)
     if not isinstance(entry, dict):
@@ -93,6 +120,7 @@ def _clear_plugin_override_in_draft(draft: dict[str, Any], plugin_id: str) -> No
     if isinstance(runtime, dict):
         runtime["enabled"] = None
         runtime["auto_start"] = None
+        runtime.pop("preference_source", None)
     if _entry_is_empty(entry):
         del plugins[plugin_id]
 
@@ -176,11 +204,45 @@ def get_runtime_auto_start_override(plugin_id: str) -> bool | None:
     return auto_start if isinstance(auto_start, bool) else None
 
 
+def separate_conflicting_preferences(
+    plugin_id: str, sources: set[str], *, registered_source: str | None,
+) -> None:
+    """Move explicit settings once, only for the installation known to own them.
+
+    Older records lack a source. Use the previously registered manifest if
+    available, never the order of newly discovered duplicates. Approval and
+    permissions belong to their original IDs and are deliberately left alone.
+    """
+    if get_runtime_override_entry(plugin_id) is None:
+        return
+    # A canonical install with a differently named sibling commonly keeps
+    # the bare ID. Avoid taking a write lock on every such discovery.
+    owner = _store().get_runtime_record(plugin_id).get("preference_source", registered_source)
+    if not isinstance(owner, str) or owner not in sources:
+        return
+    with _cache_lock:
+        def _apply(draft: dict[str, Any]) -> None:
+            if _extract_single_override(draft, plugin_id) is None:
+                return
+            plugins = draft["plugins"]
+            runtime = plugins[plugin_id]["runtime"]
+            if runtime.get("preference_source", registered_source) != owner:
+                return
+            target = plugins.setdefault(owner, make_default_plugin_entry())["runtime"]
+            for field in ("enabled", "auto_start"):
+                if target.get(field) is None:
+                    target[field] = runtime.get(field)
+            clear_plugin_override_in_draft(draft, plugin_id)
+
+        _mutate_host_state(_apply)
+
+
 def set_runtime_override(
     plugin_id: str,
     enabled: bool,
     *,
     auto_start: bool | None = None,
+    preference_source: str | None = None,
 ) -> None:
     """Persist user runtime preferences for ``plugin_id``."""
     if not plugin_id:
@@ -189,13 +251,17 @@ def set_runtime_override(
         def _apply(draft: dict[str, Any]) -> None:
             entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
             entry["runtime"]["enabled"] = enabled
+            if preference_source is not None:
+                entry["runtime"]["preference_source"] = preference_source
             if auto_start is not None:
                 entry["runtime"]["auto_start"] = auto_start
 
         _mutate_host_state(_apply)
 
 
-def set_runtime_auto_start_override(plugin_id: str, auto_start: bool) -> None:
+def set_runtime_auto_start_override(
+    plugin_id: str, auto_start: bool, *, preference_source: str | None = None,
+) -> None:
     """Persist only the auto-start preference for ``plugin_id``."""
     if not plugin_id:
         return
@@ -203,6 +269,8 @@ def set_runtime_auto_start_override(plugin_id: str, auto_start: bool) -> None:
         def _apply(draft: dict[str, Any]) -> None:
             entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
             entry["runtime"]["auto_start"] = auto_start
+            if preference_source is not None:
+                entry["runtime"]["preference_source"] = preference_source
 
         _mutate_host_state(_apply)
 
@@ -239,7 +307,7 @@ def migrate_runtime_override(
                 _extract_single_override(draft, target_plugin_id),
             )
             for plugin_id in stale_ids:
-                _clear_plugin_override_in_draft(draft, plugin_id)
+                clear_plugin_override_in_draft(draft, plugin_id)
             target_entry = draft["plugins"].setdefault(
                 target_plugin_id, make_default_plugin_entry()
             )
@@ -262,7 +330,7 @@ def clear_runtime_override(plugin_id: str) -> None:
         return
     with _cache_lock:
         def _apply(draft: dict[str, Any]) -> None:
-            _clear_plugin_override_in_draft(draft, plugin_id)
+            clear_plugin_override_in_draft(draft, plugin_id)
 
         _mutate_host_state(_apply)
 
@@ -298,7 +366,7 @@ def restore_runtime_override(
             if current == restored:
                 return True
             if restored is None:
-                _clear_plugin_override_in_draft(draft, plugin_id)
+                clear_plugin_override_in_draft(draft, plugin_id)
                 return True
             entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
             if isinstance(restored, bool):

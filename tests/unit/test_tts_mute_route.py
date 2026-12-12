@@ -210,6 +210,52 @@ def test_get_reports_a_damaged_file_instead_of_unmuted(env, tmp_path):
     assert r.json()["error_code"] == "read_failed"
 
 
+@pytest.mark.parametrize("save_route", ["tts_mute", "core_api"])
+def test_mute_saved_during_final_character_read_suppresses_ambient_clip(env, monkeypatch, save_route):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from main_logic import ambient_voice
+    from main_routers import music_router, shared_state
+    from utils.config_manager import get_config_manager
+    from utils.config_manager.core_config import CoreConfigMixin
+
+    picked = threading.Event()
+    reading = threading.Event()
+    resume = threading.Event()
+
+    def load_characters():
+        if picked.is_set():
+            reading.set()
+            assert resume.wait(5)
+        return {"当前猫娘": "Test"}
+
+    async def pick(*args):
+        picked.set()
+        return b"RIFFaudio", "hello"
+
+    config = get_config_manager()
+    config.load_characters = load_characters
+    config.aget_core_config = CoreConfigMixin.aget_core_config.__get__(config)
+    monkeypatch.setattr(shared_state, "get_config_manager", lambda: config)
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Test": env.mgr})
+    monkeypatch.setattr(ambient_voice, "pick", pick)
+    env.app.include_router(music_router.router)
+    payload = dict(character="Test", language="zh-CN", scene="game", group="impact")
+    with TestClient(env.app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        clip = pool.submit(client.post, "/api/music/groove/voice", json=payload, headers=_headers())
+        try:
+            assert reading.wait(5)
+            body = {"muted": True} if save_route == "tts_mute" else {"disableTts": True}
+            saved = client.post(f"/api/config/{save_route}", json=body, headers=_headers())
+            assert saved.json()["success"] and env.saved()["disableTts"] is True
+        finally:
+            resume.set()
+        response = clip.result(timeout=5)
+    assert response.status_code == 204 and "X-Ambient-Receipt" not in response.headers
+    assert not getattr(env.mgr, "_ambient_clip_receipts", None)
+
+
 def test_legacy_core_api_toggle_still_resets_everything(env):
     """The desktop shell's ``{disableTts: bool}`` keeps its full reset (no CSRF header)."""
     with TestClient(env.app) as client:

@@ -88,7 +88,7 @@ from utils.storage_layout import (
     resolve_storage_layout,
 )
 from utils.storage_migration import load_storage_migration, run_pending_storage_migration
-from utils.storage_policy import paths_equal
+from utils.storage_policy import is_runtime_root_available, load_storage_policy, paths_equal
 from services.character_operation_journal import (
     carry_pending_character_operations,
     recover_pending_character_operations,
@@ -413,6 +413,7 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
     """
     try:
         if migration_result.get("completed") is True:
+            checkpoint = migration_result.get("payload") or {}
             source_root = migration_result.get("source_root")
             target_root = migration_result.get("target_root")
         else:
@@ -424,7 +425,9 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
             # Only into the root this launch runs from.
             if not target_root or not paths_equal(target_root, config_manager.app_docs_dir):
                 return
-        if not source_root or not target_root:
+        # Accepting an existing target did not copy the source's character
+        # data. Its rollback journals belong with the original data only.
+        if checkpoint.get("accepted_existing_target") is True or not source_root or not target_root:
             return
         carried = carry_pending_character_operations(source_root, target_root)
     except Exception as exc:
@@ -492,6 +495,22 @@ def _resolve_storage_layout_for_launch() -> dict:
             if migration_result.get("completed") is True
             else ""
         )
+        # Accepting an existing target completes the checkpoint *before* restart.
+        # Only follow that exact policy transition, including on later launches
+        # that already inherited the target. An unavailable root must go through
+        # the normal recovery at the anchor, never get recreated as an override.
+        checkpoint = migration_result.get("payload") or {}
+        if (
+            checkpoint.get("status") == "completed"
+            and checkpoint.get("accepted_existing_target") is True
+            and checkpoint.get("target_root")
+            and checkpoint.get("source_root")
+            and any(paths_equal(isolated_selected_root, checkpoint[key]) for key in ("source_root", "target_root"))
+        ):
+            policy = load_storage_policy(resolved_config_manager, **anchor_kwargs) or {}
+            if policy.get("selected_root") and paths_equal(policy["selected_root"], checkpoint["target_root"]):
+                target = checkpoint["target_root"]
+                committed_target = target if is_runtime_root_available(target) else isolated_layout["anchor_root"]
         selected_root = Path(committed_target or resolved_config_manager.app_docs_dir).resolve(strict=False)
         layout = {**isolated_layout, "selected_root": str(selected_root)}
     else:

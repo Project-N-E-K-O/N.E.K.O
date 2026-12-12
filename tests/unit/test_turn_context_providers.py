@@ -5,6 +5,7 @@ replaced, so these pin what Main asks for, how long it waits, what it drops
 and what the two blocks look like.
 """
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 
@@ -161,6 +162,55 @@ class _Manager(TurnContextMixin):
         self.memory_server_port = 1
         self.user_language = "zh"
         self.session_start_time = None
+
+
+@pytest.mark.parametrize("change", ["none", "session", "turn", "knowledge", "knowledge_only"])
+async def test_resident_count_runs_off_loop_and_rechecks_the_turn(monkeypatch, change):
+    from utils import tokenize
+
+    manager = _Manager(session=object())
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    encoded = []
+    valid = True
+    current = True
+
+    def change_state():
+        nonlocal valid, current
+        if change == "session":
+            manager.session = object()
+        elif change == "turn":
+            current = False
+        elif change in ("knowledge", "knowledge_only"):
+            valid = False
+
+    class Encoder:
+        def encode(self, text, **kwargs):
+            encoded.append((text, threading.get_ident()))
+            if threading.get_ident() == loop_thread:
+                change_state()
+            else:
+                loop.call_soon_threadsafe(change_state)
+            return [1, 2, 3]
+
+    async def results(job):
+        knowledge = _knowledge_payload(corpus="") if change == "knowledge_only" else _knowledge_payload()
+        knowledge["_resident_valid"] = lambda: valid
+        return {"knowledge": knowledge, "memory": None if change == "knowledge_only" else _memory_payload()}
+
+    monkeypatch.setattr(tokenize, "_get_encoder", lambda encoding: Encoder())
+    monkeypatch.setattr(tc, "collect_turn_context", results)
+    job = tc.TurnContextJob(time.monotonic(), time.monotonic() + 1, "zh", session=manager.session)
+    context = await manager._collect_turn_context(job, still_current=lambda: current)
+    if change in ("turn", "session", "knowledge_only"):
+        assert context is None
+    elif change == "knowledge":
+        assert context.resident is None and not context.resident_ids
+        assert context.ephemeral is not None and context.memory_ids == ("fact_1",)
+    else:
+        assert context.resident_tokens == 3
+        assert encoded[0][0] == context.resident.content
+    assert len(encoded) == 1 and encoded[0][1] != loop_thread
 
 
 async def test_a_superseded_turn_drops_what_came_back(monkeypatch):

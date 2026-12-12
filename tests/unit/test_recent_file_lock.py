@@ -1319,6 +1319,78 @@ def test_character_rename_moves_pending_to_new_recent_path(tmp_path):
     assert [m.content for m in _read_disk(str(new_path))] == ["disk", "New说：pending", "next"]
 
 
+@pytest.mark.parametrize("owner", ["Old", "New"])
+def test_character_rename_preserves_pending_disk_boundary(tmp_path, monkeypatch, owner):
+    """An empty settlement still belongs on the disk dialogue after a rename."""
+    from memory.recent import RecentHistoryPendingError
+    from utils.character_memory import rename_character_memory_storage
+
+    class _RenameConfig:
+        memory_dir = project_memory_dir = tmp_path
+
+    disk = tmp_path / owner / "recent.json"
+    disk.parent.mkdir()
+    manager, _, _ = _make_manager(tmp_path, owner, path=str(disk))
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    _write_disk(str(disk), [HumanMessage("Old说：disk", metadata={key: "previous"})])
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk busy")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", fail_write)
+        with pytest.raises(RecentHistoryPendingError):
+            asyncio.run(manager.update_history([], owner, defer_summary=True, boundary_id="settled"))
+    pending = recent_file.get_recent_pending(disk)
+    assert pending == [] and pending.disk_boundary_id == "settled"
+
+    rename_character_memory_storage(_RenameConfig(), "Old", "New")
+    target = tmp_path / "New" / "recent.json"
+    fresh, name, _ = _make_manager(tmp_path, "New", path=str(target))
+    asyncio.run(fresh.update_history([AIMessage("next")], name, compress=False))
+    history = _read_disk(str(target))
+    assert [(m.content, m.metadata.get(key)) for m in history] == [
+        ("New说：disk", "settled"), ("next", None),
+    ]
+
+
+@pytest.mark.parametrize("source_boundary", [None, "disk", "message"])
+def test_character_rename_merges_boundaries_and_restores_both_on_rollback(tmp_path, source_boundary):
+    from utils.character_memory import rename_character_memory_storage, rollback_character_recent_rename
+
+    class _RenameConfig:
+        memory_dir = project_memory_dir = tmp_path
+
+    old = tmp_path / "Old" / "recent.json"
+    new = tmp_path / "New" / "recent.json"
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    target = recent_file.RecentPending()
+    target.disk_boundary_id = "previous"
+    source = recent_file.RecentPending()
+    if source_boundary == "disk":
+        source.disk_boundary_id = "current"
+    else:
+        source.append(HumanMessage("Old说：pending", metadata={key: "current"} if source_boundary else {}))
+    with recent_file.recent_file_locks([old, new]):
+        recent_file.set_recent_pending_unlocked(new, target)
+        recent_file.set_recent_pending_unlocked(old, source)
+
+    result = rename_character_memory_storage(_RenameConfig(), "Old", "New", keep_recent_locks=True)
+    try:
+        merged = recent_file.get_recent_pending_unlocked(new)
+        expected = {None: "previous", "disk": "current", "message": None}
+        assert merged.disk_boundary_id == expected[source_boundary]
+        if source_boundary == "message":
+            assert merged[0].metadata[key] == "current"
+    finally:
+        rollback_character_recent_rename(result)
+
+    assert recent_file.get_recent_pending(new).disk_boundary_id == "previous"
+    restored = recent_file.get_recent_pending(old)
+    assert restored.disk_boundary_id == source.disk_boundary_id
+    assert restored == source
+
+
 def test_character_rename_pending_snapshot_restores_on_rollback(tmp_path):
     """A larger rename transaction can restore the exact pre-move pending state."""
     from utils.character_memory import rename_character_memory_storage

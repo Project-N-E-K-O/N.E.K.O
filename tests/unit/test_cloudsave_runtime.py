@@ -809,6 +809,49 @@ def test_runtime_root_summary_ignores_dotfiles_in_memory(tmp_path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("side, directory, error", [
+    ("current", "config", PermissionError),
+    ("current", "memory", FileNotFoundError),
+    ("legacy", "memory", OSError),
+])
+def test_bootstrap_defers_legacy_import_when_directory_scan_fails(tmp_path, monkeypatch, side, directory, error):
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment, runtime_root_has_user_content
+
+    legacy = tmp_path / "legacy"
+    cm = _make_config_manager(tmp_path / "current", legacy_candidates=[legacy])
+    record = legacy / "memory" / "Alice" / "recent.json"
+    record.parent.mkdir(parents=True)
+    record.write_bytes(b"[]")
+    root = cm.app_docs_dir if side == "current" else legacy
+    blocked = root / directory
+    blocked.mkdir(parents=True, exist_ok=True)
+    local_file = blocked / "keep.txt"
+    local_file.write_bytes(b"preserve me")
+    original_iterdir = Path.iterdir
+
+    def failing_iterdir(path):
+        if path == blocked:
+            raise error("directory scan failed")
+        yield from original_iterdir(path)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(Path, "iterdir", failing_iterdir)
+        result = bootstrap_local_cloudsave_environment(cm)["legacy_import"]
+        assert runtime_root_has_user_content(root, config_manager=cm) is True
+
+    assert not result["migrated"]
+    assert result["result"] == "legacy_root_scan_failed"
+    assert cm.load_root_state().get("last_migration_source") != str(legacy)
+    assert local_file.read_bytes() == b"preserve me"
+    assert record.read_bytes() == b"[]"
+    imported = cm.app_docs_dir / record.relative_to(legacy)
+    assert not imported.exists()
+    if side == "legacy":
+        assert bootstrap_local_cloudsave_environment(cm)["legacy_import"]["migrated"]
+        assert imported.read_bytes() == record.read_bytes()
+
+
+@pytest.mark.unit
 def test_runtime_root_detects_user_created_avatar_tools(tmp_path):
     cm = _make_config_manager(tmp_path)
 
@@ -3678,6 +3721,72 @@ def test_single_character_import_commits_and_restores_recent_runtime_state(tmp_p
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("tail", [[], ["later"]])
+def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail):
+    from memory.recent import _history_with_pending
+    from utils import recent_file
+    from utils.cloudsave_runtime import (
+        export_cloudsave_character_unit,
+        finalize_cloudsave_character_import,
+        import_cloudsave_character_unit,
+        restore_cloudsave_operation_backup,
+        rollback_cloudsave_character_import_registry,
+    )
+    from utils.llm_client import HumanMessage, message_metadata, messages_from_dict
+
+    cm = _make_config_manager(tmp_path)
+    name = "Alice"
+    _write_runtime_state(cm, character_name=name)
+    export_cloudsave_character_unit(cm, name)
+    path = cm.memory_dir / name / "recent.json"
+    atomic_write_json(path, [{"role": "user", "content": "settled"}])
+    pending = recent_file.RecentPending(HumanMessage(content=text) for text in tail)
+    pending.disk_boundary_id = "B"
+    with recent_file.recent_file_locks([path]):
+        recent_file.set_recent_pending_unlocked(path, pending)
+
+    result = import_cloudsave_character_unit(cm, name, overwrite=True, retain_recent_locks=True)
+    try:
+        assert recent_file.get_recent_pending_unlocked(path).disk_boundary_id is None
+        restore_cloudsave_operation_backup(cm, result["backup_path"], recent_locks_held=True)
+        rollback_cloudsave_character_import_registry(result)
+        restored = recent_file.get_recent_pending_unlocked(path)
+    finally:
+        recent_file.set_recent_pending_unlocked(path, [])
+        finalize_cloudsave_character_import(result)
+
+    assert restored.disk_boundary_id == "B"
+    disk = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    history = _history_with_pending(disk, restored)
+    assert [message.content for message in history] == ["settled", *tail]
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    assert [message_metadata(message).get(key) for message in history] == ["B"] + [None] * len(tail)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("extra", [{}, {"disk_boundary_id": 3}, {"disk_boundary_id": "x" * 129}])
+def test_backup_restore_keeps_messages_without_valid_disk_boundary(tmp_path, extra):
+    from utils import recent_file
+    from utils.cloudsave_runtime import restore_cloudsave_operation_backup
+
+    cm = _make_config_manager(tmp_path)
+    path = cm.memory_dir / "Alice" / "recent.json"
+    backup = tmp_path / "backup"
+    entry = {
+        "relative_path": "runtime/memory/Alice/recent.json",
+        "messages": [{"role": "user", "content": "pending"}],
+        **extra,
+    }
+    atomic_write_json(backup / "_operation.json", {"schema_version": 2, "recent_state": {"pending": [entry]}})
+    restore_cloudsave_operation_backup(cm, backup)
+    with recent_file.recent_file_locks([path]):
+        restored = recent_file.get_recent_pending_unlocked(path)
+        recent_file.set_recent_pending_unlocked(path, [])
+    assert [message.content for message in restored] == ["pending"]
+    assert restored.disk_boundary_id is None
+
+
+@pytest.mark.unit
 def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_path):
     from utils import recent_file
     from utils.cloudsave_runtime import (
@@ -5595,6 +5704,31 @@ def test_clearing_read_only_keeps_a_directory_traversable(tmp_path, monkeypatch)
     for mode in directory_modes:
         assert mode & stat_module.S_IREAD, "a directory was left unreadable"
         assert mode & stat_module.S_IEXEC, "a directory was left untraversable"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory write permissions")
+def test_staging_cleanup_does_not_chmod_the_outer_directory_or_link_target(tmp_path):
+    from utils.config_manager.migrations import _force_rmtree
+
+    outside = tmp_path / "outside"
+    outside.write_text("preserved", encoding="utf-8")
+    outside.chmod(0o400)
+    parent = tmp_path / "parent"
+    staging = parent / "staging"
+    staging.mkdir(parents=True)
+    (staging / "link").symlink_to(outside)
+    staging.chmod(0o500)
+    parent.chmod(0o500)
+    try:
+        _force_rmtree(staging)
+        assert not (staging / "link").is_symlink()
+        assert outside.read_text(encoding="utf-8") == "preserved"
+        assert outside.stat().st_mode & 0o777 == 0o400
+        assert parent.stat().st_mode & 0o777 == 0o500
+    finally:
+        parent.chmod(0o700)
+        if staging.exists():
+            staging.chmod(0o700)
 
 
 def test_a_deletion_is_recorded_even_with_cloudsave_disabled(tmp_path, monkeypatch):

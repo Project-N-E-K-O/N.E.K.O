@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
+from services.knowledge.models import parse_pack
 from services.knowledge.retrieval import named_in_text
-from services.knowledge.store import StoredEntry
+from services.knowledge.store import KnowledgeStore, StoredEntry
 from tests.knowledge_fixtures import _import, _pack, _started, fast_indexer  # noqa: F401
 from utils.semantic_calibration import (
     Background,
@@ -129,6 +131,142 @@ async def test_packs_take_part_only_with_their_own_switch(tmp_path):
         assert (await service.turn_context(text="我最近在看芙宁娜"))["result"] == "disabled"
     finally:
         await service.stop()
+
+
+@pytest.mark.parametrize("outcome", ["busy", "timeout", "error", "miss", "unavailable"])
+async def test_unchecked_carried_cards_still_follow_policy(tmp_path, monkeypatch, outcome):
+    service = await _ready(tmp_path, packs=[_knowledge_pack()])
+    try:
+        if outcome == "busy":
+            monkeypatch.setattr(service, "_query_slots", asyncio.Semaphore(0))
+        elif outcome == "unavailable":
+            monkeypatch.setattr(service, "_state", "starting")
+        elif outcome in {"timeout", "error"}:
+            async def fail_pick(*args):
+                raise TimeoutError if outcome == "timeout" else RuntimeError
+
+            monkeypatch.setattr(service._queries, "_passive_pick", fail_pick)
+
+        text = "" if outcome == "miss" else "芙宁娜"
+        result = await service.turn_context(text=text, exclude_card_ids=["lore/芙宁娜"])
+        assert result["result"] == outcome
+        assert result["revoked_card_ids"] == []
+    finally:
+        await service.stop()
+
+
+async def test_carried_cards_revoke_disabled_titles_even_before_checking_rows(tmp_path):
+    service = await _ready(tmp_path, packs=[_knowledge_pack()])
+    try:
+        await service.set_entry_disabled("lore", "猫", True)
+        carried = ["lore/猫", "lore/removed"]
+        unchecked = await service.turn_context(text="", exclude_card_ids=carried)
+        assert unchecked["revoked_card_ids"] == ["lore/猫"]
+        checked = await service.turn_context(text="猫", exclude_card_ids=carried)
+        assert checked["revoked_card_ids"] == sorted(carried)
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize("stage", ["semantic", "fetch"])
+@pytest.mark.parametrize(("failure", "outcome"), [(TimeoutError, "timeout"), (RuntimeError, "error")])
+async def test_late_failure_preserves_carried_card_recheck(
+    tmp_path, fast_indexer, monkeypatch, stage, failure, outcome,  # noqa: F811
+):
+    service = await _ready(tmp_path, TopicEmbedder(), packs=[_knowledge_pack()])
+    try:
+        fail = Mock(side_effect=failure)
+        if stage == "semantic":
+            monkeypatch.setattr(service._queries, "_passive_semantic_search", fail)
+        else:
+            monkeypatch.setattr(service._store, "fetch_entries", fail)
+
+        result = await service.turn_context(text="芙宁娜", exclude_card_ids=["lore/removed", "lore/猫"])
+        fail.assert_called_once()
+        assert result["result"] == outcome
+        assert result["revoked_card_ids"] == ["lore/removed"]
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize("timing", ["before_query", "before_title_check"])
+async def test_carried_cards_survive_an_unpublished_pack_replacement(tmp_path, monkeypatch, timing):
+    service = await _ready(tmp_path, packs=[_knowledge_pack(), _pack("pending")])
+    try:
+        # The index no longer has the old title, but the registry still
+        # describes the old revision and the replacement can roll back.
+        replacement = parse_pack(_pack("pending", entries=[_entry("New", "New content")]))
+        store = service._store
+
+        def replace():
+            store.replace_pack(replacement, pack_sha256="f" * 64)
+
+        if timing == "before_query":
+            await asyncio.to_thread(replace)
+        else:
+            lookup = store.entries_by_title
+
+            def replace_then_lookup(titles, **kwargs):
+                if "pending" in titles:
+                    replace()
+                return lookup(titles, **kwargs)
+
+            monkeypatch.setattr(store, "entries_by_title", replace_then_lookup)
+
+        result = await service.turn_context(
+            text="芙宁娜", exclude_card_ids=["lore/removed", "pending/绝绝子"],
+        )
+        assert (await asyncio.to_thread(store.pack_versions))["pending"] == "f" * 64
+        assert result["result"] == "matched"
+        assert result["revoked_card_ids"] == ["lore/removed"]
+    finally:
+        await service.stop()
+
+
+async def test_carried_card_survives_rollback_between_title_and_version_reads(tmp_path, monkeypatch):
+    service = await _ready(tmp_path, packs=[_knowledge_pack(), _pack("pending")])
+    try:
+        store = service._store
+        previous = service._registry.packs["pending"]
+        replacement = parse_pack(_pack("pending", entries=[_entry("New", "New content")]))
+        lookup = store.entries_by_title
+        observed = []
+
+        def lookup_during_failed_import(titles, **kwargs):
+            if "pending" not in titles:
+                return lookup(titles, **kwargs)
+            # Use separate writer connections for both commits. Restore the
+            # published revision after the last title row, before pack_versions.
+            store.replace_pack(replacement, pack_sha256="f" * 64)
+            try:
+                rows = list(lookup(titles, **kwargs))
+                observed.append([(pack, key) for pack, key, _ in rows])
+                return rows
+            finally:
+                service._restore_index_blocking("pending", previous)
+
+        monkeypatch.setattr(store, "entries_by_title", lookup_during_failed_import)
+        result = await service.turn_context(
+            text="芙宁娜", exclude_card_ids=["pending/绝绝子", "lore/猫", "lore/removed"],
+        )
+        assert observed == [[("lore", "猫")]]
+        assert (await asyncio.to_thread(store.pack_versions))["pending"] == previous.pack_sha256
+        assert result["result"] == "matched"
+        assert result["revoked_card_ids"] == ["lore/removed"]
+    finally:
+        await service.stop()
+
+
+def test_nested_read_snapshot_leaves_the_outer_transaction_intact(tmp_path):
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    store.initialize()
+    with store.reading():
+        with store.read_snapshot():
+            assert store.pack_versions() == {}
+            with store.read_snapshot():
+                store.replace_pack(parse_pack(_knowledge_pack()), pack_sha256="a" * 64)
+            assert store.pack_versions() == {}
+        assert store.pack_versions() == {"lore": "a" * 64}
 
 
 # ── naming ──────────────────────────────────────────────────────────

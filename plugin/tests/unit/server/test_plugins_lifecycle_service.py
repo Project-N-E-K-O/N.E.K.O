@@ -840,6 +840,9 @@ async def test_delete_user_override_preserves_disabled_preference_for_restored_b
             runtime_enabled=False,
             runtime_auto_start=False,
         )
+        monkeypatch.setattr(runtime_overrides_module, "get_host_state_store", lambda: host_store)
+        scoped = runtime_overrides_module.runtime_override_key("study_companion", user_config, conflicting=True)
+        runtime_overrides_module.set_runtime_override(scoped, True, auto_start=True)
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
             module.state.plugins["study_companion"] = {
@@ -870,6 +873,7 @@ async def test_delete_user_override_preserves_disabled_preference_for_restored_b
         snap = host_store.snapshot()
         assert snap["plugins"]["study_companion"]["runtime"]["enabled"] is False
         assert snap["plugins"]["study_companion"]["runtime"]["auto_start"] is False
+        assert scoped not in snap["plugins"]
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
@@ -1009,6 +1013,13 @@ async def test_delete_runtime_alias_uses_declared_id_for_managed_ownership(
         rel_code_path="demo_1",
         channel=channel,
     )
+    monkeypatch.setattr(runtime_overrides_module, "get_host_state_store", lambda: host_store)
+    scoped = runtime_overrides_module.runtime_override_key("demo", config_path, conflicting=True)
+    sibling = runtime_overrides_module.runtime_override_key(
+        "demo", root / "another" / "plugin.toml", conflicting=True,
+    )
+    runtime_overrides_module.set_runtime_override(scoped, False, auto_start=False)
+    runtime_overrides_module.set_runtime_override(sibling, True, auto_start=True)
     plugins_backup = copy.deepcopy(module.state.plugins)
     hosts_backup = dict(module.state.plugin_hosts)
     handlers_backup = dict(module.state.event_handlers)
@@ -1041,6 +1052,9 @@ async def test_delete_runtime_alias_uses_declared_id_for_managed_ownership(
         assert response["preference_action"] == "cleared"
         assert plugin_dir.exists() is False
         assert host_store.snapshot()["pending_gc"] == []
+        assert scoped not in host_store.snapshot()["plugins"]
+        assert runtime_overrides_module.get_runtime_override(sibling) is True
+        assert runtime_overrides_module.get_runtime_auto_start_override(sibling) is True
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
@@ -3163,6 +3177,9 @@ async def test_delete_plugin_clears_runtime_override(
         channel="market",
         runtime_enabled=False,
     )
+    monkeypatch.setattr(runtime_overrides_module, "get_host_state_store", lambda: host_store)
+    scoped = runtime_overrides_module.runtime_override_key("demo_plugin", config_path, conflicting=True)
+    runtime_overrides_module.set_runtime_override(scoped, False, auto_start=False)
 
     plugins_backup = copy.deepcopy(module.state.plugins)
     hosts_backup = dict(module.state.plugin_hosts)
@@ -3196,6 +3213,10 @@ async def test_delete_plugin_clears_runtime_override(
         await service.delete_plugin("demo_plugin")
 
         assert "demo_plugin" not in host_store.snapshot()["plugins"]
+        replacement = exec_root / ".g" / "1234abcd" / "demo_plugin" / "plugin.toml"
+        assert runtime_overrides_module.runtime_override_key(
+            "demo_plugin", replacement, conflicting=False
+        ) == "demo_plugin"
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()

@@ -15,6 +15,8 @@ and the executor are production code. Pinned here:
   leaves the history, and is trimmed oldest-first over its budget.
 """
 import json
+import time
+from dataclasses import replace
 
 import pytest
 
@@ -291,3 +293,143 @@ def test_an_earlier_block_the_new_one_covers_is_dropped():
     assert sorted(client.resident_turn_context_ids()) == ["A", "B"]
     contents = [getattr(item, "content", None) for item in client._dialog_messages_for_provider(client._conversation_history)]
     assert "块一" not in contents and "块二" in contents
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("action", ["global", "pack", "auto", "entry", "remove", "missed-reply"])
+async def test_knowledge_revocation_reaches_the_next_request(tmp_path, provider, action, monkeypatch):
+    from main_logic import public_knowledge, turn_context
+    from tests.knowledge_fixtures import _import, _pack, _started
+
+    service = await _started(tmp_path)
+    monkeypatch.setattr(public_knowledge, "_tool_available", True)
+    monkeypatch.setattr(public_knowledge, "_next_check_at", float("inf"))
+    monkeypatch.setattr(public_knowledge, "_confirmed_at", 0.0)
+    monkeypatch.setattr(public_knowledge, "_listeners", set())
+
+    async def query(_url, payload, *, deadline):
+        result = await service.turn_context(**payload)
+        return {**result, **service.availability()}
+
+    monkeypatch.setattr(turn_context, "_post_json", query)
+    try:
+        for pack_id, title in [("lore", "Asterlake"), ("other", "Clearpeak")]:
+            await _import(service, _pack(pack_id, entries=[{"title": title, "content": f"{title} reference."}]))
+            await service.set_pack_auto_context(pack_id, True)
+        client = _client(provider, handler=_handler())
+        client.script = [_text_step(provider, reply) for reply in ("Lake", "Mountain", "Continue")]
+
+        async def fetch(text):
+            result = await turn_context._fetch_knowledge(
+                1, text, client.resident_turn_context_ids(), "en", time.monotonic() + 3,
+            )
+            return turn_context.build_turn_context({"knowledge": result}, "en")
+
+        for title in ("Asterlake", "Clearpeak"):
+            context = await fetch(title)
+            assert context and context.resident
+            await client.stream_text(title, turn_context=context)
+        assert len(client.resident_turn_context_ids()) == 2
+        if action == "global":
+            changed = await service.set_enabled(False)
+        elif action == "pack":
+            changed = await service.set_pack_enabled("lore", False)
+        elif action == "auto":
+            changed = await service.set_pack_auto_context("lore", False)
+        elif action in ("entry", "missed-reply"):
+            changed = await service.set_entry_disabled("lore", "Asterlake", True)
+        else:
+            changed = await service.remove_pack("lore")
+        if action == "missed-reply":
+            await fetch("unrelated")
+        else:
+            public_knowledge.note_availability({"ok": True, **changed, **service.availability()})
+        await client.stream_text("continue")
+        sent = [text for _, text, _ in _view(client.requests[-1], provider)]
+        assert not any("Asterlake reference." in text for text in sent)
+        assert any("Clearpeak reference." in text for text in sent) is (action != "global")
+        assert len(client.resident_turn_context_ids()) == (0 if action == "global" else 1)
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+async def test_cache_downgrade_rechecks_the_resident_blocks_sent_on_this_request(revoke):
+    from main_logic import public_knowledge
+
+    client = _client("openai", handler=_handler())
+    permission = public_knowledge.ResidentKnowledge()
+    permission.card_ids = _context().resident_ids
+    attempts = []
+    sends = []
+
+    async def stream(messages, before_cache_retry=None, **kwargs):
+        attempts.append(messages)
+        sends.append(messages)
+        if len(attempts) == 1:
+            if revoke:
+                public_knowledge.note_availability({"ok": True, "pack_id": "pack", "auto_context": False})
+                # Another reader can prune the live list before provider fallback.
+                client.resident_turn_context_ids()
+            if before_cache_retry and not await before_cache_retry():
+                raise RuntimeError("cache_control rejected before the first token")
+            sends.append(messages)
+        for chunk in _text_step("openai", "Done"):
+            yield chunk
+
+    client.llm.astream = stream
+    await client.stream_text("look up", turn_context=replace(_context(), resident_valid=permission))
+    first, second = [[text for _, text, _ in _view(req, "openai")] for req in sends]
+    assert _KNOWLEDGE in first and _TURN in second
+    assert (_KNOWLEDGE in second) is not revoke
+    assert len(attempts) == (2 if revoke else 1)
+
+
+async def test_disable_during_lookup_drops_stale_knowledge_but_keeps_memory(monkeypatch):
+    from main_logic import public_knowledge, turn_context
+
+    async def query(_url, payload, *, deadline):
+        public_knowledge.note_availability({"ok": True, "pack_id": "lore", "auto_context": False})
+        # Re-enabling must not restore a block read from the old snapshot.
+        public_knowledge.note_availability({"ok": True, "pack_id": "lore", "auto_context": True})
+        return {"ok": True, "knowledge": {"context": "old body", "card_ids": ["lore/entry"]}}
+
+    monkeypatch.setattr(turn_context, "_post_json", query)
+    knowledge = await turn_context._fetch_knowledge(1, "entry", [], "en", time.monotonic() + 3)
+    memory = {"result": "matched", "context": "recent memory", "memory_ids": ["m1"]}
+    context = turn_context.build_turn_context({"knowledge": knowledge, "memory": memory}, "en")
+    assert context.resident is None and context.resident_ids == ()
+    assert "recent memory" in context.ephemeral.content
+    assert context.memory_ids == ("m1",)
+
+
+def test_only_confirmed_revocations_drop_the_affected_blocks():
+    from main_logic import public_knowledge
+
+    mixed = public_knowledge.ResidentKnowledge()
+    mixed.card_ids = ("lore/first", "other/two")
+    sibling = public_knowledge.ResidentKnowledge()
+    sibling.card_ids = ("lore/second",)
+    change = {"pack_id": "lore", "disabled": True, "revoked_card_ids": ["lore/first"]}
+    public_knowledge.note_availability({"ok": False, **change})
+    assert mixed() and sibling()
+    public_knowledge.note_availability({"ok": True, **change})
+    assert not mixed() and sibling()
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_disable_between_tool_rounds_applies_before_the_follow_up(provider):
+    from main_logic import public_knowledge
+
+    async def disable(call):
+        public_knowledge.note_availability({"ok": True, "pack_id": "pack", "pack_enabled": False})
+        return ToolResult(call_id=call.call_id, name=call.name, output={"ok": True})
+
+    client = _client(provider, handler=disable)
+    client.script = [_round_step(provider, "c1"), _text_step(provider, "Done")]
+    permission = public_knowledge.ResidentKnowledge()
+    permission.card_ids = _context().resident_ids
+    await client.stream_text("look up", turn_context=replace(_context(), resident_valid=permission))
+    first, second = [[text for _, text, _ in _view(req, provider)] for req in client.requests]
+    assert _KNOWLEDGE in first and _KNOWLEDGE not in second
+    assert _TURN in second and client.resident_turn_context_ids() == []

@@ -44,6 +44,13 @@ class _Entry:
 _lock = threading.Lock()
 _entries: dict[str, _Entry] = {}
 _generation = 0
+_core_config_generation = 0
+
+
+def core_config_generation() -> int:
+    """Detect in-process core config saves across awaits, even with caching disabled."""
+    with _lock:
+        return _core_config_generation
 
 
 def enabled() -> bool:
@@ -104,9 +111,11 @@ def read_text(path: str | os.PathLike) -> str | None:
 
 def invalidate(path: str | os.PathLike | None = None) -> None:
     """Forget the cached text of ``path`` (every file when ``None``)."""
-    global _generation
+    global _generation, _core_config_generation
     with _lock:
         _generation += 1
+        if path is None or os.path.normcase(os.path.basename(path)) == "core_config.json":
+            _core_config_generation = _generation
         if path is None:
             _entries.clear()
         else:

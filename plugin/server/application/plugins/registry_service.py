@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections import Counter
 try:
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
@@ -33,6 +34,11 @@ from plugin.server.application.plugin_lock_dependencies import (
     resolve_effective_vendor_dir,
 )
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.infrastructure.runtime_overrides import (
+    RuntimeOverrideWriteError,
+    runtime_override_key,
+    separate_conflicting_preferences,
+)
 from plugin.server.infrastructure.autostart_approvals import (
     clear_autostart_pending,
     is_autostart_approved,
@@ -90,6 +96,7 @@ _MANAGED_META_KEYS = {
     "config_path",
     "entry_point",
     "runtime_enabled",
+    "runtime_override_key",
     "runtime_auto_start",
     "runtime_activation",
     "runtime_idle_freeze_seconds",
@@ -125,6 +132,7 @@ class PluginDiscoveryFailure:
     plugin_id: str | None
     config_path: Path
     error: str
+    error_code: str | None = None
 
 
 @dataclass(slots=True)
@@ -423,20 +431,16 @@ def _collect_catalog_manifest_paths_sync(
     roots: tuple[Path, ...],
     *,
     read_cache: PathResolutionCache | None = None,
-) -> list[Path]:
-    """Enumerate managed manifest paths via :class:`PluginCodeCatalog` in priority order."""
+) -> dict[Path, str]:
+    """Return distinct managed manifests and their declared IDs in catalog order."""
     catalog = _catalog_for_roots(roots, read_cache=read_cache)
     candidates = catalog.list_all_candidates(include_projects=False)
-    ordered_paths: list[Path] = []
-    seen: set[Path] = set()
+    ordered_paths: dict[Path, str] = {}
     for candidate in candidates:
         manifest = candidate.manifest_path
         if read_cache is not None and manifest.is_absolute():
             read_cache.paths.setdefault((manifest, False), manifest)
-        if manifest in seen:
-            continue
-        seen.add(manifest)
-        ordered_paths.append(manifest)
+        ordered_paths.setdefault(manifest, candidate.plugin_id)
 
     # Preserve extra custom roots if caller passed >2 non-builtin roots.
     builtin_root = _resolve_config_path(BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache)
@@ -456,11 +460,73 @@ def _collect_catalog_manifest_paths_sync(
             manifest = candidate.manifest_path
             if read_cache is not None and manifest.is_absolute():
                 read_cache.paths.setdefault((manifest, False), manifest)
-            if manifest in seen:
-                continue
-            seen.add(manifest)
-            ordered_paths.append(manifest)
+            ordered_paths.setdefault(manifest, candidate.plugin_id)
     return ordered_paths
+
+
+def _conflicting_manifests(
+    manifests: Mapping[Path, str], *, read_cache: PathResolutionCache | None = None,
+) -> set[Path]:
+    # Match _select_effective_records: a canonical user install shadows a
+    # builtin, but two canonical user roots remain separate effective plugins.
+    counts = Counter(manifests.values())
+    conflicts = set()
+    canonical_users: dict[str, list[Path]] = {}
+    for path, pid in manifests.items():
+        if counts[pid] == 1:
+            continue
+        if path.parent.name != pid:
+            conflicts.add(path)
+        elif _source_for_config_path(path, read_cache=read_cache) == "user":
+            canonical_users.setdefault(pid, []).append(path)
+    for paths in canonical_users.values():
+        if len(paths) > 1:
+            conflicts.update(paths)
+    return conflicts
+
+
+def _prepare_conflicting_preferences(
+    manifests: Mapping[Path, str], conflicts: set[Path], *,
+    refresh_id: str | None, read_cache: PathResolutionCache | None = None,
+) -> dict[str, PluginDiscoveryFailure]:
+    # Dependency ordering is read-only. A single-plugin refresh publishes
+    # only its own record and must leave other registrations' keys usable.
+    blocked: dict[str, PluginDiscoveryFailure] = {}
+    if conflicts:
+        previous = _get_registered_plugin_snapshot_sync()
+        by_id: dict[str, list[Path]] = {}
+        for path, pid in manifests.items():
+            if path in conflicts and (refresh_id is None or pid == refresh_id):
+                by_id.setdefault(pid, []).append(path)
+        for pid, paths in by_id.items():
+            sources = {runtime_override_key(pid, path, conflicting=True) for path in paths}
+            meta = previous.get(pid, {})
+            prior = _resolve_meta_config_path(meta, read_cache=read_cache)
+            owner = None
+            if prior is not None and meta.get("runtime_override_key") == pid:
+                owner = runtime_override_key(pid, prior, conflicting=True)
+            try:
+                separate_conflicting_preferences(pid, sources, registered_source=owner)
+            except RuntimeOverrideWriteError as exc:
+                # Neither copy can safely use the bare preference until it
+                # moves. Leave existing registrations intact and retry later.
+                logger.warning("Plugin {} preference migration failed: {}", pid, exc)
+                blocked[pid] = PluginDiscoveryFailure(
+                    pid, prior if prior in paths else paths[0], str(exc),
+                    error_code="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
+                )
+                continue
+            if owner in sources:
+                # A later metadata scan can fail. Keep even a retained
+                # registration pointing at its migrated preference.
+                with state.acquire_plugins_write_lock():
+                    live = state.plugins.get(pid)
+                    if (not isinstance(live, dict) or live.get("runtime_override_key") != pid
+                            or live.get("config_path") != meta.get("config_path")):
+                        continue
+                    live["runtime_override_key"] = owner
+                state.invalidate_snapshot_cache("plugins")
+    return blocked
 
 
 def _collect_plugin_contexts_from_roots_sync(
@@ -476,13 +542,16 @@ def _collect_plugin_contexts_from_roots_sync(
     context_order: list[str] = []
     processed_paths: set[Path] = set()
 
-    for config_path in _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache):
+    manifests = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
+    conflicts = _conflicting_manifests(manifests, read_cache=read_cache)
+    for config_path in manifests:
         try:
             ctx = _parse_single_plugin_config(
                 config_path,
                 processed_paths,
                 logger,
                 materialize_runtime_config=False,
+                conflicting=config_path in conflicts,
                 read_cache=read_cache,
             )
         except Exception as exc:
@@ -640,6 +709,7 @@ def _discover_registry_snapshot_sync(
     roots: tuple[Path, ...],
     *,
     read_cache: PathResolutionCache | None = None,
+    refresh_id: str | None = None,
 ) -> PluginDiscoverySnapshot:
     processed_paths: set[Path] = set()
     pending: list[tuple[Path, PluginContext]] = []
@@ -648,6 +718,11 @@ def _discover_registry_snapshot_sync(
     config_paths: set[Path] = set()
 
     found_toml_files = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
+    conflicts = _conflicting_manifests(found_toml_files, read_cache=read_cache)
+    blocked = _prepare_conflicting_preferences(
+        found_toml_files, conflicts, refresh_id=refresh_id, read_cache=read_cache,
+    )
+    failures.extend(blocked.values())
     logger.info(
         "Found {} plugin.toml files across configured catalog roots",
         len(found_toml_files),
@@ -657,7 +732,9 @@ def _discover_registry_snapshot_sync(
         [str(path) for path in found_toml_files],
     )
 
-    for config_path in found_toml_files:
+    for config_path, pid in found_toml_files.items():
+        if pid in blocked:
+            continue
         config_paths.add(canonical_read_path(config_path, cache=read_cache))
         try:
             ctx = _parse_single_plugin_config(
@@ -665,6 +742,7 @@ def _discover_registry_snapshot_sync(
                 processed_paths,
                 logger,
                 materialize_runtime_config=False,
+                conflicting=config_path in conflicts,
                 read_cache=read_cache,
             )
         except Exception as exc:
@@ -709,6 +787,7 @@ def _discover_registry_snapshot_sync(
         records, roots, read_cache=read_cache
     )
     installed_ids = {item.plugin_id for item in effective_records}
+    installed_ids.update(blocked)
     try:
         project_sources, project_failures = list_project_sources_sync()
     except ServerDomainError as exc:
@@ -752,6 +831,9 @@ def _project_discovery_record_sync(
         set(),
         logger,
         materialize_runtime_config=False,
+        # Workbench directories may have arbitrary names, but their IDs
+        # cannot be renamed to admit a duplicate.
+        allow_conflict_rename=False,
         read_cache=read_cache,
     )
     if ctx is None or ctx.pid != source.plugin_id:
@@ -978,6 +1060,7 @@ def _build_discovery_payload(
     payload["config_path"] = str(ctx.toml_path)
     payload["entry_point"] = ctx.entry
     payload["runtime_enabled"] = bool(ctx.enabled)
+    payload["runtime_override_key"] = ctx.runtime_override_key
     payload["runtime_auto_start"] = bool(ctx.auto_start)
     payload["runtime_activation"] = str(getattr(ctx, "activation", "always") or "always")
     payload["runtime_idle_freeze_seconds"] = getattr(ctx, "idle_freeze_seconds", None)
@@ -1917,8 +2000,16 @@ class PluginRegistryService:
                     record = _build_discovery_record_from_context(ctx)
             elif record is None and not was_project:
                 discovery = _discover_registry_snapshot_sync(
-                    roots, read_cache=read_cache
+                    roots, read_cache=read_cache, refresh_id=normalized_plugin_id,
                 )
+                for failure in discovery.failures:
+                    if failure.error_code and failure.plugin_id == normalized_plugin_id:
+                        raise ServerDomainError(
+                            code=failure.error_code,
+                            message=failure.error_code,
+                            status_code=500,
+                            details={"plugin_id": normalized_plugin_id},
+                        )
                 record = next(
                     (
                         item

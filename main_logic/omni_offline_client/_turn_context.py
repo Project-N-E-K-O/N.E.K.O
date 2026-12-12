@@ -25,7 +25,8 @@ never holds (``config.turn_context_settings``):
   user message it answered. Every later request of the session splices it
   back in right after that message, so the session's request prefix stays
   the same from one turn to the next. It goes when that message leaves the
-  history (a wipe, a discarded turn) or the session is replaced.
+  history (a wipe, a discarded turn), the session is replaced or permission
+  to use its knowledge is revoked.
 
 A resident block becomes resident only once the provider answered the turn
 that carried it; until then it belongs to that turn alone.
@@ -40,7 +41,7 @@ from __future__ import annotations
 
 import contextvars
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 from config.turn_context_settings import (
     TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS,
@@ -97,6 +98,7 @@ class TurnContext:
     resident_tokens: int = 0
     ephemeral: Any = None
     memory_ids: tuple[str, ...] = ()
+    resident_valid: Callable[[], bool] | None = None
 
     @property
     def empty(self) -> bool:
@@ -110,6 +112,7 @@ class _ResidentEntry:
     ids: tuple[str, ...]
     tokens: int
     delivered: bool = False
+    valid: Callable[[], bool] | None = None
 
 
 @dataclass(eq=False)
@@ -189,6 +192,9 @@ class _TurnContextMixin:
         if entries is None:
             entries = []
             self._resident_turn_context = entries
+        elif entries:
+            # This also runs on tool rounds and retries without a new lookup.
+            entries[:] = [entry for entry in entries if entry.valid is None or entry.valid()]
         return entries
 
     def _memory_cooldown_entries(self) -> list:
@@ -357,12 +363,15 @@ class _TurnContextMixin:
         """
         if context is None or context.resident is None or anchor is None:
             return None
+        if context.resident_valid is not None and not context.resident_valid():
+            return None
         _mark(context.resident, "resident")
         entry = _ResidentEntry(
             anchor=anchor,
             message=context.resident,
             ids=tuple(context.resident_ids),
             tokens=max(0, int(context.resident_tokens or 0)),
+            valid=context.resident_valid,
         )
         self._resident_entries().append(entry)
         return entry
@@ -376,7 +385,7 @@ class _TurnContextMixin:
         if not delivered:
             entries[:] = [item for item in entries if item is not entry]
             return
-        if entry.delivered:
+        if entry.delivered or entry not in entries:
             return
         others = [
             item for item in self._live_resident_entries()

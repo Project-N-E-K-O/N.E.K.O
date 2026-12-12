@@ -498,6 +498,7 @@ body.storage-location-modal-open {
   overflow: visible;
 }
 
+.storage-location-btn[hidden],
 .storage-location-actions[hidden],
 .storage-location-restart-actions[hidden] {
   display: none !important;

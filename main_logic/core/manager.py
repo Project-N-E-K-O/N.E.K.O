@@ -203,6 +203,7 @@ class LLMSessionManager(
         self.use_tts = False
         self.generation_config = {}  # Currently unused for Qwen.
         self.message_cache_for_new_session = []
+        self._memory_summary_boundary_id = None
         self.next_session_context_messages: list[dict] = []
         self.is_preparing_new_session = False
         self.summary_triggered_time = None
@@ -412,6 +413,7 @@ class LLMSessionManager(
         # worker respawn. Entries are released by audio_done or session reset.
         self._tts_notified_error_keys: set[tuple[str, str]] = set()
         self._tts_done_queued_for_turn: bool = False  # Prevent duplicate TTS end signals within one turn.
+        self._tts_retry_waiting_for_text: str | None = None
         self._tts_done_pending_until_ready: bool = False  # If TTS not ready, enqueue end signal only after pending flush.
         # Text-idle soft flush: with realtime voice + custom TTS, transcription pauses ~1s while
         # provider response.done has not arrived; ask worker to synthesize buffered final phrase first.

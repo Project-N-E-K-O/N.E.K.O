@@ -16,11 +16,13 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
 
 import jinja2
 import pytest
+from PIL import Image
 from playwright.sync_api import Page
 
 from main_routers.pages_router import _vrm_defaults_ctx
@@ -336,6 +338,45 @@ def test_model_manager_stellar_typography_and_theme_tokens(page: Page, theme: st
     assert audit["maxWeight"] <= 500
     assert audit["fontIssues"] == []
     assert audit["colorIssues"] == []
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme,palette", [("light", "qingchuang"), ("dark", "xinghui"), ("dark", "blackgold")])
+def test_profiler_fps_values_meet_text_contrast(page: Page, theme: str, palette: str) -> None:
+    _mount_model_manager(page, theme=theme, palette=palette)
+    page.locator("#profiler-mount .profiler-header").click()
+    page.evaluate("""() => {
+        const ui = window._profilerUI;
+        ui.profiler.getFPSStats = () => ({current: 60, avg: 48, min: 14, max: 61, p1: 31});
+        ui._updateDisplay();
+    }""")
+    assert page.locator("html").get_attribute("data-nk-palette") == palette
+    grid = page.locator(".profiler-fps-grid").first
+
+    def luminance(rgb: tuple[int, ...] | list[int]) -> float:
+        channels = [v / 255 for v in rgb[:3]]
+        r, g, b = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in channels]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    for level in ("good", "ok", "bad", "critical"):
+        value = grid.locator(f".profiler-fps-{level}")
+        # The card and sidebar are translucent. Sample the composited background beside the digits.
+        with Image.open(BytesIO(value.screenshot(scale="css"))) as image:
+            background = image.getpixel((3, image.height // 2))
+        foreground = value.evaluate(
+            """(el, bg) => {
+                const ctx = document.createElement('canvas').getContext('2d');
+                ctx.fillStyle = `rgb(${bg.join(',')})`;
+                ctx.fillRect(0, 0, 1, 1);
+                ctx.fillStyle = getComputedStyle(el).color;
+                ctx.fillRect(0, 0, 1, 1);
+                return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+            }""",
+            background[:3],
+        )
+        low, high = sorted((luminance(foreground), luminance(background)))
+        ratio = (high + 0.05) / (low + 0.05)
+        assert ratio >= 4.5, f"{palette} {level} FPS contrast: {ratio:.2f}"
 
 
 @pytest.mark.frontend

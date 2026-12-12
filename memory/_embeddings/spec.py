@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 import threading
+import weakref
 
 from .resources import resource_file_identity
 
@@ -14,6 +15,35 @@ PROCESSING_VERSION = "neko-onnx-last-token-truncate-l2-v2"
 _cache_lock = threading.Lock()
 _fingerprints: dict[tuple, dict[str, str]] = {}
 _tokenizers: dict[tuple, object] = {}
+_native_checks = weakref.WeakKeyDictionary()
+
+
+def _matches_loaded_tokenizer(native, path: Path, digest: str, max_length: int) -> bool:
+    """Certify the loaded tokenizer even on the first knowledge call after a swap.
+
+    Called under the fingerprint lock. Memory owns the immutable native object
+    and may release it independently of the knowledge cache.
+    """
+    try:
+        cached = _native_checks.get(native)
+        if cached is not None and cached[:2] == (digest, max_length):
+            return cached[2]
+        from tokenizers import Tokenizer
+
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            return False
+        # Mirror memory's runtime settings on a private copy. The on-disk
+        # padding and truncation settings can differ from the active ones.
+        expected = Tokenizer.from_str(raw.decode("utf-8"))
+        expected.enable_truncation(max_length=max_length)
+        expected.no_padding()
+        matches = native.to_str() == expected.to_str()
+        _native_checks[native] = (digest, max_length, matches)
+        return matches
+    except Exception:
+        # An unreadable or unsupported tokenizer cannot certify new vectors.
+        return False
 
 
 def specification(service, *, max_length: int) -> dict | None:
@@ -51,6 +81,11 @@ def specification(service, *, max_length: int) -> dict | None:
                     return None
                 _fingerprints.clear()
                 _fingerprints[identity] = hashes
+            native = getattr(service, "_tokenizer", None)
+            if native is not None and service.is_available() and not _matches_loaded_tokenizer(
+                native, paths["tokenizer"], hashes["tokenizer"], max_length
+            ):
+                return None
             return {"model_id": model_id, "profile": service._profile_id,
                     "dimension": service.dim(), "quantization": service.quantization(),
                     "max_length": max_length, "weights_sha256": dict(hashes),

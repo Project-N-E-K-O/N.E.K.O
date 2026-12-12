@@ -609,6 +609,7 @@ class LifecycleMixin:
         self.is_preparing_new_session = False
         self._require_context_append_current_delivery = False
         self.summary_triggered_time = None
+        self._memory_summary_boundary_id = None
         self.initial_cache_snapshot_len = 0
         self._primed_context_snapshot = None
         
@@ -896,9 +897,9 @@ class LifecycleMixin:
         self._memory_error_retry_after = 0
 
     def shutdown(self) -> None:
-        """Manager-level shutdown — cancels the idle reset background task. Caller:
-        main_server's ``_init_character_resources``, before replacing the old
-        manager with a new one.
+        """Retire manager-owned tasks on replacement or character removal.
+
+        An ordinary session end keeps the manager and its activity tracker reusable.
 
         Why needed: ``_idle_session_reset_task`` is a bound-method coroutine
         holding a strong reference to ``self`` — after a config hot-reload creates
@@ -907,6 +908,7 @@ class LifecycleMixin:
         ``is_active==False`` early-exit branch), extending the old manager's
         lifetime indefinitely; N copies accumulate after repeated reloads.
         """
+        self._manager_shutdown = True
         task = self._idle_session_reset_task
         if task is not None and not task.done():
             task.cancel()
@@ -916,9 +918,14 @@ class LifecycleMixin:
         if follow is not None and not follow.done():
             follow.cancel()
         self._tts_switch_follow_task = None
+        tracker = getattr(self, "_activity_tracker", None)
+        if tracker is not None:
+            tracker.shutdown()
 
     def _ensure_idle_session_reset_loop(self) -> None:
         """Lazily start the idle reset background task. Idempotent, safe to call repeatedly."""
+        if getattr(self, "_manager_shutdown", False):
+            return
         if self._idle_session_reset_task is not None and not self._idle_session_reset_task.done():
             return
         try:
@@ -940,7 +947,7 @@ class LifecycleMixin:
         proactive reply's image setup) or finishing a cancelled reply's tool
         handler. Ending the session there would cut that reply.
         """
-        while True:
+        while not getattr(self, "_manager_shutdown", False):
             try:
                 await asyncio.sleep(IDLE_SESSION_RESET_CHECK_INTERVAL_SECONDS)
                 if not self.is_active or self.session is None:
@@ -1710,7 +1717,7 @@ class LifecycleMixin:
         A foreground caller (session start, Offline VLM handoff) holds up the conversation
         until /new_dialog returns, so it asks the memory server to preempt a summary running
         under the settle lock (#3601). Hot-swap preparation runs beside the live session: it
-        waits for that summary instead, with a longer timeout, because a failure there only
+        waits for the summary instead, with a longer timeout, because a failure there only
         postpones the swap.
         """
         params = {}
@@ -1720,6 +1727,11 @@ class LifecycleMixin:
             params["render_language"] = self._conversation_render_language
         if foreground:
             params["preempt_summary"] = "true"
+        else:
+            params["wait_summary"] = "true"
+            boundary_id = getattr(self, "_memory_summary_boundary_id", None)
+            if boundary_id:
+                params["until"] = boundary_id
         request_kwargs = {
             "timeout": 5.0 if foreground else _HOT_SWAP_NEW_DIALOG_TIMEOUT_S,
         }
@@ -2326,6 +2338,7 @@ class LifecycleMixin:
                 # cannot leave the promoted session paired with stale cache.
                 self._consume_next_session_context_messages(next_context_count)
                 self.message_cache_for_new_session = []
+                self._memory_summary_boundary_id = None
                 self.is_preparing_new_session = False
                 self.summary_triggered_time = None
                 try:
@@ -2659,6 +2672,7 @@ class LifecycleMixin:
         """Reset per-conversation caches when the caller asked for a brand-new
         dialog (``new=True``)."""
         self.message_cache_for_new_session = []
+        self._memory_summary_boundary_id = None
         self.next_session_context_messages = []
         self.last_time = None
         self.is_preparing_new_session = False
@@ -2953,6 +2967,9 @@ class LifecycleMixin:
             )
 
             prompt_parts = await self._build_initial_prompt_parts()
+            if getattr(self, "_memory_summary_boundary_id", None):
+                # Wait for renewal to register the background task before asking to join it.
+                await self._wait_queued_memory_writes(self.lanlan_name)
             next_session_context_messages = list(getattr(self, "next_session_context_messages", []) or [])
             self.initial_next_session_context_snapshot_len = len(next_session_context_messages)
             self.initial_cache_snapshot_len = len(self.message_cache_for_new_session)
@@ -3032,6 +3049,7 @@ class LifecycleMixin:
                 self.is_preparing_new_session = True
                 self.summary_triggered_time = datetime.now()
                 self.message_cache_for_new_session = []
+                self._memory_summary_boundary_id = None
                 self.initial_cache_snapshot_len = 0
                 self._primed_context_snapshot = None
                 self.initial_next_session_context_snapshot_len = 0
@@ -3620,6 +3638,7 @@ class LifecycleMixin:
             new_session = None  # Initialize early for safe except access; actual assignment occurs in PERFORM ACTUAL HOT SWAP.
             voice_handoff_ticket = None
             old_listener_cancel_timed_out = False  # Old-listener cancellation-timeout flag for except's fail-close decisions.
+            timed_out_audio_generation = None
             # References to _selected entries injected into pending_session (still queued in place until
             # successful promotion); _removed_extras is the subset actually removed on promotion, restored only
             # on exits where removal happened and the injected session died (invalid-ws fail-close / external cancellation
@@ -4124,13 +4143,7 @@ class LifecycleMixin:
                 except (asyncio.CancelledError, Exception):
                     pass
 
-            async def _retire_replacement_session(
-                session_to_close,
-                *,
-                stage: str,
-            ) -> None:
-                if session_to_close is None:
-                    return
+            def _start_replacement_close(session_to_close):
                 close_task = _replacement_close_tasks.get(id(session_to_close))
                 if close_task is None:
                     close_task = asyncio.create_task(
@@ -4141,9 +4154,27 @@ class LifecycleMixin:
                     close_task.add_done_callback(
                         _settle_owned_replacement_close
                     )
+                return close_task
+
+            async def _retire_replacement_session(
+                session_to_close,
+                *,
+                stage: str,
+            ) -> None:
+                if session_to_close is None:
+                    return
+                close_task = _start_replacement_close(session_to_close)
                 if voice_handoff_ticket is None:
                     try:
-                        await close_task
+                        # The reaper retains the task until physical close,
+                        # even if this swap times out or is cancelled.
+                        done, _ = await asyncio.wait(
+                            {close_task}, timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS
+                        )
+                        if not done:
+                            logger.warning("Final Swap Sequence: %s close still running", stage)
+                            return
+                        close_task.result()
                     except asyncio.CancelledError:
                         raise
                     except Exception as close_err:
@@ -4324,10 +4355,38 @@ class LifecycleMixin:
                 # ── Step 2: old task stopped; safely close the old session ──
                 if old_main_session:
                     try:
-                        await _await_voice_handoff_step(
-                            self._close_owned_session(old_main_session),
-                            stage="old session close",
-                        )
+                        if voice_handoff_ticket is None:
+                            # Bound only this caller. _close_owned_session shields
+                            # the manager's cleanup task and retains its slot.
+                            async with asyncio.timeout(FRONTEND_START_SESSION_TIMEOUT_SECONDS):
+                                await self._close_owned_session(old_main_session)
+                        else:
+                            await _await_voice_handoff_step(
+                                self._close_owned_session(old_main_session),
+                                stage="old session close",
+                            )
+                    except (TimeoutError, asyncio.CancelledError) as exc:
+                        if voice_handoff_ticket is not None:
+                            raise
+                        if isinstance(exc, asyncio.CancelledError):
+                            record = self._connection_record(old_main_session)
+                            if record is None or record.close_task is None or record.close_task.done():
+                                raise
+                        # A retiring connection can still own callbacks. Never
+                        # promote over it or restart its listener. A concurrent
+                        # winner keeps both its session and its listener.
+                        if self.session is old_main_session:
+                            self.session = None
+                            self.message_handler_task = None
+                            self.is_active = False
+                            if isinstance(exc, TimeoutError):
+                                if self.input_mode == "audio":
+                                    timed_out_audio_generation = self._session_generation
+                                raise RuntimeError("Previous session close timed out") from exc
+                        if isinstance(exc, asyncio.CancelledError):
+                            raise
+                        # The promotion check below will reject the replacement
+                        # without sending a failure status to the new owner.
                     except Exception as e:
                         logger.error(f"💥 Final Swap Sequence: Error closing old session: {e}")
                         if voice_handoff_ticket is not None:
@@ -4739,6 +4798,24 @@ class LifecycleMixin:
                         voice_handoff_ticket,
                         reason="final_swap_failed",
                     )
+            if timed_out_audio_generation is not None:
+                # We detached this generation's audio session under the swap
+                # lock. ASR detaches synchronously and owns its shielded cleanup.
+                # Retire the private candidate before the next cancellable
+                # recovery await. Register without waiting so ASR detaches
+                # before a new start can take over.
+                if new_session is not None and new_session is not self.session:
+                    _start_replacement_close(new_session)
+                try:
+                    async with asyncio.timeout(FRONTEND_START_SESSION_TIMEOUT_SECONDS):
+                        await self._close_independent_asr(next_route_mode="blocked")
+                except Exception as asr_error:
+                    logger.warning("Final Swap Sequence: ASR teardown failed: %s", asr_error)
+                if self.session is not None or self._session_generation != timed_out_audio_generation:
+                    # A newer start took over during ASR teardown. The reaper
+                    # still owns the unpromoted candidate's close.
+                    return
+                await self.send_session_ended_by_server()
             await self.send_status(json.dumps({"code": "INTERNAL_UPDATE_FAILED", "details": {"error": str(e)}}))
             # As above: manually close unpromoted new_session to prevent WebSocket leaks.
             if new_session is not None and new_session is not self.session:

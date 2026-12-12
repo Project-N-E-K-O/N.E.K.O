@@ -53,6 +53,8 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "RECENT_IDEMPOTENCY_META_KEY",
+    "RECENT_SUMMARY_BOUNDARY_META_KEY",
+    "RECENT_SYNC_ARRIVAL_META_KEY",
     "RETIRED_KEYS_FILENAME",
     "VISIT_DIARY_KEY_RE",
     "RecentFileDeletedError",
@@ -69,9 +71,11 @@ __all__ = [
     "prune_retired_keys",
     "read_keyed_payload",
     "strip_idempotency_metadata",
+    "strip_summary_boundary_metadata",
     "read_retired_keys",
     "read_retired_keys_unlocked",
     "retire_removed_keyed_entries",
+    "RecentPending",
     "get_recent_pending",
     "get_recent_pending_unlocked",
     "get_recent_content_version_unlocked",
@@ -448,7 +452,28 @@ _FORK_RESET_LOCKS: weakref.WeakSet = weakref.WeakSet()
 _FORK_RESET_FAILURES: list = []
 _LOCKS: dict[str, _RecentFileLock] = {}
 _LOCKS_GUARD = threading.Lock()
-_PENDING: dict[str, list[Any]] = {}
+
+
+class RecentPending(list[Any]):
+    """Messages waiting for persistence, including a possible disk-only settlement.
+
+    An empty settlement can mark a dialogue already on disk. Keep that intent
+    with the batch even when there are no new messages to carry metadata.
+    """
+
+    def __init__(self, messages=()):
+        super().__init__(messages)
+        self.disk_boundary_id: str | None = getattr(messages, "disk_boundary_id", None)
+
+    @property
+    def replaces_boundary(self) -> bool:
+        return bool(self.disk_boundary_id) or any(
+            RECENT_SUMMARY_BOUNDARY_META_KEY in meta
+            for message in self for meta in _message_metadata_maps(message)
+        )
+
+
+_PENDING: dict[str, RecentPending] = {}
 _PENDING_GUARD = threading.Lock()
 _REDIRECTS: dict[str, str] = {}
 _DELETED: set[str] = set()
@@ -677,10 +702,10 @@ def restore_recent_deletions(paths: list[Any], snapshot: set[str]) -> None:
         _DELETED.update(snapshot)
 
 
-def get_recent_pending_unlocked(path: Any) -> list[Any]:
+def get_recent_pending_unlocked(path: Any) -> RecentPending:
     """Return a copy of the unpersisted batch while the path lock is held."""
     with _PENDING_GUARD:
-        return list(_PENDING.get(_lock_key(path), ()))
+        return RecentPending(_PENDING.get(_lock_key(path), ()))
 
 
 def get_recent_pending(path: Any) -> list[Any]:
@@ -693,8 +718,9 @@ def set_recent_pending_unlocked(path: Any, messages: list[Any]) -> None:
     """Replace the unpersisted batch while the path lock is held."""
     key = _lock_key(path)
     with _PENDING_GUARD:
-        if messages:
-            _PENDING[key] = list(messages)
+        batch = RecentPending(messages)
+        if batch or batch.disk_boundary_id:
+            _PENDING[key] = batch
         else:
             _PENDING.pop(key, None)
 
@@ -711,7 +737,11 @@ def merge_recent_pending_snapshot(snapshot: dict[Any, list[Any]]) -> None:
     with recent_file_locks(list(snapshot)):
         for path, messages in snapshot.items():
             current = get_recent_pending_unlocked(path)
-            set_recent_pending_unlocked(path, list(messages) + current)
+            restored = RecentPending(messages)
+            restored.extend(current)
+            if current.replaces_boundary:
+                restored.disk_boundary_id = current.disk_boundary_id
+            set_recent_pending_unlocked(path, restored)
 
 
 def redirect_recent_paths(source_paths: list[Any], target_path: Any) -> None:
@@ -1006,6 +1036,12 @@ RETIRED_KEYS_FILENAME = "recent.retired_keys.json"
 RECENT_IDEMPOTENCY_META_KEY = "idempotency_key"
 """Message metadata key carrying the idempotency key of a keyed ``/cache`` write."""
 
+RECENT_SUMMARY_BOUNDARY_META_KEY = "summary_boundary_id"
+"""Server-stamped boundary between settled history and the next session's live cache."""
+
+RECENT_SYNC_ARRIVAL_META_KEY = "recent_sync_arrival"
+"""Local marker for a dialogue row first inserted by sync, outside the live session."""
+
 VISIT_DIARY_KEY_RE = re.compile(r"^visit-debrief:[A-Za-z0-9_-]{22}$")
 """Key format for one visit's diary (an assistant message), ``visit-debrief:{visit_id}``."""
 
@@ -1043,16 +1079,31 @@ def strip_idempotency_metadata(messages: Any) -> None:
     caller sent on another write path would otherwise read as "this diary was
     already written" and settle a later real keyed write without storing it.
     """
+    _strip_message_metadata(messages, RECENT_IDEMPOTENCY_META_KEY)
+
+
+def strip_summary_boundary_metadata(messages: Any) -> None:
+    """Remove caller-supplied hot-swap boundary and sync markers before storing messages."""
+    _strip_message_metadata(messages, RECENT_SUMMARY_BOUNDARY_META_KEY)
+    _strip_message_metadata(messages, RECENT_SYNC_ARRIVAL_META_KEY)
+
+
+def _message_metadata_maps(message: Any) -> Iterator[dict]:
+    # Accept top-level and persisted data.metadata without importing llm_client.
+    if isinstance(message, dict):
+        data = message.get("data")
+        metas = [message.get("metadata"), data.get("metadata") if isinstance(data, dict) else None]
+    else:
+        metas = [getattr(message, "metadata", None)]
+    for meta in metas:
+        if isinstance(meta, dict):
+            yield meta
+
+
+def _strip_message_metadata(messages: Any, key: str) -> None:
     for message in messages or ():
-        if isinstance(message, dict):
-            # Match _entry_key's accepted shapes: top-level metadata or persisted data.metadata; this leaf module does not import llm_client.
-            data = message.get("data")
-            metas = [message.get("metadata"), data.get("metadata") if isinstance(data, dict) else None]
-        else:
-            metas = [getattr(message, "metadata", None)]
-        for meta in metas:
-            if isinstance(meta, dict):
-                meta.pop(RECENT_IDEMPOTENCY_META_KEY, None)
+        for meta in _message_metadata_maps(message):
+            meta.pop(key, None)
 
 
 def keyed_entry_keys(payload: Any) -> set[str]:

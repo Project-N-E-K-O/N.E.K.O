@@ -16,7 +16,7 @@
 """Main-side client of the public-knowledge subsystem.
 
 Public knowledge lives in the Memory Server (``/internal/knowledge/*``); Main
-never imports the ``knowledge`` package. This module holds the two things Main
+never imports the ``knowledge`` package. This module holds what Main
 needs:
 
 * the ``query_public_knowledge`` tool: an HTTP call with a timeout, written
@@ -26,7 +26,8 @@ needs:
   while it is true, so users without packs do not pay for its schema on every
   turn. The flag is refreshed in the background when stale, and pushed
   whenever Main's management proxy sees a fresh value; on a change, every
-  session manager re-registers its builtin tools and syncs them.
+  session manager re-registers its builtin tools and syncs them;
+* revocable permissions for knowledge carried across requests.
 """
 
 from __future__ import annotations
@@ -69,6 +70,33 @@ _refresh_task: asyncio.Task[None] | None = None
 _refresh_timer: asyncio.TimerHandle | None = None
 _timer_due = 0.0
 _listeners: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_resident_blocks: weakref.WeakSet[ResidentKnowledge] = weakref.WeakSet()
+
+
+class ResidentKnowledge:
+    """Revocable permission for one rendered block, including a lookup in flight.
+
+    Main keeps no message text or session references here. The request builder
+    owns the permission for as long as it can reuse the block.
+    """
+
+    def __init__(self) -> None:
+        self.card_ids: tuple[str, ...] | None = None
+        self.valid = True
+        _resident_blocks.add(self)
+
+    def __call__(self) -> bool:
+        return self.valid
+
+
+def _revoke_resident(*, pack_id: str = "", cards: frozenset[str] = frozenset()) -> None:
+    for block in list(_resident_blocks):
+        # A rendered block may combine cards. Drop it whole and let a later
+        # lookup bring back the still-eligible cards. A pending lookup has
+        # no ids yet and may have read its snapshot before the policy change.
+        if (block.card_ids is None or not (pack_id or cards)
+                or any(card in cards or card.partition("/")[0] == pack_id for card in block.card_ids)):
+            block.valid = False
 
 
 def tool_available() -> bool:
@@ -82,9 +110,22 @@ def add_availability_listener(owner: Any) -> None:
 
 
 def note_availability(payload: object) -> None:
-    """Take the ``tool_available`` flag from any Memory Server knowledge reply."""
+    """Apply policy revocations even if other packs keep the tool available."""
     global _confirmed_at
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_available"), bool):
+    if not isinstance(payload, dict):
+        return
+    if payload.get("ok") is True:
+        pack_id = payload.get("pack_id")
+        revoked = payload.get("revoked_card_ids")
+        if isinstance(revoked, list) and revoked and all(isinstance(key, str) for key in revoked):
+            _revoke_resident(cards=frozenset(revoked))
+        if isinstance(pack_id, str) and pack_id and (
+            payload.get("pack_enabled") is False or payload.get("auto_context") is False
+            or (payload.get("disabled") is True and not revoked)
+            or (isinstance(payload.get("removed_entries"), int) and payload["removed_entries"] > 0)
+        ):
+            _revoke_resident(pack_id=pack_id)
+    if not isinstance(payload.get("tool_available"), bool):
         return
     _confirmed_at = time.monotonic()
     _set_tool_available(payload["tool_available"])
@@ -93,6 +134,8 @@ def note_availability(payload: object) -> None:
 def _set_tool_available(value: bool) -> None:
     global _tool_available, _next_check_at
     _next_check_at = time.monotonic() + AVAILABILITY_TTL_SECONDS
+    if not value:
+        _revoke_resident()
     if value == _tool_available:
         return
     _tool_available = value
@@ -184,6 +227,7 @@ def reset_for_tests() -> None:
         _refresh_timer.cancel()
     _refresh_timer = None
     _listeners.clear()
+    _resident_blocks.clear()
 
 
 def _clean_arguments(arguments: object) -> dict[str, Any] | None:

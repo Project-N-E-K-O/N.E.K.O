@@ -2184,6 +2184,83 @@ async def test_failed_persona_change_after_recent_clear_restores_recent_history(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tail", ["empty", "forgotten", "mixed", "delta"])
+async def test_failed_persona_refresh_preserves_pending_settlement(tmp_path, tail):
+    from memory.recent import CompressedRecentHistoryManager, RecentHistoryPendingError
+    from utils import recent_file
+    from utils.llm_client import AIMessage, HumanMessage, messages_from_dict
+
+    config_manager = _make_config_manager(tmp_path)
+    with patch("utils.config_manager._config_manager", config_manager):
+        router, init, name, path = await _setup_persona_recent_case(config_manager)
+        manager = CompressedRecentHistoryManager()
+        await manager.update_history([HumanMessage("before")], name, compress=False, boundary_id="old")
+        delta = [AIMessage("settled")] if tail == "delta" else []
+        with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("disk busy")):
+            with pytest.raises(RecentHistoryPendingError):
+                await manager.update_history(delta, name, defer_summary=True, boundary_id="new")
+            if tail in ("forgotten", "mixed"):
+                queued = [AIMessage("capsule", metadata={"source": "theater_numeric_v2", "story_id": "s"})]
+                if tail == "mixed":
+                    queued.append(HumanMessage("queued"))
+                await manager.update_history(queued, name, compress=False)
+
+        async def fail_first_refresh(*args, **kwargs):
+            if init.await_count == 1:
+                if tail in ("forgotten", "mixed"):
+                    atomic_write_json(path.parent / "theater_retractions.json", {
+                        "forgotten_stories": [{"story_id": "s", "forgotten_at": 100.0}],
+                    })
+                raise RuntimeError("refresh failed")
+
+        init.side_effect = fail_first_refresh
+        with pytest.raises(RuntimeError, match="refresh failed"):
+            await router.update_character_persona_selection(
+                name, _DummyRequest({"preset_id": "empathetic_older_sister", "source": "settings"}),
+            )
+
+        await manager.update_history([HumanMessage("later")], name, compress=False)
+        saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+        expected = ["before"] + [m.content for m in delta]
+        if tail == "mixed":
+            expected.append("queued")
+        assert [m.content for m in saved] == expected + ["later"]
+        key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+        assert [(m.content, m.metadata[key]) for m in saved if key in m.metadata] == [
+            ("settled" if delta else "before", "new"),
+        ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [False, True])
+async def test_persona_rollback_respects_boundary_only_pending_batches(tmp_path, newer):
+    from utils import recent_file
+
+    config_manager = _make_config_manager(tmp_path)
+    with patch("utils.config_manager._config_manager", config_manager):
+        router, _, name, path = await _setup_persona_recent_case(config_manager)
+        atomic_write_json(path, _SYNTHETIC_RECENT if newer else [])
+        batch = recent_file.RecentPending()
+        batch.disk_boundary_id = "settled"
+        try:
+            if not newer:
+                with recent_file.recent_file_access(path) as locked:
+                    recent_file.set_recent_pending_unlocked(locked, batch)
+            snapshot = await router._clear_character_recent_history_with_snapshot(config_manager, name)
+            if newer:
+                with recent_file.recent_file_access(path) as locked:
+                    recent_file.set_recent_pending_unlocked(locked, batch)
+            await router._restore_character_recent_history(config_manager, name, snapshot)
+            assert json.loads(path.read_text(encoding="utf-8")) == []
+            assert recent_file.get_recent_pending(path).disk_boundary_id == "settled"
+        finally:
+            with recent_file.recent_file_access(path) as locked:
+                recent_file.set_recent_pending_unlocked(locked, [])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_recent_restore_does_not_clobber_newer_messages_or_run_when_config_rollback_fails():
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))

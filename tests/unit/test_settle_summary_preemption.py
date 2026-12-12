@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from memory.recent import CompressedRecentHistoryManager
@@ -239,6 +242,7 @@ def _route_patches(memory_server, update_history):
     fake_recent.update_history = update_history
     fake_time = MagicMock()
     fake_time.astore_conversation = AsyncMock(return_value=None)
+    fake_time.astore_conversation_strict = fake_time.astore_conversation
     return [
         patch.object(memory_server.runtime, "_config_manager", fake_config),
         patch.object(memory_server.runtime, "embedding_warmup_worker", None),
@@ -279,6 +283,1090 @@ async def test_summary_endpoints_are_preemptible(runtime, endpoint, under_settle
 
     assert len(seen) == 1 and isinstance(seen[0], asyncio.Future)
     assert runtime._preemptible_summaries == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint, status", [
+    ("renew", "processed"),
+    ("settle", "settled"),
+    ("process", "processed"),
+])
+async def test_background_settlement_releases_next_cache_write(tmp_path, runtime, monkeypatch, endpoint, status):
+    from app import memory_server
+    from app.memory_server import long_term_sync, routes
+    from main_logic import cross_server
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    name = "测试角色"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 4
+    started, finish_summary = asyncio.Event(), asyncio.Event()
+
+    async def compress(*_args):
+        started.set()
+        await finish_summary.wait()
+        return SystemMessage(content="the summary"), "the summary"
+
+    manager.compress_history = compress
+    manager.acommit_compression_experiences = AsyncMock()
+    monkeypatch.setattr(memory_server.review, "compress_backup_tasks", {})
+    monkeypatch.setattr(memory_server.review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(memory_server.review, "_clear_compress_backup_failure", AsyncMock())
+    monkeypatch.setattr(memory_server.gates, "_maint_view", lambda _: {})
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(routes, "_arender_behavior_notes", AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        "memory.introspection.arender_injected_memory",
+        AsyncMock(return_value=SimpleNamespace(pinned_prefix="", persona="test profile")),
+    )
+    time_writes = []
+
+    async def store(_uid, messages, character):
+        assert character == name
+        time_writes.extend(message.content for message in messages)
+
+    async with AsyncExitStack() as stack:
+        for fixture_patch in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(fixture_patch)
+        client = await stack.enter_async_context(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
+        ))
+        monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+        runtime.recent_history_manager = manager
+        runtime.time_manager.astore_conversation = store
+        runtime.time_manager.astore_conversation_strict = store
+        runtime.time_manager.aget_last_conversation_time = AsyncMock(return_value=None)
+        runtime._config_manager.aget_character_data = AsyncMock(return_value=(
+            "Master", None, None, None, manager.name_mapping.copy(), None, None, None, {},
+        ))
+        try:
+            payload = [{"role": "user", "content": "the settled turn"}]
+            if endpoint == "settle":
+                ok, error, result = await cross_server._post_memory_server(
+                    "cache", name, payload, timeout_s=10.0,
+                )
+                assert ok, error
+                assert result == {"status": "cached", "count": 1}
+                assert time_writes == ["the settled turn"]
+                payload = []
+            ok, error, result = await asyncio.wait_for(cross_server._post_memory_server(
+                endpoint, name, payload, timeout_s=10.0,
+                summary_in_background=True, boundary_id="renew-1",
+            ), 1)
+            assert ok, error
+            assert result == {"status": status}
+            assert time_writes == ["the settled turn"]
+            boundary_turn = _read_recent(manager, name)[-1]
+            assert boundary_turn.content == "the settled turn"
+            assert boundary_turn.metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "renew-1"
+            backup = memory_server.review.compress_backup_tasks[name]
+            await asyncio.wait_for(started.wait(), 1)
+            assert not backup.done()
+            ok, error, result = await asyncio.wait_for(cross_server._post_memory_server(
+                "cache", name, [{"role": "user", "content": "the next turn"}], timeout_s=10.0,
+            ), 1)
+            assert ok, error
+            assert result == {"status": "cached", "count": 1}
+            assert _read_recent(manager, name)[-1].content == "the next turn"
+            assert time_writes == ["the settled turn", "the next turn"]
+            finish_summary.set()
+            response = await asyncio.wait_for(
+                client.get(f"/new_dialog/{name}", params={"wait_summary": "true", "until": "renew-1"}), 1,
+            )
+            assert response.status_code == 200, response.text
+            assert backup.done()
+            assert "the summary" in response.text
+            assert boundary_turn.content in response.text
+            assert "the next turn" not in response.text
+            history = _read_recent(manager, name)
+            assert history[0].content == "the summary"
+            assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "renew-1"
+            assert history[-1].content == "the next turn"
+
+            ok, error, _ = await cross_server._post_memory_server(
+                "cache", name, [
+                    {"role": "user", "metadata": {"source": "avatar_interaction"},
+                     "content": [{"type": "text", "text": "[Master patted your head]"}]},
+                    {"role": "assistant", "content": "already in live cache"},
+                ], timeout_s=10.0,
+            )
+            assert ok, error
+            response = await client.get(f"/new_dialog/{name}", params={"until": "renew-1"})
+            assert response.status_code == 200
+            assert "Master patted your head" in response.text
+            assert "already in live cache" not in response.text
+        finally:
+            backup = memory_server.review.compress_backup_tasks.get(name)
+            if backup is not None:
+                backup.cancel()
+                await asyncio.gather(backup, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["extended", "synced", "failed", "duplicate", "cancel"])
+async def test_overlapping_deferred_summaries_share_one_worker(tmp_path, runtime, monkeypatch, mode):
+    from functools import partial
+
+    from app.memory_server import gates, long_term_sync, review
+    from utils.language_utils import get_global_language_full, language_context
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    name = "Neko"
+    manager = _make_manager(tmp_path, name)
+    manager.acommit_compression_experiences = AsyncMock()
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(review, "_clear_compress_backup_failure", AsyncMock())
+    monkeypatch.setattr(review, "_record_compress_backup_failure", AsyncMock(return_value=1))
+    monkeypatch.setattr(gates, "_maint_view", lambda _: {})
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, character, detailed):
+        calls.append(([m.content for m in messages], detailed, get_global_language_full()))
+        started.set()
+        await release.wait()
+        if mode == "failed" and len(calls) == 1:
+            return None
+        memo = f"summary {len(calls)}"
+        return SystemMessage(memo), memo
+
+    async def settle(turn, *, detailed=False):
+        await manager.update_history(
+            [HumanMessage(turn)] if turn else [], name, detailed=detailed,
+            defer_summary=True, boundary_id=turn or "duplicate",
+            on_compress_done=partial(review._on_compress_done, deferred=True),
+        )
+
+    manager.compress_history = compress
+    await settle("first")
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if mode == "synced":
+            from memory.recent_sync import RecentMemoryAdapter
+
+            adapter = RecentMemoryAdapter(manager._config_manager)
+            monkeypatch.setattr(adapter, "path", lambda _: tmp_path / "recent.json")
+            monkeypatch.setattr("memory.recent_sync.assert_cloudsave_writable", lambda *a, **kw: None)
+            await asyncio.to_thread(adapter.read, name)
+        if mode == "duplicate":
+            await settle("")
+        else:
+            await settle("second")
+            with language_context("ja"):
+                await settle("third", detailed=True)
+                last_language = get_global_language_full()
+        await manager.update_history([HumanMessage("live")], name, compress=False)
+        assert review.compress_backup_tasks[name] is worker
+        assert len(calls) == 1
+        if mode == "cancel":
+            worker.cancel()
+        release.set()
+        await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+        assert name not in review.compress_backup_tasks
+        history = _read_recent(manager)
+        if mode in {"extended", "synced", "failed"}:
+            prefix = calls[0][0] if mode == "failed" else ["summary 1"]
+            assert calls[1:] == [([*prefix, "old ai 3", "old user 4"], True, last_language)]
+            assert [m.content for m in history] == ["summary 2", "first", "second", "third", "live"]
+            assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "third"
+        else:
+            assert len(calls) == 1
+            assert history[0].content == ("summary 1" if mode == "duplicate" else "old user 0")
+    finally:
+        release.set()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.fixture
+def cache_outbox(tmp_path, runtime, monkeypatch):
+    from app.memory_server import outbox_infra
+    from memory.outbox import Outbox
+    monkeypatch.setattr(outbox_infra, "_index_backlogs", set())
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", {})
+    outbox = Outbox()
+    monkeypatch.setattr(outbox, "_outbox_path", lambda _: str(tmp_path / "outbox.ndjson"))
+    monkeypatch.setattr(runtime, "outbox", outbox)
+    return outbox
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["flush", "stop"])
+async def test_connector_drain_does_not_repeat_a_cache_append_after_index_failure(
+    tmp_path, runtime, monkeypatch, action, cache_outbox,
+):
+    from app import memory_server
+    from main_logic import cross_server
+    from tests.unit.test_sync_connector_memory_lane import _turn
+
+    name = "Lan"
+    manager = _make_manager(tmp_path, name)
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    failed, indexed = asyncio.Event(), asyncio.Event()
+    attempts = []
+
+    async def store(uid, messages, character, *args, **kwargs):
+        attempts.append(uid)
+        if len(attempts) == 1:
+            failed.set()
+            raise OSError("temporary index failure")
+        indexed.set()
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
+        client = await stack.enter_async_context(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
+        ))
+        monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+        queue = asyncio.Queue()
+        task = asyncio.create_task(cross_server.run_sync_connector(queue, name, config={"bullet": False}))
+        try:
+            for item in _turn("question", "answer"):
+                queue.put_nowait(item)
+            await asyncio.wait_for(failed.wait(), 3)
+            if action == "flush":
+                done = asyncio.get_running_loop().create_future()
+                queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+                await asyncio.wait_for(done, 3)
+        finally:
+            task.cancel()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
+        await asyncio.wait_for(indexed.wait(), 3)
+        await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
+        assert len(_read_recent(manager, name)[5:]) == 2
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        assert not await cache_outbox.apending_ops(name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True])
+async def test_cache_repair_replays_only_missing_rows_after_restart(
+    tmp_path, runtime, monkeypatch, cache_outbox, committed,
+):
+    from datetime import datetime
+
+    from sqlalchemy import text
+
+    from app import memory_server
+    from config import TIME_ORIGINAL_TABLE_NAME
+    from memory.outbox import OP_REPAIR_CACHE_INDEX
+    from memory.timeindex import TimeIndexedMemory
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    index = TimeIndexedMemory(manager)
+    monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
+    monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
+    monkeypatch.setattr(memory_server.review, "is_character_periodic_write_admitted", lambda _: True)
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
+    store = index.astore_conversation
+
+    async def ambiguous_store(*args):
+        await store(*args)
+        raise OSError("commit acknowledgement lost")
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        runtime.time_manager = index
+        stack.callback(index.dispose_engine, name)
+        with monkeypatch.context() as fault:
+            if committed:
+                fault.setattr(index, "astore_conversation", ambiguous_store)
+                fault.setattr(index, "ahas_conversation", AsyncMock(side_effect=OSError("read busy")))
+            else:
+                fault.setattr(index, "_ensure_engine_exists", lambda *args, **kwargs: False)
+            result = await memory_server.cache_conversation(request, name)
+            assert result == {"status": "pending", "count": 1, "pending_steps": ["time_index"]}
+            await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
+        [op] = await cache_outbox.apending_ops(name)
+        assert op["type"] == OP_REPAIR_CACHE_INDEX
+        assert op["_attempt_count"] == 0  # A storage outage is not a poison payload.
+        index.dispose_engine(name)
+        await asyncio.gather(*await memory_server.outbox_infra._replay_pending_outbox_for(name))
+        assert not await cache_outbox.apending_ops(name)
+        with index.engines[name].connect() as conn:
+            [row] = conn.execute(text(f"SELECT session_id, timestamp FROM {TIME_ORIGINAL_TABLE_NAME}")).all()
+        assert row.session_id == op["payload"]["uid"]
+        if not committed:
+            assert datetime.fromisoformat(row.timestamp) == datetime.fromtimestamp(op["payload"]["turn_at"])
+        assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["bad_database", "missing_table", "invalid_path", "busy"])
+async def test_index_repair_counts_only_structural_failures(tmp_path, runtime, monkeypatch, cache_outbox, failure):
+    import errno
+    import time
+
+    from sqlalchemy import text
+
+    from app.memory_server import outbox_infra
+    from config import TIME_ORIGINAL_TABLE_NAME
+    from memory.outbox import OP_REPAIR_CACHE_INDEX
+    from memory.timeindex import TimeIndexedMemory
+
+    name = "Neko"
+    db = tmp_path / "index.db"
+    index = TimeIndexedMemory(_make_manager(tmp_path))
+    monkeypatch.setattr(runtime, "time_manager", index)
+    monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
+    monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(db))
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2)
+    try:
+        if failure == "bad_database":
+            db.write_bytes(b"this is not a database")
+        elif failure == "missing_table":
+            assert index._ensure_engine_exists(name)
+            with index.engines[name].begin() as conn:
+                conn.execute(text(f"DROP TABLE {TIME_ORIGINAL_TABLE_NAME}"))
+        else:
+            code = errno.EBUSY if failure == "busy" else errno.ENOTDIR
+            monkeypatch.setattr(index, "ahas_conversation", AsyncMock(side_effect=OSError(code, failure)))
+        await cache_outbox.aappend_pending(name, OP_REPAIR_CACHE_INDEX, {
+            "uid": "turn", "turn_at": time.time(), "messages": messages_to_dict([HumanMessage("first")]),
+        })
+        await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+        [pending] = await cache_outbox.apending_ops(name)
+        assert pending["_attempt_count"] == (0 if failure == "busy" else 1)
+        await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+        assert bool(await cache_outbox.apending_ops(name)) == (failure == "busy")
+    finally:
+        index.dispose_engine(name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger_available", [True, False])
+@pytest.mark.parametrize("endpoint", ["cache_conversation", "process_conversation"])
+async def test_cache_signal_repair_leaves_both_stores_alone(
+    tmp_path, runtime, monkeypatch, cache_outbox, ledger_available, endpoint,
+):
+    from app import memory_server
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "once"}]), language="zh-TW", summary_in_background=True,
+    )
+    manager.compress_threshold = 20
+    context = MagicMock(return_value=["the previous turn"])
+    monkeypatch.setattr("memory.directive_extraction.snapshot_directive_context", context)
+    monkeypatch.setattr(memory_server.locale_state, "allocate_character_prompt_locale_order", lambda _: 314)
+    deliver = AsyncMock()
+    monkeypatch.setattr(memory_server.post_turn, "_run_post_turn_signals_after_locale_reservation", deliver)
+    if not ledger_available:
+        monkeypatch.setattr(cache_outbox, "aappend_pending", AsyncMock(side_effect=OSError("disk full")))
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        memory_server.post_turn._spawn_outbox_post_turn_signals.side_effect = OSError("signal queue busy")
+        result = await getattr(memory_server, endpoint)(request, name)
+        if endpoint == "cache_conversation":
+            assert result == {"status": "pending", "count": 1, "pending_steps": ["post_turn"]}
+        else:
+            assert result == {"status": "pending", "pending_steps": ["post_turn"]}
+        await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
+        deliver.assert_awaited_once()
+        context.assert_called_once()
+        assert deliver.await_args.kwargs["directive_context"] == context.return_value
+        assert deliver.await_args.kwargs["language"] == "zh-TW"
+        assert deliver.await_args.kwargs["admission_order"] == 314
+        assert [m.content for m in deliver.await_args.args[0]] == ["once"]
+        assert not await cache_outbox.apending_ops(name)
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+        assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release", [False, True])
+async def test_cache_repair_survives_failed_ledger_and_failed_immediate_retry(
+    tmp_path, runtime, monkeypatch, cache_outbox, release,
+):
+    from app import memory_server
+    from app.memory_server import routes
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
+    monkeypatch.setattr(cache_outbox, "aappend_pending", AsyncMock(side_effect=OSError("no space")))
+    admitted = True
+    monkeypatch.setattr(memory_server.review, "is_character_periodic_write_admitted", lambda _: admitted)
+    sleeps, wake = asyncio.Queue(), asyncio.Queue()
+    attempts = []
+
+    async def pause(delay):
+        sleeps.put_nowait(delay)
+        await wake.get()
+
+    clock = MagicMock(wraps=asyncio)
+    clock.sleep = pause
+    monkeypatch.setattr(routes, "asyncio", clock)
+
+    async def store(uid, *args, **kwargs):
+        attempts.append(uid)
+        if len(attempts) <= 2:
+            raise OSError("disk full")
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
+        try:
+            result = await memory_server.cache_conversation(request, name)
+            assert result["status"] == "pending"
+            first = await asyncio.wait_for(sleeps.get(), 2)
+            [task] = memory_server.post_turn._character_post_turn_tasks[name]
+            assert not await memory_server.outbox_infra._cache_index_ready(name)
+            assert await memory_server.outbox_infra._cache_index_ready("Other")
+            admitted = False
+            wake.put_nowait(None)
+            assert await asyncio.wait_for(sleeps.get(), 2) > first > 0
+            assert len(attempts) == 2
+            if release:
+                assert await memory_server.post_turn.cancel_character_post_turn_tasks(name) == 1
+                assert task.cancelled()
+                [work] = memory_server.outbox_infra._volatile_cache_repairs.values()
+                assert work.task is None
+                assert work.payload["uid"] == attempts[0]
+                admitted = True
+                assert not await memory_server.outbox_infra._cache_index_ready(name)
+                monkeypatch.setattr(routes, "_published_locale_identities", {})
+                routes._replace_locale_identity(name)
+            else:
+                admitted = True
+                wake.put_nowait(None)
+                await asyncio.wait_for(task, 2)
+                assert len(attempts) == 3 and len(set(attempts)) == 1
+            assert not any(key[0] == name for key in memory_server.outbox_infra._volatile_cache_repairs)
+            assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+            memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        finally:
+            await memory_server.post_turn.cancel_character_post_turn_tasks(name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["drain", "dispose", "rollback", "reload_failed", "replacement", "new_generation"])
+async def test_volatile_index_work_follows_release_outcome(tmp_path, runtime, monkeypatch, cache_outbox, failure):
+    from app import memory_server
+    from app.memory_server import outbox_infra, post_turn, review, routes
+
+    name = "Neko"
+    token = f"cache-release-{failure}"
+    manager = _make_manager(tmp_path)
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
+    monkeypatch.setattr(cache_outbox, "aappend_pending", AsyncMock(side_effect=OSError("no space")))
+    monkeypatch.setattr(runtime, "_wait_for_character_requests", AsyncMock(return_value=failure != "drain"))
+    dispose = MagicMock(return_value=(0, 0))
+    if failure == "dispose":
+        dispose.side_effect = RuntimeError("dispose failed")
+    monkeypatch.setattr(runtime, "_dispose_character_engines_across_generations", dispose)
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    entered = asyncio.Event()
+    attempts = []
+
+    async def store(uid, *args, **kwargs):
+        attempts.append(uid)
+        if len(attempts) == 1:
+            raise OSError("disk full")
+        if len(attempts) == 2:
+            entered.set()
+            await asyncio.Future()
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        runtime._config_manager.memory_dir = str(tmp_path)
+        runtime._config_manager.aload_characters.return_value = {"猫娘": {name: {}}}
+        runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
+        try:
+            assert (await memory_server.cache_conversation(request, name))["status"] == "pending"
+            await asyncio.wait_for(entered.wait(), 3)
+            [old] = post_turn._character_post_turn_tasks[name]
+            result = await runtime.release_character_resources(
+                name, hold_derived_task_admission=True, derived_task_claim_token=token,
+                derived_task_claim_generation=0,
+            )
+            assert old.cancelled()
+            if failure in ("drain", "dispose"):
+                assert result.status_code == (503 if failure == "drain" else 500)
+            elif failure == "reload_failed":
+                monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
+                assert not await runtime.reload_memory_components(
+                    release_derived_task_claims={name: {token}}, replay_released_outbox=True,
+                )
+            else:
+                assert result["status"] == "success"
+                if failure == "replacement":
+                    routes._replace_locale_identity(name)
+                elif failure == "new_generation":
+                    monkeypatch.setattr(review, "_capture_character_admission_generation", lambda _: 12345)
+                await review.release_character_derived_task_admission_claim(name, token)
+                # Receiving an explicit replay twice must still start a single worker.
+                await runtime.replay_character_outbox(name)
+                await runtime.replay_character_outbox(name)
+            await asyncio.wait_for(asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ()))), 3)
+            assert len(attempts) == (2 if failure in ("replacement", "new_generation") else 3)
+            assert len(set(attempts)) == 1
+            assert await outbox_infra._cache_index_ready(name)
+            assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+            post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        finally:
+            await review.release_character_derived_task_admission_claim(name, token)
+            await post_turn.cancel_character_post_turn_tasks(name)
+
+
+@pytest.mark.asyncio
+async def test_cache_does_not_register_signals_twice_if_spawn_fails(tmp_path, runtime, monkeypatch, cache_outbox):
+    from app import memory_server
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
+    enqueue = memory_server.post_turn._spawn_outbox_post_turn_signals
+    monkeypatch.setattr("memory.directive_extraction.snapshot_directive_context", lambda *_: [])
+    monkeypatch.setattr(memory_server.outbox_infra, "_spawn_outbox_op", MagicMock(side_effect=RuntimeError("busy")))
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        memory_server.post_turn._spawn_outbox_post_turn_signals.side_effect = enqueue
+        assert await memory_server.cache_conversation(request, name) == {"status": "cached", "count": 1}
+        [op] = await cache_outbox.apending_ops(name)
+        assert op["type"] == OP_POST_TURN_SIGNALS
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+        assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("powerful", [True, False])
+async def test_rebuttal_tick_repairs_index_even_when_powerful_memory_is_off(
+    tmp_path, runtime, monkeypatch, cache_outbox, powerful,
+):
+    from datetime import datetime, timedelta
+
+    from app.memory_server import evidence_loops, gates, outbox_infra, post_turn, review
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from memory.outbox import OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
+    from memory.timeindex import TimeIndexedMemory
+
+    name = "Neko"
+    index = TimeIndexedMemory(_make_manager(tmp_path))
+    monkeypatch.setattr(runtime, "time_manager", index)
+    monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
+    monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=powerful))
+    config = SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}))
+    monkeypatch.setattr(runtime, "_config_manager", config)
+    reflections = SimpleNamespace(aget_confirmed_reflections=AsyncMock(return_value=[{"id": "r"}]))
+    monkeypatch.setattr(runtime, "reflection_engine", reflections)
+    check = AsyncMock(return_value=[])
+    monkeypatch.setattr(evidence_loops, "_check_feedback_for_confirmed", check)
+    t1 = datetime.now() - timedelta(minutes=3)
+    t2 = t1 + timedelta(minutes=1)
+    cursor = t1 - timedelta(minutes=1)
+
+    async def advance(_name, _key, value):
+        nonlocal cursor
+        cursor = value
+
+    cursors = SimpleNamespace(aget_cursor=AsyncMock(side_effect=lambda *_: cursor), aset_cursor=advance)
+    monkeypatch.setattr(runtime, "cursor_store", cursors)
+
+    async def tick():
+        clock = MagicMock(wraps=asyncio)
+        clock.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+        monkeypatch.setattr(evidence_loops, "asyncio", clock)
+        with pytest.raises(asyncio.CancelledError):
+            await evidence_loops._periodic_rebuttal_loop()
+        await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
+
+    try:
+        await cache_outbox.aappend_pending(name, OP_REPAIR_CACHE_INDEX, {
+            "uid": "old", "turn_at": t1.timestamp(), "messages": messages_to_dict([HumanMessage("first")]),
+        })
+        await index.astore_conversation_strict("new", [HumanMessage("second")], name, timestamp=t2)
+        with monkeypatch.context() as busy:
+            busy.setattr(index, "ahas_conversation", AsyncMock(side_effect=OSError("busy")))
+            await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+            other_id = await cache_outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {})
+            for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS + 1):
+                await tick()
+            if powerful:
+                assert cursor <= t1
+            else:
+                assert cursor > t2  # Off-mode still deliberately skips the feedback window.
+            check.assert_not_awaited()
+        await tick()  # A periodic probe can repair the index without a restart.
+        [unrelated] = await cache_outbox.apending_ops(name)
+        assert unrelated["op_id"] == other_id
+        assert await index.ahas_conversation("old", name)
+        await tick()
+        if not powerful:
+            reflections.aget_confirmed_reflections.assert_not_awaited()
+            check.assert_not_awaited()
+            return
+        check.assert_awaited_once_with(name, [{"id": "r"}], ["first", "second"])
+        assert cursor > t2
+        await tick()
+        check.assert_awaited_once()
+    finally:
+        index.dispose_engine(name)
+
+
+@pytest.mark.asyncio
+async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime, monkeypatch):
+    from datetime import datetime
+
+    from app.memory_server import gates, outbox_infra, review, signal_extraction as signals
+
+    name = "Neko"
+    state = {"turns_since": 2, "last_check_ts": None}
+    monkeypatch.setattr(signals, "_signal_check_state", {name: state})
+    monkeypatch.setattr(signals, "_signal_check_should_run", lambda *_: True)
+    monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
+    monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(outbox_infra, "_cache_index_ready", AsyncMock(side_effect=[False, True]))
+    config = SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}))
+    monkeypatch.setattr(runtime, "_config_manager", config)
+    read = AsyncMock(return_value=[])
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=read))
+
+    async def tick():
+        clock = MagicMock(wraps=asyncio)
+        clock.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+        monkeypatch.setattr(signals, "asyncio", clock)
+        with pytest.raises(asyncio.CancelledError):
+            await signals._periodic_signal_extraction_loop()
+
+    await tick()
+    read.assert_not_awaited()
+    assert state["turns_since"] == 2
+    anchor = datetime.fromisoformat(state["last_check_ts"])
+    await tick()
+    assert read.await_args.args[1] == anchor
+    assert state["turns_since"] == 0
+
+
+@pytest.mark.asyncio
+async def test_pending_settlement_queues_index_and_signals_if_engine_unavailable(
+    tmp_path, runtime, monkeypatch, cache_outbox,
+):
+    from app import memory_server
+    from memory.outbox import OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
+    from memory.timeindex import TimeIndexedMemory
+    from utils import recent_file
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    index = TimeIndexedMemory(manager)
+    monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
+    monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
+    connect = MagicMock(side_effect=OSError("cannot initialize database"))
+    monkeypatch.setattr("memory.timeindex.create_engine", connect)
+    # Leave both real entries pending, as if the process stopped before delivery.
+    enqueue = memory_server.post_turn._spawn_outbox_post_turn_signals
+    monkeypatch.setattr("memory.directive_extraction.snapshot_directive_context", lambda *_: [])
+    monkeypatch.setattr(memory_server.outbox_infra, "_spawn_outbox_op", lambda _, _id, op: op.close())
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "accepted once"}]),
+        summary_in_background=True,
+    )
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        runtime.time_manager = index
+        memory_server.post_turn._spawn_outbox_post_turn_signals.side_effect = enqueue
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
+            reply = await memory_server.process_conversation(request, name)
+        connect.assert_called_once()
+        assert reply == {"status": "pending", "pending_steps": ["recent", "time_index"]}
+        await manager.update_history([HumanMessage("later")], name, compress=False)
+        assert [m.content for m in _read_recent(manager)[5:]] == ["accepted once", "later"]
+        ops = await cache_outbox.apending_ops(name)
+        assert [op["type"] for op in ops] == [OP_REPAIR_CACHE_INDEX, OP_POST_TURN_SIGNALS]
+        for op in ops:
+            assert [m.content for m in messages_from_dict(op["payload"]["messages"])] == ["accepted once"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "settle_conversation"])
+@pytest.mark.parametrize("disk_fails", [False, True])
+async def test_index_failure_does_not_discard_settlement(
+    tmp_path, runtime, monkeypatch, endpoint, disk_fails, cache_outbox,
+):
+    from datetime import datetime
+
+    from sqlalchemy.exc import OperationalError
+
+    from app import memory_server
+    from app.memory_server import outbox_infra, post_turn
+    from memory.outbox import OP_REPAIR_CACHE_INDEX
+    from utils import recent_file
+
+    name = "测试角色"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 20
+    repair_locks = []
+    append = cache_outbox.aappend_pending
+
+    async def track_append(*args):
+        repair_locks.append(runtime._get_settle_lock(name).locked())
+        return await append(*args)
+
+    monkeypatch.setattr(cache_outbox, "aappend_pending", track_append)
+    if endpoint == "settle_conversation":
+        await manager.update_history([HumanMessage("tail")], name, compress=False)
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "tail"}]),
+        summary_in_background=True, boundary_id="index-failed", language="zh-TW", render_language="ja",
+    )
+    monkeypatch.setattr(memory_server.locale_state, "allocate_character_prompt_locale_order", lambda _: 314)
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        stored = runtime.time_manager.astore_conversation_strict
+        stored.side_effect = OperationalError("INSERT", {}, OSError("database is locked"))
+        runtime.time_manager.ahas_conversation = AsyncMock(side_effect=OSError("index unavailable"))
+        spawn = memory_server.post_turn._spawn_outbox_post_turn_signals
+        at_enqueue = []
+
+        def observe_enqueue(*_args, **_kwargs):
+            at_enqueue.append((stored.await_count, runtime._get_settle_lock(name).locked()))
+
+        spawn.side_effect = observe_enqueue
+        with monkeypatch.context() as fault:
+            if disk_fails:
+                fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
+            reply = await getattr(memory_server, endpoint)(request, name)
+        steps = ["recent", "time_index"] if disk_fails else ["time_index"]
+        assert reply == {"status": "pending", "pending_steps": steps}
+        assert repair_locks == [True]
+        assert at_enqueue == [(1, False)]
+        spawn.assert_awaited_once_with(
+            name, stored.await_args.args[1], language="zh-TW", render_language="ja", locale_admission_order=314,
+        )
+        memory_server.review.maybe_spawn_review.assert_not_awaited()
+        if not disk_fails:
+            assert _read_recent(manager, name)[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "index-failed"
+        await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
+        [op] = await cache_outbox.apending_ops(name)
+        assert op["type"] == OP_REPAIR_CACHE_INDEX
+        uid, messages, character = stored.await_args.args
+        assert op["payload"]["uid"] == uid
+        assert op["payload"]["messages"] == messages_to_dict(messages)
+        assert not await outbox_infra._cache_index_ready(name)
+        await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
+        assert stored.await_count == 1
+        runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
+        stored.side_effect = None
+        await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+        stored.assert_awaited_with(uid, messages, character, timestamp=datetime.fromtimestamp(op["payload"]["turn_at"]))
+        assert await outbox_infra._cache_index_ready(name)
+        assert not await cache_outbox.apending_ops(name)
+        later = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "later"}]))
+        assert await memory_server.cache_conversation(later, name) == {"status": "cached", "count": 1}
+        assert [call.args[1][0].content for call in spawn.await_args_list] == ["tail", "later"]
+        assert [m.content for m in _read_recent(manager, name)][5:] == ["tail", "later"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "settle_conversation"])
+async def test_pending_settlement_indexes_and_enqueues_each_turn_once(tmp_path, runtime, monkeypatch, endpoint):
+    from app import memory_server
+    from utils import recent_file
+
+    name = "测试角色"
+    manager = _make_manager(tmp_path, name)
+    if endpoint == "settle_conversation":
+        await manager.update_history([HumanMessage("saved on retry")], name, compress=False)
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "saved on retry"}]),
+        summary_in_background=True, boundary_id="pending", language="zh-TW", render_language="ja",
+    )
+    monkeypatch.setattr(memory_server.locale_state, "allocate_character_prompt_locale_order", lambda _: 314)
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        stored = runtime.time_manager.astore_conversation
+        spawn = memory_server.post_turn._spawn_outbox_post_turn_signals
+        at_enqueue = []
+
+        def observe_enqueue(*_args, **_kwargs):
+            at_enqueue.append((stored.await_count, runtime._get_settle_lock(name).locked()))
+
+        spawn.side_effect = observe_enqueue
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
+            reply = await getattr(memory_server, endpoint)(request, name)
+        assert reply == {"status": "pending", "pending_steps": ["recent"]}
+        stored.assert_awaited_once()
+        assert stored.await_args.args[1][0].content == "saved on retry"
+        spawn.assert_awaited_once_with(
+            name, stored.await_args.args[1], language="zh-TW", render_language="ja", locale_admission_order=314,
+        )
+        memory_server.review.maybe_spawn_review.assert_not_awaited()
+
+        later = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "later"}]))
+        assert await memory_server.cache_conversation(later, name) == {"status": "cached", "count": 1}
+        assert [m.content for m in _read_recent(manager, name)][5:] == ["saved on retry", "later"]
+        assert at_enqueue == [(1, False), (2, False)]
+        assert [m.content for m in spawn.await_args.args[1]] == ["later"]
+        assert [m.content for m in stored.await_args.args[1]] == ["later"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "settle_conversation"])
+@pytest.mark.parametrize("error", ["RecentFileDeletedError", "RecentFileLockTimeout"])
+async def test_rejected_settlement_skips_index_and_outbox(runtime, endpoint, error):
+    from app import memory_server
+    from utils import recent_file
+
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "rejected"}]), summary_in_background=True,
+    )
+    rejected = AsyncMock(side_effect=getattr(recent_file, error)("not admitted"))
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, rejected):
+            stack.enter_context(p)
+        reply = await getattr(memory_server, endpoint)(request, "测试角色")
+        assert reply == {"status": "error", "message": "not admitted"}
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        memory_server.review.maybe_spawn_review.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readable", [True, False])
+async def test_empty_settle_cannot_claim_pending_without_a_batch(tmp_path, runtime, monkeypatch, readable):
+    from app import memory_server
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    manager.compress_threshold = 20
+    await manager.update_history([HumanMessage("cached")], "Neko", compress=False)
+    request = memory_server.HistoryRequest(input_history="[]", summary_in_background=True)
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        write = MagicMock(side_effect=OSError("disk busy"))
+        monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", write)
+        if not readable:
+            monkeypatch.setattr(recent_file, "read_recent_text_unlocked", MagicMock(side_effect=OSError("busy")))
+        result = await memory_server.settle_conversation(request, "Neko")
+        assert result["status"] == ("settled" if readable else "error")
+        write.assert_not_called()
+        assert _read_recent(manager)[-1].content == "cached"
+        pending = recent_file.get_recent_pending(tmp_path / "recent.json")
+        assert not pending and not pending.replaces_boundary
+        assert memory_server.review.maybe_spawn_review.await_count == int(readable)
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read_recent_text_unlocked", "write_recent_payload_unlocked"])
+@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "cache_conversation"])
+async def test_pending_overflow_rejects_the_whole_batch_and_keeps_prior_turns(
+    tmp_path, runtime, monkeypatch, endpoint, failure,
+):
+    from app import memory_server
+    from memory.recent import RECENT_PENDING_MAX_ITEMS
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    path = tmp_path / "recent.json"
+    original = path.read_bytes()
+    turns = [{"role": "user", "content": f"turn {i}"} for i in range(RECENT_PENDING_MAX_ITEMS + 2)]
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps(turns), summary_in_background=True, boundary_id="rejected",
+    )
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, failure, MagicMock(side_effect=OSError("busy")))
+            await manager.update_history([HumanMessage("retained")], "Neko", compress=False, boundary_id="prior")
+            reply = await getattr(memory_server, endpoint)(request, "Neko")
+        assert reply["status"] == "error"
+        assert reply["error_code"] == "recent_pending_full"
+        assert path.read_bytes() == original
+        pending = recent_file.get_recent_pending(path)
+        assert [m.content for m in pending] == ["retained"]
+        assert pending[0].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "prior"
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        # Only the in-memory fallback is capped. A normal retry can write the entire batch.
+        monkeypatch.setattr(memory_server.review, "_on_compress_done", AsyncMock())
+        retry = await getattr(memory_server, endpoint)(request, "Neko")
+        assert retry["status"] == ("cached" if endpoint == "cache_conversation" else "processed")
+        runtime.time_manager.astore_conversation.assert_awaited_once()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        assert not recent_file.get_recent_pending(path)
+        assert [m.content for m in _read_recent(manager)[5:]] == ["retained", *(t["content"] for t in turns)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read_recent_text_unlocked", "write_recent_payload_unlocked"])
+@pytest.mark.parametrize("delta", [True, False])
+async def test_failed_settlement_replays_boundary_before_later_cache_writes(tmp_path, monkeypatch, delta, failure):
+    from app.memory_server.routes import _recent_history_until
+    from tests.unit.test_recent_file_lock import _make_manager as reopen
+    from utils import recent_file
+
+    name = "Neko"
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    manager = _make_manager(tmp_path, name)
+    await manager.update_history([], name, compress=False, boundary_id="old")
+    tail = [HumanMessage("last settled")] if delta else []
+    expected = [*_read_recent(manager, name), *tail]
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, failure, MagicMock(side_effect=OSError("disk busy")))
+        with pytest.raises(OSError, match="Recent history could not be persisted"):
+            await manager.update_history(tail, name, defer_summary=True, boundary_id="new")
+        await manager.update_history([HumanMessage("cached once")], name, compress=False)
+    fresh, _, _ = reopen(tmp_path, name)
+    visible = await fresh.aget_recent_history(name)
+    await fresh.update_history([AIMessage("cached twice")], name, compress=False)
+    saved = _read_recent(fresh, name)
+    assert [m.content for m in saved] == [m.content for m in expected] + ["cached once", "cached twice"]
+    for history in (saved, visible):
+        assert [m.metadata[key] for m in history if key in m.metadata] == ["new"]
+        assert [m.content for m in _recent_history_until(history, "new", name)] == [m.content for m in expected]
+    if tail:
+        assert key not in tail[0].metadata
+
+
+@pytest.mark.asyncio
+async def test_pending_disk_boundary_survives_sync_assigning_message_ids(tmp_path, monkeypatch):
+    from memory.recent_sync import RecentMemoryAdapter
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk busy")))
+        with pytest.raises(OSError):
+            await manager.update_history([], "Neko", defer_summary=True, boundary_id="sync")
+        await manager.update_history([HumanMessage("cached once")], "Neko", compress=False)
+    path = tmp_path / "recent.json"
+    pending = recent_file.get_recent_pending(path)
+    assert pending.disk_boundary_id == "sync"
+    assert [m.content for m in pending] == ["cached once"]
+    adapter = RecentMemoryAdapter(manager._config_manager)
+    monkeypatch.setattr(adapter, "path", lambda _: path)
+    monkeypatch.setattr("memory.recent_sync.assert_cloudsave_writable", lambda *a, **kw: None)
+    adapter.read("Neko")
+    synced = _read_recent(manager)
+    assert [m.content for m in synced[5:]] == ["cached once"]
+    assert synced[4].metadata.get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY) == "sync"
+    remaining = recent_file.get_recent_pending(path)
+    assert not remaining and remaining.disk_boundary_id is None
+    await manager.update_history([HumanMessage("cached twice")], "Neko", compress=False)
+    saved = _read_recent(manager)
+    assert [m.content for m in saved[5:]] == ["cached once", "cached twice"]
+    assert saved[4].metadata.get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY) == "sync"
+
+
+@pytest.mark.asyncio
+async def test_deferred_summary_requires_a_persisted_snapshot(tmp_path, monkeypatch):
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    done = AsyncMock()
+
+    def disk_failure(*_args):
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", disk_failure)
+    with pytest.raises(OSError, match="Recent history could not be persisted"):
+        await manager.update_history(
+            [HumanMessage("saved on retry")], "Neko", defer_summary=True, on_compress_done=done,
+        )
+    done.assert_not_awaited()
+    assert "saved on retry" not in [m.content for m in _read_recent(manager)]
+
+
+@pytest.mark.asyncio
+async def test_recent_boundary_replaces_prior_marker_and_preserves_non_dialogue(tmp_path):
+    from app.memory_server.routes import _recent_history_until
+    from memory.message_sources import GAME_ARCHIVE_TAIL_SOURCE, THEATER_MEMORY_SOURCE
+    from utils.recent_file import RECENT_IDEMPOTENCY_META_KEY, RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    manager = _make_manager(tmp_path)
+    boundary_key = RECENT_SUMMARY_BOUNDARY_META_KEY
+    await manager.update_history([], "Neko", compress=False, boundary_id="old")
+    await manager.update_history([
+        HumanMessage("boundary turn", metadata={boundary_key: "forged"}),
+        AIMessage("theater note", metadata={"source": THEATER_MEMORY_SOURCE}),
+    ], "Neko", compress=False, boundary_id="current")
+    await manager.update_history([
+        AIMessage("next turn", metadata={boundary_key: "current"}),
+        AIMessage("game note", metadata={"source": GAME_ARCHIVE_TAIL_SOURCE}),
+    ], "Neko", compress=False)
+    diary = AIMessage("visit note", metadata={RECENT_IDEMPOTENCY_META_KEY: "visit-debrief:" + "a" * 22})
+    await manager.append_keyed([diary], "Neko", diary.metadata[RECENT_IDEMPOTENCY_META_KEY])
+
+    history = _read_recent(manager)
+    assert [m.content for m in history if boundary_key in m.metadata] == ["boundary turn"]
+    result = _recent_history_until(history, "current", "Neko")
+    assert [m.content for m in result[-4:]] == ["boundary turn", "theater note", "game note", "visit note"]
+    assert _recent_history_until(history, "old", "Neko") == history
+
+
+@pytest.mark.asyncio
+async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, monkeypatch):
+    from app.memory_server import review, routes
+
+    release = asyncio.Event()
+
+    async def summary():
+        await release.wait()
+        async with runtime._get_settle_lock("Neko"):
+            pass
+
+    task = asyncio.create_task(summary())
+    monkeypatch.setattr(review, "compress_backup_tasks", {"Neko": task})
+    read = AsyncMock(return_value="context")
+    monkeypatch.setattr(routes, "_new_dialog", read)
+    waiting = asyncio.create_task(routes.new_dialog("Neko", wait_summary=True, until="renew-1"))
+    try:
+        await asyncio.sleep(0)
+        read.assert_not_awaited()
+        assert await routes.new_dialog("Neko", preempt_summary=True, wait_summary=True) == "context"
+        read.reset_mock()
+
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert not task.done()
+
+        release.set()
+        assert await asyncio.wait_for(
+            routes.new_dialog("Neko", wait_summary=True, until="renew-1"), 1,
+        ) == "context"
+        assert task.done()
+        read.assert_awaited_once_with("Neko", None, None, until="renew-1")
+    finally:
+        release.set()
+        await asyncio.gather(waiting, task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

@@ -1106,7 +1106,8 @@ def rename_character_memory_storage(
 
         target_pending = get_recent_pending_unlocked(target_recent)
         if old_name != new_name:
-            target_pending = [
+            # Keep the batch's disk-only settlement even when there are no messages.
+            target_pending[:] = [
                 _rewrite_pending_message_character_name(message, old_name, new_name)
                 for message in target_pending
             ]
@@ -1123,6 +1124,9 @@ def rename_character_memory_storage(
                 _rewrite_pending_message_character_name(message, old_name, new_name)
                 for message in source_pending
             )
+            # A later message marker also supersedes an earlier disk-only boundary.
+            if source_pending.replaces_boundary:
+                target_pending.disk_boundary_id = source_pending.disk_boundary_id
         set_recent_pending_unlocked(target_recent, target_pending)
         redirect_recent_paths(pending_sources, target_recent)
 

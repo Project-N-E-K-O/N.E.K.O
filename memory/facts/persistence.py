@@ -95,14 +95,17 @@ class PersistenceMixin:
         )
         facts.extend(fresh)
 
-    def _cold_identities(self, name: str) -> set:
+    def _cold_identities(self, name: str, *, read_directory: str | None = None) -> set:
+        # A publication read has already validated the directory. Looking up
+        # the archive path again could recreate it after a concurrent rename.
+        stubs = cold_store.status(read_directory) if read_directory is not None else self._cold_fact_stubs(name)
         return {
             identity for identity in (
-                _fact_scoped_identity(row) for row in self._cold_fact_stubs(name)
+                _fact_scoped_identity(row) for row in stubs
             ) if identity is not None
         }
 
-    def _without_cold_copies(self, name: str, rows: list) -> list:
+    def _without_cold_copies(self, name: str, rows: list, *, read_directory: str | None = None) -> list:
         """Drop rows also held in cold storage: a cold copy wins over any other.
 
         Such a pair is left by an interrupted demotion, or by a cloud save
@@ -111,7 +114,7 @@ class PersistenceMixin:
         nothing; its readers fail on their own.
         """
         try:
-            cold = self._cold_identities(name)
+            cold = self._cold_identities(name, read_directory=read_directory)
         except cold_store.ColdStoreUnreadable as exc:
             _facts_facade.logger.warning(f"[FactStore] {name}: 冷存读取失败，暂不按冷存过滤: {exc}")
             return rows
@@ -126,10 +129,22 @@ class PersistenceMixin:
 
     async def aload_facts(self, name: str) -> list[dict]:
         from memory.long_term_sync import require_consistent_views
+        from memory.render_writes import guarding_render_writes, render_write
+        from utils.asyncio_retirement import await_retirement
+
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         if name in self._facts:
             return self._facts[name]
-        return await _facts_facade.asyncio.to_thread(self.load_facts, name)
+        if not guarding_render_writes():
+            return await _facts_facade.asyncio.to_thread(self.load_facts, name)
+        with render_write(name) as admitted:
+            if not admitted:
+                return await _facts_facade.asyncio.to_thread(self._peek_active_facts, name)
+            return await await_retirement(_facts_facade.asyncio.to_thread(self.load_facts, name))
+
+    def _peek_active_facts(self, name: str) -> list[dict]:
+        with self._get_lock(name):
+            return self._load_facts_locked(name, read_only=True)
 
     def load_facts_full(self, name: str, *, include_cold_stubs: bool = False) -> list[dict]:
         """Full fact pool: active + archived (Phase C-2), cold storage excluded.

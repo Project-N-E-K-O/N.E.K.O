@@ -597,7 +597,10 @@ async def ambient_voice_clip(request: Request):
 
     from main_logic import ambient_context, ambient_voice
     from main_routers.shared_state import get_session_manager
+    from utils.character_memory import character_config_mutation_lock
+    from utils.config_manager.read_cache import core_config_generation
 
+    character_generation = character_config_mutation_lock.generation
     result = await _ambient_request(request)
     if isinstance(result, Response):
         return result
@@ -610,9 +613,25 @@ async def ambient_voice_clip(request: Request):
         or group not in ambient_voice.phrases(language).get(scene, {})
     ):
         return Response(status_code=422)
-    if (await config.aget_core_config()).get("DISABLE_TTS"):
+
+    async def muted_or_detached():
+        config_generation = core_config_generation()
+        if (await config.aget_core_config()).get("DISABLE_TTS"):
+            return True
+        # Either read can race a save. A fast switch also keeps the old manager
+        # alive. Discard a stale clip without holding a lock across either await.
+        current = await asyncio.to_thread(config.load_characters)
+        return (
+            current.get("当前猫娘") != name
+            or manager is not get_session_manager().get(name)
+            or character_config_mutation_lock.locked()
+            or character_generation != character_config_mutation_lock.generation
+            or config_generation != core_config_generation()
+        )
+
+    if await muted_or_detached():
         return Response(status_code=204)
-    folder = Path(config.app_docs_dir) / "cache" / "ambient_voice"
+    folder = Path(config.app_docs_dir) / "ambient_voice_cache"
     try:
         if group == "prepare":
             return {"ready": await ambient_voice.prepare(manager, folder, language)}
@@ -620,9 +639,7 @@ async def ambient_voice_clip(request: Request):
     except Exception:
         # Optional reactions must stay silent when the provider/cache is unavailable.
         return Response(status_code=503)
-    if (not clip or (await config.aget_core_config()).get("DISABLE_TTS")
-            or (await asyncio.to_thread(config.load_characters)).get("当前猫娘") != name
-            or manager is not get_session_manager().get(name)):
+    if not clip or await muted_or_detached():
         return Response(status_code=204)
     audio, line = clip
     receipt = ambient_context.issue_receipt(manager, language, scene, group, line)

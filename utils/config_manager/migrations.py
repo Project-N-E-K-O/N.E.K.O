@@ -211,7 +211,7 @@ def _copy_with_heartbeat(beat):
 
 
 def _force_rmtree(path):
-    """Remove a tree even when Windows made part of it read-only.
+    """Remove a staging tree even when a packaged seed was read-only.
 
     ``copy2`` preserves a seed's mode, so a staged tree can hold
     read-only files -- and Windows refuses to unlink those, which
@@ -226,6 +226,20 @@ def _force_rmtree(path):
     """
     def _clear_read_only(_func, target, _exc):
         try:
+            if os.name == "posix":
+                # Removing an entry needs access to its parent. Never chmod
+                # the leaf (it may be a link) or the staging root's parent.
+                if _func not in (os.unlink, os.remove, os.rmdir):
+                    return
+                root = os.path.abspath(path)
+                parent = os.path.dirname(os.path.abspath(target))
+                if os.path.commonpath((root, parent)) != root:
+                    return
+                mode = os.lstat(parent).st_mode
+                if stat.S_ISDIR(mode):
+                    os.chmod(parent, stat.S_IMODE(mode) | stat.S_IRWXU, follow_symlinks=False)
+                    _func(target)
+                return
             # ADD the write bit; do not replace the mode with it. Setting
             # S_IWRITE alone is 0o200, which on POSIX takes read and execute
             # off a directory and leaves it untraversable -- so the retry
@@ -241,7 +255,7 @@ def _force_rmtree(path):
                 # Traversal, which is what an unwritable parent was blocking.
                 os.chmod(target, os.stat(target).st_mode | stat.S_IEXEC)
             _func(target)
-        except OSError:
+        except (OSError, NotImplementedError):
             # The caller checks whether the tree actually went; a
             # cleanup that raises would replace the real failure.
             pass

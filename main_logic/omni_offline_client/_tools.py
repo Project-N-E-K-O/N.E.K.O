@@ -541,6 +541,14 @@ class _ToolingMixin(_TurnContextMixin):
             return "model"
         return "request"
 
+    def _resident_permissions_for_request(self, messages):
+        """Snapshot checks for the actual payload before another reader can prune entries."""
+        entries = getattr(self, "_resident_turn_context", None)
+        if not entries:
+            return ()
+        sent = {id(message) for message in messages}
+        return tuple(entry.valid for entry in entries if entry.valid is not None and id(entry.message) in sent)
+
     async def _astream_declining_tools(
         self,
         build_messages,
@@ -582,13 +590,17 @@ class _ToolingMixin(_TurnContextMixin):
             make_cache_retry_guard() if make_cache_retry_guard is not None else before_cache_retry
         )
         messages = build_messages()
+        permissions = self._resident_permissions_for_request(messages)
         received_any = False
         cache_retry_vetoed = False
         cache_retry = {}
-        if active_cache_retry is not None:
+        if active_cache_retry is not None or permissions:
             async def guarded_cache_retry():
                 nonlocal cache_retry_vetoed
-                if await active_cache_retry():
+                # Recheck the captured permissions *after* any asynchronous
+                # screen validation. Both must still cover this exact payload.
+                screen_valid = active_cache_retry is None or await active_cache_retry()
+                if screen_valid and all(valid() for valid in permissions):
                     return True
                 cache_retry_vetoed = True
                 return False
@@ -607,8 +619,8 @@ class _ToolingMixin(_TurnContextMixin):
                 # so the rebuilt request still guards any remaining live screen
                 # captures (and gets None when none remain).
                 logger.info(
-                    "OmniOfflineClient: screen evidence was released while a "
-                    "request was pending; resending it without the screen captures"
+                    "OmniOfflineClient: request context revoked during cache fallback; "
+                    "rebuilding with current permissions"
                 )
                 retry_overrides = overrides
                 if rounds_spent is not None and rounds_spent():

@@ -110,6 +110,19 @@ def test_atomic_write_json_forwards_dumps_options(tmp_path):
     assert target.read_text(encoding="utf-8") == '{"a": 2, "b": 1}'
 
 
+def test_atomic_write_json_limit_counts_exact_encoded_bytes(tmp_path):
+    target = tmp_path / "state.json"
+    payload = {"name": "妮可"}
+    atomic_write_json(target, payload)
+    original = target.read_bytes()
+    target.unlink()
+    atomic_write_json(target, payload, max_bytes=len(original))
+    assert target.read_bytes() == original
+    with pytest.raises(OSError):
+        atomic_write_json(target, {"name": "另一"}, max_bytes=len(original) - 1)
+    assert target.read_bytes() == original
+
+
 def test_atomic_write_text_honours_encoding(tmp_path):
     target = tmp_path / "state.txt"
 

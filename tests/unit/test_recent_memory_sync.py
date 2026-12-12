@@ -114,8 +114,10 @@ def test_recent_projection_keeps_iso_original_time_usable_for_fact_extraction(de
 
 @pytest.mark.parametrize('reply', ['REPLY_02', 'corrected reply'])
 def test_review_retained_text_keeps_sync_identity_and_send_time(tmp_path, monkeypatch, reply):
+    from dataclasses import replace
     from tests.unit.test_recent_file_lock import _make_manager, _write_disk
     from utils.llm_client import HumanMessage, AIMessage
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
     monkeypatch.setattr('memory.recent.assert_cloudsave_writable', lambda *args, **kwargs: None)
     monkeypatch.setattr('memory.recent_sync.assert_cloudsave_writable', lambda *args, **kwargs: None)
     path = tmp_path / 'Role' / 'recent.json'
@@ -124,12 +126,18 @@ def test_review_retained_text_keeps_sync_identity_and_send_time(tmp_path, monkey
     adapter = RecentMemoryAdapter(SimpleNamespace(memory_dir=tmp_path, project_memory_dir=tmp_path))
     original = [HumanMessage('ORDER_02', metadata={'recent_memory_id': 'a' * 32, 'recent_memory_time': '2000'}),
                 AIMessage('REPLY_02', metadata={'recent_memory_id': 'b' * 32, 'recent_memory_time': '2001'})]
-    _write_disk(str(path), original)
+    # Settlement stamped the current row after the review took its snapshot.
+    stamped = replace(original[1], metadata={
+        **original[1].metadata, RECENT_SUMMARY_BOUNDARY_META_KEY: 'renew-1',
+    })
+    _write_disk(str(path), [original[0], stamped])
     manager._commit_review_locked(str(path), name, original, [HumanMessage('ORDER_02'), AIMessage(reply)])
     assert adapter.read(name)['entries'] == [
         {'id': 'a' * 32, 'role': 'user', 'text': 'ORDER_02', 'originalTime': '2000'},
         {'id': 'b' * 32, 'role': 'assistant', 'text': reply, 'originalTime': '2001'},
     ]
+    persisted = json.loads(path.read_text())
+    assert persisted[-1]['data']['metadata'][RECENT_SUMMARY_BOUNDARY_META_KEY] == 'renew-1'
 
 
 def test_review_still_removes_empty_image_message(tmp_path, monkeypatch):
@@ -603,6 +611,56 @@ def test_review_prompt_requires_source_indices_in_each_locale(locale):
     prompt = get_history_review_prompt(locale) % ('Master', 'Neko', 'history', 'Master', 'Neko')
     assert '[source_index=N]' in prompt
     assert '"source_index": 0' in prompt
+
+
+@pytest.mark.asyncio
+async def test_hot_swap_keeps_synced_dialogue_but_not_equal_live_cache_rows(devices, tmp_path, monkeypatch):
+    from app.memory_server.routes import _recent_history_until
+    from tests.unit.test_recent_file_lock import _make_manager
+    from utils.llm_client import AIMessage, HumanMessage
+    from utils.recent_file import RECENT_SYNC_ARRIVAL_META_KEY
+
+    monkeypatch.setattr('memory.recent.assert_cloudsave_writable', lambda *args, **kwargs: None)
+    desktop, path, _, _ = devices('desktop', [])
+    phone, _, _, _ = devices('phone', [
+        row('human', 'same question', recent_memory_id='b' * 32),
+        row('ai', 'same reply', recent_memory_id='c' * 32),
+    ])
+    manager, name, _ = _make_manager(tmp_path, lanlan_name='Role', path=str(path))
+    await manager.update_history([AIMessage('settled')], name, compress=False, boundary_id='renew-1')
+    # The desktop's user line will acquire an ID when sync first reads it.
+    await manager.update_history([
+        HumanMessage('same question'),
+        AIMessage('same reply', metadata={'memory_message_id': 'd' * 32, RECENT_SYNC_ARRIVAL_META_KEY: True}),
+    ], name, compress=False)
+    server = Server()
+    await desktop.sync(DOMAIN, name, server.request, commit)
+    await phone.sync(DOMAIN, name, server.request, commit)
+    assert (await desktop.sync(DOMAIN, name, server.request, commit))['changed']
+
+    async def check_prompt():
+        history = await manager.aget_recent_history(name)
+        assert [m.metadata['recent_memory_id'] for m in history] == [r['id'] for r in server.rows]
+        visible = _recent_history_until(history, 'renew-1', name)
+        assert [m.metadata['recent_memory_id'] for m in visible] == [server.rows[0]['id'], 'b' * 32, 'c' * 32]
+        return history
+
+    await check_prompt()
+    # A later edit to the same ID and an unchanged pull must keep its origin.
+    server.rows[-1]['text'] = 'edited reply'
+    assert (await desktop.sync(DOMAIN, name, server.request, commit))['changed']
+    assert not (await desktop.sync(DOMAIN, name, server.request, commit))['changed']
+    history = await check_prompt()
+    assert history[-1].content == 'edited reply'
+    # Review retains the proven origin only. Neither a cache write nor a
+    # review replacement can claim another device supplied the local pair.
+    replacements = [type(m)(m.content) for m in history]
+    replacements[1].metadata = {RECENT_SYNC_ARRIVAL_META_KEY: True}
+    status, _, _ = manager._commit_review_locked(
+        str(path), name, history, replacements, source_indexes=list(range(len(history))),
+    )
+    assert status == 'patched'
+    await check_prompt()
 
 
 @pytest.mark.asyncio

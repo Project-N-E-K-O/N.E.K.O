@@ -66,11 +66,19 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-12-memory-write-pending",
+        "2026-12-12-nodecode-quick-panel-merge",
+        "2026-12-12-chat-inspiration-memory-merge",
+        "2026-12-12-chat-drawer-inspiration-name",
+        "2026-12-12-ambient-memory-merge",
         "2026-12-12-nodecode-assist-provider-merge",
         "2026-12-12-quick-panel-power-inspiration-merge",
         "2026-12-10-nodecode-assist-provider",
         "2026-12-12-ambient-reactions-chat-merge",
+        "2026-12-12-chat-drawer-memory-merge",
         "2026-12-12-ambient-reactions",
+        "2026-12-12-storage-accept-paused-target",
+        "2026-12-12-background-memory-write-error",
         "2026-12-11-chat-drawer-short-names",
         "2026-12-11-nekopower-low-disk-merge",
         "2026-12-11-console-settings-memory-merge",
@@ -871,7 +879,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "04e7e614e8b3a908b01beab6df42bbc7a32f239828c0ea0517c6e339ef160fc9"
+LOCALE_KEY_SIGNATURE = "d5c1d78f4b2c3f305147852a07429782815ce7cd8d416de0f9d9267dda4dbb57"
 
 
 _BUMP_INSTRUCTIONS = (

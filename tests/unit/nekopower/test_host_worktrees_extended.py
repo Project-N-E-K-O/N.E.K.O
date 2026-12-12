@@ -146,12 +146,10 @@ def _make_repo_with_remote(
         pytest.skip("git is missing or older than WORKTREE_GIT_MIN_VERSION")
     _git(bare, "init", "-q", "--bare", "-b", default_branch)
     local = _make_repo(tmp_path / "local", default_branch=default_branch)
-    _git(local, "remote", "add", "origin", str(bare))
+    _git(local, "remote", "add", "-m", default_branch, "origin", str(bare))
     _git(local, "push", "-q", "-u", "origin", default_branch)
-    _git(local, "remote", "set-head", "origin", "-a")
     other = tmp_path / "other"
-    _git(tmp_path, "clone", "-q", str(bare), str(other))
-    _git(other, "config", "core.autocrlf", "false")
+    _git(tmp_path, "clone", "-q", "-c", "core.autocrlf=false", str(bare), str(other))
     return local, bare, other
 
 
@@ -869,19 +867,7 @@ async def test_one_off_pr_followup_inherits_context_taint_before_opening(
         await host.shutdown()
 
 
-@pytest.mark.parametrize(
-    ("final_pr_state", "repair"),
-    [
-        ("merged", ""), ("closed", ""), ("stopped", ""), ("merged", "update"),
-        ("closed", "stop_queued"), ("closed", "fail_queued"), ("merged", "recover_delivered"),
-        ("merged", "review_feedback"),
-        ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
-        ("merged", "one_off_intent"), ("merged", "one_off_skip"), ("merged", "one_off_denied"),
-        ("merged", "one_off_ask"), ("merged", "one_off_clean"), ("merged", "one_off_resume"),
-        ("merged", "auto_ci"), ("merged", "auto_review"),
-    ],
-)
-async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
+async def _exercise_project_pr_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str, repair: str,
 ) -> None:
     auto_repair = repair in ("auto_ci", "auto_review")

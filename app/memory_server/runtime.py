@@ -32,7 +32,7 @@ the same reason.
 """
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 
@@ -205,6 +205,10 @@ def _end_character_request(
     context_token: Token[frozenset[str]],
 ) -> None:
     _admitted_character_context.reset(context_token)
+    _finish_character_request(lanlan_name)
+
+
+def _finish_character_request(lanlan_name: str) -> None:
     remaining = _active_character_requests.get(lanlan_name, 0) - 1
     if remaining > 0:
         _active_character_requests[lanlan_name] = remaining
@@ -213,6 +217,21 @@ def _end_character_request(
     event = _active_character_request_events.pop(lanlan_name, None)
     if event is not None:
         event.set()
+
+
+@contextmanager
+def _optional_character_write(name: str):
+    """Count a read's optional JSON work without admitting new engine access."""
+    from . import review
+
+    if not review.is_character_periodic_write_admitted(name):
+        yield False
+        return
+    _active_character_requests[name] = _active_character_requests.get(name, 0) + 1
+    try:
+        yield True
+    finally:
+        _finish_character_request(name)
 
 
 async def _acquire_within_deadline(lock: asyncio.Lock, deadline: float) -> bool:
@@ -292,7 +311,7 @@ async def storage_limited_mode_guard(request: Request, call_next):
     if request.url.path in _STORAGE_LIMITED_MODE_ALLOWED_PATHS:
         return await call_next(request)
 
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason or _memory_storage_blocked_after_init:
         blocking_reason = blocking_reason or "storage_startup_blocked_after_init"
         logger.info(
@@ -562,6 +581,10 @@ async def reload_memory_components(
     }
     async with _reload_lock:
         logger.info("[MemoryServer] 开始重新加载记忆组件配置...")
+        if requested_resume_names:
+            from . import routes
+            for name in requested_resume_names:
+                routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
             locale_state.invalidate_prompt_locale_caches()
@@ -738,6 +761,7 @@ async def release_character_resources(
     hold_derived_task_admission: bool = False,
     derived_task_claim_token: str | None = None,
     derived_task_claim_generation: int | None = None,
+    flush_recent_pending: bool = False,
 ):
     """Proactively release the corresponding SQLite handles before a character rename/delete."""
     try:
@@ -761,6 +785,12 @@ async def release_character_resources(
                 "character_name": lanlan_name,
                 "message": "derived task claim token and generation are required",
             },
+            status_code=400,
+        )
+
+    if flush_recent_pending and not hold_derived_task_admission:
+        return JSONResponse(
+            {"status": "error", "message": "pending flush requires a publication hold"},
             status_code=400,
         )
 
@@ -843,6 +873,28 @@ async def release_character_resources(
         if not await _acquire_within_deadline(_reload_lock, deadline):
             return await _fail_release("timed out acquiring the reload lock", 503)
         try:
+            # Only a rename needs the process-local recent batch on disk. Main takes its
+            # snapshot after this response and cannot see Memory Server's pending registry.
+            if flush_recent_pending and review.is_character_derived_task_claim_active(
+                lanlan_name, derived_task_claim_token,
+            ):
+                if recent_history_manager is None or asyncio.get_running_loop().time() >= deadline:
+                    return await _fail_release("cannot flush pending recent history", 503)
+                try:
+                    await recent_history_manager.flush_pending_for_rename(
+                        lanlan_name, deadline=deadline,
+                    )
+                except asyncio.CancelledError:
+                    await _fail_release("cancelled flushing pending recent history", 503)
+                    raise
+                except TimeoutError:
+                    return await _fail_release("timed out flushing pending recent history", 503)
+                except Exception as exc:
+                    return await _fail_release(
+                        f"failed to persist pending recent history ({type(exc).__name__})", 503,
+                    )
+                if asyncio.get_running_loop().time() >= deadline:
+                    return await _fail_release("timed out flushing pending recent history", 503)
             # Drain/lock waits may exceed caller timeout, after main-process compensation releases
             # this claim and reopens admission; do not secretly dispose afterward.
             if not review.is_character_derived_task_claim_active(
@@ -879,6 +931,7 @@ async def release_character_resources(
                     "character_name": lanlan_name,
                     "cancelled_derived_tasks": cancelled_tasks,
                     "derived_task_claim_token": derived_task_claim_token,
+                    **({"recent_pending_flushed": True} if flush_recent_pending else {}),
                 }
             except Exception as exc:
                 return await _fail_release(str(exc), 500)
@@ -1088,6 +1141,11 @@ def _spawn_background_task(coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
     finally:
         _admitted_character_context.reset(context_token)
+    return _track_background_task(task)
+
+
+def _track_background_task(task: asyncio.Task) -> asyncio.Task:
+    """Keep detached work alive and report any failure on completion."""
     _BACKGROUND_TASKS.add(task)
 
     def _on_done(t: asyncio.Task):
@@ -1538,7 +1596,7 @@ async def startup_event_handler():
     enable_on_disk_migration()
     # Logged before the storage gate so limited-mode boots carry it too.
     _log_startup_identity()
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason:
         logger.info(
             "[Memory] 检测到存储启动阻断态，先保持 limited-mode，等待网页端放行: %s",
@@ -1552,7 +1610,7 @@ async def startup_event_handler():
 @app.post("/internal/storage/startup/continue")
 async def continue_storage_startup(payload: ContinueStorageStartupRequest | None = None):
     global _memory_storage_blocked_after_init
-    blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+    blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
     if blocking_reason:
         return JSONResponse(
             status_code=409,

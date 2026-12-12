@@ -980,7 +980,10 @@ def connector(monkeypatch):
     """The sync connector loop on a queue, with the memory server and the turn check stood in for."""
     started = []
 
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        summary_in_background=False, boundary_id=None,
+    ):
         return True, "", {}
 
     def start():
@@ -1427,7 +1430,10 @@ async def test_self_settings_tool_marks_acted_on_definitive_write_outcomes_only(
 
 @pytest.mark.asyncio
 async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight_supersession(monkeypatch):
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        summary_in_background=False, boundary_id=None,
+    ):
         return True, "", {}
 
     on_calls: list[str] = []
@@ -1564,7 +1570,10 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent_on", [False, True], ids=["nekopower-off", "nekopower-on"])
 async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(monkeypatch, agent_on):
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        summary_in_background=False, boundary_id=None,
+    ):
         return True, "", {}
 
     on_calls: list[dict] = []
@@ -1670,7 +1679,10 @@ async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(m
 async def test_r2_4_snapshot_settings_write_generation_before_original_output_finish(monkeypatch):
     from main_logic.self_settings import service as ss_service, turn_check as ss_turn_check
 
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        summary_in_background=False, boundary_id=None,
+    ):
         return True, "", {}
 
     on_captured: list[dict] = []
@@ -1811,7 +1823,10 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
 async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_cleanup(monkeypatch):
     import time
 
-    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+    async def memory(
+        endpoint, name, payload, *, timeout_s, language=None, render_language=None,
+        summary_in_background=False, boundary_id=None,
+    ):
         return True, "", {}
 
     started = asyncio.Event()

@@ -199,7 +199,7 @@ class _KnowledgeVectorsMixin:
                 registry = self._registry
                 for pack, record, chunks, options in planned:
                     self._store.replace_pack(pack, pack_sha256=record.pack_sha256,
-                                             disabled_keys=record.disabled_titles, **options)
+                                             disabled_keys=record.disabled_titles, expected_chunks=chunks, **options)
                     self._pending_chunk_reconcile = True
                     registry = registry.with_pack(replace(record, chunks=chunks))
                 _svc.save_registry(self.root, registry)
