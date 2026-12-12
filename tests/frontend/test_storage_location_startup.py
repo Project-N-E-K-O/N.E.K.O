@@ -1,5 +1,6 @@
 import json
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -876,6 +877,40 @@ def test_storage_location_restart_confirmation_enters_maintenance_page_and_recov
         """,
         timeout=15_000,
     )
+
+
+@pytest.mark.frontend
+def test_external_maintenance_does_not_revive_a_pending_completion_poll(mock_page: Page):
+    page = mock_page
+    page.evaluate("""
+        () => {
+            const schedule = window.setTimeout;
+            window.rescheduled = 0;
+            window.setTimeout = (fn, ms, ...args) => {
+                if (ms === 500) window.rescheduled++;
+                return schedule(fn, ms, ...args);
+            };
+            window.fetch = async url => {
+                const status = ready => ({ok: true, json: async () => ({ok: true, ready})});
+                if (url === '/api/system/status') return status(true);
+                // Leave maintenance's own status request pending.
+                if (window.releaseCompletion) return new Promise(() => {});
+                return new Promise(resolve => {
+                    window.releaseCompletion = () => resolve(status(false));
+                });
+            };
+        }
+    """)
+    page.add_script_tag(path=str(Path(__file__).resolve().parents[2] / "static/app/app-storage-location.js"))
+    page.wait_for_function("() => !!window.releaseCompletion")
+    page.evaluate("""
+        () => {
+            window.appStorageLocation.enterExternalMaintenanceMode({target_root: '/new/N.E.K.O'});
+            window.releaseCompletion();
+        }
+    """)
+    page.wait_for_function("() => document.body.classList.contains('storage-location-modal-open')")
+    assert page.evaluate("window.rescheduled") == 0
 
 
 @pytest.mark.frontend

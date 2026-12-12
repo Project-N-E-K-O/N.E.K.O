@@ -49,7 +49,7 @@
         errorTextI18nFallback: '',
         maintenancePollPromise: null,
         completionPollTimer: null,
-        completionPollAttempts: 0,
+        completionPollGeneration: 0,
         completionNotice: null,
         completionNoticeStartupReleased: false,
         completionNoticeDeferredKey: '',
@@ -1482,8 +1482,10 @@
     }
 
     async function checkReadyStateCompletionNotice() {
+        var generation = state.completionPollGeneration;
         try {
             var statusPayload = await fetchStorageLocationStatus();
+            if (generation !== state.completionPollGeneration) return false;
             if (statusPayload && statusPayload.ready === true) {
                 applyCompletionNotice(statusPayload.completion_notice);
                 return !!(
@@ -1499,7 +1501,9 @@
     }
 
     function clearCompletionNoticePolling() {
-        if (state.completionPollTimer) {
+        // A status fetch may outlive its timer and finish during maintenance.
+        state.completionPollGeneration += 1;
+        if (state.completionPollTimer !== null) {
             window.clearTimeout(state.completionPollTimer);
             state.completionPollTimer = null;
         }
@@ -1507,15 +1511,15 @@
 
     function scheduleCompletionNoticePolling() {
         clearCompletionNoticePolling();
-        state.completionPollAttempts = 0;
+        var generation = state.completionPollGeneration;
+        var attempts = 0;
 
         async function tick() {
-            state.completionPollAttempts += 1;
+            if (generation !== state.completionPollGeneration) return;
+            state.completionPollTimer = null;
+            attempts += 1;
             var completed = await checkReadyStateCompletionNotice();
-            if (completed || state.completionPollAttempts >= 10) {
-                clearCompletionNoticePolling();
-                return;
-            }
+            if (generation !== state.completionPollGeneration || completed || attempts >= 10) return;
             state.completionPollTimer = window.setTimeout(tick, 500);
         }
 
