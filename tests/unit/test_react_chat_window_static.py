@@ -3436,3 +3436,18 @@ def test_legacy_full_ball_mark_position_outranks_the_default_mark_position():
     assert default and legacy
     for sel in default + legacy:
         assert sel.endswith('.react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])'), sel
+
+
+def test_compact_drawer_names_the_galgame_toggle_gal_in_every_locale():
+    # The drawer cell of the GalGame toggle is named after "Gal mode" in every language (the hover
+    # hint keeps the full "GalGame Mode"). Where the cell is too narrow for the whole phrase the name
+    # is cut down to "Gal"; it is not replaced by a word for "choices" or "options".
+    locales_dir = Path(__file__).resolve().parents[2] / "static" / "locales"
+    names = {
+        path.stem: json.loads(path.read_text(encoding="utf-8"))["chat"]["toolDrawerChoices"]
+        for path in sorted(locales_dir.glob("*.json"))
+    }
+    assert set(names) == {"en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW"}
+    assert all(name.startswith("Gal") for name in names.values()), names
+    assert names["zh-CN"] == "Gal 模式", names
+    assert names["zh-TW"] == "Gal 模式", names

@@ -1295,6 +1295,8 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   gap: 8px;
   word-break: normal;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .message-bubble-assistant {
@@ -1931,6 +1933,13 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 
 .system-chip .message-block-text {
   white-space: normal;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.system-chip .message-block-markdown {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* 深话题预告气泡：她"有想聊的话题"的前端专属提示，斜体 + 特殊强调色，
@@ -4417,6 +4426,21 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   --compact-radius: var(--nk-r-card);
 }
 
+/* 抽屉开着、文字那一侧只有一行：这一侧的两个角留着一行时的圆角（左边的球、右边的圆钮和它同心，和抽屉收着时一样），
+   抽屉那一侧的两个角是卡片圆角。全是卡片圆角的话圆钮骑在圆角上。
+   文字那一侧不止一行（多行草稿、她的全文展开着）时球和圆钮不在角上，四个角都是卡片圆角，和没开抽屉时一样 */
+.compact-chat-surface-shell[data-compact-tool-layer-open="true"][data-compact-row-single="true"] {
+  --compact-radius-row: calc(var(--compact-row) / 2);
+}
+
+.compact-chat-surface-shell[data-compact-tool-layer-open="true"][data-compact-grow-direction="down"] > .compact-chat-surface-frame {
+  border-radius: var(--compact-radius-row, var(--compact-radius)) var(--compact-radius-row, var(--compact-radius)) var(--compact-radius) var(--compact-radius);
+}
+
+.compact-chat-surface-shell[data-compact-tool-layer-open="true"][data-compact-grow-direction="up"] > .compact-chat-surface-frame {
+  border-radius: var(--compact-radius) var(--compact-radius) var(--compact-radius-row, var(--compact-radius)) var(--compact-radius-row, var(--compact-radius));
+}
+
 /* ---------- 玻璃（晴空 / 夜空）：画出来的，不靠模糊桌面 ---------- */
 .compact-chat-surface-frame {
   position: absolute;
@@ -4622,7 +4646,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: absolute;
   left: 56px;
   right: var(--compact-text-pr, 58px);
-  bottom: var(--compact-down);
+  /* 减掉外框的描边：和球、圆钮、小加号用同一种算法，中线落在同一条线上（不减的话这一行比它们高一个描边） */
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
   height: var(--compact-row);
   padding: 0;
   border: 0;
@@ -4639,7 +4664,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-chat-capsule-button:focus-visible {
   outline: 2px solid var(--nk-primary-ink-base);
   outline-offset: -3px;
-  border-radius: var(--compact-radius);
+  /* 胶囊在文字那一行：跟这一侧外框的圆角走（抽屉开着、只有一行时是一行的圆角） */
+  border-radius: var(--compact-radius-row, var(--compact-radius));
 }
 
 /* ---------- 打字框：钉在锚线上，往上长（最多 5 行，再多在里面滚，上下沿渐隐） ---------- */
@@ -4647,7 +4673,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: var(--compact-down);
+  /* 减掉外框的描边：打的字和球、圆钮、小加号的中线在同一条线上 */
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
   width: 100%;
   height: var(--compact-text-h, var(--compact-row));
   min-height: 0;
@@ -4669,8 +4696,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   overflow-y: auto;
   scrollbar-width: none;
   transition: padding-right var(--nk-t-base) var(--compact-ease), opacity var(--nk-t-base) var(--compact-ease);
-  -webkit-mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + 10px), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
-  mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + 10px), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
+  -webkit-mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + var(--compact-mask-t-fade, 10px)), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
+  mask: linear-gradient(180deg, transparent calc(var(--compact-mask-t, -20px) - 1px), #000 calc(var(--compact-mask-t, -20px) + var(--compact-mask-t-fade, 10px)), #000 calc(100% - var(--compact-mask-b, -20px) - 10px), transparent calc(100% - var(--compact-mask-b, -20px) + 1px));
 }
 
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::-webkit-scrollbar {
@@ -4678,13 +4705,19 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 /* 「回车发送，Shift+回车换行」不再占着这一行（挪到右边圆钮的悬停提示里）；她的话留在底下当底。
-   templates/chat.html 用 !important 给所有输入框的提示文字上了色，这里也得 !important 才压得住 */
+   templates/chat.html 用 !important 给所有输入框的提示文字上了色、缩了字号，这里也得 !important 才压得住。
+   字号行高跟打的字一样（别处给的是 0.85em，算出来不是整数） */
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder {
   color: transparent !important;
+  font-size: 1em !important;
+  line-height: inherit;
 }
 
+/* 字多到在里面滚了：上沿留出历史把手的位置（把手那道短横在上沿下面 6 到 9px），这一截里不显字，
+   往下 5px 渐显。滚到底时第一整行的行框从 16px 起，正好整行露出来，不被描边切，也不和把手叠在一起 */
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-top] {
-  --compact-mask-t: 6px;
+  --compact-mask-t: 13px;
+  --compact-mask-t-fade: 5px;
 }
 
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-bottom] {
@@ -4750,6 +4783,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-chat-speech[data-speech-expanded="true"] {
   pointer-events: auto;
   cursor: text;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-wrap {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .compact-chat-speech[data-speech-position="ticker"] {
@@ -4867,6 +4905,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 
 .compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line {
   opacity: 0;
+  pointer-events: none !important;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line * {
+  pointer-events: none !important;
 }
 
 /* 换成三个点时旧话那层直接藏掉、不淡出：这时整行正从「让开」淡回条里，旧话再慢慢淡出就会在条里叠出一下。
@@ -4887,7 +4930,12 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   gap: 7px;
   padding-left: 2px;
   opacity: 0;
+  pointer-events: none !important;
   transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-speech-dots * {
+  pointer-events: none !important;
 }
 
 .compact-chat-speech[data-speech-content="dots"] .compact-chat-speech-dots {
@@ -5038,10 +5086,12 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   mask: var(--nk-paw-mask) center / contain no-repeat;
 }
 
+/* 星长在圆钮的右上角、压在圆钮的边上，不伸到外框的描边外面：圆钮和外框的圆角同心、只隔 6px，
+   星再往外放（原来是 -5px）两个尖就戳出外框了。夜间的星大一号（--nk-star-scale 1.2），这个位置两个主题都在描边以内 */
 .compact-orb-star {
   position: absolute;
-  top: -5px;
-  right: -5px;
+  top: 1px;
+  right: 1px;
   z-index: 2;
   width: 15px;
   height: 15px;
@@ -5802,6 +5852,9 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  /* 字号行高跟聊天条走（.composer-icon-button 自己给的是 1.28rem，算出来不是整数；这里的按钮是图加名字，名字有自己的字号） */
+  font-size: inherit;
+  line-height: inherit;
   width: 100%;
   height: 54px;
   min-width: 0;

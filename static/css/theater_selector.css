@@ -969,6 +969,8 @@ min-height:0}
   overflow: auto;
   padding-right: var(--nk-s-2);
   white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .theater-modal-actions {

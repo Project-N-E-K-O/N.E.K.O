@@ -350,6 +350,8 @@ async function submit() {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--nk-ink);
+  -webkit-user-select: text;
+  user-select: text;
 }
 .market-message__meta {
   display: flex;

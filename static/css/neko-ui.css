@@ -555,6 +555,25 @@ body.nk-standalone-page,
 .nk details {
   interpolate-size: allow-keywords;
 }
+/* 桌面应用默认禁止拖选界面壳层文字；输入、代码与显式标记区域放行（:where 优先级为 0，组件规则可直接覆盖） */
+:where(html, body) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:where(
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable="false"]),
+  pre,
+  code,
+  kbd,
+  samp,
+  .nk-mono,
+  .nk-selectable
+) {
+  -webkit-user-select: text;
+  user-select: text;
+}
 .nk, .nk * , .nk *::before, .nk *::after { box-sizing: border-box; }
 .nk {
   margin: 0;
@@ -586,6 +605,7 @@ body.nk-standalone-page,
 }
 .nk-num { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums lining-nums; letter-spacing: calc(var(--nk-ls, 1) * .01em); }
 .nk-mono { font-family: var(--nk-font-mono); font-size: .93em; }
+.nk-selectable { -webkit-user-select: text; user-select: text; }
 .nk-muted { color: var(--nk-ink-2); }
 .nk-faint { color: var(--nk-ink-3); }
 .nk-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -1642,6 +1662,12 @@ body.nk-standalone-page,
    保留 Theme Studio 的 --nts-* 覆盖点和原来最高的层级。
    夜间的 dark-mode.css 里有一批针对 .modal-* 的规则，悬停那几条比这里的常态写得重：悬停、按下里要把底色再写一遍。 */
 /* 遮罩：只管里面真有共用弹窗的（版本问卷只借了 .modal-overlay 这个类名，样子是它自己的） */
+/* 共用提示/确认弹窗的正文与附注保留可选，方便复制报错或说明；弹窗标题仍继承默认禁选 */
+:where(.modal-dialog:not(.visit-persona) > .modal-body, .modal-body-markdown, .modal-note) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 body:is(.nk-standalone-page, .nk-dialogs) .modal-overlay:where(:has(> .modal-dialog)) {
   background: var(--nts-overlay-bg, var(--nk-scrim));
   -webkit-backdrop-filter: blur(6px);
