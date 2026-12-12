@@ -534,6 +534,14 @@ def _replace_locale_identity(name: str) -> None:
     # in this process never changed (the rename happened in Main).
     _published_locale_identities[name] = object()
     _held_new_dialog_locales.pop(name, None)
+    # A new identity cannot inherit the old character's unpersisted turns,
+    # even if its name and recent-file generation are unchanged.
+    repairs = outbox_infra._volatile_cache_repairs
+    for key in tuple(repairs):
+        if key[0] == name:
+            work = repairs.pop(key)
+            if work.task is not None:
+                work.task.cancel()
 
 
 NEW_DIALOG_QPS_FLUSH_INTERVAL = 60
@@ -1003,19 +1011,51 @@ async def _repair_cache_index(name: str, payload: dict) -> None:
 outbox_infra.register_outbox_handler(OP_REPAIR_CACHE_INDEX, _repair_cache_index)
 
 
-async def _retry_cache_repair(name: str, op_type: str, payload: dict) -> None:
-    """Keep ownership while the ledger is unwritable, until success or character release."""
+async def _retry_cache_repair(
+    key: tuple[str, str, str], work: outbox_infra._VolatileCacheRepair, release_fence: asyncio.Event | None,
+) -> None:
+    """Retry only for the original identity. Cancelling the worker leaves its work pending."""
+    name, _, op_type = key
+    repairs = outbox_infra._volatile_cache_repairs
     delay = 0.25
     handler = outbox_infra._OUTBOX_HANDLERS[op_type]
-    while True:
-        if review.is_character_periodic_write_admitted(name):
-            try:
-                await handler(name, payload)
+    while repairs.get(key) is work:
+        if release_fence is None:
+            admitted = review.is_character_periodic_write_admitted(name)
+        else:
+            admitted = await review.ais_character_periodic_write_admitted(name)
+            if release_fence.is_set() or repairs.get(key) is not work:
                 return
+        if work.identity != _locale_identity(name):
+            repairs.pop(key, None)
+            return
+        if admitted:
+            try:
+                await handler(name, work.payload)
             except Exception as exc:
                 logger.debug("[Outbox] %s/%s 内存补写待重试: %s", name, op_type, type(exc).__name__)
+            else:
+                if repairs.get(key) is work:
+                    repairs.pop(key)
+                return
         await asyncio.sleep(delay)
         delay = min(30.0, delay * 2)
+
+
+def _start_cache_repair(
+    key: tuple[str, str, str], work: outbox_infra._VolatileCacheRepair, *, release_fence: asyncio.Event | None = None,
+) -> None:
+    if work.task is not None and not work.task.done():
+        return
+    work.task = post_turn._track_character_post_turn_task(
+        key[0], runtime._spawn_background_task(_retry_cache_repair(key, work, release_fence)),
+    )
+
+    def detach(done: asyncio.Task) -> None:
+        if work.task is done:
+            work.task = None
+
+    work.task.add_done_callback(detach)
 
 
 async def _queue_cache_repair(name: str, op_type: str, payload: dict) -> None:
@@ -1024,15 +1064,13 @@ async def _queue_cache_repair(name: str, op_type: str, payload: dict) -> None:
     repairs = outbox_infra._volatile_cache_repairs
     if key in repairs:
         return
+    identity = _locale_identity(name)
     try:
         await outbox_infra._enqueue_outbox_op(name, op_type, payload)
     except Exception as exc:
         logger.warning("[Outbox] %s/%s 写入失败，降级为内存任务: %s", name, op_type, type(exc).__name__)
-        task = post_turn._track_character_post_turn_task(
-            name, runtime._spawn_background_task(_retry_cache_repair(name, op_type, payload)),
-        )
-        repairs[key] = task
-        task.add_done_callback(lambda _: repairs.pop(key, None))
+        work = repairs.setdefault(key, outbox_infra._VolatileCacheRepair(identity, payload))
+        _start_cache_repair(key, work)
 
 
 @app.post("/cache/{lanlan_name}")

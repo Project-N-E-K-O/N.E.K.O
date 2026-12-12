@@ -490,6 +490,7 @@ def cache_outbox(tmp_path, runtime, monkeypatch):
     from app.memory_server import outbox_infra
     from memory.outbox import Outbox
     monkeypatch.setattr(outbox_infra, "_index_backlogs", set())
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", {})
     outbox = Outbox()
     monkeypatch.setattr(outbox, "_outbox_path", lambda _: str(tmp_path / "outbox.ndjson"))
     monkeypatch.setattr(runtime, "outbox", outbox)
@@ -688,6 +689,13 @@ async def test_cache_repair_survives_failed_ledger_and_failed_immediate_retry(
             if release:
                 assert await memory_server.post_turn.cancel_character_post_turn_tasks(name) == 1
                 assert task.cancelled()
+                [work] = memory_server.outbox_infra._volatile_cache_repairs.values()
+                assert work.task is None
+                assert work.payload["uid"] == attempts[0]
+                admitted = True
+                assert not await memory_server.outbox_infra._cache_index_ready(name)
+                monkeypatch.setattr(routes, "_published_locale_identities", {})
+                routes._replace_locale_identity(name)
             else:
                 admitted = True
                 wake.put_nowait(None)
@@ -698,6 +706,78 @@ async def test_cache_repair_survives_failed_ledger_and_failed_immediate_retry(
             memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
         finally:
             await memory_server.post_turn.cancel_character_post_turn_tasks(name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["drain", "dispose", "rollback", "reload_failed", "replacement", "new_generation"])
+async def test_volatile_index_work_follows_release_outcome(tmp_path, runtime, monkeypatch, cache_outbox, failure):
+    from app import memory_server
+    from app.memory_server import outbox_infra, post_turn, review, routes
+
+    name = "Neko"
+    token = f"cache-release-{failure}"
+    manager = _make_manager(tmp_path)
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
+    monkeypatch.setattr(cache_outbox, "aappend_pending", AsyncMock(side_effect=OSError("no space")))
+    monkeypatch.setattr(runtime, "_wait_for_character_requests", AsyncMock(return_value=failure != "drain"))
+    dispose = MagicMock(return_value=(0, 0))
+    if failure == "dispose":
+        dispose.side_effect = RuntimeError("dispose failed")
+    monkeypatch.setattr(runtime, "_dispose_character_engines_across_generations", dispose)
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    entered = asyncio.Event()
+    attempts = []
+
+    async def store(uid, *args, **kwargs):
+        attempts.append(uid)
+        if len(attempts) == 1:
+            raise OSError("disk full")
+        if len(attempts) == 2:
+            entered.set()
+            await asyncio.Future()
+
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        runtime._config_manager.memory_dir = str(tmp_path)
+        runtime._config_manager.aload_characters.return_value = {"猫娘": {name: {}}}
+        runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
+        try:
+            assert (await memory_server.cache_conversation(request, name))["status"] == "pending"
+            await asyncio.wait_for(entered.wait(), 3)
+            [old] = post_turn._character_post_turn_tasks[name]
+            result = await runtime.release_character_resources(
+                name, hold_derived_task_admission=True, derived_task_claim_token=token,
+                derived_task_claim_generation=0,
+            )
+            assert old.cancelled()
+            if failure in ("drain", "dispose"):
+                assert result.status_code == (503 if failure == "drain" else 500)
+            elif failure == "reload_failed":
+                monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
+                assert not await runtime.reload_memory_components(
+                    release_derived_task_claims={name: {token}}, replay_released_outbox=True,
+                )
+            else:
+                assert result["status"] == "success"
+                if failure == "replacement":
+                    routes._replace_locale_identity(name)
+                elif failure == "new_generation":
+                    monkeypatch.setattr(review, "_capture_character_admission_generation", lambda _: 12345)
+                await review.release_character_derived_task_admission_claim(name, token)
+                # Receiving an explicit replay twice must still start a single worker.
+                await runtime.replay_character_outbox(name)
+                await runtime.replay_character_outbox(name)
+            await asyncio.wait_for(asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ()))), 3)
+            assert len(attempts) == (2 if failure in ("replacement", "new_generation") else 3)
+            assert len(set(attempts)) == 1
+            assert await outbox_infra._cache_index_ready(name)
+            assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+            post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        finally:
+            await review.release_character_derived_task_admission_claim(name, token)
+            await post_turn.cancel_character_post_turn_tasks(name)
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,7 @@ import asyncio
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 import os
 from typing import Awaitable, Callable
 from weakref import WeakValueDictionary
@@ -67,7 +68,18 @@ _replay_semaphore: asyncio.Semaphore | None = None  # Construct lazily, bound to
 _outbox_schedule_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _pending_outbox_enqueues: dict[str, set[asyncio.Event]] = {}
 _running_outbox_ops: dict[str, set[str]] = {}
-_volatile_cache_repairs: dict[tuple[str, str, str], asyncio.Task] = {}
+
+
+@dataclass
+class _VolatileCacheRepair:
+    """Work survives cancellation of its worker during a reversible publication hold."""
+
+    identity: tuple[object | None, int | None]
+    payload: dict
+    task: asyncio.Task | None = None
+
+
+_volatile_cache_repairs: dict[tuple[str, str, str], _VolatileCacheRepair] = {}
 # Only rescan a ledger on a periodic tick after a failed index write or
 # recovery scan. The normal path must not reread the whole conversation log.
 _index_backlogs: set[str] = set()
@@ -420,16 +432,18 @@ def _schedule_resumed_outbox_replay(name: str) -> None:
 
     if not review.is_character_periodic_write_admitted(name):
         return
+    # Capture the release boundary before a resumed worker can await a
+    # roster read. A repair may exist even when there is no writable ledger.
+    release_fence = _outbox_release_fence(name)
+    for key, work in tuple(_volatile_cache_repairs.items()):
+        if key[0] == name:
+            routes._start_cache_repair(key, work, release_fence=release_fence)
     if name in routes._held_new_dialog_locales:
         post_turn._track_character_post_turn_task(
             name, runtime._spawn_background_task(routes._resume_held_new_dialog_locale(name)),
         )
     if runtime.outbox is None:
         return
-    # Capture the memory server's release boundary when scheduling, before
-    # the scan can wait for another task or read the ledger.
-    release_fence = _outbox_release_fence(name)
-
     post_turn._track_character_post_turn_task(
         name, runtime._spawn_background_task(_replay_pending_outbox_for(name, release_fence=release_fence)),
     )

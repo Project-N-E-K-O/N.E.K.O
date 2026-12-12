@@ -641,7 +641,7 @@ def test_every_memory_server_background_spawn_is_drainable():
         ("outbox_infra.py", "_enqueue_outbox_op"),
         ("outbox_infra.py", "_replay_pending_outbox_for"),
     }
-    assert ("routes.py", "_queue_cache_repair") in tracked
+    assert ("routes.py", "_start_cache_repair") in tracked
 
 
 @pytest.mark.unit
