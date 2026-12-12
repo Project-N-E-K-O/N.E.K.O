@@ -341,13 +341,24 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
             "Master", None, None, None, manager.name_mapping.copy(), None, None, None, {},
         ))
         try:
+            payload = [{"role": "user", "content": "the settled turn"}]
+            if endpoint == "settle":
+                ok, error, result = await cross_server._post_memory_server(
+                    "cache", name, payload, timeout_s=10.0,
+                )
+                assert ok, error
+                assert result == {"status": "cached", "count": 1}
+                assert time_writes == ["the settled turn"]
+                payload = []
             ok, error, result = await asyncio.wait_for(cross_server._post_memory_server(
-                endpoint, name, [{"role": "user", "content": "the settled turn"}], timeout_s=10.0,
+                endpoint, name, payload, timeout_s=10.0,
                 summary_in_background=True, boundary_id="renew-1",
             ), 1)
             assert ok, error
             assert result == {"status": status}
+            assert time_writes == ["the settled turn"]
             boundary_turn = _read_recent(manager, name)[-1]
+            assert boundary_turn.content == "the settled turn"
             assert boundary_turn.metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "renew-1"
             backup = memory_server.review.compress_backup_tasks[name]
             await asyncio.wait_for(started.wait(), 1)
