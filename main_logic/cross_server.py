@@ -1449,13 +1449,21 @@ async def run_sync_connector(
         if endpoint == "cache":  # The context-reset barrier forbids later replays.
             return await _post_memory_server(endpoint, lanlan_name, payload, **options)
         await _drain_memory_writes()
+        has_work = bool(payload or options.get("boundary_id"))
         if not deferred_writes:
-            ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
-            if ok or not payload or result.get("error_code") != "recent_pending_full":
-                return ok, detail, result
+            try:
+                ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
+            except _MEMORY_PRE_SEND_ERRORS:
+                # No request reached the server. Retain the original options
+                # just as we do when an already queued attempt cannot connect.
+                if not has_work:
+                    raise
+            else:
+                if ok or not has_work or result.get("error_code") != "recent_pending_full":
+                    return ok, detail, result
         # Keep turns and explicit boundaries in order. An empty session end
         # adds nothing, but the earlier write blocking it is still pending.
-        if payload or options.get("boundary_id"):
+        if has_work:
             deferred_writes.append((endpoint, payload, options))
         return True, "", {"status": "pending", "pending_steps": ["recent"]}
 

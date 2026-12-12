@@ -76,14 +76,14 @@ def connector(monkeypatch):
 
     started = []
 
-    def start(memory, *, status_callback=None):
+    def start(memory, *, status_callback=None, user_language_provider=None):
         turn_check = AsyncMock(return_value=True)
         monkeypatch.setattr(cross_server, "_post_memory_server", memory)
         monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", turn_check)
         queue = asyncio.Queue()
         task = asyncio.create_task(cross_server.run_sync_connector(
             queue, "Lan", config={"bullet": False},
-            status_callback=status_callback,
+            status_callback=status_callback, user_language_provider=user_language_provider,
         ))
         started.append(task)
         return queue, turn_check
@@ -431,6 +431,73 @@ async def test_capacity_refusal_retries_the_original_settlement_before_the_next_
     assert memory.posts[34] == memory.posts[33]
     assert memory.options[34] == memory.options[33]
     assert _texts(memory.posts[-1][1]) == ["later", "answer"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_on", ["flush", "turn"])
+@pytest.mark.parametrize(("endpoint", "failure"), [
+    ("process", httpx.ConnectError("offline")),
+    ("process", ConnectionRefusedError("offline")),
+    ("renew", httpx.ConnectTimeout("offline")),
+    ("settle", httpx.PoolTimeout("busy")),
+    ("settle", (False, "full", {"error_code": "recent_pending_full"})),
+])
+async def test_initial_settlement_retries_undelivered_tail_or_boundary(connector, endpoint, failure, retry_on):
+    memory = _Memory(results={endpoint: [failure, (True, "", {"status": "pending"})]})
+    statuses = []
+    language = "ja"
+    queue, _ = connector(memory, status_callback=statuses.append, user_language_provider=lambda: language)
+    if endpoint != "settle":
+        queue.put_nowait(_user("tail"))
+    if endpoint == "process":
+        queue.put_nowait({"type": "system", "data": "session end"})
+    else:
+        queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "old-end"})
+    await _until(lambda: bool(memory.posts))
+    language = "en"
+    if retry_on == "turn":
+        for item in _turn("later", "reply"):
+            queue.put_nowait(item)
+    done = asyncio.get_running_loop().create_future()
+    queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+    await asyncio.wait_for(done, 1)
+
+    assert memory.endpoints() == [endpoint, endpoint] + (["cache"] if retry_on == "turn" else [])
+    assert memory.posts[1] == memory.posts[0]
+    assert _texts(memory.posts[1][1]) == ([] if endpoint == "settle" else ["tail"])
+    assert memory.options[:2] == [(10.0, True, None if endpoint == "process" else "old-end")] * 2
+    assert memory.languages[:2] == [("ja", None)] * 2
+    if retry_on == "turn":
+        assert memory.languages[2] == ("en", None)
+        assert _texts(memory.posts[2][1]) == ["later", "reply"]
+    expected = ["MEMORY_WRITE_PENDING"] if endpoint == "process" else []
+    assert [json.loads(message)["code"] for message in statuses] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("endpoint", "failure"), [
+    ("process", httpx.ReadTimeout("reply lost")),
+    ("settle", httpx.ConnectError("offline")),
+    ("cache", httpx.ConnectError("offline")),
+])
+async def test_initial_settlement_does_not_retry_ambiguous_empty_or_isolated_writes(connector, endpoint, failure):
+    memory = _Memory(results={endpoint: [failure, (True, "", {})]})
+    statuses = []
+    queue, _ = connector(memory, status_callback=statuses.append)
+    if endpoint != "settle":
+        queue.put_nowait(_user("old"))
+    end = {"type": "system", "data": "session end"}
+    if endpoint == "cache":
+        end["_after_memory_settlement"] = lambda: None
+    queue.put_nowait(end)
+    for item in _turn("new", "reply"):
+        queue.put_nowait(item)
+    done = asyncio.get_running_loop().create_future()
+    queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+    await asyncio.wait_for(done, 1)
+    assert memory.endpoints() == [endpoint, "cache"]
+    assert _texts(memory.posts[1][1]) == ["new", "reply"]
+    assert [json.loads(message)["code"] for message in statuses] == ["MEMORY_WRITE_FAILED"]
 
 
 @pytest.mark.asyncio
