@@ -17,6 +17,13 @@ PULL_INTERVAL_MS = 120_000
 RETRY_BASE_MS = 5_000
 RETRY_CAP_MS = 30 * 60_000
 CHANNELS = ('pull', 'long_term', 'profile', 'model')
+# Local draft failures the UI must keep showing above a later selector outage.
+PROFILE_EXPORT_ERRORS = ('invalid_character_profile', 'character_profile_unsupported_value')
+# Prefer a still-valid export failure; otherwise surface the newer selector receipt.
+_PROFILE_ERROR_SQL = (
+    "CASE WHEN last_error IN ('invalid_character_profile','character_profile_unsupported_value') "
+    "THEN last_error ELSE COALESCE(selector_error,last_error) END"
+)
 # Reasons a learned-memory snapshot could not be made on this device.
 CAPTURE_DIAGNOSTICS = ('long_term_memory_capacity_exceeded', 'long_term_memory_evidence_capacity_exceeded',
                        'long_term_archive_subject_unavailable')
@@ -51,7 +58,10 @@ class ChatSyncScheduler:
                     last_success INTEGER,
                     PRIMARY KEY(domain,channel));
             """)
-            if 'last_success' not in {row[1] for row in conn.execute('PRAGMA table_info(scheduler_tasks)')}:
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(scheduler_tasks)')}
+            if 'selector_error' not in columns:
+                conn.execute('ALTER TABLE scheduler_tasks ADD COLUMN selector_error TEXT')
+            if 'last_success' not in columns:
                 # Existing attempts are not evidence of a successful sync.
                 conn.execute('ALTER TABLE scheduler_tasks ADD COLUMN last_success INTEGER')
             # Older consent polls could permanently block a generation on a stale role name.
@@ -76,8 +86,10 @@ class ChatSyncScheduler:
                 # Only the old local resolver error is recoverable here. HTTP
                 # rejection, integrity errors and retry deadlines remain intact.
                 generation, session = verified_login
-                conn.execute("UPDATE scheduler_tasks SET blocked_generation=NULL,blocked_session=NULL,last_error=NULL "
-                             "WHERE domain=? AND channel=? AND last_error='chat_sync_login_required' "
+                conn.execute("UPDATE scheduler_tasks SET blocked_generation=NULL,blocked_session=NULL, "
+                             "last_error=NULLIF(last_error,'chat_sync_login_required'), "
+                             "selector_error=NULLIF(selector_error,'chat_sync_login_required') "
+                             "WHERE domain=? AND channel=? AND COALESCE(selector_error,last_error)='chat_sync_login_required' "
                              "AND blocked_generation=? AND blocked_session=?", (domain, channel, generation, session))
             conn.execute("UPDATE scheduler_tasks SET due_at=0 WHERE domain=? AND channel=?", (domain, channel))
 
@@ -150,9 +162,57 @@ class ChatSyncScheduler:
     def success(self, domain, channel, *, pending=False) -> None:
         """Clear accepted transport errors while deferred work remains waiting."""
         with closing(self._connect()) as conn, conn:
+            # Profile success must not erase a selector fault that still needs a valid receipt.
             conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,"
                          "blocked_session=NULL,last_error=NULL,last_success=? WHERE domain=? AND channel=?",
                          (None if pending else self.clock(), domain, channel))
+
+    def selector_received(self, domain, *, selector_only):
+        """A selector receipt repairs its own error without certifying the profile body."""
+        with closing(self._connect()) as conn, conn:
+            if selector_only:
+                conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,blocked_session=NULL "
+                             "WHERE domain=? AND channel='profile' AND (last_error IS NULL OR selector_error IS NOT NULL)", (domain,))
+            conn.execute("UPDATE scheduler_tasks SET selector_error=NULL WHERE domain=? AND channel='profile' "
+                         "AND selector_error IS NOT NULL", (domain,))
+
+    def selector_responded(self, domain) -> None:
+        """Drop stale transport selector faults once the service answered, even without a receipt."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE scheduler_tasks SET selector_error=NULL WHERE domain=? AND channel='profile' "
+                "AND selector_error IN ('chat_sync_network_unavailable','chat_sync_unavailable',"
+                "'chat_sync_session_unavailable','chat_sync_retry_later')",
+                (domain,),
+            )
+
+    def profile_export_error(self, domain, code):
+        """Preserve the last confirmed sync and keep the next profile check eligible."""
+        if code not in PROFILE_EXPORT_ERRORS:
+            raise ValueError("invalid_character_profile")
+        with closing(self._connect()) as conn, conn:
+            # Outbox hints reset due_at. Keep a retry fence even when the same draft fails repeatedly.
+            conn.execute("UPDATE scheduler_tasks SET retry_at=?,failures=0,blocked_generation=NULL,"
+                         "blocked_session=NULL,last_error=? WHERE domain=? AND channel='profile'",
+                         (self.clock() + RETRY_BASE_MS, code, domain))
+
+    def profile_export_error_pending(self, domain) -> bool:
+        """True while a draft failure still needs another local export attempt."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT last_error FROM scheduler_tasks WHERE domain=? AND channel='profile'",
+                (domain,),
+            ).fetchone()
+        return bool(row and row[0] in PROFILE_EXPORT_ERRORS)
+
+    def clear_profile_export_error(self, domain) -> None:
+        """Drop a repaired draft failure without certifying selector or profile transport."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE scheduler_tasks SET last_error=NULL WHERE domain=? AND channel='profile' "
+                "AND last_error IN ('invalid_character_profile','character_profile_unsupported_value')",
+                (domain,),
+            )
 
     def record_long_term_capture_error(self, domain, generation, code):
         """Expose fixed local publication diagnostics without gating transport."""
@@ -179,13 +239,14 @@ class ChatSyncScheduler:
                          "AND blocked_generation=? AND last_error='long_term_archive_subject_unavailable'",
                          (domain, generation))
 
-    def failure(self, domain, channel, generation, session, exc) -> None:
+    def failure(self, domain, channel, generation, session, exc, *, selector=False) -> None:
         """Retain safe retry metadata without storing server bodies or credentials."""
         code, status = str(exc), getattr(exc, "status_code", None)
         transient = isinstance(exc, OSError) or code in {"chat_sync_unavailable", "chat_sync_network_unavailable",
                                                        "chat_sync_session_unavailable", "chat_sync_retry_later"}
         transient = transient or status in {408, 425, 429} or (status is not None and status >= 500)
         auth = status in {401, 403} or code in {"chat_sync_login_required", "chat_sync_session_changed"}
+        fence = auth or code in {"chat_sync_binding_changed", "chat_sync_account_mismatch"}
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT failures FROM scheduler_tasks WHERE domain=? AND channel=?", (domain, channel)).fetchone()
@@ -198,7 +259,13 @@ class ChatSyncScheduler:
                 # Pure HTTP transport loss backs off to thirty seconds; server
                 # status codes, Retry-After and older persisted deadlines stay.
                 retry = self.clock() + (min(delay, 30_000) if code in {"chat_sync_unavailable", "chat_sync_network_unavailable"} else delay)
+            elif channel == "profile" and not selector and not fence:
+                # Profile protocol faults keep retrying without fencing later selector claims.
+                base = min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** min(failures - 1, 20))
+                delay = min(RETRY_CAP_MS, base + int(self.uniform(0, base / 4)))
+                retry = self.clock() + delay
             else:
+                # Auth/binding fences, selector faults, and other channels still stop admission.
                 blocked, blocked_session = generation, session if auth else None
             if status == 429:
                 supplied = getattr(exc, "retry_after_ms", None)
@@ -213,7 +280,7 @@ class ChatSyncScheduler:
                 "chat_sync_local_ca_invalid", "chat_sync_local_ca_loopback_required",
                 "chat_sync_not_enabled", "chat_sync_character_not_found", "chat_sync_writer_recovery_required",
                 "character_profile_changed", "character_profile_name_conflict", "character_profile_unsupported_value",
-                "character_profile_conflict", "profile_revision_conflict",
+                "character_profile_conflict", "profile_revision_conflict", "invalid_character_profile_response",
                 "cloud_model_upload_unavailable", "cloud_model_download_unavailable",
                 "long_term_memory_conflict_unresolved", "long_term_memory_upload_refused",
                 "long_term_memory_upload_unsupported", "chat_sync_closing",
@@ -222,9 +289,15 @@ class ChatSyncScheduler:
             # An unclassified I/O failure does not establish an internal defect.
             fallback = "chat_sync_unavailable" if isinstance(exc, OSError) else "chat_sync_internal_error"
             safe_code = code if code in safe_codes else fallback
-            # A cleared failure is still waiting for a new successful receipt.
-            conn.execute("UPDATE scheduler_tasks SET retry_at=?,failures=?,blocked_generation=?,"
-                         "blocked_session=?,last_error=?,last_success=NULL WHERE domain=? AND channel=?", (
+            # Auth/binding fences replace selector state; ordinary profile faults keep it for retry.
+            if selector:
+                outcome = "selector_error=?"
+            elif fence:
+                outcome = "last_error=?,last_success=NULL,selector_error=NULL"
+            else:
+                outcome = "last_error=?,last_success=NULL"
+            conn.execute("UPDATE scheduler_tasks SET retry_at=?,failures=?,blocked_generation=?,blocked_session=?,"
+                         + outcome + " WHERE domain=? AND channel=?", (
                              retry, failures, blocked, blocked_session, safe_code, domain, channel,
                          ))
             if code in {"chat_sync_session_unavailable", "chat_sync_unavailable", "chat_sync_network_unavailable"}:
@@ -236,7 +309,10 @@ class ChatSyncScheduler:
         """Read independent outcomes without exposing sessions or exception text."""
         with closing(self._connect()) as conn:
             rows = {row['channel']: row for row in conn.execute(
-                'SELECT channel,last_success,last_error,retry_at FROM scheduler_tasks WHERE domain=?',
+                # Keep both receipts. Only a still-valid draft export failure outranks a
+                # newer selector error; ordinary transport failures do not.
+                f'SELECT channel,last_success,{_PROFILE_ERROR_SQL} AS last_error,retry_at '
+                'FROM scheduler_tasks WHERE domain=?',
                 (domain,),
             )}
         channels = {}
@@ -259,9 +335,13 @@ class ChatSyncScheduler:
         """Expose only the latest fixed error for local progress UI."""
         with closing(self._connect()) as conn:
             # Retired body/marker rows can keep an old error that no pass clears.
-            row = conn.execute("SELECT last_error FROM scheduler_tasks WHERE domain=? AND last_error IS NOT NULL "
-                               "AND channel NOT IN ('body','deletion','media','long_term_capture') "
-                               "ORDER BY last_attempt DESC LIMIT 1", (domain,)).fetchone()
+            row = conn.execute(
+                f"SELECT {_PROFILE_ERROR_SQL} FROM scheduler_tasks WHERE domain=? "
+                "AND (selector_error IS NOT NULL OR last_error IS NOT NULL) "
+                "AND channel NOT IN ('body','deletion','media','long_term_capture') "
+                "ORDER BY last_attempt DESC LIMIT 1",
+                (domain,),
+            ).fetchone()
         return row[0] if row else None
 
     def local_memory_diagnostics(self, domain) -> list[str]:

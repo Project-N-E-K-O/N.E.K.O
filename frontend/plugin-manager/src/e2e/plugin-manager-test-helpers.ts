@@ -259,6 +259,21 @@ export async function stubCorePluginManagerApis(page: Page) {
       },
     })
   )
+  await page.route('**/plugin/runtime/advisories*', (route) =>
+    route.fulfill({
+      json: {
+        advisories: [],
+        summary: {
+          total: 0,
+          active: 0,
+          dismissed: 0,
+          user_active: 0,
+          developer_active: 0,
+          estimated_savings_mb: 0,
+        },
+      },
+    })
+  )
 }
 
 /**

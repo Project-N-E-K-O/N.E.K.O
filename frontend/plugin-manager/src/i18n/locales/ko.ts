@@ -84,6 +84,7 @@ export default {
     installed: '설치됨',
     marketTab: '마켓',
     privacyTab: '권한 한눈에 보기',
+    runtimeTab: '런타임',
     diagnoseTitle: '플러그인 진단',
     familiarsStatus: '대신 일을 처리하고, 헷갈리면 물어보러 와요',
     familiarsStatusOff: '모두 자고 있어요',

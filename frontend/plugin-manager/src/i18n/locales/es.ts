@@ -84,6 +84,7 @@ export default {
     installed: 'Instalados',
     marketTab: 'Mercado',
     privacyTab: 'Resumen de permisos',
+    runtimeTab: 'Entorno',
     diagnoseTitle: 'Diagnóstico del complemento',
     familiarsStatus: 'Hacen cosas por ti y te preguntan cuando dudan',
     familiarsStatusOff: 'Todos duermen',

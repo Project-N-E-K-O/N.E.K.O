@@ -84,6 +84,7 @@ export default {
     installed: 'Instalados',
     marketTab: 'Mercado',
     privacyTab: 'Visão geral das permissões',
+    runtimeTab: 'Execução',
     diagnoseTitle: 'Diagnóstico do plugin',
     familiarsStatus: 'Fazem as coisas por você e perguntam quando têm dúvida',
     familiarsStatusOff: 'Todos estão dormindo',

@@ -84,6 +84,7 @@ export default {
     installed: '已安装',
     marketTab: '市场',
     privacyTab: '权限总览',
+    runtimeTab: '运行与租户',
     diagnoseTitle: '插件诊断',
     familiarsStatus: '它们替你办事，拿不准的会来问你',
     familiarsStatusOff: '大家都在睡觉',

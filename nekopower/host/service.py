@@ -234,6 +234,8 @@ class NekoPowerHost:
 
             dsh = DshInstallation(self.paths.dsh)
         self.dsh = dsh
+        # A change of dsh's plugins counts once dsh is started anew.
+        self.dsh.plugin_manager.bind(self._end_dsh_for_its_plugins)
         self.ledger = Ledger(self.paths.ledger_db, reconcile_report=self._restart_report)
         self.preferences = PreferenceStore(self.ledger)
         self.permission_store = PermissionStore(self.paths.permissions_json)
@@ -2109,8 +2111,8 @@ class NekoPowerHost:
 
     # -- dsh --------------------------------------------------------------
     #
-    # For a page about the runtimes (there is none yet, and no route leads
-    # here): what it shows and what its buttons do.
+    # For the page about the runtimes (``app/agent_server/api_console.py``):
+    # what it shows and what its buttons do.
 
     async def dsh_status(self) -> dict[str, Any]:
         """Return what there is to show of dsh.
@@ -2160,9 +2162,31 @@ class NekoPowerHost:
         await asyncio.to_thread(self.dsh.set_preference, preference)
         return await self.dsh_status()
 
-    async def dsh_plugins(self) -> list[dict[str, Any]]:
-        """Return the plugins the user added to dsh; see ``DshInstallation.plugins``."""
-        return await asyncio.to_thread(self.dsh.plugins)
+    async def dsh_plugins(self) -> dict[str, Any]:
+        """Return all there is to show of dsh's plugins (``DshPlugins.overview``).
+
+        Changing them is ``self.dsh.plugin_manager``'s: ``start`` and
+        ``cancel``. What dsh loads of those that are on is looked up behind
+        this when it is not known, and is there the next time this is read.
+        """
+        runtime = self.task_agents.dsh_runtime
+        running = list(runtime.running_plugins) if runtime is not None else []
+        if await asyncio.to_thread(self.dsh.installed):
+            await self.dsh.plugin_manager.look()
+        return await asyncio.to_thread(self.dsh.plugin_manager.overview, running)
+
+    async def _end_dsh_for_its_plugins(self, now: bool) -> bool:
+        """End dsh so that its next start has the plugins as they are; returns whether it was ended.
+
+        While a commission is in it, only ``now``: the user asked for that,
+        and those at work in it fail. Told to go on, they do, with all that
+        was said (``TaskAgentManager.interrupt_runs_in``).
+        """
+
+        async def clear() -> None:
+            await self.task_agents.interrupt_runs_in(RUNTIME_DSH, "dsh was ended to start it again with other plugins")
+
+        return await self.task_agents.stop_dsh(clear=clear if now else None)
 
     async def _with_dsh_stopped(self, work: Any) -> None:
         """End dsh and await ``work()``; no commission starts dsh before it is done."""
@@ -3604,6 +3628,8 @@ class NekoPowerHost:
             ("governance hooks", self.governance.aclose),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
+            # What is being added to dsh is stopped and undone before dsh itself goes.
+            ("plugins of dsh", self.dsh.plugin_manager.aclose),
             ("task_agents", self.task_agents.shutdown),
             ("built-in tools", self._release_builtins),
             ("gateway", self.gateway.stop),

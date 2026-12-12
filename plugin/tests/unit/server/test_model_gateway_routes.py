@@ -621,7 +621,9 @@ async def test_busy_and_queue_timeout_do_not_start_extra_upstreams(http_client, 
 
 async def test_http_fallback_keeps_primary_total_deadline(http_client, setup_gateway, policy_usage):
     add_fallback(setup_gateway)
-    setup_gateway.config.slots[SLOT_ID].timeout_seconds = 0.05
+    # Give primary enough budget (2/3 share ~= 167 ms) for the in-process HTTP 500
+    # and off-loop JSON decode under CI load, while staying well below fallback's 5 s timeout.
+    setup_gateway.config.slots[SLOT_ID].timeout_seconds = 0.25
     closed = asyncio.Event()
 
     async def upstream(request):

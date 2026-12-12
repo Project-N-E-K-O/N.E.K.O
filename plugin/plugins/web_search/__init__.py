@@ -698,6 +698,25 @@ class WebSearchPlugin(NekoPluginBase):
             "anysearch_api_key_configured": bool(self._anysearch_api_key),
         })
 
+    @lifecycle(id="can_freeze")
+    async def can_freeze(self, **_):
+        """Veto automatic idle freeze while any search backend cooldown is still active."""
+        coordinators = list(getattr(self, "_coordinators", {}).values())
+        if not coordinators:
+            single = getattr(self, "_coordinator", None)
+            if single is not None:
+                coordinators = [single]
+        remaining = max(
+            (coordinator.active_cooldown_remaining_seconds() for coordinator in coordinators),
+            default=0.0,
+        )
+        if remaining > 0.0:
+            return {
+                "allow": False,
+                "reason": f"search_cooldown_active:{remaining:.1f}s",
+            }
+        return {"allow": True}
+
     @lifecycle(id="shutdown")
     async def shutdown(self, **_):
         try:

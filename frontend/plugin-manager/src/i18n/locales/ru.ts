@@ -84,6 +84,7 @@ export default {
     installed: 'Установленные',
     marketTab: 'Маркет',
     privacyTab: 'Обзор разрешений',
+    runtimeTab: 'Среда',
     diagnoseTitle: 'Диагностика плагина',
     familiarsStatus: 'Делают дела за вас и спрашивают, если не уверены',
     familiarsStatusOff: 'Все спят',

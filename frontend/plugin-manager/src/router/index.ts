@@ -43,6 +43,12 @@ const routes: RouteRecordRaw[] = [
         meta: { section: 'plugins', titleKey: 'console.privacyTab', pluginConsent: true },
       },
       {
+        path: 'plugins/_runtime',
+        name: 'RuntimeScheduler',
+        component: () => import('@/views/RuntimeScheduler.vue'),
+        meta: { section: 'plugins', titleKey: 'console.runtimeTab' },
+      },
+      {
         path: 'plugins/_forge',
         name: 'PluginAuthoring',
         component: () => import('@/views/PluginAuthoring.vue'),

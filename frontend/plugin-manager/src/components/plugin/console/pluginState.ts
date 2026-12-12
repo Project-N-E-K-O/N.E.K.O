@@ -14,6 +14,7 @@ export function pluginState(
   if (ERROR_STATUSES.has(status)) return { kind: 'error', text: w('installed.state.stopped') }
   if (options.hasUpdate) return { kind: 'update', text: w('installed.filter.update') }
   if (status === 'running') return { kind: 'on', text: w('installed.state.running') }
+  if (status === 'standby') return { kind: 'standby', text: w('installed.state.standby') }
   // In use but not running now (stopped from its menu): it comes back with N.E.K.O, so the dot is
   // grey like an unused one's, but its words say "stopped", not "off".
   if (inUse(plugin) && status !== 'loading' && status !== 'pending' && status !== 'dependencies_pending') {

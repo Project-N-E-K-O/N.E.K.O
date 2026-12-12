@@ -13,7 +13,7 @@ import os
 import re
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -29,9 +29,13 @@ SHARED_MODE = "shared"
 _RESERVED_POOL_IDS = frozenset({"dedicated", "auto", "none", "default"})
 _POOL_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _SAFE_ENUM_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+_ADVISORY_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_MAX_DISMISSED_ADVISORIES = 200
 
 WatchdogSensitivity = Literal["standard", "strict", "relaxed"]
 TargetIsolationMode = Literal["auto", "shared", "dedicated"]
+ActivationMode = Literal["always", "on_demand"]
+TargetActivationMode = Literal["auto", "always", "on_demand"]
 ReputationTier = Literal["verified", "trusted", "standard", "restricted"]
 DemotionReasonCode = Literal[
     "crash_suspect",
@@ -47,6 +51,10 @@ FaultEventCode = Literal[
 
 _VALID_SENSITIVITIES = frozenset({"standard", "strict", "relaxed"})
 _VALID_TARGET_MODES = frozenset({"auto", "shared", "dedicated"})
+_VALID_ACTIVATION_MODES = frozenset({"always", "on_demand"})
+_VALID_TARGET_ACTIVATION_MODES = frozenset({"auto", "always", "on_demand"})
+MIN_IDLE_FREEZE_SECONDS = 10
+MAX_IDLE_FREEZE_SECONDS = 86400
 _VALID_REPUTATION_TIERS = frozenset({"verified", "trusted", "standard", "restricted"})
 _VALID_DEMOTION_REASONS = frozenset(
     {"crash_suspect", "event_loop_blocking_demotion", "unclean_stop_threads"}
@@ -108,6 +116,16 @@ def validate_pool_id(pool_id: str, *, allow_builtin: bool = True) -> str:
         raise ValueError(f"pool_id '{normalized}' is reserved")
     if not allow_builtin and normalized in {BUILTIN_SHARED_POOL_ID, MARKET_SHARED_POOL_ID}:
         raise ValueError(f"pool_id '{normalized}' is a built-in pool")
+    return normalized
+
+
+def validate_advisory_id(advisory_id: str) -> str:
+    """Validate and normalize a runtime advisory identifier."""
+    if not isinstance(advisory_id, str):
+        raise ValueError("advisory_id must be a string")
+    normalized = advisory_id.strip()
+    if not normalized or not _ADVISORY_ID_RE.fullmatch(normalized):
+        raise ValueError("advisory_id must match ^[A-Za-z0-9_.:-]{1,128}$")
     return normalized
 
 
@@ -194,12 +212,14 @@ class PoolPolicy:
 
 @dataclass(frozen=True)
 class PluginAssignmentOverride:
-    """User-specified runtime placement override for one plugin."""
+    """User-specified runtime placement and activation override for one plugin."""
 
     plugin_id: str
     target_mode: TargetIsolationMode = "auto"
     pool_id: str | None = None
     lock_assignment: bool = False
+    activation_mode: TargetActivationMode = "auto"
+    idle_freeze_seconds: int | None = None
     updated_at: str = field(default_factory=_utc_now_iso)
 
     def to_dict(self) -> dict[str, Any]:
@@ -220,11 +240,24 @@ class PluginAssignmentOverride:
                 pool_id = None
         if target_mode != "shared":
             pool_id = None
+        raw_activation = str(data.get("activation_mode") or "auto").strip().lower()
+        activation_mode: TargetActivationMode = (
+            raw_activation
+            if raw_activation in _VALID_TARGET_ACTIVATION_MODES
+            else "auto"  # type: ignore[assignment]
+        )
+        raw_idle = data.get("idle_freeze_seconds")
+        idle_freeze_seconds: int | None = None
+        if isinstance(raw_idle, int) and not isinstance(raw_idle, bool):
+            if raw_idle == 0 or (MIN_IDLE_FREEZE_SECONDS <= raw_idle <= MAX_IDLE_FREEZE_SECONDS):
+                idle_freeze_seconds = raw_idle
         return cls(
             plugin_id=plugin_id,
             target_mode=target_mode,
             pool_id=pool_id,
             lock_assignment=bool(data.get("lock_assignment", False)),
+            activation_mode=activation_mode,
+            idle_freeze_seconds=idle_freeze_seconds,
             updated_at=str(data.get("updated_at") or _utc_now_iso()),
         )
 
@@ -387,6 +420,7 @@ class TenantPolicySnapshot:
     user_overrides: dict[str, PluginAssignmentOverride] = field(default_factory=dict)
     watchdog_demotions: dict[str, WatchdogDemotionRecord] = field(default_factory=dict)
     market_reputations: dict[str, MarketReputationRecord] = field(default_factory=dict)
+    dismissed_advisories: dict[str, str] = field(default_factory=dict)
     fault_events: list[MarketplaceFaultEvent] = field(default_factory=list)
     updated_at: str = field(default_factory=_utc_now_iso)
 
@@ -407,6 +441,7 @@ class TenantPolicySnapshot:
             "market_reputations": {
                 pid: rec.to_dict() for pid, rec in sorted(self.market_reputations.items())
             },
+            "dismissed_advisories": dict(sorted(self.dismissed_advisories.items())),
             "updated_at": self.updated_at,
         }
 
@@ -490,13 +525,7 @@ class TenantPolicySnapshot:
                 if isinstance(pid, str) and pid.strip() and isinstance(entry, Mapping):
                     ov = PluginAssignmentOverride.from_dict(pid.strip(), entry)
                     if ov.target_mode == "shared" and ov.pool_id not in pools:
-                        ov = PluginAssignmentOverride(
-                            plugin_id=ov.plugin_id,
-                            target_mode="auto",
-                            pool_id=None,
-                            lock_assignment=ov.lock_assignment,
-                            updated_at=ov.updated_at,
-                        )
+                        ov = replace(ov, target_mode="auto", pool_id=None)
                     overrides[ov.plugin_id] = ov
         snap.user_overrides = overrides
 
@@ -517,6 +546,25 @@ class TenantPolicySnapshot:
                 if isinstance(pid, str) and pid.strip() and isinstance(entry, Mapping):
                     reputations[pid.strip()] = MarketReputationRecord.from_dict(pid.strip(), entry)
         snap.market_reputations = reputations
+
+        dismissed: dict[str, str] = {}
+        raw_dismissed = raw.get("dismissed_advisories")
+        if isinstance(raw_dismissed, Mapping):
+            valid_pairs: list[tuple[str, str]] = []
+            for raw_aid, raw_ts in raw_dismissed.items():
+                if not isinstance(raw_aid, str):
+                    continue
+                try:
+                    aid = validate_advisory_id(raw_aid)
+                except ValueError:
+                    continue
+                ts = str(raw_ts or "").strip() or _utc_now_iso()
+                valid_pairs.append((aid, ts))
+            if len(valid_pairs) > _MAX_DISMISSED_ADVISORIES:
+                valid_pairs.sort(key=lambda pair: (pair[1], pair[0]))
+                valid_pairs = valid_pairs[-_MAX_DISMISSED_ADVISORIES:]
+            dismissed = dict(valid_pairs)
+        snap.dismissed_advisories = dismissed
 
         events: list[MarketplaceFaultEvent] = []
         raw_events = raw.get("fault_events")
