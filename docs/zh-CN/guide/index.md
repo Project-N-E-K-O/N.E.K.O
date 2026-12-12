@@ -4,6 +4,8 @@ Project N.E.K.O. 是包含形象渲染、实时/文本交互、持久记忆、Ag
 
 主要边界包括 `app/` 的 Python 3.11 服务、`main_logic/` 与 `memory/`、`nekopower/`（Agent 执行）、Jinja/static + 共享 React 聊天、Vue plugin manager、N.E.K.O.-PC Electron shell，以及 `docker/`。
 
+**第一次参与开发？** 先读[《为什么我们要把 N.E.K.O. 做成一个复杂系统？》](/zh-CN/guide/design-philosophy)，从生命的复杂性谈到 N.E.K.O. 已经实现的分工，以及接下来想让哪些部分更好地协作。
+
 ## 使用前评估 N.E.K.O
 
 | 买家问题 | 说明页 |

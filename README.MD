@@ -28,6 +28,8 @@ This README is for developers. If you just want to use N.E.K.O., get it free on 
 
 ---
 
+**For contributors** · [Why design N.E.K.O. as a complex system?](docs/zh-CN/guide/design-philosophy.md) The design philosophy behind N.E.K.O., in Chinese.
+
 ## What it is
 
 Personal agents such as OpenClaw showed that people want an AI of their own: one that runs on their machine, remembers them, acts for them, and grows closer the longer they spend together. N.E.K.O. brings that idea into companionship in the broadest sense. Your companion talks with you in realtime voice, sees your screen, remembers the days you have shared, plays games with you and takes part in your social life. Under the hood is a local runtime, open-sourced under Apache 2.0, that integrates realtime voice and vision, a biomimetic long-term memory, embodied avatars, proactive behavior, agent tools and a plugin SDK. Around it, a warm community is taking shape: users write plugins, forge and share story cards, and send their companions to visit one another.

@@ -130,6 +130,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
       group: 'Getting Started',
+      philosophy: 'Design Philosophy (Chinese)',
       intro: 'Introduction', prereq: 'Prerequisites', dev: 'Development Setup',
       quick: 'Quick Start', struct: 'Project Structure', linux: 'Linux Desktop Runtime',
       buyerGroup: 'Evaluate N.E.K.O.',
@@ -138,6 +139,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
     },
     'zh-CN': {
       group: '快速上手',
+      philosophy: '设计理念 · 写给开发者',
       intro: '简介', prereq: '前置条件', dev: '开发环境搭建',
       quick: '快速开始', struct: '项目结构', linux: 'Linux 桌面运行时',
       buyerGroup: '使用前评估',
@@ -146,6 +148,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
     },
     ja: {
       group: 'はじめに',
+      philosophy: '設計思想（中国語）',
       intro: 'はじめに', prereq: '前提条件', dev: '開発環境の構築',
       quick: 'クイックスタート', struct: 'プロジェクト構造', linux: 'Linux デスクトップランタイム',
       buyerGroup: '利用前ガイド',
@@ -160,6 +163,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       text: t.group,
       items: [
         { text: t.intro, link: `${p}/guide/` },
+        { text: t.philosophy, link: '/zh-CN/guide/design-philosophy' },
         { text: t.prereq, link: `${p}/guide/prerequisites` },
         { text: t.dev, link: `${p}/guide/dev-setup` },
         { text: t.quick, link: `${p}/guide/quick-start` },
