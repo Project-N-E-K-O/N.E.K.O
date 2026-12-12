@@ -388,6 +388,20 @@ class MirrorSpeechStream:
 class TurnMixin:
     """Conversation turn pipeline methods (see module docstring)."""
 
+    def _begin_retry_audio_locked(self, speech_id: str | None, text: str) -> None:
+        """Start a new attempt when its first text reaches the TTS cache lock."""
+        if not text or not speech_id or speech_id != getattr(self, "_tts_retry_waiting_for_text", None):
+            return
+        if self.current_speech_id != speech_id:
+            return
+        # A retry reuses the speech ID. A done requested during backoff or UI
+        # publication predates this text, even if it is still waiting for ready.
+        # Consume this marker only on input, never when replaying buffered text.
+        self._tts_retry_waiting_for_text = None
+        self._tts_done_queued_for_turn = False
+        self._tts_done_pending_until_ready = False
+        self._tts_replay_done = False
+
     async def handle_new_message(self, *, still_owned: Callable[[], bool] | None = None) -> bool:
         """Handle new model output: clear the TTS queue and notify the frontend
 
@@ -650,6 +664,7 @@ class TurnMixin:
             )
             return
 
+        input_sid = self.current_speech_id
         # On new-message first chunks, clear TTS queues/cache to interrupt old speech.
         # Summary-epilogue TTS-only injections have is_first_chunk=False, preserving
         # this round's already playing/queued prefix audio.
@@ -719,6 +734,7 @@ class TurnMixin:
                 if expected_sid is not None and self.current_speech_id != expected_sid:
                     return
                 spoken_turn_id = self.current_speech_id
+                TurnMixin._begin_retry_audio_locked(self, input_sid, text)
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                     # Ready: send directly.
@@ -2110,6 +2126,7 @@ class TurnMixin:
         # would erase its bubbles/audio. Cost: frontend retains discarded text in this case.
         # Recheck ownership after every await; takeover owners perform full cleanup.
         owns_shared_output = may_clear_shared_output()
+        discarded_sid = getattr(self, "current_speech_id", None)
         tts_interrupt = None
         if owns_shared_output:
             if self._current_ai_turn_text:
@@ -2153,6 +2170,8 @@ class TurnMixin:
         # taker clears what this reply left there itself).
         if owns_shared_output and may_clear_shared_output():
             await self._finish_tts_clear(tts_interrupt)
+            if discarded_sid and discarded_sid == self.current_speech_id and may_clear_shared_output():
+                self._tts_retry_waiting_for_text = discarded_sid if will_retry else None
 
         # Final RESPONSE_TOO_LONG discard: send a cute reply and speak in the character's TTS voice.
         # RESPONSE_LENGTH_TRUNCATED: after rerolls exhaust, truncate at final sentence punctuation;
@@ -3232,6 +3251,7 @@ class TurnMixin:
                         turn_sid, self.current_speech_id, len(text),
                     )
                     return
+                TurnMixin._begin_retry_audio_locked(self, turn_sid, text)
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                     # Ready: send directly.
