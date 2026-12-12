@@ -45,8 +45,13 @@ def _strip_css_comments(css: str) -> str:
     return CSS_COMMENT_RE.sub("", css)
 
 
-def _extract_css_rules(css: str) -> list[tuple[str, dict[str, str]]]:
-    """Parse top-level and at-rule-nested CSS selector blocks into (selector, declarations)."""
+def _extract_css_rules(css: str, *, include_conditional: bool = True) -> list[tuple[str, dict[str, str]]]:
+    """Parse top-level and at-rule-nested CSS selector blocks into (selector, declarations).
+
+    When `include_conditional` is False, rules nested under conditional at-rules
+    such as `@media`, `@supports`, `@container`, or `@scope` are skipped so
+    print-only or viewport-scoped declarations cannot satisfy default baselines.
+    """
     cleaned = _strip_css_comments(css)
     rules: list[tuple[str, dict[str, str]]] = []
 
@@ -80,7 +85,9 @@ def _extract_css_rules(css: str) -> list[tuple[str, dict[str, str]]]:
             body = segment[body_start : i - 1]
             if prelude.startswith("@"):
                 lowered = prelude.lower()
-                if lowered.startswith(("@media", "@supports", "@layer", "@container", "@scope")):
+                if lowered.startswith("@layer"):
+                    walk(body)
+                elif include_conditional and lowered.startswith(("@media", "@supports", "@container", "@scope")):
                     walk(body)
                 continue
             decls: dict[str, str] = {}
@@ -136,7 +143,7 @@ def _is_root_html_or_body_selector(selector: str) -> bool:
 
 def _has_root_user_select_none(css_chunks: list[str]) -> bool:
     for css in css_chunks:
-        for selector_list, decls in _extract_css_rules(css):
+        for selector_list, decls in _extract_css_rules(css, include_conditional=False):
             val = decls.get("user-select", "")
             if not val.startswith("none"):
                 continue
@@ -219,7 +226,10 @@ def test_css_rule_parser_ignores_commented_out_rules_and_parses_nested_at_rules(
     assert not _has_root_user_select_none([sample])
     assert _find_selector_user_select_values(sample, ".nested-copy") == ["text"]
     assert _has_root_user_select_none([":where(html, body) { user-select: none; }"])
+    assert _has_root_user_select_none(["@layer base { body { user-select: none; } }"])
     assert not _has_root_user_select_none(["body .child-only { user-select: none; }"])
+    assert not _has_root_user_select_none(["@media print { body { user-select: none; } }"])
+    assert not _has_root_user_select_none(["@media (max-width: 600px) { html, body { user-select: none; } }"])
 
 
 def test_every_full_html_template_loads_root_user_select_none_baseline() -> None:
@@ -323,6 +333,7 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("static/css/neko-ui.css", ".nk-selectable", "text"),
         ("frontend/react-neko-chat/src/styles.css", ".message-bubble", "text"),
         ("frontend/react-neko-chat/src/styles.css", ".compact-export-history-bubble", "text"),
+        ("frontend/react-neko-chat/src/styles.css", '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-wrap', "text"),
         ("static/css/index.css", "#status-toast-text", "text"),
         ("static/css/toast_window.css", "#status-toast-text", "text"),
         ("static/css/toast_window.css", ".prominent-notice-body", "text"),
@@ -343,6 +354,7 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("static/css/theater_selector.css", ".theater-transcript-modal #theater-modal-body", "text"),
         ("static/css/character_card_manager.css", ".ccm-readonly-box", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".markdown-body", "text"),
+        ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".side-answer .text", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".file-chip", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".trace-summary", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".diff-lines", "text"),
@@ -363,10 +375,12 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("frontend/plugin-manager/src/components/logs/LogViewer.vue", ".log-message", "text"),
         ("frontend/plugin-manager/src/components/power/space/TranscriptPane.vue", ".text", "text"),
         ("frontend/plugin-manager/src/components/power/space/PreferencesPane.vue", ".pref-row__text", "text"),
+        ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-summary h2", "text"),
         ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-summary__plugin", "text"),
         ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-facts dd", "text"),
         ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-metadata__kv dd", "text"),
         ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-error p", "text"),
+        ("frontend/plugin-manager/src/components/authoring/AuthoringPublishGuide.vue", ".authoring-guide__summary", "text"),
         ("frontend/plugin-manager/src/components/authoring/AuthoringPublishGuide.vue", ".authoring-guide__section p", "text"),
         ("frontend/plugin-manager/src/components/plugin/PackageResultPanel.vue", ".summary-warning", "text"),
     ],

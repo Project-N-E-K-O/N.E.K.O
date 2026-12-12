@@ -192,6 +192,8 @@ const formattedError = computed(() =>
   letter-spacing: 0;
   color: var(--nk-ink);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-summary__plugin {

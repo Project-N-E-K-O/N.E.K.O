@@ -177,6 +177,12 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
               <div class="compact-export-history-bubble" id="compact-bubble" role="button" tabindex="0">
                 Compact history bubble copy
               </div>
+              <div class="compact-chat-speech" id="compact-speech-collapsed" data-speech-expanded="false">
+                <span class="compact-chat-speech-wrap" id="compact-speech-collapsed-wrap">Collapsed marquee reply</span>
+              </div>
+              <div class="compact-chat-speech" id="compact-speech-expanded" data-speech-expanded="true">
+                <span class="compact-chat-speech-wrap" id="compact-speech-expanded-wrap">Expanded compact reply copy</span>
+              </div>
             </div>
           </body>
         </html>"""
@@ -196,6 +202,8 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
             "bubble_btn_span": "#bubble-btn span",
             "bubble_reactions": "#bubble-reactions",
             "compact_bubble": "#compact-bubble",
+            "compact_speech_collapsed": "#compact-speech-collapsed-wrap",
+            "compact_speech_expanded": "#compact-speech-expanded-wrap",
         },
     )
 
@@ -203,13 +211,22 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
     assert styles["bubble_btn"] == "none"
     assert styles["bubble_btn_span"] == "none"
     assert styles["bubble_reactions"] == "none"
+    assert styles["compact_speech_collapsed"] == "none"
 
-    for key in ("assistant_bubble", "bubble_text", "md_heading", "md_paragraph", "compact_bubble"):
+    for key in (
+        "assistant_bubble",
+        "bubble_text",
+        "md_heading",
+        "md_paragraph",
+        "compact_bubble",
+        "compact_speech_expanded",
+    ):
         assert styles[key] == "text", f"{key} should remain selectable, got {styles[key]!r}"
 
     assert _drag_select_text(page, "#chat-panel-title") == ""
     assert "Hello from Neko" in _drag_select_text(page, "#bubble-text")
     assert "Markdown Heading" in _drag_select_text(page, "#md-heading")
+    assert "Expanded compact reply" in _drag_select_text(page, "#compact-speech-expanded-wrap")
 
 
 @pytest.mark.frontend

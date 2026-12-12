@@ -1275,6 +1275,7 @@ h2 { margin: 0 0 8px; font: var(--nk-type-row); letter-spacing: var(--nk-type-ro
 .say .el-button + .el-button { margin-left: 0; }
 .side-answer { padding: 8px 12px; border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-primary); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
 .side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.side-answer .text { -webkit-user-select: text; user-select: text; }
 .side-close { border: 0; background: none; font-size: var(--nk-fs-lg); line-height: 1; cursor: pointer; color: var(--nk-ink-2); }
 .tab-bar { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--nk-line); margin-bottom: 14px; }
 .tab-btn { appearance: none; border: 0; border-bottom: 2px solid transparent; background: none; padding: 8px 14px; font: inherit; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }

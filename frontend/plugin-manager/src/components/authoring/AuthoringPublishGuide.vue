@@ -76,6 +76,8 @@ function unsafeNote(id: GuideNoteId | undefined) {
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   line-height: 1.65;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* Flush disclosure tray (no nested card shadow) */
