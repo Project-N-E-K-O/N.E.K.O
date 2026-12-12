@@ -878,16 +878,17 @@ async def release_character_resources(
             if flush_recent_pending and review.is_character_derived_task_claim_active(
                 lanlan_name, derived_task_claim_token,
             ):
-                remaining = deadline - asyncio.get_running_loop().time()
-                if recent_history_manager is None or remaining <= 0:
+                if recent_history_manager is None or asyncio.get_running_loop().time() >= deadline:
                     return await _fail_release("cannot flush pending recent history", 503)
                 try:
                     await recent_history_manager.flush_pending_for_rename(
-                        lanlan_name, lock_timeout=remaining,
+                        lanlan_name, deadline=deadline,
                     )
                 except asyncio.CancelledError:
                     await _fail_release("cancelled flushing pending recent history", 503)
                     raise
+                except TimeoutError:
+                    return await _fail_release("timed out flushing pending recent history", 503)
                 except Exception as exc:
                     return await _fail_release(
                         f"failed to persist pending recent history ({type(exc).__name__})", 503,

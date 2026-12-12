@@ -5,7 +5,9 @@ import asyncio
 import json
 import subprocess
 import sys
+import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -14,7 +16,9 @@ import pytest
 from fastapi import FastAPI
 
 from app.memory_server import outbox_infra, review, runtime
+from memory import recent as recent_module
 from memory.recent import CompressedRecentHistoryManager, RecentHistoryPendingError
+from tests.fake_clock import patch_module_clock
 from utils import recent_file
 from utils.llm_client import HumanMessage, messages_from_dict, messages_to_dict
 
@@ -128,6 +132,118 @@ async def test_rename_release_respects_recent_write_lock_and_drain_deadline(rece
         assert response.status_code == 503
         assert [m.content for m in recent_file.get_recent_pending_unlocked(recent)] == ["tail"]
     assert runtime._is_character_publication_admitted("Old")
+    runtime._dispose_character_engines_across_generations.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["deadline", "cancel", "cancel-dispatched"])
+async def test_queued_rename_flush_cannot_write_after_release_returns(recent, monkeypatch, mode):
+    await _queue_settlement(monkeypatch, [])
+    before = recent.read_bytes()
+    loop = asyncio.get_running_loop()
+    submit = loop.run_in_executor
+    queued = asyncio.Event()
+    unblock = threading.Event()
+    cancel = mode != "deadline"
+    monkeypatch.setattr(runtime, "_CHARACTER_REQUEST_DRAIN_TIMEOUT_SECONDS", 5 if cancel else 0.05)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if mode != "cancel-dispatched":
+            submit(pool, unblock.wait, 5)
+
+        def enqueue(executor, func, *args):
+            if executor is not None:
+                return submit(executor, func, *args)
+            if mode == "cancel-dispatched":
+                # The executor already owns the job. Cancelling its future cannot stop it.
+                def dispatched():
+                    loop.call_soon_threadsafe(queued.set)
+                    assert unblock.wait(5)
+                    return func(*args)
+
+                return submit(pool, dispatched)
+            future = submit(pool, func, *args)
+            queued.set()
+            return future
+
+        monkeypatch.setattr(loop, "run_in_executor", enqueue)
+        release = asyncio.create_task(_release("queued"))
+        try:
+            await asyncio.wait_for(queued.wait(), timeout=2)
+            assert runtime._reload_lock.locked()
+            if cancel:
+                release.cancel()
+            done, _ = await asyncio.wait({release}, timeout=1)
+            assert release in done, "release still waiting for the occupied executor"
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    await release
+            else:
+                assert (await release).status_code == 503
+            assert runtime._is_character_publication_admitted("Old")
+            assert not runtime._reload_lock.locked()
+            assert not runtime._get_settle_lock("Old").locked()
+        finally:
+            unblock.set()
+            await submit(pool, lambda: None)  # Run past all queued work before checking disk.
+            await asyncio.gather(release, return_exceptions=True)
+    assert recent.read_bytes() == before
+    assert recent_file.get_recent_pending(recent).disk_boundary_id == "settled"
+    runtime._dispose_character_engines_across_generations.assert_not_called()
+
+
+async def test_rename_flush_checks_worker_deadline_again_before_writing(recent, monkeypatch):
+    await _queue_settlement(monkeypatch, [])
+    clock = SimpleNamespace(now=1e10)  # A different epoch from the event loop.
+    patch_module_clock(monkeypatch, recent_module, monotonic=lambda: clock.now)
+    read = recent_file.read_recent_text_unlocked
+
+    def slow_read(*args, **kwargs):
+        clock.now += 10
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(recent_file, "read_recent_text_unlocked", slow_read)
+    write = Mock()
+    monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", write)
+    assert (await _release("slow-read")).status_code == 503
+    assert clock.now > 1e10
+    write.assert_not_called()
+    assert recent_file.get_recent_pending(recent).disk_boundary_id == "settled"
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["deadline", "cancel"])
+async def test_rename_release_drains_an_inflight_write_before_reopening(recent, monkeypatch, cancel):
+    await _queue_settlement(monkeypatch, [])
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    unblock = threading.Event()
+    write = recent_file.write_recent_payload_unlocked
+
+    def blocked_write(*args, **kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert unblock.wait(5)
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", blocked_write)
+    monkeypatch.setattr(runtime, "_CHARACTER_REQUEST_DRAIN_TIMEOUT_SECONDS", 5 if cancel else 0.25)
+    release = asyncio.create_task(_release("started"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        if cancel:
+            release.cancel()
+        done, _ = await asyncio.wait({release}, timeout=0.4)
+        assert not done
+        assert review.is_character_publication_held("Old")
+        assert runtime._reload_lock.locked()
+        assert runtime._get_settle_lock("Old").locked()
+    finally:
+        unblock.set()
+        await asyncio.gather(release, return_exceptions=True)
+    if cancel:
+        assert release.cancelled()
+    else:
+        assert release.result().status_code == 503
+    assert runtime._is_character_publication_admitted("Old")
+    assert not recent_file.get_recent_pending(recent).replaces_boundary
+    assert messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))[0].metadata[_BOUNDARY] == "settled"
     runtime._dispose_character_engines_across_generations.assert_not_called()
 
 

@@ -57,6 +57,7 @@ import locale
 import secrets
 import sys
 import time
+from concurrent.futures import Future
 from contextlib import suppress
 
 from config.prompts.prompts_memory import (
@@ -301,12 +302,16 @@ def _review_prompt_locale_text(messages: list) -> str:
     )
 
 
-async def _await_recent_mutation_to_completion(func, *args):
+async def _await_recent_mutation_to_completion(func, *args, start_gate: Future | None = None):
     """Wait for a submitted recent-file mutation before propagating cancellation."""
     operation = asyncio.create_task(asyncio.to_thread(func, *args))
     try:
         return await asyncio.shield(operation)
     except asyncio.CancelledError:
+        # Cancelling to_thread alone cannot stop a worker that has already been dispatched.
+        # Only abandon a queued mutation if the worker can no longer enter it.
+        if start_gate is not None and start_gate.cancel():
+            operation.cancel()
         while not operation.done():
             with suppress(asyncio.CancelledError):
                 await asyncio.wait({operation})
@@ -1841,13 +1846,22 @@ class CompressedRecentHistoryManager:
             thinking_on=True,
         )
 
-    async def flush_pending_for_rename(self, lanlan_name: str, *, lock_timeout: float) -> None:
+    async def flush_pending_for_rename(self, lanlan_name: str, *, deadline: float) -> None:
         """Make this process's accepted batch visible to the process moving the directory."""
         path, generation = self._capture_recent_operation_admission(lanlan_name)
+        # Translate the remaining budget before submission. The loop and worker clocks
+        # need not share an epoch, and time queued for a worker counts against both.
+        worker_deadline = time.monotonic() + (deadline - asyncio.get_running_loop().time())
+        start_gate = Future()
 
         def _flush():
+            if not start_gate.set_running_or_notify_cancel():
+                return
+            remaining = worker_deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
             with recent_file.recent_file_access(
-                path, expected_generation=generation, timeout=lock_timeout,
+                path, expected_generation=generation, timeout=remaining,
             ) as file_path:
                 pending = recent_file.get_recent_pending_unlocked(file_path)
                 if not pending and not pending.disk_boundary_id:
@@ -1866,11 +1880,15 @@ class CompressedRecentHistoryManager:
                 if pending.disk_boundary_id and not any(map(is_summary_boundary_dialogue, disk_history)):
                     raise RecentHistoryPendingError("Missing dialogue for pending settlement")
                 history = _history_with_pending(disk_history, pending)
-                recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(history))
+                payload = messages_to_dict(history)
+                if time.monotonic() >= worker_deadline:
+                    raise TimeoutError
+                recent_file.write_recent_payload_unlocked(file_path, payload)
                 self._set_pending_batches(lanlan_name, [], file_path)
                 self._cache_history_view(file_path, lanlan_name, history)
 
-        await _await_recent_mutation_to_completion(_flush)
+        async with asyncio.timeout_at(deadline):
+            await _await_recent_mutation_to_completion(_flush, start_gate=start_gate)
 
     def _append_and_persist_locked(
         self, file_path, lanlan_name, new_messages, expected_generation=None, boundary_id=None,

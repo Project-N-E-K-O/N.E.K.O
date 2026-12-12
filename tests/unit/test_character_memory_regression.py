@@ -925,7 +925,7 @@ async def test_rename_rollback_restores_history_flushed_during_release(tmp_path,
     async def release(name, *, flush_recent_pending, **kwargs):
         nonlocal flushed
         assert flush_recent_pending and name == "Old"
-        await manager.flush_pending_for_rename(name, lock_timeout=2)
+        await manager.flush_pending_for_rename(name, deadline=asyncio.get_running_loop().time() + 2)
         assert not recent_file.get_recent_pending(recent)
         flushed = recent.read_bytes()
         return True
