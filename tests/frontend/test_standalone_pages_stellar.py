@@ -5333,6 +5333,47 @@ _API_KEY_FORM_LAYOUT = """() => {
 }"""
 
 
+@pytest.mark.parametrize(("height", "opens_up"), [(940, False), (700, True)], ids=["default-window", "low-window"])
+def test_api_key_provider_menu_stays_inside_the_scroll_area(page: Page, height: int, opens_up: bool) -> None:
+    """The long general-model list opens inside the visible area instead of being cut at its edge.
+
+    It takes the room below the field and scrolls in itself; in a low window it opens upwards.
+    Opening it never gives the page something more to scroll.
+    """
+    _mount_page(page, "api_key", viewport=(1240, height), api_key_api=_api_key_page_api(key_missing=True))
+    page.click("#ai-home-state .nk-statepill__action .nk-btn")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    page.wait_for_timeout(700)
+    measure = """() => {
+        const stage = document.querySelector('.ai-stage'), wrapper = document.querySelector('#assistApiSelect').closest('.api-provider-dropdown');
+        const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height }; };
+        const list = wrapper.querySelector('.api-provider-dropdown-menu-scroll');
+        return { stage: box(stage), range: stage.scrollHeight - stage.clientHeight, field: box(wrapper),
+                 menu: box(wrapper.querySelector('.api-provider-dropdown-menu')), listScrolls: list.scrollHeight > list.clientHeight,
+                 // How much of the last visible row shows, 0 to 1: a list cut between two rows looks complete.
+                 lastRowShown: (() => {
+                     const edge = list.getBoundingClientRect().bottom;
+                     const row = [...list.children].map((el) => el.getBoundingClientRect()).find((r) => r.top < edge && r.bottom > edge);
+                     return row ? (edge - row.top) / row.height : 0;
+                 })(),
+                 options: list.children.length, up: wrapper.classList.contains('opens-up') };
+    }"""
+    before = page.evaluate(measure)
+    page.click("#assistApiSelect-dropdown-trigger")
+    page.wait_for_timeout(200)
+    opened = page.evaluate(measure)
+    assert opened["options"] > 12 and opened["listScrolls"] is True, opened
+    assert opened["menu"]["height"] >= 150, opened
+    assert 0.3 <= opened["lastRowShown"] <= 0.7, opened
+    assert opened["stage"]["top"] <= opened["menu"]["top"] and opened["menu"]["bottom"] <= opened["stage"]["bottom"], opened
+    assert opened["range"] == before["range"], (before, opened)
+    assert opened["up"] is opens_up, opened
+    if opens_up:
+        assert opened["menu"]["bottom"] <= opened["field"]["top"], opened
+    else:
+        assert opened["menu"]["top"] >= opened["field"]["bottom"], opened
+
+
 @pytest.mark.frontend
 def test_api_key_form_fits_the_default_window_and_she_leads_to_the_key_guide(page: Page) -> None:
     """A newcomer with no key: the whole form, Host included, is on screen, and the way to a key is offered twice.

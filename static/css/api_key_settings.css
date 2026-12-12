@@ -327,6 +327,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
   border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-line-strong); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2);
 }
 .api-provider-dropdown.open > .api-provider-dropdown-menu { display: block; }
+.api-provider-dropdown.opens-up > .api-provider-dropdown-menu { top: auto; bottom: calc(100% + 6px); }   /* 下面放不下时往上开；高度由脚本按剩下的地方收 */
 .api-provider-dropdown-menu-scroll { box-sizing: border-box; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; padding: 6px; display: grid; gap: 2px; }
 :root .api-provider-dropdown-option, .api-provider-dropdown-empty {
   box-sizing: border-box; width: 100%; min-height: 36px; padding: 6px 12px; border: 0; border-radius: var(--nk-r-row); background: none;

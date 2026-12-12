@@ -1000,11 +1000,41 @@ function closeAllProviderSelectDropdowns(exceptWrapper = null) {
     });
 }
 
+const PROVIDER_MENU_MAX_HEIGHT = 320;
+const PROVIDER_MENU_MIN_HEIGHT = 160;
+
+// The page's scroll area cuts off a menu that passes its lower edge. Keep the list within
+// the room below the field; open it upwards when that is too little and there is more above.
+// A list that still has to scroll ends in the middle of a row, so it never looks complete.
+// Call it with the menu already open: the rows are measured.
+function fitProviderSelectDropdownMenu(wrapper) {
+    const list = wrapper.querySelector('.api-provider-dropdown-menu-scroll');
+    const area = wrapper.closest('.container-content');
+    if (!list || !area) return;
+    const field = wrapper.getBoundingClientRect();
+    const bounds = area.getBoundingClientRect();
+    // The gap to the field plus some air; more where the area fades out at its edge.
+    const reserve = (side) => ((area.dataset.aiClip || '').includes(side) ? 40 : 20);
+    const below = bounds.bottom - field.bottom - reserve('down');
+    const above = field.top - bounds.top - reserve('up');
+    const up = below < PROVIDER_MENU_MIN_HEIGHT && above > below;
+    let height = Math.min(PROVIDER_MENU_MAX_HEIGHT, Math.max(PROVIDER_MENU_MIN_HEIGHT, up ? above : below));
+    const [first, second] = list.children;
+    if (second && list.scrollHeight > height) {
+        const pitch = second.offsetTop - first.offsetTop;
+        const halfRow = first.offsetTop + first.offsetHeight / 2;
+        if (pitch > 0) height = halfRow + pitch * Math.floor((height - halfRow) / pitch);
+    }
+    wrapper.classList.toggle('opens-up', up);
+    list.style.maxHeight = `${Math.floor(height)}px`;
+}
+
 function openProviderSelectDropdown(wrapper) {
     if (!wrapper || wrapper.classList.contains('disabled')) return;
 
     closeAllProviderSelectDropdowns(wrapper);
     wrapper.classList.add('open');
+    fitProviderSelectDropdownMenu(wrapper);
 
     const trigger = wrapper.querySelector('.api-provider-dropdown-trigger');
     if (trigger) {
@@ -2950,6 +2980,7 @@ async function openModelIdPicker(picker) {
 
     closeAllProviderSelectDropdowns(picker.wrapper);
     picker.wrapper.classList.add('open');
+    fitProviderSelectDropdownMenu(picker.wrapper);
     picker.wrapper.querySelectorAll('[aria-expanded]').forEach(element => {
         element.setAttribute('aria-expanded', 'true');
     });
