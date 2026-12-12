@@ -753,6 +753,7 @@
         "LOCAL_CONFIG_CLEANUP_FAILED": "La estructura de la configuración local del personaje no es válida",
         "MEMORY_SERVER_RELEASE_FAILED": "No se pudo liberar el manejador de memoria del personaje, reintenta más tarde",
         "MEMORY_WRITE_FAILED": "No se pudo guardar la conversación en la memoria.",
+        "MEMORY_WRITE_PENDING": "La conversación está solo en memoria. Se volverá a intentar guardarla en disco en el próximo guardado.",
         "MINIMAX_API_KEY_MISSING": "API Key de MiniMax no configurada. Configúrala primero en ajustes",
         "INVALID_JSON": "Los datos de la solicitud no son válidos.",
         "ELEVENLABS_API_KEY_MISSING": "La clave API de ElevenLabs no está configurada. Añádela primero en los ajustes.",

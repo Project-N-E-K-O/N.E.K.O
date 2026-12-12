@@ -1361,16 +1361,16 @@ async def _record_settlement(
     index_turn = bool(messages) or not cached
     # /renew and /settle serialize the recent write and time index with /cache.
     lock = nullcontext() if endpoint == "process" else runtime._get_settle_lock(lanlan_name)
-    pending_error = None
+    pending = False
     async with lock:
         try:
             await _write_settlement_history(
                 request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
             )
-        except RecentHistoryPendingError as exc:
+        except RecentHistoryPendingError:
             # The batch was admitted. The next recent write restores its text
             # but only indexes and enqueues the new turn, so do both here.
-            pending_error = exc
+            pending = True
         if index_turn:
             await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
 
@@ -1381,8 +1381,14 @@ async def _record_settlement(
             render_language=request.render_language,
             locale_admission_order=locale_admission_order,
         )
-    if pending_error is not None:
-        raise pending_error
+    if pending:
+        # Accepted in memory, not durable yet. Don't review stale disk data
+        # or ask Main to send the same turn again.
+        return {"status": "pending"}
+
+    # Phase C: the gates keep an existing review alive while new turns arrive.
+    await review.maybe_spawn_review(lanlan_name)
+    return {"status": "settled" if cached else "processed"}
 
 
 @app.post("/process/{lanlan_name}")
@@ -1423,17 +1429,10 @@ async def process_conversation(request: HistoryRequest, lanlan_name: str):
             logger.info(f"[MemoryServer] 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
             # Not under the settle lock, but a starting session waits for this request to come
             # back (its memory writes are flushed first), so its summary is preemptible too.
-            await _record_settlement(
+            return await _record_settlement(
                 request, lanlan_name, uid, input_history, endpoint="process",
                 locale_admission_order=locale_admission_order,
             )
-
-            # Phase C: no more cancel-and-restart review. maybe_spawn_review decides after new-message,
-            # min_interval, and in-flight gates. Running reviews finish and patch the editable tail
-            # of current history themselves, retaining new messages untouched.
-            await review.maybe_spawn_review(lanlan_name)
-
-            return {"status": "processed"}
         except Exception as e:
             logger.error(f"处理对话历史失败: {e}")
             return {"status": "error", "message": str(e)}
@@ -1473,15 +1472,10 @@ async def process_conversation_for_renew(request: HistoryRequest, lanlan_name: s
             if _has_human_messages(input_history):
                 await gates._aclear_review_clean(lanlan_name)
             logger.info(f"[MemoryServer] renew: 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
-            await _record_settlement(
+            return await _record_settlement(
                 request, lanlan_name, uid, input_history, endpoint="renew",
                 locale_admission_order=locale_admission_order,
             )
-
-            # Phase C: see /process comment; no more cancel-and-restart.
-            await review.maybe_spawn_review(lanlan_name)
-
-            return {"status": "processed"}
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
@@ -1514,15 +1508,10 @@ async def settle_conversation(request: HistoryRequest, lanlan_name: str):
                 await gates._aclear_review_clean(lanlan_name)
             logger.info(f"[MemoryServer] settle: 收到 {lanlan_name} 的结算请求，消息数: {len(input_history)}")
 
-            await _record_settlement(
+            return await _record_settlement(
                 request, lanlan_name, uid, input_history, endpoint="settle",
                 locale_admission_order=locale_admission_order,
             )
-
-            # Phase C: see /process comment; no more cancel-and-restart.
-            await review.maybe_spawn_review(lanlan_name)
-
-            return {"status": "settled"}
         except Exception as e:
             logger.error(f"[MemoryServer] settle 失败: {e}", exc_info=True)
             return {"status": "error", "message": str(e)}

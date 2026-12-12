@@ -1501,7 +1501,7 @@ async def run_sync_connector(
         # Select /renew for new messages, otherwise /settle to complete summaries/timestamps.
         endpoint = "renew" if payload else "settle"
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_memory_server(
                 endpoint,
                 lanlan_name,
                 payload,
@@ -1513,6 +1513,8 @@ async def run_sync_connector(
             )
             if not ok:
                 logger.error(f"[{lanlan_name}] 热重置记忆处理失败 ({endpoint}): {err_detail}")
+            elif result.get("status") == "pending":
+                logger.warning(f"[{lanlan_name}] 热重置记忆等待补写 ({endpoint})")
             else:
                 logger.info(f"[{lanlan_name}] 热重置记忆已成功上传到 memory_server ({endpoint})")
         except RuntimeError as e:
@@ -1536,7 +1538,7 @@ async def run_sync_connector(
         if endpoint is None:
             return
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_memory_server(
                 endpoint,
                 lanlan_name,
                 payload,
@@ -1547,13 +1549,18 @@ async def run_sync_connector(
             )
         except Exception as e:
             ok, err_detail = False, f"{type(e).__name__}: {e}"
-        if ok:
+        if not ok:
+            code = "MEMORY_WRITE_FAILED"
+            logger.warning(f"[{lanlan_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
+        elif result.get("status") == "pending":
+            code = "MEMORY_WRITE_PENDING"
+            logger.warning(f"[{lanlan_name}] session end 记忆等待补写 ({endpoint})")
+        else:
             logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
             return
-        logger.warning(f"[{lanlan_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
         if status_callback:
             try:
-                status_callback(json.dumps({"code": "MEMORY_WRITE_FAILED"}))
+                status_callback(json.dumps({"code": code}))
             except Exception:
                 pass  # A failed status push must not mask the write error logged above.
 

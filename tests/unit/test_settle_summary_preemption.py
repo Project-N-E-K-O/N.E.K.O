@@ -453,8 +453,7 @@ async def test_pending_settlement_indexes_and_enqueues_each_turn_once(tmp_path, 
         with monkeypatch.context() as fault:
             fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
             reply = await getattr(memory_server, endpoint)(request, name)
-        assert reply["status"] == "error"
-        assert "Recent history could not be persisted" in reply["message"]
+        assert reply == {"status": "pending"}
         stored.assert_awaited_once()
         assert stored.await_args.args[1][0].content == "saved on retry"
         spawn.assert_awaited_once_with(

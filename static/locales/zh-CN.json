@@ -753,6 +753,7 @@
         "LOCAL_CONFIG_CLEANUP_FAILED": "本地角色配置结构无效",
         "MEMORY_SERVER_RELEASE_FAILED": "释放角色记忆句柄失败，请稍后重试",
         "MEMORY_WRITE_FAILED": "本次对话未能写入记忆。",
+        "MEMORY_WRITE_PENDING": "本次对话已暂存，尚未写入磁盘。下次保存时会重试。",
         "MINIMAX_API_KEY_MISSING": "未配置 MiniMax API Key，请先在设置中填写",
         "INVALID_JSON": "请求数据格式无效。",
         "ELEVENLABS_API_KEY_MISSING": "未配置 ElevenLabs API Key，请先在设置中填写。",

@@ -266,6 +266,22 @@ async def test_stopping_connector_sends_queued_settlement(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_session_end_reports_queued_write_without_resending_it(connector):
+    memory = _Memory(results={"process": (True, "", {"status": "pending"})})
+    statuses = []
+    queue, _ = connector(memory, status_callback=statuses.append)
+    queue.put_nowait(_user("queued"))
+    queue.put_nowait({"type": "system", "data": "session end"})
+    for item in _turn("later", "reply"):
+        queue.put_nowait(item)
+
+    await _until(lambda: len(memory.posts) >= 2)
+    assert memory.endpoints() == ["process", "cache"]
+    assert _texts(memory.posts[1][1]) == ["later", "reply"]
+    assert [json.loads(message) for message in statuses] == [{"code": "MEMORY_WRITE_PENDING"}]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [(False, "write refused", {}), httpx.ReadTimeout("write timed out")])
 async def test_session_end_status_reports_write_failure(connector, failure):
     memory = _Memory(results={"process": failure})
