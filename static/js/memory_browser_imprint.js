@@ -27,7 +27,6 @@
     let searchQuery = '';
     let searchPending = false;
     let searchError = '';
-    let healthExpanded = false;
     let loadingRequestId = 0;
     let starMapRequestId = 0;
     let noteGenerating = false;
@@ -225,9 +224,6 @@
             window.localStorage.setItem(ADVANCED_DIAG_STORAGE_KEY, enabled ? 'true' : 'false');
         } catch (_e) {
             // ignore storage errors
-        }
-        if (enabled) {
-            healthExpanded = true;
         }
         syncAdvancedDiagnosticsToggle();
         renderProfilePanel();
@@ -761,7 +757,8 @@
         }
     }
 
-    async function checkRelatedMemoriesAfterMutation(kind, entryId, text, expectedChar, scopeMeta) {
+    // anchor：是在清单的哪一份、哪一条上改的或忘的（{ view, key, index }），相近的记忆就列在那里。
+    async function checkRelatedMemoriesAfterMutation(kind, entryId, text, expectedChar, scopeMeta, anchor) {
         const targetChar = expectedChar || activeCharacter;
         if (!targetChar || targetChar !== activeCharacter || !text) return;
         const scope = scopeMeta || {};
@@ -784,8 +781,10 @@
                 relatedCheckContext = {
                     sourceText: text,
                     items: data.related,
+                    anchor: anchor || null,
+                    forgetting: '',
                 };
-                updateRelatedBannerSlot();
+                paintProfile();
             }
         } catch (_err) {
             // Best-effort cascade helper
@@ -853,6 +852,43 @@
         }
     }
 
+    // 抽屉里的「忘掉这条源头记忆」：点了原地换成一句话加「取消」「确认遗忘」，确认了才真的忘。
+    function renderLineageForget(fact, target) {
+        const host = el('div', { className: 'memory-card-actions lineage-forget' });
+        let busy = false;
+        const showButton = function (refocus) {
+            host.textContent = '';
+            const button = nkButton('danger', tr('memory.lineageForgetRootFact', '忘掉这条源头记忆'), {
+                size: 'sm',
+                onClick: showConfirm,
+            });
+            host.appendChild(button);
+            if (refocus) button.focus({ preventScroll: true });
+        };
+        const showConfirm = function () {
+            host.textContent = '';
+            host.appendChild(renderForgetConfirm('lineage', function () {
+                showButton(true);
+            }, async function () {
+                if (busy) return;
+                busy = true;
+                const ok = await postMutation('/api/memory/fact/archive', {
+                    character_name: activeCharacter,
+                    fact_id: fact.id,
+                }, tr('memory.lineageRootForgottenToast', '已忘掉源头事件'));
+                busy = false;
+                if (ok) {
+                    openLineageDrawer(target);
+                } else if (host.isConnected) {
+                    showButton(true);
+                }
+            }, 'sm'));
+            host.querySelector('[data-profile-focus="lineage:forget-cancel"]').focus({ preventScroll: true });
+        };
+        showButton(false);
+        return host;
+    }
+
     function renderLineageStory(body, story) {
         body.textContent = '';
         const steps = story.steps || {};
@@ -915,22 +951,7 @@
                     el('div', { textContent: f.text }),
                 ]);
                 if (!f.archived && f.id) {
-                    snippet.appendChild(el('div', { className: 'memory-card-actions' }, [
-                        el('button', {
-                            type: 'button',
-                            className: 'memory-pill-btn is-danger is-sm',
-                            textContent: tr('memory.lineageForgetRootFact', '忘掉这条源头记忆'),
-                            onClick: async function () {
-                                const ok = await postMutation('/api/memory/fact/archive', {
-                                    character_name: activeCharacter,
-                                    fact_id: f.id,
-                                }, tr('memory.lineageRootForgottenToast', '已忘掉源头事件'));
-                                if (ok) {
-                                    openLineageDrawer(target);
-                                }
-                            },
-                        }),
-                    ]));
+                    snippet.appendChild(renderLineageForget(f, target));
                 }
                 step2.appendChild(snippet);
             });
@@ -1958,522 +1979,2165 @@
         syncManageExtra();
     }
 
-    // ── Tab 2: Profile / Correction & 6-Axis Technical Health ────────
+    // ── Tab 2: 「TA 眼中的你」 ──────────────────────────────────────
+    // 左边一条窄栏（目录，下面挂健康诊断的小卡），右边是舞台。舞台上是四样之一：
+    // 一次确认一件（目录第一项）、没有等确认的事、清单（目录后四项，含搜索结果）、完整诊断。
+    // 骨架只搭一次，之后每次重画只换各块里面的东西：写入成功后的重取不会让整页闪一下，
+    // 焦点、没写完的输入、清单滚到哪都留着。
 
-    function resolveOptimisticTone(score, rawStatus) {
-        const s = Number(score == null ? 100 : score);
-        if (rawStatus === 'bad' || s < 65) return 'care';
-        if (s >= 88 && rawStatus !== 'bad') return 'great';
-        if (s >= 75) return 'good';
-        return 'care';
+    const HEALTH_CARD_STORAGE_KEY = 'neko_memory_health_card_folded';
+    // 窗口宽不到 1080：目录横成一行，小卡折成那一行右端的一颗圆环（和样式表里的断点是同一个数）。
+    const PROFILE_NARROW_QUERY = '(max-width: 1079px)';
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    // 进度那一排记号最多画几个；再多就只留当前那一颗，件数看旁边的字。
+    const ASK_MARKS_MAX = 12;
+    const ASK_NEXT_ROWS = 3;
+    const KEEPSAKE_ROWS = 4;
+    const PROFILE_GROUPS = ['about_you', 'relationship', 'growth'];
+    const PROFILE_ICONS = {
+        search: ['M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0', 'M16 16l4.5 4.5'],
+        pencil: ['M4.5 19.5l.9-4.2L16.2 4.5a1.6 1.6 0 0 1 2.3 0l1 1a1.6 1.6 0 0 1 0 2.3L8.7 18.6l-4.2.9z', 'M14.5 6.2l3.3 3.3'],
+    };
+
+    // 舞台上现在是哪一样：'ask' 一次确认一件（没有待确认时是那一屏空的样子）、'list' 清单、'health' 完整诊断。
+    let profileView = 'ask';
+    // 从完整诊断返回时回到哪：'ask'，或者清单的哪一类。
+    let profileReturn = 'ask';
+    // 窄窗口里搜索框平时收着，点了那颗图标按钮才露出来。
+    let profileSearchOpen = false;
+    // 这一次重画以后把搜索框填上、拿到焦点（从星图「去校准」带着词过来、点了搜索图标时）。
+    let profileSearchReveal = false;
+    // 这一次重画是换了目录里的一项：舞台只动不透明度地进来一次。数据重取引起的重画不算。
+    let profileArrive = false;
+    // 一次确认一件的队列。order：每一件的记号，照这个顺序问（跳过的排到队尾，只在这次打开页面期间算数）；
+    // done：这次打开期间答了几件；answering：正在提交的那一件；editingKey、forgettingKey：猜想在改、在等确认遗忘。
+    const askState = { order: [], done: 0, answering: null, editingKey: '', forgettingKey: '', landed: false };
+    // 清单里展开的那一条（一次只展开一条）。mode：'' 平常、'edit' 在改、'forget' 等确认遗忘。
+    // entering：这一次重画是刚点开它（展开的那一块落下来一次）；reveal：这一次重画以后把它挪到看得见的地方。
+    const listState = { openKey: '', mode: '', versionsFolded: false, entering: false, reveal: false, busy: false };
+    // 健康诊断的小卡：宽窗口里折没折（记在这台设备上）；窄窗口里它平时是一颗圆环，peek 是点开了没有。
+    let healthCardFolded = false;
+    let healthCardPeek = false;
+    let healthCardEntering = false;
+    // 她的小圆像：同一位角色只做一颗，重画时把这一颗挪回去。
+    const profileFace = { name: null, node: null };
+    // 舞台上现在这一页是谁（哪一页、问的是哪一件）：重画以后还是它，才把滚到的地方放回去。
+    let profileScrollId = '';
+
+    function isProfileNarrow() {
+        return window.matchMedia(PROFILE_NARROW_QUERY).matches;
     }
 
-    function renderHealthDiagnostics(health) {
-        if (!health) return null;
-        const advMode = isAdvancedDiagnosticsEnabled();
-        const expanded = healthExpanded;
-        const overallStatus = health.overall_status || 'good';
-        const overallTone = resolveOptimisticTone(health.overall_score, overallStatus);
+    function readHealthCardFolded() {
+        try {
+            return window.localStorage.getItem(HEALTH_CARD_STORAGE_KEY) === 'true';
+        } catch (_e) {
+            return false;
+        }
+    }
 
-        const statusText = tr(
-            'memory.healthStatus_' + overallStatus,
-            overallStatus === 'bad'
-                ? '基础稳固，几处细节待整理'
-                : (overallStatus === 'warn' ? '整体很棒，稍作梳理更贴合你' : '记忆井井有条')
-        );
-        const encourageText = tr(
-            'memory.healthEncourage_' + overallStatus,
-            overallStatus === 'bad'
-                ? '大部分记忆都在稳定工作，顺手整理一下标出的条目就能很快恢复最佳状态。'
-                : (overallStatus === 'warn'
-                    ? '记忆库状态非常稳健！只有几处小细节可以顺手确认，整体已经很懂你啦。'
-                    : '每一份被留下的回忆都清晰稳固，继续轻松聊天、留下更多印记吧。')
-        );
+    function profileIcon(name) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('class', 'nk-icon nk-icon--sm');
+        svg.setAttribute('aria-hidden', 'true');
+        PROFILE_ICONS[name].forEach(function (d) {
+            const path = document.createElementNS(SVG_NS, 'path');
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        });
+        return svg;
+    }
 
-        const bar = el('button', {
+    // 只有字和一个小箭头的入口（「先跳过这一件 ›」「完整诊断 ›」「‹ 返回」）：箭头由样式表画。
+    function profileLink(className, label, onClick, attrs) {
+        return el('button', Object.assign({
             type: 'button',
-            className: 'memory-health-summary-bar',
-            'aria-expanded': expanded ? 'true' : 'false',
-            onClick: function () {
-                healthExpanded = !expanded;
-                renderProfilePanel();
-            },
-        }, [
-            el('span', { className: 'memory-health-summary-left' }, [
-                el('span', { className: 'memory-health-dot is-' + overallTone }),
-                el('span', {
-                    textContent: tr('memory.healthBarTitle', '多维度健康诊断 · {{status}} ({{score}}/100)', {
-                        status: statusText,
-                        score: health.overall_score,
-                    }),
-                }),
-            ]),
+            className: 'profile-link ' + className,
+            onClick: onClick,
+        }, attrs || {}), [el('span', { textContent: label })]);
+    }
+
+    // 一段话大概有几个汉字宽：全角的算一个，半角的字母数字算半个。用来定她的话用大字还是小一档。
+    function voiceWidth(text) {
+        let width = 0;
+        Array.from(String(text || '')).forEach(function (ch) {
+            width += ch.codePointAt(0) > 0x2e7f ? 1 : 0.5;
+        });
+        return width;
+    }
+
+    // 她的小圆像：和页头下面那一条的小圆像问的是同一处（window.nekoMemoryHer.image）。没有图是一颗星。
+    function renderProfileFace(large) {
+        const name = activeCharacter;
+        if (profileFace.name !== name || !profileFace.node) {
+            const node = el('span', { className: 'profile-face', 'aria-hidden': 'true' }, [el('i', { className: 'nk-star' })]);
+            const show = function (url) {
+                if (!url) return;
+                const img = el('img', { alt: '', draggable: 'false' });
+                img.addEventListener('load', function () { node.classList.add('has-image'); });
+                img.src = url;
+                node.appendChild(img);
+            };
+            if (herImage.name === name) {
+                show(herImage.url);
+            } else if (window.nekoMemoryHer && typeof window.nekoMemoryHer.image === 'function') {
+                Promise.resolve(window.nekoMemoryHer.image(name)).then(function (url) {
+                    herImage.name = name;
+                    herImage.url = url || '';
+                    if (profileFace.node === node) show(herImage.url);
+                }).catch(function () {
+                    // 取不到图就留着那颗星
+                });
+            }
+            profileFace.name = name;
+            profileFace.node = node;
+        }
+        profileFace.node.classList.toggle('is-large', Boolean(large));
+        return profileFace.node;
+    }
+
+    // 按 data-profile-focus 找一样东西。记号里可能带着记忆的原文，所以逐个比属性，不拿它拼选择器。
+    function findProfileFocus(root, focusKey) {
+        if (!focusKey) return null;
+        return Array.from(root.querySelectorAll('[data-profile-focus]')).find(function (node) {
+            return node.getAttribute('data-profile-focus') === focusKey && !node.disabled;
+        }) || null;
+    }
+
+    // 把焦点放到这一页签里带这个记号的那样东西上（没有就不动）。
+    function focusProfile(focusKey) {
+        const panel = document.getElementById('memory-panel-profile');
+        const target = panel ? findProfileFocus(panel, focusKey) : null;
+        if (target) target.focus({ preventScroll: true });
+    }
+
+    // 重画一块：里面有焦点就放回同一样东西上（按 data-profile-focus 认），没写完的输入框里的字也留着
+    // （按 data-profile-keep 认）。原来那样东西没了，焦点落到这一块自己身上，不掉回页面顶上。
+    function repaintKeeping(container, paint) {
+        const active = document.activeElement;
+        const inside = Boolean(active && active !== document.body && container.contains(active));
+        const holder = inside ? active.closest('[data-profile-focus]') : null;
+        const focusKey = holder && container.contains(holder) ? holder.getAttribute('data-profile-focus') : '';
+        const kept = {};
+        container.querySelectorAll('[data-profile-keep]').forEach(function (field) {
+            kept[field.getAttribute('data-profile-keep')] = {
+                value: field.value,
+                start: field === active ? field.selectionStart : null,
+                end: field === active ? field.selectionEnd : null,
+            };
+        });
+        paint();
+        container.querySelectorAll('[data-profile-keep]').forEach(function (field) {
+            const was = kept[field.getAttribute('data-profile-keep')];
+            if (!was) return;
+            field.value = was.value;
+            if (was.start !== null) field.setSelectionRange(was.start, was.end);
+        });
+        if (!inside) return;
+        (findProfileFocus(container, focusKey) || container).focus({ preventScroll: true });
+    }
+
+    // ── 一次确认一件：队列 ──
+
+    function askKeyOf(type, data) {
+        if (type === 'correction') {
+            return 'c:' + (data.correction_id || [data.index, data.queued_at || '', data.old_text || '', data.new_text || ''].join('|'));
+        }
+        if (type === 'reflection') return 'r:' + (data.id || data.text || '');
+        return 'd:' + [data.kind || '', data.a_id || '', data.b_id || ''].join('|');
+    }
+
+    // 等确认的事排成一队：先是矛盾，再是猜想，再是相似（和原来页面上的顺序一样），
+    // 被跳过、被点到前面来的照 askState.order 里记的顺序；新冒出来的排在后面。
+    function askQueue(memories) {
+        const items = [];
+        const seen = {};
+        const add = function (type, data) {
+            let key = askKeyOf(type, data);
+            seen[key] = (seen[key] || 0) + 1;
+            if (seen[key] > 1) key += '#' + seen[key];
+            items.push({ type: type, key: key, data: data });
+        };
+        (memories.pending_corrections || []).forEach(function (c) { add('correction', c); });
+        (memories.pending_reflections || []).forEach(function (r) { add('reflection', r); });
+        (memories.near_duplicates || []).forEach(function (d) { add('duplicate', d); });
+        const byKey = {};
+        items.forEach(function (item) { byKey[item.key] = item; });
+        const known = askState.order.filter(function (key) { return byKey[key]; });
+        const fresh = items.map(function (item) { return item.key; })
+            .filter(function (key) { return known.indexOf(key) < 0; });
+        askState.order = known.concat(fresh);
+        return askState.order.map(function (key) { return byKey[key]; });
+    }
+
+    function askKindLabel(type) {
+        if (type === 'correction') return tr('memory.badgeContradiction', '发现矛盾记忆');
+        if (type === 'reflection') return tr('memory.badgeGuess', 'TA 的近期猜想');
+        return tr('memory.badgeDuplicate', '高度相似记忆');
+    }
+
+    // 「接下来」那几行上写的开头：矛盾写后来的新发现，猜想写猜想，相似写长的那一段。
+    function askPreview(item) {
+        const data = item.data;
+        if (item.type === 'correction') return data.new_text || data.old_text || '';
+        if (item.type === 'reflection') return data.text || '';
+        return String(data.a_text || '').length >= String(data.b_text || '').length ? data.a_text : data.b_text;
+    }
+
+    function focusAskTitle() {
+        const title = document.getElementById('memory-attention-title');
+        if (title) title.focus({ preventScroll: true });
+    }
+
+    // 提交一件的回答。点的那一颗保持原样，别的先不能点；接口、提示条、重取都是 postMutation 原来的那一套。
+    // 成了：重取回来的那一次重画里这一件记成答过（见 settleAskAnswer），下一件换上来。没成：放开按钮。
+    async function answerAsk(item, action, url, payload, successToast) {
+        if (askState.answering) return false;
+        askState.answering = { key: item.key, action: action, version: dataVersion };
+        paintProfile();
+        const ok = await postMutation(url, payload, successToast);
+        if (askState.answering && askState.answering.key === item.key) {
+            askState.answering = null;
+            paintProfile();
+        }
+        return ok;
+    }
+
+    // 写入成了以后数据的版本号会往前走：这时候正在提交的那一件算答过，进度上多一枚猫爪。
+    function settleAskAnswer() {
+        if (!askState.answering || askState.answering.version === dataVersion) return;
+        askState.answering = null;
+        askState.done += 1;
+        askState.editingKey = '';
+        askState.forgettingKey = '';
+        askState.landed = true;
+    }
+
+    function skipAsk() {
+        if (askState.answering || askState.order.length < 2) return;
+        askState.order.push(askState.order.shift());
+        askState.editingKey = '';
+        askState.forgettingKey = '';
+        paintProfile();
+        focusAskTitle();
+    }
+
+    function bringAskForward(key) {
+        if (askState.answering) return;
+        askState.order = [key].concat(askState.order.filter(function (k) { return k !== key; }));
+        askState.editingKey = '';
+        askState.forgettingKey = '';
+        paintProfile();
+        focusAskTitle();
+    }
+
+    // ── 一次确认一件：舞台 ──
+
+    // 进度：答过的是猫爪，当前这一件是大一点的星，后面的是淡的星。
+    function renderAskProgress(done, total) {
+        const marks = el('span', { className: 'profile-progress-marks', 'aria-hidden': 'true' });
+        if (total <= ASK_MARKS_MAX) {
+            for (let i = 0; i < total; i += 1) {
+                marks.appendChild(el('i', { className: i < done ? 'is-done' : (i === done ? 'is-now' : null) }));
+            }
+        } else {
+            marks.appendChild(el('i', { className: 'is-now' }));
+        }
+        return el('div', { className: 'profile-progress' }, [
+            marks,
             el('span', {
-                className: 'memory-health-toggle-hint',
-                textContent: expanded
-                    ? tr('memory.collapseDiagnostics', '收起诊断')
-                    : tr('memory.expandDiagnostics', '展开技术诊断'),
+                className: 'profile-progress-text',
+                textContent: tr('memory.askProgress', '第 {{i}} 件，共 {{n}} 件', { i: done + 1, n: total }),
             }),
         ]);
-
-        const body = el('div', { className: 'memory-health-body', hidden: !expanded });
-        if (expanded) {
-            body.appendChild(el('div', { className: 'memory-health-overview' }, [
-                el('div', { className: 'memory-health-overall' }, [
-                    el('strong', { textContent: String(health.overall_score) }),
-                    el('span', { className: 'memory-health-score-total', textContent: '/100' }),
-                ]),
-                el('p', { className: 'memory-health-encourage-note', textContent: encourageText }),
-                el('meter', {
-                    className: 'memory-health-meter',
-                    min: 0,
-                    max: 100,
-                    value: health.overall_score,
-                    'aria-hidden': 'true',
-                }),
-            ]));
-
-            const grid = el('div', { className: 'memory-health-grid' });
-            (health.dimensions || []).forEach(function (dim) {
-                const dimTone = resolveOptimisticTone(dim.score, dim.status);
-                const metricsLines = [];
-                const m = dim.metrics || {};
-                if (dim.key === 'consistency') {
-                    metricsLines.push(tr('memory.diagConsistencyMetrics', '待确认的冲突 {{c}} · 可信度偏低 {{n}} · 持续低分 {{s}}', {
-                        c: m.pending_corrections || 0,
-                        n: m.negative_evidence || 0,
-                        s: m.sub_zero_entries || 0,
-                    }));
-                } else if (dim.key === 'redundancy') {
-                    metricsLines.push(tr('memory.diagRedundancyMetrics', '可能重复 {{n}} 对', {
-                        n: m.near_duplicate_pairs || 0,
-                    }));
-                } else if (dim.key === 'embedding') {
-                    metricsLines.push(tr('memory.diagEmbeddingMetrics', '已生成搜索数据 {{e}}/{{t}} ({{p}}%) · 待更新 {{s}} · 有异常 {{c}}', {
-                        e: m.embedded || 0,
-                        t: m.total || 0,
-                        p: m.coverage_pct != null ? m.coverage_pct : 100,
-                        s: m.stale || 0,
-                        c: m.corrupt || 0,
-                    }));
-                } else if (dim.key === 'structure') {
-                    metricsLines.push(tr('memory.diagStructureMetrics', '编号重复 {{dup}} · 原记录找不到 {{d4}} · 猜想缺少来源 {{d1}}', {
-                        dup: m.duplicate_ids || 0,
-                        d4: m.dangling_fact_refs || 0,
-                        d1: m.sourceless_reflections || 0,
-                    }));
-                } else if (dim.key === 'pipeline') {
-                    metricsLines.push(tr('memory.diagPipelineMetrics', '待整理的记录 {{u}} · 久未处理的猜想 {{st}} · 近 30 天转为长期记忆 {{p}}', {
-                        u: m.unabsorbed_facts || 0,
-                        st: m.stalled_pending_reflections || 0,
-                        p: m.promoted_30d || 0,
-                    }));
-                } else if (dim.key === 'freshness') {
-                    metricsLines.push(tr('memory.diagFreshnessMetrics', '近 30 天新增 {{a}} · 暂不提起 {{sup}} · 避开的话题 {{dir}}', {
-                        a: m.recent_30d_activity || 0,
-                        sup: m.suppressed_entries || 0,
-                        dir: m.active_directives || 0,
-                    }));
-                }
-
-                const findingsList = el('ul', { className: 'memory-health-findings' });
-                (dim.findings || []).forEach(function (f) {
-                    const text = tr('memory.finding_' + f.code, f.code, { count: f.count });
-                    findingsList.appendChild(el('li', {
-                        className: 'memory-health-finding is-' + f.severity,
-                        textContent: advMode ? '[' + f.code + '] ' + text : text,
-                    }));
-                });
-
-                grid.appendChild(el('div', { className: 'memory-health-card' }, [
-                    el('div', { className: 'memory-health-card-head' }, [
-                        el('span', { textContent: tr('memory.healthDim_' + dim.key, dim.key) }),
-                        el('span', {
-                            className: 'memory-health-score is-' + dimTone,
-                            textContent: String(dim.score),
-                        }),
-                    ]),
-                    el('div', { className: 'memory-health-metrics', textContent: metricsLines.join(' ') }),
-                    (dim.findings && dim.findings.length) ? findingsList : null,
-                ]));
-            });
-            body.appendChild(grid);
-
-            const funnel = health.funnel_30d || {};
-            const exportBtn = el('button', {
-                type: 'button',
-                className: 'memory-pill-btn is-sm',
-                textContent: tr('memory.exportDiagnosticsJson', '导出诊断报告 (JSON)'),
-                onClick: function () {
-                    const report = {
-                        character_name: activeCharacter,
-                        generated_at: overviewData && overviewData.generated_at,
-                        stats: overviewData && overviewData.imprint && overviewData.imprint.stats,
-                        health: health,
-                    };
-                    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'neko-memory-diagnostics-' + activeCharacter + '.json';
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    URL.revokeObjectURL(url);
-                },
-            });
-
-            body.appendChild(el('div', { className: 'memory-health-funnel-row' }, [
-                el('span', {
-                    textContent: tr(
-                        'memory.funnelSummary30d',
-                        '近 30 天 · 新记下 {{f}} 条 · 形成猜想 {{s}} 条 · 确认 {{c}} 条 · 转为长期记忆 {{p}} 条 · 排除 {{d}} 条',
-                        {
-                            f: funnel.facts_added || 0,
-                            s: funnel.reflections_synthesized || 0,
-                            c: funnel.reflections_confirmed || 0,
-                            p: funnel.reflections_promoted || 0,
-                            d: funnel.reflections_denied || 0,
-                        }
-                    ),
-                }),
-                exportBtn,
-            ]));
-
-            // Developer Mode deep inspection tools (strictly unlocked when toggle is ON)
-            if (advMode) {
-                const devBox = el('div', { className: 'memory-dev-tools-box', id: 'memory-dev-tools-box' });
-                devBox.appendChild(el('div', { className: 'memory-dev-tools-head' }, [
-                    el('div', { className: 'memory-dev-tools-title-wrap' }, [
-                        el('span', { className: 'memory-mini-badge is-accent', textContent: tr('memory.devModeBadge', '开发者模式') }),
-                        el('span', { className: 'memory-dev-tools-title', textContent: tr('memory.devToolsTitle', '高级因果分析与深度巡检') }),
-                    ]),
-                    el('div', { className: 'memory-dev-tools-actions' }, [
-                        el('button', {
-                            type: 'button',
-                            id: 'memory-export-diagnostics-btn',
-                            className: 'memory-pill-btn is-sm',
-                            disabled: exportingMode === 'diagnostics',
-                            textContent: exportingMode === 'diagnostics'
-                                ? tr('memory.exportingZip', '打包中...')
-                                : tr('memory.exportDiagnosticsZip', '导出脱敏诊断包 (ZIP)'),
-                            onClick: function () { handleExportZip('diagnostics'); },
-                        }),
-                        el('button', {
-                            type: 'button',
-                            id: 'memory-deep-conflict-btn',
-                            className: 'memory-pill-btn is-sm',
-                            disabled: deepConflictsLoading,
-                            textContent: deepConflictsLoading
-                                ? tr('memory.deepConflictRunning', '正在深度核查...')
-                                : tr('memory.deepConflictRunBtn', '深度矛盾核查 (LLM)'),
-                            onClick: handleRunDeepConflictCheck,
-                        }),
-                        el('button', {
-                            type: 'button',
-                            id: 'memory-dag-toggle-btn',
-                            className: 'memory-pill-btn is-sm is-primary',
-                            textContent: dagExpanded
-                                ? tr('memory.dagCollapseBtn', '收起 5 泳道因果图')
-                                : tr('memory.dagExpandBtn', '展开 5 泳道因果图 (DAG)'),
-                            onClick: handleToggleDag,
-                        }),
-                    ]),
-                ]));
-
-                // Deep conflict results (if run)
-                if (deepConflictsData && deepConflictsData.character_name === activeCharacter) {
-                    const summary = deepConflictsData.summary || {};
-                    const findings = deepConflictsData.findings || [];
-                    const dcWrap = el('div', { className: 'memory-deep-conflict-panel', id: 'memory-deep-conflict-results' }, [
-                        el('div', { className: 'memory-deep-conflict-summary' }, [
-                            el('span', {
-                                textContent: tr(
-                                    'memory.deepConflictSummary',
-                                    '核查 {{total}} 组：潜在矛盾 {{c}} · 高度重复 {{d}} · 互补 {{m}} · 无关 {{u}}',
-                                    {
-                                        total: deepConflictsData.checked_pairs || 0,
-                                        c: summary.contradiction || 0,
-                                        d: summary.duplicate || 0,
-                                        m: summary.complementary || 0,
-                                        u: summary.unrelated || 0,
-                                    }
-                                ),
-                            }),
-                        ]),
-                    ]);
-                    if (!findings.length) {
-                        dcWrap.appendChild(el('div', {
-                            className: 'imprint-note-meta',
-                            textContent: tr('memory.deepConflictClean', '未发现需要重点复核的高相似冲突对，当前记忆一致性良好。'),
-                        }));
-                    } else {
-                        findings.forEach(function (f) {
-                            const vTone = f.verdict === 'contradiction'
-                                ? 'is-warn'
-                                : (f.verdict === 'duplicate' ? 'is-accent' : '');
-                            dcWrap.appendChild(el('div', { className: 'memory-deep-conflict-card' }, [
-                                el('div', { className: 'memory-entry-badges' }, [
-                                    el('span', {
-                                        className: 'memory-mini-badge ' + vTone,
-                                        textContent: tr('memory.verdict_' + f.verdict, f.verdict),
-                                    }),
-                                    el('span', {
-                                        className: 'memory-mini-badge',
-                                        textContent: Math.round((f.similarity || 0) * 100) + '%',
-                                    }),
-                                ]),
-                                el('div', { className: 'memory-compare-grid' }, [
-                                    el('div', { className: 'memory-compare-side' }, [
-                                        el('span', { className: 'memory-compare-label', textContent: 'A · ' + (f.left && f.left.kind || '') }),
-                                        el('span', { className: 'memory-compare-text', textContent: (f.left && f.left.text) || '' }),
-                                    ]),
-                                    el('div', { className: 'memory-compare-side' }, [
-                                        el('span', { className: 'memory-compare-label', textContent: 'B · ' + (f.right && f.right.kind || '') }),
-                                        el('span', { className: 'memory-compare-text', textContent: (f.right && f.right.text) || '' }),
-                                    ]),
-                                ]),
-                                f.reason
-                                    ? el('div', { className: 'memory-deep-conflict-reason', textContent: f.reason + (f.suggestion ? ' · ' + f.suggestion : '') })
-                                    : null,
-                            ]));
-                        });
-                    }
-                    devBox.appendChild(dcWrap);
-                }
-
-                // 5-Lane Causal DAG host
-                if (dagExpanded) {
-                    const dagHost = el('div', { className: 'memory-dag-host', id: 'memory-dag-host' });
-                    if (dagLoading) {
-                        dagHost.appendChild(el('div', {
-                            className: 'memory-empty-state',
-                            textContent: tr('memory.loading', '加载中...'),
-                        }));
-                    } else if (dagData && window.nekoMemoryDag && typeof window.nekoMemoryDag.mount === 'function') {
-                        window.nekoMemoryDag.mount(dagHost, dagData, {
-                            onTrace: function (item) { openLineageDrawer(item); },
-                        });
-                    }
-                    devBox.appendChild(dagHost);
-                }
-
-                body.appendChild(devBox);
-            }
-        }
-
-        return el('section', { className: 'memory-health-shell' }, [bar, body]);
     }
 
-    function renderPendingAttentionBox(memories) {
-        const corrections = memories.pending_corrections || [];
-        const reflections = memories.pending_reflections || [];
-        const duplicates = memories.near_duplicates || [];
-        const counts = [
-            { count: corrections.length, label: tr('memory.badgeContradiction', '发现矛盾记忆') },
-            { count: reflections.length, label: tr('memory.badgeGuess', 'TA 的近期猜想') },
-            { count: duplicates.length, label: tr('memory.badgeDuplicate', '高度相似记忆') },
-        ].filter(function (type) { return type.count > 0; });
-        if (!counts.length) {
-            return null;
-        }
+    // 可以改的那一格：上面一行写清它是什么、能改，格子是多行输入框，里面是她的字体。
+    function renderAskEditBox(keepKey, value, placeholder) {
+        const box = el('textarea', {
+            className: 'nk-textarea nk-voice profile-hand',
+            rows: '2',
+            placeholder: placeholder || null,
+            'data-profile-keep': keepKey,
+            'data-profile-focus': keepKey,
+        });
+        box.value = value || '';
+        const node = el('label', { className: 'profile-merge' }, [
+            el('span', { className: 'profile-merge-head' }, [
+                profileIcon('pencil'),
+                el('span', { className: 'profile-merge-label', textContent: tr('memory.askRemember', 'TA 以后这样记') }),
+                el('span', { className: 'profile-merge-hint', textContent: tr('memory.askRememberHint', '可以直接改') }),
+            ]),
+            box,
+        ]);
+        return { node: node, box: box };
+    }
 
-        const box = el('section', { className: 'memory-attention-box', 'aria-labelledby': 'memory-attention-title' }, [
-            el('div', { className: 'memory-attention-header' }, [
-                el('h4', {
-                    id: 'memory-attention-title',
-                    className: 'imprint-section-title',
-                    tabindex: -1,
-                    textContent: tr('memory.attentionSectionTitle', '帮 TA 确认一下'),
+    // 两段话左右对着放，中间一条竖线。两段都短的时候字大一档。
+    function renderAskPair(labelA, textA, labelB, textB) {
+        const side = function (label, text, className) {
+            return el('div', { className: 'profile-pair-side ' + className }, [
+                label ? el('span', { className: 'profile-pair-label', textContent: label }) : null,
+                el('p', { className: 'profile-ask-text nk-voice', textContent: text }),
+            ]);
+        };
+        const short = Math.max(voiceWidth(textA), voiceWidth(textB)) <= 12;
+        return el('div', { className: 'profile-pair' + (short ? ' is-short' : '') }, [
+            side(labelA, textA, 'is-old'),
+            side(labelB, textB, 'is-new'),
+        ]);
+    }
+
+    function askButton(kind, label, focusKey, onClick, attrs) {
+        return nkButton(kind, label, Object.assign({ 'data-profile-focus': focusKey, onClick: onClick }, attrs || {}));
+    }
+
+    // 点了「遗忘」以后动作那一行原地换成的样子：一句话加「取消」「确认遗忘」。不弹窗。
+    // Esc 和「取消」回到原样。「确认遗忘」落在刚才「遗忘」的位置上，连着点的第二下不算数。
+    // size：两颗按钮多大（清单里是小号 'sm'，舞台上回答的那一行是平常大小，不传）。
+    function renderForgetConfirm(focusBase, onCancel, onConfirm, size) {
+        const row = el('div', {
+            className: 'profile-acts profile-acts-confirm',
+            role: 'group',
+            'aria-label': tr('memory.forgetConfirmBtn', '确认遗忘'),
+            onKeydown: function (event) {
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                onCancel();
+            },
+        }, [
+            el('p', { className: 'profile-warn' }, [
+                el('i', { className: 'profile-dot is-danger', 'aria-hidden': 'true' }),
+                el('span', {
+                    textContent: tr('memory.forgetConfirmHint', '遗忘后，{{name}} 不会再记得这件事', { name: activeCharacter }),
                 }),
-                el('p', { className: 'imprint-section-sub memory-attention-summary' }, [
-                    el('span', {
-                        textContent: tr('memory.attentionSummary', '共 {{count}} 条等你看一眼', {
-                            count: corrections.length + reflections.length + duplicates.length,
-                        }),
-                    }),
-                ].concat(counts.map(function (type) {
-                    return el('span', { textContent: type.label + ' ' + type.count });
-                }))),
+            ]),
+            el('span', { className: 'profile-acts-end' }, [
+                nkButton('ghost', tr('memory.cancel', '取消'), {
+                    size: size,
+                    'data-profile-focus': focusBase + ':forget-cancel',
+                    onClick: onCancel,
+                }),
+                nkButton('danger', tr('memory.forgetConfirmBtn', '确认遗忘'), {
+                    size: size,
+                    'data-profile-focus': focusBase + ':forget-confirm',
+                    onClick: function (event) {
+                        if (event.detail > 1) return;
+                        onConfirm();
+                    },
+                }),
             ]),
         ]);
+        return row;
+    }
 
-        // 1. Contradiction resolution cards
-        const cardChar = activeCharacter;
-        corrections.forEach(function (c) {
-            const mergeInput = el('textarea', {
-                className: 'memory-inline-textarea',
-                placeholder: tr('memory.mergeTextPlaceholder', '也可以直接修改成你想让 TA 记住的话...'),
-            });
-            mergeInput.value = c.new_text || c.old_text || '';
-            const baseCorrPayload = {
-                character_name: cardChar,
-                correction_index: c.index,
-                correction_id: c.correction_id || null,
-                expected_old_text: c.old_text || '',
-                expected_new_text: c.new_text || '',
-                expected_entity: c.entity || 'master',
-                expected_scope: c.scope || '',
-                expected_queued_at: c.queued_at || '',
-            };
+    // 矛盾：之前的印象、后来的新发现、一个可以改的合并结果；「按新的更新」是点亮的那一颗。
+    function buildAskCorrection(item) {
+        const c = item.data;
+        const edit = renderAskEditBox(
+            'ask:' + item.key + ':merge',
+            c.new_text || c.old_text || '',
+            tr('memory.mergeTextPlaceholder', '也可以直接修改成你想让 TA 记住的话...')
+        );
+        const basePayload = {
+            character_name: activeCharacter,
+            correction_index: c.index,
+            correction_id: c.correction_id || null,
+            expected_old_text: c.old_text || '',
+            expected_new_text: c.new_text || '',
+            expected_entity: c.entity || 'master',
+            expected_scope: c.scope || '',
+            expected_queued_at: c.queued_at || '',
+        };
+        return {
+            when: c.queued_at
+                ? tr('memory.askFoundOn', '{{date}}发现', { date: formatDayLabel(c.queued_at) })
+                : '',
+            content: [
+                renderAskPair(
+                    tr('memory.oldImpression', '之前的印象'), c.old_text,
+                    tr('memory.newDiscovery', '后来的新发现'), c.new_text
+                ),
+                edit.node,
+            ],
+            acts: [
+                askButton('primary', tr('memory.actionKeepNew', '按新的更新'), 'ask:keep_new', function () {
+                    answerAsk(item, 'keep_new', '/api/memory/correction/resolve', Object.assign({}, basePayload, {
+                        action: 'keep_new',
+                        merged_text: edit.box.value.trim() || c.new_text,
+                    }), tr('memory.correctionResolvedToast', '已更新记忆'));
+                }),
+                askButton('secondary', tr('memory.actionKeepOld', '保留原来的'), 'ask:keep_old', function () {
+                    answerAsk(item, 'keep_old', '/api/memory/correction/resolve', Object.assign({}, basePayload, {
+                        action: 'keep_old',
+                    }), tr('memory.correctionKeptOldToast', '已保留原印象'));
+                }),
+                askButton('secondary', tr('memory.actionMerge', '按编辑框合并'), 'ask:merge', function () {
+                    answerAsk(item, 'merge', '/api/memory/correction/resolve', Object.assign({}, basePayload, {
+                        action: 'merge',
+                        merged_text: edit.box.value.trim(),
+                    }), tr('memory.correctionResolvedToast', '已更新记忆'));
+                }),
+            ],
+        };
+    }
 
-            box.appendChild(el('div', { className: 'memory-attention-item' }, [
-                el('div', { className: 'memory-entry-badges' }, [
-                    el('span', { className: 'memory-mini-badge is-warn', textContent: tr('memory.badgeContradiction', '发现矛盾记忆') }),
-                ]),
-                el('div', { className: 'memory-compare-grid' }, [
-                    el('div', { className: 'memory-compare-side' }, [
-                        el('span', { className: 'memory-compare-label', textContent: tr('memory.oldImpression', '之前的印象') }),
-                        el('span', { className: 'memory-compare-text', textContent: c.old_text }),
-                    ]),
-                    el('div', { className: 'memory-compare-side' }, [
-                        el('span', { className: 'memory-compare-label', textContent: tr('memory.newDiscovery', '后来的新发现') }),
-                        el('span', { className: 'memory-compare-text', textContent: c.new_text }),
-                    ]),
-                ]),
-                mergeInput,
-                el('div', { className: 'memory-card-actions' }, [
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-primary is-sm',
-                        textContent: tr('memory.actionKeepNew', '按新的更新'),
-                        onClick: function () {
-                            postMutation('/api/memory/correction/resolve', Object.assign({}, baseCorrPayload, {
-                                action: 'keep_new',
-                                merged_text: mergeInput.value.trim() || c.new_text,
-                            }), tr('memory.correctionResolvedToast', '已更新记忆'));
-                        },
-                    }),
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-sm',
-                        textContent: tr('memory.actionKeepOld', '保留原来的'),
-                        onClick: function () {
-                            postMutation('/api/memory/correction/resolve', Object.assign({}, baseCorrPayload, {
-                                action: 'keep_old',
-                            }), tr('memory.correctionKeptOldToast', '已保留原印象'));
-                        },
-                    }),
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-sm',
-                        textContent: tr('memory.actionMerge', '按编辑框合并'),
-                        onClick: function () {
-                            postMutation('/api/memory/correction/resolve', Object.assign({}, baseCorrPayload, {
-                                action: 'merge',
-                                merged_text: mergeInput.value.trim(),
-                            }), tr('memory.correctionResolvedToast', '已更新记忆'));
-                        },
-                    }),
-                ]),
-            ]));
-        });
-
-        // 2. Pending reflection guesses
-        reflections.forEach(function (r) {
-            const editBox = el('textarea', { className: 'memory-inline-textarea', hidden: true });
-            editBox.value = r.text || '';
-            const saveEditBtn = el('button', {
-                type: 'button',
-                className: 'memory-pill-btn is-primary is-sm',
-                hidden: true,
-                textContent: tr('memory.saveAndConfirm', '保存并确认'),
-                onClick: function () {
-                    postMutation('/api/memory/reflection/review', {
+    // 猜想：「确实如此」是点亮的那一颗；「不太对，改一下」原地变成可以改的输入框加保存、取消；「遗忘」要先确认。
+    function buildAskReflection(item) {
+        const r = item.data;
+        const editing = askState.editingKey === item.key;
+        const edit = editing ? renderAskEditBox('ask:' + item.key + ':edit', r.text || '') : null;
+        const content = [
+            el('p', {
+                className: 'profile-ask-text profile-guess nk-voice' + (voiceWidth(r.text) > 30 ? ' is-long' : ''),
+                textContent: r.text,
+            }),
+        ];
+        if (edit) content.push(edit.node);
+        const repaint = function (focusKey) {
+            paintProfile();
+            focusProfile(focusKey);
+        };
+        let acts;
+        if (askState.forgettingKey === item.key) {
+            acts = [renderForgetConfirm('ask', function () {
+                askState.forgettingKey = '';
+                repaint('ask:forget');
+            }, function () {
+                answerAsk(item, 'forget', '/api/memory/reflection/review', {
+                    character_name: activeCharacter,
+                    reflection_id: r.id,
+                    decision: 'forget',
+                }, tr('memory.forgottenToast', '已遗忘该条记忆'));
+            })];
+        } else {
+            const forget = askButton('danger', tr('memory.actionForget', '遗忘'), 'ask:forget', function () {
+                askState.forgettingKey = item.key;
+                repaint('ask:forget-cancel');
+            }, { className: 'nk-btn nk-btn--danger profile-acts-last' });
+            acts = editing ? [
+                askButton('primary', tr('memory.saveAndConfirm', '保存并确认'), 'ask:save', function () {
+                    answerAsk(item, 'save', '/api/memory/reflection/review', {
                         character_name: activeCharacter,
                         reflection_id: r.id,
                         decision: 'confirm',
-                        edited_text: editBox.value.trim(),
+                        edited_text: edit.box.value.trim(),
                     }, tr('memory.reflectionConfirmedToast', '已确认这条印象'));
+                }),
+                askButton('ghost', tr('memory.cancel', '取消'), 'ask:edit-cancel', function () {
+                    askState.editingKey = '';
+                    repaint('ask:edit');
+                }),
+                forget,
+            ] : [
+                askButton('primary', tr('memory.actionConfirmGuess', '确实如此'), 'ask:confirm', function () {
+                    answerAsk(item, 'confirm', '/api/memory/reflection/review', {
+                        character_name: activeCharacter,
+                        reflection_id: r.id,
+                        decision: 'confirm',
+                    }, tr('memory.reflectionConfirmedToast', '已确认这条印象'));
+                }),
+                askButton('secondary', tr('memory.actionEditGuess', '不太对，改一下'), 'ask:edit', function () {
+                    askState.editingKey = item.key;
+                    repaint('ask:' + item.key + ':edit');
+                }),
+                forget,
+            ];
+        }
+        return {
+            when: r.created_at
+                ? tr('memory.askGuessedOn', '{{date}}的猜想', { date: formatDayLabel(r.created_at) })
+                : '',
+            content: content,
+            acts: acts,
+        };
+    }
+
+    // 相似：两段原文、一个可以改的合并结果（默认是长的那一段）、「合并为一条」。
+    function buildAskDuplicate(item) {
+        const dup = item.data;
+        const textA = dup.a_text || '';
+        const textB = dup.b_text || '';
+        const edit = renderAskEditBox('ask:' + item.key + ':merge', textA.length >= textB.length ? textA : textB);
+        return {
+            when: '',
+            content: [renderAskPair('', textA, '', textB), edit.node],
+            acts: [
+                askButton('primary', tr('memory.actionMergeDuplicate', '合并为一条'), 'ask:merge_duplicate', function () {
+                    answerAsk(item, 'merge_duplicate', '/api/memory/duplicate/merge', {
+                        character_name: activeCharacter,
+                        kind: dup.kind,
+                        entity: dup.entity,
+                        keep_id: dup.a_id,
+                        drop_id: dup.b_id,
+                        merged_text: edit.box.value.trim(),
+                    }, tr('memory.mergedDuplicateToast', '已合并相似记忆'));
+                }),
+            ],
+        };
+    }
+
+    // 「接下来」：最多三行（哪一种加开头的字，放不下省略，指针移上去滚动着露出来），点一行先看那一件。
+    function renderAskNext(queue, busy) {
+        const rest = queue.slice(1);
+        const shown = rest.slice(0, ASK_NEXT_ROWS);
+        const list = el('ol', { className: 'profile-next-list' }, shown.map(function (item) {
+            const text = el('span', { className: 'profile-next-text nk-voice', textContent: askPreview(item) });
+            const row = el('button', {
+                type: 'button',
+                className: 'profile-next-row',
+                disabled: busy,
+                onClick: function () { bringAskForward(item.key); },
+            }, [
+                el('span', { className: 'profile-next-kind', textContent: askKindLabel(item.type) }),
+                text,
+            ]);
+            if (window.NekoUI && typeof window.NekoUI.attachMarquee === 'function') {
+                window.NekoUI.attachMarquee(text, row);
+            }
+            return el('li', {}, [row]);
+        }));
+        return el('section', { className: 'profile-next' }, [
+            el('h3', { className: 'profile-next-cap' }, [
+                el('span', {
+                    textContent: rest.length
+                        ? tr('memory.askUpNext', '接下来')
+                        : tr('memory.askLast', '这是最后一件'),
+                }),
+                rest.length > shown.length
+                    ? el('span', {
+                        className: 'profile-next-more',
+                        textContent: tr('memory.askMore', '还有 {{n}} 件', { n: rest.length - shown.length }),
+                    })
+                    : null,
+            ]),
+            shown.length ? list : null,
+        ]);
+    }
+
+    function renderAskStage(queue) {
+        const item = queue[0];
+        const busy = Boolean(askState.answering);
+        const built = item.type === 'correction'
+            ? buildAskCorrection(item)
+            : (item.type === 'reflection' ? buildAskReflection(item) : buildAskDuplicate(item));
+        // 刚点完的那一下：点的那一颗保持原样（主按钮还亮着），别的在下一件换上来之前不能点。
+        if (busy) {
+            const pressed = 'ask:' + askState.answering.action;
+            built.acts.forEach(function (node) {
+                const buttons = node.matches('button') ? [node] : Array.from(node.querySelectorAll('button'));
+                buttons.forEach(function (button) {
+                    const mine = button.getAttribute('data-profile-focus') === pressed
+                        || (askState.answering.action === 'forget'
+                            && button.getAttribute('data-profile-focus') === 'ask:forget-confirm');
+                    if (mine) button.setAttribute('aria-busy', 'true');
+                    else button.disabled = true;
+                });
+            });
+        }
+        return el('section', {
+            className: 'profile-ask',
+            'data-ask-kind': item.type,
+            'aria-labelledby': 'memory-attention-title',
+        }, [
+            el('header', { className: 'profile-ask-head' }, [
+                renderAskProgress(askState.done, askState.done + queue.length),
+                queue.length > 1 && !busy
+                    ? profileLink('profile-skip', tr('memory.askSkip', '先跳过这一件'), skipAsk, {
+                        'data-profile-focus': 'ask:skip',
+                    })
+                    : null,
+            ]),
+            el('div', { className: 'profile-ask-body' }, [
+                el('article', { className: 'profile-ask-item' }, [
+                    el('header', { className: 'profile-ask-kind' }, [
+                        renderProfileFace(false),
+                        el('h3', {
+                            id: 'memory-attention-title',
+                            className: 'profile-ask-kind-name',
+                            tabindex: -1,
+                            textContent: askKindLabel(item.type),
+                        }),
+                        built.when ? el('span', { className: 'profile-ask-when', textContent: built.when }) : null,
+                    ]),
+                    el('div', { className: 'profile-ask-content' }, built.content),
+                ]),
+                el('footer', { className: 'profile-ask-acts' }, built.acts),
+            ]),
+            renderAskNext(queue, busy),
+        ]);
+    }
+
+    // ── 没有等确认的事 ──
+
+    function allProfileEntries(memories) {
+        const groups = memories.groups || {};
+        return PROFILE_GROUPS.reduce(function (all, key) { return all.concat(groups[key] || []); }, []);
+    }
+
+    // 标题、她的一句话、三个数、「TA 记得最牢的」几条。数取不到的那一个不摆。
+    function renderClearStage(memories) {
+        const stats = (overviewData.imprint && overviewData.imprint.stats) || {};
+        const all = allProfileEntries(memories);
+        const live = all.filter(function (m) { return !m.suppress && !m.permanent_suppression && !m.archived; });
+        const pinned = live.filter(function (m) { return m.user_pinned; });
+        const picks = pinned.concat(live.filter(function (m) { return !m.user_pinned && Number(m.strength || 1) >= 3; }))
+            .slice(0, KEEPSAKE_ROWS);
+        const cleared = askState.done > 0;
+        const figures = [
+            [stats.imprint_persona_count, tr('memory.statImprintPersona', '刻进心里的了解')],
+            [stats.confirmed_reflections_count, tr('memory.askConfirmedCount', '经你确认过')],
+            [memories.groups ? all.filter(function (m) { return m.user_pinned; }).length : null, tr('memory.badgePinned', '已牢记')],
+        ].filter(function (figure) { return Number.isFinite(Number(figure[0])) && figure[0] !== null && figure[0] !== ''; });
+        const paws = cleared && askState.done <= ASK_MARKS_MAX
+            ? el('span', { className: 'profile-progress-marks profile-clear-paws', 'aria-hidden': 'true' },
+                Array.from({ length: askState.done }, function () { return el('i', { className: 'is-done' }); }))
+            : null;
+        return el('section', { className: 'profile-clear', 'aria-labelledby': 'memory-attention-title' }, [
+            el('div', { className: 'profile-clear-top' }, [
+                paws,
+                el('h2', {
+                    id: 'memory-attention-title',
+                    className: 'profile-clear-title',
+                    tabindex: -1,
+                    textContent: cleared
+                        ? tr('memory.askClearedTitle', '{{n}} 件都确认好了', { n: askState.done })
+                        : tr('memory.askNoneTitle', '没有等你确认的事'),
+                }),
+                el('div', { className: 'profile-clear-say' }, [
+                    renderProfileFace(true),
+                    el('p', {
+                        className: 'nk-bubble',
+                        textContent: cleared
+                            ? tr('memory.askClearedSay', '谢谢你，这下我记得更准了')
+                            : tr('memory.askNoneSay', '现在没有拿不准的事啦，想起什么再告诉我'),
+                    }),
+                ]),
+                figures.length ? el('dl', { className: 'profile-figures' }, figures.map(function (figure) {
+                    return el('div', { className: 'profile-figure' }, [
+                        el('dd', { textContent: String(figure[0]) }),
+                        el('dt', { textContent: figure[1] }),
+                    ]);
+                })) : null,
+            ]),
+            picks.length ? el('div', { className: 'profile-keepsake' }, [
+                el('header', { className: 'profile-keepsake-cap' }, [
+                    el('h3', { textContent: tr('memory.askKeepsake', 'TA 记得最牢的') }),
+                    profileLink('profile-more', tr('memory.askSeeAll', '看全部 {{n}} 条', { n: all.length }), function () {
+                        openProfileView('about_you');
+                    }),
+                ]),
+                el('ol', { className: 'profile-list' }, picks.map(function (entry) {
+                    return renderEntryRow(entry, { jump: true });
+                })),
+            ]) : null,
+        ]);
+    }
+
+    // ── 清单：一条一行 ──
+
+    function entryKeyOf(item) {
+        return (item.kind || 'persona') + ':' + (item.id || '');
+    }
+
+    // 清单现在看的是哪一份：搜索结果，或者四类里的一类。相近记忆记着自己是在哪一份里出来的。
+    function listViewKey() {
+        return searchQuery ? 'search' : activeProfileFilter;
+    }
+
+    function renderEntryStars(item) {
+        const strength = Math.max(1, Math.min(3, Number(item.strength || 1)));
+        const label = tr('memory.strengthHint', '记忆深刻度') + ' ' + strength + ' / 3';
+        const stars = el('span', { className: 'profile-row-stars', role: 'img', 'aria-label': label, title: label });
+        for (let i = 0; i < strength; i += 1) stars.appendChild(el('i', { className: 'nk-star' }));
+        return stars;
+    }
+
+    // 日子旁边的记号：已牢记（带猫爪）、暂不提起或已自动退役、已归档或角色初始设定。
+    function renderEntryFlags(item) {
+        const flag = function (text) { return el('span', { className: 'profile-flag', textContent: text }); };
+        const flags = [];
+        if (item.user_pinned) {
+            flags.push(el('span', { className: 'profile-flag' }, [
+                el('i', { className: 'profile-paw', 'aria-hidden': 'true' }),
+                el('span', { textContent: tr('memory.badgePinned', '已牢记') }),
+            ]));
+        }
+        if (item.permanent_suppression) {
+            flags.push(flag(tr('memory.badgePermanentlyRetired', '已自动退役')));
+        } else if (item.suppress) {
+            flags.push(flag(tr('memory.badgeSuppressed', '暂不提起')));
+        }
+        if (item.archived) {
+            flags.push(flag(tr('memory.badgeArchived', '已归档')));
+        } else if (item.protected) {
+            flags.push(flag(tr('memory.badgeCardProtected', '角色初始设定')));
+        }
+        return flags;
+    }
+
+    function toggleEntry(key) {
+        if (listState.busy) return;
+        const opening = listState.openKey !== key;
+        listState.openKey = opening ? key : '';
+        listState.mode = '';
+        listState.versionsFolded = false;
+        listState.entering = opening;
+        paintProfile();
+    }
+
+    // 换一种样子（平常、在改、等确认遗忘）以后把焦点放到指定的那样东西上。
+    function setEntryMode(mode, focusKey) {
+        listState.mode = mode;
+        paintProfile();
+        focusProfile(focusKey);
+    }
+
+    // 同一时间只让一个写入在路上：连着点第二下不再发一次。
+    async function runEntryWrite(work) {
+        if (listState.busy) return false;
+        listState.busy = true;
+        try {
+            return await work();
+        } finally {
+            listState.busy = false;
+        }
+    }
+
+    function entryScope(item) {
+        return {
+            subject_kind: item.subject_kind || '',
+            subject_id: item.subject_id || '',
+            scope: item.scope || '',
+        };
+    }
+
+    function saveEntryEdit(item, nextText, anchor) {
+        if (!nextText) return Promise.resolve(false);
+        return runEntryWrite(async function () {
+            const targetChar = activeCharacter;
+            let ok = false;
+            if (item.kind === 'persona') {
+                ok = await postMutation('/api/memory/persona/edit', {
+                    character_name: targetChar,
+                    entity: item.entity,
+                    entry_id: item.id,
+                    text: nextText,
+                }, tr('memory.savedToast', '已保存修改'));
+            } else if (item.kind === 'reflection') {
+                ok = await postMutation('/api/memory/reflection/review', {
+                    character_name: targetChar,
+                    reflection_id: item.id,
+                    decision: 'edit',
+                    edited_text: nextText,
+                }, tr('memory.savedToast', '已保存修改'));
+            } else {
+                ok = await postMutation('/api/memory/fact/edit', {
+                    character_name: targetChar,
+                    fact_id: item.id,
+                    text: nextText,
+                }, tr('memory.savedToast', '已保存修改'));
+            }
+            if (ok && targetChar === activeCharacter) {
+                if (listState.openKey === entryKeyOf(item)) listState.mode = '';
+                paintProfile();
+                checkRelatedMemoriesAfterMutation(item.kind, item.id, item.text || nextText, targetChar, entryScope(item), anchor);
+            }
+            return ok;
+        });
+    }
+
+    function forgetEntry(item, anchor) {
+        return runEntryWrite(async function () {
+            const targetChar = activeCharacter;
+            let ok = false;
+            if (item.kind === 'persona') {
+                ok = await postMutation('/api/memory/persona/archive', {
+                    character_name: targetChar,
+                    entity: item.entity,
+                    entry_id: item.id,
+                }, tr('memory.forgottenToast', '已遗忘该条记忆'));
+            } else if (item.kind === 'reflection') {
+                ok = await postMutation('/api/memory/reflection/review', {
+                    character_name: targetChar,
+                    reflection_id: item.id,
+                    decision: 'forget',
+                }, tr('memory.forgottenToast', '已遗忘该条记忆'));
+            } else {
+                ok = await postMutation('/api/memory/fact/archive', {
+                    character_name: targetChar,
+                    fact_id: item.id,
+                }, tr('memory.forgottenToast', '已遗忘该条记忆'));
+            }
+            if (targetChar !== activeCharacter) return ok;
+            if (listState.openKey === entryKeyOf(item)) {
+                listState.mode = '';
+                if (ok) listState.openKey = '';
+            }
+            paintProfile();
+            if (ok) {
+                checkRelatedMemoriesAfterMutation(item.kind, item.id, item.text, targetChar, entryScope(item), anchor);
+            }
+            return ok;
+        });
+    }
+
+    // 历史版本：一版一行，每一版能「恢复此版」。默认摊开，标题那一行能把它收起来。
+    function renderEntryVersions(item, key) {
+        const versions = Array.isArray(item.version_history) ? item.version_history : [];
+        if (!versions.length) return null;
+        const folded = listState.versionsFolded;
+        const list = el('ul', { className: 'profile-versions-list', hidden: folded }, versions.slice().reverse().map(function (vh) {
+            return el('li', {}, [
+                el('span', { className: 'profile-versions-text nk-voice', textContent: vh.text }),
+                vh.replaced_at
+                    ? el('span', { className: 'profile-versions-date', textContent: formatDayLabel(vh.replaced_at) })
+                    : null,
+                nkButton('secondary', tr('memory.actionRestoreVersion', '恢复此版'), {
+                    size: 'sm',
+                    onClick: function () {
+                        runEntryWrite(function () {
+                            return postMutation('/api/memory/persona/restore_version', {
+                                character_name: activeCharacter,
+                                entity: item.entity,
+                                entry_id: item.id,
+                                version_index: vh.index,
+                                expected_text: vh.text || '',
+                                expected_replaced_at: vh.replaced_at || '',
+                            }, tr('memory.restoredVersionToast', '已恢复为该历史版本'));
+                        });
+                    },
+                }),
+            ]);
+        }));
+        return el('div', { className: 'profile-versions' }, [
+            el('button', {
+                type: 'button',
+                className: 'profile-versions-toggle',
+                'aria-expanded': folded ? 'false' : 'true',
+                'data-profile-focus': 'versions:' + key,
+                onClick: function () {
+                    listState.versionsFolded = !folded;
+                    paintProfile();
+                },
+            }, [
+                el('span', {
+                    textContent: tr('memory.viewHistoryVersions', '查看历史版本 ({{count}})', { count: versions.length }),
+                }),
+                el('i', { className: 'profile-caret', 'aria-hidden': 'true' }),
+            ]),
+            list,
+        ]);
+    }
+
+    // 一条记忆上的全部动作。只有长期印象那一类有「牢记」「最近别提」；已自动退役的没有「修改」和这两样。
+    function renderEntryActions(item, key) {
+        const retired = Boolean(item.permanent_suppression);
+        const flags = item.kind === 'persona' && !retired;
+        const act = function (kind, label, name, onClick, className) {
+            return nkButton(kind, label, {
+                size: 'sm',
+                className: 'nk-btn nk-btn--' + kind + ' nk-btn--sm' + (className ? ' ' + className : ''),
+                'data-profile-focus': 'act:' + key + ':' + name,
+                onClick: onClick,
+            });
+        };
+        return el('div', { className: 'profile-acts' }, [
+            retired ? null : act('tonal', tr('memory.actionEdit', '修改'), 'edit', function () {
+                setEntryMode('edit', 'edit:' + key);
+            }),
+            flags ? act('secondary', item.user_pinned
+                ? tr('memory.actionUnpin', '取消牢记')
+                : tr('memory.actionPin', '牢记'), 'pin', function () {
+                runEntryWrite(function () {
+                    return postMutation('/api/memory/persona/flags', {
+                        character_name: activeCharacter,
+                        entity: item.entity,
+                        entry_id: item.id,
+                        user_pinned: !item.user_pinned,
+                    }, item.user_pinned
+                        ? tr('memory.unpinnedToast', '已取消牢记')
+                        : tr('memory.pinnedToast', '已标记为牢记'));
+                });
+            }) : null,
+            flags ? act('secondary', item.suppress
+                ? tr('memory.actionUnsuppress', '恢复提及')
+                : tr('memory.actionSuppress', '最近别提'), 'suppress', function () {
+                runEntryWrite(function () {
+                    return postMutation('/api/memory/persona/flags', {
+                        character_name: activeCharacter,
+                        entity: item.entity,
+                        entry_id: item.id,
+                        suppress: !item.suppress,
+                    }, item.suppress
+                        ? tr('memory.unsuppressedToast', '已恢复提及')
+                        : tr('memory.suppressedToast', '已设为最近别提'));
+                });
+            }) : null,
+            act('secondary', tr('memory.actionWhyRemember', '为什么这么记？'), 'why', function () {
+                openLineageDrawer(item);
+            }),
+            act('danger', tr('memory.actionForget', '遗忘'), 'forget', function () {
+                setEntryMode('forget', 'act:' + key + ':forget-cancel');
+            }, 'profile-acts-last'),
+        ]);
+    }
+
+    // 相近的记忆：改完或忘掉一条以后，就地列在那一条下面。每一行能看来由、能忘掉（也要先确认）。
+    function renderRelatedBlock() {
+        const context = relatedCheckContext;
+        const forgetRelated = function (relItem) {
+            runEntryWrite(async function () {
+                const targetChar = activeCharacter;
+                const ep = relItem.kind === 'persona'
+                    ? '/api/memory/persona/archive'
+                    : (relItem.kind === 'reflection' ? '/api/memory/reflection/review' : '/api/memory/fact/archive');
+                const payload = relItem.kind === 'persona'
+                    ? { character_name: targetChar, entity: relItem.entity, entry_id: relItem.id }
+                    : (relItem.kind === 'reflection'
+                        ? { character_name: targetChar, reflection_id: relItem.id, decision: 'forget' }
+                        : { character_name: targetChar, fact_id: relItem.id });
+                const ok = await postMutation(ep, payload, tr('memory.forgottenToast', '已遗忘该条记忆'));
+                if (targetChar !== activeCharacter || !relatedCheckContext) return ok;
+                relatedCheckContext.forgetting = '';
+                if (ok) {
+                    relatedCheckContext.items = relatedCheckContext.items.filter(function (x) {
+                        return !(x.kind === relItem.kind && x.id === relItem.id);
+                    });
+                }
+                paintProfile();
+                return ok;
+            });
+        };
+        const setForgetting = function (key, focusKey) {
+            context.forgetting = key;
+            paintProfile();
+            focusProfile(focusKey);
+        };
+        return el('div', { className: 'profile-related', id: 'memory-related-check-banner' }, [
+            el('p', {
+                className: 'profile-related-title',
+                textContent: tr(
+                    'memory.relatedCheckTitle',
+                    '发现还有 {{count}} 条相近记忆也提到了相关内容，要不要顺便一起看看？',
+                    { count: context.items.length }
+                ),
+            }),
+            el('ul', { className: 'profile-related-list' }, context.items.map(function (relItem) {
+                const key = entryKeyOf(relItem);
+                const base = 'related:' + key;
+                if (context.forgetting === key) {
+                    return el('li', { className: 'is-confirming' }, [
+                        renderForgetConfirm(base, function () {
+                            setForgetting('', base + ':forget');
+                        }, function () {
+                            forgetRelated(relItem);
+                        }, 'sm'),
+                    ]);
+                }
+                return el('li', {}, [
+                    el('span', { className: 'profile-related-text nk-voice', textContent: relItem.text }),
+                    nkButton('secondary', tr('memory.actionWhyRemember', '为什么这么记？'), {
+                        size: 'sm',
+                        'data-profile-focus': base + ':why',
+                        onClick: function () { openLineageDrawer(relItem); },
+                    }),
+                    nkButton('danger', tr('memory.actionForget', '遗忘'), {
+                        size: 'sm',
+                        'data-profile-focus': base + ':forget',
+                        onClick: function () { setForgetting(key, base + ':forget-cancel'); },
+                    }),
+                ]);
+            })),
+            el('div', { className: 'profile-acts' }, [
+                nkButton('ghost', tr('memory.relatedCheckDismiss', '知道了'), {
+                    size: 'sm',
+                    'data-profile-focus': 'related:dismiss',
+                    onClick: function () {
+                        relatedCheckContext = null;
+                        paintProfile();
+                    },
+                }),
+            ]),
+        ]);
+    }
+
+    function hasRelated(viewKey) {
+        const context = relatedCheckContext;
+        return Boolean(context && Array.isArray(context.items) && context.items.length
+            && context.anchor && context.anchor.view === viewKey);
+    }
+
+    // 清单里的一行。平常只有星级、正文（她的字体，可以选中）、哪天记下的；点一行才展开，
+    // 展开的那一行下面是历史版本和全部动作。只读的行（已归档、角色初始设定）展不开，没有动作。
+    // options.jump：这一行摆在别处（「TA 记得最牢的」），点了去清单里它那一类把它展开。
+    // options.anchor：这一行在清单里的位置，改完、忘掉以后相近的记忆就列在这里。
+    function renderEntryRow(item, options) {
+        const opts = options || {};
+        const key = entryKeyOf(item);
+        const readOnly = Boolean(item.protected) || Boolean(item.archived);
+        const retired = Boolean(item.permanent_suppression);
+        const canOpen = !readOnly && Boolean(item.id);
+        const open = canOpen && !opts.jump && listState.openKey === key;
+        const mode = open ? listState.mode : '';
+        const related = !opts.jump && hasRelated(opts.anchor && opts.anchor.view) && relatedCheckContext.anchor.key === key;
+
+        const when = el('span', { className: 'profile-row-when' }, [
+            item.created_at ? el('span', {
+                className: 'profile-row-date',
+                textContent: open
+                    ? tr('memory.starMapNotedOn', '{{date}}记下', { date: formatDayLabel(item.created_at) })
+                    : formatDayLabel(item.created_at),
+            }) : null,
+        ].concat(renderEntryFlags(item)));
+        const head = [
+            readOnly ? el('span', { className: 'profile-row-stars' }) : renderEntryStars(item),
+            mode === 'edit' ? null : el('span', { className: 'profile-row-text nk-voice', textContent: item.text }),
+            mode === 'edit' ? null : when,
+        ];
+        let row;
+        if (canOpen && mode !== 'edit') {
+            const activate = function () {
+                if (opts.jump) jumpToEntry(item);
+                else toggleEntry(key);
+            };
+            row = el('div', {
+                className: 'profile-row',
+                role: 'button',
+                tabindex: 0,
+                'aria-expanded': opts.jump ? null : (open ? 'true' : 'false'),
+                'data-profile-focus': 'row:' + key,
+                onClick: function () {
+                    // 在拖选她的话，不是点这一行
+                    const picked = window.getSelection();
+                    if (picked && !picked.isCollapsed && row.contains(picked.anchorNode)) return;
+                    activate();
+                },
+                onKeydown: function (event) {
+                    if (event.target !== row || (event.key !== 'Enter' && event.key !== ' ')) return;
+                    event.preventDefault();
+                    activate();
+                },
+            }, head);
+        } else {
+            row = el('div', { className: 'profile-row is-static' }, head);
+        }
+
+        const node = el('li', {
+            className: 'profile-item'
+                + (open ? ' is-current' : '')
+                + (mode === 'edit' ? ' is-editing' : '')
+                + ((item.suppress || retired) ? ' is-quiet' : ''),
+            'data-entry-key': key,
+        }, [row]);
+
+        if (mode === 'edit') {
+            const editArea = el('textarea', {
+                className: 'nk-textarea nk-voice profile-hand profile-edit',
+                rows: '2',
+                'aria-label': tr('memory.actionEdit', '修改'),
+                'data-profile-keep': 'edit:' + key,
+                'data-profile-focus': 'edit:' + key,
+            });
+            editArea.value = item.text || '';
+            node.appendChild(el('div', { className: 'profile-open' }, [
+                editArea,
+                el('div', { className: 'profile-acts' }, [
+                    nkButton('tonal', tr('memory.save', '保存'), {
+                        size: 'sm',
+                        'data-profile-focus': 'act:' + key + ':save',
+                        onClick: function () { saveEntryEdit(item, editArea.value.trim(), opts.anchor); },
+                    }),
+                    nkButton('ghost', tr('memory.cancelSwitch', '取消'), {
+                        size: 'sm',
+                        'data-profile-focus': 'act:' + key + ':edit-cancel',
+                        onClick: function () { setEntryMode('', 'act:' + key + ':edit'); },
+                    }),
+                ]),
+            ]));
+        } else if (open) {
+            node.appendChild(el('div', { className: 'profile-open' + (listState.entering ? ' is-entering' : '') }, [
+                retired ? el('p', {
+                    className: 'profile-note',
+                    textContent: tr('memory.permanentlyRetiredNote', '该条印象已由自动整理退役，不会再被提起。'),
+                }) : null,
+                renderEntryVersions(item, key),
+                mode === 'forget'
+                    ? renderForgetConfirm('act:' + key, function () {
+                        setEntryMode('', 'act:' + key + ':forget');
+                    }, function () {
+                        forgetEntry(item, opts.anchor);
+                    }, 'sm')
+                    : renderEntryActions(item, key),
+            ]));
+        }
+        if (related) node.appendChild(renderRelatedBlock());
+        return node;
+    }
+
+    function jumpToEntry(item) {
+        const groups = overviewData.memories.groups || {};
+        const key = entryKeyOf(item);
+        const home = PROFILE_GROUPS.find(function (group) {
+            return (groups[group] || []).some(function (entry) { return entryKeyOf(entry) === key; });
+        }) || 'about_you';
+        openProfileView(home, key);
+    }
+
+    // 一份清单。相近的记忆有地方挂就挂在那一条下面；那一条已经忘掉了，就在它原来的位置单列一块。
+    function renderEntryList(items, viewKey) {
+        const list = el('ol', { className: 'profile-list' });
+        const related = hasRelated(viewKey);
+        const anchor = related ? relatedCheckContext.anchor : null;
+        const anchored = related && items.some(function (item) { return entryKeyOf(item) === anchor.key; });
+        const loose = function () {
+            return el('li', { className: 'profile-item is-related-only' }, [renderRelatedBlock()]);
+        };
+        items.forEach(function (item, index) {
+            if (related && !anchored && index === Math.min(anchor.index, items.length)) list.appendChild(loose());
+            list.appendChild(renderEntryRow(item, { anchor: { view: viewKey, key: entryKeyOf(item), index: index } }));
+        });
+        if (related && !anchored && anchor.index >= items.length) list.appendChild(loose());
+        return list;
+    }
+
+    function renderProfileEmpty(text, role) {
+        return el('div', { className: 'profile-empty', role: role || null }, [
+            el('i', { className: 'nk-star', 'aria-hidden': 'true' }),
+            el('p', { textContent: text }),
+        ]);
+    }
+
+    // 「禁提边界」这一类：添加一个话题、不再提起的话题（每个能解除）、暂不提起的记忆（清单的行）。
+    function renderDirectives(memories) {
+        const directives = memories.directives || [];
+        const suppressed = memories.suppressed || [];
+        const input = el('input', {
+            type: 'text',
+            maxlength: '40',
+            placeholder: tr('memory.directivePlaceholder', '输入希望 TA 别再提的话题（2-40字）...'),
+            'aria-label': tr('memory.directivePlaceholder', '输入希望 TA 别再提的话题（2-40字）...'),
+            'data-profile-keep': 'directive-input',
+            'data-profile-focus': 'directive-input',
+        });
+
+        async function submitDirective() {
+            const term = input.value.trim();
+            if (term.length < 2) {
+                showToast(tr('memory.directiveTooShort', '请输入 2 到 40 个字的话题'), true);
+                return;
+            }
+            const ok = await runEntryWrite(function () {
+                return postMutation('/api/memory/directive/add', {
+                    character_name: activeCharacter,
+                    term: term,
+                    language: getUiLanguage(),
+                }, tr('memory.directiveAddedToast', '已添加禁提边界'));
+            });
+            if (ok) {
+                // 这时候页面已经重画过了，输入框是新的那一个
+                const field = document.querySelector('#memory-panel-profile [data-profile-keep="directive-input"]');
+                if (field) field.value = '';
+            }
+        }
+
+        const node = el('div', { className: 'profile-rules' }, [
+            el('form', {
+                className: 'profile-rules-add',
+                onSubmit: function (event) {
+                    event.preventDefault();
+                    submitDirective();
+                },
+            }, [
+                el('label', { className: 'nk-field nk-field--row' }, [input]),
+                nkButton('tonal', tr('memory.directiveAddBtn', '添加边界'), {
+                    type: 'submit',
+                    size: 'sm',
+                    'data-profile-focus': 'directive-add',
+                }),
+            ]),
+        ]);
+        if (!directives.length && !suppressed.length) {
+            node.appendChild(renderProfileEmpty(tr('memory.noDirectivesYet', '当前没有禁提话题或暂不提及的记忆。')));
+            return node;
+        }
+        if (directives.length) {
+            node.appendChild(el('h3', {
+                className: 'profile-rules-heading',
+                textContent: tr('memory.directiveTopicsHeading', '不再提起的话题'),
+            }));
+            node.appendChild(el('ul', { className: 'profile-topics' }, directives.map(function (d) {
+                return el('li', {}, [
+                    el('span', { className: 'profile-topics-term', textContent: d.term }),
+                    nkButton('secondary', tr('memory.directiveRemoveBtn', '解除'), {
+                        size: 'sm',
+                        'data-profile-focus': 'directive-remove:' + d.term,
+                        onClick: function () {
+                            runEntryWrite(function () {
+                                return postMutation('/api/memory/directive/remove', {
+                                    character_name: activeCharacter,
+                                    term: d.term,
+                                }, tr('memory.directiveRemovedToast', '已解除禁提边界'));
+                            });
+                        },
+                    }),
+                ]);
+            })));
+        }
+        if (suppressed.length) {
+            node.appendChild(el('h3', {
+                className: 'profile-rules-heading',
+                textContent: tr('memory.directiveQuietHeading', '暂不提起的记忆'),
+            }));
+            node.appendChild(renderEntryList(suppressed, 'directives'));
+        }
+        return node;
+    }
+
+    // 搜索：回车生效，框里左端那颗放大镜也是提交的按钮。把框删空就退出搜索。
+    function renderSearchForm() {
+        const input = el('input', {
+            id: 'memory-search-input',
+            type: 'search',
+            'aria-label': tr('memory.searchFooterLabel', '按关键词查找某段记忆'),
+            placeholder: tr('memory.searchFooterLabel', '按关键词查找某段记忆'),
+            'data-profile-keep': 'search',
+            'data-profile-focus': 'search',
+            onInput: function () {
+                if (!input.value && searchQuery) runSearch('');
+            },
+        });
+        input.value = searchQuery;
+        return el('form', {
+            className: 'profile-search',
+            role: 'search',
+            onSubmit: function (event) {
+                event.preventDefault();
+                runSearch(input.value);
+            },
+        }, [
+            el('div', { className: 'nk-field nk-field--row profile-search-field' }, [
+                el('button', {
+                    type: 'submit',
+                    className: 'profile-search-go',
+                    'aria-label': tr('memory.searchBtn', '搜索'),
+                    title: tr('memory.searchBtn', '搜索'),
+                    'data-profile-focus': 'search-go',
+                }, [profileIcon('search')]),
+                input,
+            ]),
+        ]);
+    }
+
+    function openProfileSearch() {
+        profileSearchOpen = true;
+        profileSearchReveal = true;
+        if (profileView !== 'list') {
+            profileView = 'list';
+            profileArrive = true;
+        }
+        paintProfile();
+    }
+
+    // ``reveal`` brings the results into view: the search came from elsewhere on the page.
+    async function runSearch(query, reveal) {
+        const targetChar = activeCharacter;
+        searchQuery = (query || '').trim();
+        const reqId = ++searchRequestId;
+        searchPending = Boolean(searchQuery && targetChar);
+        searchResults = null;
+        searchError = '';
+        if (reveal) {
+            // 带着词从别处过来：停在清单上，搜索框填上这个词并拿到焦点。
+            if (profileView !== 'list') {
+                profileView = 'list';
+                profileArrive = true;
+            }
+            profileSearchOpen = true;
+            profileSearchReveal = true;
+        }
+        listState.openKey = '';
+        listState.mode = '';
+        paintProfile();
+        if (!searchPending) return;
+        try {
+            const resp = await postJsonWithCsrf(
+                '/api/memory/search/' + encodeURIComponent(targetChar),
+                { query: searchQuery, top_k: 25 }
+            );
+            const data = await resp.json();
+            if (targetChar !== activeCharacter || reqId !== searchRequestId) return;
+            if (!resp.ok || !data.success) {
+                searchError = data.error || tr('memory.searchFailed', '搜索失败');
+            } else {
+                searchResults = data.results || [];
+            }
+        } catch (err) {
+            if (targetChar !== activeCharacter || reqId !== searchRequestId) return;
+            searchError = (err && err.message) || tr('memory.searchFailed', '搜索失败');
+        }
+        searchPending = false;
+        paintProfile();
+    }
+
+    // 舞台上的清单：顶上是搜索，下面一行是这一类的名字和右端一句「记下了几条」，再下面是清单。
+    function renderListStage(memories) {
+        const searching = Boolean(searchQuery);
+        const viewKey = listViewKey();
+        const groups = memories.groups || {};
+        const groupLabels = {
+            about_you: tr('memory.groupAboutYou', '关于你'),
+            relationship: tr('memory.groupRelationship', '我们的关系与回忆'),
+            growth: tr('memory.groupGrowth', '因你而成长的 TA'),
+            directives: tr('memory.groupDirectives', '禁提边界'),
+        };
+        const results = el('div', { id: 'memory-browse-results', className: 'profile-results' });
+        let title;
+        let aside = null;
+
+        if (searching) {
+            const found = searchResults || [];
+            const count = searchPending ? '…' : (searchError ? '–' : found.length);
+            title = tr('memory.searchResultsTitle', '搜索结果 ({{count}})', { count: count });
+            aside = nkButton('ghost', tr('memory.clearSearchBtn', '清空'), {
+                id: 'memory-search-clear',
+                size: 'sm',
+                'data-profile-focus': 'search-clear',
+                onClick: function () {
+                    profileSearchReveal = true;
+                    runSearch('');
                 },
             });
+            if (searchPending) {
+                results.appendChild(renderStageNote('loading', tr('memory.loading', '加载中...')));
+            } else if (searchError) {
+                results.appendChild(renderProfileEmpty(searchError, 'status'));
+            } else if (!found.length && !hasRelated(viewKey)) {
+                results.appendChild(renderProfileEmpty(tr('memory.noSearchResults', '没有找到与该关键词相关的长期记忆。'), 'status'));
+            } else {
+                results.appendChild(renderEntryList(found, viewKey));
+            }
+        } else if (activeProfileFilter === 'directives') {
+            title = groupLabels.directives;
+            aside = el('p', {
+                className: 'profile-head-note',
+                textContent: tr('memory.directiveCounts', '{{n}} 个话题 · {{m}} 条记忆', {
+                    n: (memories.directives || []).length,
+                    m: (memories.suppressed || []).length,
+                }),
+            });
+            results.appendChild(renderDirectives(memories));
+        } else {
+            const items = groups[activeProfileFilter] || [];
+            title = groupLabels[activeProfileFilter] || '';
+            aside = el('p', {
+                className: 'profile-head-note',
+                textContent: tr('memory.profileListCount', '{{name}} 记下了 {{count}} 条', {
+                    name: activeCharacter,
+                    count: items.length,
+                }),
+            });
+            if (!items.length && !hasRelated(viewKey)) {
+                results.appendChild(renderProfileEmpty(
+                    tr('memory.emptyGroupPlaceholder', '这一类还没有沉淀长期记忆，多聊聊天就会慢慢积累起来。')
+                ));
+            } else {
+                results.appendChild(renderEntryList(items, viewKey));
+            }
+        }
 
-            box.appendChild(el('div', { className: 'memory-attention-item' }, [
-                el('div', { className: 'memory-entry-badges' }, [
-                    el('span', { className: 'memory-mini-badge is-accent', textContent: tr('memory.badgeGuess', 'TA 的近期猜想') }),
-                ]),
-                el('p', { className: 'memory-entry-text', textContent: r.text }),
-                editBox,
-                el('div', { className: 'memory-card-actions' }, [
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-primary is-sm',
-                        textContent: tr('memory.actionConfirmGuess', '确实如此'),
-                        onClick: function () {
-                            postMutation('/api/memory/reflection/review', {
-                                character_name: activeCharacter,
-                                reflection_id: r.id,
-                                decision: 'confirm',
-                            }, tr('memory.reflectionConfirmedToast', '已确认这条印象'));
-                        },
-                    }),
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-sm',
-                        textContent: tr('memory.actionEditGuess', '不太对，改一下'),
-                        onClick: function () {
-                            editBox.hidden = false;
-                            saveEditBtn.hidden = false;
-                            editBox.focus();
-                        },
-                    }),
-                    saveEditBtn,
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-danger is-sm',
-                        textContent: tr('memory.actionForget', '忘掉这个'),
-                        onClick: function () {
-                            postMutation('/api/memory/reflection/review', {
-                                character_name: activeCharacter,
-                                reflection_id: r.id,
-                                decision: 'forget',
-                            }, tr('memory.forgottenToast', '已遗忘该条记忆'));
-                        },
+        return el('section', {
+            id: 'memory-browse-section',
+            className: 'profile-main',
+            'aria-label': tr('memory.browseMemories', '浏览记忆'),
+            'data-searching': searching ? 'true' : 'false',
+            'data-search-open': (profileSearchOpen || searching) ? 'true' : 'false',
+        }, [
+            renderSearchForm(),
+            el('header', { className: 'profile-head' }, [
+                el('h2', { className: 'profile-head-title', textContent: title }),
+                aside,
+            ]),
+            results,
+        ]);
+    }
+
+    // ── 健康诊断：左栏目录下面的一张小卡，和舞台上的完整诊断 ──
+
+    function healthWords(health) {
+        const status = health.overall_status || 'good';
+        return {
+            status: tr(
+                'memory.healthStatus_' + status,
+                status === 'bad'
+                    ? '基础稳固，几处细节待整理'
+                    : (status === 'warn' ? '整体很棒，稍作梳理更贴合你' : '记忆井井有条')
+            ),
+            cheer: tr(
+                'memory.healthEncourage_' + status,
+                status === 'bad'
+                    ? '大部分记忆都在稳定工作，顺手整理一下标出的条目就能很快恢复最佳状态。'
+                    : (status === 'warn'
+                        ? '记忆库状态非常稳健！只有几处小细节可以顺手确认，整体已经很懂你啦。'
+                        : '每一份被留下的回忆都清晰稳固，继续轻松聊天、留下更多印记吧。')
+            ),
+        };
+    }
+
+    function clampScore(score) {
+        return Math.max(0, Math.min(100, Number(score) || 0));
+    }
+
+    // 分数的圆环：走过的一段是主色的实线，没走到的是槽的颜色。分数高的时候角上长一颗星。
+    function renderScoreRing(score, size, stroke, starred) {
+        const radius = (size - stroke) / 2;
+        const around = 2 * Math.PI * radius;
+        const part = clampScore(score) / 100 * around;
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 ' + size + ' ' + size);
+        svg.setAttribute('aria-hidden', 'true');
+        const circle = function (className) {
+            const node = document.createElementNS(SVG_NS, 'circle');
+            node.setAttribute('class', className);
+            node.setAttribute('cx', String(size / 2));
+            node.setAttribute('cy', String(size / 2));
+            node.setAttribute('r', String(radius));
+            node.setAttribute('stroke-width', String(stroke));
+            svg.appendChild(node);
+            return node;
+        };
+        circle('profile-ring-track');
+        if (part > 0) {
+            const arc = circle('profile-ring-arc');
+            arc.setAttribute('stroke-dasharray', part.toFixed(1) + ' ' + (around - part + 1).toFixed(1));
+            arc.setAttribute('transform', 'rotate(-90 ' + (size / 2) + ' ' + (size / 2) + ')');
+        }
+        const ring = el('span', { className: 'profile-ring' }, [
+            svg,
+            el('b', { className: 'profile-ring-num', textContent: String(score) }),
+            starred ? el('i', { className: 'profile-ring-star', 'aria-hidden': 'true' }) : null,
+        ]);
+        ring.style.setProperty('--profile-ring', size + 'px');
+        return ring;
+    }
+
+    function findingText(finding, withCode) {
+        const text = tr('memory.finding_' + finding.code, finding.code, { count: finding.count });
+        return withCode ? '[' + finding.code + '] ' + text : text;
+    }
+
+    // 小卡里的一个维度：名字、一条走到分数的线、分数、一个记号。这一维有要看一眼的发现时记号是小圆点，
+    // 下面跟一行第一条发现（还有别的跟「+几」）；九十分以上又没有这类发现的是猫爪。
+    function renderHealthCardDim(dim) {
+        const notable = (dim.findings || []).filter(function (f) { return f.severity && f.severity !== 'info'; });
+        const steady = !notable.length && Number(dim.score) >= 90;
+        const bar = el('span', { className: 'profile-dim-bar' }, [el('i')]);
+        bar.style.setProperty('--p', clampScore(dim.score) + '%');
+        return el('li', { className: 'profile-dim' }, [
+            el('span', { className: 'profile-dim-name', textContent: tr('memory.healthDim_' + dim.key, dim.key) }),
+            bar,
+            el('span', { className: 'profile-dim-score', textContent: String(dim.score) }),
+            el('i', {
+                className: 'profile-dim-mark' + (notable.length ? ' is-find' : (steady ? ' is-steady' : '')),
+                'aria-hidden': 'true',
+            }),
+            notable.length ? el('span', { className: 'profile-dim-find' }, [
+                el('span', { textContent: findingText(notable[0], false) }),
+                notable.length > 1
+                    ? el('span', { className: 'profile-dim-more', textContent: '+' + (notable.length - 1) })
+                    : null,
+            ]) : null,
+        ]);
+    }
+
+    // 近 30 天的五个数：数字大、名字小。
+    function renderHealthFlow(funnel) {
+        const cells = [
+            [funnel.facts_added, tr('memory.healthFlowAdded', '新记下')],
+            [funnel.reflections_synthesized, tr('memory.healthFlowGuessed', '形成猜想')],
+            [funnel.reflections_confirmed, tr('memory.healthFlowConfirmed', '确认')],
+            [funnel.reflections_promoted, tr('memory.healthFlowPromoted', '转为长期记忆')],
+            [funnel.reflections_denied, tr('memory.healthFlowDenied', '排除')],
+        ];
+        return el('div', { className: 'profile-flow' }, [
+            el('span', { className: 'profile-flow-cap', textContent: tr('memory.healthFlowCaption', '近 30 天') }),
+            el('dl', { className: 'profile-flow-cells' }, cells.map(function (cell) {
+                return el('div', {}, [
+                    el('dd', { textContent: String(cell[0] || 0) }),
+                    el('dt', { textContent: cell[1] }),
+                ]);
+            })),
+        ]);
+    }
+
+    function toggleHealthCard() {
+        if (isProfileNarrow()) {
+            healthCardPeek = !healthCardPeek;
+            healthCardEntering = healthCardPeek;
+        } else {
+            healthCardFolded = !healthCardFolded;
+            healthCardEntering = !healthCardFolded;
+            try {
+                window.localStorage.setItem(HEALTH_CARD_STORAGE_KEY, healthCardFolded ? 'true' : 'false');
+            } catch (_e) {
+                // ignore storage errors
+            }
+        }
+        paintProfile();
+    }
+
+    function openHealthPage() {
+        profileReturn = profileView === 'list' ? activeProfileFilter : 'ask';
+        profileView = 'health';
+        healthCardPeek = false;
+        profileArrive = true;
+        paintProfile();
+        const back = document.querySelector('#memory-panel-profile .profile-back');
+        if (back) back.focus({ preventScroll: true });
+    }
+
+    function closeHealthPage() {
+        profileView = profileReturn === 'ask' ? 'ask' : 'list';
+        profileArrive = true;
+        paintProfile();
+        const entry = document.querySelector('#memory-panel-profile .profile-health-full')
+            || document.querySelector('#memory-panel-profile .profile-health-chip');
+        if (entry && entry.offsetParent !== null) entry.focus({ preventScroll: true });
+    }
+
+    // 左栏那一格里放两样：一颗带分数的圆环（窗口窄时才露出来，在目录那一行的右端）和小卡本身。
+    // 宽窗口里小卡一直在，折起来只剩最上面一行；窄窗口里小卡平时收着，点了圆环从它下面落下来。
+    // 完整诊断那一页不摆小卡；诊断数据没取到也不摆（目录照常）。
+    function paintHealthCard(shell) {
+        const slot = shell.querySelector('.profile-health-slot');
+        const health = overviewData.health;
+        if (!health || profileView === 'health') {
+            slot.hidden = true;
+            slot.textContent = '';
+            return;
+        }
+        slot.hidden = false;
+        const narrow = isProfileNarrow();
+        const open = narrow ? healthCardPeek : !healthCardFolded;
+        const words = healthWords(health);
+        const starred = (health.overall_status || 'good') === 'good';
+        const title = tr('memory.healthCardTitle', '健康诊断');
+        const foldLabel = open ? tr('common.collapse', '收起') : tr('common.expand', '展开');
+
+        const chip = el('button', {
+            type: 'button',
+            className: 'profile-health-chip',
+            'aria-expanded': healthCardPeek ? 'true' : 'false',
+            'aria-controls': 'memory-health-card',
+            'aria-label': title + ' ' + health.overall_score,
+            title: title + ' · ' + words.status,
+            'data-profile-focus': 'health-chip',
+            onClick: toggleHealthCard,
+        }, [renderScoreRing(health.overall_score, 32, 4, starred)]);
+
+        const head = el('header', { className: 'profile-health-head' }, [
+            open ? renderScoreRing(health.overall_score, 72, 5, starred) : renderScoreRing(health.overall_score, 40, 4, starred),
+            el('div', { className: 'profile-health-say' }, [
+                el('span', { className: 'profile-health-label', textContent: title }),
+                el('strong', { className: 'profile-health-status', textContent: words.status }),
+            ]),
+            el('button', {
+                type: 'button',
+                className: 'nk-iconbtn nk-iconbtn--sm profile-health-fold',
+                'aria-expanded': open ? 'true' : 'false',
+                'aria-controls': 'memory-health-body',
+                'aria-label': foldLabel,
+                title: foldLabel,
+                'data-profile-focus': 'health-fold',
+                onClick: function () {
+                    const fromChip = isProfileNarrow();
+                    toggleHealthCard();
+                    // 窄窗口里收起以后小卡没了，焦点还给那颗圆环
+                    if (fromChip) {
+                        const next = document.querySelector('#memory-panel-profile .profile-health-chip');
+                        if (next) next.focus({ preventScroll: true });
+                    }
+                },
+            }, [el('i', { className: 'profile-caret', 'aria-hidden': 'true' })]),
+        ]);
+        const card = el('aside', {
+            id: 'memory-health-card',
+            className: 'profile-health-card' + (open ? ' is-open' : ' is-folded'),
+            'aria-label': title,
+        }, [head]);
+        if (open) {
+            card.appendChild(el('div', {
+                id: 'memory-health-body',
+                className: 'profile-health-body' + (healthCardEntering ? ' is-entering' : ''),
+            }, [
+                el('p', { className: 'profile-health-cheer', textContent: words.cheer }),
+                el('ul', { className: 'profile-dims' }, (health.dimensions || []).map(renderHealthCardDim)),
+                renderHealthFlow(health.funnel_30d || {}),
+                el('footer', { className: 'profile-health-foot' }, [
+                    profileLink('profile-more profile-health-full', tr('memory.healthCardFull', '完整诊断'), openHealthPage, {
+                        'data-profile-focus': 'health-full',
                     }),
                 ]),
             ]));
+        }
+        healthCardEntering = false;
+        // 左栏不够高时小卡在自己里面滚：重画以后放回滚到的地方
+        const shown = slot.querySelector('.profile-health-card');
+        const scrollTop = shown ? shown.scrollTop : 0;
+        repaintKeeping(slot, function () {
+            slot.textContent = '';
+            slot.appendChild(chip);
+            slot.appendChild(card);
         });
+        card.scrollTop = scrollTop;
+    }
 
-        // 3. Near duplicates merge suggestions
-        duplicates.slice(0, 5).forEach(function (dup) {
-            const mergedInput = el('textarea', { className: 'memory-inline-textarea' });
-            mergedInput.value = dup.a_text.length >= dup.b_text.length ? dup.a_text : dup.b_text;
-            box.appendChild(el('div', { className: 'memory-attention-item' }, [
-                el('div', { className: 'memory-entry-badges' }, [
-                    el('span', { className: 'memory-mini-badge', textContent: tr('memory.badgeDuplicate', '高度相似记忆') }),
-                ]),
-                el('div', { className: 'memory-compare-grid' }, [
-                    el('div', { className: 'memory-compare-side' }, [
-                        el('span', { className: 'memory-compare-label', textContent: 'A' }),
-                        el('span', { className: 'memory-compare-text', textContent: dup.a_text }),
-                    ]),
-                    el('div', { className: 'memory-compare-side' }, [
-                        el('span', { className: 'memory-compare-label', textContent: 'B' }),
-                        el('span', { className: 'memory-compare-text', textContent: dup.b_text }),
-                    ]),
-                ]),
-                mergedInput,
-                el('div', { className: 'memory-card-actions' }, [
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-primary is-sm',
-                        textContent: tr('memory.actionMergeDuplicate', '合并为一条'),
-                        onClick: function () {
-                            postMutation('/api/memory/duplicate/merge', {
-                                character_name: activeCharacter,
-                                kind: dup.kind,
-                                entity: dup.entity,
-                                keep_id: dup.a_id,
-                                drop_id: dup.b_id,
-                                merged_text: mergedInput.value.trim(),
-                            }, tr('memory.mergedDuplicateToast', '已合并相似记忆'));
-                        },
-                    }),
-                ]),
-            ]));
-        });
+    function healthMetricLine(dim) {
+        const m = dim.metrics || {};
+        if (dim.key === 'consistency') {
+            return tr('memory.diagConsistencyMetrics', '待确认的冲突 {{c}} · 可信度偏低 {{n}} · 持续低分 {{s}}', {
+                c: m.pending_corrections || 0,
+                n: m.negative_evidence || 0,
+                s: m.sub_zero_entries || 0,
+            });
+        }
+        if (dim.key === 'redundancy') {
+            return tr('memory.diagRedundancyMetrics', '可能重复 {{n}} 对', {
+                n: m.near_duplicate_pairs || 0,
+            });
+        }
+        if (dim.key === 'embedding') {
+            return tr('memory.diagEmbeddingMetrics', '已生成搜索数据 {{e}}/{{t}} ({{p}}%) · 待更新 {{s}} · 有异常 {{c}}', {
+                e: m.embedded || 0,
+                t: m.total || 0,
+                p: m.coverage_pct != null ? m.coverage_pct : 100,
+                s: m.stale || 0,
+                c: m.corrupt || 0,
+            });
+        }
+        if (dim.key === 'structure') {
+            return tr('memory.diagStructureMetrics', '编号重复 {{dup}} · 原记录找不到 {{d4}} · 猜想缺少来源 {{d1}}', {
+                dup: m.duplicate_ids || 0,
+                d4: m.dangling_fact_refs || 0,
+                d1: m.sourceless_reflections || 0,
+            });
+        }
+        if (dim.key === 'pipeline') {
+            return tr('memory.diagPipelineMetrics', '待整理的记录 {{u}} · 久未处理的猜想 {{st}} · 近 30 天转为长期记忆 {{p}}', {
+                u: m.unabsorbed_facts || 0,
+                st: m.stalled_pending_reflections || 0,
+                p: m.promoted_30d || 0,
+            });
+        }
+        if (dim.key === 'freshness') {
+            return tr('memory.diagFreshnessMetrics', '近 30 天新增 {{a}} · 暂不提起 {{sup}} · 避开的话题 {{dir}}', {
+                a: m.recent_30d_activity || 0,
+                sup: m.suppressed_entries || 0,
+                dir: m.active_directives || 0,
+            });
+        }
+        return '';
+    }
 
+    function exportHealthReport(health) {
+        const report = {
+            character_name: activeCharacter,
+            generated_at: overviewData && overviewData.generated_at,
+            stats: overviewData && overviewData.imprint && overviewData.imprint.stats,
+            health: health,
+        };
+        const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'neko-memory-diagnostics-' + activeCharacter + '.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+    }
+
+    // 开发者工具箱（开了「高级记忆诊断」才有）：导出脱敏诊断包、深度矛盾核查和它的结果、因果图的开关和因果图本体。
+    function renderDevTools() {
+        const box = el('section', { className: 'profile-dev', id: 'memory-dev-tools-box' }, [
+            el('header', { className: 'profile-dev-head' }, [
+                el('h3', { textContent: tr('memory.devToolsTitle', '高级因果分析与深度巡检') }),
+                el('span', { className: 'profile-dev-badge', textContent: tr('memory.devModeBadge', '开发者模式') }),
+            ]),
+            el('div', { className: 'profile-acts' }, [
+                nkButton('secondary', exportingMode === 'diagnostics'
+                    ? tr('memory.exportingZip', '打包中...')
+                    : tr('memory.exportDiagnosticsZip', '导出脱敏诊断包 (ZIP)'), {
+                    id: 'memory-export-diagnostics-btn',
+                    size: 'sm',
+                    disabled: exportingMode === 'diagnostics',
+                    'data-profile-focus': 'dev:export',
+                    onClick: function () { handleExportZip('diagnostics'); },
+                }),
+                nkButton('secondary', deepConflictsLoading
+                    ? tr('memory.deepConflictRunning', '正在深度核查...')
+                    : tr('memory.deepConflictRunBtn', '深度矛盾核查 (LLM)'), {
+                    id: 'memory-deep-conflict-btn',
+                    size: 'sm',
+                    disabled: deepConflictsLoading,
+                    'data-profile-focus': 'dev:deep',
+                    onClick: handleRunDeepConflictCheck,
+                }),
+                nkButton('secondary', dagExpanded
+                    ? tr('memory.dagCollapseBtn', '收起 5 泳道因果图')
+                    : tr('memory.dagExpandBtn', '展开 5 泳道因果图 (DAG)'), {
+                    id: 'memory-dag-toggle-btn',
+                    size: 'sm',
+                    'aria-expanded': dagExpanded ? 'true' : 'false',
+                    'data-profile-focus': 'dev:dag',
+                    onClick: handleToggleDag,
+                }),
+            ]),
+        ]);
+
+        // Deep conflict results (if run)
+        if (deepConflictsData && deepConflictsData.character_name === activeCharacter) {
+            const summary = deepConflictsData.summary || {};
+            const findings = deepConflictsData.findings || [];
+            const panel = el('div', { className: 'profile-deep', id: 'memory-deep-conflict-results' }, [
+                el('p', {
+                    className: 'profile-deep-summary',
+                    textContent: tr(
+                        'memory.deepConflictSummary',
+                        '核查 {{total}} 组：潜在矛盾 {{c}} · 高度重复 {{d}} · 互补 {{m}} · 无关 {{u}}',
+                        {
+                            total: deepConflictsData.checked_pairs || 0,
+                            c: summary.contradiction || 0,
+                            d: summary.duplicate || 0,
+                            m: summary.complementary || 0,
+                            u: summary.unrelated || 0,
+                        }
+                    ),
+                }),
+            ]);
+            if (!findings.length) {
+                panel.appendChild(el('p', {
+                    className: 'profile-note',
+                    textContent: tr('memory.deepConflictClean', '未发现需要重点复核的高相似冲突对，当前记忆一致性良好。'),
+                }));
+            } else {
+                panel.appendChild(el('ul', { className: 'profile-deep-list' }, findings.map(function (f) {
+                    const side = function (mark, part) {
+                        return el('div', { className: 'profile-pair-side' }, [
+                            el('span', { className: 'profile-pair-label', textContent: mark + ' · ' + ((part && part.kind) || '') }),
+                            el('p', { className: 'profile-ask-text nk-voice', textContent: (part && part.text) || '' }),
+                        ]);
+                    };
+                    return el('li', { className: 'profile-deep-item' }, [
+                        el('div', { className: 'profile-deep-meta' }, [
+                            el('span', { className: 'profile-find' }, [
+                                el('i', {
+                                    className: 'profile-dot' + (f.verdict === 'contradiction' ? ' is-warn' : ''),
+                                    'aria-hidden': 'true',
+                                }),
+                                el('span', { textContent: tr('memory.verdict_' + f.verdict, f.verdict) }),
+                            ]),
+                            el('span', {
+                                className: 'profile-deep-similarity',
+                                textContent: Math.round((f.similarity || 0) * 100) + '%',
+                            }),
+                        ]),
+                        el('div', { className: 'profile-pair' }, [side('A', f.left), side('B', f.right)]),
+                        f.reason
+                            ? el('p', {
+                                className: 'profile-deep-reason',
+                                textContent: f.reason + (f.suggestion ? ' · ' + f.suggestion : ''),
+                            })
+                            : null,
+                    ]);
+                })));
+            }
+            box.appendChild(panel);
+        }
+
+        // 5-Lane Causal DAG host
+        if (dagExpanded) {
+            const dagHost = el('div', { className: 'memory-dag-host', id: 'memory-dag-host' });
+            if (dagLoading) {
+                dagHost.appendChild(renderStageNote('loading', tr('memory.loading', '加载中...')));
+            } else if (dagData && window.nekoMemoryDag && typeof window.nekoMemoryDag.mount === 'function') {
+                window.nekoMemoryDag.mount(dagHost, dagData, {
+                    onTrace: function (item) { openLineageDrawer(item); },
+                });
+            }
+            box.appendChild(dagHost);
+        }
         return box;
+    }
+
+    // 舞台上的完整诊断：返回、总分和一句状态、六个维度（分数、一行指标、全部发现）、近 30 天那一行、导出；
+    // 开了「高级记忆诊断」时发现前面带代号，下面接开发者工具箱。
+    function renderHealthPage(health) {
+        const advMode = isAdvancedDiagnosticsEnabled();
+        const words = healthWords(health);
+        const groupLabels = {
+            about_you: tr('memory.groupAboutYou', '关于你'),
+            relationship: tr('memory.groupRelationship', '我们的关系与回忆'),
+            growth: tr('memory.groupGrowth', '因你而成长的 TA'),
+            directives: tr('memory.groupDirectives', '禁提边界'),
+        };
+        const backLabel = profileReturn === 'ask'
+            ? tr('memory.attentionSectionTitle', '帮 TA 确认一下')
+            : (searchQuery ? tr('memory.searchBtn', '搜索') : groupLabels[profileReturn]);
+        const funnel = health.funnel_30d || {};
+        return el('section', {
+            className: 'profile-main profile-health',
+            'aria-label': tr('memory.healthCardFull', '完整诊断'),
+        }, [
+            profileLink('profile-back', backLabel, closeHealthPage, { 'data-profile-focus': 'health-back' }),
+            el('header', { className: 'profile-health-top' }, [
+                el('div', { className: 'profile-health-score' }, [
+                    el('span', { className: 'profile-score-num' }, [
+                        el('span', { className: 'profile-score-big', textContent: String(health.overall_score) }),
+                        el('span', { className: 'profile-score-of', textContent: '/100' }),
+                    ]),
+                    el('div', { className: 'profile-health-words' }, [
+                        el('h2', { className: 'profile-health-title', textContent: words.status }),
+                        el('p', { className: 'profile-note', textContent: words.cheer }),
+                    ]),
+                ]),
+                nkButton('secondary', tr('memory.exportDiagnosticsJson', '导出诊断报告 (JSON)'), {
+                    size: 'sm',
+                    'data-profile-focus': 'health-export',
+                    onClick: function () { exportHealthReport(health); },
+                }),
+            ]),
+            el('ul', { className: 'profile-health-dims' }, (health.dimensions || []).map(function (dim) {
+                const findings = dim.findings || [];
+                return el('li', { className: 'profile-health-dim' }, [
+                    el('span', { className: 'profile-health-dim-name', textContent: tr('memory.healthDim_' + dim.key, dim.key) }),
+                    el('span', { className: 'profile-health-dim-score', textContent: String(dim.score) }),
+                    el('span', { className: 'profile-health-dim-metric', textContent: healthMetricLine(dim) }),
+                    findings.length ? el('span', { className: 'profile-health-dim-finds' }, findings.map(function (f) {
+                        return el('span', { className: 'profile-find' }, [
+                            el('i', {
+                                className: 'profile-dot' + (f.severity && f.severity !== 'info' ? ' is-warn' : ''),
+                                'aria-hidden': 'true',
+                            }),
+                            el('span', { textContent: findingText(f, advMode) }),
+                        ]);
+                    })) : null,
+                ]);
+            })),
+            el('p', {
+                className: 'profile-funnel',
+                textContent: tr(
+                    'memory.funnelSummary30d',
+                    '近 30 天 · 新记下 {{f}} 条 · 形成猜想 {{s}} 条 · 确认 {{c}} 条 · 转为长期记忆 {{p}} 条 · 排除 {{d}} 条',
+                    {
+                        f: funnel.facts_added || 0,
+                        s: funnel.reflections_synthesized || 0,
+                        c: funnel.reflections_confirmed || 0,
+                        p: funnel.reflections_promoted || 0,
+                        d: funnel.reflections_denied || 0,
+                    }
+                ),
+            }),
+            // Developer Mode deep inspection tools (strictly unlocked when toggle is ON)
+            advMode ? renderDevTools() : null,
+        ]);
+    }
+
+    // ── 骨架和重画 ──
+
+    // 目录里点了一项：'ask' 是「帮 TA 确认一下」，别的是清单的一类。openKey：到了以后把这一条展开。
+    function openProfileView(key, openKey) {
+        const search = document.getElementById('memory-search-input');
+        if (search) search.value = '';
+        if (key === 'ask') {
+            profileView = 'ask';
+        } else {
+            profileView = 'list';
+            activeProfileFilter = key;
+        }
+        profileSearchOpen = false;
+        profileArrive = true;
+        listState.openKey = openKey || '';
+        listState.mode = '';
+        listState.versionsFolded = false;
+        listState.entering = Boolean(openKey);
+        listState.reveal = Boolean(openKey);
+        if (searchQuery) {
+            // runSearch 会把展开的那一条收起来：搜索清掉以后再放回去
+            runSearch('');
+            if (openKey) {
+                listState.openKey = openKey;
+                listState.entering = true;
+                listState.reveal = true;
+                paintProfile();
+            }
+        } else {
+            paintProfile();
+        }
+    }
+
+    function buildProfileShell() {
+        const health = el('div', {
+            className: 'profile-health-slot',
+            onKeydown: function (event) {
+                // 窄窗口里点开的小卡：Esc 把它收回去
+                if (event.key !== 'Escape' || !healthCardPeek || !isProfileNarrow()) return;
+                event.preventDefault();
+                event.stopPropagation();
+                healthCardPeek = false;
+                paintProfile();
+                const chip = health.querySelector('.profile-health-chip');
+                if (chip) chip.focus({ preventScroll: true });
+            },
+        });
+        return el('div', { className: 'profile-shell' }, [
+            el('aside', { className: 'profile-side' }, [
+                el('nav', { className: 'profile-toc' }),
+                el('button', {
+                    type: 'button',
+                    className: 'nk-iconbtn nk-iconbtn--sm profile-search-toggle',
+                    'data-profile-focus': 'search-toggle',
+                    onClick: openProfileSearch,
+                }, [profileIcon('search')]),
+                health,
+            ]),
+            el('div', { className: 'profile-stage', tabindex: -1 }),
+        ]);
+    }
+
+    // 目录：第一项「帮 TA 确认一下」带等确认的件数（没有时是一枚猫爪），后面四项是清单的四类各带条数。
+    // 五颗按钮只造一次，之后只换字、换数、换当前是哪一项。
+    function paintProfileToc(shell, memories, pending) {
+        const toc = shell.querySelector('.profile-toc');
+        const groups = memories.groups || {};
+        const specs = [
+            { key: 'ask', label: tr('memory.attentionSectionTitle', '帮 TA 确认一下'), count: pending },
+            { key: 'about_you', label: tr('memory.groupAboutYou', '关于你'), count: (groups.about_you || []).length },
+            { key: 'relationship', label: tr('memory.groupRelationship', '我们的关系与回忆'), count: (groups.relationship || []).length },
+            { key: 'growth', label: tr('memory.groupGrowth', '因你而成长的 TA'), count: (groups.growth || []).length },
+            {
+                key: 'directives',
+                label: tr('memory.groupDirectives', '禁提边界'),
+                count: (memories.directives || []).length + (memories.suppressed || []).length,
+            },
+        ];
+        const current = profileView === 'ask'
+            ? 'ask'
+            : (profileView === 'list' && !searchQuery ? activeProfileFilter : '');
+        toc.setAttribute('aria-label', tr('memory.tabProfile', 'TA 眼中的你'));
+        if (!toc.children.length) {
+            specs.forEach(function (spec) {
+                toc.appendChild(el('button', {
+                    type: 'button',
+                    className: 'profile-toc-item',
+                    'data-profile-toc': spec.key,
+                    'data-memory-filter': spec.key === 'ask' ? null : spec.key,
+                    onClick: function () { openProfileView(spec.key); },
+                }, [
+                    el('span', { className: 'profile-toc-name' }),
+                    el('span', { className: 'profile-toc-count' }),
+                ]));
+            });
+        }
+        let currentItem = null;
+        specs.forEach(function (spec, index) {
+            const item = toc.children[index];
+            const count = item.querySelector('.profile-toc-count');
+            item.querySelector('.profile-toc-name').textContent = spec.label;
+            // 没有等确认的事：数字的位置换成一枚猫爪
+            const paw = spec.key === 'ask' && !spec.count;
+            count.classList.toggle('is-paw', paw);
+            count.textContent = paw ? '' : String(spec.count);
+            if (spec.key === current) {
+                item.setAttribute('aria-current', 'true');
+                currentItem = item;
+            } else {
+                item.removeAttribute('aria-current');
+            }
+        });
+        const searchLabel = tr('memory.searchFooterLabel', '按关键词查找某段记忆');
+        const toggle = shell.querySelector('.profile-search-toggle');
+        toggle.setAttribute('aria-label', searchLabel);
+        toggle.title = searchLabel;
+        // 目录横成一行、放不下的时候：当前那一项挪到看得见的地方
+        if (currentItem && toc.scrollWidth > toc.clientWidth) revealWithin(toc, currentItem, true, 24);
+    }
+
+    function paintProfileStage(shell, memories, queue) {
+        const stage = shell.querySelector('.profile-stage');
+        let stageName;
+        let build;
+        if (profileView === 'health') {
+            stageName = 'health';
+            build = function () { return renderHealthPage(overviewData.health); };
+        } else if (profileView === 'list') {
+            stageName = 'list:' + listViewKey();
+            build = function () { return renderListStage(memories); };
+        } else if (queue.length) {
+            stageName = 'ask';
+            build = function () { return renderAskStage(queue); };
+        } else {
+            stageName = 'clear';
+            build = function () { return renderClearStage(memories); };
+        }
+        const scrollId = stageName === 'ask' ? 'ask:' + queue[0].key : stageName;
+        const same = profileScrollId === scrollId;
+        const scrolled = stage.querySelector('.profile-main, .profile-clear, .profile-ask-item');
+        const scrollTop = scrolled ? scrolled.scrollTop : 0;
+        profileScrollId = scrollId;
+        stage.setAttribute('data-stage', stageName);
+        shell.setAttribute('data-profile-stage', stageName.split(':')[0]);
+        repaintKeeping(stage, function () {
+            stage.textContent = '';
+            stage.appendChild(build());
+        });
+        listState.entering = false;
+        // 还是同一页：放回读到的地方，不替人滚
+        const scroller = stage.querySelector('.profile-main, .profile-clear, .profile-ask-item');
+        if (scroller && same) scroller.scrollTop = scrollTop;
+
+        if (profileArrive && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            // 换了一页：新的一页从看不见开始进，只动不透明度。
+            stage.classList.add('is-arriving');
+            void stage.offsetWidth;
+            stage.classList.remove('is-arriving');
+        }
+        profileArrive = false;
+        if (profileSearchReveal) {
+            profileSearchReveal = false;
+            const input = document.getElementById('memory-search-input');
+            if (input) {
+                input.value = searchQuery;
+                input.focus({ preventScroll: true });
+            }
+        }
+        if (listState.reveal) {
+            listState.reveal = false;
+            const current = stage.querySelector('.profile-item.is-current');
+            if (current && scroller) revealWithin(scroller, current, false, 24);
+        }
+        if (askState.landed) {
+            // 刚答完一件：焦点落到新换上来的这一件的名字上，不留在按钮上（按住回车不会一路答下去）
+            askState.landed = false;
+            if (stage.contains(document.activeElement)) focusAskTitle();
+        }
+    }
+
+    // 只画这一页签自己（不碰边窗）。这一页签里点了什么要重画，都走这里。
+    function paintProfile() {
+        const panel = document.getElementById('memory-panel-profile');
+        if (!panel) return;
+        const ready = Boolean(activeCharacter && !overviewError && overviewData && overviewData.memories);
+        let shell = panel.querySelector(':scope > .profile-shell');
+        if (!ready) {
+            panel.textContent = '';
+            panel.appendChild(el('div', { id: 'memory-profile-toast-slot' }));
+            renderActiveToastIntoHost();
+            if (!activeCharacter) {
+                panel.appendChild(renderStageNote(
+                    'empty',
+                    tr('memory.selectCharacterPrompt', '请先在左侧选择一位角色')
+                ));
+            } else if (overviewError) {
+                panel.appendChild(renderStageNote('error', overviewError, nkButton('secondary', tr('memory.retry', '重试'), {
+                    size: 'sm',
+                    onClick: function () {
+                        overviewError = '';
+                        renderImprintPanel();
+                        renderProfilePanel();
+                        fetchOverview(activeCharacter);
+                    },
+                })));
+            } else {
+                panel.appendChild(renderStageNote('loading', tr('memory.loading', '加载中...')));
+            }
+            return;
+        }
+        if (!shell) {
+            panel.textContent = '';
+            panel.appendChild(el('div', { id: 'memory-profile-toast-slot' }));
+            shell = buildProfileShell();
+            panel.appendChild(shell);
+            renderActiveToastIntoHost();
+        }
+        const memories = overviewData.memories;
+        settleAskAnswer();
+        const queue = askQueue(memories);
+        if (!queue.length) {
+            askState.editingKey = '';
+            askState.forgettingKey = '';
+        }
+        if (profileView === 'health' && !overviewData.health) profileView = 'ask';
+        paintProfileToc(shell, memories, queue.length);
+        paintHealthCard(shell);
+        paintProfileStage(shell, memories, queue);
+    }
+
+    function renderProfilePanel() {
+        renderCharacterCardPanel();
+        renderVaultPanel();
+        paintProfile();
+    }
+
+    function resetProfileState() {
+        profileView = 'ask';
+        profileReturn = 'ask';
+        profileSearchOpen = false;
+        profileSearchReveal = false;
+        profileArrive = false;
+        activeProfileFilter = 'about_you';
+        askState.order = [];
+        askState.done = 0;
+        askState.answering = null;
+        askState.editingKey = '';
+        askState.forgettingKey = '';
+        askState.landed = false;
+        listState.openKey = '';
+        listState.mode = '';
+        listState.versionsFolded = false;
+        listState.entering = false;
+        listState.reveal = false;
+        listState.busy = false;
+        healthCardPeek = false;
+        profileFace.name = null;
+        profileFace.node = null;
+        profileScrollId = '';
+    }
+
+    // 这一页签自己要听的几件事。要排在 init 里换角色的那个监听前面：它重画之前这里先把记着的东西清掉。
+    function initProfileTab() {
+        healthCardFolded = readHealthCardFolded();
+        window.addEventListener('neko:memory-character-selected', resetProfileState);
+        // 从别的页签切进来（点页签、印记那一页的「去看看」）：停在目录第一项。
+        window.addEventListener('neko:memory-tab-changed', function (event) {
+            const detail = (event && event.detail) || {};
+            if (detail.tab !== 'profile' || !detail.changed) return;
+            profileView = 'ask';
+            profileSearchOpen = false;
+            healthCardPeek = false;
+            listState.openKey = '';
+            listState.mode = '';
+            const memories = overviewData && overviewData.memories;
+            // 上一轮都答完了：再进来就是平常「没有等你确认的事」的样子
+            if (memories && !askQueue(memories).length) askState.done = 0;
+            if (searchQuery) runSearch('');
+            else paintProfile();
+        });
+        // 窗口跨过 1080：窄的时候小卡先折成圆环；变宽了回到这台设备记着的样子。
+        window.matchMedia(PROFILE_NARROW_QUERY).addEventListener('change', function () {
+            healthCardPeek = false;
+            paintProfile();
+        });
+        // 窄窗口里点开的小卡盖在舞台上：点了别处就收回去。
+        document.addEventListener('pointerdown', function (event) {
+            if (!healthCardPeek || !isProfileNarrow()) return;
+            const slot = document.querySelector('#memory-panel-profile .profile-health-slot');
+            if (!slot || slot.contains(event.target)) return;
+            healthCardPeek = false;
+            paintProfile();
+        });
     }
 
     // 次要操作收进一个小菜单。浮层画在最顶层，不会被滚动区裁掉；不支持的浏览器退回就地展开。
@@ -2505,11 +4169,10 @@
         return el('div', { className: 'memory-more' }, [trigger, menu]);
     }
 
+    // 边窗「角色初始设定」里的卡：只读，没有任何动作。
     function renderMemoryCard(item) {
-        const isProtected = Boolean(item.protected);
         const isArchived = Boolean(item.archived);
         const isPermRetired = Boolean(item.permanent_suppression);
-        const isReadOnly = isProtected || isArchived;
         const card = el('article', {
             className: 'memory-entry-card'
                 + (item.user_pinned ? ' is-pinned' : '')
@@ -2527,16 +4190,8 @@
         }
         if (isArchived) {
             badges.appendChild(el('span', { className: 'memory-mini-badge', textContent: tr('memory.badgeArchived', '已归档') }));
-        } else if (isProtected) {
+        } else if (item.protected) {
             badges.appendChild(el('span', { className: 'memory-mini-badge', textContent: tr('memory.badgeCardProtected', '角色初始设定') }));
-        }
-        const strength = Number(item.strength || 1);
-        if (!isReadOnly) {
-            badges.appendChild(el('span', {
-                className: 'memory-mini-badge',
-                textContent: '★'.repeat(Math.max(1, Math.min(3, strength))),
-                title: tr('memory.strengthHint', '记忆深刻度'),
-            }));
         }
 
         card.appendChild(el('div', { className: 'memory-entry-head' }, [
@@ -2545,591 +4200,14 @@
                 ? el('span', { className: 'imprint-note-meta', textContent: formatShortDate(item.created_at) })
                 : null,
         ]));
-
-        const textEl = el('p', { className: 'memory-entry-text', textContent: item.text });
-        card.appendChild(textEl);
-
+        card.appendChild(el('p', { className: 'memory-entry-text', textContent: item.text }));
         if (isPermRetired) {
             card.appendChild(el('div', {
                 className: 'imprint-note-meta',
                 textContent: tr('memory.permanentlyRetiredNote', '该条印象已由自动整理退役，不会再被提起。'),
             }));
         }
-
-        if (!isReadOnly && item.id) {
-            const editArea = el('textarea', { className: 'memory-inline-textarea', hidden: true });
-            editArea.value = item.text || '';
-            const saveBtn = el('button', {
-                type: 'button',
-                className: 'memory-pill-btn is-primary is-sm',
-                hidden: true,
-                textContent: tr('memory.save', '保存'),
-                onClick: async function () {
-                    const nextText = editArea.value.trim();
-                    if (!nextText) return;
-                    const targetChar = activeCharacter;
-                    let ok = false;
-                    if (item.kind === 'persona') {
-                        ok = await postMutation('/api/memory/persona/edit', {
-                            character_name: targetChar,
-                            entity: item.entity,
-                            entry_id: item.id,
-                            text: nextText,
-                        }, tr('memory.savedToast', '已保存修改'));
-                    } else if (item.kind === 'reflection') {
-                        ok = await postMutation('/api/memory/reflection/review', {
-                            character_name: targetChar,
-                            reflection_id: item.id,
-                            decision: 'edit',
-                            edited_text: nextText,
-                        }, tr('memory.savedToast', '已保存修改'));
-                    } else {
-                        ok = await postMutation('/api/memory/fact/edit', {
-                            character_name: targetChar,
-                            fact_id: item.id,
-                            text: nextText,
-                        }, tr('memory.savedToast', '已保存修改'));
-                    }
-                    if (ok && targetChar === activeCharacter) {
-                        checkRelatedMemoriesAfterMutation(item.kind, item.id, item.text || nextText, targetChar, {
-                            subject_kind: item.subject_kind || '',
-                            subject_id: item.subject_id || '',
-                            scope: item.scope || '',
-                        });
-                    }
-                },
-            });
-            const cancelBtn = el('button', {
-                type: 'button',
-                className: 'memory-pill-btn is-sm',
-                hidden: true,
-                textContent: tr('memory.cancelSwitch', '取消'),
-                onClick: function () {
-                    editArea.hidden = true;
-                    saveBtn.hidden = true;
-                    cancelBtn.hidden = true;
-                    textEl.hidden = false;
-                },
-            });
-
-            const actions = el('div', { className: 'memory-card-actions' }, isPermRetired ? [] : [
-                el('button', {
-                    type: 'button',
-                    className: 'memory-pill-btn is-sm',
-                    textContent: tr('memory.actionEdit', '修改'),
-                    onClick: function () {
-                        textEl.hidden = true;
-                        editArea.hidden = false;
-                        saveBtn.hidden = false;
-                        cancelBtn.hidden = false;
-                        editArea.focus();
-                    },
-                }),
-                saveBtn,
-                cancelBtn,
-            ]);
-
-            actions.appendChild(el('button', {
-                type: 'button',
-                className: 'memory-pill-btn is-sm',
-                textContent: tr('memory.actionWhyRemember', '为什么这么记？'),
-                onClick: function () {
-                    openLineageDrawer(item);
-                },
-            }));
-
-            const moreActions = [];
-            if (item.kind === 'persona' && !isPermRetired) {
-                moreActions.push(el('button', {
-                    type: 'button',
-                    className: 'memory-more-item',
-                    textContent: item.user_pinned
-                        ? tr('memory.actionUnpin', '取消牢记')
-                        : tr('memory.actionPin', '牢记'),
-                    onClick: function () {
-                        postMutation('/api/memory/persona/flags', {
-                            character_name: activeCharacter,
-                            entity: item.entity,
-                            entry_id: item.id,
-                            user_pinned: !item.user_pinned,
-                        }, item.user_pinned
-                            ? tr('memory.unpinnedToast', '已取消牢记')
-                            : tr('memory.pinnedToast', '已标记为牢记'));
-                    },
-                }));
-                moreActions.push(el('button', {
-                    type: 'button',
-                    className: 'memory-more-item',
-                    textContent: item.suppress
-                        ? tr('memory.actionUnsuppress', '恢复提及')
-                        : tr('memory.actionSuppress', '最近别提'),
-                    onClick: function () {
-                        postMutation('/api/memory/persona/flags', {
-                            character_name: activeCharacter,
-                            entity: item.entity,
-                            entry_id: item.id,
-                            suppress: !item.suppress,
-                        }, item.suppress
-                            ? tr('memory.unsuppressedToast', '已恢复提及')
-                            : tr('memory.suppressedToast', '已设为最近别提'));
-                    },
-                }));
-            }
-            moreActions.push(el('button', {
-                type: 'button',
-                className: 'memory-more-item is-danger',
-                textContent: tr('memory.actionForget', '遗忘'),
-                onClick: async function () {
-                    const targetChar = activeCharacter;
-                    let ok = false;
-                    if (item.kind === 'persona') {
-                        ok = await postMutation('/api/memory/persona/archive', {
-                            character_name: targetChar,
-                            entity: item.entity,
-                            entry_id: item.id,
-                        }, tr('memory.forgottenToast', '已遗忘该条记忆'));
-                    } else if (item.kind === 'reflection') {
-                        ok = await postMutation('/api/memory/reflection/review', {
-                            character_name: targetChar,
-                            reflection_id: item.id,
-                            decision: 'forget',
-                        }, tr('memory.forgottenToast', '已遗忘该条记忆'));
-                    } else {
-                        ok = await postMutation('/api/memory/fact/archive', {
-                            character_name: targetChar,
-                            fact_id: item.id,
-                        }, tr('memory.forgottenToast', '已遗忘该条记忆'));
-                    }
-                    if (ok && targetChar === activeCharacter) {
-                        checkRelatedMemoriesAfterMutation(item.kind, item.id, item.text, targetChar, {
-                            subject_kind: item.subject_kind || '',
-                            subject_id: item.subject_id || '',
-                            scope: item.scope || '',
-                        });
-                    }
-                },
-            }));
-            actions.appendChild(renderMoreActions(moreActions));
-
-            card.appendChild(editArea);
-            card.appendChild(actions);
-
-            // Version history rollback
-            if (Array.isArray(item.version_history) && item.version_history.length > 0) {
-                const histDetails = el('details', {}, [
-                    el('summary', {
-                        className: 'imprint-note-meta',
-                        textContent: tr('memory.viewHistoryVersions', '查看历史版本 ({{count}})', {
-                            count: item.version_history.length,
-                        }),
-                    }),
-                ]);
-                const histBox = el('div', { className: 'memory-entry-history' });
-                item.version_history.slice().reverse().forEach(function (vh) {
-                    histBox.appendChild(el('div', { className: 'memory-history-row' }, [
-                        el('span', { textContent: vh.text + (vh.replaced_at ? ' (' + formatShortDate(vh.replaced_at) + ')' : '') }),
-                        el('button', {
-                            type: 'button',
-                            className: 'memory-pill-btn is-sm',
-                            textContent: tr('memory.actionRestoreVersion', '恢复此版'),
-                            onClick: function () {
-                                postMutation('/api/memory/persona/restore_version', {
-                                    character_name: activeCharacter,
-                                    entity: item.entity,
-                                    entry_id: item.id,
-                                    version_index: vh.index,
-                                    expected_text: vh.text || '',
-                                    expected_replaced_at: vh.replaced_at || '',
-                                }, tr('memory.restoredVersionToast', '已恢复为该历史版本'));
-                            },
-                        }),
-                    ]));
-                });
-                histDetails.appendChild(histBox);
-                card.appendChild(histDetails);
-            }
-        }
-
         return card;
-    }
-
-    function renderDirectivesSection(memories) {
-        const container = el('div', { className: 'memory-cards-list' });
-        const input = el('input', {
-            type: 'text',
-            className: 'memory-search-input',
-            placeholder: tr('memory.directivePlaceholder', '输入希望 TA 别再提的话题（2-40字）...'),
-            maxlength: '40',
-        });
-
-        async function submitDirective() {
-            const term = input.value.trim();
-            if (term.length < 2) {
-                showToast(tr('memory.directiveTooShort', '请输入 2 到 40 个字的话题'), true);
-                return;
-            }
-            const ok = await postMutation('/api/memory/directive/add', {
-                character_name: activeCharacter,
-                term: term,
-                language: getUiLanguage(),
-            }, tr('memory.directiveAddedToast', '已添加禁提边界'));
-            if (ok) {
-                input.value = '';
-            }
-        }
-
-        input.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                submitDirective();
-            }
-        });
-
-        container.appendChild(el('div', { className: 'memory-directive-form' }, [
-            input,
-            el('button', {
-                type: 'button',
-                className: 'memory-pill-btn is-primary',
-                textContent: tr('memory.directiveAddBtn', '添加边界'),
-                onClick: submitDirective,
-            }),
-        ]));
-
-        const directives = memories.directives || [];
-        const suppressed = memories.suppressed || [];
-
-        if (!directives.length && !suppressed.length) {
-            container.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.noDirectivesYet', '当前没有禁提话题或暂不提及的记忆。'),
-            }));
-            return container;
-        }
-
-        if (directives.length) {
-            const chipList = el('div', { className: 'memory-directive-chip-list' });
-            directives.forEach(function (d) {
-                chipList.appendChild(el('span', { className: 'memory-directive-chip' }, [
-                    el('span', { textContent: d.term }),
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-sm is-danger',
-                        textContent: tr('memory.directiveRemoveBtn', '解除'),
-                        onClick: function () {
-                            postMutation('/api/memory/directive/remove', {
-                                character_name: activeCharacter,
-                                term: d.term,
-                            }, tr('memory.directiveRemovedToast', '已解除禁提边界'));
-                        },
-                    }),
-                ]));
-            });
-            container.appendChild(chipList);
-        }
-
-        suppressed.forEach(function (item) {
-            container.appendChild(renderMemoryCard(item));
-        });
-
-        return container;
-    }
-
-    // ``reveal`` brings the results into view: the search came from elsewhere on the page.
-    async function runSearch(query, reveal) {
-        const targetChar = activeCharacter;
-        searchQuery = (query || '').trim();
-        const reqId = ++searchRequestId;
-        searchPending = Boolean(searchQuery && targetChar);
-        searchResults = null;
-        searchError = '';
-        const input = document.getElementById('memory-search-input');
-        if (input && reveal) {
-            input.value = searchQuery;
-            input.focus({ preventScroll: true });
-        }
-        renderBrowseResults(reveal);
-        if (!searchPending) return;
-        try {
-            const resp = await postJsonWithCsrf(
-                '/api/memory/search/' + encodeURIComponent(targetChar),
-                { query: searchQuery, top_k: 25 }
-            );
-            const data = await resp.json();
-            if (targetChar !== activeCharacter || reqId !== searchRequestId) return;
-            if (!resp.ok || !data.success) {
-                searchError = data.error || tr('memory.searchFailed', '搜索失败');
-            } else {
-                searchResults = data.results || [];
-            }
-        } catch (err) {
-            if (targetChar !== activeCharacter || reqId !== searchRequestId) return;
-            searchError = (err && err.message) || tr('memory.searchFailed', '搜索失败');
-        }
-        searchPending = false;
-        renderBrowseResults(reveal);
-    }
-
-    function renderRelatedBannerSlot() {
-        const slot = el('div', { id: 'memory-related-banner-slot' });
-        if (!relatedCheckContext || !Array.isArray(relatedCheckContext.items) || !relatedCheckContext.items.length) {
-            return slot;
-        }
-        const relBanner = el('section', { className: 'memory-related-banner', id: 'memory-related-check-banner' }, [
-            el('div', { className: 'memory-related-banner-head' }, [
-                el('span', {
-                    textContent: tr(
-                        'memory.relatedCheckTitle',
-                        '发现还有 {{count}} 条相近记忆也提到了相关内容，要不要顺便一起看看？',
-                        { count: relatedCheckContext.items.length }
-                    ),
-                }),
-                el('button', {
-                    type: 'button',
-                    className: 'memory-pill-btn is-sm',
-                    textContent: tr('memory.relatedCheckDismiss', '知道了'),
-                    onClick: function () {
-                        relatedCheckContext = null;
-                        updateRelatedBannerSlot();
-                    },
-                }),
-            ]),
-        ]);
-        const relList = el('div', { className: 'memory-related-list' });
-        relatedCheckContext.items.forEach(function (relItem) {
-            relList.appendChild(el('div', { className: 'memory-related-row' }, [
-                el('span', { className: 'memory-related-text', textContent: relItem.text }),
-                el('div', { className: 'memory-card-actions' }, [
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-sm',
-                        textContent: tr('memory.actionWhyRemember', '为什么这么记？'),
-                        onClick: function () { openLineageDrawer(relItem); },
-                    }),
-                    el('button', {
-                        type: 'button',
-                        className: 'memory-pill-btn is-danger is-sm',
-                        textContent: tr('memory.actionForget', '遗忘'),
-                        onClick: async function () {
-                            const targetChar = activeCharacter;
-                            const ep = relItem.kind === 'persona'
-                                ? '/api/memory/persona/archive'
-                                : (relItem.kind === 'reflection' ? '/api/memory/reflection/review' : '/api/memory/fact/archive');
-                            const payload = relItem.kind === 'persona'
-                                ? { character_name: targetChar, entity: relItem.entity, entry_id: relItem.id }
-                                : (relItem.kind === 'reflection'
-                                    ? { character_name: targetChar, reflection_id: relItem.id, decision: 'forget' }
-                                    : { character_name: targetChar, fact_id: relItem.id });
-                            const ok = await postMutation(ep, payload, tr('memory.forgottenToast', '已遗忘该条记忆'));
-                            if (ok && targetChar === activeCharacter && relatedCheckContext) {
-                                relatedCheckContext.items = relatedCheckContext.items.filter(function (x) {
-                                    return !(x.kind === relItem.kind && x.id === relItem.id);
-                                });
-                                updateRelatedBannerSlot();
-                            }
-                        },
-                    }),
-                ]),
-            ]));
-        });
-        relBanner.appendChild(relList);
-        slot.appendChild(relBanner);
-        return slot;
-    }
-
-    function updateRelatedBannerSlot() {
-        const existingSlot = document.getElementById('memory-related-banner-slot');
-        if (existingSlot && existingSlot.parentNode) {
-            existingSlot.replaceWith(renderRelatedBannerSlot());
-        }
-    }
-
-    function renderProfilePanel() {
-        const panel = document.getElementById('memory-panel-profile');
-        if (!panel) return;
-        renderCharacterCardPanel();
-        renderVaultPanel();
-        panel.textContent = '';
-
-        panel.appendChild(el('div', { id: 'memory-profile-toast-slot' }));
-
-        if (!activeCharacter) {
-            panel.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.selectCharacterPrompt', '请先在左侧选择一位角色'),
-            }));
-            return;
-        }
-        if (overviewError) {
-            panel.appendChild(el('div', { className: 'memory-empty-state' }, [
-                el('p', { textContent: overviewError }),
-                el('button', {
-                    type: 'button',
-                    className: 'memory-pill-btn is-sm',
-                    textContent: tr('memory.retry', '重试'),
-                    onClick: function () {
-                        overviewError = '';
-                        renderImprintPanel();
-                        renderProfilePanel();
-                        fetchOverview(activeCharacter);
-                    },
-                }),
-            ]));
-            return;
-        }
-        if (!overviewData || !overviewData.memories) {
-            panel.appendChild(el('div', {
-                className: 'memory-empty-state',
-                textContent: tr('memory.loading', '加载中...'),
-            }));
-            return;
-        }
-
-        const memories = overviewData.memories;
-        renderActiveToastIntoHost();
-
-        // 1. Technical 6-Axis Health Diagnostics (collapsible, auto-expanded in Developer Mode)
-        const healthNode = renderHealthDiagnostics(overviewData.health);
-        if (healthNode) {
-            panel.appendChild(healthNode);
-        }
-
-        // 1b. Cascade related-memories review banner (shown after an edit or forget)
-        panel.appendChild(renderRelatedBannerSlot());
-
-        // 2. Pending Attention Box
-        const attentionBox = renderPendingAttentionBox(memories);
-        if (attentionBox) {
-            panel.appendChild(attentionBox);
-        }
-
-        // 3. Category chips, keyword search and the memory cards
-        panel.appendChild(renderBrowseSection(memories));
-        renderBrowseResults();
-    }
-
-    function renderBrowseSection(memories) {
-        const groups = memories.groups || {};
-        const filterSpecs = [
-            { key: 'about_you', label: tr('memory.groupAboutYou', '关于你'), count: (groups.about_you || []).length },
-            { key: 'relationship', label: tr('memory.groupRelationship', '我们的关系与回忆'), count: (groups.relationship || []).length },
-            { key: 'growth', label: tr('memory.groupGrowth', '因你而成长的 TA'), count: (groups.growth || []).length },
-            {
-                key: 'directives',
-                label: tr('memory.groupDirectives', '禁提边界'),
-                count: (memories.directives || []).length + (memories.suppressed || []).length,
-            },
-        ];
-
-        const chipsRow = el('div', { className: 'memory-filter-chips' });
-        filterSpecs.forEach(function (spec) {
-            chipsRow.appendChild(el('button', {
-                type: 'button',
-                className: 'memory-filter-chip',
-                'data-memory-filter': spec.key,
-                onClick: function () {
-                    activeProfileFilter = spec.key;
-                    searchInput.value = '';
-                    runSearch('');
-                },
-            }, [
-                el('span', { textContent: spec.label }),
-                el('span', { className: 'memory-chip-count', textContent: String(spec.count) }),
-            ]));
-        });
-
-        const searchInput = el('input', {
-            id: 'memory-search-input',
-            type: 'search',
-            className: 'memory-search-input',
-            'aria-label': tr('memory.searchFooterLabel', '按关键词查找某段记忆'),
-            placeholder: tr('memory.searchPlaceholder', '搜索 TA 记住的关键词（如：咖啡、熬夜、猫）...'),
-            onInput: function () {
-                if (!searchInput.value && searchQuery) runSearch('');
-            },
-        });
-        searchInput.value = searchQuery;
-        const searchForm = el('form', {
-            className: 'memory-search-bar',
-            role: 'search',
-            onSubmit: function (event) {
-                event.preventDefault();
-                runSearch(searchInput.value);
-            },
-        }, [
-            searchInput,
-            el('button', {
-                type: 'submit',
-                className: 'memory-pill-btn is-primary',
-                textContent: tr('memory.searchBtn', '搜索'),
-            }),
-            el('button', {
-                id: 'memory-search-clear',
-                type: 'button',
-                className: 'memory-pill-btn',
-                textContent: tr('memory.clearSearchBtn', '清空'),
-                onClick: function () {
-                    searchInput.value = '';
-                    runSearch('');
-                    searchInput.focus({ preventScroll: true });
-                },
-            }),
-        ]);
-
-        return el('section', {
-            id: 'memory-browse-section',
-            className: 'memory-browse-section',
-            'aria-label': tr('memory.browseMemories', '浏览记忆'),
-        }, [
-            el('div', { className: 'memory-browse-toolbar' }, [chipsRow, searchForm]),
-            el('div', { id: 'memory-browse-results', className: 'memory-cards-list' }),
-        ]);
-    }
-
-    function renderBrowseResults(reveal) {
-        const section = document.getElementById('memory-browse-section');
-        const results = document.getElementById('memory-browse-results');
-        if (!section || !results || !overviewData || !overviewData.memories) return;
-        const memories = overviewData.memories;
-        const searching = Boolean(searchQuery);
-        section.querySelectorAll('.memory-filter-chip').forEach(function (chip) {
-            chip.setAttribute('aria-pressed', String(!searching && chip.dataset.memoryFilter === activeProfileFilter));
-        });
-        document.getElementById('memory-search-clear').hidden = !searching;
-        if (results.contains(document.activeElement)) {
-            document.getElementById('memory-search-input').focus({ preventScroll: true });
-        }
-        results.textContent = '';
-
-        function notice(text, role) {
-            results.appendChild(el('div', { className: 'memory-empty-state', role: role, textContent: text }));
-        }
-
-        if (searchPending) {
-            notice(tr('memory.loading', '加载中...'), 'status');
-        } else if (searchError) {
-            notice(searchError, 'status');
-        } else if (searching) {
-            const items = searchResults || [];
-            results.appendChild(el('h4', {
-                className: 'imprint-section-title',
-                textContent: tr('memory.searchResultsTitle', '搜索结果 ({{count}})', { count: items.length }),
-            }));
-            items.forEach(function (item) { results.appendChild(renderMemoryCard(item)); });
-            if (!items.length) notice(tr('memory.noSearchResults', '没有找到与该关键词相关的长期记忆。'));
-        } else if (activeProfileFilter === 'directives') {
-            results.appendChild(renderDirectivesSection(memories));
-        } else {
-            const items = (memories.groups || {})[activeProfileFilter] || [];
-            items.forEach(function (item) { results.appendChild(renderMemoryCard(item)); });
-            if (!items.length) {
-                notice(tr('memory.emptyGroupPlaceholder', '这一类还没有沉淀长期记忆，多聊聊天就会慢慢积累起来。'));
-            }
-        }
-
-        // 结果只有一两条时页面不够长，滚不到顶；搜索期间把这一段撑到一屏高。
-        const scroller = section.closest('.memory-tab-panel');
-        section.style.minHeight = searching ? (scroller.clientHeight - 32) + 'px' : '';
-        if (reveal) section.scrollIntoView({ block: 'start' });
     }
 
     function renderCharacterCardPanel() {
@@ -3390,6 +4468,7 @@
 
     function init() {
         initSideWindow();
+        initProfileTab();
         // Determine initial tab (default: 'imprint', allow ?tab=recent|profile|imprint|history override)
         let initialTab = 'imprint';
         try {
@@ -3417,9 +4496,6 @@
         const advCheckbox = document.getElementById('advanced-diagnostics-toggle-checkbox');
         if (advCheckbox) {
             syncAdvancedDiagnosticsToggle();
-            if (isAdvancedDiagnosticsEnabled()) {
-                healthExpanded = true;
-            }
             advCheckbox.addEventListener('change', function () {
                 setAdvancedDiagnosticsEnabled(Boolean(advCheckbox.checked));
             });

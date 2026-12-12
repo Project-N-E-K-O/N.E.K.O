@@ -3941,7 +3941,8 @@ body.is-memory-switch-confirming .editor::after {
  *   左端是她（小圆像、名字、小箭头，整颗是换角色的按钮），中间四个页签，右端「记忆管理」。
  * 这一条下面整块是面板区（.main > .editor），占满剩下的高度。
  *   「我们的印记」面板不留内边距、不套框、自己不滚，铺到窗口左右两边（里面的两页各管各的，归印记那份样式表）；
- *   另外三个面板照页边留白、自己滚。
+ *   「TA 眼中的你」面板同样自己不滚，里面的目录和舞台各管各的（归 memory_browser_profile.css）；
+ *   另外两个面板照页边留白、自己滚。
  * 窗口宽不到 1080 时这一条折成两行：第一行她和「记忆管理」，第二行四个页签。
  * 小圆像里的图、「记忆管理」的菜单、角色浮层的开合和定位都归主脚本（memory_browser.js）。
  * 选择器都带 body.memory-browser-page：印记那份样式表排在这份后面，壳的规则要压得过它。
@@ -4373,14 +4374,6 @@ body.memory-browser-page #memory-panel-imprint {
     box-shadow: none;
 }
 
-/* TA 眼中的你：整块自己滚，滚上去的内容在那一条的底线下面 20 像素里淡出，不硬切在线上。
-   蒙版里的 #000 只表示「不透明」，不是界面上的颜色 */
-body.memory-browser-page #memory-panel-profile {
-    padding-block: var(--nk-s-6) var(--nk-s-10);
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
-    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
-}
-
 /* 近期对话：顶上一行说明，下面的对话清单自己滚（同样在说明下面淡出），底下是保存那一行 */
 body.memory-browser-page .memory-panel-recent-shell {
     padding-block: var(--nk-s-5) var(--nk-s-6);
@@ -4501,10 +4494,6 @@ body.memory-browser-page .memory-side-body {
     /* 第一个页签往左探出一格内边距，它的字和上一行小圆像的左边对齐 */
     body.memory-browser-page .memory-view-tab:first-child {
         margin-inline-start: calc(var(--nk-s-4) * -1);
-    }
-
-    body.memory-browser-page #memory-panel-profile {
-        padding-block: var(--nk-s-5) var(--nk-s-8);
     }
 
     body.memory-browser-page .memory-panel-recent-shell {

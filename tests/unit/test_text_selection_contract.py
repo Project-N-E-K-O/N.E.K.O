@@ -361,6 +361,8 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("static/css/memory_browser_imprint.css", ".imprint-letter-text", "text"),
         ("static/css/memory_browser_imprint.css", ".imprint-timeline-text", "text"),
         ("static/css/memory_browser_imprint.css", ".memory-entry-text", "text"),
+        ("static/css/memory_browser_profile.css", ".profile-row-text", "text"),
+        ("static/css/memory_browser_profile.css", ".profile-ask-text", "text"),
         ("static/css/memory_browser_imprint.css", ".lineage-snippet", "text"),
         ("static/css/storage-location.css", ".storage-location-path", "text"),
         ("static/css/storage-location.css", ".storage-location-error-text", "text"),

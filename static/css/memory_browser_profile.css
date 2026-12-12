@@ -1,0 +1,1917 @@
+/* 记忆浏览页 ·「TA 眼中的你」页签
+ * 左边一条窄栏（目录，下面挂健康诊断的小卡），右边是舞台：一次确认一件、没有等确认的事、清单、完整诊断。
+ * 颜色、字、间距、圆角、时长全部用样式库的变量（--nk-*）；晴窗、星辉只靠变量换，没有按主题另写的规则。
+ * 这一页的滚动条是样式库的浮动滚动条，这里不写滚动条样式。
+ * 这份样式表排在 memory_browser_imprint.css 后面；面板自己不留白、不滚，里面的左栏和舞台各管各的。
+ */
+
+body.memory-browser-page #memory-panel-profile {
+    position: relative;
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+}
+
+/* 她记下的话可以选中去复制；界面上别的字照全站的规矩不能拖选。 */
+.profile-row-text,
+.profile-ask-text {
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+/* 提示条浮在舞台上，不占高度。问答那一屏在顶上正中（不盖住右端的「先跳过这一件」）；
+   清单和完整诊断顶上是搜索框、返回和按钮，提示条落到底边正中，不压在它们上面。 */
+#memory-profile-toast-slot {
+    position: absolute;
+    z-index: 6;
+    inset-block-start: var(--nk-s-5);
+    inset-inline: calc(var(--memory-page-inline) + 320px + var(--nk-s-10)) var(--nk-s-8);
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+}
+
+#memory-panel-profile:has(> .profile-shell:is([data-profile-stage="list"], [data-profile-stage="health"])) > #memory-profile-toast-slot {
+    inset-block: auto var(--nk-s-6);
+}
+
+#memory-profile-toast-slot > .memory-profile-toast {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    min-height: 36px;
+    padding: 0 var(--nk-s-4);
+    border: 1px solid var(--nk-line-strong);
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-1);
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+#memory-profile-toast-slot > .memory-profile-toast::before {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--nk-ok);
+}
+
+#memory-profile-toast-slot > .memory-profile-toast.is-error::before {
+    background: var(--nk-danger);
+}
+
+/* ── 骨架：左栏 320，右边是舞台 ── */
+#memory-panel-profile > .profile-shell {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 320px minmax(0, 1fr);
+    column-gap: var(--nk-s-10);
+    padding-inline-start: var(--memory-page-inline);
+}
+
+.profile-side {
+    display: flex;
+    flex-direction: column;
+    gap: var(--nk-s-5);
+    min-width: 0;
+    min-height: 0;
+    padding-block: var(--nk-s-5) var(--nk-s-6);
+}
+
+/* 舞台换了一页（目录里点了另一项）：新的一页只动不透明度地进来。数据重取引起的重画不走这里。 */
+.profile-stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+.profile-stage.is-arriving {
+    opacity: 0;
+    transition: none;
+}
+
+/* 焦点原来落着的那样东西重画没了，会先落在舞台自己身上：不给整块舞台画一圈框。 */
+#memory-panel-profile .profile-stage:focus-visible {
+    outline: 0;
+    box-shadow: none;
+}
+
+.profile-stage > * {
+    flex: 1 1 0;
+    min-height: 0;
+}
+
+/* 从别处过来、刚答完一件的时候，焦点落在这一件的名字上（读屏和 Tab 从这里接着走）：不给这一行小字画框。 */
+#memory-attention-title:focus-visible {
+    outline: 0;
+    box-shadow: none;
+}
+
+/* ── 目录：竖着的五行字，当前那一项用主色的线标出来。第一项和后面四类之间空一截 ── */
+.profile-toc {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    box-shadow: inset 1px 0 var(--nk-line);
+    scrollbar-width: none;
+}
+
+.profile-toc-item {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    min-height: 40px;
+    padding: var(--nk-s-2) var(--nk-s-4);
+    box-shadow: inset var(--nk-lit-stroke) 0 transparent;
+    color: var(--nk-ink-2);
+    text-align: start;
+    transition: color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.profile-toc-item:hover {
+    color: var(--nk-ink);
+}
+
+.profile-toc-item:active {
+    opacity: .7;
+}
+
+.profile-toc-item[aria-current="true"] {
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+    color: var(--nk-ink);
+}
+
+.profile-toc-item:is([data-profile-toc="about_you"], [data-profile-toc="directives"]) {
+    margin-top: var(--nk-s-3);
+}
+
+.profile-toc-name {
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+    white-space: nowrap;
+}
+
+.profile-toc-count {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-value);
+    letter-spacing: 0;
+}
+
+/* 等确认的件数：和页签上的数字是同一个样子 */
+.profile-toc-item[data-profile-toc="ask"] > .profile-toc-count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--nk-r-pill);
+    background: var(--nk-primary-soft);
+    color: var(--nk-primary-ink);
+    font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+}
+
+/* 没有等确认的事：数字换成一枚猫爪 */
+.profile-toc-item[data-profile-toc="ask"] > .profile-toc-count.is-paw,
+.profile-paw {
+    flex: none;
+    width: 12px;
+    min-width: 0;
+    height: 12px;
+    padding: 0;
+    border-radius: 0;
+    background: var(--nk-pink);
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+/* 搜索的图标按钮只在窄窗口露出来（宽窗口里搜索框就在清单顶上） */
+:root .profile-search-toggle {
+    display: none;
+}
+
+/* ── 小零件 ── */
+
+/* 她的小圆像：和页头下面那一条的是同一张图。没有图是一颗星。 */
+.profile-face {
+    position: relative;
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    overflow: hidden;
+    border: var(--nk-stroke) solid var(--nk-orb-edge);
+    border-radius: 50%;
+    background: var(--nk-card);
+    color: var(--nk-ink-3);
+    font-size: var(--nk-fs-xs);
+}
+
+.profile-face.is-large {
+    width: 44px;
+    height: 44px;
+    font-size: var(--nk-fs-md);
+}
+
+.profile-face > .nk-star {
+    opacity: .6;
+}
+
+.profile-face.has-image > .nk-star {
+    opacity: 0;
+}
+
+.profile-face > img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 28%;
+    opacity: 0;
+}
+
+.profile-face.has-image > img {
+    opacity: 1;
+}
+
+/* 小圆点：状态的记号，不是按钮 */
+.profile-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--nk-ink-3);
+}
+
+.profile-dot.is-warn {
+    background: var(--nk-warn);
+}
+
+.profile-dot.is-danger {
+    background: var(--nk-danger);
+}
+
+.profile-caret {
+    display: block;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    background: currentColor;
+    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+    mask: var(--nk-caret-mask) center / contain no-repeat;
+    transition: rotate var(--nk-t-base) var(--nk-ease);
+}
+
+[aria-expanded="true"] > .profile-caret {
+    rotate: 180deg;
+}
+
+/* 只有字和一个小箭头的入口：「先跳过这一件 ›」「看全部 ›」「完整诊断 ›」「‹ 返回」 */
+.profile-link {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: var(--nk-s-2);
+    min-height: 32px;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.profile-link:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.profile-link:active {
+    opacity: .7;
+}
+
+.profile-link:not(.profile-back)::after {
+    content: '›';
+    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+}
+
+.profile-back::before {
+    content: '‹';
+    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+}
+
+.profile-note {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 一行动作。最后那一颗（遗忘）靠到行尾，不和前面几颗挤在一起 */
+.profile-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-2);
+}
+
+.profile-acts-last {
+    margin-inline-start: auto;
+}
+
+/* 遗忘前的确认：一句话加「取消」「确认遗忘」。两颗按钮是一对，放不下时一起换到下一行，仍然靠右 */
+.profile-acts-confirm {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.profile-acts-end {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    margin-inline-start: auto;
+}
+
+.profile-warn {
+    flex: 1 0 auto;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    max-width: 100%;
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 她的字体进输入框：样式库给多行输入框写了整套 font，这里把字体换回她的。最少两行 */
+:root textarea.nk-textarea.profile-hand {
+    min-height: calc(2lh + 24px + 2 * var(--nk-stroke));
+    font-family: var(--nk-font-voice-hand);
+    font-size: var(--nk-fs-lg);
+    line-height: 1.65;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+:root textarea.nk-textarea.profile-edit {
+    font-size: var(--nk-fs-xl);
+    line-height: 1.5;
+}
+
+/* ── 舞台：一次确认一件 ──
+   三行：进度和「先跳过」；这一件和它的回答（一整块，从上面固定的地方排起：换下一件时这一块的头不挪）；接下来的几件（贴着底）。 */
+.profile-ask {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    justify-items: center;
+    min-width: 0;
+    padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-5) 0;
+}
+
+.profile-ask > * {
+    width: 100%;
+    max-width: 760px;
+    min-width: 0;
+}
+
+.profile-ask-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nk-s-2) var(--nk-s-5);
+    min-height: 34px;
+}
+
+.profile-progress {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-2) var(--nk-s-3);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.profile-progress-marks {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-1);
+}
+
+.profile-progress-marks > i {
+    width: 12px;
+    height: 12px;
+    background: var(--nk-ink-3);
+    opacity: .35;
+    -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+    mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+.profile-progress-marks > i.is-done {
+    background: var(--nk-pink);
+    opacity: 1;
+    -webkit-mask-image: var(--nk-paw-mask);
+    mask-image: var(--nk-paw-mask);
+}
+
+.profile-progress-marks > i.is-now {
+    background: var(--nk-primary-ink);
+    opacity: 1;
+    scale: 1.4;
+}
+
+/* 上面留的那一截空放得下就是定的（窗口矮了它先让），下面的空吃掉剩下的 */
+.profile-ask-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.profile-ask-body::before {
+    content: "";
+    flex: 0 100 18%;
+}
+
+.profile-ask-body::after {
+    content: "";
+    flex: 1 1 0;
+}
+
+/* 这一件：话太长、窗口太矮时在自己里面滚；左右留一点，输入框聚焦的那一圈不被裁掉 */
+.profile-ask-item {
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    margin-inline: calc(var(--nk-s-1) * -1);
+    padding-inline: var(--nk-s-1);
+    overflow-y: auto;
+}
+
+.profile-ask-kind {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+}
+
+.profile-ask-kind-name {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+.profile-ask-when {
+    margin-inline-start: auto;
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.profile-ask-content {
+    display: flex;
+    flex-direction: column;
+    gap: var(--nk-s-5);
+    padding-block: var(--nk-s-5) var(--nk-s-6);
+}
+
+.profile-ask-acts {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--nk-s-3);
+    min-height: 40px;
+}
+
+/* 她的话：手写体。短句大，长句小一档 */
+.profile-ask-text {
+    margin: 0;
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-xl);
+    line-height: 1.6;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+}
+
+.profile-guess {
+    font-size: var(--nk-fs-2xl);
+}
+
+.profile-guess.is-long {
+    font-size: var(--nk-fs-xl);
+    line-height: 1.8;
+}
+
+/* 两段话左右对着放，中间一条竖线。矛盾里「之前的印象」淡一档 */
+.profile-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.profile-pair-side {
+    display: flex;
+    flex-direction: column;
+    gap: var(--nk-s-2);
+    min-width: 0;
+}
+
+.profile-pair-side:first-child {
+    padding-inline-end: var(--nk-s-6);
+}
+
+.profile-pair-side:last-child {
+    padding-inline-start: var(--nk-s-6);
+    border-inline-start: 1px solid var(--nk-line);
+}
+
+.profile-pair-label {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-label);
+    letter-spacing: var(--nk-type-label-track);
+}
+
+.profile-ask[data-ask-kind="correction"] .profile-pair-side.is-old > .profile-ask-text {
+    color: var(--nk-ink-2);
+}
+
+.profile-pair.is-short .profile-ask-text {
+    font-size: var(--nk-fs-2xl);
+    line-height: 1.5;
+}
+
+/* 可以改的那一格：上面一行写清它是什么、能改 */
+.profile-merge {
+    display: grid;
+    gap: var(--nk-s-2);
+}
+
+.profile-merge-head {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+}
+
+.profile-merge-head > .nk-icon {
+    color: var(--nk-primary-ink);
+}
+
+.profile-merge-label {
+    color: var(--nk-ink);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+.profile-merge-hint {
+    margin-inline-start: var(--nk-s-1);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+/* 接下来的几件：很安静的几行。高度是定的，这一块不跟着行数挪 */
+.profile-next {
+    min-height: 164px;
+    padding-top: var(--nk-s-4);
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-next-cap {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--nk-s-4);
+    margin: 0 0 var(--nk-s-1);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+.profile-next-more {
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+/* 哪一种占一列、开头的字占一列：各行的字对齐在同一条线上（种类的名字多长，这一列就多宽） */
+.profile-next-list {
+    display: grid;
+    grid-template-columns: minmax(8em, auto) minmax(0, 1fr);
+    column-gap: var(--nk-s-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.profile-next-list > li {
+    display: contents;
+}
+
+.profile-next-row {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: baseline;
+    min-height: 36px;
+    color: var(--nk-ink-2);
+    text-align: start;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.profile-next-row:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.profile-next-row:active {
+    opacity: .7;
+}
+
+.profile-next-kind {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    white-space: nowrap;
+}
+
+.profile-next-text {
+    font-size: var(--nk-fs-md);
+    line-height: 1.6;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+/* ── 舞台：没有等确认的事 ── */
+.profile-clear {
+    display: grid;
+    grid-template-rows: minmax(min-content, 1fr) auto;
+    justify-items: center;
+    min-width: 0;
+    overflow-y: auto;
+    padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-5) 0;
+}
+
+.profile-clear > * {
+    width: 100%;
+    max-width: 760px;
+    min-width: 0;
+}
+
+.profile-clear-top {
+    align-self: center;
+    display: grid;
+    justify-items: start;
+    gap: var(--nk-s-5);
+    padding-bottom: var(--nk-s-6);
+}
+
+.profile-clear-paws {
+    gap: var(--nk-s-2);
+}
+
+.profile-clear-paws > i {
+    width: 16px;
+    height: 16px;
+}
+
+.profile-clear-title {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+}
+
+.profile-clear-say {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--nk-s-3);
+}
+
+.profile-clear-say > .nk-bubble {
+    margin: 0;
+    font-size: var(--nk-fs-lg);
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.profile-figures {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--nk-s-4) var(--nk-s-10);
+    margin: var(--nk-s-2) 0 0;
+}
+
+.profile-figure {
+    display: grid;
+    gap: var(--nk-s-1);
+}
+
+.profile-figure > dd {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1 var(--nk-font-num);
+    letter-spacing: 0;
+}
+
+.profile-figure > dt {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.profile-keepsake {
+    padding-top: var(--nk-s-3);
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-keepsake-cap {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nk-s-4);
+}
+
+.profile-keepsake-cap > h3 {
+    margin: 0;
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+/* ── 舞台：清单、完整诊断。右边一栏正文，行宽封顶；滚上去的内容在顶上淡出 ──
+   蒙版里的 #000 只表示「不透明」，不是界面上的颜色 */
+.profile-main {
+    min-width: 0;
+    margin-inline-start: calc(var(--nk-s-2) * -1);
+    padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-10) var(--nk-s-2);
+    overflow-y: auto;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--nk-s-5));
+}
+
+.profile-main > * {
+    max-width: 720px;
+}
+
+/* 搜索：框里左端那颗放大镜就是提交的按钮 */
+.profile-search {
+    display: flex;
+    margin-bottom: var(--nk-s-5);
+}
+
+.profile-search-field {
+    --nk-field-width: 100%;
+    flex: 1 1 auto;
+}
+
+.profile-search-field > input::-webkit-search-cancel-button {
+    display: none;
+}
+
+.profile-search-go {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    margin-inline-start: calc(var(--nk-s-1) * -1);
+    border-radius: 50%;
+    color: var(--nk-ink-3);
+    transition: color var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.profile-search-go:hover {
+    background: var(--nk-primary-soft);
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.profile-search-go:active {
+    transform: scale(var(--nk-press-sm));
+}
+
+/* 这一类的名字和右端一句「记下了几条」（搜索时右端是「清空」） */
+.profile-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--nk-s-1) var(--nk-s-4);
+    padding-bottom: var(--nk-s-3);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+.profile-head-title {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.3 var(--nk-font-display);
+    letter-spacing: calc(var(--nk-ls, 1) * .1em);
+}
+
+.profile-head-note {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+/* 空的样子：一颗淡的星加一句话 */
+.profile-empty {
+    display: grid;
+    justify-items: center;
+    gap: var(--nk-s-4);
+    padding: var(--nk-s-10) var(--nk-s-6);
+    color: var(--nk-ink-2);
+    text-align: center;
+}
+
+.profile-empty > .nk-star {
+    color: var(--nk-ink-3);
+    font-size: var(--nk-fs-md);
+    opacity: .6;
+}
+
+.profile-empty > p {
+    max-width: 30em;
+    margin: 0;
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.profile-results > .memory-stage-note {
+    margin: 0 auto;
+}
+
+/* 清单：一条一行，行间一条细线，不套盒子（和「我们的印记」右页的行是一家人） */
+.profile-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.profile-item {
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-item:first-child {
+    border-top: 0;
+}
+
+/* 一行：星级、正文（她的字体）、哪天记下的（记号在日子下面） */
+.profile-row {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: var(--nk-s-3);
+    padding: var(--nk-s-3) var(--nk-s-1) var(--nk-s-3) var(--nk-s-2);
+    color: var(--nk-ink);
+    cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.profile-row.is-static {
+    cursor: default;
+}
+
+.profile-row:not(.is-static):hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.profile-row:not(.is-static):active {
+    opacity: .7;
+}
+
+.profile-row-stars {
+    align-self: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: calc(var(--nk-fs-lg) * 1.5);
+    color: var(--nk-primary-ink);
+    font-size: var(--nk-fs-xs);
+}
+
+.profile-row-text {
+    min-width: 0;
+    font-size: var(--nk-fs-lg);
+    line-height: 1.5;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+}
+
+.profile-row-when {
+    display: grid;
+    justify-items: end;
+    gap: 2px;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    white-space: nowrap;
+}
+
+.profile-flag {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-1);
+}
+
+/* 暂不提起、已自动退役的那几条：字淡一档 */
+.profile-item.is-quiet .profile-row-text {
+    color: var(--nk-ink-2);
+}
+
+/* 展开的那一条：左边一条主色的线，正文大一档，日子挪到正文下面，再往下是历史版本和动作 */
+.profile-item:is(.is-current, .is-related-only) {
+    box-shadow: inset var(--nk-lit-stroke) 0 var(--nk-primary);
+}
+
+.profile-item.is-current > .profile-row {
+    grid-template-columns: 44px minmax(0, 1fr);
+    row-gap: var(--nk-s-1);
+    padding-block: var(--nk-s-4) var(--nk-s-2);
+    padding-inline-start: var(--nk-s-4);
+}
+
+.profile-item.is-current > .profile-row:hover {
+    color: var(--nk-ink);
+}
+
+.profile-item.is-current > .profile-row:active {
+    opacity: 1;
+}
+
+.profile-item.is-current .profile-row-stars {
+    height: calc(var(--nk-fs-xl) * 1.5);
+}
+
+.profile-item.is-current .profile-row-text {
+    font-size: var(--nk-fs-xl);
+}
+
+.profile-item.is-current .profile-row-when {
+    grid-column: 2;
+    grid-auto-flow: column;
+    justify-content: start;
+    gap: var(--nk-s-3);
+}
+
+.profile-open,
+.profile-related {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--nk-s-3);
+    padding: var(--nk-s-1) var(--nk-s-1) var(--nk-s-4) calc(var(--nk-s-4) + 44px + var(--nk-s-3));
+}
+
+/* 刚点开的那一下：从这一行下面轻轻落下来。重取数据引起的重画不重播 */
+.profile-open.is-entering,
+.profile-health-body.is-entering {
+    animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 修改：正文原地换成输入框，星级留在左边 */
+.profile-item.is-editing {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+}
+
+.profile-item.is-editing > .profile-row {
+    display: block;
+    align-self: start;
+    width: calc(var(--nk-s-4) + 44px + var(--nk-s-3));
+    padding: calc(var(--nk-s-4) + var(--nk-s-3)) 0 0 var(--nk-s-4);
+    cursor: default;
+}
+
+.profile-item.is-editing > .profile-open {
+    padding: var(--nk-s-4) var(--nk-s-1) var(--nk-s-4) 0;
+}
+
+.profile-item.is-editing > .profile-related {
+    grid-column: 1 / -1;
+}
+
+/* 历史版本：缩进加一条细线，一版一行 */
+.profile-versions-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-1);
+    min-height: 28px;
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.profile-versions-toggle:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.profile-versions-toggle:active {
+    opacity: .7;
+}
+
+.profile-versions-toggle > .profile-caret {
+    width: 14px;
+    height: 14px;
+}
+
+.profile-versions-list {
+    margin: 0;
+    padding: 0 0 0 var(--nk-s-3);
+    box-shadow: inset 1px 0 var(--nk-line);
+    list-style: none;
+}
+
+.profile-versions-list > li {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    min-height: 40px;
+}
+
+.profile-versions-text {
+    flex: 0 1 auto;
+    min-width: 0;
+    color: var(--nk-ink-2);
+    font-size: var(--nk-fs-md);
+    line-height: 1.5;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.profile-versions-date {
+    margin-inline-end: auto;
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    white-space: nowrap;
+}
+
+/* 相近的记忆：就地列在刚改过、刚忘掉的那一条下面 */
+.profile-related {
+    padding-top: var(--nk-s-4);
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-item.is-current > .profile-related {
+    margin-inline-start: calc(var(--nk-s-4) + 44px + var(--nk-s-3));
+    padding-inline-start: 0;
+}
+
+.profile-related-title {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.profile-related-list {
+    margin: 0;
+    padding: 0 0 0 var(--nk-s-3);
+    box-shadow: inset 1px 0 var(--nk-line);
+    list-style: none;
+}
+
+.profile-related-list > li {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    min-height: 44px;
+}
+
+.profile-related-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--nk-ink);
+    font-size: var(--nk-fs-md);
+    line-height: 1.5;
+    letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+/* 禁提边界 */
+.profile-rules-add {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    padding-top: var(--nk-s-4);
+}
+
+.profile-rules-add > .nk-field {
+    --nk-field-width: auto;
+    flex: 1 1 auto;
+}
+
+.profile-rules-heading {
+    margin: var(--nk-s-6) 0 var(--nk-s-1);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+.profile-topics {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.profile-topics > li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--nk-s-3);
+    padding: var(--nk-s-2) var(--nk-s-1) var(--nk-s-2) var(--nk-s-2);
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-topics > li:first-child {
+    border-top: 0;
+}
+
+.profile-topics-term {
+    min-width: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+    overflow-wrap: anywhere;
+}
+
+/* ── 健康诊断：左栏目录下面的一张小卡 ──
+   材质是一张安静的小卡（纸面的底、卡片的细边和影子）：它是这一屏的第二样东西，不能比正在问的那一件抢眼。
+   左栏不够高时它在自己里面滚，不往目录上压。 */
+.profile-health-slot {
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    margin-top: var(--nk-s-1);
+}
+
+.profile-health-card {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 320px;
+    max-height: 100%;
+    overflow-y: auto;
+    border: 1px solid var(--nk-card-edge);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-card-shadow);
+    color: var(--nk-ink);
+}
+
+/* 分数的圆环：走过的一段是主色的实线（不用渐变、不发光），没走到的是槽的颜色 */
+.profile-ring {
+    position: relative;
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: var(--profile-ring);
+    height: var(--profile-ring);
+}
+
+.profile-ring > svg {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.profile-ring-track {
+    fill: none;
+    stroke: var(--nk-groove);
+}
+
+.profile-ring-arc {
+    fill: none;
+    stroke: var(--nk-primary);
+    stroke-linecap: round;
+}
+
+.profile-ring-num {
+    position: relative;
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-2xl)/1 var(--nk-font-num);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+}
+
+/* 分数高的时候圆环右上角长一颗星（和点亮的东西角上的那一颗是同一种） */
+.profile-ring-star {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    width: 16px;
+    height: 16px;
+    background: var(--nk-star-corner);
+    -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+    mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+/* 最上面那一行：圆环、名字和状态语、收起 / 展开的那颗按钮。折起来就只剩这一行 */
+.profile-health-head {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-3);
+    padding: var(--nk-s-3) var(--nk-s-3) var(--nk-s-3) var(--nk-s-4);
+}
+
+.profile-health-say {
+    flex: 1 1 auto;
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+}
+
+.profile-health-label {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-group);
+    letter-spacing: var(--nk-type-group-track);
+}
+
+/* 状态语在逗号那里换行，不把一个词拆到两行 */
+.profile-health-status {
+    color: var(--nk-ink);
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+
+.profile-health-fold {
+    flex: none;
+}
+
+/* 折起来：圆环小一号、数字小一号，状态语收成一行小字 */
+.profile-health-card.is-folded .profile-ring-num,
+.profile-health-chip .profile-ring-num {
+    font: 500 var(--nk-fs-md)/1 var(--nk-font-num);
+}
+
+.profile-health-card.is-folded .profile-ring-star,
+.profile-health-chip .profile-ring-star {
+    inset-block-start: -3px;
+    inset-inline-end: -3px;
+    width: 12px;
+    height: 12px;
+}
+
+.profile-health-card.is-folded .profile-health-label {
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    font-weight: 500;
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.profile-health-card.is-folded .profile-health-status {
+    overflow-x: clip;
+    overflow-y: visible;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 展开：按钮停在和折起来时同一个地方（这一行的右上角），不跟着这一行变高往下挪 */
+.profile-health-card.is-open .profile-health-head {
+    align-items: flex-start;
+    padding-bottom: 0;
+}
+
+.profile-health-card.is-open .profile-health-say {
+    align-self: center;
+}
+
+.profile-health-card.is-open .profile-health-fold {
+    margin-top: var(--nk-s-1);
+}
+
+.profile-health-cheer {
+    margin: var(--nk-s-3) var(--nk-s-4) 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 六个维度：一维一行，线的长短就是分数。行与行之间不画线，靠对齐 */
+.profile-dims {
+    margin: var(--nk-s-3) var(--nk-s-4) 0;
+    padding: var(--nk-s-3) 0 var(--nk-s-2);
+    border-top: 1px solid var(--nk-line);
+    list-style: none;
+}
+
+.profile-dim {
+    display: grid;
+    grid-template-columns: minmax(5.6em, auto) minmax(0, 1fr) 2.2em 12px;
+    align-items: center;
+    column-gap: var(--nk-s-2);
+    min-height: 24px;
+}
+
+.profile-dim-name {
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    white-space: nowrap;
+}
+
+.profile-dim-bar {
+    position: relative;
+    height: 4px;
+    border-radius: var(--nk-r-mark);
+    background: var(--nk-groove);
+}
+
+.profile-dim-bar > i {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--p);
+    border-radius: inherit;
+    background: var(--nk-primary);
+}
+
+.profile-dim-score {
+    color: var(--nk-ink);
+    font: var(--nk-type-value);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+    text-align: end;
+}
+
+.profile-dim-mark {
+    justify-self: center;
+    width: 12px;
+    height: 12px;
+}
+
+.profile-dim-mark.is-find {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--nk-warn);
+}
+
+.profile-dim-mark.is-steady {
+    background: var(--nk-pink);
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+.profile-dim-find {
+    grid-column: 1 / -1;
+    padding-bottom: var(--nk-s-1);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.profile-dim-more {
+    margin-inline-start: var(--nk-s-2);
+    color: var(--nk-ink-3);
+    font: var(--nk-type-value);
+    font-size: var(--nk-fs-xs);
+    letter-spacing: 0;
+}
+
+/* 近 30 天：五个数，数字大、名字小 */
+.profile-flow {
+    display: grid;
+    gap: var(--nk-s-1);
+    margin: 0 var(--nk-s-4);
+    padding: var(--nk-s-3) 0;
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-flow-cap {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.profile-flow-cells {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--nk-s-2);
+    margin: 0;
+}
+
+.profile-flow-cells > div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+}
+
+.profile-flow-cells dd {
+    margin: 0;
+    color: var(--nk-ink);
+    font: 500 var(--nk-fs-lg)/1.2 var(--nk-font-num);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+}
+
+.profile-flow-cells dt {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: 0;
+    white-space: nowrap;
+}
+
+/* 最下面一行：去完整诊断。带小箭头的字，不是按钮：这一屏的主按钮在舞台上。
+   小卡放不下（窗口矮、译文长）在自己里面滚的时候，这一行贴在小卡的底边，入口一直看得见 */
+.profile-health-foot {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    justify-content: flex-end;
+    margin: 0 var(--nk-s-4);
+    border-top: 1px solid var(--nk-line);
+    background: var(--nk-surface-solid);
+}
+
+.profile-health-full {
+    gap: var(--nk-s-1);
+    min-height: 40px;
+    color: var(--nk-primary-ink);
+    font-weight: 500;
+}
+
+/* 窄窗口里的那颗带分数的圆环：宽窗口里不出现 */
+.profile-health-chip {
+    display: none;
+}
+
+/* ── 舞台：完整诊断 ── */
+.profile-health {
+    display: flex;
+    flex-direction: column;
+}
+
+.profile-health-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--nk-s-4);
+    margin-top: var(--nk-s-3);
+    padding-bottom: var(--nk-s-5);
+    border-bottom: 1px solid var(--nk-line);
+}
+
+.profile-health-score {
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-5);
+    min-width: 0;
+}
+
+.profile-score-num {
+    display: flex;
+    align-items: baseline;
+    gap: var(--nk-s-1);
+}
+
+.profile-score-big {
+    color: var(--nk-ink);
+    font: var(--nk-fw-thin) var(--nk-fs-3xl)/1 var(--nk-font-num);
+    letter-spacing: 0;
+}
+
+.profile-score-of {
+    color: var(--nk-ink-3);
+    font: 500 var(--nk-fs-md)/1 var(--nk-font-num);
+    letter-spacing: 0;
+}
+
+.profile-health-words {
+    display: grid;
+    gap: var(--nk-s-1);
+    min-width: 0;
+    max-width: 26em;
+}
+
+.profile-health-title {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-card);
+    letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.profile-health-dims {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.profile-health-dim {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: var(--nk-s-1) var(--nk-s-4);
+    padding: var(--nk-s-3) 0;
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-health-dim:first-child {
+    border-top: 0;
+}
+
+.profile-health-dim-name {
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+}
+
+.profile-health-dim-score {
+    color: var(--nk-ink);
+    font: 500 var(--nk-fs-lg)/1.2 var(--nk-font-num);
+    letter-spacing: 0;
+    text-align: end;
+}
+
+.profile-health-dim-metric {
+    grid-column: 1 / -1;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.profile-health-dim-finds {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--nk-s-1) var(--nk-s-5);
+    margin-top: var(--nk-s-1);
+}
+
+.profile-find {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    color: var(--nk-ink);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.profile-funnel {
+    margin: 0;
+    padding-top: var(--nk-s-4);
+    border-top: 1px solid var(--nk-line);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+/* 开发者工具箱（开了「高级记忆诊断」才有）：接在近 30 天那一行下面，用一条线隔开，不套盒子。
+   因果图有一千多宽：这一节不守行宽的封顶，图在自己里面横着滚 */
+.profile-main > .profile-dev {
+    max-width: none;
+}
+
+.profile-dev {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--nk-s-4);
+    margin-top: var(--nk-s-8);
+}
+
+.profile-dev > :not(.memory-dag-host) {
+    max-width: 720px;
+}
+
+.profile-dev-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--nk-s-1) var(--nk-s-3);
+    padding-top: var(--nk-s-5);
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-dev-head > h3 {
+    margin: 0;
+    color: var(--nk-ink);
+    font: var(--nk-type-row);
+    letter-spacing: var(--nk-type-row-track);
+}
+
+.profile-dev-badge {
+    color: var(--nk-ink-3);
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+/* 深度矛盾核查的结果：一句汇总，下面一组一行（结论、有多像、两段原文、理由），行间一条细线 */
+.profile-deep {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--nk-s-2);
+}
+
+.profile-deep-summary {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+.profile-deep-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.profile-deep-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--nk-s-2);
+    padding: var(--nk-s-4) 0;
+    border-top: 1px solid var(--nk-line);
+}
+
+.profile-deep-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--nk-s-4);
+}
+
+.profile-deep-meta > .profile-find {
+    font-weight: 500;
+}
+
+.profile-deep-similarity {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-value);
+    letter-spacing: 0;
+}
+
+.profile-deep .profile-ask-text {
+    font-size: var(--nk-fs-md);
+    line-height: 1.6;
+    text-wrap: pretty;
+}
+
+.profile-deep .profile-pair-label {
+    font: var(--nk-type-note);
+    letter-spacing: var(--nk-type-note-track);
+}
+
+.profile-deep-reason {
+    margin: 0;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+}
+
+/* 因果图本体是溯源图那份脚本画的（样子后面和它一起重写）。这里只把它在这一页里的字收进这一页的字号、字重 */
+.profile-dev .memory-dag-host {
+    padding-top: 0;
+    border-top: 0;
+}
+
+.profile-dev .memory-dag-host > .memory-stage-note {
+    margin: 0 auto;
+    padding-block: var(--nk-s-6);
+}
+
+.profile-dev :is(.memory-dag-lane-title, .memory-dag-node-text) {
+    font-size: var(--nk-fs-xs);
+    font-weight: 500;
+}
+
+.profile-dev .memory-dag-node-meta {
+    font-size: var(--nk-fs-xs);
+    font-weight: 400;
+}
+
+.profile-dev .memory-dag-inspector-text {
+    font-size: var(--nk-fs-sm);
+    font-weight: 400;
+}
+
+.profile-dev .memory-dag-inspector :is(.memory-mini-badge, .memory-pill-btn) {
+    font-weight: 500;
+}
+
+/* 溯源抽屉里「忘掉这条源头记忆」的确认那一行：和这一页签里别处的遗忘确认是同一个样子 */
+.lineage-forget {
+    margin-top: var(--nk-s-2);
+}
+
+/* ── 窗口宽不到 1080（最小 720x560）：左栏收成舞台上面的一行 ──
+   目录横成一行（放不下时右端淡出，可以横着滚）；右端是搜索的图标按钮和一颗带分数的圆环，
+   点了圆环小卡从它下面落下来，盖在舞台右上角。 */
+@media (max-width: 1079px) {
+    #memory-profile-toast-slot {
+        inset-inline: var(--memory-page-inline);
+    }
+
+    #memory-panel-profile:has(> .profile-shell:is([data-profile-stage="ask"], [data-profile-stage="clear"])) > #memory-profile-toast-slot {
+        inset-block-start: calc(44px + var(--nk-s-2));
+    }
+
+    #memory-panel-profile > .profile-shell {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+    }
+
+    .profile-side {
+        flex-direction: row;
+        align-items: center;
+        gap: var(--nk-s-3);
+        margin-inline-end: var(--memory-page-inline);
+        padding-block: 0;
+        border-bottom: 1px solid var(--nk-line);
+    }
+
+    .profile-toc {
+        flex: 1 1 auto;
+        flex-direction: row;
+        min-width: 0;
+        padding-inline-end: var(--nk-s-5);
+        overflow-x: auto;
+        box-shadow: none;
+        -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - var(--nk-s-6)), transparent);
+        mask-image: linear-gradient(90deg, #000 calc(100% - var(--nk-s-6)), transparent);
+    }
+
+    .profile-toc-item {
+        flex: none;
+        gap: var(--nk-s-2);
+        min-height: 44px;
+        padding: 0 var(--nk-s-3);
+        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) transparent;
+    }
+
+    .profile-toc-item:first-child {
+        padding-inline-start: 0;
+    }
+
+    .profile-toc-item[aria-current="true"] {
+        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) var(--nk-primary);
+    }
+
+    .profile-toc-item:is([data-profile-toc="about_you"], [data-profile-toc="directives"]) {
+        margin-top: 0;
+    }
+
+    .profile-toc-name {
+        font: var(--nk-type-row);
+        letter-spacing: var(--nk-type-row-track);
+    }
+
+    :root .profile-search-toggle {
+        display: grid;
+        flex: none;
+    }
+
+    .profile-health-slot {
+        display: contents;
+    }
+
+    .profile-health-chip {
+        flex: none;
+        display: inline-grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        border: 1px solid var(--nk-card-edge);
+        border-radius: 50%;
+        background: var(--nk-surface-solid);
+        transition: filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+    }
+
+    .profile-health-chip:hover {
+        filter: var(--nk-hover);
+        box-shadow: var(--nk-hover-ring);
+    }
+
+    .profile-health-chip:active {
+        transform: scale(var(--nk-press-sm));
+    }
+
+    /* 点开以后圆环留在原地，换成「保持」的样子：底上染一点主色、主色的细边 */
+    .profile-health-chip[aria-expanded="true"] {
+        border-color: var(--nk-primary);
+        background: var(--nk-primary-soft);
+    }
+
+    .profile-health-chip .profile-ring-num {
+        font-size: var(--nk-fs-sm);
+    }
+
+    .profile-health-chip .profile-ring-star {
+        width: 10px;
+        height: 10px;
+    }
+
+    /* 小卡压着舞台，所以用面板的描边和重一档的影子；没点开的时候不在 */
+    .profile-health-card {
+        position: absolute;
+        z-index: 5;
+        inset-block-start: calc(44px + var(--nk-s-2));
+        inset-inline-end: var(--memory-page-inline);
+        width: min(320px, calc(100% - 2 * var(--memory-page-inline)));
+        max-height: calc(100% - 44px - var(--nk-s-4));
+        border-color: var(--nk-line-strong);
+        box-shadow: var(--nk-shadow-2);
+    }
+
+    .profile-health-card.is-folded {
+        display: none;
+    }
+
+    .profile-health-card.is-open {
+        animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+    }
+
+    .profile-health-card.is-open > .profile-health-body.is-entering {
+        animation: none;
+    }
+
+    .profile-clear {
+        padding: var(--nk-s-4) var(--memory-page-inline) 0 0;
+    }
+
+    .profile-clear-top {
+        gap: var(--nk-s-4);
+        padding-bottom: var(--nk-s-5);
+    }
+
+    /* 清单：这一类的名字目录上已经标着了，标题那一行收起来；搜索框点了图标按钮才露出来。搜索时两样都在 */
+    .profile-main {
+        padding: var(--nk-s-4) var(--memory-page-inline) var(--nk-s-8) var(--nk-s-2);
+    }
+
+    .profile-main[data-searching="false"] > .profile-head,
+    .profile-main[data-search-open="false"] > .profile-search {
+        display: none;
+    }
+}
+
+/* 窗口窄或者矮：「接下来」收起来，这一件在自己里面滚，回答的那一行按钮贴着底（话再长，第一眼也看得到怎么答） */
+@media (max-width: 1079px), (max-height: 699px) {
+    .profile-ask {
+        grid-template-rows: auto minmax(0, 1fr);
+        padding: var(--nk-s-2) var(--memory-page-inline) 0 0;
+    }
+
+    .profile-ask-body::before,
+    .profile-ask-body::after {
+        content: none;
+    }
+
+    .profile-ask-item {
+        flex: 1 1 0;
+        padding-top: var(--nk-s-2);
+    }
+
+    .profile-ask-content {
+        gap: var(--nk-s-4);
+        padding-block: var(--nk-s-3) var(--nk-s-4);
+    }
+
+    .profile-ask-acts {
+        padding-block: var(--nk-s-3);
+        border-top: 1px solid var(--nk-line);
+    }
+
+    .profile-next {
+        display: none;
+    }
+
+    .profile-pair.is-short .profile-ask-text {
+        font-size: var(--nk-fs-xl);
+        line-height: 1.6;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .profile-stage,
+    .profile-caret,
+    .profile-link,
+    .profile-toc-item,
+    .profile-row,
+    .profile-next-row,
+    .profile-versions-toggle,
+    .profile-search-go,
+    .profile-health-chip {
+        transition: none;
+    }
+
+    .profile-open.is-entering,
+    .profile-health-body.is-entering,
+    .profile-health-card.is-open {
+        animation: none;
+    }
+}

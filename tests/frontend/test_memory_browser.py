@@ -7952,13 +7952,176 @@ def test_memory_browser_imprint_long_trail_reads_down_the_page(
     assert scroller.evaluate("node => node.scrollTop") > 0
 
 
+# ── The profile tab: a narrow table of contents with the health card under it, and a stage next to it ──
+
+PROFILE = "#memory-panel-profile"
+PROFILE_WRITE_ENDPOINTS = (
+    "correction/resolve",
+    "reflection/review",
+    "duplicate/merge",
+    "persona/edit",
+    "persona/flags",
+    "persona/archive",
+    "persona/restore_version",
+    "fact/edit",
+    "fact/archive",
+    "directive/add",
+    "directive/remove",
+)
+LONG_OLD_IMPRESSION = "周末一般宅在宿舍，除了取外卖基本不出门，说一周的社交额度在工作日已经用完了"
+LONG_NEW_DISCOVERY = "周末偶尔会去图书馆自习，喜欢靠窗的位置，下午阳光好的时候还会顺路去操场走两圈"
+
+
+def _profile_overview(corrections: int = 1, reflections: int = 1, duplicates: int = 1) -> dict:
+    """Build an overview with that many things waiting for confirmation, each told apart by its text.
+
+    Odd-numbered contradictions are long, so two in a row differ in height.
+    """
+    overview = _build_default_memory_overview()
+    memories = overview["memories"]
+    correction = memories["pending_corrections"][0]
+    memories["pending_corrections"] = [
+        dict(
+            correction,
+            index=i,
+            correction_id=f"corr_{i}",
+            old_text=LONG_OLD_IMPRESSION if i % 2 else f"平时完全不吃辣 {i}",
+            new_text=LONG_NEW_DISCOVERY if i % 2 else f"最近开始尝试微辣川菜 {i}",
+        )
+        for i in range(corrections)
+    ]
+    reflection = memories["pending_reflections"][0]
+    memories["pending_reflections"] = [
+        dict(reflection, id=f"ref_pending_{i}", text=f"猜想 {i}：雨天的时候更喜欢听安静的纯音乐")
+        for i in range(reflections)
+    ]
+    duplicate = memories["near_duplicates"][0]
+    memories["near_duplicates"] = [
+        dict(duplicate, a_id=f"dup_a_{i}", b_id=f"dup_b_{i}") for i in range(duplicates)
+    ]
+    overview["imprint"]["stats"]["pending_attention_count"] = corrections + reflections + duplicates
+    return overview
+
+
+def _install_profile_writes(page: Page, overview: dict, calls: list, hold: dict | None = None) -> None:
+    """Answer the profile tab's writes the way the backend does.
+
+    Every call is recorded, and the answered thing leaves ``overview`` (the same object the overview route
+    serves), so the reload after a write shows the page one step further. While ``hold["on"]`` is true a write
+    is parked in ``hold["parked"]`` as a callable instead of being answered.
+    """
+    memories = overview["memories"]
+    groups = memories["groups"]
+
+    def apply(endpoint: str, body: dict) -> None:
+        if endpoint == "correction/resolve":
+            memories["pending_corrections"] = [
+                c for c in memories["pending_corrections"] if c["index"] != body.get("correction_index")
+            ]
+        elif endpoint == "reflection/review":
+            target = body.get("reflection_id")
+            if body.get("decision") in ("confirm", "forget"):
+                memories["pending_reflections"] = [r for r in memories["pending_reflections"] if r["id"] != target]
+            if body.get("decision") == "forget":
+                for key in ("about_you", "relationship", "growth"):
+                    groups[key] = [m for m in groups[key] if m["id"] != target]
+        elif endpoint == "duplicate/merge":
+            memories["near_duplicates"] = [
+                d for d in memories["near_duplicates"]
+                if (d["a_id"], d["b_id"]) != (body.get("keep_id"), body.get("drop_id"))
+            ]
+        elif endpoint == "persona/archive":
+            for key in ("about_you", "relationship", "growth"):
+                groups[key] = [m for m in groups[key] if m["id"] != body.get("entry_id")]
+        elif endpoint == "persona/flags":
+            for key in ("about_you", "relationship", "growth"):
+                for entry in groups[key]:
+                    if entry["id"] == body.get("entry_id"):
+                        entry.update({k: body[k] for k in ("user_pinned", "suppress") if k in body})
+        elif endpoint == "persona/edit":
+            for key in ("about_you", "relationship", "growth"):
+                for entry in groups[key]:
+                    if entry["id"] == body.get("entry_id"):
+                        entry["text"] = body.get("text")
+        overview["imprint"]["stats"]["pending_attention_count"] = (
+            len(memories["pending_corrections"]) + len(memories["pending_reflections"]) + len(memories["near_duplicates"])
+        )
+
+    def handler(endpoint: str):
+        def handle(route):
+            body = _request_json(route) or {}
+            calls.append((endpoint, body))
+
+            def answer():
+                apply(endpoint, body)
+                route.fulfill(status=200, content_type="application/json", json={"success": True})
+
+            if hold is not None and hold.get("on"):
+                hold.setdefault("parked", []).append(answer)
+            else:
+                answer()
+
+        return handle
+
+    for endpoint in PROFILE_WRITE_ENDPOINTS:
+        page.route(f"**/api/memory/{endpoint}", handler(endpoint))
+
+
+def _freeze_profile_today(page: Page) -> None:
+    """Pin the browser's date (timers keep running): dates of the pinned year are shown without the year."""
+    page.clock.set_fixed_time("2026-12-11T12:00:00")
+
+
+def _profile_toc(page: Page, key: str):
+    return page.locator(f"{PROFILE} .profile-toc-item[data-profile-toc='{key}']")
+
+
+def _open_profile_list(page: Page, key: str = "about_you"):
+    """Open one category of the list from the table of contents and return its results container."""
+    item = _profile_toc(page, key)
+    item.click()
+    expect(item).to_have_attribute("aria-current", "true")
+    return page.locator("#memory-browse-results")
+
+
+def _expand_profile_row(page: Page, text: str):
+    """Expand the list row holding ``text`` and return its list item.
+
+    The item is returned by its key, so it stays the same one while its text is replaced by an edit field.
+    """
+    found = page.locator("#memory-browse-results .profile-item", has_text=text).first
+    key = found.get_attribute("data-entry-key")
+    item = page.locator(f'#memory-browse-results .profile-item[data-entry-key="{key}"]')
+    if "is-current" not in (item.get_attribute("class") or ""):
+        item.locator(".profile-row").click()
+    expect(item).to_have_class(re.compile(r"\bis-current\b"))
+    return item
+
+
+def _ask_actions(page: Page):
+    return page.locator(f"{PROFILE} .profile-ask-acts")
+
+
+def _ask_progress(page: Page):
+    return page.locator(f"{PROFILE} .profile-progress-text")
+
+
+def _profile_stage(page: Page):
+    return page.locator(f"{PROFILE} .profile-stage")
+
+
+def _lit_buttons(page: Page) -> list[str]:
+    """Texts of the primary buttons that are on screen inside the profile tab."""
+    return page.locator(f"{PROFILE} .nk-btn--primary:visible").all_text_contents()
+
+
 @pytest.mark.frontend
 def test_memory_browser_profile_tab_diagnostics_and_search(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
-    """Diagnostics sit folded at the top; search shares a row with the category chips, above the cards."""
+    """The tab opens on the first item of its contents; the health card sits under them, the full report and the search on the stage."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     search_queries: list[str] = []
 
@@ -7986,64 +8149,713 @@ def test_memory_browser_profile_tab_diagnostics_and_search(
         )
 
     mock_page.route("**/api/memory/search/**", handle_search)
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-panel-imprint .imprint-spread")).to_be_visible(timeout=10_000)
 
     mock_page.locator("#memory-tab-profile").click()
     expect(mock_page.locator("#memory-panel-profile")).to_be_visible()
 
-    summary_bar = mock_page.locator(".memory-health-summary-bar")
-    expect(summary_bar).to_be_visible()
-    expect(summary_bar).to_have_attribute("aria-expanded", "false")
-    expect(summary_bar).to_contain_text("整体很棒，稍作梳理更贴合你 (88/100)")
+    # It lands on the first item of the contents; the four categories of the list follow, each with its count.
+    stage = _profile_stage(mock_page)
+    expect(stage).to_have_attribute("data-stage", "ask")
+    expect(_profile_toc(mock_page, "ask")).to_have_attribute("aria-current", "true")
+    toc = mock_page.locator(f"{PROFILE} .profile-toc-item")
+    expect(toc.locator(".profile-toc-name")).to_have_text(
+        ["帮 TA 确认一下", "关于你", "我们的关系与回忆", "因你而成长的 TA", "禁提边界"]
+    )
+    expect(toc.locator(".profile-toc-count")).to_have_text(["3", "1", "1", "1", "1"])
+    expect(mock_page.locator("#memory-browse-section")).to_have_count(0)
 
-    attention = mock_page.locator(".memory-attention-box")
-    expect(attention.locator(".memory-attention-summary > span")).to_have_text([
-        "共 3 条等你看一眼", "发现矛盾记忆 1", "TA 的近期猜想 1", "高度相似记忆 1",
-    ])
+    # The health card is open the first time: score, status, one row per dimension, the last 30 days.
+    card = mock_page.locator("#memory-health-card")
+    expect(card).to_be_visible()
+    expect(card).to_have_class(re.compile(r"\bis-open\b"))
+    expect(card.locator(".profile-ring-num")).to_have_text("88")
+    expect(card.locator(".profile-health-status")).to_have_text("整体很棒，稍作梳理更贴合你")
+    expect(card.locator(".profile-health-cheer")).to_contain_text("非常稳健")
+    expect(card.locator(".profile-dim")).to_have_count(6)
+    expect(card.locator(".profile-dim-find")).to_have_text(["1 处记忆冲突等你确认"])
+    # A dot where a dimension has something to look at, a paw where it is steady, nothing in between.
+    marks = card.locator(".profile-dim-mark").evaluate_all(
+        "nodes => nodes.map(node => node.classList.contains('is-find') ? 'dot' : (node.classList.contains('is-steady') ? 'paw' : ''))"
+    )
+    assert marks == ["dot", "paw", "paw", "paw", "paw", "paw"]
+    expect(card.locator(".profile-flow-cells dd")).to_have_text(["27", "8", "6", "5", "1"])
+    expect(card.locator(".profile-flow-cells dt")).to_have_text(["新记下", "形成猜想", "确认", "转为长期记忆", "排除"])
+    # Day theme: the ring is the plain primary colour, nothing glows and nothing is red.
+    ring = card.locator(".profile-ring-arc").evaluate(
+        "node => { const cs = getComputedStyle(node); return [cs.stroke, cs.filter]; }"
+    )
+    assert ring == ["rgb(64, 197, 241)", "none"]
 
-    # Expand 6-axis technical health diagnostics
-    summary_bar.click()
-    expect(summary_bar).to_have_attribute("aria-expanded", "true")
-    expect(mock_page.locator(".memory-health-overall")).to_have_text("88/100")
-    expect(mock_page.locator(".memory-health-encourage-note")).to_contain_text("非常稳健")
-    expect(mock_page.locator(".memory-health-card")).to_have_count(6)
-    expect(mock_page.locator(".memory-health-finding").first).to_have_text("1 处记忆冲突等你确认")
-    expect(mock_page.locator(".memory-health-funnel-row")).to_contain_text("近 30 天")
+    # The full report is a page of the stage with a way back; the card is not shown next to it.
+    card.get_by_role("button", name="完整诊断").click()
+    expect(stage).to_have_attribute("data-stage", "health")
+    report = mock_page.locator(f"{PROFILE} .profile-health")
+    expect(report.locator(".profile-score-num")).to_have_text("88/100")
+    expect(report.locator(".profile-health-title")).to_have_text("整体很棒，稍作梳理更贴合你")
+    expect(report.locator(".profile-health-dim")).to_have_count(6)
+    expect(report.locator(".profile-health-dim-metric").first).to_have_text("待确认的冲突 1 · 可信度偏低 0 · 持续低分 0")
+    expect(report.locator(".profile-find").first).to_have_text("1 处记忆冲突等你确认")
+    expect(report.locator(".profile-funnel")).to_contain_text("近 30 天")
+    expect(report.get_by_role("button", name="导出诊断报告 (JSON)")).to_be_visible()
+    expect(mock_page.locator("#memory-dev-tools-box")).to_have_count(0)
+    expect(card).to_have_count(0)
+    expect(mock_page.locator(f"{PROFILE} .profile-toc-item[aria-current='true']")).to_have_count(0)
+    back = report.get_by_role("button", name="帮 TA 确认一下")
+    expect(back).to_be_focused()
+    back.click()
+    expect(stage).to_have_attribute("data-stage", "ask")
+    expect(mock_page.locator("#memory-health-card").get_by_role("button", name="完整诊断")).to_be_focused()
 
-    # Keyword search replaces the cards of the chosen category, and clearing brings them back
+    # Keyword search sits on top of the list; it replaces the rows of the chosen category, and clearing brings them back
+    results = _open_profile_list(mock_page, "relationship")
     section = mock_page.locator("#memory-browse-section")
-    results = section.locator("#memory-browse-results")
-    chip = section.get_by_role("button", name="我们的关系与回忆", exact=False)
-    chip.click()
-    expect(chip).to_have_attribute("aria-pressed", "true")
+    chip = _profile_toc(mock_page, "relationship")
+    expect(mock_page.locator("#memory-health-card")).to_be_visible()
+    expect(section.locator(".profile-head-title")).to_have_text("我们的关系与回忆")
+    expect(section.locator(".profile-head-note")).to_have_text("测试猫娘 记下了 1 条")
     expect(results).to_contain_text("约定每周五晚上一起看电影")
     search_input = section.get_by_role("searchbox")
     search_input.fill("燕麦拿铁")
     search_input.press("Enter")
-    expect(results).to_contain_text("搜索结果 (1)", timeout=5_000)
+    expect(results).to_contain_text("最近改喝燕麦拿铁", timeout=5_000)
+    expect(section.locator(".profile-head-title")).to_have_text("搜索结果 (1)")
     expect(results).not_to_contain_text("约定每周五晚上一起看电影")
-    expect(chip).to_have_attribute("aria-pressed", "false")
+    expect(chip).not_to_have_attribute("aria-current", "true")
     assert search_queries == ["燕麦拿铁"]
+    # The magnifier inside the field submits as well
+    section.get_by_role("button", name="搜索", exact=True).click()
+    expect(results).to_contain_text("最近改喝燕麦拿铁", timeout=5_000)
+    assert search_queries == ["燕麦拿铁"] * 2
     section.get_by_role("button", name="清空", exact=True).click()
     expect(search_input).to_be_focused()
     expect(search_input).to_have_value("")
-    expect(chip).to_have_attribute("aria-pressed", "true")
+    expect(chip).to_have_attribute("aria-current", "true")
     expect(results).to_contain_text("约定每周五晚上一起看电影")
 
-    # Two actions stay on the card; the rest are in its menu
-    card = results.locator(".memory-entry-card").first
-    for name in ("修改", "为什么这么记？", "更多操作"):
-        expect(card.get_by_role("button", name=name)).to_be_visible()
-    for name in ("牢记", "最近别提", "遗忘"):
-        expect(card.get_by_role("button", name=name)).to_have_count(0)
+    # A row shows nothing to press until it is opened; then every action is there, none tucked into a menu
+    row = results.locator(".profile-item").first
+    expect(row.get_by_role("button")).to_have_count(1)
+    row = _expand_profile_row(mock_page, "约定每周五晚上一起看电影")
+    for name in ("修改", "牢记", "最近别提", "为什么这么记？", "遗忘"):
+        expect(row.get_by_role("button", name=name, exact=True)).to_be_visible()
+    expect(row.get_by_role("button", name="更多操作")).to_have_count(0)
+    assert _lit_buttons(mock_page) == []
+
+    # Coming in again from the nudge on the imprint tab it is back on the first item, with focus on what is asked.
+    mock_page.locator("#memory-tab-imprint").click()
+    mock_page.locator(".imprint-attention-banner").get_by_role("button", name="去看看").click()
+    expect(stage).to_have_attribute("data-stage", "ask")
+    expect(_profile_toc(mock_page, "ask")).to_have_attribute("aria-current", "true")
+    expect(mock_page.locator("#memory-attention-title")).to_be_focused()
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_asks_one_thing_at_a_time(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """One thing on the stage at a time: its own lit button, a skip to the back of the queue, and the next one swapped in without a flash."""
+    overview = _profile_overview(corrections=2, reflections=3, duplicates=1)
+    calls: list[tuple[str, dict]] = []
+    hold = {"on": False, "parked": []}
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls, hold)
+    _freeze_profile_today(mock_page)
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+
+    stage = _profile_stage(mock_page)
+    title = mock_page.locator("#memory-attention-title")
+    progress = _ask_progress(mock_page)
+    marks = mock_page.locator(f"{PROFILE} .profile-ask-head .profile-progress-marks > i")
+    next_rows = mock_page.locator(f"{PROFILE} .profile-next-row")
+    acts = _ask_actions(mock_page)
+
+    def mark_states() -> list[str]:
+        return marks.evaluate_all(
+            "nodes => nodes.map(n => n.classList.contains('is-done') ? 'done' : (n.classList.contains('is-now') ? 'now' : 'later'))"
+        )
+
+    # It opens on the first thing, and only that one is on the stage.
+    expect(stage).to_have_attribute("data-stage", "ask", timeout=10_000)
+    expect(_profile_toc(mock_page, "ask")).to_have_attribute("aria-current", "true")
+    expect(_profile_toc(mock_page, "ask").locator(".profile-toc-count")).to_have_text("6")
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-item")).to_have_count(1)
+    expect(title).to_have_text("发现矛盾记忆")
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-when")).to_have_text("11月20日发现")
+    expect(progress).to_have_text("第 1 件，共 6 件")
+    assert mark_states() == ["now", "later", "later", "later", "later", "later"]
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-text")).to_have_text(["平时完全不吃辣 0", "最近开始尝试微辣川菜 0"])
+    # Her words are in her handwriting and can be selected; short ones are set a size larger.
+    voice = mock_page.locator(f"{PROFILE} .profile-ask-text").first.evaluate(
+        "node => { const cs = getComputedStyle(node); return [cs.fontFamily.includes('Neko Voice Hand'), cs.fontSize, cs.userSelect]; }"
+    )
+    assert voice == [True, "30px", "text"]
+    merge_box = mock_page.locator(f"{PROFILE} .profile-merge textarea")
+    expect(merge_box).to_have_value("最近开始尝试微辣川菜 0")
+    expect(mock_page.locator(f"{PROFILE} .profile-merge-head")).to_have_text("TA 以后这样记可以直接改")
+    # The contradiction keeps its three answers, and "take the new one" is the one lit button of the screen.
+    expect(acts.get_by_role("button")).to_have_text(["按新的更新", "保留原来的", "按编辑框合并"])
+    assert _lit_buttons(mock_page) == ["按新的更新"]
+    # What comes next: at most three rows, the rest as a number.
+    expect(mock_page.locator(f"{PROFILE} .profile-next-cap")).to_have_text("接下来还有 2 件")
+    expect(next_rows.locator(".profile-next-kind")).to_have_text(["发现矛盾记忆", "TA 的近期猜想", "TA 的近期猜想"])
+    expect(next_rows.locator(".profile-next-text").first).to_have_text(LONG_NEW_DISCOVERY)
+
+    # Skip: this one goes to the back of the queue, nothing is written, the count stays.
+    mock_page.locator(f"{PROFILE} .profile-skip").click()
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-text").first).to_have_text(LONG_OLD_IMPRESSION)
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-text").first).to_have_css("font-size", "22px")
+    expect(progress).to_have_text("第 1 件，共 6 件")
+    expect(title).to_be_focused()
+    assert calls == []
+    # Picking a row of "next" brings that one up first; the one that was on the stage follows it.
+    next_rows.nth(1).click()
+    expect(title).to_have_text("TA 的近期猜想")
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-text")).to_have_text(["猜想 1：雨天的时候更喜欢听安静的纯音乐"])
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-when")).to_have_text("11月19日的猜想")
+    expect(next_rows.locator(".profile-next-text").first).to_have_text(LONG_NEW_DISCOVERY)
+    # A guess: "that's right" is lit, "not quite" and "forget" are next to it.
+    expect(acts.get_by_role("button")).to_have_text(["确实如此", "不太对，改一下", "遗忘"])
+    assert _lit_buttons(mock_page) == ["确实如此"]
+
+    # "Not quite" turns into a field with save and cancel, in place.
+    acts.get_by_role("button", name="不太对，改一下").click()
+    edit_box = mock_page.locator(f"{PROFILE} .profile-merge textarea")
+    expect(edit_box).to_be_focused()
+    expect(edit_box).to_have_value("猜想 1：雨天的时候更喜欢听安静的纯音乐")
+    expect(acts.get_by_role("button")).to_have_text(["保存并确认", "取消", "遗忘"])
+    assert _lit_buttons(mock_page) == ["保存并确认"]
+    acts.get_by_role("button", name="取消", exact=True).click()
+    expect(mock_page.locator(f"{PROFILE} .profile-merge")).to_have_count(0)
+    expect(acts.get_by_role("button", name="不太对，改一下")).to_be_focused()
+    acts.get_by_role("button", name="不太对，改一下").click()
+    edit_box.fill("下雨天更想听钢琴曲")
+
+    # The moment after a click, with the write still on its way: the pressed button stays as it is, the others are off.
+    mock_page.evaluate(
+        """() => {
+            const mark = selector => document.querySelectorAll('#memory-panel-profile ' + selector)
+                .forEach(node => { node.dataset.kept = 'yes'; });
+            ['.profile-shell', '.profile-stage', '.profile-toc-item', '.profile-face', '.profile-health-slot'].forEach(mark);
+            const stage = document.querySelector('#memory-panel-profile .profile-stage');
+            // The class is put on and taken off within one task, so it only shows as the old value of a record.
+            window.__stageArrivals = 0;
+            new MutationObserver(records => records.forEach(record => {
+                if ((record.oldValue || '').includes('is-arriving')) window.__stageArrivals += 1;
+            })).observe(stage, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
+        }"""
+    )
+    measure = """() => ['.profile-ask-head', '.profile-ask-kind', '.profile-next', '.profile-toc', '#memory-health-card']
+        .map(selector => Math.round(document.querySelector('#memory-panel-profile ' + selector).getBoundingClientRect().top))"""
+    tops_before = mock_page.evaluate(measure)
+    hold["on"] = True
+    acts.get_by_role("button", name="保存并确认").click()
+    expect(acts.get_by_role("button", name="保存并确认")).to_have_attribute("aria-busy", "true")
+    expect(acts.get_by_role("button", name="保存并确认")).to_be_enabled()
+    expect(acts.get_by_role("button", name="取消", exact=True)).to_be_disabled()
+    expect(acts.get_by_role("button", name="遗忘", exact=True)).to_be_disabled()
+    expect(mock_page.locator(f"{PROFILE} .profile-skip")).to_have_count(0)
+    expect(next_rows.first).to_be_disabled()
+    expect(edit_box).to_have_value("下雨天更想听钢琴曲")
+    assert _lit_buttons(mock_page) == ["保存并确认"]
+    assert mark_states()[0] == "now"
+    # A second press while it is on its way does not send it twice.
+    acts.get_by_role("button", name="保存并确认").click()
+    assert [ep for ep, _ in calls] == ["reflection/review"]
+    assert calls[0][1] == {
+        "character_name": "测试猫娘",
+        "reflection_id": "ref_pending_1",
+        "decision": "confirm",
+        "edited_text": "下雨天更想听钢琴曲",
+    }
+
+    # Answered: a paw in the progress, the usual toast, and the next one swapped in. The skeleton of the tab is
+    # the same nodes as before, nothing fades in, and the head of the stage has not moved.
+    hold["on"] = False
+    hold["parked"].pop()()
+    expect(progress).to_have_text("第 2 件，共 6 件")
+    assert mark_states() == ["done", "now", "later", "later", "later", "later"]
+    expect(title).to_have_text("发现矛盾记忆")
+    expect(title).to_be_focused()
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-text").first).to_have_text(LONG_OLD_IMPRESSION)
+    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text("已确认这条印象")
+    expect(mock_page.locator("#memory-profile-tab-badge")).to_have_text("5")
+    expect(_profile_toc(mock_page, "ask").locator(".profile-toc-count")).to_have_text("5")
+    kept = mock_page.evaluate(
+        """() => ['.profile-shell', '.profile-stage', '.profile-toc-item', '.profile-face', '.profile-health-slot']
+            .map(selector => [...document.querySelectorAll('#memory-panel-profile ' + selector)]
+                .map(node => node.dataset.kept || 'new'))"""
+    )
+    assert kept == [["yes"], ["yes"], ["yes"] * 5, ["yes"], ["yes"]]
+    assert mock_page.evaluate("window.__stageArrivals") == 0
+    assert mock_page.evaluate(measure) == tops_before
+    assert mock_page.evaluate("getComputedStyle(document.querySelector('#memory-panel-profile .profile-stage')).opacity") == "1"
+    # Changing the page of the stage from the contents is the one thing that fades in.
+    _profile_toc(mock_page, "about_you").click()
+    expect(stage).to_have_attribute("data-stage", "list:about_you")
+    assert mock_page.evaluate("window.__stageArrivals") == 1
+    _profile_toc(mock_page, "ask").click()
+    expect(progress).to_have_text("第 2 件，共 6 件")
+
+    # The rest, each with its own lit button. The one skipped at the start comes last.
+    acts.get_by_role("button", name="保留原来的").click()
+    expect(progress).to_have_text("第 3 件，共 6 件")
+    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text("已保留原印象")
+    for index in (4, 5):
+        assert _lit_buttons(mock_page) == ["确实如此"]
+        acts.get_by_role("button", name="确实如此").click()
+        expect(progress).to_have_text(f"第 {index} 件，共 6 件")
+    expect(title).to_have_text("高度相似记忆")
+    expect(acts.get_by_role("button")).to_have_text(["合并为一条"])
+    assert _lit_buttons(mock_page) == ["合并为一条"]
+    expect(mock_page.locator(f"{PROFILE} .profile-merge textarea")).to_have_value("现在早上更喜欢燕麦拿铁")
+    expect(mock_page.locator(f"{PROFILE} .profile-next-cap")).to_have_text("接下来")
+    acts.get_by_role("button", name="合并为一条").click()
+    expect(progress).to_have_text("第 6 件，共 6 件")
+    expect(mock_page.locator(f"{PROFILE} .profile-ask-text").first).to_have_text("平时完全不吃辣 0")
+    expect(mock_page.locator(f"{PROFILE} .profile-next-cap")).to_have_text("这是最后一件")
+    expect(next_rows).to_have_count(0)
+    # With one thing left there is nowhere to skip to.
+    expect(mock_page.locator(f"{PROFILE} .profile-skip")).to_have_count(0)
+    merge_box.fill("能吃一点微辣")
+    acts.get_by_role("button", name="按编辑框合并").click()
+
+    # All answered: the stage says so, with the three counts and what she remembers best under it.
+    expect(stage).to_have_attribute("data-stage", "clear")
+    expect(title).to_have_text("6 件都确认好了")
+    expect(mock_page.locator(f"{PROFILE} .profile-clear-paws > i")).to_have_count(6)
+    expect(mock_page.locator(f"{PROFILE} .profile-clear-say .nk-bubble")).to_have_text("谢谢你，这下我记得更准了")
+    expect(_profile_toc(mock_page, "ask").locator(".profile-toc-count")).to_have_class(re.compile(r"\bis-paw\b"))
+    expect(mock_page.locator("#memory-profile-tab-badge")).to_be_hidden()
+    assert _lit_buttons(mock_page) == []
+    assert [(ep, body.get("action") or body.get("decision") or "merge") for ep, body in calls] == [
+        ("reflection/review", "confirm"),
+        ("correction/resolve", "keep_old"),
+        ("reflection/review", "confirm"),
+        ("reflection/review", "confirm"),
+        ("duplicate/merge", "merge"),
+        ("correction/resolve", "merge"),
+    ]
+    assert calls[-1][1]["merged_text"] == "能吃一点微辣"
+    assert calls[-2][1]["keep_id"] == "dup_a_0" and calls[-2][1]["drop_id"] == "dup_b_0"
+
+    # Coming back to the tab later it is the plain "nothing is waiting" screen.
+    mock_page.locator("#memory-tab-recent").click()
+    mock_page.locator("#memory-tab-profile").click()
+    expect(title).to_have_text("没有等你确认的事")
+    expect(mock_page.locator(f"{PROFILE} .profile-clear-paws")).to_have_count(0)
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_with_nothing_to_confirm_shows_what_she_keeps(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """With nothing waiting the tab still opens on its first item: a title, her line, the counts that exist, and her firmest memories."""
+    overview = _profile_overview(corrections=0, reflections=0, duplicates=0)
+    overview["memories"]["groups"]["relationship"][0]["user_pinned"] = True
+    del overview["imprint"]["stats"]["confirmed_reflections_count"]
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+
+    stage = _profile_stage(mock_page)
+    expect(stage).to_have_attribute("data-stage", "clear", timeout=10_000)
+    expect(_profile_toc(mock_page, "ask")).to_have_attribute("aria-current", "true")
+    expect(_profile_toc(mock_page, "ask").locator(".profile-toc-count")).to_have_class(re.compile(r"\bis-paw\b"))
+    expect(mock_page.locator("#memory-attention-title")).to_have_text("没有等你确认的事")
+    expect(mock_page.locator(f"{PROFILE} .profile-clear-say .nk-bubble")).to_have_text("现在没有拿不准的事啦，想起什么再告诉我")
+    # A count the data does not carry is left out, not made up.
+    expect(mock_page.locator(f"{PROFILE} .profile-figure")).to_have_text(["9刻进心里的了解", "2已牢记"])
+    keepsake = mock_page.locator(f"{PROFILE} .profile-keepsake")
+    expect(keepsake.locator(".profile-keepsake-cap > h3")).to_have_text("TA 记得最牢的")
+    # Pinned ones first, then the ones with three stars; at most four.
+    expect(keepsake.locator(".profile-row-text")).to_have_text(
+        ["最近改喝燕麦拿铁", "约定每周五晚上一起看电影", "学会了在主人加班后先递热茶安慰"]
+    )
+    expect(keepsake.get_by_role("button", name="看全部 3 条")).to_be_visible()
+    assert _lit_buttons(mock_page) == []
+
+    # A row there opens that memory in its own category of the list.
+    keepsake.locator(".profile-row", has_text="约定每周五晚上一起看电影").click()
+    expect(stage).to_have_attribute("data-stage", "list:relationship")
+    expect(_profile_toc(mock_page, "relationship")).to_have_attribute("aria-current", "true")
+    opened = mock_page.locator("#memory-browse-results .profile-item.is-current")
+    expect(opened).to_contain_text("约定每周五晚上一起看电影")
+    expect(opened.get_by_role("button", name="取消牢记")).to_be_visible()
+    _profile_toc(mock_page, "ask").click()
+    keepsake.get_by_role("button", name="看全部 3 条").click()
+    expect(stage).to_have_attribute("data-stage", "list:about_you")
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_forget_asks_first(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """Forgetting asks in place before anything is sent: on a list row, on a guess and on a related memory."""
+    overview = _profile_overview(corrections=0, reflections=1, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls)
+    mock_page.route("**/api/memory/related/**", lambda route: route.fulfill(json={
+        "success": True,
+        "related": [
+            {"kind": "fact", "id": "fact_old_coffee", "entity": "master", "text": "之前常喝冰美式提神"},
+            {"kind": "persona", "id": "rel_1", "entity": "relationship", "text": "约定每周五晚上一起看电影"},
+        ],
+    }))
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+
+    # A guess on the stage: the row of answers turns into one sentence, cancel and confirm.
+    acts = _ask_actions(mock_page)
+    expect(acts.get_by_role("button", name="遗忘", exact=True)).to_be_visible(timeout=10_000)
+    acts.get_by_role("button", name="遗忘", exact=True).click()
+    expect(acts.locator(".profile-warn")).to_have_text("遗忘后，测试猫娘 不会再记得这件事")
+    expect(acts.get_by_role("button")).to_have_text(["取消", "确认遗忘"])
+    expect(acts.get_by_role("button", name="取消", exact=True)).to_be_focused()
+    assert calls == []
+    mock_page.keyboard.press("Escape")
+    expect(acts.get_by_role("button")).to_have_text(["确实如此", "不太对，改一下", "遗忘"])
+    expect(acts.get_by_role("button", name="遗忘", exact=True)).to_be_focused()
+    acts.get_by_role("button", name="遗忘", exact=True).click()
+    acts.get_by_role("button", name="确认遗忘").click()
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear")
+    assert calls == [("reflection/review", {"character_name": "测试猫娘", "reflection_id": "ref_pending_0", "decision": "forget"})]
+    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text("已遗忘该条记忆")
+
+    # A row of the list.
+    calls.clear()
+    _open_profile_list(mock_page, "about_you")
+    row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    forget = row.get_by_role("button", name="遗忘", exact=True)
+    # A double click: the second click lands where the confirm button has just appeared, and does not count.
+    forget.dblclick()
+    confirm_row = row.locator(".profile-acts-confirm")
+    expect(confirm_row.locator(".profile-warn")).to_have_text("遗忘后，测试猫娘 不会再记得这件事")
+    expect(confirm_row.get_by_role("button")).to_have_text(["取消", "确认遗忘"])
+    mock_page.wait_for_timeout(200)
+    assert calls == []
+    expect(row.get_by_role("button", name="修改")).to_have_count(0)
+    # Escape and "cancel" both put the actions back, with focus on "forget".
+    mock_page.keyboard.press("Escape")
+    expect(forget).to_be_focused()
+    expect(row.get_by_role("button", name="修改")).to_be_visible()
+    forget.click()
+    expect(confirm_row.get_by_role("button", name="取消", exact=True)).to_be_focused()
+    confirm_row.get_by_role("button", name="取消", exact=True).click()
+    expect(forget).to_be_focused()
+    assert calls == []
+    forget.click()
+    confirm_row.get_by_role("button", name="确认遗忘").click()
+    expect(mock_page.locator("#memory-browse-results .profile-item", has_text="最近改喝燕麦拿铁")).to_have_count(0)
+    assert calls == [("persona/archive", {"character_name": "测试猫娘", "entity": "master", "entry_id": "prom_1"})]
+
+    # The related memories listed where it was: each asks first as well.
+    calls.clear()
+    banner = mock_page.locator("#memory-related-check-banner")
+    expect(banner).to_be_visible()
+    expect(banner).to_contain_text("发现还有 2 条相近记忆也提到了相关内容")
+    related_row = banner.locator(".profile-related-list > li").first
+    expect(related_row).to_contain_text("之前常喝冰美式提神")
+    related_row.get_by_role("button", name="遗忘", exact=True).click()
+    expect(related_row.get_by_role("button")).to_have_text(["取消", "确认遗忘"])
+    expect(related_row.get_by_role("button", name="取消", exact=True)).to_be_focused()
+    assert calls == []
+    mock_page.keyboard.press("Escape")
+    expect(related_row.get_by_role("button", name="遗忘", exact=True)).to_be_focused()
+    related_row.get_by_role("button", name="遗忘", exact=True).click()
+    related_row.get_by_role("button", name="确认遗忘").click()
+    expect(banner.locator(".profile-related-list > li")).to_have_count(1)
+    assert calls == [("fact/archive", {"character_name": "测试猫娘", "fact_id": "fact_old_coffee"})]
+    banner.get_by_role("button", name="知道了").click()
+    expect(banner).to_have_count(0)
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_row_keeps_every_action(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """A list row carries every action its kind of memory had on the old card, one row open at a time; read-only rows carry none."""
+    overview = _profile_overview(corrections=0, reflections=0, duplicates=0)
+    memories = overview["memories"]
+    groups = memories["groups"]
+    groups["about_you"].append({
+        "kind": "reflection", "id": "ref_habit", "entity": "master", "text": "睡前会放白噪音",
+        "strength": 1, "created_at": "2026-11-16T23:50:00",
+    })
+    groups["about_you"].append({
+        "kind": "fact", "id": "fact_rain", "entity": "master", "text": "下雨天不想出门",
+        "strength": 2, "created_at": "2026-12-04T18:40:00",
+    })
+    quiet = dict(groups["relationship"][0], id="rel_quiet", text="论文被拒过一次", suppress=True, user_pinned=True)
+    retired = dict(groups["relationship"][0], id="rel_retired", text="以前养过一只仓鼠", permanent_suppression=True)
+    memories["suppressed"] = [quiet, retired]
+    calls: list[tuple[str, dict]] = []
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls)
+    mock_page.route("**/api/memory/related/**", lambda route: route.fulfill(json={"success": True, "related": []}))
+    mock_page.route("**/api/memory/search/**", lambda route: route.fulfill(json={"success": True, "results": [
+        {"kind": "fact", "id": "fact_gone", "entity": "master", "text": "去年冬天看了午夜场", "archived": True},
+        {"kind": "persona", "id": "card_1", "entity": "neko", "text": "性格温柔细心", "protected": True},
+    ]}))
+    _freeze_profile_today(mock_page)
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    results = _open_profile_list(mock_page, "about_you")
+
+    def names(item) -> list[str]:
+        return item.get_by_role("button").all_text_contents()
+
+    # A long-term impression with an older version: the old version and its restore, then all five actions.
+    rows = results.locator(".profile-item")
+    expect(rows).to_have_count(3)
+    expect(rows.first.locator(".profile-row-stars .nk-star")).to_have_count(3)
+    expect(rows.first.locator(".profile-row-when")).to_have_text("10月16日已牢记")
+    first = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    expect(first.locator(".profile-row-date")).to_have_text("10月16日记下")
+    expect(first.locator(".profile-versions-toggle")).to_have_text("查看历史版本 (1)")
+    expect(first.locator(".profile-versions-list > li")).to_contain_text(["早上习惯喝冰美式"])
+    assert names(first) == ["最近改喝燕麦拿铁10月16日记下已牢记", "查看历史版本 (1)", "恢复此版", "修改", "取消牢记", "最近别提", "为什么这么记？", "遗忘"]
+    # Her words can be selected with the mouse without that counting as a click on the row.
+    assert first.locator(".profile-row-text").evaluate("node => getComputedStyle(node).userSelect") == "text"
+    box = first.locator(".profile-row-text").bounding_box()
+    mock_page.mouse.move(box["x"] + 2, box["y"] + box["height"] / 2)
+    mock_page.mouse.down()
+    mock_page.mouse.move(box["x"] + box["width"] - 2, box["y"] + box["height"] / 2, steps=6)
+    mock_page.mouse.up()
+    assert "燕麦拿铁" in mock_page.evaluate("window.getSelection().toString()")
+    expect(first).to_have_class(re.compile(r"\bis-current\b"))
+    mock_page.evaluate("window.getSelection().removeAllRanges()")
+    first.locator(".profile-versions-toggle").click()
+    expect(first.locator(".profile-versions-list")).to_be_hidden()
+    first.locator(".profile-versions-toggle").click()
+    first.get_by_role("button", name="恢复此版").click()
+    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text("已恢复为该历史版本")
+    first.get_by_role("button", name="取消牢记").click()
+    expect(first.get_by_role("button", name="牢记", exact=True)).to_be_visible()
+    first.get_by_role("button", name="最近别提").click()
+    expect(first.get_by_role("button", name="恢复提及")).to_be_visible()
+    expect(first.locator(".profile-row-when")).to_contain_text("暂不提起")
+    assert [(ep, {k: v for k, v in body.items() if k not in ("character_name", "entity", "entry_id")}) for ep, body in calls] == [
+        ("persona/restore_version", {"version_index": 0, "expected_text": "早上习惯喝冰美式", "expected_replaced_at": "2026-11-18T09:20:00"}),
+        ("persona/flags", {"user_pinned": False}),
+        ("persona/flags", {"suppress": True}),
+    ]
+
+    # Opening another row folds the first: one row open at a time. A guess has no pin and no mute.
+    calls.clear()
+    second = _expand_profile_row(mock_page, "睡前会放白噪音")
+    expect(results.locator(".profile-item.is-current")).to_have_count(1)
+    assert names(second) == ["睡前会放白噪音11月16日记下", "修改", "为什么这么记？", "遗忘"]
+    # Edit: the text turns into a field in place; an empty text is not sent, cancel puts the text back.
+    second.get_by_role("button", name="修改").click()
+    field = second.locator("textarea")
+    expect(field).to_be_focused()
+    expect(field).to_have_value("睡前会放白噪音")
+    assert names(second) == ["保存", "取消"]
+    field.fill("   ")
+    second.get_by_role("button", name="保存").click()
+    assert calls == []
+    second.get_by_role("button", name="取消").click()
+    expect(second.locator(".profile-row-text")).to_have_text("睡前会放白噪音")
+    expect(second.get_by_role("button", name="修改")).to_be_focused()
+    second.get_by_role("button", name="修改").click()
+    field.fill("睡前会放雨声")
+    second.get_by_role("button", name="保存").click()
+    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text("已保存修改")
+    assert calls == [("reflection/review", {
+        "character_name": "测试猫娘", "reflection_id": "ref_habit", "decision": "edit", "edited_text": "睡前会放雨声",
+    })]
+    expect(second.locator("textarea")).to_have_count(0)
+    # A plain fact is edited through its own endpoint.
+    calls.clear()
+    third = _expand_profile_row(mock_page, "下雨天不想出门")
+    assert names(third) == ["下雨天不想出门12月4日记下", "修改", "为什么这么记？", "遗忘"]
+    third.get_by_role("button", name="修改").click()
+    third.locator("textarea").fill("下雨天不想出门，除非去看电影")
+    third.get_by_role("button", name="保存").click()
+    expect(third.locator("textarea")).to_have_count(0)
+    assert calls == [("fact/edit", {"character_name": "测试猫娘", "fact_id": "fact_rain", "text": "下雨天不想出门，除非去看电影"})]
+
+    # Off-limits: the muted and the retired memories. A retired one can only be traced or forgotten.
+    results = _open_profile_list(mock_page, "directives")
+    expect(mock_page.locator("#memory-browse-section .profile-head-note")).to_have_text("1 个话题 · 2 条记忆")
+    expect(results.locator(".profile-rules-heading")).to_have_text(["不再提起的话题", "暂不提起的记忆"])
+    expect(results.locator(".profile-row-when")).to_have_text(["11月8日已牢记暂不提起", "11月8日已自动退役"])
+    muted = _expand_profile_row(mock_page, "论文被拒过一次")
+    assert names(muted)[1:] == ["修改", "取消牢记", "恢复提及", "为什么这么记？", "遗忘"]
+    gone = _expand_profile_row(mock_page, "以前养过一只仓鼠")
+    expect(gone.locator(".profile-note")).to_have_text("该条印象已由自动整理退役，不会再被提起。")
+    assert names(gone)[1:] == ["为什么这么记？", "遗忘"]
+
+    # Read-only rows (archived, the character's own card) are not buttons and carry nothing to press.
+    results = _open_profile_list(mock_page, "about_you")
+    search = mock_page.locator("#memory-search-input")
+    search.fill("午夜场")
+    search.press("Enter")
+    expect(results.locator(".profile-item")).to_have_count(2)
+    expect(results.locator(".profile-row-when")).to_have_text(["已归档", "角色初始设定"])
+    expect(results.get_by_role("button")).to_have_count(0)
+    results.locator(".profile-row").first.click()
+    expect(results.locator(".profile-item.is-current")).to_have_count(0)
+    assert _lit_buttons(mock_page) == []
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_health_card_folds_and_remembers(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The health card folds to one row and the device remembers it; a narrow window starts with it folded into a ring."""
+    overview = _profile_overview(corrections=1, reflections=0, duplicates=0)
+    calls: list[tuple[str, dict]] = []
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, calls)
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+
+    card = mock_page.locator("#memory-health-card")
+    fold = card.locator(".profile-health-fold")
+    chip = mock_page.locator(f"{PROFILE} .profile-health-chip")
+    stored = "window.localStorage.getItem('neko_memory_health_card_folded')"
+
+    # The first time it is open; nothing is stored until it is folded by hand.
+    expect(card).to_have_class(re.compile(r"\bis-open\b"), timeout=10_000)
+    expect(chip).to_be_hidden()
+    expect(fold).to_have_attribute("aria-expanded", "true")
+    expect(fold).to_have_attribute("aria-label", "收起")
+    assert mock_page.evaluate(stored) is None
+    open_box = fold.bounding_box()
+    fold.click()
+    expect(card).to_have_class(re.compile(r"\bis-folded\b"))
+    expect(fold).to_have_attribute("aria-expanded", "false")
+    expect(fold).to_have_attribute("aria-label", "展开")
+    expect(fold).to_be_focused()
+    # Folded it is one row: the small ring with the score, the name, the status. The button has not moved.
+    expect(card.locator("#memory-health-body")).to_have_count(0)
+    expect(card.locator(".profile-ring-num")).to_have_text("88")
+    expect(card.locator(".profile-health-label")).to_have_text("健康诊断")
+    expect(card.locator(".profile-health-status")).to_have_text("整体很棒，稍作梳理更贴合你")
+    assert card.bounding_box()["height"] < 80
+    assert fold.bounding_box() == pytest.approx(open_box, abs=0.5)
+    assert mock_page.evaluate(stored) == "true"
+
+    # It stays folded on the list, after a reload, and when the score changes.
+    _open_profile_list(mock_page, "about_you")
+    expect(card).to_have_class(re.compile(r"\bis-folded\b"))
+    mock_page.reload()
+    expect(card).to_have_class(re.compile(r"\bis-folded\b"), timeout=10_000)
+    overview["health"]["overall_score"] = 61
+    overview["health"]["overall_status"] = "bad"
+    _ask_actions(mock_page).get_by_role("button", name="按新的更新").click()
+    expect(card.locator(".profile-ring-num")).to_have_text("61")
+    expect(card).to_have_class(re.compile(r"\bis-folded\b"))
+    expect(card.locator(".profile-health-status")).to_have_text("基础稳固，几处细节待整理")
+    # A low score is not painted red.
+    low = card.locator(".profile-ring-arc").evaluate("node => getComputedStyle(node).stroke")
+    assert low == "rgb(64, 197, 241)"
+    fold.click()
+    expect(card).to_have_class(re.compile(r"\bis-open\b"))
+    assert mock_page.evaluate(stored) == "false"
+    assert set(card.locator(".profile-dim-mark.is-find").evaluate_all(
+        "nodes => nodes.map(node => getComputedStyle(node).backgroundColor)"
+    )) == {"rgb(143, 86, 6)"}
+
+    # Narrower than 1080 it starts folded whatever was stored: a ring with the score at the end of the contents row.
+    mock_page.set_viewport_size({"width": 1000, "height": 720})
+    expect(chip).to_be_visible()
+    expect(chip).to_have_attribute("aria-expanded", "false")
+    expect(chip.locator(".profile-ring-num")).to_have_text("61")
+    expect(card).to_be_hidden()
+    toc_box = mock_page.locator(f"{PROFILE} .profile-toc").bounding_box()
+    chip_box = chip.bounding_box()
+    assert chip_box["x"] > toc_box["x"] + toc_box["width"] - 1
+    assert abs((chip_box["y"] + chip_box["height"] / 2) - (toc_box["y"] + toc_box["height"] / 2)) <= 2
+    # The contents lie in one row.
+    tops = {round(box["y"]) for box in mock_page.locator(f"{PROFILE} .profile-toc-item").evaluate_all(
+        "nodes => nodes.map(node => node.getBoundingClientRect().toJSON())"
+    )}
+    assert len(tops) == 1
+    # Opened from the ring the card drops under it, over the stage; that is not stored.
+    chip.click()
+    expect(chip).to_have_attribute("aria-expanded", "true")
+    expect(card).to_be_visible()
+    expect(card).to_have_class(re.compile(r"\bis-open\b"))
+    card_box = card.bounding_box()
+    assert card_box["y"] >= chip_box["y"] + chip_box["height"]
+    assert card_box["x"] + card_box["width"] <= 1000
+    assert mock_page.evaluate(stored) == "false"
+    mock_page.keyboard.press("Escape")
+    expect(card).to_be_hidden()
+    expect(chip).to_be_focused()
+    chip.click()
+    mock_page.locator("#memory-attention-title").click()
+    expect(card).to_be_hidden()
+    # Wide again: back to what this device remembers.
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
+    expect(chip).to_be_hidden()
+    expect(card).to_have_class(re.compile(r"\bis-open\b"))
+
+    # No diagnostics in the data: no card, the contents and the stage as usual.
+    del overview["health"]
+    mock_page.reload()
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear", timeout=10_000)
+    expect(mock_page.locator(f"{PROFILE} .profile-toc-item")).to_have_count(5)
+    expect(card).to_have_count(0)
+    expect(chip).to_have_count(0)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("state", ["no-character", "loading", "error"])
+def test_memory_browser_profile_whole_tab_states(
+    mock_page: Page, running_server: str, seed_memory_file, state: str,
+):
+    """No character, still loading and failed-with-retry each fill the tab with one quiet note."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    waiting: list = []
+    gate = {"open": False}
+
+    def overview_route(route):
+        if gate["open"]:
+            route.fallback()
+        elif state == "loading":
+            waiting.append(route)
+        elif state == "error":
+            route.fulfill(status=500, json={"success": False, "error": "记忆文件暂时读不出来"})
+        else:
+            route.fallback()
+
+    mock_page.route("**/api/memory/overview/**", overview_route)
+    if state == "no-character":
+        mock_page.route("**/api/memory/recent_files", lambda route: route.fulfill(json={"files": []}))
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+
+    note = mock_page.locator(f"{PROFILE} > .memory-stage-note")
+    expect(note).to_be_visible(timeout=10_000)
+    expect(mock_page.locator(f"{PROFILE} .profile-shell")).to_have_count(0)
+    if state == "no-character":
+        expect(note).to_have_text("请先在左侧选择一位角色")
+    elif state == "loading":
+        expect(note).to_have_text("加载中...")
+        expect(note.locator(".memory-stage-note-stars .nk-star")).to_have_count(3)
+        gate["open"] = True
+        for route in waiting:
+            route.fallback()
+        expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "ask", timeout=10_000)
+    else:
+        expect(note).to_contain_text("记忆文件暂时读不出来")
+        gate["open"] = True
+        note.get_by_role("button", name="重试").click()
+        expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "ask", timeout=10_000)
 
 
 @pytest.mark.frontend
 def test_memory_browser_search_survives_an_edit_and_drops_stale_results(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """Editing a found memory runs the same search again, and the cards from before the edit go away."""
+    """Editing a found memory runs the same search again, and the rows from before the edit go away."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     old_record = {"kind": "persona", "id": "prom_1", "entity": "master", "text": "写入前的搜索结果"}
     queries: list[str] = []
@@ -8058,19 +8870,19 @@ def test_memory_browser_search_survives_an_edit_and_drops_stale_results(
     mock_page.route("**/api/memory/search/**", search)
     mock_page.route("**/api/memory/persona/edit", lambda route: route.fulfill(json={"success": True}))
     mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    results = _open_profile_list(mock_page, "about_you")
     section = mock_page.locator("#memory-browse-section")
-    results = section.locator("#memory-browse-results")
     search_input = section.get_by_role("searchbox")
     search_input.fill("燕麦拿铁")
     search_input.press("Enter")
-    card = results.locator(".memory-entry-card")
-    expect(card).to_contain_text(old_record["text"])
-    card.get_by_role("button", name="修改", exact=True).click()
-    card.locator("textarea").fill("写入后的内容")
-    card.get_by_role("button", name="保存", exact=True).click()
+    row = _expand_profile_row(mock_page, old_record["text"])
+    row.get_by_role("button", name="修改", exact=True).click()
+    row.locator("textarea").fill("写入后的内容")
+    row.get_by_role("button", name="保存", exact=True).click()
 
     expect(results).to_contain_text("搜索暂不可用")
-    expect(results.locator(".memory-entry-card")).to_have_count(0)
+    expect(results.locator(".profile-item")).to_have_count(0)
+    expect(section.locator(".profile-head-title")).to_have_text("搜索结果 (–)")
     expect(search_input).to_have_value("燕麦拿铁")
     assert queries == ["燕麦拿铁"] * 2
 
@@ -8092,11 +8904,15 @@ def test_memory_browser_slow_search_cannot_overwrite_a_newer_one(
 
     mock_page.route("**/api/memory/search/**", search)
     mock_page.goto(f"{running_server}/memory_browser?tab=profile", wait_until="networkidle")
-    results = mock_page.locator("#memory-browse-results")
+    results = _open_profile_list(mock_page, "about_you")
     search_input = mock_page.locator("#memory-search-input")
     search_input.fill("旧词")
     with mock_page.expect_request("**/api/memory/search/**"):
         search_input.press("Enter")
+    # While it is on its way the results say so, and the search can be cleared.
+    expect(results.locator(".memory-stage-note.is-loading")).to_have_text("加载中...")
+    expect(mock_page.locator("#memory-browse-section .profile-head-title")).to_have_text("搜索结果 (…)")
+    expect(mock_page.locator("#memory-search-clear")).to_be_visible()
     search_input.fill("新词")
     search_input.press("Enter")
     expect(results).to_contain_text("新词的结果")
@@ -8107,6 +8923,10 @@ def test_memory_browser_slow_search_cannot_overwrite_a_newer_one(
     mock_page.wait_for_load_state("networkidle")
     expect(results).to_contain_text("新词的结果")
     expect(results).not_to_contain_text("旧词的结果")
+    # Deleting the query by hand leaves the search; so does picking a category.
+    search_input.fill("")
+    expect(results).to_contain_text("最近改喝燕麦拿铁")
+    expect(mock_page.locator("#memory-search-clear")).to_have_count(0)
 
 
 @pytest.mark.frontend
@@ -8211,75 +9031,101 @@ def test_memory_browser_profile_tab_manual_corrections_and_directives(
     seed_memory_file,
 ):
     """Manual contradiction resolution, reflection confirmation, duplicate merge, and directives dispatch writes."""
-    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    overview = _build_default_memory_overview()
     recorded_calls: list[tuple[str, dict]] = []
-
-    for endpoint in (
-        "correction/resolve",
-        "reflection/review",
-        "duplicate/merge",
-        "persona/flags",
-        "persona/restore_version",
-        "directive/add",
-        "directive/remove",
-    ):
-        def _make_handler(ep: str):
-            def _handler(route):
-                recorded_calls.append((ep, _request_json(route) or {}))
-                route.fulfill(status=200, content_type="application/json", json={"success": True})
-            return _handler
-
-        mock_page.route(f"**/api/memory/{endpoint}", _make_handler(endpoint))
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    _install_profile_writes(mock_page, overview, recorded_calls)
 
     mock_page.goto(f"{running_server}/memory_browser?tab=profile")
-    expect(mock_page.locator(".memory-attention-box")).to_be_visible(timeout=10_000)
+    acts = _ask_actions(mock_page)
+    progress = _ask_progress(mock_page)
+    toast = mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")
+    expect(progress).to_have_text("第 1 件，共 3 件", timeout=10_000)
 
-    # 1. Resolve contradiction
-    mock_page.get_by_role("button", name="按新的更新").click()
-    mock_page.wait_for_timeout(150)
-    assert any(ep == "correction/resolve" and body.get("action") == "keep_new" for ep, body in recorded_calls)
+    # 1. Resolve contradiction: the three answers it always had, "take the new one" being the lit one
+    expect(acts.get_by_role("button")).to_have_text(["按新的更新", "保留原来的", "按编辑框合并"])
+    assert _lit_buttons(mock_page) == ["按新的更新"]
+    acts.get_by_role("button", name="按新的更新").click()
+    expect(progress).to_have_text("第 2 件，共 3 件")
+    expect(toast).to_have_text("已更新记忆")
+    assert recorded_calls == [("correction/resolve", {
+        "character_name": "测试猫娘",
+        "correction_index": 0,
+        "correction_id": None,
+        "expected_old_text": "平时完全不吃辣",
+        "expected_new_text": "最近开始尝试微辣川菜",
+        "expected_entity": "master",
+        "expected_scope": "",
+        "expected_queued_at": "2026-11-20T19:30:00",
+        "action": "keep_new",
+        "merged_text": "最近开始尝试微辣川菜",
+    })]
 
     # 2. Confirm pending reflection
-    mock_page.get_by_role("button", name="确实如此").click()
-    mock_page.wait_for_timeout(150)
-    assert any(ep == "reflection/review" and body.get("decision") == "confirm" for ep, body in recorded_calls)
+    assert _lit_buttons(mock_page) == ["确实如此"]
+    acts.get_by_role("button", name="确实如此").click()
+    expect(progress).to_have_text("第 3 件，共 3 件")
+    expect(toast).to_have_text("已确认这条印象")
+    assert recorded_calls[-1] == ("reflection/review", {
+        "character_name": "测试猫娘", "reflection_id": "ref_pending_1", "decision": "confirm",
+    })
 
     # 3. Merge near-duplicate pair
-    mock_page.get_by_role("button", name="合并为一条").click()
-    mock_page.wait_for_timeout(150)
-    assert any(ep == "duplicate/merge" and body.get("keep_id") == "prom_1" for ep, body in recorded_calls)
+    assert _lit_buttons(mock_page) == ["合并为一条"]
+    acts.get_by_role("button", name="合并为一条").click()
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "clear")
+    expect(toast).to_have_text("已合并相似记忆")
+    assert recorded_calls[-1] == ("duplicate/merge", {
+        "character_name": "测试猫娘",
+        "kind": "persona",
+        "entity": "master",
+        "keep_id": "prom_1",
+        "drop_id": "prom_2",
+        "merged_text": "现在早上更喜欢燕麦拿铁",
+    })
 
-    # 4. Toggle pin flag on a persona card, from its menu
-    card = mock_page.locator("#memory-browse-results .memory-entry-card").first
-    unpin = card.get_by_role("button", name="取消牢记")
-    expect(unpin).to_have_count(0)
-    card.get_by_role("button", name="更多操作").click()
+    # 4. Toggle pin flag on a persona row: the action sits on the opened row, not behind a menu
+    _open_profile_list(mock_page, "about_you")
+    row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
     with mock_page.expect_response("**/api/memory/persona/flags"):
-        unpin.click()
-    assert any(ep == "persona/flags" and body.get("user_pinned") is False for ep, body in recorded_calls)
+        row.get_by_role("button", name="取消牢记").click()
+    expect(toast).to_have_text("已取消牢记")
+    assert recorded_calls[-1] == ("persona/flags", {
+        "character_name": "测试猫娘", "entity": "master", "entry_id": "prom_1", "user_pinned": False,
+    })
 
     # 5. Switch to Off-Limits Directives and add + remove one topic
-    mock_page.locator(".memory-filter-chip", has_text="禁提边界").click()
-    directive_input = mock_page.locator(".memory-directive-form input.memory-search-input")
+    results = _open_profile_list(mock_page, "directives")
+    directive_input = results.locator(".profile-rules-add input")
     expect(directive_input).to_be_visible()
+    expect(directive_input).to_have_attribute("maxlength", "40")
+    sent = len(recorded_calls)
+    # Too short: it says so and sends nothing
+    directive_input.fill("相")
+    results.get_by_role("button", name="添加边界").click()
+    expect(toast).to_have_text("请输入 2 到 40 个字的话题")
+    expect(toast).to_have_class(re.compile(r"\bis-error\b"))
+    assert len(recorded_calls) == sent
     directive_input.fill("相亲话题")
-    mock_page.get_by_role("button", name="添加边界").click()
-    mock_page.wait_for_timeout(150)
-    assert any(ep == "directive/add" and body.get("term") == "相亲话题" for ep, body in recorded_calls)
+    directive_input.press("Enter")
+    expect(toast).to_have_text("已添加禁提边界")
+    expect(directive_input).to_have_value("")
+    assert recorded_calls[-1][0] == "directive/add" and recorded_calls[-1][1].get("term") == "相亲话题"
 
-    mock_page.locator(".memory-directive-chip", has_text="加班").get_by_role("button", name="解除").click()
-    mock_page.wait_for_timeout(150)
-    assert any(ep == "directive/remove" and body.get("term") == "加班" for ep, body in recorded_calls)
+    results.locator(".profile-topics > li", has_text="加班").get_by_role("button", name="解除").click()
+    expect(toast).to_have_text("已解除禁提边界")
+    assert recorded_calls[-1] == ("directive/remove", {"character_name": "测试猫娘", "term": "加班"})
 
 
 @pytest.mark.frontend
-def test_memory_browser_advanced_diagnostics_setting_auto_expands_health_panel(
+def test_memory_browser_advanced_diagnostics_setting_leaves_the_health_card_as_it_was(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
-    """Enabling Advanced Memory Diagnostics in Settings persists and auto-expands the health panel."""
+    """Advanced Memory Diagnostics persists and adds codes and the toolbox to the full report; the card's folding is the user's."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.set_viewport_size({"width": 1440, "height": 900})
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator("#memory-panel-imprint .imprint-spread")).to_be_visible(timeout=10_000)
 
@@ -8292,8 +9138,27 @@ def test_memory_browser_advanced_diagnostics_setting_auto_expands_health_panel(
 
     mock_page.keyboard.press("Escape")
     mock_page.locator("#memory-tab-profile").click()
-    expect(mock_page.locator(".memory-health-summary-bar")).to_have_attribute("aria-expanded", "true")
-    expect(mock_page.locator(".memory-health-card")).to_have_count(6)
+    card = mock_page.locator("#memory-health-card")
+    # Never folded by hand: it is open, as it is by default. The card itself reads the same as without the setting.
+    expect(card).to_have_class(re.compile(r"\bis-open\b"))
+    expect(card.locator(".profile-dim")).to_have_count(6)
+    expect(card.locator(".profile-dim-find")).to_have_text(["1 处记忆冲突等你确认"])
+    # The full report carries the finding codes and the developer tools.
+    card.get_by_role("button", name="完整诊断").click()
+    report = mock_page.locator(f"{PROFILE} .profile-health")
+    expect(report.locator(".profile-health-dim")).to_have_count(6)
+    expect(report.locator(".profile-find").first).to_have_text("[N1] 1 处记忆冲突等你确认")
+    expect(mock_page.locator("#memory-dev-tools-box")).to_be_visible()
+    report.get_by_role("button", name="帮 TA 确认一下").click()
+
+    # Folded by hand it stays folded: the setting does not open it again.
+    card.locator(".profile-health-fold").click()
+    expect(card).to_have_class(re.compile(r"\bis-folded\b"))
+    mock_page.reload()
+    expect(mock_page.locator("#memory-panel-imprint .imprint-spread")).to_be_visible(timeout=10_000)
+    mock_page.locator("#memory-tab-profile").click()
+    expect(card).to_have_class(re.compile(r"\bis-folded\b"))
+    assert mock_page.evaluate("window.localStorage.getItem('neko_memory_advanced_diagnostics')") == "true"
 
 
 @pytest.mark.frontend
@@ -9048,7 +9913,7 @@ def test_memory_browser_star_map_reports_the_selected_star(
 def test_memory_browser_star_map_correct_lands_on_the_results(
     mock_page: Page, running_server: str, seed_memory_file,
 ):
-    """"Correct" on a star opens the search results in view, however long the review list above them is."""
+    """"Correct" on a star lands on the list with the search results in view, however many things wait for confirmation."""
     overview = _build_default_memory_overview()
     overview["memories"]["pending_corrections"] = [
         dict(overview["memories"]["pending_corrections"][0], index=i) for i in range(6)
@@ -9063,9 +9928,14 @@ def test_memory_browser_star_map_correct_lands_on_the_results(
     mock_page.locator("#memory-cluster-page").get_by_role("button", name="去校准").click()
 
     expect(mock_page.locator("#memory-tab-profile")).to_have_attribute("aria-selected", "true")
+    # Not the first item of the contents this time: the list, with the query filled in and holding focus.
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "list:search")
+    expect(mock_page.locator(f"{PROFILE} .profile-toc-item[aria-current='true']")).to_have_count(0)
     section = mock_page.locator("#memory-browse-section")
     expect(section.get_by_role("searchbox")).to_have_value("最近改喝燕麦拿铁")
-    expect(section.locator(".memory-entry-card")).to_be_in_viewport()
+    expect(section.get_by_role("searchbox")).to_be_focused()
+    expect(section.locator(".profile-head-title")).to_have_text("搜索结果 (1)")
+    expect(section.locator(".profile-item")).to_be_in_viewport()
     panel_top = mock_page.locator("#memory-panel-profile").bounding_box()["y"]
     assert section.bounding_box()["y"] == pytest.approx(panel_top, abs=12)
 
@@ -9076,7 +9946,7 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     running_server: str,
     seed_memory_file,
 ):
-    """Profile cards open the 3-step lineage drawer (with root-fact forget) and trigger cascade related checks after edits."""
+    """List rows open the 3-step lineage drawer (root-fact forget asks first) and trigger cascade related checks after edits."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     archived_facts: list[dict] = []
 
@@ -9125,34 +9995,57 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     )
 
     mock_page.goto(f"{running_server}/memory_browser?tab=profile")
-    expect(mock_page.locator(".memory-entry-card").first).to_be_visible(timeout=10_000)
+    expect(_profile_stage(mock_page)).to_have_attribute("data-stage", "ask", timeout=10_000)
+    _open_profile_list(mock_page, "about_you")
+    first_row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
 
-    # 1. Open 3-step lineage drawer & forget root fact
-    mock_page.locator(".memory-entry-card").first.get_by_role("button", name="为什么这么记？").click()
+    # 1. Open 3-step lineage drawer & forget root fact: it asks in place, and only the confirmation sends it
+    first_row.get_by_role("button", name="为什么这么记？").click()
     drawer = mock_page.locator("#memory-lineage-drawer")
     expect(drawer).to_be_visible(timeout=5_000)
     expect(drawer).to_contain_text("① 当时的那几句聊天")
     expect(drawer).to_contain_text("② 记下的那件事")
     expect(drawer).to_contain_text("③ 最终形成的印象")
-    drawer.get_by_role("button", name="忘掉这条源头记忆").click()
+    forget_root = drawer.get_by_role("button", name="忘掉这条源头记忆")
+    forget_root.click()
+    confirm = drawer.locator(".lineage-forget")
+    expect(confirm.locator(".profile-warn")).to_have_text("遗忘后，测试猫娘 不会再记得这件事")
+    expect(confirm.get_by_role("button")).to_have_text(["取消", "确认遗忘"])
+    expect(confirm.get_by_role("button", name="取消", exact=True)).to_be_focused()
     mock_page.wait_for_timeout(150)
-    assert any(item.get("fact_id") == "fact_root_1" for item in archived_facts)
+    assert archived_facts == []
+    # Escape takes the question back and leaves the drawer open, with focus on the button again
+    mock_page.keyboard.press("Escape")
+    expect(drawer).to_be_visible()
+    expect(forget_root).to_be_focused()
+    forget_root.click()
+    confirm.get_by_role("button", name="取消", exact=True).click()
+    expect(forget_root).to_be_focused()
+    assert archived_facts == []
+    forget_root.click()
+    confirm.get_by_role("button", name="确认遗忘").click()
+    expect(mock_page.locator("#memory-profile-toast-slot .memory-profile-toast")).to_have_text(
+        "已忘掉源头事件，避免再次总结出相同误解"
+    )
+    assert archived_facts == [{"character_name": "测试猫娘", "fact_id": "fact_root_1"}]
 
     mock_page.keyboard.press("Shift+Tab")
     assert drawer.evaluate("node => node.contains(document.activeElement)")
     mock_page.keyboard.press("Escape")
     expect(drawer).to_be_hidden()
-    # The card that opened it was redrawn meanwhile, so focus falls back to the tab
+    # The row that opened it was redrawn meanwhile, so focus falls back to the tab
     expect(mock_page.locator("#memory-tab-profile")).to_be_focused()
 
-    # 2. Edit a persona card and verify cascade related-memories review banner appears
-    first_card = mock_page.locator(".memory-entry-card").first
-    first_card.get_by_role("button", name="修改").click()
-    first_card.locator("textarea.memory-inline-textarea").fill("现在只喝温热乌龙茶")
-    first_card.get_by_role("button", name="保存").click()
+    # 2. Edit a persona row and verify the related memories are listed right under it
+    first_row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
+    first_row.get_by_role("button", name="修改").click()
+    first_row.locator("textarea").fill("现在只喝温热乌龙茶")
+    first_row.get_by_role("button", name="保存").click()
     banner = mock_page.locator("#memory-related-check-banner")
     expect(banner).to_be_visible(timeout=5_000)
     expect(banner).to_contain_text("之前常喝冰美式提神")
+    expect(first_row.locator("#memory-related-check-banner")).to_have_count(1)
+    expect(banner.get_by_role("button")).to_have_text(["为什么这么记？", "遗忘", "知道了"])
 
 
 @pytest.mark.frontend
@@ -9205,8 +10098,10 @@ def test_memory_browser_phase3_vault_snapshots_and_keepsake_export(
     mock_page.wait_for_timeout(150)
     assert "keepsake" in export_modes
 
-    # Switch to Profile tab: Developer tools must stay hidden when toggle is OFF
+    # Switch to Profile tab: Developer tools must stay hidden when toggle is OFF, also on the full report
     mock_page.locator("#memory-tab-profile").click()
+    mock_page.locator("#memory-health-card").get_by_role("button", name="完整诊断").click()
+    expect(mock_page.locator("#memory-panel-profile .profile-health .profile-funnel")).to_be_visible()
     expect(mock_page.locator("#memory-dev-tools-box")).to_have_count(0)
 
     # Open Memory Vault, create a snapshot, and restore an existing one via 2-step inline confirm
@@ -9368,20 +10263,39 @@ def test_memory_browser_phase3_developer_mode_unlocks_dag_and_deep_conflicts(
     mock_page.locator("label.auto-review-toggle-btn[for='advanced-diagnostics-toggle-checkbox']").click()
     mock_page.keyboard.press("Escape")
 
+    # The developer tools sit at the end of the full report, which opens from the health card
     mock_page.locator("#memory-tab-profile").click()
-    dev_box = mock_page.locator("#memory-dev-tools-box")
+    expect(mock_page.locator("#memory-dev-tools-box")).to_have_count(0)
+    mock_page.locator("#memory-health-card").get_by_role("button", name="完整诊断").click()
+    dev_box = mock_page.locator("#memory-panel-profile .profile-health #memory-dev-tools-box")
     expect(dev_box).to_be_visible(timeout=10_000)
+    expect(dev_box.get_by_role("button")).to_have_text(
+        ["导出脱敏诊断包 (ZIP)", "深度矛盾核查 (LLM)", "展开 5 泳道因果图 (DAG)"]
+    )
     assert conflict_calls == 0
 
     # Trigger manual deep conflict check
     mock_page.locator("#memory-deep-conflict-btn").click()
-    expect(mock_page.locator("#memory-deep-conflict-results")).to_contain_text("咖啡偏好冲突", timeout=5_000)
+    results = mock_page.locator("#memory-deep-conflict-results")
+    expect(results).to_contain_text("咖啡偏好冲突", timeout=5_000)
+    expect(results.locator(".profile-deep-summary")).to_have_text("核查 1 组：潜在矛盾 1 · 高度重复 0 · 互补 0 · 无关 0")
+    expect(results.locator(".profile-deep-item")).to_have_count(1)
+    expect(results.locator(".profile-deep-meta")).to_have_text("潜在矛盾89%")
+    expect(results.locator(".profile-ask-text")).to_have_text(["早上习惯喝冰美式", "最近改喝燕麦拿铁"])
     assert conflict_calls == 1
 
     # Expand 5-lane SVG DAG and click a node to highlight its chain
     mock_page.locator("#memory-dag-toggle-btn").click()
     expect(mock_page.locator("#memory-dag-host svg.memory-dag-svg")).to_be_visible(timeout=5_000)
+    expect(mock_page.locator("#memory-dag-toggle-btn")).to_have_text("收起 5 泳道因果图")
     expect(mock_page.locator("#memory-dag-host .memory-dag-node")).to_have_count(4)
+    # The graph is wider than the column: it scrolls sideways in its own box, the page does not.
+    sizes = mock_page.evaluate(
+        """() => { const box = document.querySelector('#memory-dag-host .memory-dag-scroll');
+            const page = document.scrollingElement;
+            return [box.scrollWidth > box.clientWidth, page.scrollWidth - page.clientWidth]; }"""
+    )
+    assert sizes == [True, 0]
     mock_page.locator("#memory-dag-host .memory-dag-node[data-dag-node-id='persona:p1']").click()
     expect(mock_page.locator("#memory-dag-host .memory-dag-inspector")).to_contain_text("最近改喝燕麦拿铁")
 
