@@ -517,6 +517,39 @@ def test_vrm_catalog_hold_pose_remains_stoppable():
     assert "['loop', 'hold'].includes(" in playback
 
 
+def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
+    source = Path("static/js/model_manager/page-controller.js").read_text(encoding="utf-8")
+    load = source.split("async function loadModel(modelName, modelInfo, steam_id, options = {}) {", 1)[1]
+    load = load.split("// A Steam card can preview a different file from its catalog row.", 1)[0]
+    assert "const loadGeneration = ++live2dModelLoadGeneration;" in load
+    assert "loadGeneration === live2dModelLoadGeneration" in load
+
+    play = source.split("playExpressionBtn.addEventListener('click', async () => {", 1)[1]
+    play = play.split("let savingInProgress = false;", 1)[0]
+    assert "decodeURIComponent(expressionName)" in play
+    assert "expressionSelect.value.startsWith('../')" in play
+
+    for marker, end in (
+        ("正在上传动作文件...", "motionFileUpload.value = '';"),
+        ("正在上传表情文件...", "expressionFileUpload.value = '';"),
+    ):
+        block = source.split(marker, 1)[1].split(end, 1)[0]
+        assert "const loadGeneration = live2dModelLoadGeneration;" in block
+        assert "const filesUrl = live2DLoadedModelFilesUrl();" in block
+        assert "if (loadGeneration !== live2dModelLoadGeneration) return;" in block
+        assert "if (loadGeneration === live2dModelLoadGeneration) setControlsDisabled(false);" in block
+
+    persistent = source.split("async function loadPersistentExpressions() {", 1)[1]
+    persistent = persistent.split("// 添加常驻表情", 1)[0]
+    assert "const loadGeneration = live2dModelLoadGeneration;" in persistent
+    assert "if (loadGeneration !== live2dModelLoadGeneration) return;" in persistent
+    assert "if (loadGeneration !== live2dModelLoadGeneration) return;" in persistent.split("deleteBtn.addEventListener", 1)[1]
+
+    select = source.split("async function updatePersistentExpressionSelect() {", 1)[1]
+    select = select.split("// Keep each edit's read and write", 1)[0]
+    assert "Live2DManager.workshopExpressionFile(file)" in select
+
+
 def test_static_asset_version_tracks_vrm_motion_player():
     source = Path("main_routers/pages_router.py").read_text(encoding="utf-8")
     assert '_PROJECT_ROOT / "static/vrm/motion/player.js"' in source

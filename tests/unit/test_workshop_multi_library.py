@@ -724,6 +724,50 @@ def test_loaded_entry_lists_only_its_declared_shared_files(libraries, query):
         assert files["motion_files"] == ["../Shared/wave.motion3.json"]
 
 
+def test_shared_listing_keeps_legacy_string_uppercase_and_one_resource(libraries):
+    item = libraries.a / "200"
+    _write_model(item / "Models", "live2d", "A")
+    shared = item / "Shared"
+    shared.mkdir()
+    (shared / "smile.exp3.json").write_text("{}")
+    (shared / "Smile.EXP3.JSON").write_text("{}")
+    (shared / "smile wide.exp3.json").write_text("{}")
+    config = {
+        "FileReferences": {
+            "Expressions": [
+                {"File": "../Shared/smile%20wide.exp3.json"},
+                {"File": "../Shared/smile wide.exp3.json"},
+            ],
+        },
+        "EmotionMapping": {
+            "expressions": {
+                "happy": "../Shared/smile.exp3.json",
+                "legacy": ["../Shared/Smile.EXP3.JSON"],
+            },
+        },
+    }
+    (item / "Models/A.model3.json").write_text(json.dumps(config))
+    with _client(libraries, []) as client:
+        files = client.get("/api/live2d/model_files_by_id/200", params={"entry": "Models/A.model3.json"}).json()
+        listed = files["expression_files"]
+        assert "../Shared/smile.exp3.json" in listed
+        assert "../Shared/Smile.EXP3.JSON" in listed
+        assert [name for name in listed if "wide" in name.lower()] == [
+            "../Shared/smile%20wide.exp3.json",
+        ]
+        mapping = client.get(
+            "/api/live2d/emotion_mapping/200", params={"entry": "Models/A.model3.json"}
+        ).json()["config"]
+        assert mapping["expressions"]["happy"] == ["../Shared/smile.exp3.json"]
+        assert mapping["expressions"]["legacy"] == ["../Shared/Smile.EXP3.JSON"]
+        saved = client.post(
+            "/api/live2d/emotion_mapping/200",
+            params={"entry": "Models/A.model3.json"},
+            json={"motions": {}, "expressions": mapping["expressions"]},
+        )
+        assert saved.status_code == 200 and saved.json()["success"]
+
+
 def test_main_reads_persistent_expressions_from_the_loaded_library(libraries):
     _write_model(libraries.a / "200" / "Default", "live2d", "Default")
     item = libraries.b / "200"

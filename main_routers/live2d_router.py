@@ -1644,13 +1644,15 @@ def _include_shared_workshop_files(item_dir, entry, motion_files, expression_fil
         if isinstance(emotions, dict):
             groups.extend(emotions.values())
         checked = set()
-        shared = set()
+        shared = {}
         for group in groups:
+            if isinstance(group, str):
+                group = [group]
             if not isinstance(group, list):
                 continue
             for record in group:
                 ref = record.get('File') if isinstance(record, dict) else record
-                if not isinstance(ref, str) or not ref.endswith(suffix):
+                if not isinstance(ref, str) or not ref.lower().endswith(suffix):
                     continue
                 relative = workshop_relative_ref(ref)
                 if not relative.startswith('../') or ref in checked:
@@ -1658,9 +1660,10 @@ def _include_shared_workshop_files(item_dir, entry, motion_files, expression_fil
                 checked.add(ref)
                 if len(checked) > _MODEL_SCAN_MAX_ENTRIES:
                     raise _ModelScanLimitExceeded("too many shared resource references")
-                if workshop_ref_is_file(ref, config_dir, item_dir):
-                    shared.add(relative)
-        listing.extend(sorted(shared))
+                key = workshop_resource_key(ref)
+                if key and workshop_ref_is_file(ref, config_dir, item_dir) and key not in shared:
+                    shared[key] = relative
+        listing.extend(sorted(shared.values()))
 
 
 @router.get('/model_files_by_id/{model_id}')

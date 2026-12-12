@@ -857,6 +857,8 @@ def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, 
     shared_file = item / 'Shared' / 'happy face.exp3.json'
     shared_file.parent.mkdir(parents=True)
     shared_file.write_text(json.dumps(expression))
+    for name in ('smile wide', 'smile%20wide'):
+        shutil.copyfile(model_dir / 'expressions/exp_01.exp3.json', model_dir / 'expressions' / (name + '.exp3.json'))
     config['FileReferences']['Expressions'] = [
         {'Name': 'shared_happy', 'File': shared_encoded},
     ]
@@ -880,6 +882,18 @@ def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, 
             skip = page.locator('#neko-page-tutorial-skip-btn')
             if skip.is_visible():
                 skip.click()
+            encoded_local = 'expressions/smile%2520wide.exp3.json'
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/api/live2d/emotion_mapping/' in r.url) as added:
+                page.locator('#persistent-expression-select').select_option(encoded_local, force=True)
+            assert added.value.ok and added.value.json()['success'], added.value.text()
+            assert encoded_local in json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
+            page.locator('#expression-select').select_option(shared_encoded, force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.getExpressionIndex('happy face');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
             page.evaluate('touchPage_open()')
             select = page.locator('.touch-config-overlay [data-hit-area-id="default"][data-type="expression"]')
             assert select.locator('input[value="happy%20face"]').count() == 0

@@ -111,7 +111,7 @@ def valid_emotion_ref(ref: str, section: str, config_dir: str, model_root_real: 
         return False
     if workshop and workshop_relative_ref(ref).startswith('../'):
         suffix = '.motion3.json' if section == 'motions' else '.exp3.json'
-        return ref.endswith(suffix) and workshop_ref_is_file(ref, config_dir, model_root_real)
+        return ref.lower().endswith(suffix) and workshop_ref_is_file(ref, config_dir, model_root_real)
     return not is_unsafe_model_ref(ref, config_dir, model_root_real)
 
 

@@ -676,11 +676,12 @@
                 if (data.success) {
                     availableMotions = data.motion_files || [];
                     availableExpressions = data.expression_files || [];
-                    populateSelects();
                     const workshopMapping = workshopEntryUrl(data.model_config_url, 'emotion_mapping');
+                    const workshopModelUrl = workshopMapping && new URL(data.model_config_url, document.baseURI);
+                    populateSelects(workshopModelUrl);
                     return {
                         mappingUrl: workshopMapping || `/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`,
-                        workshopModelUrl: workshopMapping && new URL(data.model_config_url, document.baseURI),
+                        workshopModelUrl,
                     };
                 } else {
                     const detail = data.error;
@@ -767,8 +768,24 @@
         }
 
         // 填充下拉菜单
-        function populateSelects() {
+        function populateSelects(workshopModelUrl) {
+            const seen = { motion: new Set(), expression: new Set() };
+            const resourceKey = file => {
+                if (!workshopModelUrl) return file;
+                // Listed local names are filesystem spellings; shared rows are already URL paths.
+                const spelling = file.startsWith('../') ? file : file.split('/').map(encodeURIComponent).join('/');
+                return workshopResourceKey(spelling, workshopModelUrl);
+            };
+            const uniqueFiles = (files, kind) => files.filter(file => {
+                const key = resourceKey(file);
+                if (key === null) return true;
+                if (seen[kind].has(key)) return false;
+                seen[kind].add(key);
+                return true;
+            });
             emotions.forEach(emotion => {
+                seen.motion.clear();
+                seen.expression.clear();
                 const motionContainer = document.querySelector(`.emotion-motion-select[data-emotion="${emotion}"] .multiselect-options`);
                 const expressionContainer = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"] .multiselect-options`);
 
@@ -777,7 +794,7 @@
                     // 防止点击选项列表时关闭下拉框
                     motionContainer.onclick = (e) => e.stopPropagation();
 
-                    availableMotions.forEach(motion => {
+                    uniqueFiles(availableMotions, 'motion').forEach(motion => {
                         const item = document.createElement('div');
                         item.className = 'multiselect-item';
                         item.setAttribute('role', 'option');
@@ -836,7 +853,7 @@
                     // 防止点击选项列表时关闭下拉框
                     expressionContainer.onclick = (e) => e.stopPropagation();
 
-                    availableExpressions.forEach(expression => {
+                    uniqueFiles(availableExpressions, 'expression').forEach(expression => {
                         const item = document.createElement('div');
                         item.className = 'multiselect-item';
                         item.setAttribute('role', 'option');
