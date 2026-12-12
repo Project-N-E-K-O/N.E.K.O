@@ -1565,7 +1565,7 @@
             }
         },
     "imageDisabled": "Não configurado",
-        "settings": "Serviço de IA",
+        "settings": "Serviço IA",
         "ai": {
             "freeLine": "Linha gratuita",
             "status": {
@@ -4663,7 +4663,7 @@
         "menu": {
             "live2dSettings": "Configurações Live2D",
             "modelSettings": "Aparência de Chara",
-            "apiKeys": "Serviço de IA",
+            "apiKeys": "Serviço IA",
             "voiceIdentity": "Identidade de voz",
             "characterManage": "Gerenciamento de personagens",
             "voiceClone": "Clone de voz",
