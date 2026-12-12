@@ -3678,9 +3678,9 @@ class CompressedRecentHistoryManager:
                     replacement = _copy_message_metadata(
                         replacement, {k: v for k, v in message_metadata(replacement).items() if k != arrival_key},
                     )
-                # Only a verified original action may bypass the live cache
+                # Only verified actions and game archives may bypass the live cache
                 # filter. Never take the marker from the replacement itself.
-                if is_avatar_action_note(replacement):
+                if is_avatar_action_note(replacement) or is_game_archive_tail_message(replacement):
                     replacement = _copy_message_metadata(
                         replacement, {k: v for k, v in message_metadata(replacement).items() if k != "source"},
                     )
@@ -3694,6 +3694,9 @@ class CompressedRecentHistoryManager:
                     if any(key in previous and previous[key] != source.get(key) for key in sync_keys):
                         return ('failed', None, 'review_source_changed')
                     orig = snapshot[source_index]
+                    archived = is_game_archive_tail_message(orig)
+                    if archived != is_game_archive_tail_message(current[source_slot]):
+                        return ('failed', None, 'review_source_changed')
                     if source_index in truncated_set:
                         # Oversized message was shown truncated to the review LLM: restore
                         # original full content verbatim instead of writing back a preview.
@@ -3713,8 +3716,8 @@ class CompressedRecentHistoryManager:
                     rep_meta = dict(message_metadata(replacement))
                     had_boundary = boundary_key in rep_meta
                     rep_meta.pop(boundary_key, None)
-                    if is_avatar_action_note(current[source_slot]) and is_avatar_action_note(orig):
-                        sync_metadata["source"] = "avatar_interaction"
+                    if archived or (is_avatar_action_note(current[source_slot]) and is_avatar_action_note(orig)):
+                        sync_metadata["source"] = source["source"]
                     stripped_untrusted_game = False
                     validated_game = (
                         validate_playing_game(source.get(PLAYING_GAME_KEY))

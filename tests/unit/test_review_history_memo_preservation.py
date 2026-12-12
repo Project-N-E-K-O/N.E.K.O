@@ -230,11 +230,55 @@ def test_review_keeps_verified_avatar_action_outside_the_live_cache(tmp_path):
     assert [m.content for m in _recent_history_until(saved, "hot", name)] == [m.content for m in snapshot[:-1]]
 
 
+@pytest.mark.parametrize("game_role", [HumanMessage, AIMessage])
+def test_review_keeps_game_archive_visible_after_a_settlement(tmp_path, game_role):
+    from app.memory_server.routes import _recent_history_until
+    from memory.message_sources import GAME_ARCHIVE_TAIL_SOURCE, THEATER_MEMORY_SOURCE
+    from utils.recent_file import RECENT_IDEMPOTENCY_META_KEY, RECENT_SUMMARY_BOUNDARY_META_KEY as boundary
+
+    ordinary = [
+        HumanMessage("keep"), AIMessage("redundant", metadata={boundary: "B"}),
+        game_role("archive", metadata={"source": GAME_ARCHIVE_TAIL_SOURCE}),
+        AIMessage("diary", metadata={RECENT_IDEMPOTENCY_META_KEY: "visit-debrief:" + "a" * 22}),
+        HumanMessage("already cached"),
+    ]
+    snapshot = ordinary[:3] + [AIMessage("scene", metadata={"source": THEATER_MEMORY_SOURCE})] + ordinary[3:]
+    corrected = [
+        {"role": m.type, "content": m.content, "source_index": i}
+        for i, m in enumerate(ordinary) if i != 1
+    ]
+    manager, name, _ = _make_manager(tmp_path, snapshot, _FakeLLM(corrected))
+    status, _ = _run(manager.review_history(name, snapshot=list(snapshot)))
+    assert status == "patched"
+    saved = _read_disk(manager.log_file_path[name])
+    assert [m.content for m in saved] == ["keep", "archive", "scene", "diary", "already cached"]
+    assert saved[0].metadata.get(boundary) == "B"
+    assert saved[1].metadata.get("source") == GAME_ARCHIVE_TAIL_SOURCE
+    assert _recent_history_until(saved, "B", name) == saved[:-1]
+
+
+@pytest.mark.parametrize("archived_in_snapshot", [False, True])
+def test_review_refuses_changed_game_archive_provenance(tmp_path, archived_in_snapshot):
+    from memory.message_sources import GAME_ARCHIVE_TAIL_SOURCE
+
+    plain = HumanMessage("same")
+    archive = HumanMessage("same", metadata={"source": GAME_ARCHIVE_TAIL_SOURCE})
+    snapshot, current = (archive, plain) if archived_in_snapshot else (plain, archive)
+    manager, name, _ = _make_manager(tmp_path, [current], _FakeLLM([]))
+    path = manager.log_file_path[name]
+    status, _, _ = manager._commit_review_locked(
+        path, name, [snapshot], [plain], source_indexes=[0], truncated_source_indexes={0},
+    )
+    assert status == "failed"
+    assert _read_disk(path) == [current]
+
+
+@pytest.mark.parametrize("source", ["avatar_interaction", "game_archive_tail"])
 @pytest.mark.parametrize("source_index", [0, 20])
-def test_unverified_avatar_tag_does_not_survive_review(tmp_path, source_index):
+def test_unverified_source_tag_does_not_survive_review(tmp_path, source_index, source):
     snapshot = [HumanMessage("plain")]
     manager, name, _ = _make_manager(tmp_path, snapshot, _FakeLLM([]))
-    replacement = HumanMessage("plain", metadata={"source": "avatar_interaction"})
+    replacement = HumanMessage("plain", metadata={"source": source})
     status, _, _ = manager._commit_review_locked(
         manager.log_file_path[name], name, snapshot, [replacement], source_indexes=[source_index],
     )
