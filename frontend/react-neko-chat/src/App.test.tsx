@@ -9519,6 +9519,59 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(input).not.toHaveAttribute('data-scroll-top');
   });
 
+  it('follows an overflowing draft to its end when the text area narrows and the text wraps into more lines', () => {
+    // 整段粘贴进去时小加号正挪出来（右内边距在过渡）：能放字的宽度变窄、行数变多，字没变、行数早到了上限，
+    // 光标在末尾的话要跟到新的最底，不然最后几行落在下沿以外
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      targets: Element[] = [];
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    });
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = originalGetComputedStyle(element, pseudo);
+      if (!(element instanceof HTMLTextAreaElement)) return style;
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === 'lineHeight') return '22px';
+          if (key === 'paddingTop' || key === 'paddingBottom') return '16px';
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    });
+    let lines = 10;
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => lines * 22 + 32 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 142 });
+    fireEvent.change(input, { target: { value: '一整段粘贴进来的话，十行。' } });
+    expect(input.scrollTop).toBe(110);
+
+    const observer = observers.find(entry => entry.targets.includes(input));
+    expect(observer).toBeTruthy();
+    const notify = (width: number) => act(() => {
+      observer!.callback([{ target: input, contentRect: { width } } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+    });
+    notify(330);
+    lines = 12;
+    notify(300);
+    expect(input.scrollTop).toBe(154);
+
+    // 光标不在末尾时不跟
+    input.setSelectionRange(2, 2);
+    lines = 13;
+    notify(290);
+    expect(input.scrollTop).toBe(154);
+  });
+
   it('measures which way the attachment row grows when the compact bar mounts with pending images', () => {
     // 从完整模式切过来：紧凑条带着待发的图新挂上。条底边离窗口下沿只剩 40px，一行附件（70）放不下
     const bottom = window.innerHeight - 8 - 40;

@@ -201,6 +201,16 @@ function getCompactPreviewTurnKey(preview: { turnId?: string; turnStartId?: stri
 }
 
 // 读样式库的时长变量（晴窗、星辉各一套），读不到用兜底值
+// 紧凑打字框里字多到在里面滚、光标在最末尾（正在往后打，或者刚粘贴完）：滚到最底。
+// 浏览器自己跟光标只滚到「光标那一行刚好露出来」，那样正在打的那一行贴着下沿（被下沿的渐隐吃掉一半），
+// 各行也不落在整行的位置上。滚到最底时最后一行落在球和圆钮那一行上，最上面露出来的是一整行。
+// 光标在中间（回头改前面的字）时不动，跟浏览器走
+function pinCompactInputToEnd(input: HTMLTextAreaElement) {
+  const end = input.value.length;
+  const bottom = input.scrollHeight - input.clientHeight;
+  if (bottom > 1 && input.selectionStart === end && input.selectionEnd === end) input.scrollTop = bottom;
+}
+
 function readCompactMotionMs(name: string, fallback: number): number {
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return fallback;
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return 0;
@@ -1227,6 +1237,8 @@ function CompactChatApp({
     const rows = Math.round((input.scrollHeight - padding) / lineHeight);
     input.style.height = height;
     input.scrollTop = scrollTop;
+    // 能放字的宽度变了（小加号挪出来时右内边距在过渡）行数会变多：光标在末尾的话跟到最底
+    pinCompactInputToEnd(input);
     setCompactInputRows(Math.max(1, Math.min(5, rows)));
   }, []);
 
@@ -4773,16 +4785,10 @@ function CompactChatApp({
     input.toggleAttribute('data-scroll-top', over && input.scrollTop > 1);
     input.toggleAttribute('data-scroll-bottom', over && input.scrollTop + input.clientHeight < input.scrollHeight - 1);
   }, []);
-  // 字多到在里面滚、光标在最末尾（正在往后打）：滚到最底。浏览器自己跟光标只滚到「光标那一行刚好露出来」，
-  // 那样正在打的那一行贴着下沿（被下沿的渐隐吃掉一半），各行也不落在整行的位置上。滚到最底时最后一行落在
-  // 球和圆钮那一行上，最上面露出来的是一整行。光标在中间（回头改前面的字）时不动，跟浏览器走
+  // 字变了、行数变了（打字框换了高度）：光标在末尾的话跟到最底（见 pinCompactInputToEnd）
   useLayoutEffect(() => {
     const input = compactInputRef.current;
-    if (input && compactTextInputVisible) {
-      const end = input.value.length;
-      const bottom = input.scrollHeight - input.clientHeight;
-      if (bottom > 1 && input.selectionStart === end && input.selectionEnd === end) input.scrollTop = bottom;
-    }
+    if (input && compactTextInputVisible) pinCompactInputToEnd(input);
     updateCompactInputScrollMask();
   }, [compactInputRows, compactTextInputVisible, updateCompactInputScrollMask, visibleDraft]);
 
