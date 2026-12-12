@@ -552,7 +552,8 @@
 .nk.nk-quick .nk-quick__theme:hover { color: var(--nk-orb-hover-ink); background: var(--nk-orb-glass); border-color: var(--nk-orb-hover-edge); filter: var(--nk-hover, brightness(1.04)); }
 .nk.nk-quick .nk-quick__theme:active { transform: scale(var(--nk-press-sm, .92)); }
 /* 行与行之间只用细线：一行不再套一圈胶囊，右边的开关、滑块是这一行里唯一的胶囊 */
-.nk-quick__rows { display: grid; border-top: 1px solid var(--nk-line); }
+/* 列宽写死成一整格：不写的话某一行的内容比面板宽时，会把别的行一起撑宽，行尾的开关被裁掉 */
+.nk-quick__rows { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--nk-line); }
 .nk-quick .nk-divider { margin: 0 6px; }
 .nk-quick .nk-divider .nk-star { width: 11px; height: 11px; }
 .nk-quick__tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
@@ -572,6 +573,70 @@
 .nk.nk-quick .nk-pillrow > .nk-mutebtn[aria-pressed="true"] { color: var(--nk-ink-3); }
 .nk.nk-quick .nk-pillrow__label { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .nk.nk-quick .nk-pillrow input[type="range"].nk-slider { width: 132px; }
+
+/* 喵能力那一行（static/avatar/avatar-ui-menu-power.js）：和下面三行一样高。左边一整块是去控制台的按钮（行首图标、名字加一个小箭头、
+   右端一句现状），行尾是星形总开关，管子和下面两行的猫爪开关一样长，左右两头都对齐 */
+.nk.nk-quick .nk-quick__power {
+  box-sizing: border-box; display: flex; align-items: center; gap: var(--nk-s-3); min-width: 0;
+  min-height: 50px; padding: 0 6px; border-bottom: 1px solid var(--nk-line); white-space: nowrap;
+  transition: background-color var(--nk-t-fast) ease;
+}
+.nk.nk-quick .nk-quick__power[hidden] { display: none; }
+.nk-quick__power .nk-spark { --nk-spark-w: 56px; }
+.nk-quick__power-go {
+  flex: 1 1 auto; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 10px; text-align: left; cursor: pointer;
+  /* 左右各多出 8px 给焦点框留地方，再用负边距收回去：行首图标还是和下面三行的图标站在同一列上 */
+  padding: 0 var(--nk-s-2); margin: 0 calc(var(--nk-s-2) * -1); border-radius: var(--nk-r-row);
+}
+.nk.nk-quick .nk-quick__power-go > .nk-icon { flex: none; width: 20px; height: 20px; color: var(--nk-menu-icon); }
+.nk-quick__power-head { flex: none; display: flex; align-items: center; gap: 6px; }
+.nk-quick__power-name { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); text-box: trim-both cap alphabetic; transition: color var(--nk-t-base) ease; }
+.nk.nk-quick .nk-quick__power-chev { width: 14px; height: 14px; color: var(--nk-ink-3); stroke-width: 2; transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease; }
+/* 现状那一句。平时是说明的字色；有事等你回话：正文的字色加重一档，前面一颗红点；没准备好：警告色，和星同一个颜色。
+   比名字小，顶上垫到和名字的盒子一样高（样式库 .nk-capbox--small 的做法），两段字的基线才齐 */
+.nk-quick__power-status {
+  flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
+  font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); transition: color var(--nk-t-base) ease;
+}
+.nk-quick__power-status > span { text-box: trim-both cap alphabetic; padding-top: calc(var(--nk-row-cap) - 1cap); }
+.nk-quick__power-status[data-tone="waiting"] { color: var(--nk-ink); font-weight: 500; }
+.nk-quick__power-status[data-tone="waiting"]::before { content: ""; flex: none; width: 6px; height: 6px; margin-top: calc(var(--nk-row-cap) - 1cap); border-radius: 50%; background: var(--nk-badge); }   /* 上外边距和字垫的那一截一样：圆点对着字的中线 */
+.nk-quick__power-status[data-tone="warn"] { color: var(--nk-warn); }
+/* 悬停：名字换成悬停的字色，箭头往去的方向挪一点（行不动、图标不动）；按下：整行垫一层浅底，和下面几行一样 */
+.nk-quick__power-go:hover .nk-quick__power-name { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+.nk.nk-quick .nk-quick__power-go:hover .nk-quick__power-chev { transform: translateX(2px); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+.nk.nk-quick .nk-quick__power:has(> .nk-quick__power-go:active) { background: var(--nk-primary-soft); }
+.nk.nk-quick .nk-quick__power-go:active .nk-quick__power-chev { transform: translateX(4px) scale(.9); transition-duration: var(--nk-t-fast); }
+/* 这颗按钮占满行高（好点）。焦点框照常画在外面会压到上下两条行线上：改成画在按钮里面，星辉里外面那一圈柔光也不要 */
+:root:root .nk .nk-quick__power-go:focus-visible { outline-offset: -4px; box-shadow: none; }
+
+/* 关掉喵能力之前的确认卡。内容照控制台的 PowerCard.vue，挂在面板的外壳上，宽度留在面板以内。
+   卡是纸面的底，上面的字用卡片上的那一组（面板里是晴空上的字） */
+.nk.nk-powerask {
+  --nk-ink: var(--nk-ink-ice); --nk-ink-2: var(--nk-ink-ice-2); --nk-ink-3: var(--nk-ink-ice-3); --nk-primary-ink: var(--nk-primary-ink-base);
+  box-sizing: border-box; position: absolute; z-index: 10; width: 294px; max-width: calc(100% - 16px); padding: 18px 16px;
+  border-radius: var(--nk-r-card); border: 1px solid var(--nk-line); background: var(--nk-surface-solid); color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2); text-align: start; white-space: normal; cursor: default;
+}
+:root:root .nk.nk-powerask:focus { outline: none; box-shadow: var(--nk-shadow-2); }
+/* 尖角对着星：位置 --tip 是脚本量的 */
+.nk-powerask::before {
+  content: ""; position: absolute; top: -6px; left: var(--tip, 26px); width: 10px; height: 10px;
+  border: 1px solid var(--nk-line); border-width: 0 0 1px 1px; background: var(--nk-surface-solid); transform: rotate(135deg);
+}
+.nk-powerask--up::before { top: auto; bottom: -6px; transform: rotate(-45deg); }
+.nk-powerask__top { display: flex; align-items: center; gap: 12px; }
+.nk-powerask__cat { flex: none; position: relative; display: grid; place-items: center; width: 74px; height: 67px; }
+.nk-powerask__cat::before { content: ""; position: absolute; inset: 3px 2px; border-radius: 50%; background: var(--nk-primary-soft); }
+/* 猫脚下的影子：位置照控制台那只猫（256 的画布里 28,217 起、200×14） */
+.nk-powerask__cat::after { content: ""; position: absolute; left: 10.8px; top: 57px; width: 52.4px; height: 3.7px; border-radius: 50%; background: var(--nk-ink-2); opacity: .13; }
+.nk-powerask__cat > img { position: relative; z-index: 1; display: block; width: 67px; height: 67px; max-width: none; }
+.nk-powerask__said { min-width: 0; }
+.nk-powerask__title { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-row-track); text-wrap: balance; }
+.nk-powerask__now { margin: 6px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
+.nk-powerask__now:empty { display: none; }
+:root .nk-powerask .nk-powerask__go { display: flex; width: 100%; height: 40px; margin: 16px 0 0; }
+.nk-powerask__then { margin: 10px 2px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); text-align: center; text-wrap: balance; }
 
 /* 旧开关项套上「行」的样子：结构是 [隐藏的 checkbox][图标][文字][开关]，点哪里都能切换。行下面一条细线 */
 /* display 不能加 !important：有些旧开关会被原来的代码用内联样式隐藏（比如「保存截图到本地」在远程部署下不显示） */

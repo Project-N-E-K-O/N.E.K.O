@@ -20,6 +20,10 @@
         optimistic: {},
         busyTimer: null,
         globalEventsBound: false,
+        // 最近一次去问开关状态，问到没有：null 还没问过，false 连不上。连不上时手里的旧状态不能再当真
+        reachable: null,
+        // 收下过几份快照。去问之前记一下，答复回来时没变，说明这份答复就是眼下最新的
+        appliedSeq: 0,
     };
     
     // 暴露状态供 app.js 等外部脚本使用乐观更新检测
@@ -105,6 +109,7 @@
     const makeSnapshotToken = () => ({
         generation: state.snapshotGeneration,
         expectedCharacter: expectedCharacterName(),
+        appliedSeq: state.appliedSeq,
     });
     const isSnapshotTokenCurrent = (token) => {
         if (!token) return true;
@@ -180,6 +185,25 @@
         const snapshot = await fetchSnapshotRaw();
         applySnapshot(snapshot, 'http', token);
         return snapshot;
+    }
+
+    // 面板开着时问一次开关状态。偶尔一次没答上来（后端正忙）不算连不上，隔一会儿再问一遍；
+    // 两遍都没问到，这期间也没有推送送来新状态，才算连不上。返回问到没有
+    const REACH_RETRY_MS = 600;
+    async function refreshPower() {
+        const seq = state.appliedSeq;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            if (attempt) await new Promise((resolve) => setTimeout(resolve, REACH_RETRY_MS));
+            try {
+                await fetchSnapshot();
+                return true;
+            } catch (_) { /* 再问一遍，或者下面记成连不上 */ }
+        }
+        if (seq === state.appliedSeq && state.reachable !== false) {
+            state.reachable = false;
+            render('unreachable');
+        }
+        return state.reachable !== false;
     }
 
     let _agentUiCsrfToken = '';
@@ -268,6 +292,7 @@
         state.optimistic = {};
         setGlobalBusy(false);
         state.snapshot = snapshot;
+        state.appliedSeq += 1;
         // 本地快照只用于立即收起 UI，下一次权威快照必须能覆盖它。
         state.revision = -1;
         window._agentStatusSnapshot = snapshot;
@@ -277,15 +302,35 @@
         render(reason || 'agent-off-local');
     }
 
+    // 两份快照在界面上看不看得出区别：只比画得出来的那几样，更新时间、任务清单不算
+    const UI_FIELDS = ['server_online', 'analyzer_enabled', 'flags', 'gate', 'capabilities', 'task_hud_visible'];
+    function sameForUi(before, after) {
+        return !!before && UI_FIELDS.every((name) => JSON.stringify(before[name]) === JSON.stringify(after[name]));
+    }
+
     function applySnapshot(snapshot, source = 'ws', token) {
         if (!snapshot || typeof snapshot !== 'object') return;
         if (!isSnapshotTokenCurrent(token)) return;
         const rev = Number(snapshot.revision ?? -1);
-        if (Number.isFinite(rev) && rev <= state.revision) return;
+        // 去问的这段时间里没有收下过别的快照：这份就是最新的，版本号没涨也收下。
+        // 喵能力服务重启以后版本号从头数；使魔模型配好、拆掉（gate）也不涨版本号，只看版本号会一直停在旧状态
+        const newest = !!token && token.appliedSeq !== undefined && token.appliedSeq === state.appliedSeq;
+        if (!newest && Number.isFinite(rev) && rev <= state.revision) {
+            if (state.reachable === false) {
+                state.reachable = true;
+                render(source);
+            }
+            return;
+        }
 
+        // 面板开着时每几秒问一次，多半什么也没变：状态记下，界面不重画（render 会连带重新判断任务悬浮窗要不要开）
+        const same = rev <= state.revision && state.reachable === true && sameForUi(state.snapshot, snapshot);
+        state.reachable = true;
+        state.appliedSeq += 1;
         state.snapshot = snapshot;
         if (Number.isFinite(rev)) state.revision = rev;
         window._agentStatusSnapshot = snapshot;
+        if (same && !snapshot.notification) return;
         // 悬浮窗显不显示：后端记着的值（喵能力界面里改），同步到本页。
         if (window.AgentHUD && typeof window.AgentHUD.syncTaskHudPreference === 'function') {
             window.AgentHUD.syncTaskHudPreference(snapshot.task_hud_visible);
@@ -297,7 +342,14 @@
         render(source);
     }
 
+    // 喵能力开没开、能不能用，同一份状态画在两处：小面板里的总开关和几颗子开关（renderPopup），
+    // 快捷面板里的星形总开关（nekoAgentPower 的听众，static/avatar/avatar-ui-menu-power.js）
     function render(source = 'render') {
+        renderPopup(source);
+        notifyPower();
+    }
+
+    function renderPopup(source) {
         const { master, keyboard, browser, userPlugin } = el();
         if (!master.length) return;
         syncTaskHudCropNote();
@@ -321,13 +373,10 @@
             return;
         }
 
-        const online = snap.server_online !== false;
+        const online = isOnline();
         const analyzerEnabled = !!snap.analyzer_enabled;
         const flags = snap.flags || {};
-        const optimisticMaster = Object.prototype.hasOwnProperty.call(state.optimistic, 'agent_enabled')
-            ? !!state.optimistic.agent_enabled
-            : analyzerEnabled;
-        const effectiveAnalyzerEnabled = state.globalBusy ? optimisticMaster : analyzerEnabled;
+        const effectiveAnalyzerEnabled = isEffectivelyEnabled();
 
         state.suppressChange = true;
         if (!online) {
@@ -411,6 +460,90 @@
 
     }
 
+    const isOnline = () => !!state.snapshot && state.snapshot.server_online !== false && state.reachable !== false;
+    // 换的路上先按要换成的样子画，别的时候按后端说的
+    function isEffectivelyEnabled() {
+        const current = !!(state.snapshot && state.snapshot.analyzer_enabled);
+        if (!state.globalBusy) return current;
+        return Object.prototype.hasOwnProperty.call(state.optimistic, 'agent_enabled')
+            ? !!state.optimistic.agent_enabled
+            : current;
+    }
+
+    // 开、关喵能力只有这一条路，小面板里的总开关和快捷面板里的星走的是同一条：/api/agent/command 的
+    // set_agent_enabled。喵能力控制台标题栏上的那颗星经插件服务转的也是这一条
+    //（plugin/server/routes/console_proxy.py 的 set_switch），所以三处做的是同一件事。
+    // 换的时候先按要换成的样子画，答复回来再按后端说的画。返回 { ok, error, result, stale }
+    async function switchMaster(enabled) {
+        const opSeq = ++state.masterOpSeq;
+        state.pending.add('agent_enabled');
+        state.optimistic.agent_enabled = enabled;
+        setGlobalBusy(true, window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...');
+        render('command');
+        let outcome;
+        try {
+            const result = await sendCommand('set_agent_enabled', { enabled });
+            if (opSeq === state.masterOpSeq) {
+                const ts = performance.now();
+                await fetchSnapshot().catch(() => { });
+                console.log('[AgentUIv2Timing]', { phase: 'fetch_snapshot_after_master', ms: Number((performance.now() - ts).toFixed(2)) });
+            }
+            outcome = { ok: true, error: null, result };
+        } catch (error) {
+            outcome = { ok: false, error, result: null };
+        }
+        // 换的路上又来了一次（换角色、又按了一下）：状态归后来的那次管
+        outcome.stale = opSeq !== state.masterOpSeq;
+        if (outcome.stale) return outcome;
+        state.pending.delete('agent_enabled');
+        state.optimistic = {};
+        setGlobalBusy(false);
+        render('command');
+        // 没换成：不知道后端到底停在哪，再问一遍
+        if (!outcome.ok) await refreshPower();
+        return outcome;
+    }
+
+    // ── 给页面上别的地方用的口子 ──
+    const powerListeners = new Set();
+    function readPower() {
+        const known = isOnline();
+        const gate = (state.snapshot && state.snapshot.gate) || {};
+        return {
+            // 知不知道开没开。还没问到、连不上时是 false，后面几项不能当真
+            known,
+            enabled: known && isEffectivelyEnabled(),
+            // 使魔的模型配没配好，和控制台看的是同一个（app/agent_server 的 _check_agent_api_gate）。没说就当好的
+            ready: gate.ready !== false,
+            reason: gate.ready === false && Array.isArray(gate.reasons) ? String(gate.reasons[0] || '') : '',
+            // 正在换（总开关自己，或者小面板里的子开关）
+            busy: state.globalBusy || state.pending.has('agent_enabled'),
+        };
+    }
+    let lastPower = '';
+    function notifyPower() {
+        const now = readPower();
+        const key = JSON.stringify(now);
+        if (key === lastPower) return;
+        lastPower = key;
+        powerListeners.forEach((listener) => {
+            try { listener(now); } catch (error) { console.warn('[AgentUIv2] power listener failed:', error); }
+        });
+    }
+    window.nekoAgentPower = {
+        read: readPower,
+        // 问一次后端。连不上时 read().known 变成 false
+        refresh: refreshPower,
+        // 正在换时不重复发
+        set: (enabled) => (state.pending.has('agent_enabled')
+            ? Promise.resolve({ ok: false, error: null, result: null, stale: true })
+            : switchMaster(enabled === true)),
+        subscribe: (listener) => {
+            powerListeners.add(listener);
+            return () => { powerListeners.delete(listener); };
+        },
+    };
+
     function bindEvents() {
         const { master, keyboard, browser, userPlugin } = el();
         if (!master.length) return;
@@ -441,53 +574,35 @@
                 return;
             }
             const enabled = !!e.target.checked;
-            const opSeq = ++state.masterOpSeq;
-            state.pending.add('agent_enabled');
-            state.optimistic.agent_enabled = enabled;
-            setGlobalBusy(true, window.t ? window.t('settings.toggles.checking') : '已接受操作，切换中...');
-            render('command');
+            let outcome;
             try {
-                const cmdResult = await sendCommand('set_agent_enabled', { enabled });
-                const isFreeVersion = !!(
-                    cmdResult && (
-                        cmdResult.is_free_version ||
-                        (cmdResult.agent_api_gate && cmdResult.agent_api_gate.is_free_version) ||
-                        (cmdResult.snapshot && cmdResult.snapshot.gate && cmdResult.snapshot.gate.is_free_version)
-                    )
-                );
-                if (enabled && isFreeVersion && window.showAlert) {
-                    const msg = window.t
-                        ? window.t('agent.status.freeModelWarning')
-                        : '由于限额问题，免费模型使用Agent模式容易阻塞，建议您切换至自费模型。\n\n如果您已经配置好自费API，请尝试重启NEKO。';
-                    const title = window.t
-                        ? window.t('agent.status.freeModelWarningTitle')
-                        : '免费模型提示';
-                    window.showAlert(msg, title);
-                }
-                if (opSeq === state.masterOpSeq) {
-                    const ts = performance.now();
-                    await fetchSnapshot().catch(() => { });
-                    console.log('[AgentUIv2Timing]', { phase: 'fetch_snapshot_after_master', ms: Number((performance.now() - ts).toFixed(2)) });
-                }
-            } catch (e) {
-                if (opSeq === state.masterOpSeq) {
-                    state.pending.delete('agent_enabled');
-                    state.optimistic = {};
-                    setGlobalBusy(false);
-                    fetchSnapshot().catch(() => { });
-                    if (typeof window.showStatusToast === 'function') {
-                        window.showStatusToast(window.t ? window.t('agent.status.toggleFailed', { error: e.message }) : `Agent切换失败: ${e.message}`, 2500);
-                    }
-                }
-                return;
+                outcome = await switchMaster(enabled);
             } finally {
                 clearProcessing(master);
             }
-            if (opSeq === state.masterOpSeq) {
-                state.pending.delete('agent_enabled');
-                state.optimistic = {};
-                setGlobalBusy(false);
-                render('command');
+            if (!outcome.ok) {
+                if (!outcome.stale && outcome.error && typeof window.showStatusToast === 'function') {
+                    const message = outcome.error.message;
+                    window.showStatusToast(window.t ? window.t('agent.status.toggleFailed', { error: message }) : `Agent切换失败: ${message}`, 2500);
+                }
+                return;
+            }
+            const cmdResult = outcome.result;
+            const isFreeVersion = !!(
+                cmdResult && (
+                    cmdResult.is_free_version ||
+                    (cmdResult.agent_api_gate && cmdResult.agent_api_gate.is_free_version) ||
+                    (cmdResult.snapshot && cmdResult.snapshot.gate && cmdResult.snapshot.gate.is_free_version)
+                )
+            );
+            if (enabled && isFreeVersion && window.showAlert) {
+                const msg = window.t
+                    ? window.t('agent.status.freeModelWarning')
+                    : '由于限额问题，免费模型使用Agent模式容易阻塞，建议您切换至自费模型。\n\n如果您已经配置好自费API，请尝试重启NEKO。';
+                const title = window.t
+                    ? window.t('agent.status.freeModelWarningTitle')
+                    : '免费模型提示';
+                window.showAlert(msg, title);
             }
         };
         master.forEach(m => bindChangeOnce(m, 'master', onMasterChange));

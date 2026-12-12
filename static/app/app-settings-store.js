@@ -561,6 +561,10 @@
         menuOpacity: opacityOf('floatingMenu'),
         chatOpacity: opacityOf('chat'),
 
+        // ── 喵能力 ──
+        // 只管她身边的面板里出不出「喵能力」那一行，不动总开关
+        powerEntryHidden: moduleFlag(() => window.nekoPowerEntry, 'isHidden', 'setHidden', false),
+
         // ── 喵宇宙 ──
         communityEntryHidden: moduleFlag(() => window.nekoCommunityEntry, 'isHidden', 'setHidden', false),
         forgeDropEffectsEnabled: {
@@ -789,6 +793,7 @@
         ['neko:autostart-status-changed', ['autostartEnabled', 'autostartSupported']],
         ['neko:widget-mode-state-changed', ['edgePeekEnabled', 'edgePeekStealthEnabled']],
         ['neko:core-api-capability-changed', ['asrState']],
+        ['neko-power-entry-visibility-changed', ['powerEntryHidden']],
         // 串门的发布总闸探完了：串门那几项「可不可用」变了
         ['neko-visit-availability-changed', ['visitEnabled', 'visitVoiceEnabled']],
         // 配色换了（日夜一换配色也跟着换）、登记表多了一套

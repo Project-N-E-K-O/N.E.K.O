@@ -944,6 +944,71 @@ body.nk-standalone-page,
 :root input[type="checkbox"].nk-switch:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; }
 :root input[type="checkbox"].nk-switch:disabled { opacity: .5; cursor: not-allowed; }
 
+/* 星形总开关：喵能力的总开关。一根细玻璃管，星比管子高，沿着管子走。用 NekoUI.createSpark() 建。
+   只给喵能力这一个总开关用，别的总开关用上面的胶囊开关。造型和喵能力控制台标题栏上的那一颗是同一个
+   （frontend/plugin-manager/src/components/layout/TitlebarPower.vue），改样子两边一起改。
+     is-on      开着：星在右边、是亮的，身后拖一条彗尾
+     is-off     关着：空心星在左边，没走过的那一段是几个小点
+     is-warn    开着但还用不了：星在右边、空心、警告色（和 is-on 一起挂）
+     is-unread  还不知道开没开：空心星停在中间，点不了
+   尺寸在 --nk-spark-* 里，平时只改管子的长度 --nk-spark-w（和猫爪开关排在同一列时是 56px，和它一样长）。
+   空心星、小点的颜色跟着所在那一块的字色走 */
+.nk-spark {
+  --nk-spark-w: 50px; --nk-spark-h: 20px; --nk-spark-star: 26px;
+  --nk-spark-x: 0px;   /* 星走到哪了：从管子左端算起 */
+  flex: none; position: relative; display: flex; align-items: center;
+  height: 36px; margin: 0; padding: 0; border: 0; background: none; color: inherit; cursor: pointer;
+  border-radius: var(--nk-r-pill); -webkit-tap-highlight-color: transparent;
+}
+.nk-spark.is-on { --nk-spark-x: calc(var(--nk-spark-w) - var(--nk-spark-star)); }
+.nk-spark.is-unread { --nk-spark-x: calc((var(--nk-spark-w) - var(--nk-spark-star)) / 2); }
+.nk-spark__rail {
+  flex: none; position: relative; display: block; width: var(--nk-spark-w); height: var(--nk-spark-h); border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2); box-shadow: inset 0 0 0 1px var(--nk-line-strong); transition: box-shadow var(--nk-t-base);
+}
+.nk-spark.is-on:not(.is-warn) .nk-spark__rail { background: linear-gradient(90deg, transparent, var(--nk-tonal-active-bg)), var(--nk-surface-2); }
+.nk-spark__star {
+  position: absolute; top: calc((var(--nk-spark-h) - var(--nk-spark-star)) / 2); left: var(--nk-spark-x);
+  width: var(--nk-spark-star); height: var(--nk-spark-star); overflow: visible;
+  transition: left var(--nk-t-knob) var(--nk-ease-lit), scale var(--nk-t-base) var(--nk-ease);
+}
+.nk-spark__star path { fill: transparent; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; transition: fill var(--nk-t-lit), stroke var(--nk-t-lit); }
+.nk-spark.is-on:not(.is-warn) .nk-spark__star { filter: drop-shadow(0 0 3px var(--nk-star-rim)); }
+.nk-spark.is-on:not(.is-warn) .nk-spark__star path { fill: var(--nk-star); stroke: var(--nk-star-rim); }
+.nk-spark.is-warn .nk-spark__star path { stroke: var(--nk-warn); }
+/* 没走过的那一段：小点，星所在的地方空出来 */
+.nk-spark__dots {
+  position: absolute; inset: 7px 5px; background: radial-gradient(circle, currentColor 1.2px, transparent 1.7px) 50% 0 / 6px 6px; opacity: .5;
+  -webkit-mask: linear-gradient(90deg, #000 calc(var(--nk-spark-x) - 7px), transparent 0 calc(var(--nk-spark-x) + 18px), #000 0);
+  mask: linear-gradient(90deg, #000 calc(var(--nk-spark-x) - 7px), transparent 0 calc(var(--nk-spark-x) + 18px), #000 0);
+  transition: opacity var(--nk-t-base);
+}
+/* 走过的那一段：星身后的光 */
+.nk-spark__tail {
+  position: absolute; top: 4.5px; left: 4px; width: calc(var(--nk-spark-w) - 16px); height: 11px;
+  background: linear-gradient(90deg, transparent, var(--nk-lit-a) 45%, var(--nk-lit-b));
+  clip-path: polygon(0 46%, 100% 0, 100% 100%, 0 54%);
+  -webkit-mask: radial-gradient(circle 7px at calc(var(--nk-spark-w) - 17px) 50%, transparent 96%, #000);
+  mask: radial-gradient(circle 7px at calc(var(--nk-spark-w) - 17px) 50%, transparent 96%, #000);
+  transform: scaleX(0); transform-origin: 0 50%; opacity: 0;
+  transition: transform var(--nk-t-knob) var(--nk-ease-lit), opacity var(--nk-t-base);
+}
+.nk-spark.is-on:not(.is-warn) .nk-spark__dots { opacity: 0; }
+.nk-spark.is-on:not(.is-warn) .nk-spark__tail { transform: none; opacity: 1; }
+/* 用户刚把它点亮（NekoUI.flash，挂在星上）：晴窗轻轻转一下，星辉迸一下星芒 */
+.nk-spark__star.is-just-lit { animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease); }
+/* 要按下去了：管子整圈亮起来，星大一点、往要去的那边挪一点 */
+.nk-spark:not(:disabled):is(:hover, :focus-visible) .nk-spark__rail { box-shadow: inset 0 0 0 1.5px var(--nk-primary), 0 0 0 4px var(--nk-primary-soft); }
+.nk-spark:not(:disabled):is(:hover, :focus-visible) .nk-spark__star { scale: 1.14; }
+.nk-spark:not(:disabled):active .nk-spark__star { scale: 1; }
+.nk-spark.is-off:not(:disabled):is(:hover, :focus-visible) { --nk-spark-x: 4px; }
+.nk-spark.is-on:not(:disabled):is(:hover, :focus-visible) { --nk-spark-x: calc(var(--nk-spark-w) - var(--nk-spark-star) - 4px); }
+/* 键盘焦点框画在管子上，不画在整颗按钮（比管子高一截）上 */
+:root:root .nk .nk-spark:focus-visible { outline: none; box-shadow: none; }
+.nk-spark:focus-visible .nk-spark__rail { outline: 2px solid var(--nk-primary-ink-base); outline-offset: 4px; }
+.nk-spark:disabled { opacity: .5; cursor: not-allowed; }
+.nk-spark[aria-busy="true"] { cursor: progress; }
+
 /* 分段选择：选中的那一段 = 主色。只给没有大小顺序的两三个选项用；有大小顺序的（少/适中/多、低/中/高）用下面的档位 */
 .nk-seg {
   display: inline-flex; padding: 3px; gap: 2px;

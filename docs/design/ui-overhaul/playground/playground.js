@@ -213,6 +213,19 @@
             body.appendChild(UI().createSwitch({ checked: false, ariaLabel: '关着的开关' }).element);
             body.appendChild(UI().createSwitch({ checked: true, disabled: true, ariaLabel: '不能点的开关' }).element);
         });
+        row('星形总开关（只给喵能力）', 'createSpark', (body) => {
+            ['on', 'off', 'warn', 'unread'].forEach((state) => {
+                // 真页面里按下去以后开不开、关不关由用的地方定；这里直接拨过去
+                const spark = UI().createSpark({
+                    state, ariaLabel: '演示用的星形总开关',
+                    onPress: (now) => {
+                        spark.setState(now === 'off' ? 'on' : 'off');
+                        if (now === 'off') spark.flash();
+                    }
+                });
+                body.appendChild(spark.element);
+            });
+        });
         row('勾选格', 'createCheck', (body) => {
             const grid = h('div', 'nk-checks');
             grid.appendChild(UI().createCheck({ title: '屏幕分享', checked: true }).element);
@@ -337,7 +350,7 @@
         independentAsrEnabled: false, voiceInputResourceOptimizationEnabled: true, independentAsrProviderPreference: 'auto',
         asrState: { supported: true, slotActive: false, slotUnavailable: false, callActive: false, pendingNextCall: false, blockedThisCall: false, localAsrAvailable: false },
         subtitleEnabled: false, userLanguage: 'zh', subtitleOpacity: 95, subtitleFontSize: 26, subtitleColorScheme: 'default', subtitleDanmakuMode: false,
-        menuOpacity: 100, chatOpacity: 100, communityEntryHidden: false, forgeDropEffectsEnabled: true,
+        menuOpacity: 100, chatOpacity: 100, powerEntryHidden: false, communityEntryHidden: false, forgeDropEffectsEnabled: true,
         visitEnabled: false, visitVoiceEnabled: true, autostartEnabled: false, autostartSupported: false
     };
     const memoryValues = JSON.parse(JSON.stringify(MEMORY_VALUES));
@@ -589,11 +602,14 @@
             if (typeof popup._nkQuickSync === 'function') {
                 theme.onChange(() => popup._nkQuickSync());
             }
+            // 真页面里是点四芒星打开的：喵能力那一行从这时起才去问状态
+            popup.style.display = 'flex';
+            window.dispatchEvent(new CustomEvent('neko-avatar-popup-opening', { detail: { buttonId: 'settings', popupId: popup.id } }));
         });
-        // 磁贴在真页面里会打开设置窗口或别的页面；这里「角色」「外观」「设置」打开下面那个设置窗口，别的只说一句
-        const sections = { [`${PREFIX}-menu-character`]: 'character', [`${PREFIX}-menu-appearance`]: 'appearance', [`${PREFIX}-menu-all-settings`]: 'chat' };
+        // 磁贴和喵能力的名字在真页面里会打开设置窗口或别的页面；这里「设置」打开下面那个设置窗口，别的只说一句
+        const sections = { [`${PREFIX}-menu-all-settings`]: 'chat' };
         const onTile = (event) => {
-            const tile = event.target.closest('.nk-tile');
+            const tile = event.target.closest('.nk-tile, .nk-quick__power-go');
             if (!tile) return;
             if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
             event.stopPropagation();

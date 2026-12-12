@@ -4716,6 +4716,7 @@
             "forgeDropEffects": "Ticket Drop Effects",
             "modelClickShake": "Click Shake Feedback",
             "hideCommunityEntry": "Hide nekoverse Entry",
+            "hidePowerEntry": "Hide NekoPower Entry",
             "textGuardMaxLength": "Response Length Limit",
             "unlimited": "Unlimited",
             "characters": "chars",
@@ -8706,6 +8707,32 @@
             "theme": "Switch day / night",
             "screenWatch": "Screen viewing",
             "screenWatchHint": "When on, she knows which window you are using. If Proactive Chat and its Screen Share topic are also on, she looks at your screen when she speaks up and during voice calls. When off, she cannot see your screen or tell what you are doing; you can still send a screenshot or share your screen yourself.",
+            "power": {
+                "switch": "NekoPower main switch",
+                "open": "Open the NekoPower console",
+                "status": {
+                    "idle": "Idle",
+                    "busy": "{{count}} busy",
+                    "busyTight": "Busy",
+                    "waiting": "{{count}} waiting",
+                    "waitingFull": "{{count}} waiting for you",
+                    "notReady": "Not ready"
+                },
+                "hint": {
+                    "on": "On: she can use plugins and send familiars to get things done for you.",
+                    "off": "NekoPower is off; press the star to wake everyone. Plugins and familiars are stopped, chat works as usual",
+                    "notReady": "Not ready: the model for familiars is not set up yet. Set it up in AI Service",
+                    "unread": "Cannot reach NekoPower, so whether it is on is unknown"
+                },
+                "ask": {
+                    "title": "Put everyone to sleep?",
+                    "sleep": "Put everyone to sleep",
+                    "then": "Work under way and plugins will stop. Chat works as usual.",
+                    "waitingOne": "{{name}} is waiting for a word from you",
+                    "waitingMany": "{{name}} and {{count}} more are waiting for you"
+                },
+                "failed": "That did not go through: NekoPower did not answer. Try again in a moment"
+            },
             "tiles": {
                 "character": "Character",
                 "memory": "Memory",
@@ -8858,6 +8885,8 @@
                 "visionIntervalHint": "How often she glances at your screen",
                 "hoverFadeHint": "When locked, she fades under the pointer",
                 "clickShakeHint": "She wiggles when you click her",
+                "hidePowerEntryHint": "Only hides its row in the panel",
+                "hidePowerEntryTip": "Only hides the NekoPower row in the panel beside her. The main switch does not change: if it is on, familiars and plugins keep working. To bring the row back, untick this.",
                 "focusCognitionHint": "Thinks deeper on heavy or complex topics",
                 "autoMemoryRecallHint": "Recalls related memories before replying",
                 "slopFilterHint": "Fewer repeated, formulaic phrases",
