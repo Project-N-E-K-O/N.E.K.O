@@ -241,8 +241,8 @@ def _route_patches(memory_server, update_history):
     fake_recent = MagicMock()
     fake_recent.update_history = update_history
     fake_time = MagicMock()
-    fake_time.astore_conversation = AsyncMock(return_value=None)
-    fake_time.astore_conversation_strict = fake_time.astore_conversation
+    fake_time.astore_conversation = AsyncMock(return_value=True)
+    fake_time.astore_conversation_strict = AsyncMock(return_value=None)
     return [
         patch.object(memory_server.runtime, "_config_manager", fake_config),
         patch.object(memory_server.runtime, "embedding_warmup_worker", None),
@@ -252,6 +252,15 @@ def _route_patches(memory_server, update_history):
         patch.object(memory_server.gates, "_aclear_review_clean", AsyncMock()),
         patch.object(memory_server.review, "maybe_spawn_review", AsyncMock()),
     ]
+
+
+def _assert_indexed_once(time_manager, endpoint):
+    if endpoint == "cache_conversation":
+        time_manager.astore_conversation.assert_awaited_once()
+        time_manager.astore_conversation_strict.assert_not_awaited()
+    else:
+        time_manager.astore_conversation_strict.assert_awaited_once()
+        time_manager.astore_conversation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -336,8 +345,8 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
         ))
         monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
         runtime.recent_history_manager = manager
-        runtime.time_manager.astore_conversation = store
-        runtime.time_manager.astore_conversation_strict = store
+        runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.astore_conversation_strict.side_effect = store
         runtime.time_manager.aget_last_conversation_time = AsyncMock(return_value=None)
         runtime._config_manager.aget_character_data = AsyncMock(return_value=(
             "Master", None, None, None, manager.name_mapping.copy(), None, None, None, {},
@@ -525,6 +534,7 @@ async def test_connector_drain_does_not_repeat_a_cache_append_after_index_failur
         for guard in _route_patches(memory_server, manager.update_history):
             stack.enter_context(guard)
         runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.astore_conversation_strict.side_effect = store
         runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
         client = await stack.enter_async_context(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=runtime.app), base_url="http://127.0.0.1",
@@ -585,7 +595,7 @@ async def test_cache_reports_buffered_text_and_continues_other_steps(
         assert reply == {"status": "pending", "count": 1, "pending_steps": ["recent", *extra]}
         assert path.read_bytes() == original
         assert [m.content for m in recent_file.get_recent_pending(path)] == ["first"]
-        store.assert_awaited_once()
+        _assert_indexed_once(runtime.time_manager, "cache_conversation")
         signals.assert_awaited_once()
         assert repair.await_count == len(extra)
         await manager.update_history([HumanMessage("later")], name, compress=False)
@@ -729,7 +739,7 @@ async def test_cache_signal_repair_leaves_both_stores_alone(
         assert deliver.await_args.kwargs["admission_order"] == 314
         assert [m.content for m in deliver.await_args.args[0]] == ["once"]
         assert not await cache_outbox.apending_ops(name)
-        runtime.time_manager.astore_conversation.assert_awaited_once()
+        _assert_indexed_once(runtime.time_manager, endpoint)
         assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
 
 
@@ -767,6 +777,7 @@ async def test_cache_repair_survives_failed_ledger_and_failed_immediate_retry(
         for guard in _route_patches(memory_server, manager.update_history):
             stack.enter_context(guard)
         runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.astore_conversation_strict.side_effect = store
         runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
         try:
             result = await memory_server.cache_conversation(request, name)
@@ -835,6 +846,7 @@ async def test_volatile_index_work_follows_release_outcome(tmp_path, runtime, mo
         runtime._config_manager.memory_dir = str(tmp_path)
         runtime._config_manager.aload_characters.return_value = {"猫娘": {name: {}}}
         runtime.time_manager.astore_conversation.side_effect = store
+        runtime.time_manager.astore_conversation_strict.side_effect = store
         runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
         try:
             assert (await memory_server.cache_conversation(request, name))["status"] == "pending"
@@ -891,7 +903,7 @@ async def test_cache_does_not_register_signals_twice_if_spawn_fails(tmp_path, ru
         assert await memory_server.cache_conversation(request, name) == {"status": "cached", "count": 1}
         [op] = await cache_outbox.apending_ops(name)
         assert op["type"] == OP_POST_TURN_SIGNALS
-        runtime.time_manager.astore_conversation.assert_awaited_once()
+        _assert_indexed_once(runtime.time_manager, "cache_conversation")
         assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
 
 
@@ -1063,6 +1075,7 @@ async def test_index_failure_does_not_discard_settlement(
     from app import memory_server
     from app.memory_server import outbox_infra, post_turn
     from memory.outbox import OP_REPAIR_CACHE_INDEX
+    from memory.timeindex import TimeIndexUnavailableError
     from utils import recent_file
 
     name = "测试角色"
@@ -1119,10 +1132,27 @@ async def test_index_failure_does_not_discard_settlement(
         assert not await outbox_infra._cache_index_ready(name)
         await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
         assert stored.await_count == 1
+
+        # A successful probe doesn't guarantee the engine is still writable.
         runtime.time_manager.ahas_conversation = AsyncMock(return_value=False)
-        stored.side_effect = None
+        ordinary = runtime.time_manager.astore_conversation
+        ordinary.return_value = False
+        stored.side_effect = [TimeIndexUnavailableError("engine unavailable"), None]
+        timestamp = datetime.fromtimestamp(op["payload"]["turn_at"])
         await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
-        stored.assert_awaited_with(uid, messages, character, timestamp=datetime.fromtimestamp(op["payload"]["turn_at"]))
+        [pending] = await cache_outbox.apending_ops(name)
+        assert pending["op_id"] == op["op_id"]
+        assert pending["_attempt_count"] == 0
+        runtime.time_manager.ahas_conversation.assert_awaited_once_with(uid, name)
+        assert stored.await_count == 2
+        stored.assert_awaited_with(uid, messages, character, timestamp=timestamp)
+        ordinary.assert_not_awaited()
+
+        ordinary.return_value = True
+        await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+        assert stored.await_count == 3
+        stored.assert_awaited_with(uid, messages, character, timestamp=timestamp)
+        ordinary.assert_not_awaited()
         assert await outbox_infra._cache_index_ready(name)
         assert not await cache_outbox.apending_ops(name)
         later = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "later"}]))
@@ -1149,12 +1179,13 @@ async def test_pending_settlement_indexes_and_enqueues_each_turn_once(tmp_path, 
     async with AsyncExitStack() as stack:
         for p in _route_patches(memory_server, manager.update_history):
             stack.enter_context(p)
-        stored = runtime.time_manager.astore_conversation
+        stored = runtime.time_manager.astore_conversation_strict
+        cached = runtime.time_manager.astore_conversation
         spawn = memory_server.post_turn._spawn_outbox_post_turn_signals
         at_enqueue = []
 
         def observe_enqueue(*_args, **_kwargs):
-            at_enqueue.append((stored.await_count, runtime._get_settle_lock(name).locked()))
+            at_enqueue.append((stored.await_count, cached.await_count, runtime._get_settle_lock(name).locked()))
 
         spawn.side_effect = observe_enqueue
         with monkeypatch.context() as fault:
@@ -1171,9 +1202,9 @@ async def test_pending_settlement_indexes_and_enqueues_each_turn_once(tmp_path, 
         later = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "later"}]))
         assert await memory_server.cache_conversation(later, name) == {"status": "cached", "count": 1}
         assert [m.content for m in _read_recent(manager, name)][5:] == ["saved on retry", "later"]
-        assert at_enqueue == [(1, False), (2, False)]
+        assert at_enqueue == [(1, 0, False), (1, 1, False)]
         assert [m.content for m in spawn.await_args.args[1]] == ["later"]
-        assert [m.content for m in stored.await_args.args[1]] == ["later"]
+        assert [m.content for m in cached.await_args.args[1]] == ["later"]
 
 
 @pytest.mark.asyncio
@@ -1193,6 +1224,7 @@ async def test_rejected_settlement_skips_index_and_outbox(runtime, endpoint, err
         reply = await getattr(memory_server, endpoint)(request, "测试角色")
         assert reply == {"status": "error", "message": "not admitted"}
         runtime.time_manager.astore_conversation.assert_not_awaited()
+        runtime.time_manager.astore_conversation_strict.assert_not_awaited()
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
         memory_server.review.maybe_spawn_review.assert_not_awaited()
 
@@ -1222,6 +1254,7 @@ async def test_empty_settle_cannot_claim_pending_without_a_batch(tmp_path, runti
         assert not pending and not pending.replaces_boundary
         assert memory_server.review.maybe_spawn_review.await_count == int(readable)
         runtime.time_manager.astore_conversation.assert_not_awaited()
+        runtime.time_manager.astore_conversation_strict.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1255,12 +1288,13 @@ async def test_pending_overflow_rejects_the_whole_batch_and_keeps_prior_turns(
         assert [m.content for m in pending] == ["retained"]
         assert pending[0].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "prior"
         runtime.time_manager.astore_conversation.assert_not_awaited()
+        runtime.time_manager.astore_conversation_strict.assert_not_awaited()
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
         # Only the in-memory fallback is capped. A normal retry can write the entire batch.
         monkeypatch.setattr(memory_server.review, "_on_compress_done", AsyncMock())
         retry = await getattr(memory_server, endpoint)(request, "Neko")
         assert retry["status"] == ("cached" if endpoint == "cache_conversation" else "processed")
-        runtime.time_manager.astore_conversation.assert_awaited_once()
+        _assert_indexed_once(runtime.time_manager, endpoint)
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
         assert not recent_file.get_recent_pending(path)
         assert [m.content for m in _read_recent(manager)[5:]] == ["retained", *(t["content"] for t in turns)]
