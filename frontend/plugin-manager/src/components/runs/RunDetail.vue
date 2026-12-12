@@ -192,6 +192,8 @@ const formattedError = computed(() =>
   letter-spacing: 0;
   color: var(--nk-ink);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-summary__plugin {
@@ -202,6 +204,8 @@ const formattedError = computed(() =>
   letter-spacing: 0;
   line-height: 1.4;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-summary :deep(.run-status) {
@@ -240,6 +244,8 @@ const formattedError = computed(() =>
   font-weight: 500;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-fact--num {
@@ -346,6 +352,8 @@ const formattedError = computed(() =>
   font-size: var(--nk-fs-sm);
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* ── Active execution / progress bar ── */
@@ -434,6 +442,8 @@ const formattedError = computed(() =>
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-error__details {

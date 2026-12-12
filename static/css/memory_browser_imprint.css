@@ -198,6 +198,8 @@
     font-size: 14px;
     line-height: 1.65;
     color: var(--memory-text);
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .imprint-commentary-box {
@@ -208,6 +210,8 @@
     font-size: 13px;
     line-height: 1.6;
     color: var(--memory-text-secondary);
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .imprint-blessing-row {
@@ -226,6 +230,8 @@
     font-weight: 650;
     color: var(--memory-accent);
     line-height: 1.5;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .imprint-note-meta {
@@ -949,6 +955,8 @@
     line-height: 1.55;
     color: var(--memory-text);
     word-break: break-word;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .memory-entry-history {
@@ -1713,6 +1721,8 @@
     font-size: 13px;
     line-height: 1.5;
     color: var(--memory-text);
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .lineage-snippet-meta {
