@@ -108,7 +108,7 @@ from memory.recent import (
 )
 from .runtime import app
 from utils.recent_file import KEYED_CACHE_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
-from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY, RECENT_SYNC_ARRIVAL_META_KEY
 from contextlib import contextmanager, nullcontext
 
 
@@ -1540,6 +1540,7 @@ def _recent_history_until(history, boundary_id: str, lanlan_name: str):
     return history[:boundary + 1] + [
         message for message in history[boundary + 1:]
         if not is_summary_boundary_dialogue(message)
+        or message_metadata(message).get(RECENT_SYNC_ARRIVAL_META_KEY) is True
     ]
 
 

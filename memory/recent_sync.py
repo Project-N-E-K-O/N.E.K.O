@@ -12,7 +12,7 @@ from utils.character_memory import list_character_recent_paths
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.llm_client import message_metadata, messages_from_dict, messages_to_dict
 from utils.recent_file import (
-    RECENT_SUMMARY_BOUNDARY_META_KEY,
+    RECENT_SUMMARY_BOUNDARY_META_KEY, RECENT_SYNC_ARRIVAL_META_KEY,
     RecentFileDeletedError, get_recent_pending_unlocked, read_recent_text_unlocked, recent_file_access,
     read_recent_write_receipt_unlocked, set_recent_pending_unlocked, write_recent_payload_unlocked,
 )
@@ -176,7 +176,12 @@ class RecentMemoryAdapter:
                 data = _data(row)
                 if _text(data) != entry['text']:
                     data['content'] = entry['text']
-                _writable_metadata(row).update({ID_KEY: entry["id"], TIME_KEY: entry['originalTime']})
+                metadata = _writable_metadata(row)
+                metadata.update({ID_KEY: entry["id"], TIME_KEY: entry['originalTime']})
+                # Projection assigns IDs to local turns too. Only a new ID on
+                # download identifies dialogue absent from this device's live cache.
+                if original is None and entry["role"] != "memo":
+                    metadata[RECENT_SYNC_ARRIVAL_META_KEY] = True
                 projected.append(row)
             # Local theater capsules and non-chat entries stay local and intact.
             owned = set(indexes.values())

@@ -54,6 +54,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "RECENT_IDEMPOTENCY_META_KEY",
     "RECENT_SUMMARY_BOUNDARY_META_KEY",
+    "RECENT_SYNC_ARRIVAL_META_KEY",
     "RETIRED_KEYS_FILENAME",
     "VISIT_DIARY_KEY_RE",
     "RecentFileDeletedError",
@@ -1038,6 +1039,9 @@ RECENT_IDEMPOTENCY_META_KEY = "idempotency_key"
 RECENT_SUMMARY_BOUNDARY_META_KEY = "summary_boundary_id"
 """Server-stamped boundary between settled history and the next session's live cache."""
 
+RECENT_SYNC_ARRIVAL_META_KEY = "recent_sync_arrival"
+"""Local marker for a dialogue row first inserted by sync, outside the live session."""
+
 VISIT_DIARY_KEY_RE = re.compile(r"^visit-debrief:[A-Za-z0-9_-]{22}$")
 """Key format for one visit's diary (an assistant message), ``visit-debrief:{visit_id}``."""
 
@@ -1079,8 +1083,9 @@ def strip_idempotency_metadata(messages: Any) -> None:
 
 
 def strip_summary_boundary_metadata(messages: Any) -> None:
-    """Remove caller-supplied hot-swap boundary markers before storing messages."""
+    """Remove caller-supplied hot-swap boundary and sync markers before storing messages."""
     _strip_message_metadata(messages, RECENT_SUMMARY_BOUNDARY_META_KEY)
+    _strip_message_metadata(messages, RECENT_SYNC_ARRIVAL_META_KEY)
 
 
 def _message_metadata_maps(message: Any) -> Iterator[dict]:

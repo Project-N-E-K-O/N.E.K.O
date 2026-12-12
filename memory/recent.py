@@ -3548,7 +3548,10 @@ class CompressedRecentHistoryManager:
                 # persist nor update fingerprint, preventing anchor drift outside reviewed range.
                 return ('white', None, 'review 输出为空')
 
-            sync_keys = ('recent_memory_id', 'recent_memory_time', 'chat_original_source', 'memory_message_id')
+            arrival_key = recent_file.RECENT_SYNC_ARRIVAL_META_KEY
+            sync_keys = (
+                'recent_memory_id', 'recent_memory_time', 'chat_original_source', 'memory_message_id', arrival_key,
+            )
             # Only synced projection rows demand a proven source. chat_original_source is on every
             # typed message, so it is carried when proven but never blocks the review.
             projection_keys = ('recent_memory_id', 'recent_memory_time')
@@ -3593,6 +3596,10 @@ class CompressedRecentHistoryManager:
             retained = []
             retained_sources = []
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
+                if arrival_key in message_metadata(replacement):
+                    replacement = _copy_message_metadata(
+                        replacement, {k: v for k, v in message_metadata(replacement).items() if k != arrival_key},
+                    )
                 # Only a verified original action may bypass the live cache
                 # filter. Never take the marker from the replacement itself.
                 if is_avatar_action_note(replacement):
