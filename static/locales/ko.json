@@ -8489,7 +8489,7 @@
                 "character": "캐릭터",
                 "memory": "기억",
                 "aiService": "AI 서비스",
-                "appearance": "꾸미기",
+                "appearance": "화면 스타일",
                 "settings": "설정"
             }
         },
@@ -8690,7 +8690,7 @@
                 "windowMode": "창 모드",
                 "windowModeHint": "일반 창으로 표시해 방송에서 고를 수 있어요(전환 시 새로 고침)",
                 "windowModeTip": "그녀를 일반 창으로 표시하고 작업 표시줄에도 나타나, 방송 프로그램에서 고를 수 있어요. 전환하면 다시 불러와요.",
-                "powerSave": "절전 모드",
+                "powerSave": "리소스 절약 모드",
                 "powerSaveHint": "창을 모델 주변으로 줄여요(지금은 Live2D만)",
                 "powerSaveTip": "캐릭터의 투명 창을 모델 주변으로 줄이고, 캐릭터를 끌면 창 전체가 함께 움직여 GPU가 그릴 영역이 크게 줄어듭니다. 현재는 Live2D 모델에만 적용됩니다.",
                 "peekPowerSave": "절전 가장자리 엿보기",
@@ -8714,7 +8714,7 @@
                 "remoteSaved": "신뢰할 도메인을 저장했습니다",
                 "remoteCopied": "키를 복사했습니다",
                 "remoteRotated": "새 키를 만들었어요. '복사'를 눌러 가져가세요",
-                "remoteUnavailable": "백엔드가 아직 원격 접속을 지원하지 않아요. 데스크톱 앱이 업데이트된 로컬 백엔드에 연결되어 있는지 확인해 주세요",
+                "remoteUnavailable": "백엔드가 아직 원격 접속 준비가 되지 않았어요. 데스크톱 앱이 업데이트된 로컬 백엔드에 연결되어 있는지 확인해 주세요",
                 "remoteInvalidHosts": "유효한 도메인 또는 공개 URL을 입력하세요",
                 "remoteFailed": "작업에 실패했습니다. 다시 시도해 주세요",
                 "networkGroup": "네트워크",
