@@ -1,5 +1,6 @@
 // compact 聊天条的工具抽屉：点右边的加号，同一块玻璃往下（放不下就往上）长出一行，七个工具带名字全部排开。
 // 条窄了折成两行、三行，不横向滚；只能点开，悬停不展开。
+// 格子里只放短名（中文两个字），相邻的名字不会首尾相接；完整的名字在悬停提示里，读屏用宿主给的完整说明。
 // 「道具」点了以后这一行横着滑成道具那一排（左边一个返回的小箭头）。
 //
 // 类名照旧用 compact-input-tool-item / compact-input-tool-item-<id>：新手引导、主题包、桌面壳都按它们找工具。
@@ -17,7 +18,10 @@ export type CompactDrawerToolId = 'screenshot' | 'avatar' | 'translate' | 'jukeb
 export type CompactDrawerTool = {
   id: CompactDrawerToolId;
   icon: NekoIconName;
+  // 格子里的短名
   label: string;
+  // 完整的名字（和 full 形态里同一个功能的名字是同一个）：悬停提示里给
+  fullName: string;
   ariaLabel: string;
   pressed?: boolean;
   disabled?: boolean;
@@ -94,9 +98,9 @@ export default function CompactToolDrawer({
               data-compact-hit-region={toolsInteractive ? 'true' : undefined}
               data-compact-hit-region-id={`input:tool:${tool.id}`}
               data-compact-hit-region-kind="input-tool"
-              // 名字放不下（省略号）时，悬停提示里给完整名字
-              data-neko-tooltip={tool.label}
-              data-neko-tooltip-only-truncated=".compact-input-tool-label"
+              // 悬停提示里给完整名字；完整名字和格子里的短名是同一个时，只在短名放不下（省略号）时才提示
+              data-neko-tooltip={tool.fullName}
+              data-neko-tooltip-only-truncated={tool.fullName === tool.label ? '.compact-input-tool-label' : undefined}
               data-neko-tooltip-placement={direction === 'down' ? 'bottom' : 'top'}
               onMouseDown={(event) => event.preventDefault()}
               onClick={tool.onClick}

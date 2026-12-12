@@ -5755,27 +5755,88 @@ describe('App', () => {
 
     const drawer = container.querySelector('.compact-input-tool-drawer');
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
-    // 抽屉里每格一行短名字（chat.toolDrawer* 文案），读屏用宿主给的完整说明
+    // 抽屉里每格一个短名（chat.toolDrawer* 文案），相邻的名字不首尾相接；
+    // 完整的名字（和 full 形态里同一个功能的名字是同一个）在悬停提示里，读屏用宿主给的完整说明
     const expected = [
-      ['screenshot', 'Screenshot', 'Screenshot test label'],
-      ['avatar', 'Props', 'Avatar tools'],
-      ['translate', 'Translate', 'Translate test label'],
-      ['jukebox', 'Music', 'Jukebox'],
-      ['import', 'Import image', 'Import test label'],
-      ['export', 'Export chat', 'Export conversation history'],
-      ['galgame', 'Reply options', 'Galgame test label'],
+      ['screenshot', 'Screenshot', 'Screenshot test label', 'Screenshot test label'],
+      ['avatar', 'Props', 'Avatar tools', 'Avatar tools'],
+      ['translate', 'Translate', 'Translate test label', 'Translate test label'],
+      ['jukebox', 'Music', 'Jukebox', 'Jukebox'],
+      ['import', 'Image', 'Import test label', 'Import test label'],
+      ['export', 'Export', 'Export conversation history', 'Export conversation history'],
+      ['galgame', 'Gal', 'Galgame test label', 'Galgame test label'],
     ];
-    expected.forEach(([toolId, visible, ariaLabel]) => {
+    expected.forEach(([toolId, visible, ariaLabel, fullName]) => {
       const cell = drawer?.querySelector(`.compact-input-tool-cell[data-compact-tool-id="${toolId}"]`);
       expect(cell).not.toBeNull();
       expect(cell).not.toHaveAttribute('title');
       expect(cell).toHaveAttribute('aria-label', ariaLabel);
       expect(cell?.querySelector('.compact-input-tool-label')).toHaveTextContent(visible);
       expect(cell?.querySelector('svg.nk-icon')).not.toBeNull();
-      // 名字放不下时悬停提示里给完整名字（字放得下就不出提示）
-      expect(cell).toHaveAttribute('data-neko-tooltip', visible);
-      expect(cell).toHaveAttribute('data-neko-tooltip-only-truncated', '.compact-input-tool-label');
+      // 完整名字和短名不一样：悬停就提示（不用等短名被截断）
+      expect(cell).toHaveAttribute('data-neko-tooltip', fullName);
+      expect(cell).not.toHaveAttribute('data-neko-tooltip-only-truncated');
     });
+  });
+
+  it('only hints a drawer tool whose full name is the same as its short name when the short name is cut off', () => {
+    const { container } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" screenshotButtonLabel="Screenshot" />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const cell = container.querySelector('.compact-input-tool-cell[data-compact-tool-id="screenshot"]');
+    expect(cell).toHaveAttribute('data-neko-tooltip', 'Screenshot');
+    expect(cell).toHaveAttribute('data-neko-tooltip-only-truncated', '.compact-input-tool-label');
+  });
+
+  it('keeps the row-side corners of the glass at the one-row radius while the drawer is open, and the star on the round button inside the outline', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    // 抽屉开着、文字那一侧只有一行：这一侧的圆角（--compact-radius-row）是一行时的圆角；不止一行时没有这个变量，
+    // 四个角都退回外框自己的圆角（开着抽屉一定是高的，卡片圆角）
+    const rowSide = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-row-single="true"\]\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(rowSide).toMatch(/--compact-radius-row:\s*calc\(var\(--compact-row\) \/ 2\);/);
+    // 抽屉往下开：上面两个角是文字那一侧，下面两个是抽屉那一侧；往上开反过来
+    const row = 'var\\(--compact-radius-row, var\\(--compact-radius\\)\\)';
+    const card = 'var\\(--compact-radius\\)';
+    const down = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-grow-direction="down"\] > \.compact-chat-surface-frame\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(down).toMatch(new RegExp(`border-radius:\\s*${row} ${row} ${card} ${card};`));
+    const up = css.match(/\.compact-chat-surface-shell\[data-compact-tool-layer-open="true"\]\[data-compact-grow-direction="up"\] > \.compact-chat-surface-frame\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(up).toMatch(new RegExp(`border-radius:\\s*${card} ${card} ${row} ${row};`));
+    // 圆钮离外框 6px、和圆角同心：星放在圆钮的盒子里面（不是往外伸 5px），两个尖才不会戳出外框
+    const star = css.match(/\n\.compact-orb-star\s*\{([^}]*)\}/)?.[1] ?? '';
+    const offset = (name: string) => Number(new RegExp(`\\b${name}:\\s*(-?[\\d.]+)px;`).exec(star)?.[1] ?? NaN);
+    expect(offset('top')).toBeGreaterThanOrEqual(0);
+    expect(offset('right')).toBeGreaterThanOrEqual(0);
+  });
+
+  it('puts the typed line on the same centre line as the ball and the round button', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 球、圆钮、小加号都按「减掉外框的描边」摆；打字框和点进去打字的那一块也得这样，不然高一个描边
+    const viaStroke = /bottom:\s*calc\(var\(--compact-down\)(?: \+ [^;]*?)? - var\(--nk-stroke\)\);/;
+    expect(rule('.compact-chat-minimize-ball')).toMatch(viaStroke);
+    expect(rule('.compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle')).toMatch(viaStroke);
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input')).toMatch(viaStroke);
+    expect(rule('.compact-chat-capsule-button')).toMatch(viaStroke);
+  });
+
+  it('keeps the top of an overflowing draft clear of the history handle', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 字多到在里面滚：上沿让出把手的位置（13px 以上不显字），往下 5px 渐显，滚到底时 16px 起的第一整行不被切
+    const scrolled = rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-top]');
+    expect(scrolled).toMatch(/--compact-mask-t:\s*13px;/);
+    expect(scrolled).toMatch(/--compact-mask-t-fade:\s*5px;/);
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input')).toContain('var(--compact-mask-t-fade, 10px)');
+  });
+
+  it('keeps the placeholder and the props page buttons on the font sizes of the bar, not on fractions of a pixel', () => {
+    const css = compactChatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const rule = (selector: string) => css.match(new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    // 占位字（这里是透明的）跟打的字一个字号；道具页的按钮跟聊天条走。别处给它们的 0.85em、1.28rem 算出来都不是整数
+    expect(rule('.compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder')).toMatch(/font-size:\s*1em !important;/);
+    const propsButton = css.match(/\.compact-input-tool-drawer \.avatar-tool-quickbar \.composer-icon-button,\s*\.compact-input-tool-drawer \.avatar-tool-quickbar-edit\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(propsButton).toMatch(/font-size:\s*inherit;/);
   });
 
   it('opens compact avatar tool manager near the edit button and supports header dragging', async () => {
@@ -9382,6 +9443,40 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(shell.style.getPropertyValue('--compact-drawer-h')).toBe(`${(rows * 56) + 12}px`);
   });
 
+  it('marks the text side as one row only while it is one row, also with the drawer open', () => {
+    // 抽屉开着时文字那一侧的圆角看这个标记：只有一行时球和圆钮在角上（一行的圆角），草稿折成多行后不在角上（卡片圆角）
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = originalGetComputedStyle(element, pseudo);
+      if (!(element instanceof HTMLTextAreaElement)) return style;
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === 'lineHeight') return '22px';
+          if (key === 'paddingTop' || key === 'paddingBottom') return '16px';
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    });
+    let rows = 1;
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => rows * 22 + 32 });
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+    expect(shell).toHaveAttribute('data-compact-row-single', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
+    expect(shell).toHaveAttribute('data-compact-tall', 'true');
+    expect(shell).toHaveAttribute('data-compact-row-single', 'true');
+
+    rows = 3;
+    fireEvent.change(input, { target: { value: '折成三行的草稿' } });
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('98px');
+    expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
+    expect(shell).not.toHaveAttribute('data-compact-row-single');
+  });
+
   it('re-measures the input rows when only the text area inside the input narrows (padding transition)', () => {
     // 小加号挪出来时右侧内边距在过渡：输入框本身宽度（clientWidth）不变，能放字的内容框变窄，行数要跟着重量
     const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
@@ -9430,6 +9525,100 @@ describe('compact composer behaviors kept from the design review', () => {
     rows = 2;
     notify(300);
     expect(shell.style.getPropertyValue('--compact-text-h')).toBe('76px');
+  });
+
+  it('scrolls an overflowing draft to its end while typing at the end, and leaves the scroll alone while editing earlier text', () => {
+    // 字多到在里面滚时浏览器只把光标那一行「刚好滚出来」：正在打的那一行贴着下沿、各行不在整行的位置上。
+    // 光标在最末尾时滚到最底（最后一行落在球和圆钮那一行上）；回头改前面的字时不抢滚动位置
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => 296 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 142 });
+
+    fireEvent.change(input, { target: { value: '很长很长的一段话，超过了五行。' } });
+    input.scrollTop = 139;   // 浏览器跟着光标滚到的位置：比最底少一截下内边距
+    fireEvent.change(input, { target: { value: '很长很长的一段话，超过了五行。再打几个字' } });
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(input.scrollTop).toBe(154);
+    expect(input).toHaveAttribute('data-scroll-top');
+    expect(input).not.toHaveAttribute('data-scroll-bottom');
+
+    // 光标挪到前面去改字：滚动位置跟浏览器走
+    input.scrollTop = 40;
+    input.setSelectionRange(3, 3);
+    fireEvent.change(input, { target: { value: '很长很又长的一段话，超过了五行。再打几个字', selectionStart: 4, selectionEnd: 4 } });
+    expect(input.scrollTop).toBe(40);
+    expect(input).toHaveAttribute('data-scroll-bottom');
+
+    // 字不多、不用滚：不动
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => 54 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 54 });
+    input.scrollTop = 0;
+    fireEvent.change(input, { target: { value: '短' } });
+    expect(input.scrollTop).toBe(0);
+    expect(input).not.toHaveAttribute('data-scroll-top');
+  });
+
+  it('follows an overflowing draft to its end when the text area narrows and the text wraps into more lines', () => {
+    // 整段粘贴进去时小加号正挪出来（右内边距在过渡）：能放字的宽度变窄、行数变多，字没变、行数早到了上限，
+    // 光标在末尾的话要跟到新的最底，不然最后几行落在下沿以外
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      targets: Element[] = [];
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    });
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = originalGetComputedStyle(element, pseudo);
+      if (!(element instanceof HTMLTextAreaElement)) return style;
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === 'lineHeight') return '22px';
+          if (key === 'paddingTop' || key === 'paddingBottom') return '16px';
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    });
+    let lines = 10;
+    render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => lines * 22 + 32 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, get: () => 142 });
+    fireEvent.change(input, { target: { value: '一整段粘贴进来的话，十行。' } });
+    expect(input.scrollTop).toBe(110);
+
+    const observer = observers.find(entry => entry.targets.includes(input));
+    expect(observer).toBeTruthy();
+    const notify = (width: number) => act(() => {
+      observer!.callback([{ target: input, contentRect: { width } } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+    });
+    notify(330);
+    lines = 12;
+    notify(300);
+    expect(input.scrollTop).toBe(154);
+
+    // 光标不在末尾时不跟
+    input.setSelectionRange(2, 2);
+    lines = 13;
+    notify(290);
+    expect(input.scrollTop).toBe(154);
+
+    // 光标在末尾，但人用滚轮把草稿翻上去看了：宽度再变（或字体加载完）也不拽回最底
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollTop = 40;
+    fireEvent.scroll(input);
+    expect(input).toHaveAttribute('data-scroll-bottom');
+    lines = 14;
+    notify(280);
+    expect(input.scrollTop).toBe(40);
   });
 
   it('measures which way the attachment row grows when the compact bar mounts with pending images', () => {
@@ -10505,6 +10694,86 @@ describe('compact composer behaviors kept from the design review', () => {
       // 原来就在鼠标底下、没动过的圆钮：照常点得开
       fireEvent.click(orb);
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    });
+
+    it('shows her full line from the start once she has finished, and keeps following the newest line while she is still speaking', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      // 全文比能露出来的高：在里面滚
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('compact-chat-speech-scroll') ? 200 : 0;
+      });
+      const view = renderLongLine({ messages: [] });
+      const speech = () => view.container.querySelector('.compact-chat-speech') as HTMLElement;
+      const scroll = () => view.container.querySelector('.compact-chat-speech-scroll') as HTMLElement;
+      const turnId = 'speech-expand-scroll-turn';
+      const said = '她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完，后面还有好几句没有说完呢，慢慢来不着急。';
+
+      // 她正在说（字幕事件一个字一个字出来）：展开就跟到最新一行
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', { detail: { turnId, segmentId: `${turnId}:1`, text: said } }));
+      });
+      await advance(1200);
+      moveTo(150, 140);
+      await advance(320);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      expect(scroll().scrollTop).toBe(200);
+      moveTo(27, 300);
+      await advance(400);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+
+      // 她说完了：刚说完的那几秒里再展开，也是从开头看起，不停在结尾
+      await advance(12000);
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId, source: 'test' } }));
+      });
+      await advance(200);
+      scroll().scrollTop = 200;
+      moveTo(150, 140);
+      await advance(320);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      expect(scroll().scrollTop).toBe(0);
+    });
+
+    it('still expands when she finishes speaking while the pointer rests on her line and the hover delay is running', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('compact-chat-speech-scroll') ? 200 : 0;
+      });
+      const view = renderLongLine({ messages: [] });
+      const speech = () => view.container.querySelector('.compact-chat-speech') as HTMLElement;
+      const scroll = () => view.container.querySelector('.compact-chat-speech-scroll') as HTMLElement;
+      const turnId = 'speech-expand-at-turn-end';
+      const said = '她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完，后面还有好几句没有说完呢，慢慢来不着急。';
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', { detail: { turnId, segmentId: `${turnId}:1`, text: said } }));
+      });
+      // 等整句逐字露完（没露完的话回合结束了也还算「她还在说」）。分两段等：没有语音时要先过一段延时才开始逐字露，
+      // 中间得让 React 渲染一次。回合还没结束，所以露完以后仍是「她还在说」
+      await advance(1200);
+      await advance(12000);
+
+      // 鼠标停到她那一行上，之后一动不动；展开要等的 0.25 秒还没到，她说完了。
+      // 「她还在说」变了不能让悬停监听重挂：重挂会把这个计时器清掉，鼠标不动就再也不展开
+      moveTo(150, 140);
+      await advance(100);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId, source: 'test' } }));
+      });
+      await advance(250);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      // 展开的那一刻她已经说完了：从开头看起
+      expect(scroll().scrollTop).toBe(0);
     });
 
     // 她的全文展开着时点毛线球。以前外框多高只归 App 管：鼠标从她那一行移到球上已经出了感应区，约 0.3 秒后的
