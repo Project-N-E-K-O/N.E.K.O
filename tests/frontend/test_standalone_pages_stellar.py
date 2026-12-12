@@ -5756,12 +5756,21 @@ def test_api_key_model_cards_open_from_the_keyboard_and_keep_folded_fields_out_o
     page.keyboard.press("Tab")
     assert spot() == {"header": None, "inside": "memory-model-content"}, spot()
 
-    page.focus('.model-header[aria-controls="memory-model-content"]')
-    page.keyboard.press("Enter")
-    # At once, with the fold still playing, and the same once it has played.
-    assert page.evaluate("() => document.getElementById('memory-model-content').classList.contains('is-collapsing')") is True
-    page.keyboard.press("Tab")
-    assert spot()["inside"] is None and spot()["header"], spot()
+    # With the fold still playing: folded and probed in one call, so the animation cannot end in between.
+    folding = page.evaluate(
+        """() => {
+            const content = document.getElementById('memory-model-content');
+            const header = content.previousElementSibling;
+            const field = content.querySelector('.api-provider-dropdown-trigger');
+            field.focus();
+            const before = document.activeElement === field;
+            header.focus();
+            header.click();
+            field.focus();
+            return { before, playing: content.classList.contains('is-collapsing'), after: document.activeElement === field };
+        }"""
+    )
+    assert folding == {"before": True, "playing": True, "after": False}, folding
     page.wait_for_selector("#memory-model-content:not(.expanded):not(.is-collapsing)", state="attached", timeout=5000)
     page.focus('.model-header[aria-controls="memory-model-content"]')
     page.keyboard.press("Tab")
