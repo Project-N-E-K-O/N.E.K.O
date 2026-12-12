@@ -254,7 +254,8 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
 @pytest.mark.parametrize("endpoint", ["process", "renew", "settle"])
 @pytest.mark.parametrize("queued", [False, True], ids=["first", "queued"])
 @pytest.mark.parametrize("outcome", [
-    "fence", "publication", "migration_pending", "runtime_initializing", "after_append", "late_409", "read_timeout",
+    "fence", "publication", "migration_pending", "runtime_initializing", "after_append", "hard_cap",
+    "late_409", "read_timeout",
 ])
 async def test_settlement_maintenance_retries_only_before_admission(
     tmp_path, monkeypatch, connector, endpoint, queued, outcome,
@@ -295,7 +296,12 @@ async def test_settlement_maintenance_retries_only_before_admission(
             reason = "migration_pending" if outcome == "migration_pending" else None
             monkeypatch.setattr(runtime, "get_storage_startup_blocking_reason", lambda _: reason)
         if outcome == "after_append":
-            monkeypatch.setattr(manager, "_notify_compress_done", AsyncMock(
+            monkeypatch.setattr(memory_server.review, "_on_compress_done", AsyncMock(
+                side_effect=OSError("summary registration failed"),
+            ))
+        if outcome == "hard_cap":
+            manager.max_history_length = 1
+            monkeypatch.setattr(manager, "enforce_hard_cap", AsyncMock(
                 side_effect=fence.MaintenanceModeError(fence.ROOT_MODE_MAINTENANCE_READONLY, operation="save"),
             ))
         language = "ja"
@@ -335,11 +341,12 @@ async def test_settlement_maintenance_retries_only_before_admission(
             assert replies[0][1]["error_code"] == "character_publication_fenced"
         if outcome == "fence":
             assert replies[0][1]["error_code"] == "recent_write_fenced"
-        if outcome == "after_append":
-            assert replies[0][1]["status"] == "error" and "error_code" not in replies[0][1]
+        if outcome in {"after_append", "hard_cap"}:
+            assert replies[0][1] == {"status": "pending", "pending_steps": ["summary"]}
+            assert runtime.time_manager.astore_conversation_strict.await_count == int(endpoint != "settle")
         else:
             assert replies[-1][1]["status"] == ("settled" if endpoint == "settle" else "processed")
-            memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
         rows = _read_recent(manager, "Lan")
         assert len(rows) == original + int(endpoint != "settle")
         if endpoint != "process":

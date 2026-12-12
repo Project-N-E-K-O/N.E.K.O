@@ -1334,6 +1334,10 @@ class RecentHistoryPendingError(OSError):
     """The batch passed admission and is queued for the next recent-file write."""
 
 
+class RecentSummaryPendingError(OSError):
+    """The append is durable but its deferred summary could not be registered."""
+
+
 class RecentHistoryCapacityError(OSError):
     """The pending ledger could not accept this batch. The caller still owns it."""
 
@@ -2692,6 +2696,7 @@ class CompressedRecentHistoryManager:
             # (for example during compression) can follow a successful append.
             raise RecentHistoryWriteFencedError(exc.mode, operation=exc.operation, target=exc.target) from exc
 
+        persisted = False
         try:
             # CS-1: read disk + merge pending batches + append + persist in one critical section.
             # Persist uncompressed state before expensive compress_history: LLM takes seconds to
@@ -2776,6 +2781,7 @@ class CompressedRecentHistoryManager:
                 if defer_summary:
                     await self._notify_compress_done(
                         on_compress_done, lanlan_name, snapshot, False, detailed, admission_generation,
+                        require_registration=True,
                     )
                     return
                 # Compression LLM runs **outside lock**: seconds to tens of seconds inside critical section would
@@ -2833,9 +2839,15 @@ class CompressedRecentHistoryManager:
                         await self.acommit_compression_experiences(
                             lanlan_name, snapshot, compressed_result, admission_generation,
                         )
-        except (MaintenanceModeError, recent_file.RecentFileDeletedError, RecentHistoryCapacityError):
+        except (recent_file.RecentFileDeletedError, RecentHistoryPendingError):
             raise
         except Exception as e:
+            # A late maintenance fence or failed handoff cannot undo the
+            # append. Let the caller finish indexing and signaling this turn.
+            if defer_summary and persisted:
+                raise RecentSummaryPendingError("Deferred summary registration failed") from e
+            if isinstance(e, (MaintenanceModeError, RecentHistoryCapacityError)):
+                raise
             logger.error(f"[RecentHistory] 更新历史记录时出错: {e}", exc_info=True)
             if defer_summary:
                 raise
@@ -3384,6 +3396,7 @@ class CompressedRecentHistoryManager:
 
     async def _notify_compress_done(
         self, callback, lanlan_name, snapshot, ok, detailed, admission_generation,
+        *, require_registration=False,
     ):
         """Invoke the best-effort compression callback without blocking the main flow.
 
@@ -3401,6 +3414,8 @@ class CompressedRecentHistoryManager:
                 admission_generation,
             )
         except Exception as e:
+            if require_registration:
+                raise
             logger.debug(f"[RecentHistory] {lanlan_name} on_compress_done({ok}) 回调异常: {e}")
 
     async def enforce_hard_cap(

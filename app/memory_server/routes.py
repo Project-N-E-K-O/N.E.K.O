@@ -102,6 +102,7 @@ from memory.recent import (
     RecentHistoryCapacityError,
     RecentHistoryPendingError,
     RecentHistoryWriteFencedError,
+    RecentSummaryPendingError,
     TheaterEpisodeRetracted,
     _positive_metadata_int,
     is_avatar_action_note,
@@ -1596,6 +1597,9 @@ async def _record_settlement(
             # The batch was admitted. The next recent write restores its text
             # but only indexes and enqueues the new turn, so do both here.
             pending_steps.append("recent")
+        except RecentSummaryPendingError as exc:
+            logger.warning("[MemoryServer] %s 已保存对话，摘要登记失败: %s", lanlan_name, type(exc.__cause__).__name__)
+            pending_steps.append("summary")
         if request.summary_in_background and request.boundary_id:
             if pending_steps:
                 _pending_hot_summaries[lanlan_name] = _PendingHotSummary(
@@ -2609,7 +2613,7 @@ async def new_dialog(
                 # A drained connector can still have an accepted, unpersisted
                 # settlement here. Release the settle lock before joining its task.
                 if until and not await _resume_hot_summary(lanlan_name, until):
-                    return JSONResponse({"status": "pending", "pending_steps": ["recent"]}, status_code=503)
+                    return JSONResponse({"status": "pending", "pending_steps": ["summary"]}, status_code=503)
                 await review.wait_for_background_summary(lanlan_name)
             return await _new_dialog(
                 lanlan_name,

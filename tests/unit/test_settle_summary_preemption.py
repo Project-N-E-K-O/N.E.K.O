@@ -1431,7 +1431,8 @@ async def test_recent_boundary_replaces_prior_marker_and_preserves_non_dialogue(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cached", [False, True], ids=["renew", "settle"])
 @pytest.mark.parametrize("later_cache", [False, True], ids=["retry-on-read", "already-flushed"])
-async def test_hot_dialog_repairs_the_accepted_boundary_once(tmp_path, runtime, monkeypatch, cached, later_cache):
+@pytest.mark.parametrize("step", ["recent", "summary"])
+async def test_hot_dialog_repairs_the_accepted_boundary_once(tmp_path, runtime, monkeypatch, cached, later_cache, step):
     from app import memory_server
     from app.memory_server import routes, review
     from utils import recent_file
@@ -1468,8 +1469,11 @@ async def test_hot_dialog_repairs_the_accepted_boundary_once(tmp_path, runtime, 
             stack.enter_context(p)
         runtime.recent_history_manager = manager
         with monkeypatch.context() as fault:
-            fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
-            assert await send(request, name) == {"status": "pending", "pending_steps": ["recent"]}
+            if step == "recent":
+                fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
+            else:
+                fault.setattr(review, "_on_compress_done", AsyncMock(side_effect=OSError("busy")))
+            assert await send(request, name) == {"status": "pending", "pending_steps": [step]}
             assert not calls
             blocked = await routes.new_dialog(name, wait_summary=True, until="retry")
             read.assert_not_awaited()
