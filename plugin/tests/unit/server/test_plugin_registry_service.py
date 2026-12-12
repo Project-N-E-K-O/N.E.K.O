@@ -797,6 +797,51 @@ async def test_first_conflict_keeps_existing_noncanonical_install_preference(mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("discovery", ["unrelated", "ordering", "original", "failed_scan"])
+async def test_toggle_after_partial_discovery_updates_original_source(monkeypatch, tmp_path, discovery):
+    from plugin.server.application.plugins import lifecycle_service
+
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo_x")
+    original = primary.parent.rename(root / "demo-x")
+    _write_ordered_plugin_fixture(root, "independent")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+    lifecycle = lifecycle_service.PluginLifecycleService()
+    assert (await registry.refresh_registry())["failed"] == []
+    await lifecycle.set_plugin_auto_start("demo_x", False)
+    shutil.copytree(original, primary.parent)
+    if discovery == "unrelated":
+        await registry.refresh_plugin("independent")
+    elif discovery == "original":
+        await registry.refresh_plugin("demo_x")
+    elif discovery == "failed_scan":
+        build = module._build_discovery_record_safely
+
+        def skip_demo(path, ctx):
+            if ctx.pid == "demo_x":
+                return None, module.PluginDiscoveryFailure(ctx.pid, path, "unreadable")
+            return build(path, ctx)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(module, "_build_discovery_record_safely", skip_demo)
+            assert len((await registry.refresh_registry())["failed"]) == 2
+    else:
+        module._build_ordered_plugin_ids_sync()
+    if discovery in ("unrelated", "ordering"):
+        assert runtime_overrides.get_runtime_auto_start_override("demo_x") is False
+    await lifecycle.set_plugin_auto_start("demo_x", True)
+    assert (await registry.refresh_registry())["failed"] == []
+    key = runtime_overrides.runtime_override_key("demo_x", original / "plugin.toml", conflicting=True)
+    assert runtime_overrides.get_runtime_auto_start_override(key) is True
+    assert runtime_overrides.get_runtime_auto_start_override("demo_x") is None
+    with module.state.acquire_plugins_read_lock():
+        assert all(meta["runtime_auto_start"] is True for meta in module.state.plugins.values())
+
+
+@pytest.mark.asyncio
 async def test_unwritable_conflict_keeps_old_preferences_and_refreshes_other_plugins(monkeypatch, tmp_path):
     from plugin.server.application.plugins import lifecycle_service
 

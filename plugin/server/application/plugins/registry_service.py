@@ -466,12 +466,11 @@ def _collect_catalog_manifest_paths_sync(
 
 def _conflicting_manifests(
     manifests: Mapping[Path, str], *, read_cache: PathResolutionCache | None = None,
-) -> tuple[set[Path], dict[str, PluginDiscoveryFailure]]:
+) -> set[Path]:
     # Match _select_effective_records: a canonical user install shadows a
     # builtin, but two canonical user roots remain separate effective plugins.
     counts = Counter(manifests.values())
     conflicts = set()
-    blocked: dict[str, PluginDiscoveryFailure] = {}
     canonical_users: dict[str, list[Path]] = {}
     for path, pid in manifests.items():
         if counts[pid] == 1:
@@ -483,11 +482,21 @@ def _conflicting_manifests(
     for paths in canonical_users.values():
         if len(paths) > 1:
             conflicts.update(paths)
+    return conflicts
+
+
+def _prepare_conflicting_preferences(
+    manifests: Mapping[Path, str], conflicts: set[Path], *,
+    refresh_id: str | None, read_cache: PathResolutionCache | None = None,
+) -> dict[str, PluginDiscoveryFailure]:
+    # Dependency ordering is read-only. A single-plugin refresh publishes
+    # only its own record and must leave other registrations' keys usable.
+    blocked: dict[str, PluginDiscoveryFailure] = {}
     if conflicts:
         previous = _get_registered_plugin_snapshot_sync()
         by_id: dict[str, list[Path]] = {}
         for path, pid in manifests.items():
-            if path in conflicts:
+            if path in conflicts and (refresh_id is None or pid == refresh_id):
                 by_id.setdefault(pid, []).append(path)
         for pid, paths in by_id.items():
             sources = {runtime_override_key(pid, path, conflicting=True) for path in paths}
@@ -506,7 +515,18 @@ def _conflicting_manifests(
                     pid, prior if prior in paths else paths[0], str(exc),
                     error_code="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
                 )
-    return conflicts, blocked
+                continue
+            if owner in sources:
+                # A later metadata scan can fail. Keep even a retained
+                # registration pointing at its migrated preference.
+                with state.acquire_plugins_write_lock():
+                    live = state.plugins.get(pid)
+                    if (not isinstance(live, dict) or live.get("runtime_override_key") != pid
+                            or live.get("config_path") != meta.get("config_path")):
+                        continue
+                    live["runtime_override_key"] = owner
+                state.invalidate_snapshot_cache("plugins")
+    return blocked
 
 
 def _collect_plugin_contexts_from_roots_sync(
@@ -523,10 +543,8 @@ def _collect_plugin_contexts_from_roots_sync(
     processed_paths: set[Path] = set()
 
     manifests = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
-    conflicts, blocked = _conflicting_manifests(manifests, read_cache=read_cache)
-    for config_path, pid in manifests.items():
-        if pid in blocked:
-            continue
+    conflicts = _conflicting_manifests(manifests, read_cache=read_cache)
+    for config_path in manifests:
         try:
             ctx = _parse_single_plugin_config(
                 config_path,
@@ -691,6 +709,7 @@ def _discover_registry_snapshot_sync(
     roots: tuple[Path, ...],
     *,
     read_cache: PathResolutionCache | None = None,
+    refresh_id: str | None = None,
 ) -> PluginDiscoverySnapshot:
     processed_paths: set[Path] = set()
     pending: list[tuple[Path, PluginContext]] = []
@@ -699,7 +718,10 @@ def _discover_registry_snapshot_sync(
     config_paths: set[Path] = set()
 
     found_toml_files = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
-    conflicts, blocked = _conflicting_manifests(found_toml_files, read_cache=read_cache)
+    conflicts = _conflicting_manifests(found_toml_files, read_cache=read_cache)
+    blocked = _prepare_conflicting_preferences(
+        found_toml_files, conflicts, refresh_id=refresh_id, read_cache=read_cache,
+    )
     failures.extend(blocked.values())
     logger.info(
         "Found {} plugin.toml files across configured catalog roots",
@@ -1978,7 +2000,7 @@ class PluginRegistryService:
                     record = _build_discovery_record_from_context(ctx)
             elif record is None and not was_project:
                 discovery = _discover_registry_snapshot_sync(
-                    roots, read_cache=read_cache
+                    roots, read_cache=read_cache, refresh_id=normalized_plugin_id,
                 )
                 for failure in discovery.failures:
                     if failure.error_code and failure.plugin_id == normalized_plugin_id:
