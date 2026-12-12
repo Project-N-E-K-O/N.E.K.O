@@ -1437,15 +1437,17 @@ async def run_sync_connector(
         if endpoint == "cache":  # The context-reset barrier forbids later replays.
             return await _post_memory_server(endpoint, lanlan_name, payload, **options)
         await _retry_refused_settlements()
-        if refused_settlements:
-            # Older turns still have to be delivered first.
-            if payload or options.get("boundary_id"):
-                refused_settlements.append((endpoint, payload, options))
-            return False, "waiting for earlier settlement", {}
-        ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
-        if not ok and payload and result.get("error_code") == "recent_pending_full":
+        if not refused_settlements:
+            ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
+            if ok or not payload or result.get("error_code") != "recent_pending_full":
+                return ok, detail, result
+        # A refused turn and any turns waiting behind it are still queued
+        # locally. A boundary alone is not an unsaved conversation.
+        if payload or options.get("boundary_id"):
             refused_settlements.append((endpoint, payload, options))
-        return ok, detail, result
+        if payload:
+            return True, "", {"status": "pending"}
+        return False, "waiting for earlier settlement", {}
 
     async def _cache_avatar_turn(messages, language, render_language, dedupe_key, written_entry, prior_entry):
         cache_persist_failed = False

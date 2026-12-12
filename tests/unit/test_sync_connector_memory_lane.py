@@ -372,6 +372,23 @@ async def test_refused_settlement_does_not_cross_a_language_reset(connector):
 
 
 @pytest.mark.asyncio
+async def test_session_end_reports_only_retained_batches_as_waiting(connector):
+    refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
+    memory = _Memory(results={"process": refused})
+    statuses = []
+    queue, _ = connector(memory, status_callback=statuses.append)
+    for text in ("refused", "behind it", None):
+        if text:
+            queue.put_nowait(_user(text))
+        queue.put_nowait({"type": "system", "data": "session end"})
+    await _until(lambda: len(statuses) == 3)
+    assert [json.loads(message)["code"] for message in statuses] == [
+        "MEMORY_WRITE_PENDING", "MEMORY_WRITE_PENDING", "MEMORY_WRITE_FAILED",
+    ]
+    assert [_texts(payload) for _, payload in memory.posts] == [["refused"]] * 3
+
+
+@pytest.mark.asyncio
 async def test_session_end_reports_queued_write_without_resending_it(connector):
     memory = _Memory(results={"process": (True, "", {"status": "pending"})})
     statuses = []
