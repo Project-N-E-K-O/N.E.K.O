@@ -524,21 +524,32 @@ test('no answer about what is under way while the model is not set up either: it
     assert.equal(page.agent.enabled, true);
 });
 
-test('what the panel heard in the meantime counts over the answer to the press', async () => {
-    const page = load();
-    await page.open();
-    page.hold(COUNTS);
-    page.spark.element.fire('click');   // 按下去问的：这时还空闲
-    await settle();
-    const mine = page.agent.held.pop();
-    page.letGo(COUNTS);
-    page.agent.busy = 1;
-    await page.run(POLL_MS);   // 轮询后问的先答：有一只在忙了
-    assert.equal(page.words(), '1 只在忙');
-    await mine.deliver();
-    assert.ok(page.card());
-    assert.equal(page.agent.enabled, true);
-});
+for (const [name, later, asks] of [
+    ['something is under way', { busy: 1 }, true],
+    ['that cannot be told', { countsUp: false }, true],
+    ['still nothing is', {}, false]
+]) {
+    for (const laterFirst of [true, false]) {
+        test(`asked again while the press is asking, and ${name}: the later answer holds, coming ${laterFirst ? 'first' : 'last'}`, async () => {
+            const page = load();
+            await page.open();
+            page.hold(COUNTS);
+            page.spark.element.fire('click');   // 按下去问的：这时空闲
+            await settle();
+            Object.assign(page.agent, later);
+            await page.run(POLL_MS);   // 轮询又问了一次
+            page.letGo(COUNTS);
+            const [press, poll] = page.agent.held;
+            await (laterFirst ? poll : press).deliver();
+            assert.equal(page.card(), null);
+            assert.equal(page.agent.enabled, true, 'nothing is settled before both are in');
+            await (laterFirst ? press : poll).deliver();
+            assert.equal(!!page.card(), asks);
+            assert.equal(page.agent.enabled, asks);
+            assert.equal(page.spark.busy, false);
+        });
+    }
+}
 
 test('a press that is still asking comes to nothing once the row is hidden or the panel is gone', async () => {
     for (const leave of [(page) => page.window.nekoPowerEntry.setHidden(true), (page) => page.close()]) {

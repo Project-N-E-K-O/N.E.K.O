@@ -69,7 +69,13 @@
     let countsAsked = 0;
     const working = (value) => !!value && value.busy + value.waiting > 0;
 
-    async function loadCounts() {
+    // 最后问的那一次（还在路上，或者答完了）。按下去要关的时候以它为准
+    let newestCounts = Promise.resolve(null);
+    function loadCounts() {
+        newestCounts = askCounts();
+        return newestCounts;
+    }
+    async function askCounts() {
         const mine = ++countsAsked;
         let next = null;
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -321,15 +327,20 @@
             // 面板上写着空闲，那是几秒前问的：关掉会停下在办的事，按下去这一刻再问一遍
             view.checking = true;
             paint(true);
-            work = await loadCounts();
+            let asked = loadCounts();
+            work = await asked;
+            // 等的时候轮询又问了一次：先答的未必是新的，以最后问的那次为准，它还没答就等它
+            while (!working(work) && asked !== newestCounts) {
+                asked = newestCounts;
+                work = await asked;
+            }
             view.checking = false;
             paint(true);
             // 等的这一下里：面板收了、入口被隐藏了、在别处关掉了，就算了
             if (active !== view || hidden || !readPower().enabled) return;
         }
-        // 没问到有没有事在办，也先问一句（使魔模型没配好时也一样：配置中途掉了，之前派出去的可能还在办）。
-        // counts 也看一眼：这次问的时候轮询也在问，它的答复可能更新，说的是有事了
-        if (!work || working(work) || working(counts)) openAsk(view);
+        // 没问到有没有事在办，也先问一句（使魔模型没配好时也一样：配置中途掉了，之前派出去的可能还在办）
+        if (!work || working(work)) openAsk(view);
         else void flip(view, false);
     }
 
