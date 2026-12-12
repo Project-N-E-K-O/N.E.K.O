@@ -4143,7 +4143,15 @@ class LifecycleMixin:
                     )
                 if voice_handoff_ticket is None:
                     try:
-                        await close_task
+                        # The reaper retains the task until physical close,
+                        # even if this swap times out or is cancelled.
+                        done, _ = await asyncio.wait(
+                            {close_task}, timeout=FRONTEND_START_SESSION_TIMEOUT_SECONDS
+                        )
+                        if not done:
+                            logger.warning("Final Swap Sequence: %s close still running", stage)
+                            return
+                        close_task.result()
                     except asyncio.CancelledError:
                         raise
                     except Exception as close_err:
@@ -4324,10 +4332,36 @@ class LifecycleMixin:
                 # ── Step 2: old task stopped; safely close the old session ──
                 if old_main_session:
                     try:
-                        await _await_voice_handoff_step(
-                            self._close_owned_session(old_main_session),
-                            stage="old session close",
-                        )
+                        if voice_handoff_ticket is None:
+                            # Bound only this caller. _close_owned_session shields
+                            # the manager's cleanup task and retains its slot.
+                            async with asyncio.timeout(FRONTEND_START_SESSION_TIMEOUT_SECONDS):
+                                await self._close_owned_session(old_main_session)
+                        else:
+                            await _await_voice_handoff_step(
+                                self._close_owned_session(old_main_session),
+                                stage="old session close",
+                            )
+                    except (TimeoutError, asyncio.CancelledError) as exc:
+                        if voice_handoff_ticket is not None:
+                            raise
+                        if isinstance(exc, asyncio.CancelledError):
+                            record = self._connection_record(old_main_session)
+                            if record is None or record.close_task is None or record.close_task.done():
+                                raise
+                        # A retiring connection can still own callbacks. Never
+                        # promote over it or restart its listener. A concurrent
+                        # winner keeps both its session and its listener.
+                        if self.session is old_main_session:
+                            self.session = None
+                            self.message_handler_task = None
+                            self.is_active = False
+                            if isinstance(exc, TimeoutError):
+                                raise RuntimeError("Previous session close timed out") from exc
+                        if isinstance(exc, asyncio.CancelledError):
+                            raise
+                        # The promotion check below will reject the replacement
+                        # without sending a failure status to the new owner.
                     except Exception as e:
                         logger.error(f"💥 Final Swap Sequence: Error closing old session: {e}")
                         if voice_handoff_ticket is not None:

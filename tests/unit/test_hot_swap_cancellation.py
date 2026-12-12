@@ -255,6 +255,70 @@ async def test_final_swap_promote_aborts_when_session_taken_over():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", ["old", "old_cancelled", "old_taken_over", "replacement"])
+async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monkeypatch, stalled):
+    """A slow physical close must stay owned, without pinning the swap or its lock."""
+    budget = 10.0 if stalled == "old_cancelled" else 0.05
+    monkeypatch.setattr("main_logic.core.lifecycle.FRONTEND_START_SESSION_TIMEOUT_SECONDS", budget)
+    mgr = _make_swap_manager()
+    old = _FakeSession("old")
+    replacement = _FakeSession("replacement")
+    winner = _FakeSession("winner")
+    mgr.session = old
+    mgr.pending_session = replacement
+    mgr.input_mode = "text"
+    mgr.is_hot_swap_imminent = True
+    mgr.is_active = True
+    mgr.send_status = AsyncMock()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    slow = replacement if stalled == "replacement" else old
+    winner_listener = asyncio.create_task(winner.handle_messages())
+
+    async def slow_close():
+        if stalled == "old_taken_over":
+            mgr.session = winner
+            mgr.message_handler_task = winner_listener
+        started.set()
+        await release.wait()
+        slow.closed = True
+
+    if stalled == "replacement":
+        async def take_over():
+            old.closed = True
+            mgr.session = winner
+            mgr.message_handler_task = winner_listener
+        old.close = take_over
+    slow.close = slow_close
+    mgr.final_swap_task = asyncio.create_task(mgr._perform_final_swap_sequence())
+    swap = mgr.final_swap_task
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        if stalled == "old_cancelled":
+            swap.cancel()
+        done, _ = await asyncio.wait({swap}, timeout=1)
+        assert swap in done, "provider close blocked the swap"
+        await swap
+        assert not mgr._core_voice_session_swap_lock.locked()
+        record = mgr._connection_record(slow)
+        assert record.retired and not record.closed and not record.close_task.done()
+        if stalled in ("old", "old_cancelled"):
+            assert mgr.session is None and not mgr.is_active
+            assert replacement.closed
+        else:
+            assert mgr.session is winner and mgr.message_handler_task is winner_listener
+            mgr.send_status.assert_not_awaited()
+        release.set()
+        await asyncio.wait_for(asyncio.shield(record.close_task), timeout=2)
+        assert slow.closed and record.closed
+    finally:
+        release.set()
+        await asyncio.gather(swap, return_exceptions=True)
+        await _drain_task(mgr.message_handler_task)
+        await _drain_task(winner_listener)
+
+
+@pytest.mark.asyncio
 async def test_final_swap_happy_path_still_promotes():
     """An uninterfered hot swap still completes end to end: the old listener's
     cancellation echo is swallowed (not re-raised), the old session closes, the
