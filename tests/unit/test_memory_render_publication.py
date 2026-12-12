@@ -21,6 +21,38 @@ def character(monkeypatch, tmp_path):
     return name
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("failure", [
+    "get_character_prompt_locale_state",
+    "reserve_character_prompt_locale_order",
+    "record_character_prompt_locale_state",
+])
+async def test_prompt_locale_storage_failure_is_retryable(monkeypatch, character, failure):
+    from fastapi import HTTPException
+    from app.memory_server import locale_state, routes
+
+    def unavailable(*args, **kwargs):
+        raise locale_state.PromptLocalePersistenceError("private file path")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(locale_state, failure, unavailable)
+        with pytest.raises(HTTPException) as error:
+            if failure == "get_character_prompt_locale_state":
+                await routes.get_prompt_locale_preference(character)
+            else:
+                await routes.set_prompt_locale_preference(
+                    character, routes.PromptLocalePreferenceRequest(language="ja"),
+                )
+    assert error.value.status_code == 503
+    assert error.value.headers["Retry-After"] == "1"
+    assert "private file path" not in str(error.value.detail)
+    assert (await routes.get_prompt_locale_preference(character))["language"] is None
+    saved = await routes.set_prompt_locale_preference(
+        character, routes.PromptLocalePreferenceRequest(language="ja"),
+    )
+    assert saved["language"] == "ja"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["held", "retired"])
 async def test_locale_does_not_recreate_a_released_character(character, phase, tmp_path):

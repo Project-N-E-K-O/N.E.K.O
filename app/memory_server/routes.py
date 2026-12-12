@@ -2178,11 +2178,23 @@ async def cancel_correction(lanlan_name: str):
     return {"status": "no_task"}
 
 
+async def _prompt_locale_io(operation, *args, **kwargs):
+    """Report transient sidecar failures without claiming an empty locale or a successful write."""
+    try:
+        return await asyncio.to_thread(operation, *args, **kwargs)
+    except locale_state.PromptLocalePersistenceError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Prompt locale temporarily unavailable",
+            headers={"Retry-After": "1"},
+        ) from exc
+
+
 @app.get("/prompt-locale/{lanlan_name}")
 async def get_prompt_locale_preference(lanlan_name: str):
     """Return the durable internal-template locale for one character."""
     name = validate_lanlan_name(lanlan_name)
-    language, order = await asyncio.to_thread(
+    language, order = await _prompt_locale_io(
         locale_state.get_character_prompt_locale_state,
         name,
     )
@@ -2207,11 +2219,11 @@ async def set_prompt_locale_preference(
         raise HTTPException(status_code=400, detail="Unsupported language")
 
     normalized = normalize_language_code(request.language, format="full")
-    order = await asyncio.to_thread(
+    order = await _prompt_locale_io(
         locale_state.reserve_character_prompt_locale_order,
         name,
     )
-    previous, persisted, applied = await asyncio.to_thread(
+    previous, persisted, applied = await _prompt_locale_io(
         locale_state.record_character_prompt_locale_state,
         name,
         normalized,
