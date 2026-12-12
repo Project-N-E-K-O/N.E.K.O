@@ -1122,6 +1122,31 @@ def _history_with_pending(history, pending, file_path=None):
     return result
 
 
+def _write_compressed_prefix_unlocked(file_path, current, cutoff_idx, memo, preserved_messages):
+    """Replace a verified prefix without letting a pending boundary follow its old row number."""
+    pending = recent_file.get_recent_pending_unlocked(file_path)
+    boundary_id = pending.disk_boundary_id
+    target = _pending_boundary_target(current, pending, file_path)
+    prefix = [memo, *preserved_messages]
+    tail_start = cutoff_idx + 1
+    history = prefix + current[tail_start:]
+    if target is not None:
+        # A dialogue absorbed by the memo has no surviving row to mark.
+        moved = len(prefix) + target - tail_start if target >= tail_start else None
+        _stamp_summary_boundary(history, boundary_id, moved)
+        pending.disk_boundary_id = pending.disk_boundary_anchor = None
+    elif (pending.disk_boundary_anchor or "").startswith("row:"):
+        # The old row was already unconfirmed. An identical later turn may
+        # now occupy its position, so never retry that positional match.
+        pending.disk_boundary_anchor = None
+
+    recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(history))
+    if boundary_id:
+        # Only the marker was handled. Queued text was not part of the prefix.
+        recent_file.set_recent_pending_unlocked(file_path, pending)
+    return history, pending
+
+
 def _restore_review_boundaries(current, review_slots, first_source, retained, sources) -> bool:
     """Preserve each settled prefix even if review deleted its last dialogue."""
     key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
@@ -1873,10 +1898,9 @@ class CompressedRecentHistoryManager:
                 or (cutoff_idx - capacity + 1) != 0
             ):
                 return ('moot', len(current), len(current))
-            new_history = [memo] + list(preserved_messages) + current[cutoff_idx + 1:]
             try:
-                recent_file.write_recent_payload_unlocked(
-                    file_path, messages_to_dict(new_history),
+                new_history, pending = _write_compressed_prefix_unlocked(
+                    file_path, current, cutoff_idx, memo, preserved_messages,
                 )
             except Exception as e:
                 logger.error(
@@ -1884,7 +1908,6 @@ class CompressedRecentHistoryManager:
                     exc_info=True,
                 )
                 return ('failed', len(current), len(current))
-            pending = recent_file.get_recent_pending_unlocked(file_path)
             self._cache_history_view(
                 file_path, lanlan_name, new_history, pending,
             )
@@ -1981,8 +2004,8 @@ class CompressedRecentHistoryManager:
                     anchor = pending.disk_boundary_anchor
                     if anchor and not anchor.startswith("file:"):
                         raise RecentHistoryPendingError("Unconfirmed original dialogue for pending settlement")
-                    # The original file was unreadable and this readable revision cannot
-                    # prove a target. A rename ends that session. Retire only the marker,
+                    # This readable revision cannot establish the original target.
+                    # A rename ends that session. Retire only the unverified marker,
                     # never attach it to a later turn. The ledger is cleared after I/O.
                     pending.disk_boundary_id = pending.disk_boundary_anchor = None
                 payload = messages_to_dict(history)
@@ -2510,26 +2533,19 @@ class CompressedRecentHistoryManager:
                 logger.info(f"[RecentHistory] {lanlan_name} 压缩期间历史已被清空，丢弃本轮摘要")
                 return 'moot'
             capacity, cutoff_idx = _compute_review_capacity(snapshot, current)
-            if (
-                cutoff_idx is not None
-                and capacity == len(snapshot)
-                and (cutoff_idx - capacity + 1) == 0
-            ):
-                # Ordinary summaries must not absorb theater capsules, losing source isolation and playthrough counts.
-                new_history = [memo] + list(preserved_messages) + current[cutoff_idx + 1:]
-            else:
+            if cutoff_idx is None or capacity != len(snapshot) or cutoff_idx - capacity + 1 != 0:
                 # Fail closed unless snapshot is provably current's complete prefix.
                 # Count-based fallback with short-fingerprint collisions could cut off tail excluded from compression.
                 logger.info(f"[RecentHistory] {lanlan_name} 压缩锚点失配，丢弃本轮摘要")
                 return 'moot'
             try:
-                recent_file.write_recent_payload_unlocked(
-                    file_path, messages_to_dict(new_history),
+                # Keep theater capsules outside the memo along with their playthrough counts.
+                new_history, pending = _write_compressed_prefix_unlocked(
+                    file_path, current, cutoff_idx, memo, preserved_messages,
                 )
             except Exception as e:
                 logger.error(f"[RecentHistory] {lanlan_name} 压缩结果落盘失败: {e}", exc_info=True)
                 return 'failed'
-            pending = recent_file.get_recent_pending_unlocked(file_path)
             self._cache_history_view(
                 file_path, lanlan_name, new_history, pending,
             )

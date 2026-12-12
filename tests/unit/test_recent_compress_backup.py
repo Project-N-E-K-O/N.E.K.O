@@ -1808,6 +1808,70 @@ def deferred_history(tmp_path, monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backup", [False, True], ids=["foreground", "backup"])
+@pytest.mark.parametrize("target", ["retained", "unconfirmed", "summarized"])
+async def test_compression_resolves_pending_boundary_before_moving_tail(
+    tmp_path, monkeypatch, deferred_history, backup, target,
+):
+    from memory.recent import RecentHistoryPendingError
+    from utils import recent_file
+    from utils.llm_client import messages_to_dict
+
+    name, manager, _ = deferred_history
+    monkeypatch.setattr(recent_file, "_PENDING", {})
+    path = tmp_path / "recent.json"
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    history = _history(4)
+    await manager.update_history(history, name, compress=False)
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("busy")):
+        with pytest.raises(RecentHistoryPendingError):
+            await manager.update_history([], name, defer_summary=True, boundary_id="settled")
+        await manager.update_history([HumanMessage("queued")], name, compress=False)
+
+    # An independent append moves into the old row number when two rows become one memo.
+    if target == "unconfirmed":
+        history[-1] = AIMessage("edited")
+    history.append(AIMessage("a3"))
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.write_recent_payload_unlocked(locked, messages_to_dict(history))
+
+    def merge():
+        snapshot = history[:4] if target == "summarized" else history[:2]
+        args = (path, name, snapshot, SystemMessage("memo"))
+        if backup:
+            return manager._merge_backup_memo_locked(*args)[0]
+        return manager._splice_compressed_locked(*args)
+
+    before = path.read_bytes()
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("busy")):
+        assert merge() == "failed"
+    assert path.read_bytes() == before
+    pending = recent_file.get_recent_pending(path)
+    assert pending.disk_boundary_id == "settled" and pending.disk_boundary_anchor.startswith("row:")
+    assert [m.content for m in pending] == ["queued"]
+
+    assert merge() == "merged"
+    disk = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    expected = [("memo", None)]
+    if target != "summarized":
+        expected.extend([("u2", None), (history[3].content, "settled" if target == "retained" else None)])
+    expected.append(("a3", None))
+    assert [(m.content, m.metadata.get(key)) for m in disk] == expected
+    pending = recent_file.get_recent_pending(path)
+    unresolved = "settled" if target == "unconfirmed" else None
+    assert pending.disk_boundary_id == unresolved
+    assert pending.disk_boundary_anchor is None
+    assert [m.content for m in pending] == ["queued"]
+    assert [(m.content, m.metadata.get(key)) for m in manager.user_histories[name]] == [*expected, ("queued", None)]
+    await manager.update_history([], name, compress=False)
+    saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    assert [(m.content, m.metadata.get(key)) for m in saved] == [*expected, ("queued", None)]
+    remaining = recent_file.get_recent_pending(path)
+    assert not remaining and remaining.disk_boundary_id == unresolved
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("work", ["queued", "active", "covered", "moot"])
 async def test_foreground_splice_preserves_uncovered_settlement(
     tmp_path, monkeypatch, deferred_history, work,
