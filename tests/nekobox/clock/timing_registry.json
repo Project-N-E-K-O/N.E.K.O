@@ -99,6 +99,12 @@
         "handling": "Change signatures for the sync-state caches; never compared with 'now'. Long-term sync has no binding in a sandbox anyway."
       }
     },
+    "memory/recent.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "The pending settlement compares the same recent.json revision across a read outage. Its mtime is part of a file identity check and is never compared with the simulated clock."
+      }
+    },
     "memory/user_directives.py": {
       "file_mtime": {
         "count": 1,
