@@ -2821,9 +2821,11 @@
             var moved = applyPhysicalActivity(observation.detail);
             if (settled && (!cancelled || moved)) {
                 recordCatInteraction(observation.timestamp);
-                // Only a CAT1 gesture with real movement is harassment;
-                // CAT2/CAT3 handling stays on its existing paths.
-                if (settled === TIERS.CAT1) {
+                // Only a CAT1 gesture with real movement is harassment, also
+                // for a normal release (a Playground cat pinned at a bound
+                // can be "dragged" with a zero path). CAT2/CAT3 handling
+                // stays on its existing paths.
+                if (settled === TIERS.CAT1 && moved) {
                     addCat1Harassment(cancelled ? 'dragCancelled' : 'dragEnd', observation);
                 }
             }

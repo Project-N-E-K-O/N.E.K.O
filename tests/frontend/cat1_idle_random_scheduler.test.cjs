@@ -753,3 +753,17 @@ test('an end-only drag keeps the tier its terminal fact reports', () => {
   assert.equal(harassLevel(runtime), 0, 'a CAT2 release racing a CAT1 demotion is not CAT1 harassment');
   assert.equal(hissRequests(runtime).length, 0);
 });
+
+test('a released drag with no real path is not harassment', () => {
+  const runtime = createRuntime();
+  for (let index = 0; index < 8; index += 1) {
+    harassGestureSeq += 1;
+    const activityId = `pinned-drag-${harassGestureSeq}`;
+    runtime.observe('drag_start', { activityId });
+    runtime.observe('drag_end', { activityId, pathDistancePx: 0, durationMs: 600 });
+  }
+  assert.equal(harassLevel(runtime), 0);
+  assert.equal(runtime.win.nekoCatMind.getState().recentCatInteractionTimes.length, 3,
+    'the existing interaction settlement is unchanged');
+  assert.equal(hissRequests(runtime).length, 0);
+});
