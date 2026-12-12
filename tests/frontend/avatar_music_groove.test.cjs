@@ -706,3 +706,19 @@ test('PNG follows music via the feed and resets for games, drag and disable', as
     h.api.setEnabled(false);
     assert.deepEqual([x, y], [0, 0]);
 });
+
+test('visual-only game events leave an ongoing voice alone until the scene changes', async () => {
+    const h = reactionsHarness();
+    await h.run(0.3, game(21));
+    await h.run(3.5, game());
+    const clip = h.played[0];
+    await h.run(0.15, game(22, 1));
+    assert.equal(h.sprites.size, 3);
+    assert.ok(!clip.paused);
+    await h.run(0.15, game(23, 3));
+    assert.equal(h.sprites.size, 7);
+    assert.equal(h.played.length, 1);
+    assert.ok(!clip.paused);
+    await h.run(0.1, h.music());
+    assert.ok(clip.paused);
+});

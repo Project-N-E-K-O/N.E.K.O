@@ -104,14 +104,19 @@ class GameReactions:
         if ratio < 2.15 or now - self.attack < 0.14:
             return
         self.attack = now
-        recent = [(t, p) for t, p in self.hits if now - t < 4]
+        # Two earlier attacks are needed even for a slow three-second pulse.
+        recent = [(t, p) for t, p in self.hits if now - t <= 6.1]
         self.hits.append((now, peak))
         if now < self.next_hit or now - self.started < 1.2:
             return
         if len(recent) >= 2:
             t1, t2 = recent[-2][0], recent[-1][0]
             regular = abs((now - t2) - (t2 - t1)) < 0.075
-            if (regular or len(recent) >= 5) and peak < max(p for _, p in recent) * 1.35:
+            # Keep the shorter window for dense, irregular bursts.
+            dense = [p for t, p in recent if now - t < 4]
+            if regular and peak < max(p for _, p in recent) * 1.35:
+                return
+            if len(dense) >= 5 and peak < max(dense) * 1.35:
                 return
         level = 3 if ratio >= 6 else 2 if ratio >= 3.3 else 1
         self.event = {"id": now, "kind": "impact", "level": level}

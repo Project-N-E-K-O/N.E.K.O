@@ -123,7 +123,12 @@ async def prepare(manager, folder, language):
         if not pending:
             return True
         _retry[signature] = True
-        await manager.preload_game_speech_audio(pending, render_language=language)
+        result = await manager.preload_game_speech_audio(pending, render_language=language)
+        if result and result.get("reason") in {"busy", "worker_cleanup_pending"}:
+            # No work started. Let the next frontend retry through, while
+            # retaining the longer backoff for actual synthesis failures.
+            _retry.pop(signature, None)
+            return False
         if identity("", render_language=language)[1] != signature:
             return False
         clips = {}

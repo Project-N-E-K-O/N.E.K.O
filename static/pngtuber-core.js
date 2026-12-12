@@ -507,6 +507,8 @@
                 (container.classList && container.classList.contains('hidden'))) {
                 return;
             }
+            // Static PNGs have no frame loop to flush motion cleared while paused.
+            this.applyTransform();
             this.flushReviewedSlotSync();
             this.flushReviewedEmotionClear();
             if (this.pendingEmotion?.metadata && !this.isSpeaking) this.flushPendingEmotion();

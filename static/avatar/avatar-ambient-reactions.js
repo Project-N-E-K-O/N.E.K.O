@@ -88,10 +88,14 @@
         voiceUrl = '';
     }
 
-    function stop() {
+    function clearVisuals() {
         cue = model = null;
         for (const svg of sprites) svg.remove();
         sprites.clear();
+    }
+
+    function stop() {
+        clearVisuals();
         stopVoice();
     }
 
@@ -152,6 +156,7 @@
 
     async function play(scene, group, who, key) {
         const token = ++epoch;
+        const requestedCue = cue;
         try {
             const response = await request('voice', { ...who, scene, group }, 500);
             if (response.status !== 200) {
@@ -159,7 +164,7 @@
                 return;
             }
             const blob = await response.blob();
-            if (token !== epoch || quiet() || document.hidden || performance.now() - started > 500
+            if (token !== epoch || requestedCue !== cue || quiet() || document.hidden || performance.now() - started > 500
                 || key !== JSON.stringify(identity())) return;
             voiceUrl = URL.createObjectURL(blob);
             voice = new Audio(voiceUrl);
@@ -198,14 +203,14 @@
         if (!impact && !music) return;
         lastId = event.id;
         const level = event.level;
-        stop();
+        clearVisuals();
         started = now;
         model = manager.currentModel || manager.image;
         direction = Math.random() < 0.5 ? -1 : 1;
         cue = { impact, level };
         burst(manager, impact, level);
         const light = event.kind === 'notes';
-        if (!quiet() && who.character && now >= nextVoice && (!light || Math.random() < 0.15)
+        if (!voice && !quiet() && who.character && now >= nextVoice && (!light || Math.random() < 0.15)
             && (light || level >= 2)) {
             const group = impact ? (level === 3 ? 'impact' : 'surprise') : light ? 'notes' : level === 3 ? 'climax' : 'rise';
             nextVoice = now + 3000;

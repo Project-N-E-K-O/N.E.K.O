@@ -406,3 +406,31 @@ async def test_shell_uses_only_its_confirmed_music_record(monkeypatch):
     assert await ambient_context.listening_evidence(manager, True) == (None, "Runaway — Aurora")
     record["state"] = "paused"
     assert await ambient_context.listening_evidence(manager, True) == (None, "")
+
+
+@pytest.mark.parametrize("reason", ["busy", "worker_cleanup_pending"])
+@pytest.mark.asyncio
+async def test_preload_rejected_before_start_can_retry(tmp_path, monkeypatch, reason):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(ambient_voice, "_retry", {})
+    manager = SimpleNamespace(
+        game_speech_audio_cache_identity=lambda line, **kwargs: (str(hash(line)), "voice"),
+        preload_game_speech_audio=AsyncMock(return_value={"ok": False, "reason": reason, "results": []}),
+    )
+    for _ in range(2):
+        assert not await ambient_voice.prepare(manager, tmp_path, "en")
+    assert manager.preload_game_speech_audio.await_count == 2
+    assert not ambient_voice._retry
+
+
+@pytest.mark.parametrize("interval", [150, 180])
+def test_slow_game_pulses_stop_triggering_but_a_stronger_attack_still_fires(interval):
+    game = GameReactions()
+    for i in range(interval * 5):
+        game.push(0.16 if i % interval == 0 else 0.03, i / 60, 0.004)
+    # The first repeat can fire before we know the period.
+    assert game.event["id"] == interval / 60
+    now = interval * 5 / 60
+    game.push(0.16 * 1.35, now, 0.004)
+    assert game.event["id"] == now

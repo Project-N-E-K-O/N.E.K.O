@@ -4572,3 +4572,18 @@ test('idle breathing varies gently, pauses and keeps the feet and UI anchor stil
     assert.equal(rect.left, 100);
     assert.equal(rect.top, 20);
 });
+
+test('a flat PNG reapplies motion cleared while rendering was paused', () => {
+    const { manager: m } = fixture();
+    m._trackedPlayback = null;
+    m.image = { style: {} };
+    m.container = { style: {} };
+    m.getActivePlacement = () => ({ offsetX: 0, offsetY: 0, scale: 1 });
+    m.setAmbientMotion(4, -6);
+    const shifted = m.image.style.transform;
+    m.pauseRendering();
+    m.setAmbientMotion(0, 0);
+    assert.equal(m.image.style.transform, shifted);
+    m.resumeRendering();
+    assert.match(m.image.style.transform, /translate\(0px, 0px\)/);
+});
