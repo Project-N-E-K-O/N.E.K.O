@@ -174,16 +174,20 @@
         view.toggle.element.addEventListener('click', (event) => event.stopPropagation());
         row.appendChild(view.toggle.element);
         popup._nkPowerView = view;
+        // 宽度变了重新量：手机上面板打开以后才按空地收窄（avatar-popup-common.js 的 positionPopup）
+        if (typeof ResizeObserver === 'function') new ResizeObserver(() => fit(view)).observe(go);
         return row;
     }
 
-    // 状态和名字排在同一行，字母语言和日文的名字长，最长的那几句可能放不下：放不下就换成短的，完整一句留在悬停提示里
+    // 状态和名字排在同一行，字母语言和日文的名字长，手机上面板还会收窄，有的句子放不下：
+    // 放不下就换成短的，短的也放不下就不写，完整一句都留在悬停提示里。
+    // 等回话例外，红点和数字始终留着，放不下时收起的是名字后面的小箭头；没准备好不写字时，空心的警告色星自己也说明了
     function fit(view) {
         const { go, status, text } = view;
         const kind = view.kind;
         status.removeAttribute('title');
         go.removeAttribute('aria-label');
-        delete status.dataset.tight;
+        delete go.dataset.tight;
         // 从完整的写法量起：上一次缩短过的，字体加载完、换了宽度以后可能又放得下了
         text.textContent = view.words;
         if (!view.words || !go.clientWidth) return;
@@ -195,16 +199,14 @@
             return status.getBoundingClientRect().right > box.right - pad * scale + 0.5;
         };
         const full = fullWords(kind);
-        let shown = text.textContent;
         if (over()) {
-            const tight = tightWords(kind);
-            if (tight) {
-                text.textContent = tight;
-                status.dataset.tight = '1';
-                shown = tight;
+            text.textContent = tightWords(kind);
+            if (over()) {
+                if (kind === 'waiting') go.dataset.tight = '1';   // 名字后面的小箭头让位（neko-avatar-menu.css）
+                else text.textContent = '';
             }
         }
-        if (shown !== full) {
+        if (text.textContent !== full) {
             status.title = full;
             go.setAttribute('aria-label', `${tr('buttons.agentTools', '喵能力')} ${full}`);
         }

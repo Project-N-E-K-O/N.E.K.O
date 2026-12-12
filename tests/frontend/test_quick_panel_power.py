@@ -145,7 +145,7 @@ ROW = """() => {
     const status = document.querySelector('.nk-quick__power-status');
     return {
         text: status.textContent, title: status.title, row: box('.nk-quick__power'),
-        words: box('.nk-quick__power-status'), arrow: box('.nk-quick__power-chev'), rail: box('.nk-starswitch__rail'),
+        words: box('.nk-quick__power-status'), head: box('.nk-quick__power-head'), arrow: box('.nk-quick__power-chev'), rail: box('.nk-starswitch__rail'),
         star: box('.nk-starswitch__star'), paw: box('.nk-switch-shim'), name: document.querySelector('.nk-quick__power-go').getAttribute('aria-label') || '',
     };
 }"""
@@ -233,11 +233,56 @@ def test_a_word_cut_short_is_whole_again_once_there_is_room(page: Page) -> None:
     _open(page)
     row = "document.querySelector('.nk-quick__power')"
     # A font that came in late: it is measured anew, with letters of another width.
-    page.evaluate(f"{row}.style.width = '210px'; document.fonts.dispatchEvent(new Event('loadingdone'))")
+    page.evaluate(f"{row}.style.width = '222px'; document.fonts.dispatchEvent(new Event('loadingdone'))")
     assert page.evaluate(ROW)["text"] == "在忙"
+    # No room for the short one either: nothing is written, and the whole of it is still there to be read out.
+    page.evaluate(f"{row}.style.width = '185px'; document.fonts.dispatchEvent(new Event('loadingdone'))")
+    cut = page.evaluate(ROW)
+    assert cut["text"] == "" and cut["title"] == "3 只在忙" and "3 只在忙" in cut["name"]
+    # What waits for an answer is never left out.
+    agent.set(waiting=2)
+    _ask_again(page)
+    assert page.evaluate(ROW)["text"] == "2"
+    agent.set(busy=3)
+    _ask_again(page)
+    assert page.evaluate(ROW)["text"] == ""
     page.evaluate(f"{row}.style.width = ''; document.fonts.dispatchEvent(new Event('loadingdone'))")
     assert page.evaluate(ROW)["text"] == "3 只在忙"
     assert page.evaluate(ROW)["title"] == ""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("language", LANGUAGES)
+@pytest.mark.parametrize("width", [360, 390])
+def test_on_a_phone_the_words_keep_clear_of_the_name_and_the_switch(page: Page, width: int, language: str) -> None:
+    agent = Agent()
+    _mount(page, agent, language=language, size=(width, 844), left=16)
+    _open(page)
+    inspector = {"name": "", "preset": "inspector"}
+    for state in ({}, {"busy": 3}, {"busy": 12}, {"waiting": 1}, {"waiting": 12, "first": inspector}, {"ready": False}):
+        agent.set(**state)
+        _ask_again(page)
+        row = page.evaluate(ROW)
+        where = f"{width} {language} {state} {row['text']!r}"
+        assert row["row"]["height"] == 50, where
+        assert abs(row["rail"]["left"] - row["paw"]["left"]) < 0.1, where
+        if state.get("waiting"):
+            assert str(state["waiting"]) in row["text"], where  # Whatever the width.
+        if row["text"]:
+            assert row["words"]["left"] - row["head"]["right"] >= 8, where
+            assert row["rail"]["left"] - row["words"]["right"] >= 8, where
+        else:
+            assert row["title"] and row["title"] in row["name"], where
+    # The card is narrower too, and still ends above the icons of the tiles.
+    for state in ({"busy": 3}, {"waiting": 12, "first": inspector}):
+        agent.set(**state)
+        _ask_again(page)
+        page.locator(".nk-starswitch").click()
+        page.wait_for_selector(".nk-powerask")
+        page.wait_for_timeout(100)
+        assert page.evaluate(ICONS)["gap"] >= 6, f"{width} {language} {state}"
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
 
 
 CARD = """() => {
@@ -266,7 +311,8 @@ def test_the_card_stands_within_the_panel_and_points_at_the_star(page: Page, siz
     page.wait_for_selector(".nk-powerask")
     page.wait_for_timeout(100)  # It rises into its place.
     at = page.evaluate(CARD)
-    assert at["card"]["width"] == 294
+    # A phone has no room for the whole panel, and the card is kept within it.
+    assert at["card"]["width"] == pytest.approx(min(294, at["panel"]["width"] - 18), abs=0.5)
     assert at["panel"]["left"] <= at["card"]["left"] and at["card"]["right"] <= at["panel"]["right"]
     assert 8 <= at["card"]["top"] and at["card"]["bottom"] <= size[1] - 7
     assert at["up"] is up

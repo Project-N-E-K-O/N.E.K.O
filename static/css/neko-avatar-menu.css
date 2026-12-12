@@ -611,6 +611,12 @@
 .nk.nk-quick .nk-quick__power-go:hover .nk-quick__power-chev { transform: translateX(2px); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 .nk.nk-quick .nk-quick__power:has(> .nk-quick__power-go:active) { background: var(--nk-primary-soft); }
 .nk.nk-quick .nk-quick__power-go:active .nk-quick__power-chev { transform: translateX(4px) scale(.9); transition-duration: var(--nk-t-fast); }
+/* 面板被收窄时（data-narrowed，见上面磁贴那一条）：名字、现状、开关之间各收一点，把地方留给字。
+   现状和开关至少隔 8px，多的半像素是脚本判断「放不放得下」时的余量 */
+[data-narrowed="true"] > .nk.nk-quick .nk-quick__power { gap: 8.5px; }
+[data-narrowed="true"] > .nk-quick .nk-quick__power-head { margin-right: -2px; }
+[data-narrowed="true"] > .nk-quick .nk-quick__power-status { gap: var(--nk-s-1); }
+.nk.nk-quick .nk-quick__power-go[data-tight] .nk-quick__power-chev { display: none; }   /* 有事等回话、连数字也放不下：箭头让位，整行照样点得进去 */
 /* 这颗按钮占满行高（好点）。焦点框照常画在外面会压到上下两条行线上：改成画在按钮里面，星辉里外面那一圈柔光也不要 */
 :root:root .nk .nk-quick__power-go:focus-visible { outline-offset: -4px; box-shadow: none; }
 
@@ -645,6 +651,11 @@
   margin: var(--nk-s-1) 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.4; letter-spacing: var(--nk-type-hint-track);
 }
 .nk-powerask__now:empty { display: none; }
+/* 面板被收窄时卡也窄：猫缩小、留白收一点，标题还排得下一行，卡不会变高压到磁贴的图标上 */
+[data-narrowed="true"] > .nk.nk-powerask { padding: var(--nk-s-3); }
+[data-narrowed="true"] > .nk-powerask .nk-powerask__top { gap: var(--nk-s-2); }
+[data-narrowed="true"] > .nk-powerask .nk-powerask__cat { zoom: .75; }
+[data-narrowed="true"] > .nk-powerask .nk-powerask__then { margin-inline: -4px; }   /* 居中的一句，多给 4px 才排得下两行 */
 :root .nk-powerask .nk-powerask__go { display: flex; width: 100%; height: 40px; margin: var(--nk-s-3) 0 0; }
 .nk-powerask__then { margin: var(--nk-s-2) 2px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); text-align: center; text-wrap: balance; }
 
