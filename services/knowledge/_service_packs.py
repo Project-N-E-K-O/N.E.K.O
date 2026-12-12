@@ -140,7 +140,8 @@ class _KnowledgePacksMixin:
                 await self._thread(self._store.set_disabled, pack_id, title, was_disabled)
                 raise
             self._publish_registry(registry)
-            return {"pack_id": pack_id, "disabled": bool(disabled), "disabled_entries": len(keys)}
+            return {"pack_id": pack_id, "disabled": bool(disabled), "disabled_entries": len(keys),
+                    "revoked_card_ids": [f"{pack_id}/{key}"] if disabled else []}
 
         return await self._locked(run)
 

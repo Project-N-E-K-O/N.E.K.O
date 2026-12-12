@@ -236,6 +236,21 @@ class QueryEngine:
         budget = min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), 50), MAX_QUERY_BUDGET_MS) / 1000
         excluded = {str(card_id) for card_id in exclude_card_ids or ()}
 
+        disabled: dict[str, set[str]] = {}
+
+        def revoked(card_id: str) -> bool:
+            # Recheck carried cards against current policy even if Main missed
+            # a management response. A change can also race this lookup.
+            current = self._runtime._registry
+            pack_id, _, key = card_id.partition("/")
+            record = current.packs.get(pack_id)
+            if (not current.enabled or record is None or not record.enabled or not record.auto_context
+                    or record.effective_material_type != "knowledge" or pack_id in self._runtime._broken_packs):
+                return True
+            if pack_id not in disabled:
+                disabled[pack_id] = set(record.disabled_titles)
+            return key in disabled[pack_id]
+
         def finish(result: str, **extra: Any) -> dict[str, Any]:
             elapsed = int((time.monotonic() - started) * 1000)
             sections = {
@@ -260,6 +275,8 @@ class QueryEngine:
                 "ok": True,
                 "result": result,
                 **sections,
+                "revoked_card_ids": sorted(card for card in excluded.union(sections["knowledge"]["card_ids"])
+                                           if revoked(card)),
                 "retrieval_mode": extra.get("retrieval_mode", ""),
                 "elapsed_ms": elapsed,
             }

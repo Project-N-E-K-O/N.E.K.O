@@ -113,6 +113,9 @@ async def _post_json(url: str, payload: dict, *, deadline: float) -> dict | None
 async def _fetch_knowledge(
     port: int, text: str, exclude_card_ids: list[str], language: str, deadline: float
 ) -> dict | None:
+    from main_logic import public_knowledge
+
+    permission = public_knowledge.ResidentKnowledge()
     payload = await _post_json(
         f"http://127.0.0.1:{port}/internal/knowledge/turn_context",
         {
@@ -124,9 +127,10 @@ async def _fetch_knowledge(
         deadline=deadline,
     )
     if payload is not None:
-        from main_logic import public_knowledge
-
+        permission.card_ids = tuple(_section(payload, "knowledge")[1])
         public_knowledge.note_availability(payload)
+        # This callback stays on Main, outside the message and its metadata.
+        return {**payload, "_resident_valid": permission}
     return payload
 
 
@@ -251,6 +255,7 @@ def build_turn_context(results: dict[str, dict | None], language: str) -> TurnCo
     knowledge = results.get("knowledge")
     memory = results.get("memory")
     knowledge_text, knowledge_ids = _section(knowledge, "knowledge")
+    resident_valid = knowledge.get("_resident_valid") if isinstance(knowledge, dict) else None
     corpus_text, _corpus_ids = _section(knowledge, "corpus")
     memory_text = ""
     memory_ids: list[str] = []
@@ -263,7 +268,7 @@ def build_turn_context(results: dict[str, dict | None], language: str) -> TurnCo
 
     resident = None
     resident_tokens = 0
-    if knowledge_text and knowledge_ids:
+    if knowledge_text and knowledge_ids and (not callable(resident_valid) or resident_valid()):
         text = "\n".join((
             _loc(TURN_CONTEXT_KNOWLEDGE_BEGIN, lang),
             _loc(TURN_CONTEXT_KNOWLEDGE_NOTE, lang),
@@ -299,6 +304,7 @@ def build_turn_context(results: dict[str, dict | None], language: str) -> TurnCo
         resident=resident,
         resident_ids=tuple(knowledge_ids) if resident is not None else (),
         resident_tokens=resident_tokens,
+        resident_valid=resident_valid if resident is not None and callable(resident_valid) else None,
         ephemeral=ephemeral,
         memory_ids=tuple(memory_ids),
     )
