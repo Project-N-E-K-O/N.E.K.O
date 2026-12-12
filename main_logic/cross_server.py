@@ -1465,10 +1465,9 @@ async def run_sync_connector(
             try:
                 ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
             except _MEMORY_PRE_SEND_ERRORS:
-                # No request reached the server. Retain the original options
-                # just as we do when an already queued attempt cannot connect.
-                if not payload and not options.get("boundary_id"):
-                    raise
+                # No request reached the server. Even an empty /settle
+                # must retain the language for the session's summary check.
+                pass
             else:
                 if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
                     return ok, detail, result

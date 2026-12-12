@@ -708,10 +708,10 @@ async def test_initial_settlement_retries_undelivered_tail_or_boundary(connector
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("endpoint", "failure"), [
     ("process", httpx.ReadTimeout("reply lost")),
-    ("settle", httpx.ConnectError("offline")),
+    ("settle", httpx.ReadTimeout("reply lost")),
     ("cache", httpx.ConnectError("offline")),
 ])
-async def test_initial_settlement_does_not_retry_ambiguous_empty_or_isolated_writes(connector, endpoint, failure):
+async def test_initial_settlement_does_not_retry_ambiguous_or_isolated_writes(connector, endpoint, failure):
     memory = _Memory(results={endpoint: [failure, (True, "", {})]})
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
@@ -814,22 +814,29 @@ async def test_empty_session_end_reports_pending_while_earlier_writes_are_queued
 
 
 @pytest.mark.asyncio
-async def test_fenced_empty_session_end_keeps_its_language_ahead_of_new_turns(connector):
-    fenced = (False, "read-only", {"error_code": "recent_write_fenced"})
-    memory = _Memory(results={"settle": [fenced, fenced, (True, "", {})]})
+@pytest.mark.parametrize("refusal", [
+    (False, "read-only", {"error_code": "recent_write_fenced"}),
+    httpx.ConnectError("offline"),
+], ids=["maintenance", "connect"])
+async def test_empty_session_end_keeps_its_language_ahead_of_new_turns(connector, refusal):
+    memory = _Memory(results={"settle": [refusal, refusal, (True, "", {})]})
     statuses = []
     language = "ja"
     queue, _ = connector(memory, status_callback=statuses.append, user_language_provider=lambda: language)
+    for item in _turn("cached", "answer"):
+        queue.put_nowait(item)
     queue.put_nowait({"type": "system", "data": "session end"})
-    await _until(lambda: bool(memory.posts))
+    await _until(lambda: len(memory.posts) == 2)
     language = "en"
     for item in _turn("later", "reply"):
         queue.put_nowait(item)
     await _flush_memory(queue)
 
-    assert memory.endpoints() == ["settle"] * 3 + ["cache"]
-    assert memory.posts[:3] == [("settle", [])] * 3
-    assert memory.languages == [("ja", None)] * 3 + [("en", None)]
+    assert memory.endpoints() == ["cache"] + ["settle"] * 3 + ["cache"]
+    assert _texts(memory.posts[0][1]) == ["cached", "answer"]
+    assert memory.posts[1:4] == [("settle", [])] * 3
+    assert memory.options[1:4] == [(10.0, True, None)] * 3
+    assert memory.languages == [("ja", None)] * 4 + [("en", None)]
     assert _texts(memory.posts[-1][1]) == ["later", "reply"]
     assert statuses == []
 
