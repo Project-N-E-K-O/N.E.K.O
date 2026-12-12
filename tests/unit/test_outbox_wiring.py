@@ -1420,8 +1420,77 @@ async def test_append_pending_failure_falls_back_to_in_memory(tmp_path):
 
     # Degraded path: the function was called
     noop.assert_called_once()
+    assert noop.await_args.kwargs["activity_op_id"]
     # No pending record was created (the disk write had already failed)
     assert not os.path.exists(ob._outbox_path("小天"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["reservation", "before_spawn", "dispatch"])
+async def test_cache_signal_repair_snapshots_directives_once(tmp_path, monkeypatch, failure):
+    from app.memory_server import gates, locale_state, outbox_infra, post_turn, routes, runtime
+    from memory import directive_extraction
+
+    name = "小天"
+    ledger, _ = _install_fresh_memory_state(str(tmp_path))
+    append = AsyncMock(wraps=ledger.aappend_pending)
+    monkeypatch.setattr(ledger, "aappend_pending", append)
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", {})
+    monkeypatch.setattr(runtime, "recent_history_manager", MagicMock(update_history=AsyncMock()))
+    monkeypatch.setattr(runtime, "time_manager", MagicMock(astore_conversation=AsyncMock(return_value=True)))
+    monkeypatch.setattr(gates, "_aclear_review_clean", AsyncMock())
+    monkeypatch.setattr(gates, "_touch_activity", lambda: None)
+    monkeypatch.setattr(locale_state, "allocate_character_prompt_locale_order", lambda _: 314)
+    context = [["ai", "how was the exam?"]]
+    snapshot = MagicMock(return_value=context)
+    monkeypatch.setattr(directive_extraction, "snapshot_directive_context", snapshot)
+    deliver = AsyncMock()
+    if failure == "reservation":
+        # Fail after the real spawn helper has taken the snapshot and before
+        # it has appended anything. Taking another snapshot adds this turn twice.
+        monkeypatch.setattr(locale_state, "reserve_character_prompt_locale_order", MagicMock(side_effect=OSError()))
+        monkeypatch.setattr(post_turn, "_run_post_turn_signals_after_locale_reservation", deliver)
+    elif failure == "before_spawn":
+        monkeypatch.setattr(post_turn, "_spawn_outbox_post_turn_signals", AsyncMock(side_effect=OSError()))
+        monkeypatch.setattr(post_turn, "_run_post_turn_signals", deliver)
+    else:
+        append.side_effect = OSError("ledger unavailable")
+        rejected = []
+        spawn = runtime._spawn_background_task
+
+        def fail_once(operation):
+            if not rejected:
+                rejected.append(operation)
+                raise RuntimeError("dispatcher unavailable")
+            return spawn(operation)
+
+        monkeypatch.setattr(runtime, "_spawn_background_task", fail_once)
+        monkeypatch.setattr(post_turn, "_run_post_turn_signals", deliver)
+    request = routes.HistoryRequest(
+        input_history='[{"role":"user","content":"do not mention it"}]',
+        language="zh-TW" if failure == "reservation" else None, render_language="ja",
+    )
+
+    result = await routes.cache_conversation(request, name)
+    await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
+
+    assert result == {"status": "pending", "count": 1, "pending_steps": ["post_turn"]}
+    append.assert_awaited_once()
+    deliver.assert_awaited_once()
+    assert deliver.await_args.kwargs["directive_context"] == context
+    snapshot.assert_called_once()
+    if failure == "dispatch":
+        assert rejected[0].cr_frame is None
+        assert deliver.await_args.kwargs["activity_op_id"]
+        assert not outbox_infra._volatile_cache_repairs
+    else:
+        assert append.await_args.args[2]["uid"] == runtime.time_manager.astore_conversation.await_args.args[0]
+    if failure == "reservation":
+        assert deliver.await_args.kwargs["language"] == "zh-TW"
+        assert deliver.await_args.kwargs["admission_order"] == 314
+    else:
+        assert deliver.await_args.kwargs["language"] is None
+        assert deliver.await_args.kwargs["render_language"] == "ja"
 
 
 def test_rejected_volatile_repair_closes_worker_and_keeps_work(monkeypatch):
@@ -1437,6 +1506,31 @@ def test_rejected_volatile_repair_closes_worker_and_keeps_work(monkeypatch):
     assert reject.call_args.args[0].cr_frame is None
     assert outbox_infra._volatile_cache_repairs[key] is work
     assert work.task is None
+
+
+@pytest.mark.asyncio
+async def test_post_turn_ambiguous_append_does_not_run_a_second_copy(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, post_turn
+
+    name = "小天"
+    ledger, _ = _install_fresh_memory_state(str(tmp_path))
+    append = ledger.aappend_pending
+    written = []
+
+    async def append_then_raise(*args):
+        written.append(await append(*args))
+        raise OSError("lost confirmation")
+
+    monkeypatch.setattr(ledger, "aappend_pending", append_then_raise)
+    deliver = AsyncMock()
+    monkeypatch.setattr(post_turn, "_run_post_turn_signals", deliver)
+    task = await post_turn._spawn_outbox_post_turn_signals(name, [HumanMessage(content="hello")])
+    await task
+    await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+    assert len(written) == 1
+    deliver.assert_awaited_once()
+    assert deliver.await_args.kwargs["activity_op_id"] == written[0]
+    assert not await ledger.apending_ops(name)
 
 
 @pytest.mark.asyncio

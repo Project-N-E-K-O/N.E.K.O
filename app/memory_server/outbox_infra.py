@@ -34,7 +34,7 @@ from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 
-from memory.outbox import OP_PERSIST_PROMPT_LOCALE, OP_REPAIR_CACHE_INDEX
+from memory.outbox import OP_PERSIST_PROMPT_LOCALE, OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
 
 from . import runtime
 from ._shared import logger, validate_lanlan_name
@@ -142,7 +142,21 @@ def register_outbox_handler(op_type: str, handler: OutboxHandler) -> None:
 async def _enqueue_outbox_op(name: str, op_type: str, payload: dict) -> asyncio.Task | None:
     """An append failure needs a fallback. A dispatch failure already has a replay record."""
     async with _outbox_enqueue(name):
-        op_id = await runtime.outbox.aappend_pending(name, op_type, payload)
+        try:
+            op_id = await runtime.outbox.aappend_pending(name, op_type, payload)
+        except Exception:
+            if op_type != OP_POST_TURN_SIGNALS or not payload.get("uid"):
+                raise
+            # A failed flush/close can still leave a complete pending row.
+            # Reuse it while replay is fenced, before starting a second copy
+            # in memory. Identical messages on different turns have distinct uids.
+            for pending in await runtime.outbox.apending_ops(name):
+                body = pending.get("payload")
+                if pending.get("type") == op_type and isinstance(body, dict) and body.get("uid") == payload["uid"]:
+                    op_id = pending["op_id"]
+                    break
+            else:
+                raise
         if op_type == OP_REPAIR_CACHE_INDEX:
             _index_backlogs.add(name)
         op = {"op_id": op_id, "type": op_type, "payload": payload}

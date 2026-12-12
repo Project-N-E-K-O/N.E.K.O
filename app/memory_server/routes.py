@@ -1090,19 +1090,50 @@ def _start_cache_repair(
     work.task.add_done_callback(detach)
 
 
-async def _queue_cache_repair(name: str, op_type: str, payload: dict) -> None:
+async def _queue_cache_repair(name: str, op_type: str, payload: dict, *, append: bool = True) -> None:
     """Once recent accepted the batch, the server owns any unfinished steps."""
     key = (name, payload["uid"], op_type)
     repairs = outbox_infra._volatile_cache_repairs
     if key in repairs:
         return
     identity = _locale_identity(name)
+    if append:
+        try:
+            await outbox_infra._enqueue_outbox_op(name, op_type, payload)
+            return
+        except Exception as exc:
+            logger.warning("[Outbox] %s/%s 写入失败，降级为内存任务: %s", name, op_type, type(exc).__name__)
+    work = repairs.setdefault(key, outbox_infra._VolatileCacheRepair(identity, payload))
+    _start_cache_repair(key, work)
+
+
+async def _queue_accepted_post_turn_signals(
+    lanlan_name: str, messages: list, *, uid: str, turn_at: float, language: str | None,
+    render_language: str | None, locale_admission_order: int | None,
+) -> bool:
+    """Return whether an accepted turn needed a signal repair, independently of its index."""
     try:
-        await outbox_infra._enqueue_outbox_op(name, op_type, payload)
+        await post_turn._spawn_outbox_post_turn_signals(
+            lanlan_name, messages, language=language,
+            render_language=render_language, locale_admission_order=locale_admission_order,
+        )
+        return False
     except Exception as exc:
-        logger.warning("[Outbox] %s/%s 写入失败，降级为内存任务: %s", name, op_type, type(exc).__name__)
-        work = repairs.setdefault(key, outbox_infra._VolatileCacheRepair(identity, payload))
-        _start_cache_repair(key, work)
+        logger.warning("[MemoryServer] %s 回合信号待补写: %s", lanlan_name, type(exc).__name__)
+        if isinstance(exc, post_turn._SignalRegistrationError):
+            payload = exc.payload
+            append = not exc.append_attempted
+        else:
+            # Registration failed before even taking the snapshot.
+            payload = post_turn._post_turn_payload(
+                lanlan_name, messages, language=language,
+                render_language=render_language, locale_admission_order=locale_admission_order,
+            )
+            append = True
+    if append:
+        payload.update(uid=uid, turn_at=turn_at)
+    await _queue_cache_repair(lanlan_name, OP_POST_TURN_SIGNALS, payload, append=append)
+    return True
 
 
 async def _index_accepted_turn(name, uid, messages, turn_at, *, strict: bool) -> bool:
@@ -1295,28 +1326,14 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                 return {"status": "cached", "count": len(input_history)}
             # Register outbox outside the lock: it spawns background LLM tasks; holding the lock
             # would block next-turn /cache persistence.
-            try:
-                await post_turn._spawn_outbox_post_turn_signals(
-                    lanlan_name, input_history, language=request.language,
-                    render_language=request.render_language,
-                    locale_admission_order=locale_admission_order,
-                )
-            except Exception as exc:
-                logger.warning("[MemoryServer] %s 回合信号待补写: %s", lanlan_name, type(exc).__name__)
+            if await _queue_accepted_post_turn_signals(
+                lanlan_name, input_history, uid=uid, turn_at=turn_at, language=request.language,
+                render_language=request.render_language, locale_admission_order=locale_admission_order,
+            ):
                 pending_steps.append("post_turn")
             if pending_steps:
                 # A whole-batch retry would append the same messages to recent
                 # again. Replay independent steps under their original identities.
-                if "post_turn" in pending_steps:
-                    payload = {"messages": messages_to_dict(input_history), "turn_at": turn_at, "uid": uid}
-                    if locale_admission_order is not None:
-                        payload.update(
-                            language=request.language, locale_order_deferred=True,
-                            locale_admission_order=locale_admission_order,
-                        )
-                    elif is_supported_language_code(request.render_language):
-                        payload["render_language"] = request.render_language
-                    await _queue_cache_repair(lanlan_name, OP_POST_TURN_SIGNALS, payload)
                 return {"status": "pending", "count": len(input_history), "pending_steps": pending_steps}
             return {"status": "cached", "count": len(input_history)}
         except RecentHistoryCapacityError as exc:
