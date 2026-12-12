@@ -7654,10 +7654,20 @@ SELECTED_MEMORY = "#memory-cluster-page .cluster-page-item.is-current .cluster-p
 STAR_MAP_OWN_DETAIL = '[class*="starmap-detail"], [class*="starmap-rel"]'
 
 
+# The small switch in the top left corner of the imprint panel: two words, one for each of its two pages.
+# It belongs to the panel, not to either page.
+IMPRINT_SWITCH = "#memory-panel-imprint > .imprint-switch"
+
+
+def _imprint_switch_word(page: Page, name: str):
+    """The word on the switch that stands for one of the two pages: "map" (星图) or "letter" (手账)."""
+    return page.locator(f"{IMPRINT_SWITCH} > [data-imprint-go='{name}']")
+
+
 def _turn_imprint_page(page: Page, name: str) -> None:
     """Flip the imprint panel to its other page the way a person does, and wait until it is the one showing."""
     panel = page.locator("#memory-panel-imprint")
-    panel.locator(".imprint-turn" if name == "letter" else ".imprint-back").click()
+    _imprint_switch_word(page, name).click()
     expect(panel).to_have_attribute("data-imprint-page", name)
     expect(panel.locator(f".imprint-page-{name}")).to_be_visible()
 
@@ -7708,11 +7718,29 @@ def test_memory_browser_defaults_to_imprint_tab_with_the_map_and_her_letter_one_
     # one lit button on the screen, and it is the reminder's
     assert panel.locator(".nk-btn--primary:visible").all_text_contents() == ["去看看"]
 
-    # the bottom row carries the beginning of her letter and turns the page
-    expect(panel.locator(".imprint-turn")).to_contain_text("四十二天里")
+    # the switch in the corner says which page this is, and its other word turns the page. The map page no
+    # longer ends in a row that quotes her letter: the spread is all there is on it, down to the panel's bottom edge
+    expect(_imprint_switch_word(mock_page, "map")).to_have_attribute("aria-current", "page")
+    map_page = panel.locator(".imprint-page-map")
+    expect(map_page).not_to_contain_text("四十二天里")
+    assert map_page.evaluate("page => Array.from(page.children, node => node.className)") == ["imprint-spread"]
+    assert map_page.evaluate(
+        """page => Math.abs(page.querySelector('.imprint-spread').getBoundingClientRect().bottom
+            - page.closest('#memory-panel-imprint').getBoundingClientRect().bottom)"""
+    ) <= 1
     _turn_imprint_page(mock_page, "letter")
-    expect(panel.locator(".imprint-page-map")).to_be_hidden()
-    expect(panel.locator(".imprint-back")).to_be_focused()
+    expect(map_page).to_be_hidden()
+    # the focus stays on the word that was pressed, and the mark moved to it
+    expect(_imprint_switch_word(mock_page, "letter")).to_be_focused()
+    expect(_imprint_switch_word(mock_page, "letter")).to_have_attribute("aria-current", "page")
+    expect(_imprint_switch_word(mock_page, "map")).not_to_have_attribute("aria-current", "page")
+    # the letter page has no way back of its own (the switch is the way): no button on it is called 星图, and
+    # the first thing in its scrolling column is the letter
+    letter_page = panel.locator(".imprint-page-letter")
+    expect(letter_page.get_by_role("button", name="星图")).to_have_count(0)
+    assert letter_page.locator(".imprint-letter-scroll").evaluate(
+        "column => column.firstElementChild.dataset.imprintSec"
+    ) == "letter"
 
     # the letter is hers, signed with her name and the day it was written; one quiet line of numbers under it
     letter = panel.locator(".imprint-letter")
@@ -7761,7 +7789,7 @@ def test_memory_browser_defaults_to_imprint_tab_with_the_map_and_her_letter_one_
 def test_memory_browser_imprint_without_a_letter_offers_to_write_one(
     mock_page: Page, running_server: str, seed_memory_file, pending,
 ):
-    """With no letter yet the map's bottom row invites one, and the letter page has a line saying so and a lit button."""
+    """With no letter yet the letter page has a line saying so and a lit button; the map page does not ask for one itself."""
     overview = _build_default_memory_overview()
     overview["imprint"]["warm_summary"]["cached_note"] = None
     overview["imprint"]["stats"]["pending_attention_count"] = pending
@@ -7769,7 +7797,11 @@ def test_memory_browser_imprint_without_a_letter_offers_to_write_one(
     mock_page.goto(f"{running_server}/memory_browser")
 
     panel = mock_page.locator("#memory-panel-imprint")
-    expect(panel.locator(".imprint-turn")).to_contain_text("测试猫娘", timeout=10_000)
+    expect(panel.locator(".imprint-spread")).to_be_visible(timeout=10_000)
+    expect(mock_page.locator(SELECTED_MEMORY)).to_have_count(1)
+    # the map page used to end in a row inviting her to write; that row is gone, the letter page does the asking
+    expect(panel.locator(".imprint-page-map")).not_to_contain_text("写几句话")
+    assert panel.locator(".imprint-page-map").evaluate("page => page.childElementCount") == 1
     # on the map page the only lit button is the reminder's, when there is one
     assert panel.locator(".nk-btn--primary:visible").all_text_contents() == (["去看看"] if pending else [])
     expect(panel.locator(".imprint-attention-banner")).to_have_count(1 if pending else 0)
@@ -7789,7 +7821,7 @@ def test_memory_browser_imprint_without_a_letter_offers_to_write_one(
 def test_memory_browser_imprint_letter_is_centred_on_her_card_when_it_is_the_shorter(
     mock_page: Page, running_server: str, seed_memory_file, letter,
 ):
-    """What stands beside her card is centred on it when it is the shorter one, and starts under the back link when taller."""
+    """What stands beside her card is centred on it when it is the shorter one, and starts level with its top when taller."""
     overview = _build_default_memory_overview()
     if letter == "long":
         note = overview["imprint"]["warm_summary"]["cached_note"]
@@ -7803,14 +7835,13 @@ def test_memory_browser_imprint_letter_is_centred_on_her_card_when_it_is_the_sho
 
     panel = mock_page.locator("#memory-panel-imprint")
     card = panel.locator(".imprint-her-card").bounding_box()
-    back = panel.locator(".imprint-back").bounding_box()
     # the letter with its signature, the line of numbers and the two quiet buttons; or the invitation to write one
     top, bottom = panel.locator(".imprint-letter-main").evaluate(
         "main => [main.firstElementChild.getBoundingClientRect().top, main.lastElementChild.getBoundingClientRect().bottom]"
     )
     if letter == "long":
         assert bottom - top > card["height"]
-        assert top == pytest.approx(back["y"] + back["height"], abs=1)
+        assert top == pytest.approx(card["y"], abs=1)
     else:
         assert bottom - top < card["height"]
         assert (top + bottom) / 2 == pytest.approx(card["y"] + card["height"] / 2, abs=1.5)
@@ -7820,6 +7851,224 @@ def test_memory_browser_imprint_letter_is_centred_on_her_card_when_it_is_the_sho
             """node => [getComputedStyle(node).fontSize,
                 getComputedStyle(node).fontFamily === getComputedStyle(document.querySelector('.imprint-sec-title')).fontFamily]"""
         ) == ["22px", True]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("reduced_motion", ["no-preference", "reduce"])
+def test_memory_browser_imprint_switch_stays_put_and_marks_the_page_showing(
+    mock_page: Page, running_server: str, seed_memory_file, reduced_motion,
+):
+    """Two words in the panel's corner, in one place on both pages; the marked one is the page showing, and pressing the other turns the page."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion=reduced_motion)
+    mock_page.set_viewport_size({"width": 1240, "height": 940})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    panel = mock_page.locator("#memory-panel-imprint")
+    switch = mock_page.locator(IMPRINT_SWITCH)
+    words = {name: _imprint_switch_word(mock_page, name) for name in ("map", "letter")}
+    expect(panel.locator(".imprint-spread")).to_be_visible(timeout=10_000)
+
+    # a named group of two plain buttons, both reachable with Tab; it must not read as a second row of tabs
+    expect(mock_page.get_by_role("navigation", name="这一页签的两页")).to_have_count(1)
+    assert switch.locator("button").all_text_contents() == ["星图", "手账"]
+    assert switch.evaluate(
+        "node => [node.tagName, node.getAttribute('role'), node.querySelectorAll('[role]').length,"
+        " Array.from(node.children, word => word.tabIndex)]"
+    ) == ["NAV", None, 0, [0, 0]]
+
+    def boxes() -> list:
+        return [switch.bounding_box()] + [word.bounding_box() for word in words.values()]
+
+    def look(name: str) -> dict:
+        # how the word is set and how its star is inked, once the colours have stopped moving
+        mock_page.wait_for_function(
+            "() => document.querySelector('#memory-panel-imprint > .imprint-switch').getAnimations({ subtree: true }).length === 0"
+        )
+        return words[name].evaluate(
+            """word => {
+                const own = getComputedStyle(word);
+                const star = getComputedStyle(word.querySelector('.nk-star'));
+                return { weight: own.fontWeight, ink: own.color, star: star.backgroundColor, starOpacity: Number(star.opacity),
+                    plain: [own.textDecorationLine, own.backgroundColor, own.boxShadow, own.borderBottomWidth].join(' | ') };
+            }"""
+        )
+
+    def ink(token: str) -> str:
+        # what a style-library colour resolves to where the switch is (a glass can restate a token for what is on it)
+        return panel.evaluate(
+            """(panel, token) => {
+                const probe = document.createElement('span');
+                probe.style.cssText = `position: absolute; color: var(${token})`;
+                panel.appendChild(probe);
+                const colour = getComputedStyle(probe).color;
+                probe.remove();
+                return colour;
+            }""",
+            token,
+        )
+
+    def assert_marked(current: str, other: str) -> None:
+        expect(words[current]).to_have_attribute("aria-current", "page")
+        expect(words[other]).not_to_have_attribute("aria-current", "page")
+        here, there = look(current), look(other)
+        # the page showing: its word a step heavier in the main ink, its star in the primary ink;
+        # the other page: a faint star and the secondary ink
+        assert (here["weight"], there["weight"]) == ("500", "400")
+        assert here["ink"] == ink("--nk-ink") and there["ink"] == ink("--nk-ink-2")
+        assert here["star"] == ink("--nk-primary-ink") and here["starOpacity"] == 1
+        assert there["star"] != here["star"] and there["starOpacity"] < 0.5
+        # neither word carries an underline, a fill or an edge: those are what the real tabs above are made of
+        assert here["plain"] == there["plain"] == "none | rgba(0, 0, 0, 0) | none | 0px"
+
+    assert_marked("map", "letter")
+    home = boxes()
+    # the switch sits in the panel's top left corner, over the canvas of the map
+    panel_box, canvas_box = panel.bounding_box(), mock_page.locator(".starmap-canvas").bounding_box()
+    assert home[0]["x"] - panel_box["x"] == pytest.approx(32, abs=1) and home[0]["y"] - panel_box["y"] == pytest.approx(12, abs=1)
+    assert canvas_box["x"] <= home[0]["x"] and canvas_box["y"] <= home[0]["y"]
+    assert home[0]["y"] + home[0]["height"] <= canvas_box["y"] + canvas_box["height"]
+
+    # pressing the other word: the mark and the focus are on it at once; the page itself fades out first and the
+    # other one fades in after it (with reduced motion it is simply swapped), and the switch never moves or fades
+    pressed = words["letter"].evaluate(
+        """word => {
+            word.click();
+            const panel = document.querySelector('#memory-panel-imprint');
+            return { turning: panel.classList.contains('is-turning'), page: panel.dataset.imprintPage,
+                marked: word.getAttribute('aria-current'), focused: document.activeElement === word,
+                switchOpacity: getComputedStyle(word.parentElement).opacity };
+        }"""
+    )
+    assert pressed["marked"] == "page" and pressed["focused"] and pressed["switchOpacity"] == "1"
+    if reduced_motion == "reduce":
+        assert (pressed["turning"], pressed["page"]) == (False, "letter")
+    else:
+        assert (pressed["turning"], pressed["page"]) == (True, "map")
+    expect(panel).to_have_attribute("data-imprint-page", "letter")
+    expect(panel).not_to_have_class(re.compile(r"\bis-turning\b"))
+    expect(panel.locator(".imprint-page-letter")).to_be_visible()
+    expect(words["letter"]).to_be_focused()
+    assert_marked("letter", "map")
+    # the same place on the second page, to the pixel: the nav and each of its two words
+    assert boxes() == home
+    # the letter page starts below it: her card and the letter both stand clear of the switch
+    switch_bottom = home[0]["y"] + home[0]["height"]
+    assert panel.locator(".imprint-her-card").bounding_box()["y"] >= switch_bottom + 8
+    assert panel.locator(".imprint-letter-main").bounding_box()["y"] >= switch_bottom + 8
+
+    # a click on the word of the page already showing changes nothing
+    words["letter"].click()
+    expect(panel).to_have_attribute("data-imprint-page", "letter")
+    expect(words["letter"]).to_be_focused()
+    # the pointer leaves the switch: a word under it takes the hover ink, which is not what is looked at below
+    mock_page.mouse.move(1, 1)
+
+    # the keyboard: the arrows move between the two words without turning the page, Enter and Space turn it
+    mock_page.keyboard.press("ArrowLeft")
+    expect(words["map"]).to_be_focused()
+    expect(panel).to_have_attribute("data-imprint-page", "letter")
+    mock_page.keyboard.press("Enter")
+    expect(panel).to_have_attribute("data-imprint-page", "map")
+    expect(panel.locator(".imprint-page-map")).to_be_visible()
+    expect(words["map"]).to_be_focused()
+    assert_marked("map", "letter")
+    assert boxes() == home
+    mock_page.keyboard.press("ArrowRight")
+    expect(words["letter"]).to_be_focused()
+    mock_page.keyboard.press("Space")
+    expect(panel).to_have_attribute("data-imprint-page", "letter")
+    expect(words["letter"]).to_be_focused()
+    mock_page.keyboard.press("ArrowRight")
+    expect(words["map"]).to_be_focused()
+    # Tab goes on from one word to the other like any two buttons
+    mock_page.keyboard.press("Tab")
+    expect(words["letter"]).to_be_focused()
+
+    # a repaint of the whole panel (a change of language does one) draws the switch anew: the mark and the
+    # keyboard focus are where they were
+    words["letter"].evaluate("word => { word.dataset.before = 'repaint'; }")
+    mock_page.evaluate("() => window.dispatchEvent(new Event('localechange'))")
+    expect(words["letter"]).not_to_have_attribute("data-before", "repaint")
+    expect(words["letter"]).to_be_focused()
+    expect(panel).to_have_attribute("data-imprint-page", "letter")
+    assert_marked("letter", "map")
+    assert boxes() == home
+
+
+@pytest.mark.frontend
+def test_memory_browser_imprint_narrow_window_keeps_switch_and_page_nav_on_one_row(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """In the smallest window the tabs, the switch and the letter page's own navigation must not pile up as three rows."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.set_viewport_size({"width": 720, "height": 560})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    panel = mock_page.locator("#memory-panel-imprint")
+    switch = mock_page.locator(IMPRINT_SWITCH)
+    expect(panel.locator(".starmap-canvas")).to_be_visible(timeout=10_000)
+
+    # the map page: the switch lies over the top left corner of the canvas, lined up with the tabs above it
+    on_map = switch.bounding_box()
+    canvas = panel.locator(".starmap-canvas").bounding_box()
+    assert canvas["x"] <= on_map["x"] and canvas["y"] <= on_map["y"]
+    assert on_map["y"] + on_map["height"] <= canvas["y"] + canvas["height"]
+    tab_text_left = mock_page.locator("#memory-tab-imprint").evaluate(
+        "tab => { const range = document.createRange(); range.selectNodeContents(tab); return range.getBoundingClientRect().left; }"
+    )
+    assert on_map["x"] == pytest.approx(tab_text_left, abs=1)
+
+    # this page scrolls as a whole here and the switch stays where it is: what has been scrolled up fades out
+    # before it reaches the two words, by as much as was scrolled and no further than the switch's lower edge
+    map_page = panel.locator(".imprint-page-map")
+
+    def veil() -> list:
+        return map_page.evaluate(
+            """page => [page.scrollTop, page.style.getPropertyValue('--imprint-map-veil'),
+                getComputedStyle(page).maskImage || getComputedStyle(page).webkitMaskImage]"""
+        )
+
+    assert map_page.evaluate("page => page.scrollHeight > page.clientHeight")
+    assert "rgba(0, 0, 0, 0) 0px, rgb(0, 0, 0) 0px" in veil()[2]
+    reach = on_map["y"] + on_map["height"] - panel.bounding_box()["y"]
+    for scroll_to in (20, 200):
+        map_page.evaluate("(page, top) => { page.scrollTop = top; }", scroll_to)
+        mock_page.wait_for_function(
+            "want => document.querySelector('.imprint-page-map').style.getPropertyValue('--imprint-map-veil') === want",
+            arg=f"{min(scroll_to, reach):g}px",
+        )
+        scrolled, hidden, mask = veil()
+        assert scrolled == scroll_to and f"rgba(0, 0, 0, 0) {hidden}," in mask
+        assert switch.bounding_box() == on_map
+    map_page.evaluate("page => { page.scrollTop = 0; }")
+
+    _turn_imprint_page(mock_page, "letter")
+    on_letter = switch.bounding_box()
+    assert on_letter == on_map
+    nav = panel.locator(".imprint-her-nav")
+    nav_words = [word.bounding_box() for word in nav.locator("button").all()]
+    assert len(nav_words) == 3
+    # one row: the three words of the page's navigation share the switch's row, to its right, up to the page's edge
+    for word in nav_words:
+        assert word["y"] + word["height"] / 2 == pytest.approx(on_letter["y"] + on_letter["height"] / 2, abs=1.5)
+        assert word["x"] >= on_letter["x"] + on_letter["width"] + 16
+    assert [word["x"] for word in nav_words] == sorted(word["x"] for word in nav_words)
+    last_text_right = nav.locator("button").last.evaluate(
+        "word => { const range = document.createRange(); range.selectNodeContents(word); return range.getBoundingClientRect().right; }"
+    )
+    assert last_text_right == pytest.approx(720 - on_letter["x"], abs=2)
+    # her card, her name and the letter come under that row; nothing in the row is underlined like a tab
+    card = panel.locator(".imprint-her-card").bounding_box()
+    assert card["y"] >= on_letter["y"] + on_letter["height"]
+    assert panel.locator(".imprint-letter-scroll").bounding_box()["y"] >= card["y"] + card["height"]
+    assert nav.evaluate(
+        "nav => [getComputedStyle(nav).boxShadow].concat(Array.from(nav.children, word => getComputedStyle(word).boxShadow))"
+    ) == ["none"] * 4
+    expect(nav.locator("button").first).to_have_attribute("aria-current", "true")
+    assert nav.locator("button").first.evaluate("word => getComputedStyle(word).fontWeight") == "500"
+    # and nothing is pushed out sideways
+    assert mock_page.evaluate("() => document.scrollingElement.scrollWidth <= window.innerWidth")
+    assert panel.evaluate("node => node.scrollWidth <= node.clientWidth")
 
 
 @pytest.mark.frontend
@@ -8422,7 +8671,7 @@ def _refresh_star_cluster_names(page: Page) -> None:
 
 
 # Every frame of the star map canvas: where each star is (starFrames), what it was drawn with (starMarks),
-# and the cluster names written on it (starNames).
+# and the cluster names written on it (starNames: the text, where its middle is, how wide and how large it is).
 # A star is a dot (arcs) or a four-pointed path; its rays, glow, body and ring all share one centre.
 # ink: how opaque its plain fills were, in drawing order: the body first, then the companion if it has one.
 STAR_FRAMES_PROBE = """(() => {
@@ -8460,7 +8709,8 @@ STAR_FRAMES_PROBE = """(() => {
     };
     proto.fillText = function (text, x, y, ...args) {
         if (onMap(this)) {
-            window.starNames.at(-1).push({ text, x, y, size: parseFloat(this.font.match(/([0-9.]+)px/)[1]), ink: opacity(this.fillStyle) });
+            // written centred on (x, y): width is how wide the name is in the font it was written with
+            window.starNames.at(-1).push({ text, x, y, width: this.measureText(text).width, size: parseFloat(this.font.match(/([0-9.]+)px/)[1]), ink: opacity(this.fillStyle) });
         }
         return fillText.call(this, text, x, y, ...args);
     };
@@ -8768,6 +9018,113 @@ def test_memory_browser_star_map_lights_one_cluster_only_while_the_camera_is_on_
     assert max(bodies()[:8]) < 0.6
 
 
+def _names_under(names: list, block: dict) -> list:
+    """The cluster names of a frame whose box (written centred on x, y) reaches into a block of the canvas."""
+    return [
+        name["text"] for name in names
+        if name["x"] + name["width"] / 2 > block["left"] and name["x"] - name["width"] / 2 < block["right"]
+        and name["y"] + name["size"] / 2 > block["top"] and name["y"] - name["size"] / 2 < block["bottom"]
+    ]
+
+
+@pytest.mark.frontend
+def test_memory_browser_star_map_writes_no_cluster_name_under_the_switch(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    """The switch lies over the canvas's top left corner: no cluster name is written there, however the map is dragged or zoomed."""
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    payload = _star_map_payload()
+    # and a cluster of one star: its name has only that star to stand by, above it, on it or below it
+    payload["points"].append({
+        "uid": "lone", "id": "lone", "kind": "persona", "entity": "master", "text": "孤零零的一颗",
+        "strength": 1, "x": 0.2, "y": -0.12, "cluster_id": 5, "neighbors": [],
+    })
+    payload["clusters"].append({"id": 5, "label": "星团 5", "count": 1, "cx": 0.2, "cy": -0.12, "medoid_uid": "lone"})
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json=payload))
+    mock_page.set_viewport_size({"width": 1440, "height": 1000})
+    mock_page.emulate_media(reduced_motion="reduce")
+    mock_page.add_init_script(STAR_FRAMES_PROBE)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    canvas = mock_page.locator(".starmap-canvas")
+    mock_page.wait_for_function("n => window.starFrames.at(-1)?.length === n", arg=len(payload["points"]))
+    _settle_star_map(mock_page)
+    box = canvas.bounding_box()
+    w, h = canvas.evaluate("node => [node.clientWidth, node.clientHeight]")
+    switch = mock_page.locator(IMPRINT_SWITCH).bounding_box()
+    # the block the switch takes, in the canvas's own coordinates
+    block = {
+        "left": switch["x"] - box["x"], "top": switch["y"] - box["y"],
+        "right": switch["x"] + switch["width"] - box["x"], "bottom": switch["y"] + switch["height"] - box["y"],
+    }
+    assert block["left"] >= 0 and block["top"] >= 0 and block["right"] < w / 2 and block["bottom"] < h / 2
+    reset = mock_page.get_by_role("button", name="重置视角")
+    labels = [cluster["label"] for cluster in payload["clusters"]]
+
+    def names() -> list:
+        return mock_page.evaluate("window.starNames.at(-1)")
+
+    def drag_name_under_the_switch(label: str) -> list:
+        # move the map by exactly as much as would put this name's middle on the middle of the switch
+        name = next(item for item in names() if item["text"] == label)
+        dx = (block["left"] + block["right"]) / 2 - name["x"]
+        dy = (block["top"] + block["bottom"]) / 2 - name["y"]
+        # press well inside the canvas, where the drag also ends inside it and away from the switch
+        start = (box["x"] + w - 80, box["y"] + h - 120)
+        mock_page.mouse.move(*start)
+        mock_page.mouse.down()
+        mock_page.mouse.move(start[0] + dx / 2, start[1] + dy / 2)
+        mock_page.mouse.move(start[0] + dx, start[1] + dy)
+        mock_page.mouse.up()
+        _settle_star_map(mock_page)
+        return names()
+
+    opening = names()
+    assert sorted(name["text"] for name in opening) == sorted(labels)
+    assert _names_under(opening, block) == []
+
+    # the whole map in view: each cluster in turn is dragged so that its name would land on the switch
+    for label in labels:
+        dragged = drag_name_under_the_switch(label)
+        assert _names_under(dragged, block) == [], label
+        # the name was not dropped: it took another of its places, or stepped just outside the block
+        assert label in [name["text"] for name in dragged], label
+        reset.click()
+        _settle_star_map(mock_page)
+
+    # and with the camera close on a cluster, whose name is a size larger
+    for cluster in (0, 4):
+        mock_page.locator(".starmap-legend-pill").nth(cluster).click()
+        _settle_star_map(mock_page)
+        assert next(name for name in names() if name["text"] == labels[cluster])["size"] == 15
+        dragged = drag_name_under_the_switch(labels[cluster])
+        assert _names_under(dragged, block) == [], labels[cluster]
+        assert labels[cluster] in [name["text"] for name in dragged]
+        reset.click()
+        _settle_star_map(mock_page)
+
+    # the stars themselves are drawn there as anywhere else. The lone star, dragged onto the middle of the switch:
+    # every place its name could take (on it, just above, just below) is now inside the block, so the name
+    # steps just outside the block instead, and is still written
+    lone = len(payload["points"]) - 1
+    star = mock_page.evaluate("window.starFrames.at(-1)")[lone]
+    start = (box["x"] + w - 80, box["y"] + h - 120)
+    mock_page.mouse.move(*start)
+    mock_page.mouse.down()
+    mock_page.mouse.move(start[0] + (block["left"] + block["right"]) / 2 - star[0], start[1] + (block["top"] + block["bottom"]) / 2 - star[1])
+    mock_page.mouse.up()
+    _settle_star_map(mock_page)
+    moved = mock_page.evaluate("window.starFrames.at(-1)")
+    assert len(moved) == len(payload["points"])
+    assert block["left"] < moved[lone][0] < block["right"] and block["top"] < moved[lone][1] < block["bottom"]
+    drawn = names()
+    assert _names_under(drawn, block) == []
+    stepped = next(name for name in drawn if name["text"] == "星团 5")
+    # just outside: within a line's height of the block, not somewhere across the canvas
+    gap_below = stepped["y"] - stepped["size"] / 2 - block["bottom"]
+    gap_right = stepped["x"] - stepped["width"] / 2 - block["right"]
+    assert 0 <= max(gap_below, gap_right) <= 24
+
+
 @pytest.mark.frontend
 def test_memory_browser_star_map_wheel_is_left_to_a_page_that_has_to_scroll(
     mock_page: Page, running_server: str, seed_memory_file,
@@ -8949,12 +9306,17 @@ def test_memory_browser_star_map_cold_start_shows_progress_only(
     panel = mock_page.locator("#memory-panel-imprint")
     # no map to open on yet: the panel opens on her letter, with a line under it saying the map is still growing
     expect(panel).to_have_attribute("data-imprint-page", "letter", timeout=10_000)
+    # the switch is whole all the same: both words, the letter page's one marked
+    assert mock_page.locator(f"{IMPRINT_SWITCH} > button").all_text_contents() == ["星图", "手账"]
+    expect(_imprint_switch_word(mock_page, "letter")).to_have_attribute("aria-current", "page")
+    expect(_imprint_switch_word(mock_page, "map")).not_to_have_attribute("aria-current", "page")
     growing = panel.locator(".imprint-letter-growing")
     expect(growing).to_contain_text("6 / 15")
     expect(growing.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "6")
 
     # the map page says the same in its own way: the unfinished constellation on the left, the progress on the right
     _turn_imprint_page(mock_page, "map")
+    expect(_imprint_switch_word(mock_page, "map")).to_have_attribute("aria-current", "page")
     info = mock_page.locator("#memory-cluster-page .starmap-coldstart-info")
     # the title says one thing and fits on one line; how many are lit has a small line of its own under it
     title = info.locator(".starmap-coldstart-title")
@@ -9198,7 +9560,7 @@ def test_memory_browser_phase3_vault_snapshots_and_keepsake_export(
     )
 
     mock_page.goto(f"{running_server}/memory_browser")
-    expect(mock_page.locator("#memory-panel-imprint .imprint-turn")).to_be_visible(timeout=10_000)
+    expect(_imprint_switch_word(mock_page, "letter")).to_be_visible(timeout=10_000)
     _turn_imprint_page(mock_page, "letter")
     expect(mock_page.locator("#memory-export-keepsake-btn")).to_be_visible()
     mock_page.locator("#memory-export-keepsake-btn").click()

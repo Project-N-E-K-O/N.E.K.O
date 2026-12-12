@@ -145,8 +145,86 @@
 #memory-panel-imprint {
     /* 对开的右页多宽：收窄一些，画布多占。 */
     --cluster-page-width: clamp(380px, 36.1%, 480px);
+    /* 两页左右的留白：跟着外壳的页边走（--memory-page-inline，窗口宽不到 1080 时收一档），
+       两页里的东西、小切换都和上面那一条里的字对齐。 */
+    --imprint-inline: var(--memory-page-inline, var(--nk-s-8));
+    /* 左上角的小切换：离面板上沿多远、多高；第二页整页给它让出多少。 */
+    --imprint-switch-top: var(--nk-s-3);
+    --imprint-switch-height: 36px;
+    --imprint-switch-drop: var(--nk-s-10);
     position: relative;
     gap: 0;
+}
+
+/* 面板左上角的小切换：两个词各带一颗星，当前那一页的星是主色、字重一档，另一页的星是淡的、字是次要的字色。
+   它在两页的外面、压在两页上面，两页上在同一个位置，换页时不动。它不是页签：不带下划线、不带底色。 */
+.imprint-switch {
+    position: absolute;
+    inset-block-start: var(--imprint-switch-top);
+    inset-inline-start: var(--imprint-inline);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: var(--nk-s-5);
+}
+
+.imprint-switch-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--nk-s-2);
+    min-height: var(--imprint-switch-height);
+    padding: 0;
+    border: 0;
+    /* 圆角只给键盘焦点框用（框跟着它走），平时看不见 */
+    border-radius: var(--nk-r-row);
+    background: none;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-row);
+    font-weight: var(--nk-fw-text);
+    letter-spacing: var(--nk-type-row-track);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.imprint-switch-item:hover {
+    color: var(--nk-hover-ink, var(--nk-primary-ink));
+}
+
+.imprint-switch-item:active {
+    opacity: .7;
+}
+
+.imprint-switch-item[aria-current="page"] {
+    color: var(--nk-ink);
+    font-weight: 500;
+    cursor: default;
+}
+
+.imprint-switch-item > .nk-star {
+    color: var(--nk-ink-3);
+    font-size: 12px;
+    opacity: .35;
+    transition: color var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-base) var(--nk-ease);
+}
+
+.imprint-switch-item[aria-current="page"] > .nk-star {
+    color: var(--nk-primary-ink);
+    opacity: 1;
+}
+
+/* 每个词照加粗以后的宽度占位（下面垫一份看不见的粗体）：标出当前页时字重变了，两个词都不挪。 */
+.imprint-switch-word {
+    display: inline-flex;
+    flex-direction: column;
+}
+
+.imprint-switch-word::after {
+    content: attr(data-text);
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    font-weight: 500;
 }
 
 .imprint-page {
@@ -173,7 +251,7 @@
 #memory-imprint-toast-slot {
     position: absolute;
     inset-block-start: var(--nk-s-4);
-    inset-inline-end: var(--nk-s-8);
+    inset-inline-end: var(--imprint-inline);
     z-index: 5;
     max-width: calc(100% - var(--nk-s-10) * 2);
 }
@@ -251,7 +329,7 @@
 /* 图例一行放不下时横着滚，不折成两行（折了会和画布角上的按钮、下面露出的那一行挤在一起）。
    两头各淡出一截（就是它左右留白那么宽）：放不下的那一颗不在分界线上硬生生切断。 */
 .imprint-spread-map .starmap-legend {
-    --legend-pad: var(--nk-s-8);
+    --legend-pad: var(--imprint-inline);
     flex: none;
     flex-wrap: nowrap;
     padding-inline: var(--legend-pad);
@@ -279,7 +357,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-4);
+    padding: var(--nk-s-6) var(--imprint-inline) var(--nk-s-4);
     border-inline-start: 1px solid var(--nk-line);
 }
 
@@ -551,51 +629,9 @@
     text-align: start;
 }
 
-/* 面板最底下一行：她写给你的话的开头（一行，放不下截断），整行能点，点了翻到第二页。 */
-.imprint-turn {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: var(--nk-s-3);
-    min-height: 48px;
-    padding: 0 var(--nk-s-8);
-    border: 0;
-    border-top: 1px solid var(--nk-line);
-    background: none;
-    color: var(--nk-ink);
-    text-align: start;
-    cursor: pointer;
-    transition: color var(--nk-t-base) var(--nk-ease);
-}
-
-.imprint-turn:hover {
-    color: var(--nk-hover-ink, var(--nk-primary-ink));
-}
-
-.imprint-turn:active {
-    opacity: .7;
-}
-
-.imprint-turn-text {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--nk-fs-lg);
-    line-height: 1.5;
-    letter-spacing: calc(var(--nk-ls, 1) * .04em);
-}
-
-.imprint-turn-mark::before {
-    content: '›';
-    color: var(--nk-ink-2);
-    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
-    font-style: normal;
-}
-
 /* ── 第二页：她写给你的话（会滚） ── */
-/* 主体只有两样：她的卡面、她写的信。左边一栏（卡面、名字、阶段、三个字的页内导航）不跟着滚。 */
+/* 主体只有两样：她的卡面、她写的信。左边一栏（卡面、名字、阶段、三个字的页内导航）不跟着滚。
+   左上角是面板的小切换：卡面那一栏和信那一栏都往下让出 --imprint-switch-drop，两栏的东西从同一条线排起。 */
 .imprint-page-letter {
     display: grid;
     grid-template-columns: 320px minmax(0, 1fr);
@@ -607,7 +643,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    padding: var(--nk-s-6) 0 var(--nk-s-6) var(--nk-s-8);
+    padding: calc(var(--imprint-switch-drop) + var(--nk-s-6)) 0 var(--nk-s-6) var(--imprint-inline);
 }
 
 /* 卡面 3 比 4。窗口矮的时候它先让，跟着缩。没有图时是同样大小的一块，星形记号居中。 */
@@ -708,42 +744,16 @@
     font-weight: 500;
 }
 
-/* 右边会滚的那一栏。左边留 8px：贴边的焦点框不被滚动容器裁掉。
+/* 右边会滚的那一栏。左边留 8px：贴边的焦点框不被滚动容器裁掉。顶上的留白和卡面那一栏一样多：信从卡面的上沿排起。
    它是量尺寸的容器：信那一节照它的高度占满第一屏（见 .imprint-letter）。 */
 .imprint-letter-scroll {
     container-type: size;
     position: relative;
     min-width: 0;
     min-height: 0;
-    padding: var(--nk-s-4) var(--nk-s-8) var(--nk-s-10) var(--nk-s-2);
+    padding: calc(var(--imprint-switch-drop) + var(--nk-s-6)) var(--imprint-inline) var(--nk-s-10) var(--nk-s-2);
     margin-inline-start: calc(var(--nk-s-2) * -1);
     overflow-y: auto;
-}
-
-/* 左上角一个安静的返回，回星图那一页。 */
-.imprint-back {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--nk-s-2);
-    min-height: 32px;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--nk-ink-2);
-    font: var(--nk-type-hint);
-    letter-spacing: var(--nk-type-hint-track);
-    cursor: pointer;
-    transition: color var(--nk-t-base) var(--nk-ease);
-}
-
-.imprint-back::before {
-    content: '‹';
-    font-size: var(--nk-fs-lg);
-    line-height: 1;
-}
-
-.imprint-back:hover {
-    color: var(--nk-hover-ink, var(--nk-primary-ink));
 }
 
 .imprint-sec {
@@ -751,11 +761,11 @@
     border-top: 1px solid var(--nk-line);
 }
 
-/* 信：她的字体，首行缩进两个字，行宽封顶，窗口再宽也不拉成长行。这一节上面没有线，紧接在返回那一行下面。
-   信再短，这一节也占满第一屏，只在底边露出下一节的标题：第一屏的主体就是卡面和信。 */
+/* 信：她的字体，首行缩进两个字，行宽封顶，窗口再宽也不拉成长行。这一节上面没有线，是这一栏的第一样东西。
+   信再短，这一节也占满第一屏，只在底边露出下一节的标题（那条线在滚动栏下沿往上 160px）：第一屏的主体就是卡面和信。 */
 .imprint-letter {
     max-width: 720px;
-    min-block-size: calc(100cqb - 152px);
+    min-block-size: calc(100cqb - 120px);
     padding-top: 0;
     border-top: 0;
 }
@@ -778,14 +788,13 @@
 }
 
 /* 信那一块（正文、落款、小字、两颗小按钮，或者还没有寄语时的那几行）比卡面矮的时候，和左边的卡面上下居中对齐；
-   高到居中会顶着返回那一行，就从返回那一行下面排起。卡面现在多高由脚本量了给（--imprint-her-card-height，窗口矮的时候卡面会缩）。
-   这一块的上沿比卡面的上沿低一截（返回那一行占掉的：滚动栏的上留白加返回的高度，减去卡面那一栏的上留白），
-   所以它最少要有「卡面的高度减两个这一截」那么高，里面的东西在它中间。 */
+   比卡面高就从卡面的上沿排起。这一块的上沿和卡面的上沿在同一条线上，所以它最少和卡面一样高，里面的东西在它中间。
+   卡面现在多高由脚本量了给（--imprint-her-card-height，窗口矮的时候卡面会缩）。 */
 .imprint-letter-main {
     display: flex;
     flex-direction: column;
     justify-content: center;
-    min-height: calc(var(--imprint-her-card-height, 384px) - 2 * (var(--nk-s-4) + 32px - var(--nk-s-6)));
+    min-height: var(--imprint-her-card-height, 384px);
 }
 
 /* 落款靠右；下面一行小字和两颗只有字的小按钮也靠右，收在落款下面。 */
@@ -1081,10 +1090,19 @@
     color: var(--memory-text-secondary);
 }
 
-/* 窗口窄：第一页两页上下排（星图定一个高度，清单在自己里面滚）；第二页卡面那一栏收成上面的一行。 */
+/* 窗口窄：第一页两页上下排（星图定一个高度，清单在自己里面滚）；第二页卡面那一栏收成上面的一行，
+   页内导航的三个字挪到小切换的那一行里（小切换在左，三个字在右）。 */
 @media (max-width: 899px) {
+    #memory-panel-imprint {
+        --imprint-switch-top: var(--nk-s-2);
+    }
+
+    /* 这一页自己上下滚，小切换留在面板左上角不动：滚上去的内容到它那一截先淡掉（滚了多少淡多少，脚本给数），
+       不和那两个词叠在一起。没滚的时候不淡，小切换就压在画布的左上角。蒙版里的 #000 只表示「不透明」。 */
     .imprint-page-map {
         overflow-y: auto;
+        -webkit-mask-image: linear-gradient(to bottom, transparent var(--imprint-map-veil, 0px), #000 calc(var(--imprint-map-veil, 0px) * 1.5));
+        mask-image: linear-gradient(to bottom, transparent var(--imprint-map-veil, 0px), #000 calc(var(--imprint-map-veil, 0px) * 1.5));
     }
 
     .imprint-spread {
@@ -1111,17 +1129,12 @@
         height: 300px;
     }
 
-    .imprint-spread-map .starmap-legend {
-        --legend-pad: var(--nk-s-5);
-    }
-
     /* 上下排的时候提示条照旧在面板右上角（那里是画布） */
     #memory-panel-imprint[data-imprint-page="map"] > #memory-imprint-toast-slot {
-        inset-inline-end: var(--nk-s-5);
+        inset-inline-end: var(--imprint-inline);
     }
 
     .cluster-page {
-        padding-inline: var(--nk-s-5);
         border-inline-start: 0;
         border-top: 1px solid var(--nk-line);
     }
@@ -1129,10 +1142,6 @@
     .cluster-page-list {
         flex: none;
         max-height: 60vh;
-    }
-
-    .imprint-turn {
-        padding-inline: var(--nk-s-5);
     }
 
     .imprint-page-letter {
@@ -1144,7 +1153,7 @@
         flex-flow: row wrap;
         align-items: center;
         gap: var(--nk-s-1) var(--nk-s-4);
-        padding: var(--nk-s-3) var(--nk-s-5) 0;
+        padding: var(--imprint-switch-top) var(--imprint-inline) 0;
     }
 
     .imprint-her-card {
@@ -1162,38 +1171,40 @@
         margin: 0;
     }
 
+    /* 页内导航排到这一栏的第一行，和小切换同一行、一样高：左边照小切换现在的宽度让出位置（脚本量了给），
+       三个字靠右；不带线（上面紧挨着就是页签），当前节只靠字色和字重标出来。 */
     .imprint-her-nav {
+        order: -1;
         flex: 1 1 100%;
-        flex-direction: row;
-        margin-top: var(--nk-s-2);
-        box-shadow: inset 0 -1px var(--nk-line);
+        flex-flow: row wrap;
+        align-items: center;
+        justify-content: flex-end;
+        min-height: var(--imprint-switch-height);
+        margin: 0 calc(var(--nk-s-3) * -1) var(--nk-s-1) calc(var(--imprint-switch-width, 10em) + var(--nk-s-5));
+        box-shadow: none;
     }
 
-    .imprint-her-nav > button {
-        padding: 0 var(--nk-s-3);
-        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) transparent;
-    }
-
+    .imprint-her-nav > button,
     .imprint-her-nav > button[aria-current="true"] {
-        box-shadow: inset 0 calc(var(--nk-lit-stroke) * -1) var(--nk-primary);
+        padding: 0 var(--nk-s-3);
+        box-shadow: none;
     }
 
     .imprint-letter-scroll {
         margin: 0;
-        padding: var(--nk-s-3) var(--nk-s-5) var(--nk-s-8);
+        padding: var(--nk-s-3) var(--imprint-inline) var(--nk-s-8);
     }
 
-    /* 卡面收成了上面一行里的小图，信不再照它居中；和返回那一行之间留一点空 */
+    /* 卡面收成了上面一行里的小图，信不再照它居中 */
     .imprint-letter-main {
         min-height: 0;
-        padding-top: var(--nk-s-3);
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
     .imprint-page,
-    .imprint-turn,
-    .imprint-back,
+    .imprint-switch-item,
+    .imprint-switch-item > .nk-star,
     .imprint-her-nav > button,
     .cluster-page-row,
     .cluster-page-rel {

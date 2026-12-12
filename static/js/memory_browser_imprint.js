@@ -1500,6 +1500,11 @@
                 unmountStarMap = window.nekoMemoryStarMap.mount(starMapHost, starMapData, {
                     view: starMapView,
                     spotlight: true,
+                    // 面板左上角的小切换压在画布上：它占的那一块里不写星团的名字（照它现在实际多大）
+                    keepClear: function () {
+                        const pages = document.querySelector('#memory-panel-imprint > .imprint-switch');
+                        return pages ? pages.getBoundingClientRect() : null;
+                    },
                     coldStartInfoHost: pageBody,
                     onSelect: function (point, info) { renderClusterPageBody(pageBody, point, !info.initial); },
                     onSelectedAt: function (at) {
@@ -1769,13 +1774,7 @@
     function buildLetterPage(imprint) {
         const stage = (imprint.warm_summary && imprint.warm_summary.stage_key) || 'fresh';
         const sections = [renderLetterSection(imprint), renderDimsSection(imprint), renderTrailSection(imprint)];
-        const scroller = el('div', { className: 'imprint-letter-scroll' }, [
-            el('button', {
-                type: 'button',
-                className: 'imprint-back',
-                onClick: function () { setImprintPage('map', true); },
-            }, [el('span', { textContent: tr('memory.imprintBackToMap', '星图') })]),
-        ].concat(sections));
+        const scroller = el('div', { className: 'imprint-letter-scroll' }, sections);
 
         // 页内导航：跟着滚动标出当前节，点了滚过去（减少动效时直接到）。
         const nav = el('nav', { className: 'imprint-her-nav', 'aria-label': tr('memory.imprintPageNav', '这一页的内容') });
@@ -1847,11 +1846,64 @@
         return imprintPage || 'map';
     }
 
-    // 翻页。整页换整页只动不透明度：前一页先退，退完后一页再进，中间不重叠；减少动效时直接换。
+    // 面板左上角的小切换：两个词「星图」「手账」，当前那一页标出来，点另一个整页互换。
+    // 它在两页的外面，两页上在同一个位置，换页时自己不动。它不是页签（上面那一条里的才是）：一组普通的按钮，
+    // 当前那一个带 aria-current="page"；左右方向键在两个词之间挪焦点。
+    function renderImprintSwitch() {
+        const nav = el('nav', {
+            className: 'imprint-switch',
+            'aria-label': tr('memory.imprintSwitchLabel', '这一页签的两页'),
+        });
+        [
+            ['map', tr('memory.imprintSwitchMap', '星图')],
+            ['letter', tr('memory.imprintSwitchJournal', '手账')],
+        ].forEach(function (item) {
+            nav.appendChild(el('button', {
+                type: 'button',
+                className: 'imprint-switch-item',
+                'data-imprint-go': item[0],
+                onClick: function () { setImprintPage(item[0], true); },
+            }, [
+                el('i', { className: 'nk-star', 'aria-hidden': 'true' }),
+                // data-text：样式表照它留出加粗以后的宽度，标出当前页时两个词都不挪
+                el('span', { className: 'imprint-switch-word', 'data-text': item[1], textContent: item[1] }),
+            ]));
+        });
+        nav.addEventListener('keydown', function (ev) {
+            if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+            const items = Array.from(nav.children);
+            const at = items.indexOf(document.activeElement);
+            if (at < 0) return;
+            ev.preventDefault();
+            items[(at + (ev.key === 'ArrowRight' ? 1 : items.length - 1)) % items.length].focus({ preventScroll: true });
+        });
+        return nav;
+    }
+
+    // 小切换上代表某一页的那个词。
+    function imprintSwitchItem(panel, page) {
+        return panel.querySelector(':scope > .imprint-switch > [data-imprint-go="' + page + '"]');
+    }
+
+    // 小切换上标出现在是哪一页。
+    function markImprintSwitch(panel, page) {
+        ['map', 'letter'].forEach(function (name) {
+            const item = imprintSwitchItem(panel, name);
+            if (!item) return;
+            if (name === page) item.setAttribute('aria-current', 'page');
+            else item.removeAttribute('aria-current');
+        });
+    }
+
+    // 换页。整页换整页只动不透明度：前一页先退，退完后一页再进，中间不重叠；减少动效时直接换。
+    // 小切换上的标记马上跟过去；moveFocus：焦点留在小切换上这一页的那个词上（就是被点的那一个）。
     function setImprintPage(page, moveFocus) {
         const panel = document.getElementById('memory-panel-imprint');
         if (!panel || (page !== 'map' && page !== 'letter')) return;
         imprintPage = page;
+        markImprintSwitch(panel, page);
+        const word = moveFocus ? imprintSwitchItem(panel, page) : null;
+        if (word) word.focus({ preventScroll: true });
         const show = function (fadeIn) {
             panel.classList.remove('is-turning');
             panel.setAttribute('data-imprint-page', page);
@@ -1862,11 +1914,6 @@
                 void panel.offsetWidth;
                 panel.classList.remove('is-arriving');
             }
-            if (!moveFocus) return;
-            const target = page === 'letter'
-                ? panel.querySelector('.imprint-back')
-                : (document.getElementById('memory-cluster-page-title') || panel.querySelector('.imprint-turn'));
-            if (target) target.focus({ preventScroll: true });
         };
         window.clearTimeout(setImprintPage.timer);
         if (panel.getAttribute('data-imprint-page') === page
@@ -1880,34 +1927,19 @@
         setImprintPage.timer = window.setTimeout(function () { show(true); }, wait || 0);
     }
 
-    // 第一页最底下那一行：她写给你的话的开头（一行，放不下截断），整行能点，点了翻到第二页。
-    // 还没有寄语时是一句邀请。
-    function renderTurnRow(imprint) {
-        const cached = (imprint.warm_summary || {}).cached_note;
-        return el('button', {
-            type: 'button',
-            className: 'imprint-turn',
-            'aria-label': tr('memory.imprintTurnLabel', '翻到 {{name}} 写给你的话', { name: activeCharacter }),
-            onClick: function () { setImprintPage('letter', true); },
-        }, [
-            el('span', {
-                className: 'imprint-turn-text' + (cached ? ' nk-voice' : ''),
-                textContent: cached
-                    ? (cached.summary || getFallbackWarmCopy(imprint, activeCharacter).summary)
-                    : tr('memory.imprintTurnInvite', '请 {{name}} 给你写几句话', { name: activeCharacter }),
-            }),
-            el('i', { className: 'imprint-turn-mark', 'aria-hidden': 'true' }),
-        ]);
-    }
-
     // 「我们的印记」是两页：星图那一页（对开）和她写给你的话那一页。两页都画出来，
-    // 面板上的 data-imprint-page 决定露哪一页；整块重画以后停在原来那一页。
+    // 面板上的 data-imprint-page 决定露哪一页；整块重画以后停在原来那一页。两页外面、面板左上角是小切换。
     function paintImprintPanel(panel) {
         let starMapView = null;
         if (typeof unmountStarMap === 'function') {
             starMapView = unmountStarMap();
             unmountStarMap = null;
         }
+        // 重画以前焦点在小切换的哪个词上：重画以后放回去
+        const focused = document.activeElement && document.activeElement.closest
+            ? document.activeElement.closest('#memory-panel-imprint > .imprint-switch > [data-imprint-go]')
+            : null;
+        const focusedPage = focused ? focused.getAttribute('data-imprint-go') : '';
         window.clearTimeout(setImprintPage.timer);
         panel.classList.remove('is-turning');
         panel.textContent = '';
@@ -1941,12 +1973,27 @@
         const imprint = overviewData.imprint;
         const spread = buildImprintSpread(starMapView, Number((imprint.stats || {}).pending_attention_count || 0));
         const letter = buildLetterPage(imprint);
-        panel.setAttribute('data-imprint-page', resolveImprintPage(panel));
-        panel.appendChild(el('div', { className: 'imprint-page imprint-page-map', 'data-imprint-page-name': 'map' }, [
-            spread.node,
-            renderTurnRow(imprint),
-        ]));
+        const page = resolveImprintPage(panel);
+        const pages = renderImprintSwitch();
+        const mapPage = el('div', { className: 'imprint-page imprint-page-map', 'data-imprint-page-name': 'map' }, [spread.node]);
+        panel.setAttribute('data-imprint-page', page);
+        panel.appendChild(pages);
+        panel.appendChild(mapPage);
         panel.appendChild(letter.node);
+        markImprintSwitch(panel, page);
+        if (focusedPage) imprintSwitchItem(panel, focusedPage).focus({ preventScroll: true });
+        // 小切换现在多宽告诉样式表：窗口窄的时候第二页的页内导航和它排在同一行，照这个数给它让出位置。
+        if (typeof ResizeObserver === 'function') {
+            new ResizeObserver(function () {
+                panel.style.setProperty('--imprint-switch-width', pages.offsetWidth + 'px');
+            }).observe(pages);
+        }
+        // 窗口窄的时候星图那一页自己上下滚，小切换留在面板左上角不动：滚上去的内容到它那一截先淡掉
+        // （滚了多少淡多少，到小切换的下沿为止），不和那两个词叠在一起。
+        mapPage.addEventListener('scroll', function () {
+            const reach = pages.offsetTop + pages.offsetHeight;
+            mapPage.style.setProperty('--imprint-map-veil', Math.min(mapPage.scrollTop, reach) + 'px');
+        }, { passive: true });
         spread.mountInto();
         settleLetterPage();
     }
