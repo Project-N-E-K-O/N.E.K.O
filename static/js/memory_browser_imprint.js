@@ -2406,23 +2406,26 @@
     // 成了：重取回来的那一次重画里这一件记成答过（见 settleAskAnswer），下一件换上来。没成：放开按钮。
     async function answerAsk(item, action, url, payload, successToast) {
         if (askState.answering) return false;
-        const mine = { key: item.key, action: action, accepted: false, returned: false };
+        const mine = { key: item.key, action: action, accepted: false, seen: null, returned: false };
         askState.answering = mine;
         paintProfile();
-        const ok = await postMutation(url, payload, successToast, function () { mine.accepted = true; });
+        const ok = await postMutation(url, payload, successToast, function () {
+            mine.accepted = true;
+            mine.seen = overviewData;
+        });
         mine.returned = true;
-        // 写入成了、清单却没取回来（停在出错那一页）：先记着，按「重试」取到以后再算进去
-        if (askState.answering === mine && !(mine.accepted && overviewError)) paintProfile();
+        // 没成：放开按钮。成了的等新的一份清单到了再结算（见 settleAskAnswer），没取回来就记着，按「重试」取到以后再算
+        if (askState.answering === mine && !mine.accepted) paintProfile();
         return ok;
     }
 
-    // 正在提交的那一件自己的写入成了、也已经不在队里了，才算答过，进度上多一枚猫爪。
-    // 在那以前引来的重画（窗口变窄、别处的写入）什么都不改：它还在台上，按钮照旧点不动。没成：走完了就放开按钮。
-    function settleAskAnswer(queue) {
+    // 正在提交的那一件自己的写入成了、写入以后取的那一份清单也到了，才算答过，进度上多一枚猫爪。
+    // 在那以前引来的重画（窗口变窄、别处的写入、几次重取撞在一起）什么都不改：它还在台上，按钮照旧点不动。
+    // 没成：走完了就放开按钮。
+    function settleAskAnswer() {
         const mine = askState.answering;
         if (!mine) return;
-        const gone = !queue.some(function (item) { return item.key === mine.key; });
-        if (!mine.returned && !(mine.accepted && gone)) return;
+        if (mine.accepted ? overviewData === mine.seen : !mine.returned) return;
         askState.answering = null;
         if (!mine.accepted) return;
         askState.done += 1;
@@ -4299,8 +4302,8 @@
             renderActiveToastIntoHost();
         }
         const memories = overviewData.memories;
+        settleAskAnswer();
         const queue = askQueue(memories);
-        settleAskAnswer(queue);
         if (!queue.length) {
             askState.editingKey = '';
             askState.forgettingKey = '';

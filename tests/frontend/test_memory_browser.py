@@ -10086,6 +10086,11 @@ def test_memory_browser_profile_writes_keep_to_themselves(
         recent_files=["recent_测试猫娘.json", "recent_备用猫娘.json"], current_catgirl="测试猫娘",
     )
     _install_profile_writes(mock_page, overview, calls, hold)
+    # what the page itself has sent, noted the moment it sends it
+    mock_page.add_init_script(
+        "window.sentWrites = []; const send = window.fetch;"
+        "window.fetch = function (url, ...rest) { window.sentWrites.push(String(url)); return send.call(window, url, ...rest); };"
+    )
     mock_page.goto(f"{running_server}/memory_browser?tab=profile")
     expect(_ask_progress(mock_page)).to_have_text("第 1 件，共 2 件", timeout=10_000)
     _ask_actions(mock_page).get_by_role("button", name="确实如此").click()
@@ -10118,6 +10123,8 @@ def test_memory_browser_profile_writes_keep_to_themselves(
     row = _expand_profile_row(mock_page, "最近改喝燕麦拿铁")
     row.get_by_role("button", name="最近别提").click()
     _wait_until_parked(mock_page, hold, 2)
+    flag_writes = "() => window.sentWrites.filter(url => url.includes('persona/flags')).length"
+    sent = mock_page.evaluate(flag_writes)
     assert [body["character_name"] for _endpoint, body in calls] == ["测试猫娘", "备用猫娘"]
     mock_page.evaluate(
         """() => {
@@ -10133,7 +10140,8 @@ def test_memory_browser_profile_writes_keep_to_themselves(
     hold["on"] = False
     hold["parked"].pop(0)()
     expect(row.get_by_role("button", name="恢复提及")).to_be_visible()
-    # the click in between was turned away: it would have been a third write, and have turned the flag back
+    # the click in between was turned away: it sent nothing
+    assert mock_page.evaluate(flag_writes) == sent
     assert [(body["character_name"], body.get("suppress")) for _endpoint, body in calls] == [("测试猫娘", None), ("备用猫娘", True)]
 
 
@@ -10277,6 +10285,22 @@ def test_memory_browser_profile_answer_is_counted_once_when_it_has_left_the_queu
     expect(_ask_progress(mock_page)).to_have_text("第 2 件，共 2 件")
     expect(edit).to_be_enabled()
 
+    # Another refresh overtakes the reload of the write, whose answer is dropped: still locked until the newer one is in.
+    overview["memories"]["pending_reflections"].append(dict(overview["memories"]["pending_reflections"][0], id="ref_late", text="猜想 晚到的一条"))
+    reload["mode"] = "hold"
+    yes.click()
+    _wait_until_parked(mock_page, reload)
+    mock_page.evaluate("() => { window.nekoMemoryImprint.refresh(); }")
+    _wait_until_parked(mock_page, reload, 2)
+    with mock_page.expect_response("**/api/memory/overview/**"):
+        reload["parked"].pop(0).fulfill(json=overview)
+    mock_page.evaluate("() => new Promise(done => setTimeout(done, 100))")
+    expect(_ask_progress(mock_page)).to_have_text("第 2 件，共 2 件")
+    expect(edit).to_be_disabled()
+    reload["mode"] = "serve"
+    reload["parked"].pop().fulfill(json=overview)
+    expect(_ask_progress(mock_page)).to_have_text("第 3 件，共 3 件")
+
     # The write goes through, the reload fails: "retry" brings the page back with the answer counted.
     reload["mode"] = "fail"
     yes.click()
@@ -10284,8 +10308,8 @@ def test_memory_browser_profile_answer_is_counted_once_when_it_has_left_the_queu
     expect(retry).to_be_visible()
     reload["mode"] = "serve"
     retry.click()
-    expect(mock_page.locator("#memory-attention-title")).to_have_text("2 件都确认好了")
-    assert [endpoint for endpoint, _body in calls] == ["reflection/review"] * 2
+    expect(mock_page.locator("#memory-attention-title")).to_have_text("3 件都确认好了")
+    assert [endpoint for endpoint, _body in calls] == ["reflection/review"] * 3
 
 
 @pytest.mark.frontend
