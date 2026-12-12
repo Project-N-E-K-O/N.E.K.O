@@ -1461,11 +1461,11 @@ async def run_sync_connector(
             else:
                 if ok or not has_work or result.get("error_code") != "recent_pending_full":
                     return ok, detail, result
-        # Keep turns and explicit boundaries in order. An empty session end
-        # adds nothing, but the earlier write blocking it is still pending.
-        if has_work:
-            deferred_writes.append((endpoint, payload, options))
-        return True, "", {"status": "pending", "pending_steps": ["recent"]}
+        # A blocked /settle still carries the session's language and summary
+        # check. Only queued messages imply unwritten conversation history.
+        deferred_writes.append((endpoint, payload, options))
+        steps = ["recent"] if any(batch for _, batch, _ in deferred_writes) else ["settle"]
+        return True, "", {"status": "pending", "pending_steps": steps}
 
     async def _cache_avatar_turn(messages, language, render_language, dedupe_key, written_entry, prior_entry):
         cache_persist_failed = False

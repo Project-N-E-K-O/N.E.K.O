@@ -573,13 +573,35 @@ async def test_empty_session_end_reports_pending_while_earlier_writes_are_queued
     assert [json.loads(message)["code"] for message in statuses] == ["MEMORY_WRITE_PENDING"] * attempts
     assert [_texts(payload) for _, payload in memory.posts] == [["refused"]] * attempts
 
-    # Recovery replays every retained turn in order, without an extra empty /settle.
+    # The empty settlement follows the queued turns without repeating their messages.
     memory.results["process"] = (True, "", {"status": "processed"})
     done = asyncio.get_running_loop().create_future()
     queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
     await asyncio.wait_for(done, 1)
-    assert memory.endpoints() == ["process"] * (attempts + len(turns))
-    assert [_texts(payload) for _, payload in memory.posts[attempts:]] == [[text] for text in turns]
+    assert memory.endpoints() == ["process"] * (attempts + len(turns)) + ["settle"]
+    assert [_texts(payload) for _, payload in memory.posts[attempts:]] == [[text] for text in turns] + [[]]
+
+
+@pytest.mark.asyncio
+async def test_blocked_empty_settlement_keeps_its_language_without_claiming_unwritten_turns(connector):
+    memory = _Memory(results={"settle": [httpx.ConnectError("offline")] * 2 + [(True, "", {})] * 2})
+    statuses = []
+    language = "en"
+    queue, _ = connector(memory, status_callback=statuses.append, user_language_provider=lambda: language)
+    queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "old"})
+    await _until(lambda: len(memory.posts) == 1)
+    language = "ja"
+    queue.put_nowait({"type": "system", "data": "session end"})
+    await _until(lambda: len(memory.posts) == 2)
+    language = "ko"
+    done = asyncio.get_running_loop().create_future()
+    queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+    await asyncio.wait_for(done, 1)
+
+    assert memory.posts == [("settle", [])] * 4
+    assert memory.options == [(10.0, True, "old")] * 3 + [(10.0, True, None)]
+    assert memory.languages == [("en", None)] * 3 + [("ja", None)]
+    assert statuses == []
 
 
 @pytest.mark.asyncio
