@@ -358,6 +358,8 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("static/css/theater_selector.css", ".theater-transcript-modal #theater-modal-body", "text"),
         ("static/css/character_card_manager.css", ".ccm-readonly-box", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".markdown-body", "text"),
+        ("frontend/plugin-manager/src/views/CommissionDetail.vue", '[data-testid="overview-reason"]', "text"),
+        ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".meta-grid dd", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".side-answer .text", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".file-chip", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".trace-summary", "text"),
@@ -404,11 +406,20 @@ def test_business_copyable_regions_retain_explicit_user_select_text(
 
 def test_expanded_compact_speech_line_disables_pointer_events() -> None:
     css = (ROOT / "frontend/react-neko-chat/src/styles.css").read_text(encoding="utf-8")
-    target = '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line'
-    found = False
-    for selector_list, decls in _extract_css_rules(css, include_conditional=False):
-        if target in _split_top_level_selectors(selector_list):
-            if decls.get("pointer-events", "").startswith("none"):
-                found = True
-                break
-    assert found, f"{target} must set `pointer-events: none` so the first line of expanded speech can be drag-selected"
+    required_targets = (
+        '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line',
+        '.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line *',
+        ".compact-chat-speech-dots",
+        ".compact-chat-speech-dots *",
+    )
+    rules = _extract_css_rules(css, include_conditional=False)
+    for target in required_targets:
+        found = any(
+            target in _split_top_level_selectors(selector_list)
+            and decls.get("pointer-events", "") == "none !important"
+            for selector_list, decls in rules
+        )
+        assert found, (
+            f"{target} must set `pointer-events: none !important` so it beats "
+            "index.css surface hit-testing rules during expanded speech selection"
+        )

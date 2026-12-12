@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 NEKO_UI_CSS = ROOT / "static" / "css" / "neko-ui.css"
 NEKO_PAGE_CSS = ROOT / "static" / "css" / "neko-page.css"
 BASE_CSS = ROOT / "static" / "css" / "base.css"
+INDEX_CSS = ROOT / "static" / "css" / "index.css"
 CHAT_STYLES_CSS = ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 MEMORY_CSS = ROOT / "static" / "css" / "memory_browser.css"
 MEMORY_HISTORY_CSS = ROOT / "static" / "css" / "memory_browser_history.css"
@@ -268,6 +269,95 @@ def test_chat_bubbles_and_markdown_headings_remain_selectable_under_default_none
     assert "Visit diary quote" in _drag_select_text(page, "#system-chip-plain")
     assert "System markdown" in _drag_select_text(page, "#system-chip-md-p")
     assert "Expanded compact reply" in _drag_select_text(page, "#compact-speech-expanded-wrap")
+
+
+@pytest.mark.frontend
+def test_compact_expanded_speech_allows_first_and_last_line_selection_under_web_host(page: Page) -> None:
+    page.set_content(
+        """<!doctype html>
+        <html>
+          <body class="subtitle-web-host">
+            <div id="react-chat-window-shell" data-chat-surface-mode="compact" style="position: relative; width: 420px; height: 260px;">
+              <div id="react-chat-window-root">
+                <div
+                  class="compact-chat-speech nk-voice"
+                  id="host-compact-speech"
+                  data-speech-position="ticker"
+                  data-speech-expanded="true"
+                  data-compact-geometry-owner="surface"
+                  style="position: relative; width: 320px; --compact-line: 24px; --compact-speech-h: 48px; translate: none; scale: none;"
+                >
+                  <span class="compact-chat-speech-label" aria-hidden="true"></span>
+                  <span class="compact-chat-speech-view">
+                    <span class="compact-chat-speech-line" id="host-speech-line">
+                      <span class="compact-chat-capsule-text" id="host-speech-capsule">First line expanded reply text</span>
+                    </span>
+                    <span class="compact-chat-speech-scroll">
+                      <span class="compact-chat-speech-wrap" id="host-speech-wrap">First line expanded reply text
+Second line expanded reply text</span>
+                    </span>
+                  </span>
+                  <span class="compact-chat-speech-dots" id="host-speech-dots" aria-hidden="true"><i id="host-speech-dot-0"></i><i></i><i></i></span>
+                </div>
+              </div>
+            </div>
+          </body>
+        </html>"""
+    )
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.add_style_tag(path=str(CHAT_STYLES_CSS))
+    page.add_style_tag(path=str(INDEX_CSS))
+
+    pe_map = page.evaluate(
+        """() => {
+            const ids = ['host-speech-line', 'host-speech-capsule', 'host-speech-dots', 'host-speech-dot-0', 'host-speech-wrap'];
+            const out = {};
+            for (const id of ids) {
+                const style = getComputedStyle(document.getElementById(id));
+                out[id] = { pointerEvents: style.pointerEvents, userSelect: style.userSelect };
+            }
+            return out;
+        }"""
+    )
+    for overlay_id in ("host-speech-line", "host-speech-capsule", "host-speech-dots", "host-speech-dot-0"):
+        assert pe_map[overlay_id]["pointerEvents"] == "none", (
+            f"{overlay_id} must stay pointer-events: none under index.css host rules, got {pe_map[overlay_id]!r}"
+        )
+    assert pe_map["host-speech-wrap"]["pointerEvents"] == "auto"
+    assert pe_map["host-speech-wrap"]["userSelect"] == "text"
+
+    hits = page.evaluate(
+        """() => {
+            const wrap = document.getElementById('host-speech-wrap');
+            const rect = wrap.getBoundingClientRect();
+            const firstHit = document.elementFromPoint(rect.left + 8, rect.top + 8);
+            const lastHit = document.elementFromPoint(rect.left + 8, rect.bottom - 8);
+            return {
+                first: firstHit ? firstHit.id : null,
+                last: lastHit ? lastHit.id : null,
+            };
+        }"""
+    )
+    assert hits["first"] == "host-speech-wrap", f"First line hit should land on wrap, got {hits!r}"
+    assert hits["last"] == "host-speech-wrap", f"Last line hit should land on wrap, got {hits!r}"
+
+    box = page.locator("#host-speech-wrap").bounding_box()
+    assert box is not None
+    page.evaluate("() => window.getSelection()?.removeAllRanges()")
+    page.mouse.move(box["x"] + 2, box["y"] + 8)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] - 4, box["y"] + 8, steps=8)
+    page.mouse.up()
+    first_selected = str(page.evaluate("() => window.getSelection()?.toString() || ''")).strip()
+    assert "First line expanded" in first_selected, f"Expected first line drag selection, got {first_selected!r}"
+
+    page.evaluate("() => window.getSelection()?.removeAllRanges()")
+    page.mouse.move(box["x"] + 2, box["y"] + box["height"] - 8)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] - 4, box["y"] + box["height"] - 8, steps=8)
+    page.mouse.up()
+    last_selected = str(page.evaluate("() => window.getSelection()?.toString() || ''")).strip()
+    assert "Second line expanded" in last_selected, f"Expected last line drag selection, got {last_selected!r}"
 
 
 @pytest.mark.frontend

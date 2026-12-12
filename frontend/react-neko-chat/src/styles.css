@@ -4881,7 +4881,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 
 .compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line {
   opacity: 0;
-  pointer-events: none;
+  pointer-events: none !important;
+}
+
+.compact-chat-speech[data-speech-expanded="true"] .compact-chat-speech-line * {
+  pointer-events: none !important;
 }
 
 /* 换成三个点时旧话那层直接藏掉、不淡出：这时整行正从「让开」淡回条里，旧话再慢慢淡出就会在条里叠出一下。
@@ -4902,8 +4906,12 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   gap: 7px;
   padding-left: 2px;
   opacity: 0;
-  pointer-events: none;
+  pointer-events: none !important;
   transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-speech-dots * {
+  pointer-events: none !important;
 }
 
 .compact-chat-speech[data-speech-content="dots"] .compact-chat-speech-dots {
