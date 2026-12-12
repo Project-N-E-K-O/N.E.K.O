@@ -37,7 +37,8 @@ def test_a_card_stands_as_the_console_says_it_does():
     table = re.search(r"const MOODS[^{]*\{(.*?)\n\}", members, re.S).group(1)
     moods = dict(re.findall(r"(\w+): '(\w+)'", table))
     # A look of the console's own, of one that is not there yet: no card has it, it is counted among the questions.
-    assert moods.pop("unborn") == "waiting"
+    unborn = moods.pop("unborn")
+    assert unborn == "waiting"
     assert familiar_counts.MOODS == moods
 
     looks = re.search(r"const LOOKS = \[(.*?)\]", (POWER / "powerFormat.ts").read_text(encoding="utf-8"), re.S).group(1)
