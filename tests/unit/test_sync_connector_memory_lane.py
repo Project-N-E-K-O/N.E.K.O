@@ -194,7 +194,7 @@ async def _memory_routes(tmp_path, monkeypatch, **hooks):
 async def _flush_memory(queue):
     done = asyncio.get_running_loop().create_future()
     queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
-    await asyncio.wait_for(done, 3)
+    return await asyncio.wait_for(done, 3)
 
 
 @pytest.mark.asyncio
@@ -956,5 +956,27 @@ async def test_memory_flush_resolves_after_the_writes_queued_before_it(connector
     assert not done.done()
 
     memory.release.set()
-    await asyncio.wait_for(done, 1)
+    assert await asyncio.wait_for(done, 1) is True
     assert memory.endpoints() == ["renew", "cache"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["renew", "settle"])
+@pytest.mark.parametrize("refusal", [
+    (False, "read-only", {"error_code": "recent_write_fenced"}),
+    (False, "full", {"error_code": "recent_pending_full"}),
+    httpx.ConnectError("offline"),
+])
+async def test_memory_flush_reports_blocked_renewal_until_sent(connector, endpoint, refusal):
+    memory = _Memory(results={endpoint: [refusal, refusal, (True, "", {})]})
+    queue, _ = connector(memory)
+    if endpoint == "renew":
+        queue.put_nowait(_user("tail"))
+    queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "old"})
+
+    assert await _flush_memory(queue) is False
+    assert memory.endpoints() == [endpoint, endpoint]
+    assert await _flush_memory(queue) is True
+    assert await _flush_memory(queue) is True
+    assert memory.posts == [memory.posts[0]] * 3
+    assert memory.options == [(10.0, True, "old")] * 3

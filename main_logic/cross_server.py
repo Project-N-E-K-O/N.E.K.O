@@ -1409,7 +1409,8 @@ async def run_sync_connector(
     async def _resolve_memory_flush(done) -> None:
         await _drain_memory_writes()
         if isinstance(done, asyncio.Future) and not done.done():
-            done.set_result(None)
+            # A refused head stays queued even though this flush job finished.
+            done.set_result(not deferred_writes)
 
     async def _finish_memory_barrier(message) -> None:
         if callable(message.get("_after_memory_settlement")):

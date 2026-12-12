@@ -83,6 +83,42 @@ async def _swap(mgr, pending):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_ack", [False, None], ids=["blocked", "timeout"])
+async def test_hot_swap_waits_for_renewal_before_requesting_the_boundary(monkeypatch, first_ack):
+    mgr, pending = _manager(monkeypatch)
+    del mgr._new_dialog_request_kwargs  # Exercise the real wait_summary and until parameters.
+    mgr._memory_summary_boundary_id = "old"
+    mgr.message_cache_for_new_session.append({"role": mgr.lanlan_name, "text": "later"})
+    live = mgr.session
+    acks = iter([first_ack, True])
+
+    def put(item):
+        assert item["data"] == "memory flush"
+        ack = next(acks)
+        if ack is not None:
+            item["_memory_flush_done"].set_result(ack)
+
+    mgr.sync_message_queue = SimpleNamespace(put=put)
+    monkeypatch.setattr("main_logic.core.lifecycle._MEMORY_FLUSH_WAIT_S", 0.05)
+    get = AsyncMock(return_value=SimpleNamespace(is_success=True, text="MEMORY\n"))
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(get=get))
+    try:
+        await asyncio.wait_for(mgr._background_prepare_pending_session(), 3)
+        get.assert_not_awaited()
+        assert mgr.session is live and mgr.pending_session is None
+        assert not mgr.pending_session_warmed_up_event.is_set()
+        assert mgr.is_preparing_new_session and mgr._memory_summary_boundary_id == "old"
+
+        await asyncio.wait_for(mgr._background_prepare_pending_session(), 3)
+        get.assert_awaited_once()
+        assert get.await_args.kwargs["params"] == {"wait_summary": "true", "until": "old"}
+        assert mgr.pending_session_warmed_up_event.is_set()
+        assert pending._conversation_history[0].content.count("later") == 1
+    finally:
+        await _drain_task(mgr.message_handler_task)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("arrival", ["before", "during", "after"])
 async def test_chat_swap_injects_each_cache_entry_once(monkeypatch, arrival):
     """Only arrivals inside the memory HTTP await should expose the race."""

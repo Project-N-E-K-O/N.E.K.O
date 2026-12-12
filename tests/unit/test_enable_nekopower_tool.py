@@ -22,6 +22,7 @@ import time
 
 import httpx
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -529,6 +530,7 @@ class _Renewing:
 
     async def _wait_queued_memory_writes(self, lanlan_name):
         self.calls.append("memory")
+        return True
 
     async def _perform_final_swap_sequence(self):
         self.calls.append("swap")
@@ -591,6 +593,14 @@ def test_renewal_waits_again_for_a_turn_begun_while_the_older_preparation_was_dr
     assert fake.calls[-4:] == ["turn ends", "memory", "prepare", "swap"]
 
 
+def test_renewal_does_not_swap_while_memory_writes_are_blocked():
+    fake = _Renewing()
+    old = fake.session
+    fake._wait_queued_memory_writes = AsyncMock(return_value=False)
+    assert _renew(fake, wait_seconds=5) is False
+    assert fake.session is old and "prepare" not in fake.calls
+
+
 def test_the_memory_writes_wait_preempts_no_summary():
     # CodeRabbit on #4155: before the new session reads memory, the queued writes are sent;
     # unlike a cold start, the summary under way is not preempted (the hot swap takes it in).
@@ -600,10 +610,10 @@ def test_the_memory_writes_wait_preempts_no_summary():
 
         def put(self, item):
             self.items.append(item)
-            item["_memory_flush_done"].set_result(None)
+            item["_memory_flush_done"].set_result(True)
 
     fake = SimpleNamespace(sync_message_queue=_Queue())
-    asyncio.run(LifecycleMixin._wait_queued_memory_writes(fake, NAME))
+    assert asyncio.run(LifecycleMixin._wait_queued_memory_writes(fake, NAME)) is True
     assert [item["data"] for item in fake.sync_message_queue.items] == ["memory flush"]
 
 
@@ -1195,6 +1205,7 @@ def test_a_turn_begun_during_the_memory_wait_ends_and_is_written_before_preparin
                 fake.idle = True
 
             asyncio.ensure_future(turn_ends())
+        return True
 
     fake._wait_queued_memory_writes = memory_wait
     assert asyncio.run(LifecycleMixin.renew_session_now(fake, wait_seconds=5)) is True

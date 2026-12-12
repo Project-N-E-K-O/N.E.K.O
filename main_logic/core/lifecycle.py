@@ -1756,17 +1756,21 @@ class LifecycleMixin:
             logger.debug(f"[{lanlan_name}] 打断摘要请求失败，继续开会话: {type(e).__name__}: {e}")
         await self._wait_queued_memory_writes(lanlan_name)
 
-    async def _wait_queued_memory_writes(self, lanlan_name) -> None:
-        """Wait, bounded, for the connector to send the memory writes queued so far (no summary preempted)."""
+    async def _wait_queued_memory_writes(self, lanlan_name) -> bool:
+        """Wait briefly for the connector to drain its queue, without preempting summaries."""
         queue = getattr(self, "sync_message_queue", None)
         if queue is None:
-            return
+            return False
         done = asyncio.get_running_loop().create_future()
         queue.put({'type': 'system', 'data': 'memory flush', '_memory_flush_done': done})
         try:
-            await asyncio.wait_for(asyncio.shield(done), timeout=_MEMORY_FLUSH_WAIT_S)
+            drained = await asyncio.wait_for(asyncio.shield(done), timeout=_MEMORY_FLUSH_WAIT_S)
         except asyncio.TimeoutError:
             logger.warning(f"[{lanlan_name}] 等待记忆写入发出超时（{_MEMORY_FLUSH_WAIT_S}s），开场上下文可能缺最近几轮")
+            return False
+        if not drained:
+            logger.warning(f"[{lanlan_name}] 仍有记忆写入等待重试，开场上下文可能缺最近几轮")
+        return drained is True
 
     async def _start_session_fetch_new_dialog(self, lanlan_name, port):
         """Independent task: fetch the /new_dialog response. Kicked off before the gather,
@@ -2803,6 +2807,12 @@ class LifecycleMixin:
 
         # 2. Create PENDING session components (as before, store in self.pending_connector, self.pending_session)
         try:
+            if getattr(self, "_memory_summary_boundary_id", None):
+                # A refused renewal has no summary to join yet. Keep the live
+                # session and its cache for the next turn's preparation attempt.
+                if not await self._wait_queued_memory_writes(self.lanlan_name):
+                    return
+
             # Mirror _start_session_prepare_runtime: hot-swap candidates also pin routing for their
             # lifetime, so allow in-flight region probes a settling window here too.
             await self._config_manager.aensure_region_resolved()
@@ -2967,9 +2977,6 @@ class LifecycleMixin:
             )
 
             prompt_parts = await self._build_initial_prompt_parts()
-            if getattr(self, "_memory_summary_boundary_id", None):
-                # Wait for renewal to register the background task before asking to join it.
-                await self._wait_queued_memory_writes(self.lanlan_name)
             next_session_context_messages = list(getattr(self, "next_session_context_messages", []) or [])
             self.initial_next_session_context_snapshot_len = len(next_session_context_messages)
             self.initial_cache_snapshot_len = len(self.message_cache_for_new_session)
@@ -3122,8 +3129,7 @@ class LifecycleMixin:
                 await asyncio.sleep(0.2)
             # The turn just ended reaches memory before the new session reads it (/new_dialog), as
             # on a cold start, but the summary under way is not preempted: the hot swap takes it in.
-            await self._wait_queued_memory_writes(self.lanlan_name)
-            if not still_up():
+            if not await self._wait_queued_memory_writes(self.lanlan_name) or not still_up():
                 return False
             if self._can_release_proactive():
                 break
