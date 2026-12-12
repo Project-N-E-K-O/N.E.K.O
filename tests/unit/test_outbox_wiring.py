@@ -1493,6 +1493,44 @@ async def test_cache_signal_repair_snapshots_directives_once(tmp_path, monkeypat
         assert deliver.await_args.kwargs["render_language"] == "ja"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["zh-TW", None])
+async def test_accepted_signal_reuses_turn_when_payload_construction_keeps_failing(tmp_path, monkeypatch, language):
+    from app.memory_server import post_turn, routes
+
+    name = "小天"
+    ledger, _ = _install_fresh_memory_state(str(tmp_path))
+    append = AsyncMock(wraps=ledger.aappend_pending)
+    monkeypatch.setattr(ledger, "aappend_pending", append)
+    # The accepted turn already has a UID. The signal builder cannot allocate another.
+    monkeypatch.setattr(post_turn, "uuid4", MagicMock(side_effect=OSError("random source unavailable")))
+    deliver = AsyncMock()
+    monkeypatch.setattr(
+        post_turn, "_run_post_turn_signals_after_locale_reservation" if language else "_run_post_turn_signals", deliver,
+    )
+    turn_at = 1750000000.0
+    assert await routes._queue_accepted_post_turn_signals(
+        name, [HumanMessage(content="accepted")], uid="original", turn_at=turn_at,
+        language=language, render_language="ja", locale_admission_order=314 if language else None,
+    )
+    await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
+
+    append.assert_awaited_once()
+    payload = append.await_args.args[2]
+    assert (payload["uid"], payload["turn_at"]) == ("original", turn_at)
+    deliver.assert_awaited_once()
+    assert [msg.content for msg in deliver.await_args.args[0]] == ["accepted"]
+    kwargs = deliver.await_args.kwargs
+    assert kwargs["conversation_at"].timestamp() == turn_at
+    assert kwargs["directive_context"] == []
+    assert kwargs["language"] == language
+    if language:
+        assert kwargs["admission_order"] == 314 and "render_language" not in kwargs
+    else:
+        assert kwargs["render_language"] == "ja" and "locale_order_deferred" not in payload
+    assert not await ledger.apending_ops(name)
+
+
 def test_rejected_volatile_repair_closes_worker_and_keeps_work(monkeypatch):
     from app.memory_server import outbox_infra, routes, runtime
     from memory.outbox import OP_POST_TURN_SIGNALS

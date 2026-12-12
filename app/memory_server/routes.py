@@ -1126,10 +1126,22 @@ async def _queue_accepted_post_turn_signals(
             append = not exc.append_attempted
         else:
             # Registration failed before even taking the snapshot.
-            payload = post_turn._post_turn_payload(
-                lanlan_name, messages, language=language,
-                render_language=render_language, locale_admission_order=locale_admission_order,
-            )
+            try:
+                payload = post_turn._post_turn_payload(
+                    lanlan_name, messages, language=language,
+                    render_language=render_language, locale_admission_order=locale_admission_order,
+                )
+            except Exception as snapshot_error:
+                # The accepted turn already supplies its UID and time. Replay
+                # without taking context from a later turn or reordering locales.
+                logger.warning("[MemoryServer] %s 回合信号使用原始批次补写: %s", lanlan_name, type(snapshot_error).__name__)
+                payload = {"messages": messages_to_dict(messages), "directive_context": []}
+                if is_supported_language_code(language):
+                    payload.update(
+                        language=language, locale_order_deferred=True, locale_admission_order=locale_admission_order,
+                    )
+                elif is_supported_language_code(render_language):
+                    payload["render_language"] = render_language
             append = True
     if append:
         payload.update(uid=uid, turn_at=turn_at)
