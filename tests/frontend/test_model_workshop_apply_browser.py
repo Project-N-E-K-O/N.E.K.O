@@ -891,7 +891,7 @@ def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, 
             page.locator('#play-expression-btn').click()
             page.wait_for_function("""() => {
                 const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
-                const index = sdk.getExpressionIndex('happy face');
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === '../Shared/happy%20face.exp3.json');
                 return index >= 0 && sdk.currentExpression === sdk.expressions[index];
             }""", timeout=10000)
             page.evaluate('touchPage_open()')
@@ -921,6 +921,68 @@ def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, 
                 const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
                 return sdk.currentExpression && !sdk.currentExpression._destroyed;
             }""")
+        finally:
+            browser.close()
+
+
+def test_manager_plays_selected_same_name_shared_expression(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    model_dir = item / 'Nested'
+    shutil.copytree(ROOT / 'static/mao_pro', model_dir)
+    entry = 'Nested/mao_pro.model3.json'
+    config = json.loads((item / entry).read_text())
+    config.pop('EmotionMapping', None)
+    shared_file = item / 'Shared' / 'happy face.exp3.json'
+    shared_file.parent.mkdir(parents=True)
+    shared_file.write_text(json.dumps({
+        'Type': 'Live2D Expression',
+        'Parameters': [{'Id': 'ParamCheek', 'Value': 0.81, 'Blend': 'Add'}],
+    }))
+    (model_dir / 'expressions' / 'happy face.exp3.json').write_text(json.dumps({
+        'Type': 'Live2D Expression',
+        'Parameters': [{'Id': 'ParamCheek', 'Value': 0.11, 'Blend': 'Add'}],
+    }))
+    config['FileReferences']['Expressions'] = [
+        {'Name': 'shared_happy', 'File': '../Shared/happy%20face.exp3.json'},
+    ]
+    (item / entry).write_text(json.dumps(config))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    reserved = roles['猫娘'][NAME]['_reserved']
+    reserved['avatar'].update(asset_source='steam_workshop', asset_source_id='200')
+    reserved['avatar']['live2d']['model_path'] = entry
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + entry}, timeout=60000)
+            page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.locator('#expression-select').select_option('../Shared/happy%20face.exp3.json', force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === '../Shared/happy%20face.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
+            page.locator('#expression-select').select_option('expressions/happy face.exp3.json', force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === 'expressions/happy%20face.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
         finally:
             browser.close()
 

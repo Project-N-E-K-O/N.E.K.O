@@ -1652,6 +1652,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 且后续保存的就是 A。
     let userModelSelectionGeneration = 0;
     let live2dModelLoadGeneration = 0;
+    const live2dPreviewStillCurrent = loadGeneration =>
+        loadGeneration === live2dModelLoadGeneration && currentModelType === 'live2d';
     let pngtuberModelListSequence = 0;
     let pngtuberModelListJob = null;
 
@@ -7729,6 +7731,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // 检查语音模式状态
         const voiceStatus = await checkVoiceModeStatus();
+        if (currentModelType !== 'live2d') return;
         if (voiceStatus.isCurrent && voiceStatus.isVoiceMode) {
             showStatus(t('live2d.cannotChangeModelInVoiceMode', '语音模式下无法切换模型，请先停止语音对话'), 3000);
             // 恢复之前的选择
@@ -7760,6 +7763,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         rememberLive2DSelection(getLive2DModelSelection(currentModelInfo));
         await loadModel(currentModelInfo.name || modelName, currentModelInfo, modelSteamId);
+        if (currentModelType !== 'live2d') return;
 
         // 不自动保存模型到角色，改为标记为有未保存更改，用户需手动点击"保存设置"
         if (!isSuppressedModelManagerChangeEvent(e)) {
@@ -7772,8 +7776,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 加载模型的函数
     async function loadModel(modelName, modelInfo, steam_id, options = {}) {
         if (!modelName || !modelInfo) return;
+        if (currentModelType !== 'live2d') return false;
         const loadGeneration = ++live2dModelLoadGeneration;
-        const isCurrentSelection = () => loadGeneration === live2dModelLoadGeneration
+        const isCurrentSelection = () => live2dPreviewStillCurrent(loadGeneration)
             && currentModelInfo === modelInfo && currentModelType === 'live2d';
         // A previous avatar can remain visible while its replacement loads. It is no longer the selection being edited.
         live2dModel = null;
@@ -8371,11 +8376,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         // Shared listing paths are URL-encoded; the preview SDK name is the decoded basename.
-        let expressionName = expressionSelect.value.split('/').pop();
-        if (expressionSelect.value.startsWith('../')) {
+        const selectedFile = expressionSelect.value;
+        let expressionName = selectedFile.split('/').pop();
+        if (selectedFile.startsWith('../')) {
             try { expressionName = decodeURIComponent(expressionName); } catch (_) {}
         }
         expressionName = expressionName.replace('.exp3.json', '');
+        // Same basename can belong to a local file and a shared Workshop file. Play the selected resource.
+        const workshop = Boolean(Live2DManager.workshopModelFilesUrl(window.live2dManager?._lastLoadedModelPath));
+        const previewFile = workshop ? Live2DManager.workshopExpressionFile(selectedFile) : selectedFile;
+        const expressionManager = currentModel.internalModel?.motionManager?.expressionManager;
+        const definitions = expressionManager?.definitions || [];
+        const expressionIndex = definitions.findIndex(definition => {
+            const file = definition && (definition.File || definition.file);
+            return file === previewFile || file === selectedFile;
+        });
 
         try {
             // 清除之前的表情预览恢复定时器
@@ -8396,7 +8411,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // expression 方法是异步的，需要使用 await
             // 注意：Live2D SDK 的 expression 方法可能返回 null/undefined 但仍然成功播放
-            const result = await currentModel.expression(expressionName);
+            const result = expressionIndex >= 0 && typeof expressionManager.setExpression === 'function'
+                ? await expressionManager.setExpression(expressionIndex)
+                : await currentModel.expression(expressionName);
 
             // await 返回后检查标记是否仍然匹配（可能已被新的预览覆盖）
             if (window._currentExpressionPreviewToken !== previewToken) return;
@@ -9008,14 +9025,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const result = await response.json();
 
                 if (result.success) {
-                    if (loadGeneration === live2dModelLoadGeneration) {
+                    if (live2dPreviewStillCurrent(loadGeneration)) {
                         showStatus(t('live2d.uploadMotionSuccess', `动作文件 ${result.filename} 上传成功`, { filename: result.filename }), 2000);
                     }
 
                     // 重新获取模型文件列表并更新下拉菜单
                     try {
                         const filesData = await RequestHelper.fetchJson(filesUrl);
-                        if (loadGeneration !== live2dModelLoadGeneration) return;
+                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
                         currentModelFiles = filesData;
 
                         // 更新下拉菜单
@@ -9034,20 +9051,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                         playMotionBtn.disabled = false;
                     } catch (error) {
                         console.error('重新加载模型文件列表失败:', error);
-                        if (loadGeneration === live2dModelLoadGeneration) {
+                        if (live2dPreviewStillCurrent(loadGeneration)) {
                             showStatus(t('live2d.reloadFilesFailed', '文件上传成功，但重新加载文件列表失败'), 3000);
                         }
                     }
-                } else if (loadGeneration === live2dModelLoadGeneration) {
+                } else if (live2dPreviewStillCurrent(loadGeneration)) {
                     showStatus(t('live2d.uploadMotionFailed', `上传失败: ${result.error}`, { error: result.error }), 3000);
                 }
             } catch (error) {
                 console.error('上传动作文件失败:', error);
-                if (loadGeneration === live2dModelLoadGeneration) {
+                if (live2dPreviewStillCurrent(loadGeneration)) {
                     showStatus(t('live2d.uploadMotionError', `上传失败: ${error.message}`, { error: error.message }), 3000);
                 }
             } finally {
-                if (loadGeneration === live2dModelLoadGeneration) setControlsDisabled(false);
+                if (live2dPreviewStillCurrent(loadGeneration)) setControlsDisabled(false);
                 motionFileUpload.value = '';
             }
         });
@@ -9270,14 +9287,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const result = await response.json();
 
                 if (result.success) {
-                    if (loadGeneration === live2dModelLoadGeneration) {
+                    if (live2dPreviewStillCurrent(loadGeneration)) {
                         showStatus(t('live2d.uploadExpressionSuccess', `表情文件 ${result.filename} 上传成功`, { filename: result.filename }), 2000);
                     }
 
                     // 重新获取模型文件列表并更新下拉菜单
                     try {
                         const filesData = await RequestHelper.fetchJson(filesUrl);
-                        if (loadGeneration !== live2dModelLoadGeneration) return;
+                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
                         currentModelFiles = filesData;
 
                         // 更新下拉菜单
@@ -9289,20 +9306,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                         await updatePersistentExpressionSelect();
                     } catch (error) {
                         console.error('重新加载模型文件列表失败:', error);
-                        if (loadGeneration === live2dModelLoadGeneration) {
+                        if (live2dPreviewStillCurrent(loadGeneration)) {
                             showStatus(t('live2d.reloadFilesFailed', '文件上传成功，但重新加载文件列表失败'), 3000);
                         }
                     }
-                } else if (loadGeneration === live2dModelLoadGeneration) {
+                } else if (live2dPreviewStillCurrent(loadGeneration)) {
                     showStatus(t('live2d.uploadExpressionFailed', `上传失败: ${result.error}`, { error: result.error }), 3000);
                 }
             } catch (error) {
                 console.error('上传表情文件失败:', error);
-                if (loadGeneration === live2dModelLoadGeneration) {
+                if (live2dPreviewStillCurrent(loadGeneration)) {
                     showStatus(t('live2d.uploadExpressionError', `上传失败: ${error.message}`, { error: error.message }), 3000);
                 }
             } finally {
-                if (loadGeneration === live2dModelLoadGeneration) setControlsDisabled(false);
+                if (live2dPreviewStillCurrent(loadGeneration)) setControlsDisabled(false);
                 expressionFileUpload.value = '';
             }
         });
@@ -10259,7 +10276,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时
             const data = await RequestHelper.fetchJson(mappingUrl);
-            if (loadGeneration !== live2dModelLoadGeneration) return;
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
 
             if (data && data.success && data.config && data.config.expressions && data.config.expressions['常驻']) {
                 const persistentExpressions = data.config.expressions['常驻'];
@@ -10275,7 +10292,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         deleteBtn.className = 'persistent-delete-btn';
                         deleteBtn.textContent = t('live2d.delete', '删除');
                         deleteBtn.addEventListener('click', () => {
-                            if (loadGeneration !== live2dModelLoadGeneration) return;
+                            if (!live2dPreviewStillCurrent(loadGeneration)) return;
                             removePersistentExpression(file);
                         });
                         item.appendChild(nameSpan);
@@ -10290,7 +10307,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 persistentList.style.display = 'none';
             }
         } catch (e) {
-            if (loadGeneration !== live2dModelLoadGeneration) return;
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             console.error('加载常驻表情失败:', e);
             persistentList.style.display = 'none';
         }
@@ -10311,7 +10328,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 获取当前配置（使用 RequestHelper 确保统一的错误处理和超时）
             const mappingUrl = emotionMappingUrl();
             const data = await RequestHelper.fetchJson(mappingUrl);
-            if (loadGeneration !== live2dModelLoadGeneration) return;
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             if (!data?.success || !data.config) {
                 showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
                 return;
@@ -10347,17 +10364,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                     body: JSON.stringify(currentConfig)
                 }
             );
-            if (loadGeneration !== live2dModelLoadGeneration) return;
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             if (saveData.success) {
                 showStatus(t('live2d.persistentExpressionAdded', '常驻表情已添加'), 2000);
                 await loadPersistentExpressions();
-                if (loadGeneration !== live2dModelLoadGeneration) return;
+                if (!live2dPreviewStillCurrent(loadGeneration)) return;
                 persistentSelect.value = '';
                 // 立即应用常驻表情到预览模型
                 if (window.live2dManager) {
                     try {
                         await window.live2dManager.syncEmotionMappingWithServer({ replacePersistentOnly: true });
-                        if (loadGeneration !== live2dModelLoadGeneration) return;
+                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
                         await window.live2dManager.setupPersistentExpressions();
                     } catch (e) {
                         console.warn('应用常驻表情到预览模型失败:', e);
@@ -10369,12 +10386,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         } catch (e) {
             console.error('添加常驻表情失败:', e);
-            if (loadGeneration === live2dModelLoadGeneration) {
+            if (live2dPreviewStillCurrent(loadGeneration)) {
                 showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
                 persistentSelect.value = '';
             }
         } finally {
-            if (loadGeneration === live2dModelLoadGeneration) persistentSelect.disabled = false;
+            if (live2dPreviewStillCurrent(loadGeneration)) persistentSelect.disabled = false;
         }
     });
 
@@ -10387,7 +10404,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 使用 RequestHelper 确保统一的错误处理和超时
             const mappingUrl = emotionMappingUrl();
             const data = await RequestHelper.fetchJson(mappingUrl);
-            if (loadGeneration !== live2dModelLoadGeneration) return;
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
 
             const currentConfig = data && data.success ? (data.config || { motions: {}, expressions: {} }) : { motions: {}, expressions: {} };
 
@@ -10405,16 +10422,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                             body: JSON.stringify(currentConfig)
                         }
                     );
-                    if (loadGeneration !== live2dModelLoadGeneration) return;
+                    if (!live2dPreviewStillCurrent(loadGeneration)) return;
                     if (saveData.success) {
                         showStatus(t('live2d.persistentExpressionRemoved', '常驻表情已删除'), 2000);
                         await loadPersistentExpressions();
-                        if (loadGeneration !== live2dModelLoadGeneration) return;
+                        if (!live2dPreviewStillCurrent(loadGeneration)) return;
                         // 立即应用常驻表情变化到预览模型
                         if (window.live2dManager) {
                             try {
                                 await window.live2dManager.syncEmotionMappingWithServer({ replacePersistentOnly: true });
-                                if (loadGeneration !== live2dModelLoadGeneration) return;
+                                if (!live2dPreviewStillCurrent(loadGeneration)) return;
                                 await window.live2dManager.setupPersistentExpressions();
                             } catch (e) {
                                 console.warn('应用常驻表情变化到预览模型失败:', e);
@@ -10427,7 +10444,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         } catch (e) {
             console.error('删除常驻表情失败:', e);
-            if (loadGeneration === live2dModelLoadGeneration) {
+            if (live2dPreviewStillCurrent(loadGeneration)) {
                 showStatus(t('live2d.persistentExpressionRemoveFailed', '删除常驻表情失败'), 2000);
             }
         }
@@ -10513,14 +10530,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时
             const data = await RequestHelper.fetchJson(emotionMappingUrl(modelName));
-            if (loadGeneration !== live2dModelLoadGeneration) return;
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             if (data && data.success && data.config) {
                 currentEmotionMapping = data.config;
             } else {
                 currentEmotionMapping = { motions: {}, expressions: {} };
             }
         } catch (e) {
-            if (loadGeneration !== live2dModelLoadGeneration) return;
+            if (!live2dPreviewStillCurrent(loadGeneration)) return;
             currentEmotionMapping = { motions: {}, expressions: {} };
         }
     }
@@ -10856,6 +10873,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 selectDefaultLive3DModel({ suppressChange: true });
             } else {
                 // Live2D 模型
+                if (currentModelType !== 'live2d'
+                    || selectionGenerationAtStart !== userModelSelectionGeneration) return;
                 // 构建API URL，支持可选的item_id参数
                 let apiUrl = '/api/characters/current_live2d_model';
                 const params = new URLSearchParams();
@@ -10878,6 +10897,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 // 使用 RequestHelper 确保统一的错误处理和超时
                 const currentModelData = await RequestHelper.fetchJson(apiUrl);
+                if (currentModelType !== 'live2d'
+                    || selectionGenerationAtStart !== userModelSelectionGeneration) return;
 
                 if (!currentModelData.success) {
                     showStatus(currentModelData.error || t('live2d.loadCurrentModelFailed', '加载当前角色模型失败'));
@@ -10908,6 +10929,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     // 加载模型
                     await loadModel(model_name, model_info, model_info.item_id);
+                    if (currentModelType !== 'live2d'
+                        || selectionGenerationAtStart !== userModelSelectionGeneration) return;
 
                     showStatus(t('live2d.modelLoaded', `已加载角色 ${catgirl_name} 的模型: ${model_name}`, { name: catgirl_name, model: model_name }));
                 } else {
