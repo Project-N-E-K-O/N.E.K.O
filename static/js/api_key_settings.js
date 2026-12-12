@@ -1003,23 +1003,34 @@ function closeAllProviderSelectDropdowns(exceptWrapper = null) {
 
 const PROVIDER_MENU_MAX_HEIGHT = 320;
 const PROVIDER_MENU_MIN_HEIGHT = 160;
+const PROVIDER_MENU_FLOOR_HEIGHT = 96;
 
 // The page's scroll area cuts off a menu that passes its lower edge. Keep the list within
 // the room below the field; open it upwards when that is too little and there is more above.
+// In a window so short that neither side will do, bring the field to the top edge first.
 // A list that still has to scroll ends in the middle of a row, so it never looks complete.
 // Call it with the menu already open: the rows are measured.
 function fitProviderSelectDropdownMenu(wrapper) {
     const list = wrapper.querySelector('.api-provider-dropdown-menu-scroll');
     const area = wrapper.closest('.container-content');
     if (!list || !area) return;
-    const field = wrapper.getBoundingClientRect();
     const bounds = area.getBoundingClientRect();
-    // The gap to the field plus some air; more where the area fades out at its edge.
-    const reserve = (side) => ((area.dataset.aiClip || '').includes(side) ? 40 : 20);
-    const below = bounds.bottom - field.bottom - reserve('down');
-    const above = field.top - bounds.top - reserve('up');
+    const measure = (clip) => {
+        const field = wrapper.getBoundingClientRect();
+        // The gap to the field plus some air; more where the area fades out at its edge.
+        const reserve = (side) => (clip.includes(side) ? 40 : 20);
+        return {
+            below: bounds.bottom - field.bottom - reserve('down'),
+            above: field.top - bounds.top - reserve('up'),
+        };
+    };
+    let { below, above } = measure(area.dataset.aiClip || '');
+    if (Math.max(below, above) < PROVIDER_MENU_MIN_HEIGHT) {
+        area.scrollTop += measure('up down').above;
+        ({ below, above } = measure('up down'));
+    }
     const up = below < PROVIDER_MENU_MIN_HEIGHT && above > below;
-    let height = Math.min(PROVIDER_MENU_MAX_HEIGHT, Math.max(PROVIDER_MENU_MIN_HEIGHT, up ? above : below));
+    let height = Math.min(PROVIDER_MENU_MAX_HEIGHT, Math.max(PROVIDER_MENU_FLOOR_HEIGHT, up ? above : below));
     const [first, second] = list.children;
     if (second && list.scrollHeight > height) {
         const pitch = second.offsetTop - first.offsetTop;
@@ -5363,6 +5374,9 @@ function initTooltips() {
             cancelHide();
             hideTimeout = setTimeout(() => {
                 hideTimeout = null;
+                // 键盘焦点还在问号或气泡上：鼠标只是路过，不收
+                const active = document.activeElement;
+                if (active && container.contains(active) && active.matches(':focus-visible')) return;
                 tooltip.style.opacity = '0';
                 tooltip.style.visibility = 'hidden';
                 setRaised(false);

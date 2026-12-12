@@ -5136,6 +5136,13 @@ def test_api_key_home_reports_only_what_is_known(page: Page) -> None:
     page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
     assert page.evaluate("() => document.activeElement && document.activeElement.id") == "apiKeyInput"
 
+    # Both main providers free and per-feature models on: a feature may talk to somewhere else,
+    # so the page neither claims "no key needed" nor lights the seal.
+    free_custom = _api_key_page_api(custom=True)
+    free_custom["/api/config/core_api"].update(coreApi="free", effectiveCoreApi="free", assistApi="free", api_key="free-access")
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=free_custom)
+    assert pill_now() == {"kind": "idle", "statusKey": "api.ai.status.custom", "action": "api.ai.action.look"}
+
     # With per-feature models switched on, an empty main key can be a complete setup:
     # the page cannot tell, so it does not claim a key is missing.
     _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(custom=True, key_missing=True))
@@ -5796,6 +5803,11 @@ def test_api_key_help_bubbles_open_from_the_keyboard(page: Page) -> None:
     page.keyboard.press("Tab")
     page.wait_for_timeout(700)
     assert bubble(0) == {"clear": True, "shown": True, "focused": True, "named": True}, bubble(0)
+    # The pointer passing by does not close a bubble the keyboard is still on.
+    page.hover(".tooltip-icon >> nth=0")
+    page.mouse.move(1200, 900)
+    page.wait_for_timeout(500)
+    assert bubble(0)["shown"] is True and bubble(0)["focused"] is True, bubble(0)
     page.keyboard.press("Tab")
     page.wait_for_timeout(500)
     assert bubble(0)["shown"] is False and bubble(0)["focused"] is False, bubble(0)
@@ -6019,3 +6031,40 @@ def test_api_key_choosing_a_provider_again_is_no_edit_and_her_line_follows_the_n
     assert page.evaluate("() => document.body.dataset.aiDirty") == "true"
     assert page.evaluate("() => document.getElementById('bailianWorkspaceRow').style.display") != "none"
     assert page.evaluate(say) == "api.ai.say.hostEmpty"
+
+
+@pytest.mark.frontend
+def test_api_key_provider_menu_is_never_cut_in_a_very_low_window(page: Page) -> None:
+    """Wherever the field has been scrolled to, the list it opens ends inside the visible area."""
+    page.emulate_media(reduced_motion="reduce")
+    _mount_page(page, "api_key", viewport=(1000, 420), api_key_api=_api_key_page_api(key_missing=True))
+    _open_api_key_screen(page, "key")
+    page.wait_for_timeout(300)
+    rows = page.evaluate(
+        """async () => {
+            const stage = document.querySelector('.container-content');
+            const out = [];
+            const settle = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+            for (const id of ['coreApiSelect', 'assistApiSelect']) {
+                const wrapper = document.getElementById(id).closest('.api-provider-dropdown');
+                const trigger = document.getElementById(`${id}-dropdown-trigger`);
+                for (let top = 0; top <= stage.scrollHeight - stage.clientHeight; top += 30) {
+                    stage.scrollTop = top;
+                    await settle();
+                    const area = stage.getBoundingClientRect();
+                    const field = wrapper.getBoundingClientRect();
+                    if (field.top < area.top || field.bottom > area.bottom) continue;
+                    trigger.click();
+                    await settle();
+                    const menu = wrapper.querySelector('.api-provider-dropdown-menu').getBoundingClientRect();
+                    out.push({ id, top, inside: menu.top >= area.top && menu.bottom <= area.bottom, height: Math.round(menu.height) });
+                    trigger.click();
+                    await settle();
+                }
+            }
+            return out;
+        }"""
+    )
+    assert len(rows) >= 6, rows
+    # At this height the area has room for a row and a half; the rest is a scroll away.
+    assert [row for row in rows if not row["inside"] or row["height"] < 60] == [], rows

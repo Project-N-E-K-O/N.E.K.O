@@ -282,8 +282,9 @@
             return Object.assign(base, { kind: 'idle', statusKind: 'warn', status: 'stDirty', say: 'sayDirty', action: ['actLook', 'secondary', () => show(lastEditView)] });
         }
         const missing = sides.find((side) => !side.free && !side.hasKey);
-        if (missing && saved.custom) {
-            // 开着「按功能单独指定模型」时，主 Key 空着也可能是配齐的（每个功能各用各的）：这里判断不了，只说知道的
+        if (saved.custom && (missing || bothFree)) {
+            // 开着「按功能单独指定模型」时，主 Key 空着也可能是配齐的（每个功能各用各的），两边都是免费线路也不等于
+            // 什么都不用填就能聊（聊天可能指到了别处）：这里判断不了，只说知道的
             return Object.assign(base, { kind: 'idle', statusKind: '', status: 'stCustom', say: 'sayCustom', action: ['actLook', 'secondary', () => show('advanced')] });
         }
         if (missing) {
@@ -300,7 +301,9 @@
             return Object.assign(base, { kind: 'error', statusKind: 'error', status: 'stFailed', say: 'sayFailed', action: ['actLook', 'secondary', () => openKey('own')] });
         }
         if (lights.every((status) => status === 'connected')) {
-            return Object.assign(base, { kind: 'ok', icon: 'check', statusKind: 'ok', status: 'stOk', say: 'sayOk', action: ['actTest', 'secondary', runTest] });
+            // 测的只是大字里写的那两家。有功能单独指定了模型时，那几处没测过：圆记号不点亮，她也不说都通了
+            const whole = saved.custom ? { kind: 'idle', say: 'sayCustom' } : { kind: 'ok', icon: 'check', say: 'sayOk' };
+            return Object.assign(base, { statusKind: 'ok', status: 'stOk', action: ['actTest', 'secondary', runTest] }, whole);
         }
         if (bothFree) {
             return Object.assign(base, { kind: 'ok', statusKind: '', status: 'stFree', say: 'sayFree', action: ['actTest', 'secondary', runTest] });
