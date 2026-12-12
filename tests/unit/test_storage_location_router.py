@@ -1472,6 +1472,37 @@ def test_storage_location_select_custom_parent_targets_app_subdirectory(tmp_path
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("route", ["preflight", "select", "restart"])
+def test_runtime_size_scan_is_off_the_request_loop(tmp_path, monkeypatch, route):
+    manager = _DummyConfigManager(tmp_path)
+    save_storage_policy(
+        manager, selected_root=manager.app_docs_dir,
+        selection_source="current", anchor_root=manager.anchor_root,
+    )
+    target_root = tmp_path / "different" / "N.E.K.O"
+    scans = []
+    estimate = storage_location_router_module._estimate_runtime_payload_bytes
+
+    def observe(root):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        scans.append(loop)
+        return estimate(root)
+
+    monkeypatch.setattr(storage_location_router_module, "_estimate_runtime_payload_bytes", observe)
+    with _build_client(manager, request_app_shutdown=lambda: None) as client:
+        response = client.post(
+            f"/api/storage/location/{route}",
+            json={"selected_root": str(target_root), "selection_source": "recommended"},
+        )
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert scans == [None]
+
+
+@pytest.mark.unit
 def test_storage_location_preflight_different_path_is_side_effect_free(tmp_path, monkeypatch):
     config_manager = _DummyConfigManager(tmp_path)
     target_root = tmp_path / "new-storage" / "N.E.K.O"

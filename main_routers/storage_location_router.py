@@ -995,6 +995,7 @@ def _build_restart_preflight(
     estimated_required_bytes: int | None = None,
     allow_existing_target_content: bool = False,
 ) -> dict[str, Any]:
+    """Read-only disk and tree checks. Run in a worker, including on preview paths."""
     target_root = normalize_runtime_root(target_root)
     if estimated_required_bytes is None:
         estimated_required_bytes = _estimate_runtime_payload_bytes(current_root)
@@ -2375,7 +2376,8 @@ async def _post_storage_location_select_locked(
                 "error_code": "selected_root_unavailable",
                 "error": "原始数据路径当前仍不可用，请先恢复该路径后再重试。",
             }
-        restart_preflight = _build_restart_preflight(
+        restart_preflight = await asyncio.to_thread(
+            _build_restart_preflight,
             current_root,
             normalized_selected_root,
             config_manager=config_manager,
@@ -2398,7 +2400,8 @@ async def _post_storage_location_select_locked(
         response.status_code = 409
         return workshop_blocked
 
-    restart_preflight = _build_restart_preflight(
+    restart_preflight = await asyncio.to_thread(
+        _build_restart_preflight,
         current_root,
         normalized_selected_root,
         config_manager=config_manager,
@@ -2478,7 +2481,8 @@ async def post_storage_location_preflight(
         response.status_code = 409
         return workshop_blocked
 
-    restart_preflight = _build_restart_preflight(
+    restart_preflight = await asyncio.to_thread(
+        _build_restart_preflight,
         current_root,
         normalized_selected_root,
         config_manager=config_manager,
@@ -2655,7 +2659,8 @@ async def _post_storage_location_restart_locked(
                 "error": "原始数据路径当前仍不可用，请先恢复该路径后再重试。",
             }
 
-        restart_preflight = _build_restart_preflight(
+        restart_preflight = await asyncio.to_thread(
+            _build_restart_preflight,
             current_root,
             normalized_selected_root,
             config_manager=config_manager,
@@ -2721,7 +2726,8 @@ async def _post_storage_location_restart_locked(
         response.status_code = 409
         return workshop_blocked
 
-    restart_preflight = _build_restart_preflight(
+    restart_preflight = await asyncio.to_thread(
+        _build_restart_preflight,
         current_root,
         normalized_selected_root,
         config_manager=config_manager,
