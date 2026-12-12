@@ -828,6 +828,14 @@ def _find_fingerprint_position(current: list, fingerprint: list[dict]) -> int | 
     return match
 
 
+def history_has_prefix(history, prefix) -> bool:
+    """Compare the same type and content as a commit, ignoring sync metadata."""
+    return len(history) >= len(prefix) and all(
+        _msg_identity(history[index]) == _msg_identity(message)
+        for index, message in enumerate(prefix)
+    )
+
+
 def _compute_review_slots(snapshot: list, current: list) -> list[int]:
     """Locate ordinary-message slots in current history still safely replaceable by snapshot."""  # noqa: DOCSTRING_CJK
 
@@ -848,13 +856,7 @@ def _compute_review_slots(snapshot: list, current: list) -> list[int]:
     else:
         current_indexes = list(range(len(current)))
         projected_current = current
-    if (
-        len(projected_current) >= len(snapshot)
-        and all(
-            _msg_identity(projected_current[index]) == _msg_identity(snapshot[index])
-            for index in range(len(snapshot))
-        )
-    ):
+    if history_has_prefix(projected_current, snapshot):
         return current_indexes[:len(snapshot)]
     anchor = build_review_fingerprint(snapshot, REVIEW_FINGERPRINT_K)
     projected_cutoff = _find_fingerprint_position(projected_current, anchor)

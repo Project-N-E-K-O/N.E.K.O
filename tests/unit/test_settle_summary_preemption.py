@@ -393,6 +393,86 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["extended", "synced", "failed", "duplicate", "cancel"])
+async def test_overlapping_deferred_summaries_share_one_worker(tmp_path, runtime, monkeypatch, mode):
+    from functools import partial
+
+    from app.memory_server import gates, long_term_sync, review
+    from utils.language_utils import get_global_language_full, language_context
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    name = "Neko"
+    manager = _make_manager(tmp_path, name)
+    manager.acommit_compression_experiences = AsyncMock()
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(review, "compress_backup_task_generations", {})
+    monkeypatch.setattr(review, "_clear_compress_backup_failure", AsyncMock())
+    monkeypatch.setattr(review, "_record_compress_backup_failure", AsyncMock(return_value=1))
+    monkeypatch.setattr(gates, "_maint_view", lambda _: {})
+    monkeypatch.setattr(long_term_sync, "queue_capture", MagicMock())
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def compress(messages, character, detailed):
+        calls.append(([m.content for m in messages], detailed, get_global_language_full()))
+        started.set()
+        await release.wait()
+        if mode == "failed" and len(calls) == 1:
+            return None
+        memo = f"summary {len(calls)}"
+        return SystemMessage(memo), memo
+
+    async def settle(turn, *, detailed=False):
+        await manager.update_history(
+            [HumanMessage(turn)] if turn else [], name, detailed=detailed,
+            defer_summary=True, boundary_id=turn or "duplicate",
+            on_compress_done=partial(review._on_compress_done, deferred=True),
+        )
+
+    manager.compress_history = compress
+    await settle("first")
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        if mode == "synced":
+            from memory.recent_sync import RecentMemoryAdapter
+
+            adapter = RecentMemoryAdapter(manager._config_manager)
+            monkeypatch.setattr(adapter, "path", lambda _: tmp_path / "recent.json")
+            monkeypatch.setattr("memory.recent_sync.assert_cloudsave_writable", lambda *a, **kw: None)
+            await asyncio.to_thread(adapter.read, name)
+        if mode == "duplicate":
+            await settle("")
+        else:
+            await settle("second")
+            with language_context("ja"):
+                await settle("third", detailed=True)
+                last_language = get_global_language_full()
+        await manager.update_history([HumanMessage("live")], name, compress=False)
+        assert review.compress_backup_tasks[name] is worker
+        assert len(calls) == 1
+        if mode == "cancel":
+            worker.cancel()
+        release.set()
+        await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+        assert name not in review.compress_backup_tasks
+        history = _read_recent(manager)
+        if mode in {"extended", "synced", "failed"}:
+            prefix = calls[0][0] if mode == "failed" else ["summary 1"]
+            assert calls[1:] == [([*prefix, "old ai 3", "old user 4"], True, last_language)]
+            assert [m.content for m in history] == ["summary 2", "first", "second", "third", "live"]
+            assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "third"
+        else:
+            assert len(calls) == 1
+            assert history[0].content == ("summary 1" if mode == "duplicate" else "old user 0")
+    finally:
+        release.set()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "settle_conversation"])
 @pytest.mark.parametrize("disk_fails", [False, True])
 async def test_index_failure_does_not_discard_settlement(tmp_path, runtime, monkeypatch, endpoint, disk_fails):
