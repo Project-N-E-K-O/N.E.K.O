@@ -1438,6 +1438,7 @@ async def test_hot_dialog_repairs_the_accepted_boundary_once(tmp_path, runtime, 
     from utils import recent_file
     from utils.language_utils import get_global_language_full
 
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
     name = "测试角色"
     manager = _make_manager(tmp_path, name)
     manager.compress_threshold = 4
