@@ -45,6 +45,7 @@ class _Memory:
     def __init__(self, *, blocked=(), results=None):
         self.posts: list[tuple[str, list]] = []
         self.options: list[tuple[float, bool, str | None]] = []
+        self.languages: list[tuple[str | None, str | None]] = []
         self.blocked = set(blocked)
         self.release = asyncio.Event()
         self.results = dict(results or {})
@@ -55,6 +56,7 @@ class _Memory:
     ):
         self.posts.append((endpoint, list(payload)))
         self.options.append((timeout_s, summary_in_background, boundary_id))
+        self.languages.append((language, render_language))
         if endpoint in self.blocked:
             await self.release.wait()
         result = self.results.get(endpoint, (True, "", {}))
@@ -263,6 +265,66 @@ async def test_stopping_connector_sends_queued_settlement(monkeypatch):
     assert memory.endpoints() == ["renew", "process"]
     assert _texts(memory.posts[1][1]) == ["u2", "a2"]
     assert memory.options[1] == (10.0, True, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["flush", "stop", "retry_cache", "renew", "stop_timeout"])
+async def test_drain_delivers_held_turns_in_order_with_their_original_languages(monkeypatch, finish):
+    from main_logic import cross_server
+
+    refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
+    rejections = 4 if finish == "renew" else 3
+    memory = _Memory(blocked={"cache"} if finish == "stop_timeout" else (), results={
+        "process": [refused] * rejections + [(True, "", {"status": "pending"})],
+        "cache": ([refused] if finish == "retry_cache" else []) + [(True, "", {})] * 2,
+    })
+    if finish == "stop_timeout":
+        monkeypatch.setattr(cross_server, "MEMORY_LANE_DRAIN_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    queue = asyncio.Queue()
+    language, render = "en", None
+    task = asyncio.create_task(cross_server.run_sync_connector(
+        queue, "Lan", config={"bullet": False},
+        user_language_provider=lambda: language, render_language_provider=lambda: render,
+    ))
+    try:
+        queue.put_nowait(_user("A"))
+        queue.put_nowait({"type": "system", "data": "session end"})
+        await _until(lambda: len(memory.posts) == 1)
+        language = "ja"
+        for item in _turn("B", "b"):
+            queue.put_nowait(item)
+        await _until(lambda: len(memory.posts) == 2)
+        language, render = None, "ko"
+        for item in _turn("C", "c"):
+            queue.put_nowait(item)
+        await _until(lambda: len(memory.posts) == 3)
+        if finish == "renew":
+            queue.put_nowait({"type": "system", "data": "renew session", "boundary_id": "end-C"})
+            await _until(lambda: len(memory.posts) == 4)
+        language, render = "es", None
+        if finish not in {"stop", "stop_timeout"}:
+            for count in ([5, 7] if finish == "retry_cache" else [rejections + 3] * 2):
+                done = asyncio.get_running_loop().create_future()
+                queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+                await asyncio.wait_for(done, 1)
+                assert len(memory.posts) == count
+    finally:
+        task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
+    if finish == "stop_timeout":
+        assert memory.endpoints() == ["process"] * 4 + ["cache"]
+        return
+    attempts = 2 if finish == "retry_cache" else 1
+    last = "renew" if finish == "renew" else "cache"
+    assert memory.endpoints() == ["process"] * (rejections + 1) + ["cache"] * attempts + [last]
+    assert [_texts(batch) for _, batch in memory.posts] == (
+        [["A"]] * (rejections + 1) + [["B", "b"]] * attempts + [["C", "c"]]
+    )
+    assert memory.languages == [("en", None)] * (rejections + 1) + [("ja", None)] * attempts + [(None, "ko")]
+    if finish == "renew":
+        assert memory.options[-1] == (10.0, True, "end-C")
 
 
 @pytest.mark.asyncio
