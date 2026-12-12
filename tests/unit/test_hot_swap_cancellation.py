@@ -255,7 +255,9 @@ async def test_final_swap_promote_aborts_when_session_taken_over():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stalled", ["old", "old_cancelled", "old_taken_over", "replacement"])
+@pytest.mark.parametrize("stalled", [
+    "old", "old_cancelled", "old_taken_over", "replacement", "audio", "audio_takeover", "audio_asr_timeout",
+])
 async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monkeypatch, stalled):
     """A slow physical close must stay owned, without pinning the swap or its lock."""
     budget = 10.0 if stalled == "old_cancelled" else 0.05
@@ -266,14 +268,26 @@ async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monke
     winner = _FakeSession("winner")
     mgr.session = old
     mgr.pending_session = replacement
-    mgr.input_mode = "text"
+    mgr.input_mode = "text" if stalled in ("old", "replacement") else "audio"
     mgr.is_hot_swap_imminent = True
     mgr.is_active = True
     mgr.send_status = AsyncMock()
+    mgr.send_session_ended_by_server = AsyncMock()
     started = asyncio.Event()
     release = asyncio.Event()
     slow = replacement if stalled == "replacement" else old
     winner_listener = asyncio.create_task(winner.handle_messages())
+
+    async def close_asr(**kwargs):
+        assert not mgr._core_voice_session_swap_lock.locked()
+        if stalled == "audio_takeover":
+            mgr.session = winner
+            mgr.is_active = True
+            mgr.message_handler_task = winner_listener
+        if stalled == "audio_asr_timeout":
+            await release.wait()
+
+    mgr._close_independent_asr = AsyncMock(side_effect=close_asr)
 
     async def slow_close():
         if stalled == "old_taken_over":
@@ -302,7 +316,15 @@ async def test_unticketed_swap_releases_lock_without_abandoning_slow_close(monke
         assert not mgr._core_voice_session_swap_lock.locked()
         record = mgr._connection_record(slow)
         assert record.retired and not record.closed and not record.close_task.done()
-        if stalled in ("old", "old_cancelled"):
+        if stalled in ("audio", "audio_takeover", "audio_asr_timeout"):
+            mgr._close_independent_asr.assert_awaited_once_with(next_route_mode="blocked")
+        else:
+            mgr._close_independent_asr.assert_not_awaited()
+        if stalled in ("audio", "audio_asr_timeout"):
+            mgr.send_session_ended_by_server.assert_awaited_once_with()
+        else:
+            mgr.send_session_ended_by_server.assert_not_awaited()
+        if stalled in ("old", "old_cancelled", "audio", "audio_asr_timeout"):
             assert mgr.session is None and not mgr.is_active
             assert replacement.closed
         else:

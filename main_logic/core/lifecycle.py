@@ -3620,6 +3620,7 @@ class LifecycleMixin:
             new_session = None  # Initialize early for safe except access; actual assignment occurs in PERFORM ACTUAL HOT SWAP.
             voice_handoff_ticket = None
             old_listener_cancel_timed_out = False  # Old-listener cancellation-timeout flag for except's fail-close decisions.
+            timed_out_audio_generation = None
             # References to _selected entries injected into pending_session (still queued in place until
             # successful promotion); _removed_extras is the subset actually removed on promotion, restored only
             # on exits where removal happened and the injected session died (invalid-ws fail-close / external cancellation
@@ -4357,6 +4358,8 @@ class LifecycleMixin:
                             self.message_handler_task = None
                             self.is_active = False
                             if isinstance(exc, TimeoutError):
+                                if self.input_mode == "audio":
+                                    timed_out_audio_generation = self._session_generation
                                 raise RuntimeError("Previous session close timed out") from exc
                         if isinstance(exc, asyncio.CancelledError):
                             raise
@@ -4773,6 +4776,21 @@ class LifecycleMixin:
                         voice_handoff_ticket,
                         reason="final_swap_failed",
                     )
+            if timed_out_audio_generation is not None:
+                # We detached this generation's audio session under the swap
+                # lock. ASR detaches synchronously and owns its shielded cleanup.
+                try:
+                    async with asyncio.timeout(FRONTEND_START_SESSION_TIMEOUT_SECONDS):
+                        await self._close_independent_asr(next_route_mode="blocked")
+                except Exception as asr_error:
+                    logger.warning("Final Swap Sequence: ASR teardown failed: %s", asr_error)
+                if self.session is not None or self._session_generation != timed_out_audio_generation:
+                    # A newer start took over during ASR teardown. Only the
+                    # unpromoted local candidate still belongs to this swap.
+                    if new_session is not self.session:
+                        await _retire_replacement_session(new_session, stage="superseded replacement")
+                    return
+                await self.send_session_ended_by_server()
             await self.send_status(json.dumps({"code": "INTERNAL_UPDATE_FAILED", "details": {"error": str(e)}}))
             # As above: manually close unpromoted new_session to prevent WebSocket leaks.
             if new_session is not None and new_session is not self.session:
