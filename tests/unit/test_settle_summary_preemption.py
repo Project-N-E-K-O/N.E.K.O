@@ -588,7 +588,7 @@ async def test_cache_repair_replays_only_missing_rows_after_restart(
                 fault.setattr(index, "astore_conversation", ambiguous_store)
                 fault.setattr(index, "ahas_conversation", AsyncMock(side_effect=OSError("read busy")))
             else:
-                fault.setattr(index, "_ensure_engine_exists", lambda *_: False)
+                fault.setattr(index, "_ensure_engine_exists", lambda *args, **kwargs: False)
             result = await memory_server.cache_conversation(request, name)
             assert result == {"status": "pending", "count": 1, "pending_steps": ["time_index"]}
             await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
@@ -605,6 +605,48 @@ async def test_cache_repair_replays_only_missing_rows_after_restart(
             assert datetime.fromisoformat(row.timestamp) == datetime.fromtimestamp(op["payload"]["turn_at"])
         assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["bad_database", "missing_table", "invalid_path", "busy"])
+async def test_index_repair_counts_only_structural_failures(tmp_path, runtime, monkeypatch, cache_outbox, failure):
+    import errno
+    import time
+
+    from sqlalchemy import text
+
+    from app.memory_server import outbox_infra
+    from config import TIME_ORIGINAL_TABLE_NAME
+    from memory.outbox import OP_REPAIR_CACHE_INDEX
+    from memory.timeindex import TimeIndexedMemory
+
+    name = "Neko"
+    db = tmp_path / "index.db"
+    index = TimeIndexedMemory(_make_manager(tmp_path))
+    monkeypatch.setattr(runtime, "time_manager", index)
+    monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
+    monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(db))
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 2)
+    try:
+        if failure == "bad_database":
+            db.write_bytes(b"this is not a database")
+        elif failure == "missing_table":
+            assert index._ensure_engine_exists(name)
+            with index.engines[name].begin() as conn:
+                conn.execute(text(f"DROP TABLE {TIME_ORIGINAL_TABLE_NAME}"))
+        else:
+            code = errno.EBUSY if failure == "busy" else errno.ENOTDIR
+            monkeypatch.setattr(index, "ahas_conversation", AsyncMock(side_effect=OSError(code, failure)))
+        await cache_outbox.aappend_pending(name, OP_REPAIR_CACHE_INDEX, {
+            "uid": "turn", "turn_at": time.time(), "messages": messages_to_dict([HumanMessage("first")]),
+        })
+        await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+        [pending] = await cache_outbox.apending_ops(name)
+        assert pending["_attempt_count"] == (0 if failure == "busy" else 1)
+        await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+        assert bool(await cache_outbox.apending_ops(name)) == (failure == "busy")
+    finally:
+        index.dispose_engine(name)
 
 
 @pytest.mark.asyncio

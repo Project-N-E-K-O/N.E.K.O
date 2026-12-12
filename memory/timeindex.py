@@ -31,9 +31,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 import asyncio
+import errno
 import json
 import os
 import re
+import sqlite3
 import threading
 import unicodedata
 
@@ -73,6 +75,18 @@ class CharacterEngineAdmissionError(RuntimeError):
 
 class TimeIndexUnavailableError(RuntimeError):
     """The time index could not be opened for this operation."""
+
+
+def is_structural_index_error(exc: Exception) -> bool:
+    """Separate invalid paths, SQL and database files from storage outages."""
+    cause = getattr(exc, "orig", exc)
+    if isinstance(cause, OSError):
+        return cause.errno in {errno.ENOTDIR, errno.EISDIR, errno.ENAMETOOLONG}
+    # SQLite extended result codes keep the primary error in the low byte.
+    code = getattr(cause, "sqlite_errorcode", None)
+    return isinstance(code, int) and (code & 0xFF) in {
+        sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB,
+    }
 
 
 @dataclass(frozen=True)
@@ -673,6 +687,8 @@ class TimeIndexedMemory:
         lanlan_name: str,
         db_path: str | None = None,
         readonly: bool = False,
+        *,
+        strict: bool = False,
     ) -> bool:
         """Serialize engine initialization per character.
 
@@ -689,6 +705,7 @@ class TimeIndexedMemory:
                 lanlan_name,
                 db_path=db_path,
                 readonly=readonly,
+                strict=strict,
             )
 
     def _ensure_engine_exists_unlocked(
@@ -696,6 +713,8 @@ class TimeIndexedMemory:
         lanlan_name: str,
         db_path: str | None = None,
         readonly: bool = False,
+        *,
+        strict: bool = False,
     ) -> bool:
         """Ensure the given character's database engine is initialized, meow~"""
         if (
@@ -757,8 +776,10 @@ class TimeIndexedMemory:
                     self._writable_bootstrapped.add(lanlan_name)
                     self._engine_readonly_flags[lanlan_name] = False
                     return True
-                except Exception:
+                except Exception as exc:
                     logger.exception(f"补跑角色数据库可写初始化失败: {lanlan_name}")
+                    if strict and is_structural_index_error(exc):
+                        raise
                     return False
 
         engine = None
@@ -789,7 +810,7 @@ class TimeIndexedMemory:
             self.engines[lanlan_name] = engine
             self._engine_readonly_flags[lanlan_name] = readonly
             return True
-        except Exception:
+        except Exception as exc:
             try:
                 if engine is not None:
                     engine.dispose()
@@ -823,6 +844,8 @@ class TimeIndexedMemory:
                             cleanup_exc,
                         )
             logger.exception(f"初始化角色数据库引擎失败: {lanlan_name}")
+            if strict and is_structural_index_error(exc):
+                raise
             return False
 
     async def _aensure_engine_exists(self, lanlan_name: str, db_path: str | None = None) -> bool:
@@ -1054,7 +1077,9 @@ class TimeIndexedMemory:
         before answering True: timeframe readers filter on the timestamp, so
         such a row would otherwise count as stored while no reader sees it.
         """
-        if not self._ensure_engine_exists(lanlan_name):
+        # A repair probes for an ambiguous commit first. Preserve permanent
+        # errors here so the outbox can account for failed attempts.
+        if not self._ensure_engine_exists(lanlan_name, strict=True):
             raise TimeIndexUnavailableError(f"time index of {lanlan_name!r} unavailable")
         original_table = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
         with self.engines[lanlan_name].connect() as conn:

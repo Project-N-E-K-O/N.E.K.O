@@ -992,7 +992,7 @@ async def _repair_cache_index(name: str, payload: dict) -> None:
     """Retry just the SQLite transaction, including an ambiguous commit."""
     from sqlalchemy.exc import OperationalError
 
-    from memory.timeindex import CharacterEngineAdmissionError, TimeIndexUnavailableError
+    from memory.timeindex import CharacterEngineAdmissionError, TimeIndexUnavailableError, is_structural_index_error
 
     uid = payload["uid"]
     try:
@@ -1003,6 +1003,8 @@ async def _repair_cache_index(name: str, payload: dict) -> None:
                     timestamp=datetime.fromtimestamp(payload["turn_at"]),
                 )
     except (OSError, OperationalError, TimeIndexUnavailableError, CharacterEngineAdmissionError, MaintenanceModeError) as exc:
+        if is_structural_index_error(exc):
+            raise
         # Periodic readers may probe this gap repeatedly during one outage.
         # A blocked store must not exhaust the poison-payload retry budget.
         raise outbox_infra.OutboxDeferred from exc

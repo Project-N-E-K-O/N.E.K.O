@@ -1209,7 +1209,7 @@ def test_engine_initialization_is_serialized_per_character(timeindex_module):
     call_count = 0
     errors: list[BaseException] = []
 
-    def fake_ensure(_name, db_path=None, readonly=False):
+    def fake_ensure(_name, db_path=None, readonly=False, *, strict=False):
         nonlocal call_count
         with call_lock:
             call_count += 1
@@ -1271,7 +1271,7 @@ def test_engine_disposal_shares_the_initialization_lock(timeindex_module):
     release = threading.Event()
     disposed = threading.Event()
 
-    def hold_initialization(_name, db_path=None, readonly=False):
+    def hold_initialization(_name, db_path=None, readonly=False, *, strict=False):
         entered.set()
         release.wait(2)
         return True
