@@ -80,6 +80,23 @@ async def test_oversized_write_leaves_previous_record_readable(tmp_path):
     assert path.read_bytes() == previous
 
 
+async def test_deep_job_does_not_block_startup_or_archive_lookups(tmp_path):
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    (jobs / ("a" * 32 + ".json")).write_bytes(b"[" * 5000 + b"]" * 5000)
+    job = ImportJob("b" * 32, "imp.example", "failed", "now", "now", archive_sha256="c" * 64)
+    service = KnowledgeService(tmp_path)
+    await service._persist_job(job)
+    await service.start()
+    try:
+        assert service.availability()["ready"]
+        assert [item["job_id"] for item in service.list_jobs()] == [job.job_id]
+        assert not service._archive_referenced_blocking("e" * 64, [])
+        assert service._archive_referenced_blocking(job.archive_sha256, [])
+    finally:
+        await service.stop()
+
+
 def test_reconcile_never_expands_a_readable_record_past_the_limit(tmp_path):
     service = KnowledgeService(tmp_path)
     job = ImportJob(uuid.uuid4().hex, "imp.example", "queued", "now", "now")

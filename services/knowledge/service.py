@@ -502,7 +502,7 @@ class KnowledgeService(
                         # its reconciled status cannot be written back yet.
                         logger.warning("[Knowledge] job reconcile writeback failed job=%s", job.job_id)
                 loaded.append(job)
-            except (OSError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError, RecursionError):
                 continue
         # UUID filenames have no chronological order. Keep the newest bounded
         # task window after restart, matching normal in-process admission.

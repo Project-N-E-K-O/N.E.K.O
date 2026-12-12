@@ -672,7 +672,7 @@ class _KnowledgeJobsMixin:
                 continue
             try:
                 value = json.loads(raw)
-            except (ValueError, UnicodeError):
+            except (ValueError, RecursionError):
                 continue
             if isinstance(value, dict) and references(value):
                 return True
