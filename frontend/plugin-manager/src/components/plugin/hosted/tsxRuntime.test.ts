@@ -7,6 +7,12 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildHostedTsxDocument, type HostedTsxErrorLabels } from './tsxRuntime'
+import {
+  assertHostedExportContract,
+  assertHostedImportContract,
+  assertHostedReservedBindings,
+  findHostedRelativeImportSpecifiers,
+} from './hostedTsxModule.mjs'
 import type { PluginUiContext, PluginUiSurface } from '@/types/api'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../..')
@@ -137,6 +143,7 @@ function executeHostedDocument(
   refreshContext: PluginUiContext = context,
   dependencies: Array<{ path: string; source: string }> = [],
   errorLabels?: HostedTsxErrorLabels,
+  sourcePath?: string,
 ) {
   const messages: any[] = []
   document.documentElement.innerHTML = '<head></head><body><main id="root"></main></body>'
@@ -162,6 +169,7 @@ function executeHostedDocument(
 
   const html = buildHostedTsxDocument({
     source,
+    sourcePath,
     dependencies,
     pluginId: 'demo',
     surface: baseSurface(),
@@ -596,7 +604,22 @@ import ghost from "./missing"
       export default function Panel() {
         return <strong>{label}</strong>
       }
-    `)).toThrow(/Missing hosted TSX dependency: \.\/missing \(from ui\/panel\.tsx\)/)
+    `)).toThrow(/Missing hosted TSX dependency: \.\/missing \(from ui\/panel\.tsx:2:29\); no \.tsx\/\.ts\/\.jsx\/\.js file or index file at 'ui\/missing'/)
+  })
+
+  it('ignores extra dependency files the backend over-collects but nothing imports', () => {
+    // The backend sends every existing relative file it finds mentioned
+    // (including in comments); only real imports are linked, so a broken
+    // unused file must not fail the surface.
+    const { root } = executeHostedDocument(`
+      // see also: import { old } from "./legacy"
+      import { label } from "./label"
+      export default function Panel() { return <strong id="extra">{label}</strong> }
+    `, baseContext(), baseContext(), [
+      { path: 'ui/label.ts', source: 'export const label = "used"' },
+      { path: 'ui/legacy.ts', source: 'this is not valid TypeScript (' },
+    ])
+    expect(root.querySelector('#extra')?.textContent).toBe('used')
   })
 
   it('rejects duplicate normalized hosted dependency paths', () => {
@@ -647,7 +670,7 @@ import ghost from "./missing"
         import { value as child } from "./a"
         export const value = child + "B"
       `,
-    }])).toThrow(/Circular hosted TSX dependency: ui\/a\.tsx -> ui\/b\.tsx -> ui\/a\.tsx/)
+    }])).toThrow(/Circular hosted TSX dependency: ui\/a\.tsx -> ui\/b\.tsx -> ui\/a\.tsx \(closed by the import at ui\/b\.tsx:2:40\); if these modules only import types from each other, write `import type/)
   })
 
   it('bridges api.call and api.refresh through parent postMessage', async () => {
@@ -872,6 +895,336 @@ import ghost from "./missing"
     expect(root.querySelector('#safe')?.textContent).toBe(
       '</SCRIPT><img src=x onerror=alert(1)>|</ScRiPt><!-- -->|</script><svg onload=alert(1)>|</SCRIPT><script>window.__xss=1</script>',
     )
+  })
+
+  it('compiles JSX apostrophes, unmatched parens, nested templates, keyword regexes, and leading comments before exports', () => {
+    const { root } = executeHostedDocument(`
+      const SAMPLE = "export default function Demo() { return null }"
+      function LocalBanner() {
+        return <p>Don't worry (step 1)</p>
+      }
+      /* leading comment */ export const entryMeta: Record<string, number> = { a: 1, b: 2 }
+
+      import { HelperNote, fmtStatus, hasOpenBrace, TAIL_LABEL, SAMPLE_TEMPLATE } from "./tricky"
+
+      export default function Panel() {
+        const fakeAccess = ({ export: 'ok' }).
+          export
+        let localAfterAccess = fakeAccess
+        return (
+          <div id="out">
+            <LocalBanner />
+            <HelperNote />
+            <span id="meta">{[
+              fmtStatus(true),
+              String(hasOpenBrace("{")),
+              TAIL_LABEL,
+              String(entryMeta.a + entryMeta.b),
+              localAfterAccess,
+              String(SAMPLE.includes("export default function Demo")),
+              String(SAMPLE_TEMPLATE.includes("export default function Fake")),
+            ].join("|")}</span>
+          </div>
+        )
+      }
+    `, baseContext(), baseContext(), [{
+      path: 'ui/tricky.tsx',
+      source: `
+        export const SAMPLE_TEMPLATE = \`
+export default function Fake() {}
+\`
+        export function HelperNote() {
+          return <p>It's fine (note</p>
+        }
+        export function fmtStatus(ok: boolean) {
+          return \`state:\${ok ? \`Don't (\` : "idle"}\`
+        }
+        export function hasOpenBrace(value: string) {
+          return /* comment */ /[{]/.test(value)
+        }
+        export const TAIL_LABEL = "tail-ok"
+      `,
+    }])
+
+    expect(root.querySelector('#out')?.textContent).toContain("Don't worry")
+    expect(root.querySelector('#out')?.textContent).toContain("It's fine (note")
+    expect(root.querySelector('#meta')?.textContent).toBe("state:Don't (|true|tail-ok|3|ok|true|true")
+  })
+
+  it('supports live export let bindings, export lists, enums, and relative re-exports', () => {
+    const { root } = executeHostedDocument(`
+      import { counter, bump, Mode, aliasedLabel, starHelper } from "./barrel"
+
+      export default function Panel() {
+        const before = counter
+        bump()
+        const after = counter
+        return <strong id="live">{[before, after, Mode.Active, aliasedLabel, starHelper()].join("|")}</strong>
+      }
+    `, baseContext(), baseContext(), [{
+      path: 'ui/barrel.ts',
+      source: `
+        export { counter, bump, Mode, rawLabel as aliasedLabel } from "./state"
+        export * from "./star"
+      `,
+    }, {
+      path: 'ui/state.ts',
+      source: `
+        export let counter = 1
+        export function bump() {
+          counter += 4
+        }
+        export enum Mode {
+          Active = "active",
+        }
+        const rawLabel = "listed"
+        export { rawLabel }
+      `,
+    }, {
+      path: 'ui/star.ts',
+      source: `
+        export function starHelper() {
+          return "starred"
+        }
+      `,
+    }])
+
+    expect(root.querySelector('#live')?.textContent).toBe('1|5|active|listed|starred')
+  })
+
+  it('rejects bare external modules, dynamic import(), and unsafe Sucrase export forms at runtime', () => {
+    expect(() => executeHostedDocument(`
+      import { debounce } from "lodash-es"
+      export default function Panel() { return <div>{String(debounce)}</div> }
+    `)).toThrow(/bare module 'lodash-es' cannot resolve/)
+
+    expect(() => executeHostedDocument(`
+      export default function Panel() {
+        const load = () => import("./lazy")
+        return <div>{String(load)}</div>
+      }
+    `)).toThrow(/Dynamic import is not supported in hosted TSX/)
+
+    expect(() => executeHostedDocument(`
+      export const first = 1, second = 2
+      export default function Panel() { return <div>{first + second}</div> }
+    `)).toThrow(/multiple declarators/)
+
+    expect(() => executeHostedDocument(`
+      const pair = { a: 1 }
+      export const { a } = pair
+      export default function Panel() { return <div>{a}</div> }
+    `)).toThrow(/destructured exports are not supported/)
+
+    expect(() => executeHostedDocument(`
+      export namespace Ns { export const x = 1 }
+      export default function Panel() { return <div>{Ns.x}</div> }
+    `)).toThrow(/exported namespaces are not supported/)
+  })
+
+  it('accepts generic-call commas in a single export initializer', () => {
+    const { root } = executeHostedDocument(`
+      function pair<A, B>(a: A, b: B): string { return String(a) + String(b) }
+      export let label = pair<string, number>("x", 1)
+      export default function Panel() { return <strong id="label">{label}</strong> }
+    `)
+    expect(root.querySelector('#label')?.textContent).toBe('x1')
+  })
+
+  it('links Unicode default import names', () => {
+    const { root } = executeHostedDocument(`
+      import 文 from "./helper"
+      import café from "./other"
+      export default function Panel() { return <strong id="uni">{文 + café}</strong> }
+    `, baseContext(), baseContext(), [
+      { path: 'ui/helper.ts', source: 'export default "wen"' },
+      { path: 'ui/other.ts', source: 'export default "-cafe"' },
+    ])
+    expect(root.querySelector('#uni')?.textContent).toBe('wen-cafe')
+  })
+
+  it('compiles JSX in .js helper modules like the previous bundler did', () => {
+    const { root } = executeHostedDocument(`
+      import { Row } from "./row"
+      export default function Panel() { return <section id="js-jsx"><Row x="from js" /></section> }
+    `, baseContext(), baseContext(), [
+      { path: 'ui/row.js', source: 'export const Row = (p) => <div>{p.x}</div>' },
+    ])
+    expect(root.querySelector('#js-jsx')?.textContent).toBe('from js')
+  })
+
+  it('keeps imports after ordinary division and regex code', () => {
+    // Everyday code the old character scanner mis-read as a regex start.
+    const prefixes = [
+      'let i = 4; const q = i++ / 2; void q;\n',
+      'class C { #total = 4; half() { return this.#total / 2 } } void C;\n',
+      'for (const item of [1, 2]) { void item }\nconst rx = /[(}]/; void rx;\n',
+    ]
+    for (const prefix of prefixes) {
+      const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"
+        export default function Panel() { return <strong id="val">{tailValue}</strong> }
+      `, baseContext(), baseContext(), [{
+        path: 'ui/after.ts',
+        source: 'export const tailValue = "preserved"',
+      }])
+      expect(root.querySelector('#val')?.textContent).toBe('preserved')
+    }
+  })
+
+  it('accepts single exports whose initializer has type-argument commas', () => {
+    for (const declaration of [
+      'export const X = {} as Record<string, number>',
+      'export let label = pair<string, number>("x", 1)',
+      'export const pick = <K extends string, V>(k: K, v: V) => [k, v] as const',
+    ]) {
+      expect(() => assertHostedExportContract(`function pair<A, B>(a: A, b: B) { return [a, b] }\n${declaration}\n`, {
+        path: 'ui/x.ts',
+        allowJsx: false,
+      })).not.toThrow()
+    }
+  })
+
+  it('reports contract violations with file:line:column', () => {
+    expect(() => assertHostedExportContract('const a = 1\nexport const first = 1, second = 2\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Unsupported hosted TSX export at ui\/x\.ts:2:1: multiple declarators in one `export const`/)
+    expect(() => assertHostedImportContract('\nconst load = () => import("./lazy")\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Dynamic import is not supported in hosted TSX \(ui\/x\.ts:2:20\); use a static relative import/)
+    expect(() => assertHostedImportContract('import { debounce } from "lodash-es"\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Unsupported hosted TSX import at ui\/x\.ts:1:26: bare module 'lodash-es' cannot resolve/)
+    expect(() => findHostedRelativeImportSpecifiers('const = 1\n', { path: 'ui/x.ts', allowJsx: false }))
+      .toThrow(/Hosted TSX syntax error in ui\/x\.ts: .*\(1:\d+\)/)
+  })
+
+  it('runs static dependencies before the importing module body, in source order, once', () => {
+    const { root } = executeHostedDocument(`
+      const seenBeforeImport = (globalThis as any).__hostedOrder.join(",")
+      import "./setup"
+      import { second } from "./second"
+      export default function Panel() {
+        return <strong id="order">{seenBeforeImport + "|" + second + "|" + (globalThis as any).__hostedOrder.join(",")}</strong>
+      }
+    `, baseContext(), baseContext(), [{
+      path: 'ui/setup.ts',
+      source: '(globalThis as any).__hostedOrder = ["setup"]',
+    }, {
+      path: 'ui/second.ts',
+      source: '(globalThis as any).__hostedOrder.push("second")\nexport const second = "s"',
+    }])
+    expect(root.querySelector('#order')?.textContent).toBe('setup,second|s|setup,second')
+  })
+
+  it('reports a too-deeply nested module as a hosted TSX error instead of a RangeError', () => {
+    const depth = 20000
+    const nested = '{a:'.repeat(depth) + '1' + '}'.repeat(depth)
+    expect(() => executeHostedDocument(`
+      const deep = ${nested}
+      export default function Panel() { return <div>{String(deep)}</div> }
+    `)).toThrow(/nested too deeply to scan/)
+  })
+
+  it('uses the served source path as the entry module so a localized entry can import its default sibling', () => {
+    const localizedSource = `
+      import { Body } from "./panel"
+      export default function Panel() { return <strong id="localized">{"zh-TW:"}<Body /></strong> }
+    `
+    const dependencies = [{
+      path: 'ui/panel.tsx',
+      source: 'export function Body() { return <em>default</em> }\nexport default function Panel() { return <Body /> }',
+    }]
+    const { root } = executeHostedDocument(
+      localizedSource, baseContext(), baseContext(), dependencies, undefined, 'ui/panel.zh-TW.tsx',
+    )
+    expect(root.querySelector('#localized')?.textContent).toBe('zh-TW:default')
+
+    // Without the served path the localized source would be registered under the
+    // manifest entry `ui/panel.tsx`, colliding with its own dependency.
+    expect(() => executeHostedDocument(localizedSource, baseContext(), baseContext(), dependencies))
+      .toThrow(/Circular hosted TSX dependency|Duplicate hosted TSX dependency/)
+  })
+
+  it('rejects top-level require/exports/module bindings with file:line:column before compiling', () => {
+    const cases: Array<[string, RegExp]> = [
+      ['const module = 1', /ui\/panel\.tsx:2:13 declares a top-level `module`/],
+      ['const exports = {}', /ui\/panel\.tsx:2:13 declares a top-level `exports`/],
+      ['let require = 5', /ui\/panel\.tsx:2:11 declares a top-level `require`/],
+      ['import exports from "./helper"', /ui\/panel\.tsx:2:14 declares a top-level `exports`/],
+      ['const { require } = { require: 1 }', /ui\/panel\.tsx:2:15 declares a top-level `require`/],
+      ['function module() { return 1 }', /ui\/panel\.tsx:2:16 declares a top-level `module`/],
+    ]
+    for (const [declaration, expected] of cases) {
+      expect(() => executeHostedDocument(`
+      ${declaration}
+      export default function Panel() { return <div>x</div> }
+    `, baseContext(), baseContext(), [{ path: 'ui/helper.ts', source: 'export default 1' }]))
+        .toThrow(expected)
+    }
+    // The error says how to fix it.
+    expect(() => assertHostedReservedBindings('const exports = {}', { path: 'ui/a.ts', allowJsx: false }))
+      .toThrow(/reserved by the hosted module linker; rename it \(for example `exportsValue`\)/)
+    // Dependency modules are checked with their own path.
+    expect(() => executeHostedDocument(`
+      import { value } from "./dep"
+      export default function Panel() { return <div>{value}</div> }
+    `, baseContext(), baseContext(), [{ path: 'ui/dep.ts', source: 'const require = 1\nexport const value = require' }]))
+      .toThrow(/ui\/dep\.ts:1:7 declares a top-level `require`/)
+  })
+
+  it('links a module that repeats the same import many times', () => {
+    const imports = 'import "./side"\n'.repeat(4000)
+    const { root } = executeHostedDocument(`${imports}export default function Panel() { return <strong id="many">ok</strong> }`,
+      baseContext(), baseContext(), [{ path: 'ui/side.ts', source: 'export {}' }])
+    expect(root.querySelector('#many')?.textContent).toBe('ok')
+  })
+
+  it('allows the reserved names in nested scopes, as properties, and as erased types', () => {
+    const { root } = executeHostedDocument(`
+      type exports = { a: number }
+      interface module { b: number }
+      function pick(require: number) { const exports = require + 1; return exports }
+      const holder = { module: 1, exports: 2 }
+      export default function Panel() {
+        return <strong id="nested">{String(pick(holder.module) + holder.exports)}</strong>
+      }
+    `)
+    expect(root.querySelector('#nested')?.textContent).toBe('4')
+  })
+
+  it('does not swallow imports or contract violations after TSX type-context generic call signatures', () => {
+    const typeContextPrefixes = [
+      'type Fn = <T>(x: T) => T',
+      'export type Multi =\n  | (<T>(x: T) => T)\n  | { <U>(y: U): U }',
+      'interface Call { <T>(x: T): T; prop?: <U>(y: U) => U }',
+      'const fn: <T>(x: T) => T = (x) => x; void fn',
+      'export const exportedFn: <T>(x: T) => T = (x) => x',
+      'type Ctor = new <T>(x: T) => T',
+      'function higher(cb: <T>(x: T) => T): { <U>(y: U): U } { type Local = <V>(z: V) => V; return (cb as { <W>(w: W): W }) as unknown as Local as any } void higher',
+      "class Holder { fn: <T>(x: T) => T = (x) => x } const ArrowA = (): any => <p>Don't</p>; const ArrowB = (): (() => any) => () => <p>Don't (2</p>; const Ternary = (ok: boolean) => (ok ? <span /> : <code>(x) => don't</code>); void [Holder, ArrowA, ArrowB, Ternary]",
+    ]
+
+    for (const prefix of typeContextPrefixes) {
+      const { root } = executeHostedDocument(`
+        ${prefix}
+        import { tailValue } from "./after"
+        export default function Panel() {
+          return <strong id="val">{tailValue}</strong>
+        }
+      `, baseContext(), baseContext(), [{
+        path: 'ui/after.ts',
+        source: 'export const tailValue = "preserved"',
+      }])
+      expect(root.querySelector('#val')?.textContent).toBe('preserved')
+
+      expect(() => executeHostedDocument(`
+        ${prefix}
+        export default function Panel() {
+          const lazy = () => import("./after")
+          return <div>{String(lazy)}</div>
+        }
+      `, baseContext(), baseContext(), [{
+        path: 'ui/after.ts',
+        source: 'export const tailValue = "preserved"',
+      }])).toThrow(/Dynamic import is not supported in hosted TSX/)
+    }
   })
 
   it('renders localized crash UI labels and neutral English defaults through __showHostedError', () => {

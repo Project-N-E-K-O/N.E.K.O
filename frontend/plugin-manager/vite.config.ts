@@ -254,6 +254,10 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
+        // Give immutable stylesheets a fresh URL after fixing their MIME type.
+        assetFileNames: asset => asset.names.some(name => name.endsWith('.css'))
+          ? 'assets/[name]-css2-[hash][extname]'
+          : 'assets/[name]-[hash][extname]',
         codeSplitting: {
           groups: [
             // Keep the router's dependency closure stable as optional dialogs

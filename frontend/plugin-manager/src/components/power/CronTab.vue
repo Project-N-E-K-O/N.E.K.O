@@ -376,9 +376,8 @@ async function runNow(job: CronJob) {
   note.value = ''
   try {
     const res = await runCronJobNow(job.id)
-    note.value = res?.status === 'skipped'
-      ? t('power.cron.skipped', { name: job.name })
-      : t('power.cron.triggered', { name: job.name })
+    const said = res?.status === 'skipped' ? 'skipped' : res?.status === 'low_disk' ? 'lowDisk' : 'triggered'
+    note.value = t(`power.cron.${said}`, { name: job.name })
     await load()
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)

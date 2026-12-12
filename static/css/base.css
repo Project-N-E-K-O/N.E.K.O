@@ -1,4 +1,33 @@
-/* 共享基础样式 - 包含无障碍焦点样式 */
+/* 共享基础样式 - 包含无障碍焦点样式与桌面应用文本选中基线 */
+
+/* 桌面应用默认禁止拖选界面壳层文字；输入、代码、通用弹窗正文与显式标记区域放行（:where 优先级为 0，组件规则可直接覆盖） */
+:where(html, body) {
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+:where(
+    input,
+    textarea,
+    [contenteditable]:not([contenteditable="false"]),
+    pre,
+    code,
+    kbd,
+    samp,
+    .nk-mono,
+    .nk-selectable,
+    .modal-dialog:not(.visit-persona) > .modal-body,
+    .modal-body-markdown,
+    .modal-note
+) {
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+.nk-selectable {
+    -webkit-user-select: text;
+    user-select: text;
+}
 
 /* 移除所有元素的默认焦点轮廓，但仅在支持 :focus-visible 的浏览器中通过 :focus-visible 恢复 */
 *:focus {

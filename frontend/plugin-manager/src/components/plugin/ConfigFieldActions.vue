@@ -34,6 +34,7 @@
     <el-dropdown
       class="more-actions"
       trigger="click"
+      :persistent="false"
       @command="(command: string) => emit('command', command)"
     >
       <el-button

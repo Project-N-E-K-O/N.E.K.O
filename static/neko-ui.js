@@ -5,6 +5,7 @@
  * 同一个面板里就能看到三种开关。以后要用这几样控件，一律从这里建，不再手写样式：
  *
  *   NekoUI.createSwitch({ checked, onChange })            开关（胶囊）：只给少量的功能总开关
+ *   NekoUI.createStarSwitch({ ariaLabel, onPress })       星形总开关：只给喵能力那一个总开关
  *   NekoUI.createCheck({ title, hint, checked, onChange }) 勾选格（盖爪印）：数量多的小开关
  *   NekoUI.createSlider({ min, max, value, onChange })    滑块
  *   NekoUI.enhanceSlider(input)                           把一条现成的滑条变成通用滑块
@@ -17,6 +18,12 @@
  *   NekoUI.createKeyRecorder({ value, parse, onRecord })  键位框：点一下，再按键，录一个快捷键
  *   NekoUI.createMeter()                                  音量条：只给人看的一条（试麦）
  *   NekoUI.createEars()                                   面板顶边上的一对猫耳
+ *   NekoUI.createStatePill({ kind, title, statusText })   状态胶囊：一屏只回答「现在是好的吗」（圆记号、一句大的状态、小状态点、右端一个动作）
+ *   NekoUI.createPlanCard({ icon, title, hint, current }) 大方案卡：几条路里选一条，并排放进 .nk-plancards
+ *   NekoUI.createScreenHead({ title, onBack, extra })     屏标题那一行：返回圆钮、这一屏的名字、名字后面一个小标签
+ *   NekoUI.createQuietLink({ label, onClick })            安静的文字入口：一般不用进去的地方（「进阶」）
+ *   NekoUI.createGuide({ say, onPoke })                   她和气泡：页面角落里的她，加一句她说的话；图从哪来在 NekoUI.guideImage 一处定
+ *   NekoUI.createChip({ label })                          小胶囊标签（「一般不用改」），只用来看
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
  *   NekoUI.updateScrollbars()                             浮动滚动条马上重量一次（范围用 data-nk-scrollbar="float" 标，平时不用调）
@@ -390,6 +397,79 @@
         };
     }
 
+    // ── 星形总开关 ──────────────────────────────────────────
+    // 喵能力的总开关，别的总开关用 createSwitch。一颗 role="switch" 的按钮：按下去之后开不开、关不关由用的地方定
+    //（关之前可能要先问一句），所以它自己不改状态，只报「按了」；状态由用的地方用 setState 画上去。
+    //   state：'on' 开着 / 'off' 关着 / 'warn' 开着但还用不了 / 'unread' 还不知道开没开（点不了）
+    const STAR_SWITCH_PATH = 'M12 0C12.7 6.9 17.1 11.3 24 12C17.1 12.7 12.7 17.1 12 24C11.3 17.1 6.9 12.7 0 12C6.9 11.3 11.3 6.9 12 0Z';
+    const STAR_SWITCH_STATES = ['on', 'off', 'warn', 'unread'];
+    function createStarSwitch(options) {
+        const opts = options || {};
+        const SVG = 'http://www.w3.org/2000/svg';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'nk-starswitch';
+        addClasses(button, opts.className);
+        if (opts.id) button.id = opts.id;
+        button.setAttribute('role', 'switch');
+        const label = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (label) button.setAttribute('aria-label', label);
+        if (opts.ariaLabelKey) button.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        const part = (name) => {
+            const node = document.createElement('span');
+            node.className = 'nk-starswitch__' + name;
+            return node;
+        };
+        const rail = part('rail');
+        rail.setAttribute('aria-hidden', 'true');
+        rail.appendChild(part('dots'));
+        rail.appendChild(part('tail'));
+        const star = document.createElementNS(SVG, 'svg');
+        star.setAttribute('class', 'nk-starswitch__star');
+        star.setAttribute('viewBox', '0 0 24 24');
+        const path = document.createElementNS(SVG, 'path');
+        path.setAttribute('d', STAR_SWITCH_PATH);
+        star.appendChild(path);
+        rail.appendChild(star);
+        button.appendChild(rail);
+        let state = '';
+        const setState = (next) => {
+            const value = STAR_SWITCH_STATES.indexOf(next) >= 0 ? next : 'unread';
+            if (value === state) return;
+            state = value;
+            const on = value === 'on' || value === 'warn';
+            button.classList.toggle('is-on', on);
+            button.classList.toggle('is-off', value === 'off');
+            button.classList.toggle('is-warn', value === 'warn');
+            button.classList.toggle('is-unread', value === 'unread');
+            button.setAttribute('aria-checked', String(on));
+            button.disabled = value === 'unread';
+            if (value !== 'on') endLitMoment(star);
+        };
+        setState(opts.state || 'unread');
+        button.addEventListener('click', () => {
+            if (button.disabled || button.getAttribute('aria-busy') === 'true') return;
+            if (typeof opts.onPress === 'function') opts.onPress(state, button);
+        });
+        return {
+            element: button,
+            star,
+            get state() { return state; },
+            setState,
+            // 在换的路上：再按不重复发。不用 disabled，键盘的焦点不能丢
+            setBusy(busy) {
+                if (busy) button.setAttribute('aria-busy', 'true');
+                else button.removeAttribute('aria-busy');
+            },
+            setHint(text) {
+                if (text) button.title = text;
+                else button.removeAttribute('title');
+            },
+            // 用户刚把它点亮的那一下。和 flash 一样的规矩：只在用户操作的那一刻调
+            flash() { flash(star); }
+        };
+    }
+
     // ── 勾选格 ──────────────────────────────────────────────
     // 数量多的小开关用它；少量的功能总开关才用上面的胶囊开关。
     // 一格 = 左边一个盖爪印的勾选框 + 名字 + 可选的一句说明。整格是一个 <label>，里面是真的 checkbox：
@@ -689,7 +769,7 @@
             else return;
             event.preventDefault();
             event.stopPropagation();
-            if (list[next]) list[next].focus();
+            if (list[next]) focusOption(list[next]);
         };
 
         function close(returnFocus) {
@@ -723,12 +803,45 @@
             if (changed && typeof opts.onChange === 'function') opts.onChange(value);
         };
 
+        // 列表能露出来的上沿和下沿。平时就是窗口；调用方把列表改成跟着内容走（position: absolute，声音克隆页）时，
+        // 外面会滚、会裁切的那一层把它露得出来的地方收窄了，照那一层算，不然列表上半截伸到标题栏后面去
+        const visibleBand = () => {
+            let top = 0;
+            let bottom = window.innerHeight;
+            let position = getComputedStyle(menu).position;
+            for (let node = menu.parentElement; node && node !== document.body && position !== 'fixed'; node = node.parentElement) {
+                const style = getComputedStyle(node);
+                // 绝对定位的东西只被「定了位的祖先」和它外面的那些裁切
+                if (position === 'absolute' && style.position === 'static') continue;
+                if (style.overflowY !== 'visible') {
+                    const inner = node.getBoundingClientRect().top + node.clientTop;
+                    top = Math.max(top, inner);
+                    bottom = Math.min(bottom, inner + node.clientHeight);
+                }
+                position = style.position;
+            }
+            return { top, bottom };
+        };
+
+        // 把一个选项滚进列表里。只滚列表自己：用 scrollIntoView 会连外面的页面一起滚，外面一滚列表就收起（见 onScroll）
+        const revealOption = (option) => {
+            const top = option.offsetTop;
+            const end = top + option.offsetHeight;
+            if (top < menu.scrollTop) menu.scrollTop = top;
+            else if (end > menu.scrollTop + menu.clientHeight) menu.scrollTop = end - menu.clientHeight;
+        };
+        const focusOption = (option) => {
+            try { option.focus({ preventScroll: true }); } catch (_) {}
+            revealOption(option);
+        };
+
         // 列表默认开在框的下面、和框右边对齐；下面放不下而上面更宽裕就开在上面
         const place = () => {
             const rect = trigger.getBoundingClientRect();
             menu.style.minWidth = rect.width + 'px';
-            const below = window.innerHeight - rect.bottom - 12;
-            const above = rect.top - 12;
+            const band = visibleBand();
+            const below = band.bottom - rect.bottom - 12;
+            const above = rect.top - band.top - 12;
             const wanted = Math.min(menu.scrollHeight + 2, 280);
             const up = below < Math.min(wanted, 150) && above > below;
             menu.style.maxHeight = Math.max(96, Math.min(280, up ? above : below)) + 'px';
@@ -772,7 +885,7 @@
             place();
             trigger.setAttribute('aria-expanded', 'true');
             const selected = menu.querySelector('[aria-selected="true"]') || menu.firstElementChild;
-            if (selected) { try { selected.focus({ preventScroll: true }); } catch (_) {} selected.scrollIntoView({ block: 'nearest' }); }
+            if (selected) focusOption(selected);
             document.addEventListener('pointerdown', onOutside, true);
             document.addEventListener('keydown', onKey, true);
             window.addEventListener('scroll', onScroll, true);
@@ -2856,10 +2969,286 @@
         window.addEventListener('localechange', refreshActionRefs);
     }
 
+    // ── 她在场的页面：状态胶囊、大方案卡、屏标题那一行、安静的文字入口、她和气泡 ──────────
+    // 「一步一屏、她在旁边带路」那种页面的五个零件。样式在 neko-ui.css 的 9.5 节。
+    // 文字都可以给 xxxKey（文案键），切语言时页面照常重画；也可以只给 xxx（现成的字）。
+
+    function setText(node, key, fallback) {
+        node.textContent = translate(key, fallback);
+        if (key) node.setAttribute('data-i18n', key);
+        else node.removeAttribute('data-i18n');
+    }
+
+    // 状态胶囊：这一屏只回答「现在是好的吗」。
+    // kind：圆记号的样子。'ok' 点亮（好了）、'idle' 不点亮（存着，还不知道好不好）、'wait' 等用户做一件事、'error' 出了错。
+    //       没测过的东西不要给 'ok'。
+    // icon：圆记号里的图标名，不给时 ok 是对勾、别的是钥匙。
+    // title / titleKey：那句大的状态。statusKind（'ok' | 'warn' | 'error' | ''）和 statusText / statusTextKey：小状态点和短句。
+    // action：右端的动作，给一个现成的元素，或者 { label, labelKey, variant, onClick }（照 createButton 建）；不给或给 null 就没有。
+    // stack: true：状态那句话长的时候用，大字一行，小状态点和短句另起一行、可以折行。
+    // 返回 { element, update(同样的选项，只写要改的), action }。
+    function createStatePill(options) {
+        const root = document.createElement('section');
+        root.className = 'nk-card nk-statepill';
+        root.setAttribute('role', 'status');
+        const seal = document.createElement('span');
+        seal.className = 'nk-statepill__seal';
+        seal.setAttribute('aria-hidden', 'true');
+        const sep = document.createElement('span');
+        sep.className = 'nk-statepill__sep';
+        sep.setAttribute('aria-hidden', 'true');
+        const title = document.createElement('span');
+        title.className = 'nk-statepill__title';
+        const status = document.createElement('span');
+        status.className = 'nk-statepill__status';
+        const dot = document.createElement('i');
+        dot.className = 'nk-statepill__dot';
+        dot.setAttribute('aria-hidden', 'true');
+        const statusText = document.createElement('span');
+        status.appendChild(dot);
+        status.appendChild(statusText);
+        const actionSlot = document.createElement('span');
+        actionSlot.className = 'nk-statepill__action';
+        root.appendChild(seal);
+        root.appendChild(sep);
+        root.appendChild(title);
+        root.appendChild(status);
+        root.appendChild(actionSlot);
+
+        const api = { element: root, action: null, update };
+        let sealIcon = '';
+        function update(next) {
+            const opts = next || {};
+            if ('kind' in opts || 'icon' in opts) {
+                const kind = opts.kind || root.getAttribute('data-kind') || 'ok';
+                root.setAttribute('data-kind', kind);
+                const name = opts.icon || (kind === 'ok' ? 'check' : 'key');
+                if (name !== sealIcon) {
+                    sealIcon = name;
+                    seal.replaceChildren(icon(name));
+                }
+            }
+            if ('title' in opts || 'titleKey' in opts) setText(title, opts.titleKey, opts.title);
+            if ('stack' in opts) root.toggleAttribute('data-nk-stack', !!opts.stack);
+            if ('statusKind' in opts) status.setAttribute('data-kind', opts.statusKind || '');
+            if ('statusText' in opts || 'statusTextKey' in opts) {
+                setText(statusText, opts.statusTextKey, opts.statusText);
+                status.hidden = !statusText.textContent;
+            }
+            if ('action' in opts) {
+                const action = opts.action;
+                let node = null;
+                if (action instanceof Node) node = action;
+                else if (action) node = createButton({ label: action.label, labelKey: action.labelKey, variant: action.variant || 'secondary', onClick: action.onClick });
+                actionSlot.replaceChildren();
+                if (node) actionSlot.appendChild(node);
+                api.action = node;
+            }
+            return api;
+        }
+        update(Object.assign({ kind: 'ok', statusKind: '', statusText: '' }, options || {}));
+        addClasses(root, options && options.className);
+        return api;
+    }
+
+    // 大方案卡：几条路里选一条。几张并排放进一个 class="nk-plancards" 的容器。
+    // icon：图标名；title / titleKey：名字；hint / hintKey：下面一行小字。
+    // current: true 表示现在走的就是这条路（卡片的选中态：主色的边、角上一颗星）；别的是入口。
+    // 几张卡只是几个去处、不是几选一的页面，就都不给 current。小字会变的（一个数字）用 setHint 换。
+    // 返回 { element, setCurrent(是不是), setHint(字, 文案键) }。
+    function createPlanCard(options) {
+        const opts = options || {};
+        const root = document.createElement('button');
+        root.type = 'button';
+        root.className = 'nk-card nk-plancard';
+        addClasses(root, opts.className);
+        if (opts.id) root.id = opts.id;
+        if (opts.icon) root.appendChild(icon(opts.icon));
+        const title = document.createElement('span');
+        title.className = 'nk-plancard__title';
+        setText(title, opts.titleKey, opts.title);
+        const hint = document.createElement('span');
+        hint.className = 'nk-plancard__hint';
+        root.appendChild(title);
+        root.appendChild(hint);
+        const setHint = (text, key) => {
+            setText(hint, key, text);
+            hint.hidden = !hint.textContent;
+        };
+        const setCurrent = (value) => {
+            if (value) root.setAttribute('aria-current', 'true');
+            else root.removeAttribute('aria-current');
+        };
+        setHint(opts.hint, opts.hintKey);
+        setCurrent(!!opts.current);
+        if (typeof opts.onClick === 'function') root.addEventListener('click', opts.onClick);
+        return { element: root, title, hint, setCurrent, setHint };
+    }
+
+    // 屏标题那一行：一步一屏的页面里每一屏最上面的一行。
+    // title / titleKey：这一屏的名字；onBack：给了才有返回的圆钮（backLabel / backLabelKey 是它的读屏名字）。
+    // extra：名字后面跟的东西（一个小标签），给现成的元素。
+    // 返回 { element, back, title, setTitle(字, 文案键) }。
+    function createScreenHead(options) {
+        const opts = options || {};
+        const root = document.createElement('div');
+        root.className = 'nk-screenhead';
+        addClasses(root, opts.className);
+        let back = null;
+        if (typeof opts.onBack === 'function') {
+            back = document.createElement('button');
+            back.type = 'button';
+            back.className = 'nk-iconbtn nk-screenhead__back';
+            const backLabel = translate(opts.backLabelKey, opts.backLabel);
+            if (backLabel) back.setAttribute('aria-label', backLabel);
+            if (opts.backLabelKey) back.setAttribute('data-i18n-aria', opts.backLabelKey);
+            back.appendChild(icon('chev-left'));
+            back.addEventListener('click', opts.onBack);
+            root.appendChild(back);
+        }
+        const title = document.createElement('h2');
+        title.className = 'nk-screenhead__title';
+        setText(title, opts.titleKey, opts.title);
+        root.appendChild(title);
+        if (opts.extra instanceof Node) {
+            const extra = document.createElement('span');
+            extra.className = 'nk-screenhead__extra';
+            extra.appendChild(opts.extra);
+            root.appendChild(extra);
+        }
+        return { element: root, back, title, setTitle: (text, key) => setText(title, key, text) };
+    }
+
+    // 安静的文字入口：一般不用进去的地方（「进阶」）。一行带下划线的字加一个小箭头，是一颗按钮。一屏一两个。
+    // label / labelKey：字；onClick：点了做什么。返回元素本身。
+    function createQuietLink(options) {
+        const opts = options || {};
+        const root = document.createElement('button');
+        root.type = 'button';
+        root.className = 'nk-quietlink';
+        addClasses(root, opts.className);
+        if (opts.id) root.id = opts.id;
+        const text = document.createElement('span');
+        setText(text, opts.labelKey, opts.label);
+        root.appendChild(text);
+        root.appendChild(icon('chev-right'));
+        if (typeof opts.onClick === 'function') root.addEventListener('click', opts.onClick);
+        return root;
+    }
+
+    // 她和气泡：页面角落里的她，加一句她说的话。
+    // 她的图从哪来只在这一处定：默认是内置形象包里的 Q 版待机图；那张图要跑过前端构建才有，
+    // 拿不到时换成仓库里现成的那张，再拿不到就只出气泡、不留空白。要换成别的图改这里（或者 NekoUI.guideImage.src = '…'）。
+    const guideImage = {
+        src: '/static/pngtuber/yui-lolita/idle.png',
+        fallbackSrc: '/static/icons/small_easter_egg.png'
+    };
+    // say / sayKey：一开始说的那句。她是 Q 版小人，气泡里的字用圆体。
+    // compactQuery：一条媒体查询，比如 '(max-height: 620px)'；窗口小到满足它时只留气泡（一条横的，没有尾巴，贴在哪由页面摆）。
+    // onPoke：给了，她就是一颗能点的按钮（pokeLabel / pokeLabelKey 是读屏名字）。
+    // 返回 { element, bubble, image, pet, say(字, 文案键, 动作) }。
+    // say() 换一句话，气泡重播一次进场；内容一样就什么都不做。「减少动效」下样式库不播。
+    // 动作（可以不给）：{ label, labelKey, onClick }，那句话下面的一颗小按钮，她要带人去做一件事时用；不给就没有按钮。
+    function createGuide(options) {
+        const opts = options || {};
+        const root = document.createElement('aside');
+        root.className = 'nk-guide';
+        addClasses(root, opts.className);
+        root.setAttribute('data-nk-avatar', 'pngtuber');
+        const bubble = document.createElement('div');
+        bubble.className = 'nk-bubble nk-guide__bubble';
+        bubble.setAttribute('aria-live', 'polite');
+        const sayNode = document.createElement('span');
+        sayNode.className = 'nk-guide__say';
+        bubble.appendChild(sayNode);
+        const actionNode = document.createElement('button');
+        actionNode.type = 'button';
+        actionNode.className = 'nk-btn nk-btn--tonal nk-btn--sm nk-guide__action';
+        actionNode.hidden = true;
+        let onAction = null;
+        actionNode.addEventListener('click', () => { if (onAction) onAction(); });
+        bubble.appendChild(actionNode);
+        const pet = document.createElement(typeof opts.onPoke === 'function' ? 'button' : 'span');
+        pet.className = 'nk-guide__pet';
+        if (pet.tagName === 'BUTTON') {
+            pet.type = 'button';
+            const pokeLabel = translate(opts.pokeLabelKey, opts.pokeLabel);
+            if (pokeLabel) pet.setAttribute('aria-label', pokeLabel);
+            if (opts.pokeLabelKey) pet.setAttribute('data-i18n-aria', opts.pokeLabelKey);
+            pet.addEventListener('click', opts.onPoke);
+        }
+        const image = document.createElement('img');
+        image.alt = '';
+        image.decoding = 'async';
+        image.draggable = false;
+        pet.appendChild(image);
+        root.appendChild(bubble);
+        root.appendChild(pet);
+
+        const fallback = guideImage.fallbackSrc || '';
+        image.addEventListener('error', () => {
+            // 只退一次：回落的那张也拿不到（或者没有回落）时不再换，收成只有气泡
+            if (fallback && image.getAttribute('src') !== fallback) {
+                image.setAttribute('data-nk-fallback', '');   // 回落的那张四周透明边多，样式库按这个记号把它放大一点
+                image.src = fallback;
+            } else {
+                root.setAttribute('data-nk-nopet', '');
+            }
+        });
+        const setCompact = (value) => root.toggleAttribute('data-nk-compact', !!value);
+        const fill = (text, key, action) => {
+            setText(sayNode, key, text);
+            onAction = action && typeof action.onClick === 'function' ? action.onClick : null;
+            actionNode.hidden = !onAction;
+            if (onAction) setText(actionNode, action.labelKey, action.label);
+            bubble.toggleAttribute('data-nk-action', !!onAction);
+            bubble.toggleAttribute('data-nk-empty', !sayNode.textContent);
+        };
+        let said = '';
+        const say = (text, key, action) => {
+            const next = JSON.stringify([translate(key, text), key || '', action ? [translate(action.labelKey, action.label), action.labelKey || ''] : '']);
+            if (next === said) {
+                // 同一句话：只换点了以后做什么，不重播进场
+                if (action && typeof action.onClick === 'function') onAction = action.onClick;
+                return;
+            }
+            said = next;
+            fill(text, key, action);
+            bubble.classList.remove('nk-surface-enter');
+            void bubble.offsetWidth;
+            if (!bubble.hasAttribute('data-nk-empty')) bubble.classList.add('nk-surface-enter');
+        };
+        if (guideImage.src) image.src = guideImage.src;
+        else if (fallback) {
+            image.setAttribute('data-nk-fallback', '');
+            image.src = fallback;
+        } else root.setAttribute('data-nk-nopet', '');
+        if (opts.compactQuery && typeof window.matchMedia === 'function') {
+            const media = window.matchMedia(opts.compactQuery);
+            setCompact(media.matches);
+            media.addEventListener('change', (event) => setCompact(event.matches));
+        }
+        fill(opts.say, opts.sayKey);
+        said = JSON.stringify([translate(opts.sayKey, opts.say), opts.sayKey || '', '']);
+        return { element: root, bubble, image, pet, say };
+    }
+
+    // 小胶囊标签（「一般不用改」那种）：只用来看，不能点。
+    // label / labelKey：字。返回元素本身。
+    function createChip(options) {
+        const opts = options || {};
+        const root = document.createElement('span');
+        root.className = 'nk-chip';
+        addClasses(root, opts.className);
+        setText(root, opts.labelKey, opts.label);
+        return root;
+    }
+
     window.NekoUI = {
         usesStellarDialogs,
         icon,
         createSwitch,
+        createStarSwitch,
         createCheck,
         fitChecks,
         fitTracks,
@@ -2875,6 +3264,13 @@
         createKeyRecorder,
         createMeter,
         createEars,
+        createStatePill,
+        createPlanCard,
+        createScreenHead,
+        createQuietLink,
+        createGuide,
+        guideImage,
+        createChip,
         attachMarquee,
         attachScrollHint,
         updateScrollbars: floatbarKick,

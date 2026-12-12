@@ -1,5 +1,6 @@
 <template>
   <NavPage ref="page" class="settings-page" data-testid="settings-common" :items="parts" :label="w('nav.common')" :frozen="leaving">
+    <PowerSwitchCard />
     <BuiltinTab :active="!leaving" />
     <PermissionsTab />
     <UsageLimitCard />
@@ -9,7 +10,7 @@
 </template>
 
 <script setup lang="ts">
-/** Settings · Common: what the familiars may do, what it may cost, what it leaves on the disk, and what she changed. */
+/** Settings · Common: whether NekoPower is on, what the familiars may do, what it may cost, what it leaves on the disk, and what she changed. */
 import { computed, ref } from 'vue'
 import NavPage from '@/components/console/NavPage.vue'
 import BuiltinTab from '@/components/power/BuiltinTab.vue'
@@ -17,6 +18,7 @@ import PermissionsTab from '@/components/power/PermissionsTab.vue'
 import PlacesTab from '@/components/power/PlacesTab.vue'
 import SettingChangesTab from '@/components/power/SettingChangesTab.vue'
 import UsageLimitCard from '@/components/power/UsageLimitCard.vue'
+import PowerSwitchCard from '@/components/settings/PowerSwitchCard.vue'
 import { COMMON_CARDS, cardElementId } from '@/components/settings/cards'
 import { useCardFromLink } from '@/components/settings/useCardFromLink'
 import { useSettingsWords } from '@/components/settings/words'

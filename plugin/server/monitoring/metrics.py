@@ -4,7 +4,6 @@ Plugin performance-monitoring service.
 Collects and queries plugin performance metrics.
 """
 import asyncio
-import inspect
 import threading
 from datetime import datetime, timezone
 from typing import Callable
@@ -206,24 +205,15 @@ class MetricsCollector:
                 # can never read or mutate another round's cache.
                 round_pid_samples: dict[int, _ProcessSample | None] = {}
                 collect_fn = self._collect_plugin_metrics_sync
-                pass_round_samples = _accepts_round_pid_samples(collect_fn)
                 for plugin_id, host in plugin_hosts.items():
                     try:
-                        if pass_round_samples:
-                            metrics = await asyncio.to_thread(
-                                collect_fn,
-                                plugin_id,
-                                host,
-                                ps_processes,
-                                round_pid_samples=round_pid_samples,
-                            )
-                        else:
-                            metrics = await asyncio.to_thread(
-                                collect_fn,
-                                plugin_id,
-                                host,
-                                ps_processes,
-                            )
+                        metrics = await asyncio.to_thread(
+                            collect_fn,
+                            plugin_id,
+                            host,
+                            ps_processes,
+                            round_pid_samples=round_pid_samples,
+                        )
                         if metrics:
                             round_entries.append((plugin_id, metrics))
                             live_plugin_ids.add(plugin_id)
@@ -614,20 +604,6 @@ class MetricsCollector:
             "pending_requests": metrics.pending_requests,
             "queue_size": metrics.queue_size,
         }
-
-
-def _accepts_round_pid_samples(fn: object) -> bool:
-    """Return True when ``fn`` accepts the ``round_pid_samples`` keyword argument."""
-    if getattr(fn, "__func__", None) is MetricsCollector._collect_plugin_metrics_sync:
-        return True
-    try:
-        params = inspect.signature(fn).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        param.kind is inspect.Parameter.VAR_KEYWORD or param.name == "round_pid_samples"
-        for param in params
-    )
 
 
 # Global metrics-collector instance.

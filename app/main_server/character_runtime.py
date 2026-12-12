@@ -2657,12 +2657,13 @@ async def _init_character_resources(
             # Recreating session_manager would disrupt the running session.
             try:
                 old_mgr = rs.session_manager
-                # Update the prompt.
-                old_mgr.lanlan_prompt = (
-                    lanlan_prompt[k]
-                    .replace("{LANLAN_NAME}", k)
-                    .replace("{MASTER_NAME}", master_name)
-                )
+                # A live call and its replacement connection share the base version captured at startup.
+                if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(lanlan_basic_config[k], "default_prompt_version"):
+                    old_mgr.lanlan_prompt = (
+                        lanlan_prompt[k]
+                        .replace("{LANLAN_NAME}", k)
+                        .replace("{MASTER_NAME}", master_name)
+                    )
                 # Read module-global lanlan_basic_config directly to avoid repeated load + deepcopy.
                 # read_legacy_voice_id accepts both flat strings and structured voice objects (lazy migration).
                 from utils.voice_config import read_legacy_voice_id

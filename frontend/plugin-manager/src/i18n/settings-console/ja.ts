@@ -6,6 +6,7 @@ const messages: SettingsMessages = {
   listSeparator: '、',
   nav: { common: 'よく使う設定', advanced: '詳細設定' },
   cards: {
+    power: 'メインスイッチ',
     builtin: '内蔵機能',
     permissions: '権限',
     usage: '使用量',
@@ -18,6 +19,11 @@ const messages: SettingsMessages = {
     tools: '外部ツール',
     projects: 'コードのプロジェクト',
     mirrors: 'ミラー',
+  },
+  power: {
+    title: 'にゃんパワー',
+    name: 'にゃんパワーのメインスイッチ',
+    hint: 'オフにすると、プラグインと使い魔が止まり、進行中の用事は中止されます。おしゃべりはいつもどおりです。左上の星と同じスイッチです。',
   },
   builtin: {
     keyboard: '使い魔にマウスとキーボードを使わせる',

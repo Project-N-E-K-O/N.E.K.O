@@ -458,6 +458,8 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .json-toggle,
@@ -558,6 +560,8 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   overflow-wrap: anywhere;
   font: 400 var(--nk-fs-sm) / 1.7 var(--nk-font-mono);
   letter-spacing: 0;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .output-link {

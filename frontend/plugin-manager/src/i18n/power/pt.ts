@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: 'NekoPower',
     on: 'Ativado: ela pode usar plugins e mandar familiares resolverem coisas para você.',
-    off: 'Desativado: ela só conversa.',
+    off: 'NekoPower está desativado; toque na estrela para acordar todos: plugins e familiares parados',
     notReady: 'Ainda não está pronto: {reason}',
     working: 'Trabalhando: {count}',
     waiting: 'Esperando sua resposta: {count}',
@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: 'Tarefa agendada salva.',
     deleted: 'Tarefa agendada excluída.',
     triggered: '"{name}" disparada agora.',
+    lowDisk: '"{name}" não foi executada: há pouco espaço no disco. Libere um pouco primeiro.',
     skipped: 'Execução de "{name}" ignorada — o agendador está pausado ou a tarefa está indisponível.',
     required: 'Nome, agendamento e instrução são obrigatórios.',
     cronHint: 'Cron local de 5 campos: minuto hora dia mês dia_semana (ex. 0 9 * * 1-5).',

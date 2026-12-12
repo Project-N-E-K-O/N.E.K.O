@@ -14,7 +14,7 @@
 
 """The driver's listener on the loopback address, for its dsh processes.
 
-One listener, two services:
+One listener, three services:
 
 * ``/model/v1/chat/completions`` - the model endpoint dsh is configured
   with (``forward.py``). Guarded by a token per dsh process, which that
@@ -23,6 +23,11 @@ One listener, two services:
 * ``/tools/mcp`` - the host's own tools as an MCP service
   (``host_tools.py``). Guarded by a token per session, which says whose
   call it is and stops working when the session is closed.
+* ``/internal/plugins`` - what ``neko-dsh-plugin`` asks the host to do with
+  dsh's plugins (``plugin_command.py``). Guarded by a pass per dsh process,
+  which every command that process runs finds in its environment. So it is
+  good for nothing else, and what may add a plugin is done only for a
+  command line the user was shown and allowed (``plugins.py``).
 
 It listens on the loopback address only, on a port the system chooses, and
 is started by the first session that needs it, never at startup. Every
@@ -45,6 +50,8 @@ from typing import Any
 
 from nekopower.dsh.forward import ModelForwarder, respond_json
 from nekopower.dsh.host_tools import HostTools
+from nekopower.dsh.plugin_command import parse_request, render_answer
+from nekopower.dsh.profile import PLUGINS_PASS_VARIABLE, PLUGINS_URL_VARIABLE
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +60,7 @@ MODEL_PATH = f"{MODEL_PREFIX}/chat/completions"
 DEVICE_PATH = f"{MODEL_PREFIX}/device-tools"
 TOOLS_PATH = "/tools/mcp"
 OUTPUT_PATH = "/internal/retained-output"
+PLUGINS_PATH = "/internal/plugins"
 _START_TIMEOUT_SECONDS = 10.0
 
 Send = Callable[[dict[str, Any]], Awaitable[None]]
@@ -61,6 +69,11 @@ DeviceView = Callable[
     [str, str, int, bool, bool, tuple[str, ...], bool, tuple[str, ...] | None],
     Awaitable[list[str] | None],
 ]
+
+
+# Carries out what ``neko-dsh-plugin`` was called with, given the directory it ran in and its arguments;
+# returns its exit code and what it prints (``plugins.DshPlugins.serve_command``).
+PluginCommand = Callable[[str, list[str]], Awaitable[tuple[int, str]]]
 
 
 def _device_groups(value: Any) -> tuple[str, ...]:
@@ -100,14 +113,17 @@ class LocalEndpoint:
 
     def __init__(
         self, *, forwarder: ModelForwarder, tools: HostTools,
-        device_view: DeviceView | None = None, retained_output=None,
+        device_view: DeviceView | None = None, retained_output=None, plugin_command: PluginCommand | None = None,
     ) -> None:
         self._retained_output = retained_output
+        self._plugin_command = plugin_command
         self._forwarder = forwarder
         self._tools = tools
         self._device_view = device_view
         # The "keys" the dsh processes send with their model requests.
         self._process_tokens: set[str] = set()
+        # What the commands of each of those processes show to change dsh's plugins: pass -> token of the process.
+        self._plugin_passes: dict[str, str] = {}
         self._session_tokens: dict[str, str] = {}
         self._by_session: dict[str, str] = {}
         self._port: int | None = None
@@ -125,6 +141,22 @@ class LocalEndpoint:
 
     def revoke_process_token(self, token: str) -> None:
         self._process_tokens.discard(token)
+        self._plugin_passes = {known: process for known, process in self._plugin_passes.items() if process != token}
+
+    def plugin_variables(self, token: str) -> dict[str, str]:
+        """Return what the commands of a dsh process find the host by, for ``neko-dsh-plugin``; nothing when it is not served."""
+        if self._plugin_command is None or self._port is None:
+            return {}
+        given = secrets.token_urlsafe(32)
+        self._plugin_passes[given] = token
+        return {
+            PLUGINS_URL_VARIABLE: f"http://127.0.0.1:{self._port}{PLUGINS_PATH}",
+            PLUGINS_PASS_VARIABLE: given,
+        }
+
+    def _has_plugin_pass(self, offered: str | None) -> bool:
+        given = (offered or "").encode("utf-8")
+        return any(hmac.compare_digest(given, known.encode("utf-8")) for known in self._plugin_passes)
 
     def _process_of(self, token: str | None) -> str | None:
         """Return the process whose token this is (the token as it was issued), or None."""
@@ -227,6 +259,7 @@ class LocalEndpoint:
     async def stop(self) -> None:
         """Stop listening and drop every token."""
         self._process_tokens.clear()
+        self._plugin_passes.clear()
         self._session_tokens.clear()
         self._by_session.clear()
         server, self._server = self._server, None
@@ -241,7 +274,7 @@ class LocalEndpoint:
             return
         headers = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope.get("headers", [])}
         path = scope.get("path")
-        if path not in (MODEL_PATH, TOOLS_PATH, DEVICE_PATH, OUTPUT_PATH):
+        if path not in (MODEL_PATH, TOOLS_PATH, DEVICE_PATH, OUTPUT_PATH, PLUGINS_PATH):
             await respond_json(send, 404, {"error": "not found"})
             return
         if scope.get("method") != "POST":
@@ -259,6 +292,9 @@ class LocalEndpoint:
             await respond_json(send, 403, {"error": "requests with an Origin are not served"})
             return
         token = _bearer(headers)
+        if path == PLUGINS_PATH:
+            await self._serve_plugins(token, receive, send)
+            return
         if path == OUTPUT_PATH:
             if self._retained_output is None:
                 await respond_json(send, 404, {"error": "not found"})
@@ -370,6 +406,51 @@ class LocalEndpoint:
             gone.cancel()
             if not work.done():
                 work.cancel()
+
+
+    async def _serve_plugins(self, offered: str | None, receive: Receive, send: Send) -> None:
+        """Answer ``neko-dsh-plugin``: when what it asked for is done, however long that takes."""
+        if self._plugin_command is None:
+            await respond_json(send, 404, {"error": "not found"})
+            return
+        if not self._has_plugin_pass(offered):
+            await respond_json(send, 401, {"error": "unknown or missing pass"})
+            return
+        body = await _read_body(receive)
+        if body is None:
+            return
+        if not self._has_plugin_pass(offered):
+            # Its dsh ended while the body came in.
+            await respond_json(send, 401, {"error": "unknown or missing pass"})
+            return
+        try:
+            asked = parse_request(body)
+        except ValueError as exc:
+            # Said to the command, which prints it: it is the task agent's to write the command otherwise.
+            await _answer_command(send, (1, f"Nothing was done: {exc}."))
+            return
+        work = asyncio.ensure_future(self._plugin_command(*asked))
+        gone = asyncio.ensure_future(_wait_disconnect(receive))
+        try:
+            await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if not work.done():
+                # The command was given up: what it asked for is stopped with it, and undone.
+                return
+            answer = work.result()
+        finally:
+            gone.cancel()
+            work.cancel()
+            await asyncio.gather(work, gone, return_exceptions=True)
+        await _answer_command(send, answer)
+
+
+async def _answer_command(send: Send, answer: tuple[int, str]) -> None:
+    """Answer ``neko-dsh-plugin`` with the exit code it is to end with and what it prints: always as a success
+    of the request, which is the only one the script prints the body of."""
+    body = render_answer(*answer)
+    headers = [(b"content-type", b"text/plain; charset=utf-8"), (b"content-length", str(len(body)).encode("ascii"))]
+    await send({"type": "http.response.start", "status": 200, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
 
 
 async def _close_listener(server: Any, task: "asyncio.Task[Any] | None") -> None:

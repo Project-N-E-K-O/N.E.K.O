@@ -109,7 +109,7 @@ ASR_SLOT_VENDORS: dict[str, AsrSlotVendor] = {
         protocol="gemini",
         # The native SDK picks its own endpoint; kept for display only.
         default_url="https://generativelanguage.googleapis.com",
-        default_model="gemini-3.1-flash-lite",
+        default_model="gemini-3.5-flash-lite",
         credential_field=_route_credential("gemini"),
         # Gemini transcribes with its general multimodal models.
         model_include=("gemini",),

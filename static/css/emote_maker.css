@@ -2980,6 +2980,8 @@ dialog.emote-confirm-card::backdrop {
   display: flex;
   flex-direction: column;
   gap: var(--nk-s-2);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .builtin-license-text + .builtin-license-text {

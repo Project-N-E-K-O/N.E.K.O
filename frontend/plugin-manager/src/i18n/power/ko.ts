@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: '냥파워',
     on: '켜짐: 그녀가 플러그인을 쓰고 사역마를 보내 대신 일을 처리할 수 있어요.',
-    off: '꺼짐: 그녀는 대화만 해요.',
+    off: '냥파워가 꺼져 있어요. 별을 누르면 모두 일어나요: 플러그인과 사역마는 멈춰 있어요',
     notReady: '아직 준비되지 않음: {reason}',
     working: '{count}마리 작업 중',
     waiting: '{count}마리 대답 기다리는 중',
@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: '예약 작업을 저장했습니다.',
     deleted: '예약 작업을 삭제했습니다.',
     triggered: '"{name}" 작업을 바로 실행했습니다.',
+    lowDisk: '"{name}"을(를) 실행하지 않았습니다: 디스크 공간이 부족합니다. 먼저 공간을 비워 주세요.',
     skipped: '"{name}" 실행을 건너뛰었습니다(스케줄러 일시정지 또는 작업 불가).',
     required: '이름, 일정, 실행 지시를 모두 입력해야 합니다.',
     cronHint: '5필드 로컬 Cron 표현식: 분 시 일 월 요일 (예: 0 9 * * 1-5).',

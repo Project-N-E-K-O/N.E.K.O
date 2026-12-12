@@ -1081,25 +1081,27 @@ def _publish_workshop_item(steamworks, title, description, content_folder, previ
                     logger.error(f"检查上传标记文件时出错: {e}")
             # Continue attempting upload even if checking fails.
         
+            # Revalidate the content folder to ensure validity under multithreading.
+            # A missing or empty folder stops the publish here; only the Steam
+            # connection diagnostics below are allowed to fail and continue.
+            if not os.path.exists(content_folder) or not os.path.isdir(content_folder):
+                raise Exception(f"内容文件夹不存在或无效: {content_folder}")
+
+            # Count folder contents to ensure files are available for upload.
+            file_count = 0
+            for root, dirs, files in os.walk(content_folder):
+                file_count += len(files)
+
+            if file_count == 0:
+                raise Exception(f"内容文件夹中没有找到可上传的文件: {content_folder}")
+
+            logger.info(f"内容文件夹验证通过，包含 {file_count} 个文件")
+
+            # Get the current application ID.
+            app_id = steamworks.app_id
+            logger.info(f"使用应用ID: {app_id} 进行创意工坊上传")
+
             try:
-                # Revalidate the content folder to ensure validity under multithreading.
-                if not os.path.exists(content_folder) or not os.path.isdir(content_folder):
-                    raise Exception(f"内容文件夹不存在或无效: {content_folder}")
-            
-                # Count folder contents to ensure files are available for upload.
-                file_count = 0
-                for root, dirs, files in os.walk(content_folder):
-                    file_count += len(files)
-            
-                if file_count == 0:
-                    raise Exception(f"内容文件夹中没有找到可上传的文件: {content_folder}")
-            
-                logger.info(f"内容文件夹验证通过，包含 {file_count} 个文件")
-            
-                # Get the current application ID.
-                app_id = steamworks.app_id
-                logger.info(f"使用应用ID: {app_id} 进行创意工坊上传")
-            
                 # Enhanced Steam connection-state validation.
                 # Basic connection-state check.
                 is_steam_running = steamworks.IsSteamRunning()

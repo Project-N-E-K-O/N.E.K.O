@@ -58,7 +58,7 @@ SCENARIO_SET = "full"
 
 TEST_TARGETS = [
     {"provider": "qwen", "model": "qwen3.5-plus"},
-    {"provider": "openai", "model": "gpt-5-chat-latest"},
+    {"provider": "openai", "model": "gpt-6-luna"},
 ]
 ```
 

@@ -26,7 +26,7 @@ https://generativelanguage.googleapis.com/v1beta/openai/
 
 | 用途                          | 推荐模型                   |
 |-------------------------------|---------------------------|
-| Agent                       | `gemini-3.8-flash`        |
+| Agent                       | `gemini-4-hydrogen`       |
 | Emotion Analysis              | `gemini-3.5-flash-lite`   |
 
 ## 控制 Thinking
@@ -118,11 +118,11 @@ if result_text.startswith("```"):
   "name": "Gemini（Google）",
   "description": "智能和性价比极高的辅助模型，国内版不支持",
   "openrouter_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-  "conversation_model": "gemini-3.1-flash-lite",
-  "memory_model": "gemini-3.1-flash-lite",
+  "conversation_model": "gemini-3.5-flash-lite",
+  "memory_model": "gemini-3.5-flash-lite",
   "recognition_model": "gemini-3.5-flash-lite",
-  "vision_model": "gemini-3.1-flash-lite",
-  "agent_model": "gemini-3.8-flash"
+  "vision_model": "gemini-3.5-flash-lite",
+  "agent_model": "gemini-4-hydrogen"
 }
 ```
 

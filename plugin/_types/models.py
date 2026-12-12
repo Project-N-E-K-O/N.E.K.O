@@ -38,6 +38,7 @@ class RunCreateResponse(BaseModel):
     status: RunStatus
     run_token: Optional[str] = None
     expires_at: Optional[int] = None
+    wake_headroom_seconds: Optional[float] = None
 
 
 # Core data structures

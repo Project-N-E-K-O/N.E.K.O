@@ -1159,6 +1159,7 @@ appearanceTest(
       await expect(page.locator('.plugin-tile')).toHaveCount(8)
       await page.locator('.plugin-tile').first().locator('[data-card-open]').click()
       await expect(page.locator('.plugin-detail .detail-paper')).toBeVisible()
+      await page.getByTestId('plugin-detail-state').click()
       await expect(page.locator('.plugin-detail .plugin-bar .el-switch')).toBeVisible()
       await expect.poll(() => auditThemePage(mode)).toEqual({
         colorViolations: [],
@@ -1250,15 +1251,9 @@ for (const locale of ['ru', 'ja'] as const) {
                 (el) => el.scrollWidth > el.clientWidth + 1
               ),
               titlebarSeamOverflow: (() => {
-                const left = document.querySelector('.titlebar-left')
-                const text = document.querySelector('.titlebar-text')
-                const sidebar = document.querySelector('.app-sidebar')
-                if (!left || !sidebar) return false
-                const rightEdge = Math.max(
-                  left.getBoundingClientRect().right,
-                  text ? text.getBoundingClientRect().right : 0
-                )
-                return rightEdge > sidebar.getBoundingClientRect().right + 1
+                const brand = document.querySelector('.window-titlebar [data-testid="power-switch"]')!
+                const sidebar = document.querySelector('.app-sidebar')!
+                return brand.getBoundingClientRect().right > sidebar.getBoundingClientRect().right + 1
               })(),
               titlebarBrandTruncated: (() => {
                 const text = document.querySelector('.titlebar-text') as HTMLElement | null
@@ -1366,7 +1361,7 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       // conform to the repo-wide ghost `.nk-winbtn` spec (30x30 circles, transparent/borderless at rest, 6px gap).
       const titlebarAudit = await page.evaluate(() => {
         const titlebar = document.querySelector('.window-titlebar') as HTMLElement | null
-        const star = document.querySelector('.window-titlebar .titlebar-star') as HTMLElement | null
+        const star = document.querySelector('.window-titlebar .star')
         const text = document.querySelector('.titlebar-text') as HTMLElement | null
         const headerActions = document.querySelector('.window-titlebar .header__actions') as HTMLElement | null
         const controls = document.querySelector('.window-titlebar .titlebar-controls') as HTMLElement | null
@@ -1398,7 +1393,7 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       })
       expect(titlebarAudit).toEqual({
         titlebarHeight: 54,
-        starSize: 20,
+        starSize: 26,
         brandFontSize: 20,
         brandText: '喵能力',
         brandTruncated: false,

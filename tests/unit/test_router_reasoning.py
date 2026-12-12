@@ -18,13 +18,15 @@ REQUESTY = 'https://router.requesty.ai/v1'
 ATLASCLOUD = 'https://api.atlascloud.ai/v1'
 MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
+NODECODE = 'https://api.nodecode.ai/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 # Provider behaviour follows the provider the slot chose (its request dialect),
 # not the address; any other endpoint here stands for a custom slot.
 _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
-    ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
+    ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
+    STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
 }
 
 
@@ -292,6 +294,7 @@ def test_anthropic_dotted_ids_untouched_off_orcarouter(endpoint):
     ('gemini-2.5-flash-lite', 'none', 'none'),
     ('gpt-5-nano', 'none', 'minimal'),
     ('gpt-5.6-luna', 'none', 'none'),
+    ('google/gemini-4-hydrogen', 'none', 'low'),
     ('gemini-3.8-flash', 'high', 'high'),
     ('gemini-3.8-flash', 'auto', 'auto'),
 ])
@@ -408,10 +411,10 @@ def test_atlascloud_deepseek_keeps_the_reasoning_object():
 
 
 @pytest.mark.unit
-def test_martllm_deepseek_sends_top_level_effort_both_ways():
+@pytest.mark.parametrize('model', ['deepseek/deepseek-v4-flash', 'deepseek/deepseek-v4.1-flash'])
+def test_martllm_deepseek_sends_top_level_effort_both_ways(model):
     """MartLLM treats any thinking / enable_thinking value as off, so DeepSeek gets reasoning_effort."""
-    model = 'deepseek/deepseek-v4-flash'
-    assert P.resolve_router_model(model, _dialect(MARTLLM)) == 'deepseek-v4-flash'
+    assert P.resolve_router_model(model, _dialect(MARTLLM)) == model.removeprefix('deepseek/')
     focus = focus_extra_body(model, _dialect(MARTLLM))
     bodies, _ = _wire_bodies(model, MARTLLM, ({}, {'extra_body': focus}))
     assert bodies[0]['reasoning_effort'] == 'none'
@@ -502,11 +505,12 @@ def test_standardcompute_routed_id_turns_thinking_off_and_focus_on():
 
 
 @pytest.mark.unit
-def test_worldrouter_claude_value_lite_sends_native_thinking_block():
+@pytest.mark.parametrize('native', ['claude-sonnet-5-5', 'claude-sonnet-4-6'])
+def test_worldrouter_claude_value_lite_sends_native_thinking_block(native):
     """WorldRouter's Claude route id maps onto native Claude: regular and Focus both send the registered body."""
-    model = 'claude-sonnet-4-6:value-lite'
-    assert P.resolve_router_model(model, _dialect(WORLDROUTER)) == 'claude-sonnet-4-6'
-    expected = P.MODELS_EXTRA_BODY_MAP['claude-sonnet-4-6']
+    model = f'{native}:value-lite'
+    assert P.resolve_router_model(model, _dialect(WORLDROUTER)) == native
+    expected = P.MODELS_EXTRA_BODY_MAP[native]
     bodies, instance_extra = _wire_bodies(model, WORLDROUTER, (
         {}, {'extra_body': focus_extra_body(model, _dialect(WORLDROUTER))},
     ))
@@ -545,3 +549,45 @@ def test_worldrouter_rules_stay_on_the_worldrouter_host(endpoint):
     assert not instance_extra
     for body in bodies:
         assert 'thinking' not in body and 'reasoning_effort' not in body and 'reasoning' not in body
+
+
+@pytest.mark.unit
+def test_nodecode_cyber_v1_turns_thinking_off_and_focus_on():
+    """Nodecode Cyber v1 uses top-level reasoning_effort=none regularly and low on Focus."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['nodecode']
+    assert profile['OPENROUTER_URL'] == NODECODE
+    models = {v for k, v in profile.items() if k.endswith('_MODEL')}
+    assert models == {'nodecode-cyber-v1'}
+    # Identity matters: _THINKING_ENABLE_FORM pairs by id(), and chat_tools_extra_body matches
+    # EXTRA_BODY_OPENAI_NATIVE by identity (Nodecode must not share it, see the next test).
+    assert P.MODELS_EXTRA_BODY_MAP['nodecode-cyber-v1'] is P.EXTRA_BODY_REASONING_EFFORT_NONE
+    assert P.get_extra_body('nodecode-cyber-v1', _dialect(NODECODE)) == {'reasoning_effort': 'none'}
+    focus = focus_extra_body('nodecode-cyber-v1', _dialect(NODECODE))
+    assert focus == {'reasoning_effort': 'low'}
+    bodies, instance_extra = _wire_bodies('nodecode-cyber-v1', NODECODE, ({}, {'extra_body': focus}))
+    assert instance_extra == {'reasoning_effort': 'none'}
+    assert bodies[0]['reasoning_effort'] == 'none'
+    assert bodies[1]['reasoning_effort'] == 'low'
+    for body in bodies:
+        assert 'thinking' not in body and 'reasoning' not in body
+
+
+@pytest.mark.unit
+def test_nodecode_focus_turn_keeps_low_effort_when_tools_are_sent():
+    """Nodecode takes tools with reasoning_effort=low (measured 2026-12-12), so Focus keeps thinking.
+
+    OpenAI's Chat Completions refuse that pair and chat_tools_extra_body pulls those models back to
+    none; the Nodecode model must stay out of that rule."""
+    tools = [{'type': 'function', 'function': {
+        'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
+    }}]
+    focus = focus_extra_body('nodecode-cyber-v1', _dialect(NODECODE))
+    bodies, _ = _wire_bodies('nodecode-cyber-v1', NODECODE, (
+        {'tools': tools}, {'extra_body': focus, 'tools': tools},
+    ))
+    assert bodies[0]['reasoning_effort'] == 'none'
+    assert bodies[1]['reasoning_effort'] == 'low'
+    assert bodies[1]['tools'] == tools
+    assert focus == {'reasoning_effort': 'low'}

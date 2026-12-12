@@ -27,8 +27,12 @@ test('keeps the initial plugin manager payload within the cold-start budget', as
   // The entry chunk is only the bootstrap: the messages, the libraries and
   // the views live in other chunks, which the route-wide budget below bounds.
   // Lowered from 760_000, a limit from when every locale shipped in the
-  // entry; measured ~35.2 KB, +8%.
-  expect(entryBody.byteLength).toBeLessThan(38_000)
+  // entry; measured ~35.2 KB (+8% -> 38_000), raised to 40_000 (~38.6 KB
+  // measured after adding the lazy /plugins/_runtime route, its consoleNav
+  // tab entry, and Vite's preload manifest entries for the lazy RuntimeScheduler
+  // and DeveloperAdvisoryList chunks; all views and 8-locale runtime-scheduler
+  // words remain lazy-loaded off the initial route).
+  expect(entryBody.byteLength).toBeLessThan(40_000)
   expect(stylesheetBody.byteLength).toBeLessThan(80_000)
 })
 
@@ -93,8 +97,9 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // a plain stand-in first), and to 998_000 with the knowledge base's redesign
   // (~994.5 KB measured, +2.4 KB over main at 992.1 KB after #4744: its three
   // tabs in the console's nav, and the list of chunks its page, its buttons in
-  // the head and its diagnostics load; all of those stay lazy-loaded), while
-  // RemoteUnlockCard, ChannelsTab,
+  // the head and its diagnostics load; all of those stay lazy-loaded;
+  // ~989.9 KB JS / ~134.6 KB CSS since NekoPower's switch is the brand's star,
+  // the card it asks from and its words lazy-loaded as well), while RemoteUnlockCard, ChannelsTab,
   // SettingChangesTab, AskBox, and the authoring dependency page stay
   // lazy-loaded.
   expect(scriptBytes).toBeLessThan(998_000)

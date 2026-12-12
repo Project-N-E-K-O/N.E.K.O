@@ -3445,6 +3445,8 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-ink);
   font: var(--nk-type-hint);
   min-height: 36px;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .ccm-readonly-box--tall {

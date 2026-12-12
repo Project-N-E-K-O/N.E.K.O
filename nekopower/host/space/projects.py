@@ -957,6 +957,10 @@ class ProjectsMixin:
 
         return await self._write(work)
 
+    async def project_named(self, *texts: str) -> Project | None:
+        """Return the project whose name occurs in ``texts``, as ``assign_project`` finds it; changes nothing."""
+        return await self._read(self._match, texts)
+
     async def assign_project(self, commission: Commission) -> Project | None:
         """Return the project a commission that names none belongs to, by what was dispatched.
 

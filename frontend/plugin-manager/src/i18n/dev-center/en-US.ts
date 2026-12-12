@@ -12,6 +12,7 @@ const messages = {
     runs: { title: 'Runs', line: 'What happened each time a plugin was called' },
     logs: { title: 'Server logs', line: 'The plugin service’s log, line by line' },
     overview: { title: 'Overview', line: 'How the plugin service is doing, and what the plugins take' },
+    runtimeScheduler: { title: 'Runtime & tenants', line: 'Shared pools, standby plugins, and developer diagnostics' },
     models: { title: 'Model slots', line: 'The model connections plugins and familiars can use' },
     mcp: { title: 'MCP services', line: 'Connect outside tool services' },
     runtime: { title: 'Second runtime', line: 'An optional second runtime, and the plugins it brings' },

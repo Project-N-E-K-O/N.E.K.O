@@ -348,6 +348,8 @@ time.muted {
   color: var(--nk-ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .entry--tool_result .text {

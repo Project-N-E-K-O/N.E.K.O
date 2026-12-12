@@ -108,6 +108,10 @@ class PluginLifecycleError(PluginError):
         super().__init__(f"Plugin '{plugin_id}' lifecycle event '{event_type}' failed: {reason}")
 
 
+class HostFreezingError(RuntimeError):
+    """Raised when a trigger arrives after idle-freeze admission has closed."""
+
+
 class PluginTimerError(PluginError):
     """Plugin scheduled-task error."""
     

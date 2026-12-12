@@ -61,7 +61,7 @@ description: Live2D / VRM / MMD 形象渲染这一层的不变式和踩过的坑
 细节见 `references/model-assets.md`。
 
 - ⚠️ 给动作文件「瘦身」只允许两件事：`scripts/smooth_yui_mouth.py`（嘴部两条曲线平滑）和 `scripts/slim_live2d_motions.py`（只改序列化）。**不删任何动作曲线**，物理会覆盖的输出参数也不删。
-- 删除或搬动 `static/` 下已经发布过的内置素材时，在 `utils/static_asset_aliases.py` 的 `LEGACY_STATIC_ASSET_ALIASES` 登记旧路径，不要留副本：用户保存的配置里可能存着旧的绝对路径。
+- 删除或搬动 `static/` 下已经发布过的内置素材时，在 `utils/static_assets.py` 的 `LEGACY_STATIC_ASSET_ALIASES` 登记旧路径，不要留副本：用户保存的配置里可能存着旧的绝对路径。
 
 ## 验证时的坑
 

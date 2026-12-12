@@ -225,6 +225,8 @@ defineExpose({ formatSize })
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);
   letter-spacing: 0;
+  -webkit-user-select: text;
+  user-select: text;
 }
 .dependency-table :deep(td.dependency-col--num .cell) {
   font-family: var(--nk-font-num);

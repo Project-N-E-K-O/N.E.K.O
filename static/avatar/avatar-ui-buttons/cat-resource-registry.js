@@ -189,6 +189,9 @@
             'drag.rapid': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-5.webp'],
             'movement.cat1.walking': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-1.gif'],
             'movement.cat1.stretch': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
+            // Default hiss look until a dedicated hiss animation exists: swap
+            // only this slot (plus its duration/bounds entries) to change it.
+            'action.cat1.hiss': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
             'movement.cat1.interactive': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-3.gif'],
             'action.cat1.eat': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-eat.webp'],
             'action.cat1.happy': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-happy.webp'],
@@ -237,6 +240,9 @@
             'drag.rapid': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-5.webp'],
             'movement.cat1.walking': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-1.gif'],
             'movement.cat1.stretch': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
+            // Default hiss look until a dedicated hiss animation exists: swap
+            // only this slot (plus its duration/bounds entries) to change it.
+            'action.cat1.hiss': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
             'movement.cat1.interactive': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-3.gif'],
             'action.cat1.eat': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-eat.webp'],
             'action.cat1.happy': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-happy.webp'],
@@ -323,6 +329,7 @@
         cat2_idle_random: { appearance: ['action.cat2.back1_1', 'action.cat2.turn_1'], voice: [] },
         cat3_idle_random: { appearance: ['action.cat3.turn_2', 'action.cat3.back1_1', 'action.cat3.back1_2'], voice: [] },
         cat1_inactive_sad: { appearance: ['action.cat1.sad'], voice: [] },
+        cat1_harass_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
         cat2_nap_feedback: { appearance: ['idle.cat2'], voice: ['cat2.sleep'] },
         cat3_sleep_feedback: { appearance: ['idle.cat3'], voice: ['cat3.sleep'] },
         cat1_happy: { appearance: ['action.cat1.happy'], voice: [] },
@@ -347,6 +354,7 @@
         cat1_wave: { appearance: ['action.cat1.wave'], voice: [] },
         cat1_sad: { appearance: ['action.cat1.sad'], voice: [] },
         cat1_sad_2: { appearance: ['action.cat1.sad_2'], voice: [] },
+        cat1_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
         cat1_scared: { appearance: ['action.cat1.scared'], voice: [] },
         cat1_stroke: { appearance: ['action.cat1.stroke'], voice: [] },
         cat1_wagging: { appearance: ['action.cat1.wagging'], voice: [] },

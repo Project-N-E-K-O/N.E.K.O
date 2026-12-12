@@ -6,6 +6,7 @@ const messages: SettingsMessages = {
   listSeparator: ', ',
   nav: { common: '기본 설정', advanced: '고급 설정' },
   cards: {
+    power: '전체 스위치',
     builtin: '내장 기능',
     permissions: '권한',
     usage: '사용량',
@@ -18,6 +19,11 @@ const messages: SettingsMessages = {
     tools: '외부 도구',
     projects: '코드 프로젝트',
     mirrors: '미러 소스',
+  },
+  power: {
+    title: '냥파워',
+    name: '냥파워 전체 스위치',
+    hint: '끄면 플러그인과 사역마가 멈추고 하던 일은 중단돼요. 대화는 평소처럼 할 수 있어요. 왼쪽 위의 별과 같은 스위치예요.',
   },
   builtin: {
     keyboard: '사역마가 마우스와 키보드를 쓰게 하기',

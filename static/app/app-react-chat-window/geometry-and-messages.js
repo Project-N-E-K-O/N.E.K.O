@@ -791,7 +791,10 @@
         document.documentElement.style.setProperty('--compact-surface-top', Math.round(target.top) + 'px');
         document.documentElement.style.setProperty('--compact-surface-width', Math.round(target.width) + 'px');
         document.documentElement.style.setProperty('--compact-surface-height', Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT) + 'px');
-        if (layoutOverride && layoutOverride.surface) {
+        // 桌面聊天窗里 --desktop-compact-surface-* 这一组也跟着更新，条件和 seedCompactSurfaceAnchorForRender 一样。
+        // 那边在没有壳给的布局时也会写这一组（开头那一次）；这里要是只在有壳的布局时才写，聊天条之后长高、
+        // 变矮，这一组就停在开头的值上，样式里它又排在 --compact-surface-* 前面，按它摆的东西（历史把手等）就留在原处
+        if (I.isElectronChatWindow() || (layoutOverride && layoutOverride.surface)) {
             shell.style.setProperty('--desktop-compact-surface-left', Math.round(target.left) + 'px');
             shell.style.setProperty('--desktop-compact-surface-top', Math.round(target.top) + 'px');
             shell.style.setProperty('--desktop-compact-surface-width', Math.round(target.width) + 'px');

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 import threading
 from types import SimpleNamespace
@@ -580,7 +581,11 @@ async def test_public_guards_and_status_shape(tmp_path: Path) -> None:
     }
     enrollment = await service.start_enrollment()
     duplicate = await service.start_enrollment()
-    assert duplicate == enrollment
+    # A second start returns the same session. remaining_seconds is a live
+    # countdown read from the loop clock: it only repeats exactly where that
+    # clock is coarse (about 15.6 ms on Windows), so compare it on its own.
+    assert replace(duplicate, remaining_seconds=enrollment.remaining_seconds) == enrollment
+    assert 0.0 <= enrollment.remaining_seconds - duplicate.remaining_seconds < 1.0
     assert duplicate.as_dict()["enrollment_id"] == enrollment.enrollment_id
     assert not await service.cancel_enrollment("different-enrollment")
     assert await service.cancel_enrollment(enrollment.enrollment_id)

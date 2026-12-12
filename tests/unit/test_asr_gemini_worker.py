@@ -139,7 +139,7 @@ async def test_commit_sends_wav_structured_request_and_one_final() -> None:
     assert len(client.models.calls) == 1
 
     call = client.models.calls[0]
-    assert call["model"] == "gemini-3.1-flash-lite"
+    assert call["model"] == "gemini-3.5-flash-lite"
     assert "tools" not in call["config"]
     assert "system_instruction" not in call["config"]
     assert call["config"]["response_mime_type"] == "application/json"

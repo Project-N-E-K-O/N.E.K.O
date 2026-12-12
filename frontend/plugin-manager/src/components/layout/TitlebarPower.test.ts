@@ -1,23 +1,26 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, markRaw, nextTick } from 'vue'
+import ElementPlus from 'element-plus'
 import { createI18n } from 'vue-i18n'
 import power from '@/i18n/power/en-US'
 import en from '@/i18n/locales/en-US'
 import TitlebarPower from './TitlebarPower.vue'
-import { onPowerFlipped, powerEnabled } from '@/composables/usePowerState'
+import { flipPower, onPowerFlipped, powerEnabled, powerWarning } from '@/composables/usePowerState'
+import { POWER_CARD_MESSAGES } from './powerCardWords'
 
 /**
- * NekoPower's switch, in the window's titlebar (it was in the first page's bar before): it shows
- * where the service stands, reads it again by itself, and tells the pages that asked once it was
- * flipped.
+ * NekoPower's switch, in the window's titlebar: the star of the brand. It shows where the service
+ * stands, reads it again by itself, tells the pages that asked once it was flipped, and asks before
+ * it switches off.
  */
 
 const api = vi.hoisted(() => ({
-  getSwitches: vi.fn(), setPower: vi.fn(),
+  getSwitches: vi.fn(), setPower: vi.fn(), getBoard: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
+vi.mock('@/components/power/colony/FamiliarAvatar.vue', () => ({ default: { render: () => null } }))
 
 let cleanup: (() => void) | undefined
 const NativeMutationObserver = globalThis.MutationObserver
@@ -28,9 +31,10 @@ async function mount() {
   const container = document.createElement('div')
   document.body.append(container)
   // A page that reads its data anew after a flip, as the first page does.
-  const page = defineComponent({ setup() { onPowerFlipped(flipped); return () => h(TitlebarPower) } })
+  const page = defineComponent({ setup() { onPowerFlipped(flipped); return () => h(TitlebarPower, null, () => en.app.brand) } })
   const app = createApp(page)
   app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { ...en, power } } }))
+  app.use(ElementPlus)
   app.mount(container)
   cleanup = () => { app.unmount(); container.remove() }
   await flush()
@@ -45,30 +49,180 @@ beforeEach(() => {
   vi.stubGlobal('MutationObserver', class extends NativeMutationObserver {
     constructor(callback: MutationCallback) { super(callback); markRaw(this) }
   })
-  vi.clearAllMocks()
+  vi.resetAllMocks()
+  api.getBoard.mockResolvedValue({ projects: [], loose: [], channels: [] })
   powerEnabled.value = null
 })
-afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+const star = () => byTest('power-switch') as HTMLButtonElement
+const words = POWER_CARD_MESSAGES['en-US']
+/** The card is loaded when it is first asked for. */
+const card = () => vi.waitFor(() => { expect(byTest('power-card')).not.toBeNull(); return byTest('power-card')! })
+const noCard = () => vi.waitFor(() => expect(byTest('power-card')).toBeNull())
 
 describe('the switch for all of it, in the titlebar', () => {
-  it('shows where the service stands after a switch, and tells the pages', async () => {
+  it('is switched on at a press, shows where the service stands after it, and tells the pages', async () => {
     api.getSwitches.mockResolvedValueOnce(switches(false))
     api.setPower.mockResolvedValue({ success: true })
     api.getSwitches.mockResolvedValueOnce(switches(true))
     await mount()
-    expect(byTest('power-state')?.textContent).toBe(en.console.powerOff)
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
-    expect(byTest('power-switch')?.getAttribute('aria-label')).toBe(power.home.power)
-    // The whole sentence on hover: the titlebar has room for a word.
-    expect(byTest('power-switch')?.getAttribute('title')).toBe(power.home.off)
+    expect(star().getAttribute('aria-checked')).toBe('false')
+    // The brand is in it, and it has the brand's name.
+    expect(star().textContent).toBe(en.app.brand)
+    expect(star().getAttribute('aria-label')).toBe(power.home.power)
+    // What off comes to: beside it, and on hover where there is no room for that.
+    expect(byTest('power-off')?.textContent).toBe(power.home.off)
+    expect(star().getAttribute('title')).toBe(power.home.off)
+    expect(star().getAttribute('aria-describedby')).toBe(byTest('power-off')?.id)
     expect(powerEnabled.value).toBe(false)
-    byTest('power-switch')!.click()
+    star().click()
     await flush()
+    expect(byTest('power-card')).toBeNull()
     expect(api.setPower).toHaveBeenCalledWith(true)
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('true')
-    expect(byTest('power-state')?.textContent).toBe(en.console.powerOn)
+    expect(star().getAttribute('aria-checked')).toBe('true')
+    expect(star().classList.contains('is-lit-now')).toBe(true)
+    expect(star().getAttribute('title')).toBe(power.home.on)
     expect(powerEnabled.value).toBe(true)
     expect(flipped).toHaveBeenCalledWith(true)
+    // On and well, it says nothing.
+    await vi.waitFor(() => expect(document.querySelector('.titlebar-power__note')).toBeNull())
+    expect(star().hasAttribute('aria-describedby')).toBe(false)
+  })
+
+  it('asks before it switches off, and switches off from the card', async () => {
+    api.getSwitches.mockResolvedValueOnce(switches(true))
+    await mount()
+    star().click()
+    const asked = await card()
+    expect(asked.textContent).toContain(words.ask)
+    expect(asked.textContent).toContain(words.then)
+    expect(document.activeElement).toBe(asked)
+    expect(api.setPower).not.toHaveBeenCalled()
+    api.setPower.mockResolvedValue({ success: true })
+    api.getSwitches.mockResolvedValueOnce(switches(false))
+    byTest('power-card-sleep')!.click()
+    await flush()
+    expect(api.setPower).toHaveBeenCalledExactlyOnceWith(false)
+    expect(star().getAttribute('aria-checked')).toBe('false')
+    await noCard()
+    expect(document.activeElement).toBe(star())
+    expect(flipped).toHaveBeenCalledWith(false)
+  })
+
+  it('leaves it on when the card is gone away from: Escape, a press elsewhere, the star again', async () => {
+    api.getSwitches.mockResolvedValue(switches(true))
+    await mount()
+    star().click()
+    ;(await card()).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await noCard()
+    expect(document.activeElement).toBe(star())
+    star().click()
+    await card()
+    // Inside it: it stays.
+    byTest('power-card')!.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(byTest('power-card')).not.toBeNull()
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await noCard()
+    star().click()
+    await card()
+    star().click()
+    await noCard()
+    expect(api.setPower).not.toHaveBeenCalled()
+  })
+
+  it('says on the card that it did not take, and can be tried again there', async () => {
+    api.getSwitches.mockResolvedValue(switches(true))
+    api.setPower.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'switch_failed', response: { status: 502 } }))
+    await mount()
+    star().click()
+    await card()
+    byTest('power-card-sleep')!.click()
+    // Pressed again before the service answered: sent once.
+    byTest('power-card-sleep')!.click()
+    await flush()
+    expect(api.setPower).toHaveBeenCalledTimes(1)
+    expect(byTest('power-card-warning')?.textContent).toBe(power.errors.switch_failed)
+    expect(byTest('power-error')?.textContent).toBe(power.errors.switch_failed)
+    api.setPower.mockResolvedValue({ success: true })
+    api.getSwitches.mockResolvedValue(switches(false))
+    byTest('power-card-sleep')!.click()
+    await noCard()
+    expect(star().getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('has nothing to ask once it was switched off elsewhere', async () => {
+    api.getSwitches.mockResolvedValueOnce(switches(true))
+    await mount()
+    star().click()
+    await card()
+    api.getSwitches.mockResolvedValue(switches(false))
+    // Another page's way to it.
+    void flipPower.value!(false)
+    await flush()
+    await noCard()
+  })
+
+  it('leaves the keyboard where it was taken to while it was switching off', async () => {
+    api.getSwitches.mockResolvedValueOnce(switches(true))
+    const container = await mount()
+    const field = container.appendChild(document.createElement('input'))
+    star().click()
+    await card()
+    let done: (value: unknown) => void = () => {}
+    api.setPower.mockReturnValueOnce(new Promise((resolve) => { done = resolve }))
+    api.getSwitches.mockResolvedValueOnce(switches(false))
+    byTest('power-card-sleep')!.click()
+    field.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    field.focus()
+    done({ success: true })
+    await flush()
+    await noCard()
+    expect(star().getAttribute('aria-checked')).toBe('false')
+    expect(document.activeElement).toBe(field)
+  })
+
+  it('says on the card who is at what', async () => {
+    api.getSwitches.mockResolvedValue(switches(true))
+    api.getBoard.mockResolvedValue({
+      projects: [{ members: [{ state: 'working' }, { state: 'compacting' }, { state: 'waiting_user', name: '', preset: 'worker' }] }],
+      loose: [{ state: 'asleep' }], channels: [{ card: { state: 'idle' } }, { card: null }],
+    })
+    await mount()
+    star().click()
+    await card()
+    await vi.waitFor(() => expect(byTest('power-card-now')).not.toBeNull())
+    const said = byTest('power-card-now')!.textContent!
+    expect(said).toContain(power.home.presets.worker)
+    for (const [part, count] of [['busy', '2'], ['idle', '1'], ['sleeping', '1']] as const) expect(said).toContain(power.colony.status[part].replace('{count}', count))
+  })
+
+  it('says nothing on the card of who is at what while that cannot be read', async () => {
+    api.getSwitches.mockResolvedValue(switches(true))
+    api.getBoard.mockRejectedValue(new Error('offline'))
+    await mount()
+    star().click()
+    await card()
+    await flush()
+    expect(byTest('power-card-now')).toBeNull()
+    expect((byTest('power-card-sleep') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('can be flipped by a page with another way to it, which is told why it did not take', async () => {
+    api.getSwitches.mockResolvedValue(switches(false))
+    await mount()
+    api.setPower.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'switch_failed', response: { status: 502 } }))
+    expect(await flipPower.value!(true)).toBe(power.errors.switch_failed)
+    expect(powerWarning.value).toBe(power.errors.switch_failed)
+    api.setPower.mockResolvedValue({ success: true })
+    api.getSwitches.mockResolvedValue(switches(true))
+    expect(await flipPower.value!(true)).toBe('')
+    expect(powerWarning.value).toBe('')
+    expect(powerEnabled.value).toBe(true)
+    cleanup?.()
+    cleanup = undefined
+    expect(flipPower.value).toBeNull()
   })
 
   it('shows a switch that was changed elsewhere, without being asked', async () => {
@@ -117,13 +271,20 @@ describe('the switch for all of it, in the titlebar', () => {
     api.getSwitches.mockResolvedValue(switches(false))
     api.setPower.mockRejectedValue(Object.assign(new Error('x'), { code: 'switch_failed', response: { status: 502 } }))
     await mount()
-    byTest('power-switch')!.click()
+    star().focus()
+    star().click()
+    // Pressed again before the service answered: sent once. (Not disabled for it: the browser would take the keyboard's place from it.)
+    expect(star().disabled).toBe(false)
+    star().click()
     await flush()
+    expect(api.setPower).toHaveBeenCalledTimes(1)
     expect(byTest('power-error')?.textContent).toBe(power.errors.switch_failed)
-    expect(byTest('power-switch')?.getAttribute('aria-checked')).toBe('false')
-    // Said where the words do not fit as well: on hover and to a screen reader.
-    expect(byTest('power-switch')?.getAttribute('title')).toBe(power.errors.switch_failed)
-    expect(byTest('power-switch')?.getAttribute('aria-describedby')).toBe('titlebar-power-words')
+    expect(star().getAttribute('aria-checked')).toBe('false')
+    expect(star().classList.contains('is-lit-now')).toBe(false)
+    expect(document.activeElement).toBe(star())
+    // Said where there is no room for it as well: on hover and to a screen reader.
+    expect(star().getAttribute('title')).toBe(power.errors.switch_failed)
+    expect(star().getAttribute('aria-describedby')).toBe(byTest('power-error')?.id)
     // Still said after the switch was read again in the background.
     await vi.advanceTimersByTimeAsync(5000)
     await flush()
@@ -135,14 +296,29 @@ describe('the switch for all of it, in the titlebar', () => {
     api.getSwitches.mockResolvedValue(switches(true, { ready: false, reasons: ['AGENT_ENDPOINT_NOT_CONFIGURED'] }))
     await mount()
     expect(byTest('power-reason')?.textContent).toContain('AGENT_ENDPOINT_NOT_CONFIGURED')
-    expect(document.querySelector('.titlebar-power--warn')).not.toBeNull()
+    expect(document.querySelector('.titlebar-power')?.className).toBe('titlebar-power is-on is-warn')
+    expect(powerWarning.value).toContain('AGENT_ENDPOINT_NOT_CONFIGURED')
   })
 
   it('says the service did not answer, and cannot be switched until it does', async () => {
     api.getSwitches.mockResolvedValue({})
     await mount()
     expect(byTest('power-error')?.textContent).toBe(power.errors.agent_unreachable)
-    expect((byTest('power-switch') as HTMLButtonElement).disabled).toBe(true)
+    expect(star().disabled).toBe(true)
+    expect(document.querySelector('.titlebar-power')?.className).toBe('titlebar-power is-unread is-warn')
     expect(powerEnabled.value).toBeNull()
+  })
+
+  it('shows where it stood when it cannot be read again, and lets it be pressed', async () => {
+    vi.useFakeTimers()
+    api.getSwitches.mockResolvedValueOnce(switches(false))
+    api.getSwitches.mockRejectedValue(Object.assign(new Error('x'), { response: { status: 502 } }))
+    await mount()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(byTest('power-error')?.textContent).toBe(power.errors.agent_unreachable)
+    expect(document.querySelector('.titlebar-power')?.className).toBe('titlebar-power is-off is-warn')
+    expect(star().getAttribute('aria-checked')).toBe('false')
+    expect(star().disabled).toBe(false)
   })
 })

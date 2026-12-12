@@ -656,54 +656,70 @@ RECEIPT_TEXTS = {
 }
 
 NO_CAPABILITY_REASONS = {
-    'zh': {"disabled": "喵能力没有开", "not_installed": "没有装能办这件事的能力", "not_enabled": "相关的能力装了但没有开",
+    'zh': {"low_disk": "磁盘 {disk} 只剩 {free}，不到接新任务要留的 {needed}；要先腾出空间（喵能力控制台「设置」里的「存储」可以清理），或者换大一点的盘",
+           "low_disk_project": "磁盘 {disk} 只剩 {free}，不到接新任务要留的 {needed}，放在这个盘上的项目先不接新任务；要先在这个盘上腾出空间，或者换大一点的盘",
+           "disabled": "喵能力没有开", "not_installed": "没有装能办这件事的能力", "not_enabled": "相关的能力装了但没有开",
            "denied": "权限设置里禁止了", "no_match": "没有找到能办这件事的能力",
            "stopped": "刚才已经全部叫停了", "pr_under_review": "这项任务的 PR 仍在等待评审，暂时无法接收补充指令",
            "pr_delivery_new_task_only": "单次 PR 交付需要在派发新任务时指定。",
            "pr_delivery_needs_task_agent": "以 PR 交付需要可用的使魔。",
            "pr_delivery_unconfirmed": "这项任务的 PR 交付要求尚未确认。请单独重述任务，并在最后加「开个 PR」。"},
-    'zh-TW': {"disabled": "喵能力沒有開", "not_installed": "沒有裝能辦這件事的能力", "not_enabled": "相關的能力裝了但沒有開",
+    'zh-TW': {"low_disk": "磁碟 {disk} 只剩 {free}，不到接新任務要留的 {needed}；要先騰出空間（喵能力控制台「設定」裡的「儲存」可以清理），或者換大一點的碟",
+              "low_disk_project": "磁碟 {disk} 只剩 {free}，不到接新任務要留的 {needed}，放在這個碟上的專案先不接新任務；要先在這個碟上騰出空間，或者換大一點的碟",
+              "disabled": "喵能力沒有開", "not_installed": "沒有裝能辦這件事的能力", "not_enabled": "相關的能力裝了但沒有開",
               "denied": "權限設定裡禁止了", "no_match": "沒有找到能辦這件事的能力",
               "stopped": "剛才已經全部叫停了", "pr_under_review": "這項任務的 PR 仍在等待審查，暫時無法接收補充指令",
               "pr_delivery_new_task_only": "單次 PR 交付需要在派發新任務時指定。",
               "pr_delivery_needs_task_agent": "以 PR 交付需要可用的使魔。",
               "pr_delivery_unconfirmed": "這項任務的 PR 交付要求尚未確認。請單獨重述任務，並在最後加「開個 PR」。"},
-    'en': {"disabled": "NekoPower is switched off", "not_installed": "nothing that can do this is installed",
+    'en': {"low_disk": "only {free} is left on the disk {disk}, and a new task needs {needed}; space has to be freed first (Storage, in the Settings of the NekoPower console, can clean up) or the disk made larger",
+           "low_disk_project": "only {free} is left on the disk {disk}, and a new task in a project on that disk needs {needed}; space has to be freed on that disk first or the disk made larger",
+           "disabled": "NekoPower is switched off", "not_installed": "nothing that can do this is installed",
            "not_enabled": "the capability is installed but switched off", "denied": "the permission settings forbid it",
            "no_match": "no capability that can do this was found", "stopped": "everything was stopped just now",
            "pr_under_review": "this task's pull request is awaiting review, so it cannot take follow-up instructions yet",
            "pr_delivery_new_task_only": "Choose PR delivery when dispatching a new task.",
            "pr_delivery_needs_task_agent": "PR delivery needs an available familiar.",
            "pr_delivery_unconfirmed": "PR delivery could not be confirmed for this task. Restate it separately and end with “open a PR”."},
-    'ja': {"disabled": "にゃんパワーがオフになっています", "not_installed": "これができる能力が入っていません",
+    'ja': {"low_disk": "ディスク {disk} の空きが {free} しかなく、新しい用件に必要な {needed} に足りません。先に空きを作る（にゃんパワーのコンソールの「設定」にある「ストレージ」で片付けられます）か、容量を増やす必要があります",
+           "low_disk_project": "ディスク {disk} の空きが {free} しかなく、このディスクにあるプロジェクトの新しい用件に必要な {needed} に足りません。先にこのディスクの空きを作るか、容量を増やす必要があります",
+           "disabled": "にゃんパワーがオフになっています", "not_installed": "これができる能力が入っていません",
            "not_enabled": "能力は入っていますがオフになっています", "denied": "権限設定で禁止されています",
            "no_match": "これができる能力が見つかりませんでした", "stopped": "たった今、すべて中止されました",
            "pr_under_review": "この用件のプルリクエストはレビュー待ちのため、まだ追加の指示を受け取れません",
            "pr_delivery_new_task_only": "単発の PR 納品は、新しいタスクを依頼するときに指定してください。",
            "pr_delivery_needs_task_agent": "PR で納品するには利用可能な使い魔が必要です。",
            "pr_delivery_unconfirmed": "このタスクの PR 納品を確認できませんでした。タスクだけを改めて依頼し、最後に「PR を作成してください」と伝えてください。"},
-    'ko': {"disabled": "냥파워가 꺼져 있습니다", "not_installed": "이 일을 할 수 있는 능력이 설치되어 있지 않습니다",
+    'ko': {"low_disk": "디스크 {disk}에 {free}만 남아 새 일에 필요한 {needed}에 못 미칩니다. 먼저 공간을 비우거나(냥파워 콘솔 「설정」의 「저장 공간」에서 정리할 수 있습니다) 용량을 늘려야 합니다",
+           "low_disk_project": "디스크 {disk}에 {free}만 남아 이 디스크에 있는 프로젝트의 새 일에 필요한 {needed}에 못 미칩니다. 먼저 이 디스크의 공간을 비우거나 용량을 늘려야 합니다",
+           "disabled": "냥파워가 꺼져 있습니다", "not_installed": "이 일을 할 수 있는 능력이 설치되어 있지 않습니다",
            "not_enabled": "능력이 설치되어 있지만 꺼져 있습니다", "denied": "권한 설정에서 금지되어 있습니다",
            "no_match": "이 일을 할 수 있는 능력을 찾지 못했습니다", "stopped": "방금 모두 중지되었습니다",
            "pr_under_review": "이 작업의 풀 리퀘스트가 리뷰 대기 중이라 아직 추가 지시를 받을 수 없습니다",
            "pr_delivery_new_task_only": "한 작업의 PR 전달은 새 작업을 맡길 때 지정하세요.",
            "pr_delivery_needs_task_agent": "PR로 전달하려면 사용 가능한 사역마가 필요합니다.",
            "pr_delivery_unconfirmed": "이 작업의 PR 전달을 확인하지 못했습니다. 작업을 따로 요청하고 끝에 “PR을 열어 주세요”를 붙이세요."},
-    'ru': {"disabled": "NekoPower выключен", "not_installed": "не установлено ничего, что может это сделать",
+    'ru': {"low_disk": "на диске {disk} осталось только {free}, а для новой задачи нужно {needed}; сначала нужно освободить место (очистить можно в «Настройках» консоли NekoPower, раздел «Хранилище») или увеличить диск",
+           "low_disk_project": "на диске {disk} осталось только {free}, а для новой задачи в проекте на этом диске нужно {needed}; сначала нужно освободить место на этом диске или увеличить его",
+           "disabled": "NekoPower выключен", "not_installed": "не установлено ничего, что может это сделать",
            "not_enabled": "возможность установлена, но выключена", "denied": "это запрещено настройками разрешений",
            "no_match": "не найдено возможности, которая может это сделать", "stopped": "только что всё было остановлено",
            "pr_under_review": "пул-реквест этой задачи ожидает проверки, поэтому пока нельзя добавить указания",
            "pr_delivery_new_task_only": "Выбирайте передачу через пул-реквест при создании новой задачи.",
            "pr_delivery_needs_task_agent": "Для передачи через пул-реквест нужен доступный фамильяр.",
            "pr_delivery_unconfirmed": "Не удалось подтвердить сдачу этой задачи через пул-реквест. Повторите её отдельно и закончите словами «открой пул-реквест»."},
-    'es': {"disabled": "NekoPower está apagado", "not_installed": "no hay instalado nada que pueda hacerlo",
+    'es': {"low_disk": "en el disco {disk} solo quedan {free} y una tarea nueva necesita {needed}; antes hay que liberar espacio (se puede limpiar en «Almacenamiento», en los Ajustes de la consola de NekoPower) o ampliar el disco",
+           "low_disk_project": "en el disco {disk} solo quedan {free} y una tarea nueva en un proyecto de ese disco necesita {needed}; antes hay que liberar espacio en ese disco o ampliarlo",
+           "disabled": "NekoPower está apagado", "not_installed": "no hay instalado nada que pueda hacerlo",
            "not_enabled": "la capacidad está instalada pero apagada", "denied": "los permisos lo prohíben",
            "no_match": "no se encontró ninguna capacidad que pueda hacerlo", "stopped": "se acaba de parar todo",
            "pr_under_review": "el PR de esta tarea está pendiente de revisión y aún no admite instrucciones adicionales",
            "pr_delivery_new_task_only": "Elige la entrega mediante PR al encargar una tarea nueva.",
            "pr_delivery_needs_task_agent": "Para entregar mediante PR se necesita un familiar disponible.",
            "pr_delivery_unconfirmed": "No se pudo confirmar la entrega por PR. Pide esa tarea por separado y termina con «abre un PR»."},
-    'pt': {"disabled": "o NekoPower está desligado", "not_installed": "não há nada instalado que consiga fazer isso",
+    'pt': {"low_disk": "no disco {disk} restam só {free}, e uma tarefa nova precisa de {needed}; antes é preciso liberar espaço (dá para limpar em «Armazenamento», nas Configurações do console do NekoPower) ou aumentar o disco",
+           "low_disk_project": "no disco {disk} restam só {free}, e uma tarefa nova em um projeto desse disco precisa de {needed}; antes é preciso liberar espaço nesse disco ou aumentá-lo",
+           "disabled": "o NekoPower está desligado", "not_installed": "não há nada instalado que consiga fazer isso",
            "not_enabled": "a capacidade está instalada, mas desligada", "denied": "as permissões proíbem",
            "no_match": "nenhuma capacidade que consiga fazer isso foi encontrada", "stopped": "tudo acabou de ser parado",
            "pr_under_review": "o PR desta tarefa está aguardando revisão, por isso ainda não pode receber novas instruções",
@@ -713,49 +729,49 @@ NO_CAPABILITY_REASONS = {
 }
 
 QUERY_TEXTS = {
-    'zh': {"active": "在办的事：", "recent": "最近办完的：", "empty": "没有任务记录。", "empty_asked": "没有任务记录。查询只看已经交办的任务；要查资料、查状态或办事，请用派发。",
+    'zh': {"active": "在办的事：", "recent": "最近办完的：", "empty": "没有任务记录。", "empty_asked": "没有任务记录。任务记录只包含已交办的任务；查资料、看状态或办事若有对应工具请直接调用，没有再派发。",
            "can_plugin": "能办：有对得上的插件（{names}）。", "can_task_agent": "能办：可以交给使魔去做。",
            "cannot": "办不了：{reason}", "asked": "在等用户回答：{question}", "result": "结果：{summary}",
            "unsure": "没找到现成的能力，真要办可以派发试试。", "more": "还有 {count} 件没列出。", "used": "已用 {tokens} token",
            "id_not_found": "没有找到编号为「{id}」的任务。", "id_ambiguous": "编号前缀「{id}」匹配到多条任务，请指定更长的前缀：", "detail_request": "内容：{text}",
            "doing": "正在做：{doing}", "milestone": "使魔最近汇报的进展：{summary}"},
-    'zh-TW': {"active": "在辦的事：", "recent": "最近辦完的：", "empty": "沒有任務記錄。", "empty_asked": "沒有任務記錄。查詢只看已經交辦的任務；要查資料、查狀態或辦事，請用派發。",
+    'zh-TW': {"active": "在辦的事：", "recent": "最近辦完的：", "empty": "沒有任務記錄。", "empty_asked": "沒有任務記錄。任務記錄只包含已交辦的任務；查資料、看狀態或辦事若有對應工具請直接呼叫，沒有再派發。",
               "can_plugin": "能辦：有對得上的外掛（{names}）。", "can_task_agent": "能辦：可以交給使魔去做。",
               "cannot": "辦不了：{reason}", "asked": "在等使用者回答：{question}", "result": "結果：{summary}",
               "unsure": "沒找到現成的能力，真要辦可以派發試試。", "more": "還有 {count} 件沒列出。", "used": "已用 {tokens} token",
               "id_not_found": "沒有找到編號為「{id}」的任務。", "id_ambiguous": "編號前綴「{id}」比對到多筆任務，請指定更長的前綴：", "detail_request": "內容：{text}",
               "doing": "正在做：{doing}", "milestone": "使魔最近回報的進展：{summary}"},
-    'en': {"active": "Under way:", "recent": "Recently finished:", "empty": "There is no task on record.", "empty_asked": "There is no task on record. A query only looks at tasks already handed over; to look something up, check a status or get something done, dispatch it.",
+    'en': {"active": "Under way:", "recent": "Recently finished:", "empty": "There is no task on record.", "empty_asked": "There is no task on record. Task records only cover assigned tasks; for lookups, status checks, or actions, use a matching tool directly if available, and dispatch otherwise.",
            "can_plugin": "Can be done: matching plugins exist ({names}).", "can_task_agent": "Can be done: a familiar can take it.",
            "cannot": "Cannot be done: {reason}", "asked": "waiting for the user to answer: {question}", "result": "result: {summary}",
            "unsure": "No ready capability was found; to really get it done, dispatch it and see.", "more": "{count} more not listed.", "used": "{tokens} tokens used",
            "id_not_found": "No task found matching ID \"{id}\".", "id_ambiguous": "ID prefix \"{id}\" matches multiple tasks; specify a longer prefix:", "detail_request": "Request: {text}",
            "doing": "doing now: {doing}", "milestone": "latest progress its familiar reported: {summary}"},
-    'ja': {"active": "進めている用件：", "recent": "最近終わった用件：", "empty": "用件の記録はありません。", "empty_asked": "用件の記録はありません。照会が見るのは、すでに任せた用件だけです。調べもの、状態の確認、用件の実行は、タスクとして任せてください。",
+    'ja': {"active": "進めている用件：", "recent": "最近終わった用件：", "empty": "用件の記録はありません。", "empty_asked": "用件の記録はありません。記録に残るのはすでに任せた用件だけです。調べものや状態確認、作業は合うツールがあれば直接使い、なければ任せてください。",
            "can_plugin": "対応できます：合うプラグインがあります（{names}）。", "can_task_agent": "対応できます：使い魔に任せられます。",
            "cannot": "対応できません：{reason}", "asked": "ユーザーの回答待ち：{question}", "result": "結果：{summary}",
            "unsure": "すぐ使える能力は見つかりませんでした。本当に片付けたいなら任せてみてください。", "more": "ほかに {count} 件あります（ここには出していません）。", "used": "{tokens} token 使用",
            "id_not_found": "ID「{id}」に一致する用件は見つかりませんでした。", "id_ambiguous": "ID の先頭「{id}」が複数の用件に一致しました。より長い先頭を指定してください：", "detail_request": "依頼内容：{text}",
            "doing": "いまの作業：{doing}", "milestone": "使い魔の最新の進捗報告：{summary}"},
-    'ko': {"active": "진행 중인 일:", "recent": "최근 끝난 일:", "empty": "작업 기록이 없습니다.", "empty_asked": "작업 기록이 없습니다. 조회는 이미 맡긴 작업만 봅니다. 자료 찾기, 상태 확인, 일 처리는 작업으로 맡기세요.",
+    'ko': {"active": "진행 중인 일:", "recent": "최근 끝난 일:", "empty": "작업 기록이 없습니다.", "empty_asked": "작업 기록이 없습니다. 기록에는 이미 맡긴 작업만 남습니다. 자료 찾기, 상태 확인, 일 처리는 맞는 도구가 있으면 직접 쓰고, 없으면 맡기세요.",
            "can_plugin": "처리할 수 있습니다: 맞는 플러그인이 있습니다({names}).", "can_task_agent": "처리할 수 있습니다: 사역마에게 맡길 수 있습니다.",
            "cannot": "처리할 수 없습니다: {reason}", "asked": "사용자 답변 대기: {question}", "result": "결과: {summary}",
            "unsure": "바로 쓸 수 있는 능력은 찾지 못했습니다. 정말 처리하려면 맡겨 보세요.", "more": "{count}건이 더 있습니다(여기에는 나오지 않음).", "used": "{tokens} token 사용",
            "id_not_found": "ID \"{id}\"와 일치하는 작업을 찾지 못했습니다.", "id_ambiguous": "ID 접두사 \"{id}\"이(가) 여러 작업과 일치합니다. 더 긴 접두사를 지정하세요:", "detail_request": "요청 내용: {text}",
            "doing": "지금 하는 일: {doing}", "milestone": "사역마가 최근에 보고한 진행 상황: {summary}"},
-    'ru': {"active": "Выполняется:", "recent": "Недавно завершено:", "empty": "Записей о задачах нет.", "empty_asked": "Записей о задачах нет. Запрос показывает только уже порученные задачи; чтобы что-то найти, проверить состояние или сделать, поручите задачу.",
+    'ru': {"active": "Выполняется:", "recent": "Недавно завершено:", "empty": "Записей о задачах нет.", "empty_asked": "Записей о задачах нет. В журнале только уже порученные задачи. Для сведений, проверки состояния или дела используйте подходящий инструмент, если он есть, иначе поручите задачу.",
            "can_plugin": "Сделать можно: есть подходящие плагины ({names}).", "can_task_agent": "Сделать можно: это можно поручить фамильяру.",
            "cannot": "Сделать нельзя: {reason}", "asked": "ждёт ответа пользователя: {question}", "result": "результат: {summary}",
            "unsure": "Готовой возможности не нашлось; чтобы действительно сделать это, попробуйте поручить.", "more": "Ещё {count} не показано.", "used": "израсходовано {tokens} токенов",
            "id_not_found": "Задача с ID «{id}» не найдена.", "id_ambiguous": "Префикс ID «{id}» подходит к нескольким задачам; укажите более длинный префикс:", "detail_request": "Запрос: {text}",
            "doing": "сейчас делает: {doing}", "milestone": "последний отчёт фамильяра о ходе работы: {summary}"},
-    'es': {"active": "En marcha:", "recent": "Terminadas hace poco:", "empty": "No hay tareas registradas.", "empty_asked": "No hay tareas registradas. La consulta solo mira las tareas ya encargadas; para buscar algo, comprobar un estado o hacer algo, encárgalo.",
+    'es': {"active": "En marcha:", "recent": "Terminadas hace poco:", "empty": "No hay tareas registradas.", "empty_asked": "No hay tareas registradas. El registro solo recoge tareas ya encargadas. Para buscar datos, comprobar un estado o hacer algo, usa una herramienta adecuada si existe; si no, encárgalo.",
            "can_plugin": "Se puede hacer: hay plugins que encajan ({names}).", "can_task_agent": "Se puede hacer: un familiar puede encargarse.",
            "cannot": "No se puede hacer: {reason}", "asked": "esperando la respuesta del usuario: {question}", "result": "resultado: {summary}",
            "unsure": "No se encontró una capacidad lista; para hacerlo de verdad, prueba a encargarlo.", "more": "Hay {count} más sin listar.", "used": "{tokens} tokens usados",
            "id_not_found": "No se encontró ninguna tarea con el ID «{id}».", "id_ambiguous": "El prefijo de ID «{id}» coincide con varias tareas; indica un prefijo más largo:", "detail_request": "Encargo: {text}",
            "doing": "ahora mismo: {doing}", "milestone": "último avance que informó el familiar: {summary}"},
-    'pt': {"active": "Em andamento:", "recent": "Concluídas há pouco:", "empty": "Não há tarefas registradas.", "empty_asked": "Não há tarefas registradas. A consulta só olha as tarefas já encarregadas; para pesquisar algo, verificar um estado ou fazer algo, encarregue.",
+    'pt': {"active": "Em andamento:", "recent": "Concluídas há pouco:", "empty": "Não há tarefas registradas.", "empty_asked": "Não há tarefas registradas. O registro só inclui tarefas já encarregadas. Para buscar informações, conferir um status ou fazer algo, use uma ferramenta adequada se houver; senão, encarregue.",
            "can_plugin": "Dá para fazer: há plugins que servem ({names}).", "can_task_agent": "Dá para fazer: um familiar pode cuidar disso.",
            "cannot": "Não dá para fazer: {reason}", "asked": "aguardando a resposta do usuário: {question}", "result": "resultado: {summary}",
            "unsure": "Nenhuma capacidade pronta foi encontrada; para fazer de verdade, tente encarregar.", "more": "Há mais {count} não listados.", "used": "{tokens} tokens usados",
@@ -812,7 +828,8 @@ HOST_RESTART_FAILED_TEXT = {
 # host's own rather than the task agent's report: the task agent's model ran out
 # of quota before the task agent started on it (``quota``) or partway through
 # (``quota_run``), the task agent could not start on it (``start``), or its run
-# stopped on an error (``run``); or, read from that error, the provider refused
+# stopped on an error (``run``), or what it ran in was restarted under it
+# (``hostRestart``); or, read from that error, the provider refused
 # the API key of the task agent's model (``model_key``) or says its account has
 # no quota or balance left (``model_quota``). Those two are for the user to
 # fix: she can tell them what to do. In English, as the host tells a model what
@@ -849,6 +866,10 @@ TASK_AGENT_FAILED_WHY = {
     ),
     "start": "the task agent could not start on it.",
     "run": "the task agent stopped on an error partway through.",
+    "hostRestart": (
+        "what the task agent ran in was restarted, as the user had asked for. Nothing was wrong with the task "
+        "itself. Told to go on, the task agent goes on from where it stopped."
+    ),
     "model_key": (
         "the provider of the task agent's model refused its API key (it may be wrong, expired, or not allowed to "
         "use this model). Nothing was wrong with the task itself. It can be dispatched again once the user "
@@ -930,6 +951,15 @@ USAGE_LIMIT_STOPPED_FALLBACK_EN: str = (
 # English fallback for the HUD toast; localized strings live in static/locales/*.json
 # under agent.hudNotice.modelWindowReminder and are selected via ui_notice.
 MODEL_WINDOW_REMINDER_FALLBACK_EN: str = 'The model "{model}" takes less context than the {was} tokens it was counted with, so NekoPower now counts with {window} tokens for it by itself. You will need to set this model\'s context length yourself later; there is no screen for changing that number yet.'
+
+# A disk is too full for new work (``nekopower/host/disk_space.py``): shown on the
+# HUD, as above. Localized under agent.hudNotice.lowDisk.
+# Rendered with str.format (disk, free, needed).
+LOW_DISK_NOTICE_FALLBACK_EN: str = "Only {free} is left on the disk {disk}, so NekoPower takes no new tasks until there is {needed} again; scheduled ones are not run either. Free up some space: Storage, in the Settings of the NekoPower console, can clean up."
+
+# The same for a disk only projects are on: just the work there is held up, and cleaning up
+# NekoPower's own data does not help. Localized under agent.hudNotice.lowDiskProject.
+LOW_DISK_PROJECT_NOTICE_FALLBACK_EN: str = "Only {free} is left on the disk {disk}, so the projects on it take no new tasks until there is {needed} again; scheduled ones are not run either. Free up some space on that disk."
 
 # =====================================================================
 # ======= Turn check (what she said against what was done) =======

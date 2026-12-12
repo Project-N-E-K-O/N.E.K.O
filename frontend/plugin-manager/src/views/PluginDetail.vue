@@ -8,8 +8,9 @@
       :side="side"
       :id-prefix="sectionId"
       :used="used"
-      :switching="switching"
+      :busy="switching"
       :starting="starting"
+      :once="plugin?.source === 'project'"
       @update:side="goSide"
       @flip="flip"
       @enlarge="enlarge"
@@ -22,13 +23,11 @@
           :profile="profileNow"
           :refreshing="refreshing"
           :enlarge="folds.enlarge && side === 'panel'"
-          :use="folds.use ? { on: used, disabled: switching || starting } : null"
           :before-remove="async () => (await configEditor?.confirmDiscard()) ?? true"
           @refresh="refreshAll"
           @profiles="openProfiles"
           @open-panel="goSide('panel')"
           @enlarge="enlarge"
-          @use="flip"
           @runtime-changed="refreshHostedSurfaceContexts()"
           @removing="removing = $event"
           @removed="configEditor?.release()"
@@ -242,8 +241,7 @@ import { usePluginStore } from '@/stores/plugin'
 import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
 import NavPage, { type NavPageItem } from '@/components/console/NavPage.vue'
-import SectionTabs from '@/components/console/SectionTabs.vue'
-import type { SegmentItem } from '@/components/console/SegmentSwitch.vue'
+import SectionTabs, { type SectionTab } from '@/components/console/SectionTabs.vue'
 import HostedSurfaceFrame from '@/components/plugin/HostedSurfaceFrame.vue'
 import PluginConfigEditor from '@/components/plugin/PluginConfigEditor.vue'
 import PluginModelBindings from '@/components/plugin/PluginModelBindings.vue'
@@ -409,7 +407,7 @@ watch(side, (now, before) => {
   // Only the panel is enlarged.
   if (now !== 'panel') focusRequested.value = false
 }, { immediate: true, flush: 'sync' })
-const sides = computed<SegmentItem[]>(() => (hasPanel.value
+const sides = computed<SectionTab[]>(() => (hasPanel.value
   ? [
       { id: 'panel', label: t('plugins.ui.panel') },
       { id: 'detail', label: d('side.detail'), mark: settingsDirty.value ? d('side.unsaved') : undefined },

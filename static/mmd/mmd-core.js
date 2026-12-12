@@ -1359,10 +1359,15 @@ class MMDCore {
         }
 
         // 渲染
-        if (this.manager.effect && this.manager.useOutlineEffect) {
-            this.manager.effect.render(this.manager.scene, this.manager.camera);
-        } else if (this.manager.renderer) {
-            this.manager.renderer.render(this.manager.scene, this.manager.camera);
+        const restorePose = window.nekoMusicGroove?.pose3D?.(this.manager);
+        try {
+            if (this.manager.effect && this.manager.useOutlineEffect) {
+                this.manager.effect.render(this.manager.scene, this.manager.camera);
+            } else if (this.manager.renderer) {
+                this.manager.renderer.render(this.manager.scene, this.manager.camera);
+            }
+        } finally {
+            restorePose?.();
         }
         window.nekoVisitParentBridge?.onExternalRender?.();
 

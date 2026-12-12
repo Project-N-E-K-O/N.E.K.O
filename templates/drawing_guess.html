@@ -86,6 +86,13 @@
       margin: 0;
       background: linear-gradient(135deg, #e8f7ff 0%, #f8fbff 46%, #edf5ff 100%);
       color: var(--dg-ink);
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    :where(input, textarea, [contenteditable]:not([contenteditable="false"]), pre, code, .nk-selectable) {
+      -webkit-user-select: text;
+      user-select: text;
     }
 
     body {
@@ -1880,7 +1887,7 @@
         <div class="dg-status" aria-live="polite">
           <span id="route-status" class="dg-status-pill" data-i18n="drawingGuess.status.loadingCharacter">正在读取当前角色</span>
           <span><span data-i18n="drawingGuess.layout.character">角色</span>: <strong id="character-name">-</strong></span>
-          <span><span data-i18n="drawingGuess.layout.session">会话</span>: <strong id="session-id">-</strong></span>
+          <span><span data-i18n="drawingGuess.layout.session">会话</span>: <strong id="session-id" class="nk-selectable">-</strong></span>
         </div>
       </header>
 

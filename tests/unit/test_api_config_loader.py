@@ -133,8 +133,10 @@ def test_retired_model_pattern_scope():
 #   - Bailian: decision-model-preview retires 2026-12-14
 #     (https://help.aliyun.com/zh/model-studio/decision-model-api); qwen3.5-plus (and its
 #     dated snapshots) and qwen3.5-397b-a17b retire 2027-01-19, Coding Plan included.
+#   - Numbered GPT text models below 6 (gpt-realtime-*, gpt-transcribe and gpt-oss are separate
+#     lines).
 _RETIRED_EXACT_MODEL = re.compile(
-    r'gpt-5-nano(?:-2025-08-07)?'
+    r'gpt-[0-5](?![0-9])[a-z0-9.-]*'
     r'|gpt-4o-mini-tts(?:-2025-03-20|-2025-12-15)?|tts-1(?:-hd)?'
     r'|gpt-realtime-mini(?:-2025-12-15)?|gpt-4o-mini-realtime'
     r'|gpt-4o-mini-transcribe(?:-2025-03-20|-2025-12-15)?|gpt-4o-transcribe(?:-diarize)?'
@@ -208,9 +210,10 @@ def test_shipped_defaults_scan_covers_the_known_sources():
 def test_retired_exact_pattern_scope():
     for model in ('gpt-4o-mini-tts', 'gpt-4o-mini-transcribe', 'gpt-4o-mini-transcribe-2025-12-15',
                   'decision-model-preview', 'Decision-Model-Preview ', 'qwen3.5-plus',
-                  'qwen3.5-plus-2026-02-15', 'qwen/qwen3.5-plus', 'gpt-5-nano', 'tts-1-hd'):
+                  'qwen3.5-plus-2026-02-15', 'qwen/qwen3.5-plus', 'gpt-5-nano', 'tts-1-hd',
+                  'gpt-5.6-luna', 'gpt-5.6-terra', 'openai/gpt-5.4-mini', 'gpt-5', 'gpt-4.1', 'gpt-3.5-turbo'):
         assert _is_retired(model), model
     for model in ('gpt-transcribe', 'gpt-live-transcribe', 'decision-model', 'qwen3.5-9b',
                   'qwen/qwen3.5-9b', 'qwen3.7-plus', 'qwen3.8-flash', 'gpt-realtime-2.1-mini',
-                  'gpt-6-luna', 'qwen3.5-flash'):
+                  'gpt-6-luna', 'gpt-6.2-sol', 'gpt-oss:120b', 'qwen3.5-flash'):
         assert not _is_retired(model), model

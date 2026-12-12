@@ -1287,10 +1287,34 @@ export const setWindow = (changes: WindowChanges) => send<{ window: ModelWindow 
 
 // -- where things are & disk space management -----------------------------------
 
+/** How much room a disk has for new work: `low` is worth saying, `blocked` means nothing new is begun. */
+export type DiskLevel = 'ok' | 'low' | 'blocked'
+
 export interface DiskUsage {
   total: number
   used: number
   free: number
+  /** Missing from a service older than this page. */
+  level?: DiskLevel
+}
+
+export interface LowDisk {
+  /** As the user knows it: `C:` on Windows, the mount point elsewhere. */
+  disk: string
+  free: number
+  level: DiskLevel
+  /** Whether NekoPower's own data is on it. */
+  data: boolean
+  /** The projects that work on it. */
+  projects: string[]
+}
+
+export interface DiskSpace {
+  level: DiskLevel
+  low_bytes: number
+  block_bytes: number
+  /** The disks that are low, the fullest first. */
+  disks: LowDisk[]
 }
 
 export type StorageCategoryKey =
@@ -1417,6 +1441,7 @@ export type StorageOpenKind = 'place' | 'work_dir' | 'worktree'
 
 export const getPlaces = () => get<{ places: Place[] }>('/console/places')
 export const openPlace = (key: string) => send<{ success: boolean }>('post', '/console/places/open', { key })
+export const getDiskSpace = () => get<DiskSpace>('/console/storage/space')
 export const getStorage = () => get<StorageOverview>('/console/storage')
 export const setStorageSettings = (changes: Partial<StorageSettingsValues>) =>
   send<{ settings: StorageSettings }>('post', '/console/storage/settings', changes)
@@ -1582,6 +1607,6 @@ export const updateCronJob = (jobId: string, payload: CronJobUpdate) =>
 export const deleteCronJob = (jobId: string) =>
   send<{ success: boolean }>('delete', `/console/cron/jobs/${encodeURIComponent(jobId)}`)
 export const runCronJobNow = (jobId: string) =>
-  send<{ success: boolean; status?: 'dispatched' | 'skipped' | (string & {}); commission_id?: string | null; job?: CronJob }>(
+  send<{ success: boolean; status?: 'dispatched' | 'skipped' | 'low_disk' | (string & {}); commission_id?: string | null; job?: CronJob }>(
     'post', `/console/cron/jobs/${encodeURIComponent(jobId)}/run`,
   )

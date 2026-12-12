@@ -25,7 +25,7 @@ const messages: PluginConsoleMessages = {
       undecided: 'Плагинов, ждущих решения по разрешениям: {count}',
       undecidedGo: 'Решить',
     },
-    state: { running: 'Запущен', off: 'Выключен', stopped: 'Остановлен', starting: 'Запускается', waiting: 'Ожидает', deps: 'Зависимости не установлены' },
+    state: { running: 'Запущен', standby: 'В режиме ожидания', off: 'Выключен', stopped: 'Остановлен', starting: 'Запускается', waiting: 'Ожидает', deps: 'Зависимости не установлены' },
     diagnose: 'Диагностика',
     adapter: 'Адаптер',
     openLabel: '{name}: подробнее',

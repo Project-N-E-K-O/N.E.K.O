@@ -453,6 +453,22 @@ def test_factory_preserves_chatgpt_reasoning_settings(store, monkeypatch):
         client.close()
 
 
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-terra"])
+def test_focus_turn_with_tools_thinks_on_a_chatgpt_plan(store, model):
+    """The none-with-tools limit is Chat Completions'; a ChatGPT plan speaks the Responses API."""
+    from config.providers import focus_extra_body
+    from utils.llm_client import create_chat_llm
+
+    tools = [{"type": "function", "function": {"name": "look", "parameters": {"type": "object", "properties": {}}}}]
+    client = create_chat_llm(model, auth.RESOURCE, None, provider_type="chatgpt", credential_store=store, api_protocol="chatgpt")
+    try:
+        assert client._response_params("hi", tools=tools)["reasoning"] == {"effort": "none"}
+        body = client._response_params("hi", tools=tools, extra_body=focus_extra_body(model, "chatgpt"))
+        assert body["reasoning"] == {"effort": "low"} and body["tools"]
+    finally:
+        client.close()
+
+
 @pytest.mark.parametrize('automatic', [{'reasoning_effort': 'none'}, {'reasoning': {'effort': 'none'}}])
 @pytest.mark.parametrize('explicit', [{'reasoning_effort': 'minimal'}, {'reasoning': {'effort': 'minimal'}}])
 def test_factory_explicit_model_kwargs_reasoning_wins_over_automatic(store, monkeypatch, automatic, explicit):

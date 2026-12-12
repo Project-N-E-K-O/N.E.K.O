@@ -192,6 +192,8 @@ const expanded = computed({
 .output-feedback__text {
   color: var(--nk-warn);
   font-weight: 500;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .output-items {

@@ -58,7 +58,7 @@ uv run python scripts/slim_live2d_motions.py --root static/<模型目录>
 
 ## 搬动或删除已发布的内置素材
 
-`static/` 下发布过的素材路径可能已经被用户存进了配置（比如旧版文档和示例模型里写过绝对路径）。删掉或搬走之后不要留副本，在 `utils/static_asset_aliases.py` 的 `LEGACY_STATIC_ASSET_ALIASES` 里登记「旧路径 → 新路径」。主服务和 monitor 的 `/static` 挂载都混入了 `LegacyStaticAssetAliasMixin`，旧地址会直接返回新文件。只登记真的被移除的文件。
+`static/` 下发布过的素材路径可能已经被用户存进了配置（比如旧版文档和示例模型里写过绝对路径）。删掉或搬走之后不要留副本，在 `utils/static_assets.py` 的 `LEGACY_STATIC_ASSET_ALIASES` 里登记「旧路径 → 新路径」。主服务的 `/static` 挂载混入了 `BuiltinStaticFilesMixin`，旧地址会直接返回新文件。只登记真的被移除的文件。
 
 ## 离线预录 Live2D（逐帧渲染成带透明通道的视频）
 

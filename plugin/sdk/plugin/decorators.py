@@ -134,7 +134,7 @@ def plugin_entry(
 
 def lifecycle(
     *,
-    id: Literal["startup", "shutdown", "reload", "freeze", "unfreeze", "config_change"],
+    id: Literal["startup", "shutdown", "reload", "freeze", "unfreeze", "can_freeze", "config_change"],
     name: str | None = None,
     description: str = "",
     metadata: dict[str, object] | None = None,
@@ -361,7 +361,7 @@ class _PluginDecorators:
     @staticmethod
     def lifecycle(
         *,
-        id: Literal["startup", "shutdown", "reload", "freeze", "unfreeze", "config_change"],
+        id: Literal["startup", "shutdown", "reload", "freeze", "unfreeze", "can_freeze", "config_change"],
         name: str | None = None,
         description: str = "",
         metadata: dict[str, object] | None = None,

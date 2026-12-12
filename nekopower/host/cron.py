@@ -539,6 +539,7 @@ class CronScheduler:
         poll_fallback_seconds: float | None = None,
         on_active: Callable[[], None] | None = None,
         has_queued: Callable[[], bool] | None = None,
+        admit: Callable[[CronJob], Awaitable[bool]] | None = None,
     ) -> None:
         self._ledger = ledger
         self._dispatch = dispatch
@@ -550,6 +551,9 @@ class CronScheduler:
         self._poll_fallback = poll_fallback_seconds
         self._on_active = on_active
         self._has_queued = has_queued if has_queued is not None else (lambda: False)
+        # Whether there is room for a job to run now. One that is due and has
+        # none stays due, untouched, and is asked about again.
+        self._admit = admit
         self._wake = asyncio.Event()
         self._tick_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -917,6 +921,8 @@ class CronScheduler:
             return not self._closed and self._holds == 0 and self._generation == gen and self._enabled()
 
         now = float(self._clock())
+        if still_wanted() and not await self._admitted(job):
+            return {"job": job.to_json(), "commission_id": None, "status": "low_disk"}
         commission_id = await self._dispatch(job, 0, True, still_wanted) if still_wanted() else None
         status = "dispatched" if commission_id else "skipped"
         updated: CronJob | None = job
@@ -933,6 +939,18 @@ class CronScheduler:
             "commission_id": commission_id,
             "status": status,
         }
+
+    async def _admitted(self, job: CronJob) -> bool:
+        """Return whether there is room for ``job`` to run now; a check that fails lets it run."""
+        if self._admit is None:
+            return True
+        try:
+            return await self._admit(job)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a check that fails holds nothing up
+            logger.warning("whether cron job %s may run could not be told", job.id, exc_info=True)
+            return True
 
     # -- Loop & sleep-resume detection ------------------------------------
 
@@ -1012,12 +1030,19 @@ class CronScheduler:
             self._on_active()
 
         due_jobs = await self._ledger.cron_due(wall_now)
+        # All at once: one after another, disks slow to answer would add up,
+        # and make a job that comes due meanwhile late enough to be skipped.
+        live = [job for job in due_jobs if job.expires_at is None or wall_now < job.expires_at]
+        room = await asyncio.gather(*(self._admitted(job) for job in live))
+        held_back = {job.id for job, has_room in zip(live, room) if not has_room}
         for job in due_jobs:
             if self._closed or self._holds > 0 or not self._enabled():
                 return self._poll_interval()
             job_now, _job_mono, rem = self._observe_clocks()
             if rem > 0.0:
                 return rem
+            if job.id in held_back:
+                continue
             await self._process_due_job(
                 job, job_now, max_catchup=CRON_CATCHUP_MAX_RUNS, tick_wall_now=wall_now
             )
@@ -1025,6 +1050,17 @@ class CronScheduler:
             if rem_after > 0.0:
                 return rem_after
 
+        if held_back:
+            # Those held back stay due, and are asked about again after the
+            # poll interval, not at once over and over. The others are run on
+            # time, one that came due during this pass included.
+            now = float(self._clock())
+            others = [
+                max(0.0, job.next_run_at - now)
+                for job in await self._ledger.cron_list(enabled_only=True)
+                if job.next_run_at is not None and job.id not in held_back
+            ]
+            return min([self._poll_interval(), *others])
         next_due = await self._ledger.cron_next_due()
         if next_due is None:
             return self._poll_interval() if self._has_queued() else None

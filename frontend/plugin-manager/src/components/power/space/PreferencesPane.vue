@@ -200,6 +200,8 @@ onMounted(() => void load())
   letter-spacing: var(--nk-type-row-track);
   color: var(--nk-ink);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
   transition: color var(--nk-t-fast) var(--nk-ease);
 }
 

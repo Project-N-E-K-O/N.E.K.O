@@ -28,6 +28,7 @@ See ``main_routers/characters_router.py`` docstring or
 enforced by ``scripts/check_api_trailing_slash.py``.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -42,6 +43,7 @@ from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 import httpx
+from . import familiar_counts
 from .shared_state import get_session_manager, get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from config import TOOL_SERVER_PORT, USER_PLUGIN_BASE
@@ -846,6 +848,47 @@ async def proxy_questions(local_only: bool = False):
         if local_rows and not agent_active:
             return {"questions": local_rows, "agent_unreadable": True}
         return JSONResponse({"questions": [], "error": f"proxy error: {e}"}, status_code=502)
+
+
+# The quick panel waits four seconds.
+_FAMILIAR_COUNTS_DEADLINE_S = 3.5
+
+
+@router.get('/familiars/counts')
+async def proxy_familiar_counts():
+    """Return how many task agents are at work and how many wait for the user, for the quick panel beside her.
+
+    Read from the agent process as the NekoPower console reads them and
+    counted as it counts (``familiar_counts``). No model is asked. The page
+    asks only while the panel is open and NekoPower is on. Where anything
+    could not be read, 502 and no numbers: a count that leaves some out
+    would be taken for what is so. Both readings together are given less
+    time than the page waits (``COUNTS_TIMEOUT_MS`` in
+    ``static/avatar/avatar-ui-menu-power.js``), so that it is told.
+    """
+    from config import AUTOSTART_CSRF_TOKEN
+
+    async def read(path: str, params: dict | None = None) -> dict:
+        answer = await _get_http_client().get(
+            f"{TOOL_SERVER_BASE}/console/{path}",
+            params=params,
+            headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+            timeout=httpx.Timeout(5.0, connect=1.0),
+        )
+        payload = answer.json() if answer.is_success else None
+        if not isinstance(payload, dict):
+            raise ValueError(f"tool_server responded {answer.status_code}")
+        return payload
+
+    try:
+        async with asyncio.timeout(_FAMILIAR_COUNTS_DEADLINE_S):
+            board = await read("board")
+            waiting: list = []
+            if familiar_counts.project_may_ask(board):
+                waiting = (await read("commissions", {"status": "waiting_user"})).get("commissions") or []
+        return {"success": True, **familiar_counts.count(board, waiting)}
+    except Exception as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
 
 
 async def _switch_nekopower_on(mgr, lanlan: str) -> str:

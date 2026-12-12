@@ -6,6 +6,7 @@ const messages: SettingsMessages = {
   listSeparator: ', ',
   nav: { common: 'Ajustes habituales', advanced: 'Ajustes avanzados' },
   cards: {
+    power: 'Interruptor general',
     builtin: 'Capacidades integradas',
     permissions: 'Permisos',
     usage: 'Uso',
@@ -18,6 +19,11 @@ const messages: SettingsMessages = {
     tools: 'Herramientas externas',
     projects: 'Proyectos de código',
     mirrors: 'Servidores espejo',
+  },
+  power: {
+    title: 'NekoPower',
+    name: 'Interruptor general de NekoPower',
+    hint: 'Al desactivarlo, los plugins y los familiares se detienen y se cancela lo que esté en curso; la conversación sigue como siempre. Es el mismo interruptor que la estrella de arriba a la izquierda.',
   },
   builtin: {
     keyboard: 'Que los familiares usen el ratón y el teclado',

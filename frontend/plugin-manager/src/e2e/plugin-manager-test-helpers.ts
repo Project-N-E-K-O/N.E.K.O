@@ -221,6 +221,10 @@ export async function stubCorePluginManagerApis(page: Page) {
       },
     })
   )
+  // Asked for once NekoPower is on: every disk has room.
+  await page.route('**/console/storage/space', (route) =>
+    route.fulfill({ json: { success: true, level: 'ok', low_bytes: 5 * 1024 ** 3, block_bytes: 3 * 1024 ** 3, disks: [] } })
+  )
   await page.route('**/console/board*', (route) =>
     route.fulfill({ json: { success: true, revision: 'e2e', projects: [], loose: [] } })
   )
@@ -250,6 +254,21 @@ export async function stubCorePluginManagerApis(page: Page) {
           total_memory_mb: 0,
           total_threads: 0,
           active_plugins: 0,
+        },
+      },
+    })
+  )
+  await page.route('**/plugin/runtime/advisories*', (route) =>
+    route.fulfill({
+      json: {
+        advisories: [],
+        summary: {
+          total: 0,
+          active: 0,
+          dismissed: 0,
+          user_active: 0,
+          developer_active: 0,
+          estimated_savings_mb: 0,
         },
       },
     })

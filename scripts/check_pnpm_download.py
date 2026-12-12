@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Fetch the pnpm that adds dsh plugins from every registry and check it, installing nothing.
 
-``neko-dsh-plugin`` (``nekopower/dsh/plugin_command.py``) fetches, the first
-time a dsh plugin is added, the two files of ``DSH_PNPM_PACKAGES`` for this
-platform (pnpm's program text and the executable that runs it) from the first
-registry of ``DSH_PNPM_REGISTRIES`` that answers, and compares their sizes
-and SHA-256 with what is recorded; then pnpm fetches the plugin from that
-registry. This script does the fetching and the comparing for each registry
+The host (``nekopower/dsh/pnpm.py``) fetches, the first time a dsh plugin is
+added, the two files of ``DSH_PNPM_PACKAGES`` for this platform (pnpm's
+program text and the executable that runs it) from the first registry of
+``DSH_PNPM_REGISTRIES`` that answers, and compares their sizes and SHA-256
+with what is recorded; then pnpm fetches the plugin from that registry. This script does the fetching and the comparing for each registry
 on its own, and fetches one plugin's metadata and file as pnpm would, so that
 one run on a network tells which registries work there and how fast. The
 files go to the system's temporary directory and are removed; nothing is

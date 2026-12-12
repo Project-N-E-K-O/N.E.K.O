@@ -3222,3 +3222,85 @@ def test_text_area_keeps_its_look_under_legacy_dark_mode_rules(page: Page, dark:
     assert focused["outline"] == "none"
     assert focused["shadow"].startswith(tokens["soft"]) and focused["shadow"].endswith("0px 0px 0px 4px")
     assert "74, 163, 223" not in focused["shadow"] and "74, 163, 223" not in focused["edge"]
+
+
+# The voice clone page keeps the list inside its form: the list scrolls with the page, so the page's
+# scroll area clips it (static/css/voice_clone.css, `.api-provider-dropdown > .nk-select__menu`).
+CLIPPED_SELECT_SETUP = """({ value, gap }) => {
+    document.body.innerHTML = `
+        <style>
+            body { margin: 0; }
+            #bar { height: 57px; }
+            #area { height: calc(100vh - 57px); overflow-y: auto; }
+            #wrap { position: relative; width: 260px; margin: 700px 0; }
+            #wrap > .nk-select { width: 100%; }
+            #wrap > .nk-select__menu { position: absolute; left: 0 !important; right: 0; }
+            #wrap > .nk-select__menu[data-nk-placement="down"] { top: calc(100% + 6px) !important; bottom: auto; }
+            #wrap > .nk-select__menu[data-nk-placement="up"] { top: auto !important; bottom: calc(100% + 6px); }
+        </style>
+        <header id="bar">title bar</header><div id="area"><div id="wrap" data-nk-menu-host></div></div>`;
+    window.__select = NekoUI.createSelect({
+        value,
+        ariaLabel: 'Language',
+        options: Array.from({ length: 12 }, (_, i) => ({ value: String(i), label: 'Language ' + i })),
+    });
+    const wrap = document.getElementById('wrap');
+    wrap.appendChild(window.__select.element);
+    const area = document.getElementById('area');
+    // leave `gap` px between the box and the bottom of the window
+    area.scrollTop += window.__select.element.getBoundingClientRect().bottom - (window.innerHeight - gap);
+    window.__areaTop = area.scrollTop;
+}"""
+
+# Reads only: is the option that has the focus in sight where the list stands now? CLIPPED_SELECT_STATE
+# below scrolls the list itself, so it cannot tell whether the list followed the keys.
+FOCUSED_OPTION_IN_SIGHT = """() => {
+    const option = document.activeElement;
+    const list = option.closest('.nk-select__menu').getBoundingClientRect();
+    const r = option.getBoundingClientRect();
+    return { focused: option.textContent, inSight: r.top >= list.top - 1 && r.bottom <= list.bottom + 1 };
+}"""
+
+CLIPPED_SELECT_STATE = """() => {
+    const menu = document.querySelector('.nk-select__menu:not([inert])');
+    if (!menu) return null;
+    const area = document.getElementById('area').getBoundingClientRect();
+    const shown = (option) => {
+        option.scrollIntoView = undefined;
+        menu.scrollTop = option.offsetTop;
+        const r = option.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + 20, r.top + r.height / 2);
+        return option === hit || option.contains(hit);
+    };
+    const options = [...menu.querySelectorAll('[role=option]')];
+    const box = menu.getBoundingClientRect();
+    return {
+        inside: box.top >= area.top && box.bottom <= area.bottom,
+        areaMoved: document.getElementById('area').scrollTop - window.__areaTop,
+        focused: document.activeElement.textContent,
+        first: shown(options[0]), last: shown(options[options.length - 1]),
+    };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("value", ["0", "11"])
+@pytest.mark.parametrize("gap", [20, 110, 160, 280])
+def test_select_list_stays_inside_the_area_that_clips_it(page: Page, value: str, gap: int) -> None:
+    """In a low window the list opens inside the visible part of the form, stays open, and every option can
+    be reached: it used to reach behind the title bar, or scroll the page and close itself."""
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": 700, "height": 400})
+    _install(page)
+    page.evaluate(CLIPPED_SELECT_SETUP, {"value": value, "gap": gap})
+    page.wait_for_timeout(60)
+    page.locator(".nk-select").click()
+    page.wait_for_timeout(120)
+    # It opens on the current value, and the keys take the list along, without moving the page.
+    assert page.evaluate(FOCUSED_OPTION_IN_SIGHT) == {"focused": f"Language {value}", "inSight": True}
+    for key, label in (("End", "Language 11"), ("Home", "Language 0"), ("End", "Language 11")):
+        page.keyboard.press(key)
+        page.wait_for_timeout(60)
+        assert page.evaluate(FOCUSED_OPTION_IN_SIGHT) == {"focused": label, "inSight": True}
+    state = page.evaluate(CLIPPED_SELECT_STATE)
+    assert state == {"inside": True, "areaMoved": 0, "focused": "Language 11", "first": True, "last": True}

@@ -14,6 +14,18 @@ import pytest
 from playwright.sync_api import Page, expect
 
 
+def _open_screen(page, view):
+    """Show one screen of the one-screen-per-step page without waiting for the swap animation.
+
+    The page opens on its home screen; the form lives behind it: "key" holds the two
+    provider dropdowns and their keys, "plans" the subscriptions, "advanced" the key
+    book, the per-feature models, the TTS switch and the plugin link.
+    """
+    page.wait_for_function("() => !!window.nekoAiServiceHome")
+    page.evaluate("view => window.nekoAiServiceHome.show(view, { instant: true })", view)
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', state="attached", timeout=5000)
+
+
 def _establish_free_config(page: Page):
     """POST a clean free-service configuration directly as the baseline."""
     result = page.evaluate(
@@ -43,6 +55,8 @@ def _open_free_settings(page: Page, server: str):
     _establish_free_config(page)
     page.reload()
     expect(page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The custom-API switch these tests flip is on the advanced screen.
+    _open_screen(page, "advanced")
     page.wait_for_selector("#coreApiSelect option[value='free']", state="attached", timeout=10000)
     expect(page.locator("#coreApiSelect")).to_have_value("free", timeout=5000)
 

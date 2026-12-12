@@ -14,7 +14,7 @@ def test_watch_together_discovery_buttons_with_windows_module_association(
     # let Chromium execute the host and its relative imports. Only init() when
     # the table is not live yet: re-running it rebuilds the process-wide table
     # from the host's MIME sources and drops types the app registered at import
-    # time (e.g. .webp from utils.static_asset_aliases).
+    # time (e.g. .webp from utils.static_assets).
     if not mimetypes.inited:
         mimetypes.init()
     monkeypatch.setitem(mimetypes.types_map, ".mjs", "text/plain")

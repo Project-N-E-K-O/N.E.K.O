@@ -269,6 +269,12 @@ describe('NekoPower console gaps UI', () => {
     runBtn.click()
     await flush()
     expect(root.querySelector('[data-testid="cron-note"]')?.textContent).toContain('Skipped')
+
+    await flush()
+    api.runCronJobNow.mockResolvedValue({ success: true, status: 'low_disk', commission_id: null })
+    runBtn.click()
+    await flush()
+    expect(root.querySelector('[data-testid="cron-note"]')?.textContent).toContain('the disk is nearly full')
   })
 
   it('TreeActions shows pending_delivery warning instead of branch success', async () => {

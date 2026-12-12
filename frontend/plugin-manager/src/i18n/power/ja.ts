@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: 'にゃんパワー',
     on: 'オン：彼女がプラグインを使ったり、使い魔に用事を任せたりできます。',
-    off: 'オフ：彼女はおしゃべりだけします。',
+    off: 'にゃんパワーはオフ。星を押すとみんな起きます：プラグインと使い魔は停止中',
     notReady: 'まだ準備ができていません：{reason}',
     working: '{count} 匹が作業中',
     waiting: '{count} 匹が返事待ち',
@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: 'スケジュールを保存しました。',
     deleted: 'スケジュールを削除しました。',
     triggered: '「{name}」を今すぐ実行しました。',
+    lowDisk: '「{name}」は実行されませんでした：ディスクの空きが足りません。先に空きを作ってください。',
     skipped: '「{name}」の実行はスキップされました（スケジューラー一時停止中または対象不可）。',
     required: '名前・スケジュール・実行内容は必須です。',
     cronHint: '5項目のローカル Cron 式：分 時 日 月 曜日（例：0 9 * * 1-5）。',

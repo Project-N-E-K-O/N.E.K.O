@@ -68,6 +68,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyCheaperinference': 'ASSIST_API_KEY_CHEAPERINFERENCE',
         'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
+        'assistApiKeyNodecode': 'ASSIST_API_KEY_NODECODE',
     }
 
     @pytest.mark.unit
@@ -119,6 +120,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_CHEAPERINFERENCE',
                        'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_WORLDROUTER',
+                       'ASSIST_API_KEY_NODECODE',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
@@ -305,7 +307,7 @@ class TestRequestyResolution:
             'summary': 'google/gemini-3.5-flash-lite',
             'emotion': 'google/gemini-3.5-flash-lite',
             'vision': 'google/gemini-3.5-flash-lite',
-            'agent': 'google/gemini-3.8-flash',
+            'agent': 'google/gemini-4-hydrogen',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == requesty_key, task
@@ -386,7 +388,7 @@ class TestOpperResolution:
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == opper_key, task
             assert resolved['base_url'] == 'https://api.opper.ai/v3/compat', task
-            assert resolved['model'] == 'gpt-5.4-mini', task
+            assert resolved['model'] == ('gpt-6.1-terra' if task == 'agent' else 'gpt-6-luna'), task
             assert resolved['provider_type'] == 'openai_compatible', task
 
     @pytest.mark.unit
@@ -476,11 +478,11 @@ class TestAtlasCloudResolution:
         )
         assert cfg['AGENT_MODEL_API_KEY'] == atlascloud_key
         for task, model in {
-            'conversation': 'google/gemini-3.1-flash-lite',
+            'conversation': 'google/gemini-3.5-flash-lite',
             'summary': 'deepseek-ai/deepseek-v4-flash',
             'emotion': 'google/gemini-3.5-flash-lite',
-            'vision': 'google/gemini-3.1-flash-lite',
-            'agent': 'google/gemini-3-flash-preview',
+            'vision': 'google/gemini-3.5-flash-lite',
+            'agent': 'google/gemini-4-hydrogen',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == atlascloud_key, task
@@ -537,12 +539,12 @@ class TestCheaperInferenceResolution:
         assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
         assert cfg['AGENT_MODEL_API_KEY'] == ci_key
         for task, model in {
-            'conversation': 'gpt-5.6-luna',
-            'memory': 'gpt-5.6-luna',
-            'recognition': 'gpt-5.6-luna',
-            'decision': 'gpt-5.6-luna',
-            'vision': 'gpt-5.6-luna',
-            'agent': 'gpt-5.6-terra',
+            'conversation': 'gpt-6-luna',
+            'memory': 'gpt-6-luna',
+            'recognition': 'gpt-6-luna',
+            'decision': 'gpt-6-luna',
+            'vision': 'gpt-6-luna',
+            'agent': 'gpt-6.1-terra',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == ci_key, task
@@ -573,11 +575,11 @@ class TestMartLLMResolution:
         assert cfg['AGENT_MODEL_API_KEY'] == martllm_key
         for task, model in {
             'conversation': 'google/gemini-3.1-flash-lite',
-            'memory': 'deepseek/deepseek-v4-flash',
+            'memory': 'deepseek/deepseek-v4.1-flash',
             'recognition': 'google/gemini-3.5-flash-lite',
-            'decision': 'deepseek/deepseek-v4-flash',
+            'decision': 'deepseek/deepseek-v4.1-flash',
             'vision': 'google/gemini-3.1-flash-lite',
-            'agent': 'google/gemini-3-flash-preview',
+            'agent': 'google/gemini-4-hydrogen',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == martllm_key, task
@@ -607,17 +609,45 @@ class TestWorldRouterResolution:
         assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
         assert cfg['AGENT_MODEL_API_KEY'] == wr_key
         for task, model in {
-            'conversation': 'claude-sonnet-4-6:value-lite',
+            'conversation': 'claude-sonnet-5-5:value-lite',
             'memory': 'deepseek-v4-flash',
             'recognition': 'deepseek-v4-flash',
             'decision': 'deepseek-v4-flash',
-            'vision': 'claude-sonnet-4-6:value-lite',
-            'agent': 'claude-sonnet-4-6:value-lite',
+            'vision': 'claude-sonnet-5-5:value-lite',
+            'agent': 'claude-sonnet-5-5:value-lite',
         }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == wr_key, task
             assert resolved['base_url'] == 'https://inference-api.worldrouter.ai/v1', task
             assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
+class TestNodecodeResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('nc_key', ['', 'sk-nc-dedicated-test'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, nc_key,
+    ):
+        """Resolve each Nodecode task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'nodecode',
+            'assistApiKeyNodecode': nc_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_NODECODE'] == nc_key
+        assert cfg['OPENROUTER_API_KEY'] == nc_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == nc_key
+        for task in ('conversation', 'memory', 'recognition', 'decision', 'vision', 'agent'):
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == nc_key, task
+            assert resolved['base_url'] == 'https://api.nodecode.ai/v1', task
+            assert resolved['model'] == 'nodecode-cyber-v1', task
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
@@ -628,7 +658,7 @@ class TestAssistOnlyKeyIsolation:
     def test_catalog_has_assist_only_providers(self):
         assert {
             'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
-            'martllm', 'worldrouter',
+            'martllm', 'worldrouter', 'nodecode',
         } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
@@ -1270,6 +1300,7 @@ class TestProviderExclusion:
             'cheaperinference',
             'martllm',
             'worldrouter',
+            'nodecode',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',

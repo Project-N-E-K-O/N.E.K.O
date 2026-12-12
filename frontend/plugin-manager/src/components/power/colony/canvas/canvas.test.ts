@@ -398,6 +398,62 @@ describe('carried on from one layout to the next', () => {
     expect(few.s).toBeGreaterThan(L.s)
   })
 
+  it('leaves a group in the user’s hand where it is and the scale as it is, whoever comes or grows meanwhile', () => {
+    const pinned = new Set(['p1'])
+    const held = (groups: Group[], memory: Memory, W = 1040) => workOut({ groups, W, room: 626, ask: null, pinned }, memory)
+    const its = (L: ReturnType<typeof arrange>) => L.cats.filter(c => c.group === 'p1')
+    // Far more come at once than there were (without one in hand: laid out anew).
+    let memory = newMemory()
+    let L = step(some(3), memory)
+    const many = [...some(3), ...Array.from({ length: 6 }, (_, i) => team(`more${i}`, 3))]
+    const M = held(many, memory)
+    expect(its(M)).toEqual(its(L))
+    expect(M.s).toBe(L.s)
+    expect(step(many, memory).s).toBeLessThan(L.s)
+    // Those beside it grow: they give way, it does not.
+    memory = newMemory()
+    const groups = some(6)
+    L = step(groups, memory)
+    const grown = groups.map(g => (g.key === 'p1' ? g : { ...g, bodies: [...g.bodies, ...[0, 1, 2].map(i => body(`${g.key}-new${i}`, { parent: `${g.key}-0` }))] }))
+    const N = held(grown, memory)
+    for (const [i, c] of its(N).entries()) expect(Math.hypot(c.x - its(L)[i]!.x, c.y - its(L)[i]!.y)).toBeLessThan(0.5)
+    for (let i = 0; i < N.clusters.length; i += 1) for (let j = i + 1; j < N.clusters.length; j += 1) {
+      expect(squeeze(N.clusters[i]!, N.clusters[j]!)?.worst ?? 0).toBeLessThan(1e-3)
+    }
+  })
+
+  it('moves neither of two groups in hand though they come to crowd each other; let go, they part', () => {
+    const grow = (g: Group) => ({ ...g, bodies: [...g.bodies, ...Array.from({ length: 8 }, (_, i) => body(`${g.key}-new${i}`, { parent: `${g.key}-0` }))] })
+    for (const manual of [false, true]) {
+      const memory = newMemory()
+      const groups = some(6)
+      const L = step(groups, memory)
+      if (manual) memory.manual = { s: L.s, mx: L.mx, my: L.my, h: L.H }
+      // A canvas wide enough that no edge moves them, drawn as large.
+      const held = (list: Group[], pinned?: Set<string>) => manual
+        ? arrange({ groups: list, W: 2600, H: 1800, ask: null, pinned }, memory)
+        : workOut({ groups: list, W: 1040, room: 626, ask: null, pinned }, memory)
+      const pairs = L.clusters.flatMap((a, i) => L.clusters.slice(i + 1).map(b => ({ a: a.key, b: b.key, gap: gapBetween(a, b).gap })))
+      const { a, b } = pairs.sort((x, y) => x.gap - y.gap)[0]!
+      const before = { a: { ...memory.pos[a]! }, b: { ...memory.pos[b]! } }
+      const grown = groups.map(g => (g.key === a || g.key === b ? grow(g) : g))
+      // The group moved last is in nobody's hand: it gives way to those that are.
+      memory.hot = pairs.find(p => p.a === a && p.b !== b)!.b
+      const crowd = (M: ReturnType<typeof arrange>, x: string, y: string) =>
+        squeeze(M.clusters.find(c => c.key === x)!, M.clusters.find(c => c.key === y)!)?.worst ?? 0
+      const M = held(grown, new Set([a, b]))
+      const label = manual ? 'moved before' : 'as worked out'
+      expect(dist(memory.pos[a]!, before.a), label).toBeLessThan(1e-5)
+      expect(dist(memory.pos[b]!, before.b), label).toBeLessThan(1e-5)
+      expect(crowd(M, a, b), label).toBeGreaterThan(0.1)
+      for (const { key } of M.clusters) if (key !== a && key !== b) for (const other of [a, b]) expect(crowd(M, key, other), `${label}: ${key} on ${other}`).toBeLessThan(1e-3)
+      // One let go: it gives way to the one still held.
+      const one = held(grown, new Set([a]))
+      expect(dist(memory.pos[a]!, before.a), label).toBeLessThan(1e-3)
+      expect(crowd(one, a, b), label).toBeLessThan(1e-3)
+    }
+  })
+
   it('is laid out anew rather than drawn too small where a group outgrew a narrow canvas', () => {
     for (const seed of [0, 1]) {
       const memory = newMemory()

@@ -3568,7 +3568,7 @@
         doc.write('<!DOCTYPE html><html lang="' + escapeHtml(document.documentElement.lang || 'en') + '"' + getPreviewThemeAttributesHtml() + '><head><meta charset="utf-8">'
             + '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
             + '<title>' + escapeHtml(previewTitle) + '</title>'
-            + '<link rel="stylesheet" href="/static/css/api_key_settings.css">'
+            + '<link rel="stylesheet" href="/static/css/chat_export_preview.css">'
             + '<link rel="stylesheet" href="/static/css/index.css">'
             + buildWindowControlAssetsHtml()
             + '<link rel="stylesheet" href="/static/css/dark-mode.css">'

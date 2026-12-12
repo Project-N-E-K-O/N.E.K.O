@@ -52,6 +52,8 @@ const SECTION_LABELS: Record<LocaleKey, Record<string, string>> = {
     benchmarks: '基准测试',
     changelog: '更新日志',
   },
+  ko: { guide: '개발 가이드' },
+  ru: { guide: 'Руководство' },
   ja: {
     guide: 'ガイド',
     architecture: 'アーキテクチャ',
@@ -189,7 +191,7 @@ function extractMarkdownDescription(markdown: string): string | undefined {
 
     const candidate = cleanMarkdownText(paragraphLines.join(' '))
     if (Array.from(candidate).length < 50) continue
-    if (!/[A-Za-z\u3040-\u30ff\u3400-\u9fff]/.test(candidate)) continue
+    if (!/[A-Za-z\u0400-\u04ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/.test(candidate)) continue
     return truncateDescription(candidate)
   }
 
@@ -267,7 +269,7 @@ function breadcrumbData(
       '@type': 'ListItem',
       position: 1,
       name: locale.docsLabel,
-      item: absoluteUrl(homeRoute),
+      item: absoluteUrl(availableRoutes.has(homeRoute) ? homeRoute : '/'),
     },
   ]
 

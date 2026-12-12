@@ -288,6 +288,14 @@ class DesktopSyncState:
                 conn.execute("UPDATE sync_new_roles SET request=? WHERE character_uid=?", (json.dumps(request), uid))
 
     @staticmethod
+    def same_binding(left, right) -> bool:
+        """Compare durable binding identity; ignore the in-flight POST activation marker."""
+        if left is None or right is None:
+            return left is right
+        return all(left.get(key) == right.get(key)
+                   for key in ("character_uid", "owner_id", "request_id", "binding_id", "enabled", "generation"))
+
+    @staticmethod
     def choice_matches_domain(request, binding):
         """Separate changed cloud authority from a retryable local generation fence."""
         pinned = request.get("historyBinding")
@@ -938,12 +946,11 @@ class DesktopChatSyncRuntime:
                     operation = await asyncio.to_thread(self.profiles.store.next_operation, domain)
                     initial = await asyncio.to_thread(self.profiles.store.status, domain) if operation and operation["base_revision"] == 0 else None
                     initial_upload_only = bool(initial and initial["base_revision"] == initial["head_revision"] == 0)
-                    if not initial_upload_only:
-                        await self._require_automatic_character(binding["character_uid"])
-                    if operation is not None:
+                    inactive = not initial_upload_only and await self._current_character_uid() != binding["character_uid"]
+                    if operation is not None and not inactive:
                         epoch = await asyncio.to_thread(self.writer.epoch)
                         await self._hint_check(binding, presence, epoch, "profile", wake=False)
-                    await self.profiles.step(binding["character_uid"], presence=presence, initial_upload_only=initial_upload_only)
+                    await self.profiles.step(binding["character_uid"], presence=presence, initial_upload_only=initial_upload_only or inactive)
                 except (AutomaticRoleInactive, ValueError, OSError, sqlite3.Error):
                     # Approved pending bytes and both conflict versions survive.
                     continue
@@ -1559,7 +1566,7 @@ class DesktopChatSyncRuntime:
         finally:
             self.wake_scheduler()
 
-    async def enable(self, character_uid: str, display_name: str, *, expected_writer_epoch=None, before_send=None) -> dict:
+    async def enable(self, character_uid: str, display_name: str, *, expected_writer_epoch=None, before_send=None, install_import=None) -> dict:
         """Register the persisted desktop UID, then establish explicit consent."""
         if not isinstance(display_name, str) or not display_name:
             raise ValueError("invalid_chat_sync_display_name")
@@ -1615,33 +1622,53 @@ class DesktopChatSyncRuntime:
                 raise
             await self._same_session(fingerprint)
             expected = {"ownerId": owner, "characterSyncId": character_uid, "deviceId": settings["device_id"], "bindingId": receipt.get("bindingId")}
-            if receipt != expected:
+            if receipt != expected or not isinstance(receipt.get("bindingId"), str) or not _HEX_ID.fullmatch(receipt["bindingId"]):
                 raise ValueError("invalid_chat_sync_binding")
             if before_send is not None:
                 await before_send()
+            if install_import is not None:
+                # The verified grant permits a selector read before the imported card becomes visible.
+                await install_import(receipt["bindingId"])
+            read_version = getattr(self.profiles.adapter, "saved_default_version", None)
+            initial_version = None
+            if not prepared["binding_id"] and read_version is not None:
+                # Recovery rotates a previous grant. Only an outstanding edit may seed its replacement.
+                initial_version = await read_version(
+                    character_uid, pending_only=install_import is not None or prepared["generation"] != 1)
             activate_args = (prepared, receipt["bindingId"], fingerprint, writer_epoch)
             config = getattr(self.profiles.adapter, "config", None)
-            if config is None:
+            if config is None and initial_version is None:
                 binding = await asyncio.to_thread(self._activate, *activate_args)
             else:
-                from services.chat_sync.profile_sharing import stage_first_read
                 from utils.character_memory import character_config_mutation_lock
                 async with character_config_mutation_lock:
-                    characters = await config.aload_characters()
-                    changed = stage_first_read(characters, character_uid, owner, bool(binding and binding["enabled"]))
-                    binding = await to_thread_through_cancellation(self._activate, *activate_args,
-                        save_consent=(lambda: config.save_characters(characters)) if changed else None)
+                    save_consent = None
+                    if config is not None:
+                        from services.chat_sync.profile_sharing import stage_first_read
+                        characters = await config.aload_characters()
+                        changed = stage_first_read(
+                            characters, character_uid, owner, bool(binding and binding["enabled"]))
+                        if changed:
+                            save_consent = (lambda: config.save_characters(characters))
+                    binding = await to_thread_through_cancellation(
+                        self._activate, *activate_args, initial_version=initial_version, save_consent=save_consent)
             await self._recover_originals()
             self.wake_scheduler()
             return binding
 
-    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch, *, save_consent=None) -> dict:
+    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch, *,
+                  initial_version=None, save_consent=None) -> dict:
         """Order consent changes with the same gate as local response commits."""
         with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
             self.writer.check()
             if self._closing:
                 raise ValueError("chat_sync_closing")
             self.writer.require_epoch(writer_epoch)
+            if initial_version is not None:
+                # Keep both commits under the installation writer. A retry can replace the pre-activation choice.
+                if not self.state.same_binding(self.state.binding(prepared["character_uid"]), prepared):
+                    raise ValueError("chat_sync_binding_changed")
+                self.profiles.store.queue_default_version(binding_id, initial_version)
             return self.state.activate(prepared, binding_id, save_consent=save_consent)
 
     async def pause(self, character_uid: str) -> None:
@@ -1834,7 +1861,7 @@ class DesktopChatSyncRuntime:
                 raise ValueError("chat_sync_writer_recovery_required")
         if self._closing:
             raise ValueError("chat_sync_closing")
-        if expected_binding is not None and binding != expected_binding:
+        if expected_binding is not None and not self.state.same_binding(binding, expected_binding):
             # A paused and explicitly re-enabled role owns a new generation.
             # An old claim must never borrow that later grant to resume itself.
             raise ValueError("chat_sync_binding_changed")
@@ -2022,6 +2049,21 @@ async def close_desktop_chat_sync_runtimes() -> None:
     _runtimes.clear()
     for runtime in runtimes:
         await runtime.close()
+
+
+async def queue_default_prompt_version(config_manager, uid, version):
+    """Retain a bound choice locally and wake transport only while its grant is enabled."""
+    if not uid or not (Path(config_manager.app_docs_dir) / "chat_sync" / "state.sqlite3").exists():
+        return
+    runtime = await get_desktop_chat_sync_runtime(config_manager)
+    binding = await asyncio.to_thread(runtime.state.binding, uid)
+    if binding and binding["binding_id"]:
+        await asyncio.to_thread(runtime.profiles.store.queue_default_version, binding["binding_id"], version)
+        if not binding["enabled"]:
+            return  # A paused grant retains the latest tap without sending it.
+        domain = ChatDomain(binding["owner_id"], uid).key()
+        await asyncio.to_thread(runtime.scheduler.request_check, domain, "profile")
+        runtime.wake_scheduler()
 
 
 def wake_desktop_chat_sync_scheduler(config_manager) -> None:

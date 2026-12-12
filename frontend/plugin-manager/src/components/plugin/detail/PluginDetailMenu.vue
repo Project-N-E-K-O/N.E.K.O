@@ -41,7 +41,6 @@ import { openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
 import { resolveLocalizedText } from '@/utils/i18nLabel'
 import type { PluginMeta } from '@/types/api'
-import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { usePluginDetailWords } from './words'
 
 const props = defineProps<{
@@ -54,18 +53,15 @@ const props = defineProps<{
   beforeRemove?: () => Promise<boolean>
   /** There is no room for enlarging the panel on the bar: it is here. */
   enlarge?: boolean
-  /** Nor for the switch: it is here, and this is whether it is on. */
-  use?: { on: boolean; disabled: boolean } | null
 }>()
 /**
  * `runtime-changed`: the plugin's process was restarted; what it shows here is out of date.
  * `removing`: it is being removed (true), or could not be (false). `removed`: it is gone, and the page
  * goes back to the plugins.
  */
-const emit = defineEmits<{ refresh: []; profiles: []; 'open-panel': []; 'runtime-changed': []; removing: [on: boolean]; removed: []; enlarge: []; use: [on: boolean] }>()
+const emit = defineEmits<{ refresh: []; profiles: []; 'open-panel': []; 'runtime-changed': []; removing: [on: boolean]; removed: []; enlarge: [] }>()
 
 const { t, locale } = useI18n()
-const { w } = usePluginConsoleWords()
 const { d } = usePluginDetailWords()
 const router = useRouter()
 const pluginStore = usePluginStore()
@@ -95,12 +91,6 @@ const autoStartHeld = computed(() => autoStartable.value && props.plugin.autoSta
 
 const items = computed<ActionMenuItem[]>(() => {
   const list: ActionMenuItem[] = []
-  if (props.use) {
-    list.push({
-      id: 'use', label: w('installed.switchLabel', { name: props.name }), icon: 'power', disabled: props.use.disabled,
-      checked: props.use.on, checkedLabel: d('menu.on'), uncheckedLabel: d('menu.off'),
-    })
-  }
   if (props.enlarge) list.push({ id: 'enlarge', label: d('panel.enlarge'), icon: 'expand' })
   list.push(...own.value.map((action, index): ActionMenuItem => ({
     id: action.id, command: `${OWN}${action.id}`, label: action.label, icon: 'external', disabled: action.disabled, danger: action.danger,
@@ -130,7 +120,6 @@ function onSelect(id: string) {
     return
   }
   switch (id) {
-    case 'use': emit('use', !props.use?.on); return
     case 'enlarge': emit('enlarge'); return
     case 'reload': void reload(); return
     case 'refresh': emit('refresh'); return

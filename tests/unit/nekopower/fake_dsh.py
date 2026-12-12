@@ -45,7 +45,8 @@ A prompt without steps is answered with ``echo: <the prompt>``. Everything
 it was asked is appended to ``DSH_HOME/fake-record.jsonl`` for the test.
 
 Switches, from the environment: ``FAKE_DSH_GUARD=off`` (the guard does not
-report itself), ``FAKE_DSH_NO_RESUME=1`` (it cannot resume sessions),
+report itself), ``FAKE_DSH_GUARD=view`` (it reports that it serves the
+devices ahead), ``FAKE_DSH_NO_RESUME=1`` (it cannot resume sessions),
 ``FAKE_DSH_CLOSE=crash`` (the process exits when asked to close a session),
 ``FAKE_DSH_CLOSE=refuse`` (it answers that with an error and keeps the
 session), ``FAKE_DSH_CLOSE=slow`` (it takes half a second to answer),
@@ -467,7 +468,8 @@ def main() -> None:
     config = Config(Path(arguments[arguments.index("--patch") + 1]))
     HOME.mkdir(parents=True, exist_ok=True)
     if config.guard_inserted and os.environ.get("FAKE_DSH_GUARD") != "off":
-        sys.stderr.write("nekopower-guard ready\n")
+        view = " with device view" if os.environ.get("FAKE_DSH_GUARD") == "view" else ""
+        sys.stderr.write(f"nekopower-guard ready{view}\n")
         sys.stderr.flush()
     for raw in sys.stdin.buffer:
         if not raw.strip():

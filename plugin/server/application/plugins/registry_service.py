@@ -91,6 +91,9 @@ _MANAGED_META_KEYS = {
     "entry_point",
     "runtime_enabled",
     "runtime_auto_start",
+    "runtime_activation",
+    "runtime_idle_freeze_seconds",
+    "runtime_timeout",
     "runtime_load_state",
     "runtime_load_error_type",
     "runtime_load_error_message",
@@ -903,9 +906,18 @@ def _build_discovery_payload(
             )
         else:
             dependency_errors: list[str] = []
+            lazy_service = None
             for dep in ctx.dependencies:
                 satisfied, dep_error = _check_plugin_dependency(dep, logger, plugin_id)
                 if not satisfied:
+                    if lazy_service is None:
+                        from plugin.server.application.runtime.lazy_activation_service import (
+                            get_lazy_activation_service,
+                        )
+
+                        lazy_service = get_lazy_activation_service()
+                    if lazy_service.is_dependency_satisfiable_by_standby_sync(plugin_id, dep):
+                        continue
                     dependency_errors.append(str(dep_error or "dependency check failed"))
                     break
             if dependency_errors:
@@ -967,6 +979,9 @@ def _build_discovery_payload(
     payload["entry_point"] = ctx.entry
     payload["runtime_enabled"] = bool(ctx.enabled)
     payload["runtime_auto_start"] = bool(ctx.auto_start)
+    payload["runtime_activation"] = str(getattr(ctx, "activation", "always") or "always")
+    payload["runtime_idle_freeze_seconds"] = getattr(ctx, "idle_freeze_seconds", None)
+    payload["runtime_timeout"] = getattr(ctx, "runtime_timeout", None)
     payload["entries_preview"] = entries_preview
     payload["plugin_type"] = plugin_type
     if plugin_type == "adapter":
@@ -1487,8 +1502,25 @@ def _move_autostart_gate_to_runtime_id(
         )
 
 
+def _dependency_field(dep_obj: object, name: str) -> object:
+    """Read a field from either a dependency mapping or a ``PluginDependency`` object."""
+    return dep_obj.get(name) if isinstance(dep_obj, Mapping) else getattr(dep_obj, name, None)
+
+
 def _get_autostart_plugin_ids_sync() -> list[str]:
-    candidates: set[str] = set()
+    from plugin.server.application.runtime.lazy_activation_service import (
+        get_lazy_activation_service,
+    )
+    from plugin.server.infrastructure.tenant_policy import get_tenant_policy_store
+
+    lazy_service = get_lazy_activation_service()
+    try:
+        policy_snapshot = get_tenant_policy_store().policy_snapshot()
+    except Exception:
+        policy_snapshot = None
+
+    all_eligible: dict[str, dict[str, Any]] = {}
+    deferred_ids: set[str] = set()
     with state.acquire_plugins_read_lock():
         for plugin_id, raw_meta in state.plugins.items():
             if not isinstance(plugin_id, str) or not isinstance(raw_meta, dict):
@@ -1508,7 +1540,95 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                 # Newly installed plugins must also be approved before autostart;
                 # existing enabled plugins without a pending record remain approved.
                 continue
-            candidates.add(plugin_id)
+            all_eligible[plugin_id] = dict(raw_meta)
+            if lazy_service.should_defer_autostart_sync(
+                plugin_id,
+                raw_meta,
+                policy_snapshot=policy_snapshot,
+            ):
+                deferred_ids.add(plugin_id)
+
+    candidates = set(all_eligible) - deferred_ids
+    # Keep any on-demand dependency provider in eager autostart when an eager
+    # plugin depends on it (by id, providers, entry, or custom_event), so
+    # dependency checks never fail during startup.
+    if deferred_ids and candidates:
+        deferred_by_entry: dict[str, set[str]] = {}
+        deferred_by_event_key: dict[str, set[str]] = {}
+        for dpid in deferred_ids:
+            preview = all_eligible.get(dpid, {}).get("entries_preview")
+            if not isinstance(preview, list):
+                continue
+            for item in preview:
+                if not isinstance(item, Mapping):
+                    continue
+                eid = item.get("id")
+                if isinstance(eid, str) and eid.strip():
+                    eid_s = eid.strip()
+                    deferred_by_entry.setdefault(eid_s, set()).add(dpid)
+                    deferred_by_entry.setdefault(f"{dpid}:{eid_s}", set()).add(dpid)
+                    deferred_by_entry.setdefault(f"{dpid}.{eid_s}", set()).add(dpid)
+                ekey = item.get("event_key")
+                if isinstance(ekey, str) and ekey.strip():
+                    deferred_by_event_key.setdefault(ekey.strip(), set()).add(dpid)
+
+        frontier = list(candidates)
+        while frontier and deferred_ids:
+            cur_id = frontier.pop()
+            deps = all_eligible.get(cur_id, {}).get("dependencies")
+            if not isinstance(deps, list):
+                continue
+            matched: set[str] = set()
+            for dep in deps:
+                if _dependency_field(dep, "conflicts") is True:
+                    continue
+                dep_id = _dependency_field(dep, "id")
+                if isinstance(dep_id, str) and dep_id in deferred_ids:
+                    matched.add(dep_id)
+                dep_providers = _dependency_field(dep, "providers")
+                if isinstance(dep_providers, list):
+                    for prov in dep_providers:
+                        if isinstance(prov, str) and prov in deferred_ids:
+                            matched.add(prov)
+                dep_entry = _dependency_field(dep, "entry")
+                if isinstance(dep_entry, str) and dep_entry.strip():
+                    entry_ref = dep_entry.strip()
+                    matched.update(deferred_by_entry.get(entry_ref, ()))
+                    matched.update(deferred_by_event_key.get(entry_ref, ()))
+                    if ":" in entry_ref:
+                        owner_id = entry_ref.split(":", 1)[0].strip()
+                        if owner_id in deferred_ids:
+                            matched.add(owner_id)
+                dep_custom = _dependency_field(dep, "custom_event")
+                if isinstance(dep_custom, str) and dep_custom.strip():
+                    parts = dep_custom.strip().split(":")
+                    if len(parts) >= 3 and parts[0] in deferred_ids:
+                        matched.add(parts[0])
+                    elif len(parts) == 2:
+                        # Plugins with @custom_event handlers are already kept out
+                        # of standby by push-capability detection; only pull a
+                        # deferred plugin if its metadata explicitly declares a
+                        # matching custom event.
+                        target_etype, target_eid = parts[0].strip(), parts[1].strip()
+                        for dpid in deferred_ids:
+                            dmeta = all_eligible.get(dpid, {})
+                            declared = dmeta.get("custom_events")
+                            if isinstance(declared, list):
+                                for ce in declared:
+                                    if isinstance(ce, str) and ce.strip() == f"{target_etype}:{target_eid}":
+                                        matched.add(dpid)
+                                    elif (
+                                        isinstance(ce, Mapping)
+                                        and str(ce.get("event_type") or "").strip() == target_etype
+                                        and str(ce.get("id") or "").strip() == target_eid
+                                    ):
+                                        matched.add(dpid)
+            for mpid in matched:
+                if mpid in deferred_ids:
+                    deferred_ids.remove(mpid)
+                    candidates.add(mpid)
+                    frontier.append(mpid)
+
     return _build_ordered_plugin_ids_sync(candidates)
 
 

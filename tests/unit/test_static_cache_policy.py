@@ -90,6 +90,29 @@ def test_only_generated_asset_versions_enable_immutable_cache(query_string, expe
     assert _has_generated_asset_version(query_string) is expected
 
 
+def test_static_asset_urls_bypass_cached_mime_types_with_unchanged_mtime(monkeypatch):
+    from config import APP_VERSION
+    from main_routers import pages_router
+
+    mtime = 1793411200
+    monkeypatch.setattr(pages_router, "_latest_asset_mtime", lambda paths: mtime)
+    for cache_name in (
+        "_static_asset_version_cache",
+        "_react_chat_asset_version_cache",
+        "_air_basketball_asset_version_cache",
+    ):
+        monkeypatch.setattr(pages_router, cache_name, (float("-inf"), "0"))
+
+    for previous_version, version in (
+        (f"{APP_VERSION}-{mtime}", pages_router._static_assets_ctx()["static_asset_version"]),
+        (str(mtime), pages_router._react_chat_assets_ctx()["react_chat_asset_version"]),
+        (str(mtime), pages_router._air_basketball_assets_ctx()["air_basketball_asset_version"]),
+    ):
+        assert version != previous_version
+        assert version.endswith(f"-{mtime}")
+        assert _has_generated_asset_version(f"v={version}".encode("ascii"))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("query_string", "expected_cache_control"),
@@ -553,7 +576,7 @@ async def test_game_modules_revalidate_relative_imports(tmp_path, query, monkeyp
     # Make sure mimetypes.types_map is the live table before patching it, but
     # never re-run init() once it is: init() rebuilds the process-wide table
     # from the host's MIME sources and drops types the app registered at import
-    # time (utils.static_asset_aliases adds .webp, which the Windows registry
+    # time (utils.static_assets adds .webp, which the Windows registry
     # lacks), breaking later tests in the same worker.
     if not mimetypes.inited:
         mimetypes.init()

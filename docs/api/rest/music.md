@@ -67,12 +67,26 @@ If `pyncm_async` is unavailable, no cookie is present, or resolution fails, the 
 
 ### `GET /api/music/groove/stream`
 
-Server-sent events (`event: groove`) with the beat of the music app that is currently playing on this machine; the pet page uses it to sway a Live2D model to the music. Only this app's own pages on the local machine may connect (other origins get 403).
+Server-sent events (`event: groove`) with the beat of the music app that is currently playing on this machine; the pet page uses it to sway Live2D, VRM, MMD and PNGTuber models to the music. Only this app's own pages on the local machine may connect (other origins get 403).
 
 **Query:** `include_self` — `true` while the built-in player is audible, so the desktop shell's own audio session also counts as music. Each connection gets the source picked for its own setting: a page without it never follows the shell.
 
-**Event data:** `{ "mode": "music" | "idle" | "error", "app": "Spotify", "self": false, "energy": 0.8, "onset": 0.2, "punch": 0.4, "bpm": 128.0, "confidence": 0.95, "phase": 0.31 }` — `phase` is the position inside the current beat (0 = on the beat). `self` is `true` when the source is the desktop shell's own audio session, which carries the built-in player and also the character's voice. `error` means the audio meters failed; the server rebuilds them every few seconds while pages stay connected. On platforms other than Windows a single `{ "mode": "unsupported" }` is sent.
+**Event data:** `{ "mode": "music" | "game" | "idle" | "error", "app": "Spotify", "self": false, "energy": 0.8, "onset": 0.2, "punch": 0.4, "bpm": 128.0, "confidence": 0.95, "phase": 0.31 }` — `phase` is the position inside the current beat (0 = on the beat). `self` is `true` when the source is the desktop shell's own audio session, which carries the built-in player and also the character's voice. `error` means the audio meters failed; the server rebuilds them every few seconds while pages stay connected. On platforms other than Windows a single `{ "mode": "unsupported" }` is sent.
 
 ::: info
-Only processes on the built-in list of desktop music players count (NetEase Cloud Music, QQ Music, KuGou, Kuwo, Spotify, Apple Music, foobar2000, …); browsers, video players and games never do. Nothing is recorded: the server reads the per-app peak meter that Windows exposes for each audio session, and only while at least one page is connected.
+Windows exposes per-process peak levels while a page is connected. No audio is recorded. Dedicated players take precedence over browsers and video players. Chrome, Edge, Firefox, VLC and similar apps need a sustained beat. Audible supported games take precedence in `game` mode. Only irregular transients trigger motion there. Levels can suggest a climax or an impact, but cannot identify tabs or in-game events.
 :::
+
+The optional `reaction` has an `id`, a `kind` (`notes`, `climax` or `impact`) and a `level` from 1 to 3. Deduplicate by `id` across consecutive updates.
+
+### `POST /api/music/groove/voice`
+
+Local pages send a CSRF token and the current `character`, UI `language` and `group`. On background activity, `prepare` synthesizes missing phrases with the character's TTS and may consume voice quota. Each locale has 18 phrases. The app retains up to 108 clips under `cache/ambient_voice` in its data directory, keyed by voice, language and phrase.
+
+Playback also requires `scene`. The `music` scene has 10 phrases across `notes`, `rise` and `climax`. The `game` scene has 8 generic interjections across `surprise` and `impact` that make no assumptions about game outcomes. A mismatched scene and group returns 422. Playback only returns cached WAV or Ogg audio. Visual reactions remain available when muted or waiting for audio.
+
+### `POST /api/music/groove/context`
+
+Local pages send a CSRF token, `character`, `language` and an `event` of `listening`, `stopped` or `played`. Listening transitions replace the previous listening state. Once audio starts playing, the page sends the voice response's `X-Ambient-Receipt` header as a single-use `receipt`. The server supplies the scene and selected line to the character through the passive `read` channel without prompting a reply.
+
+While listening, the page refreshes the state every 8 seconds. The optional `includeSelf` selects the same stream as the player. The server may add an approximate tempo and feel inferred from volume peaks, accents and beat stability. It includes track information only after two consistent readings from the built-in player or a single recognizable player window. Browser captions also need a music site and playback marker. Ambiguous captions are omitted. No window titles or process IDs are sent over SSE.

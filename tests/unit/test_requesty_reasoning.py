@@ -19,6 +19,7 @@ from utils.llm_client import create_chat_llm
     'google/gemini-3.1-flash-lite',
     'google/gemini-3.5-flash-lite',
     'google/gemini-3.8-flash',
+    'google/gemini-4-hydrogen',
 ])
 @pytest.mark.parametrize('endpoint', [
     'https://router.requesty.ai/v1',

@@ -432,6 +432,11 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
@@ -466,6 +471,16 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: frontend/plugin-manager
         run: npm run type-check
+
+      - name: Run hosted TSX checker script unit suite
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: frontend/plugin-manager
+        run: npm run test:hosted-script
+
+      - name: Check built-in hosted TSX plugin surfaces
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: frontend/plugin-manager
+        run: npm run check-hosted-tsx
 
   plugin-manager-e2e:
     name: Plugin manager boot e2e

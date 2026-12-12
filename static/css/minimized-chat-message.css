@@ -154,14 +154,24 @@
     row-gap: var(--nk-s-2);
 }
 
-/* 使魔动态：几行任务，下面一条细线隔开她的话 */
+/* 使魔动态：几行任务，下面一条细线隔开她的话。
+   这一块占满气泡的宽度（两列都占）：关闭钮只在最上面那一行的右边，下面几行任务不用给它让位置，
+   任务的标题能多露出几个字。右边留得和左边一样宽（气泡右内边距 8，这里再补 8） */
 .neko-minimized-tasks {
-    grid-column: 1;
+    grid-column: 1 / -1;
     grid-row: 1;
     display: flex;
     flex-direction: column;
     gap: var(--nk-s-1);
     min-width: 0;
+    margin-inline-end: var(--nk-s-2);
+}
+
+/* 最上面那一行（「使魔动态」这几个字；宿主没给这几个字时是第一条任务）给右上角的关闭钮让出位置，
+   并且至少有一行字高：关闭钮对着这一行的中线，下面一行从钮的下沿以下开始 */
+.neko-minimized-tasks > :first-child {
+    min-height: var(--minimized-message-line);
+    margin-inline-end: calc(var(--message-close-size) - var(--nk-s-2) + var(--nk-s-1));
 }
 
 .neko-minimized-message-frame[data-has-text] .neko-minimized-tasks {
@@ -282,6 +292,8 @@
     width: var(--message-close-size);
     height: var(--message-close-size);
     margin-block: calc((var(--minimized-message-line) - var(--message-close-size)) / 2);
+    /* 使魔动态那一块也占着这一列（见上），它在后面、会盖住这颗钮：提到上面来，不然点不到 */
+    z-index: 1;
 }
 
 .neko-minimized-message-close::before {

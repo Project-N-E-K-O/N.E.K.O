@@ -159,7 +159,7 @@ controls also `invalid?` and `error?`.
 ## Buttons and Actions
 
 - `Button({ tone?, variant?, type?, disabled?, onClick? })` (`variant` aliases `tone`), `ButtonGroup`
-- `ActionButton({ action? | actionId?, label?, tone?, values? | args?, refresh?, confirm?, onResult?, onError? })`: calls an action; when `confirm` or the action's `confirm` is set it asks via `window.confirm`, which the sandbox blocks, so the click silently does nothing (ask with `useConfirm()` instead); refreshes context unless `refresh === false` or the action has `refresh_context: false`.
+- `ActionButton({ action? | actionId?, label?, tone?, values? | args?, refresh?, confirm?, onResult?, onError? })`: calls an action; when the `confirm` prop or the passed `action` object's `confirm` is set, the host opens a confirmation dialog before running the action (with only `actionId`, the button does not look up the action's `@ui.action(confirm=...)`, so pass `action={...}` from the context or set `confirm` explicitly); refreshes context unless `refresh === false` or the passed `action` object has `refresh_context: false` (again not looked up from `actionId`: pass the action object or set `refresh={false}`); `onResult` runs only after that refresh succeeds.
 - `ActionForm({ action?, submitLabel?, successMessage?, onResult?, onError? })`: a form built from `action.input_schema` (enum → `Select`, boolean → `Switch`, object/array → `Textarea`, else `Input`) with shallow required/type/enum checks.
 - `RefreshButton({ label?, tone?, onRefresh?, onError? })`: calls `api.refresh()`.
 - `AsyncBlock<T>({ load, deps?, fallback?, loadingText?, error?, errorTitle? })`: small UI-local async reads; primary state belongs in `@ui.context`.

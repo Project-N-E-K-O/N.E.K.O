@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -14,6 +16,36 @@ from plugin.server.routes import plugin_ui
 
 
 pytestmark = pytest.mark.unit
+
+
+def test_plugin_server_stylesheets_override_host_mime(tmp_path, monkeypatch):
+    from plugin.server.http_app import build_plugin_server_app
+    from plugin.server.routes import frontend
+
+    manager_assets = tmp_path / "manager" / "assets"
+    plugin_assets = tmp_path / "plugin"
+    manager_assets.mkdir(parents=True)
+    plugin_assets.mkdir()
+    css = "body { color: red; }"
+    (manager_assets / "index-build.css").write_text(css, encoding="utf-8")
+    (plugin_assets / "style.css").write_text(css, encoding="utf-8")
+    monkeypatch.setattr(frontend, "_FRONTEND_ROOT_DIR", manager_assets.parent)
+    monkeypatch.setattr(plugin_ui, "_get_plugin_static_dir", AsyncMock(return_value=plugin_assets))
+    monkeypatch.setattr(plugin_ui, "_get_static_ui_config", AsyncMock(return_value=None))
+    if not mimetypes.inited:
+        mimetypes.init()
+    monkeypatch.setitem(mimetypes.types_map, ".css", "application/x-css")
+
+    client = TestClient(
+        build_plugin_server_app(),
+        base_url="http://127.0.0.1:48916",
+        client=("127.0.0.1", 50000),
+    )
+    for url in ("/ui/assets/index-build.css", "/plugin/demo/ui/style.css"):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "text/css; charset=utf-8"
+        assert response.text == css
 
 
 @pytest.mark.parametrize("bundled", [False, True])

@@ -225,7 +225,7 @@ onMounted(() => {
 .diagnose__muted { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .diagnose__facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 14px var(--nk-s-6); margin: 0 0 var(--nk-s-6); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .diagnose__facts dt { color: var(--nk-ink-3); }
-.diagnose__facts dd { margin: 0; min-width: 0; color: var(--nk-ink); overflow-wrap: anywhere; }
+.diagnose__facts dd { margin: 0; min-width: 0; color: var(--nk-ink); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .diagnose__facts dd.is-code { font-family: var(--nk-font-mono); letter-spacing: 0; }
 .diagnose__paper > .entry-list { padding: 0; }
 @media (max-width: 860px) {

@@ -146,7 +146,7 @@ const messages: PowerMessages = {
   home: {
     power: '喵能力',
     on: '開著：她可以用外掛、派使魔替你辦事。',
-    off: '關著：她只聊天。',
+    off: '喵能力關著，點星星叫醒大家：外掛和使魔都停著，聊天照常',
     notReady: '還沒準備好：{reason}',
     working: '{count} 隻在做事',
     waiting: '{count} 隻等你回話',
@@ -1247,6 +1247,7 @@ const messages: PowerMessages = {
     saved: '排程任務已儲存。',
     deleted: '排程任務已刪除。',
     triggered: '已立即觸發「{name}」。',
+    lowDisk: '未觸發「{name}」：磁碟空間不夠，先騰出一些。',
     skipped: '未觸發「{name}」：排程器已暫停或任務目前不可執行。',
     required: '名稱、觸發時間與執行指令皆為必填。',
     cronHint: '5 欄本機 Cron 運算式：分 時 日 月 星期（例如 0 9 * * 1-5）。',

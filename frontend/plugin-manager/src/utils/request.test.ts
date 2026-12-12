@@ -538,6 +538,12 @@ describe('mutation CSRF guard', () => {
     ['put', '/plugin-projects/demo-project/python-packages/requirements'],
     ['post', '/plugin-projects/demo-project/python-packages/tasks'],
     ['post', '/plugin-projects/demo-project/python-packages/tasks/t1/cancel'],
+    ['post', '/plugin/runtime/pools'],
+    ['put', '/plugin/runtime/pools/custom_pool'],
+    ['delete', '/plugin/runtime/pools/custom_pool'],
+    ['put', '/plugin/runtime/assignments/demo'],
+    ['post', '/plugin/runtime/advisories/user:USER_CONSOLIDATE_TO_SHARED:demo/apply'],
+    ['delete', '/plugin/runtime/advisories/user:USER_CONSOLIDATE_TO_SHARED:demo/dismiss'],
   ] as const)('sends the token with a token-only plugin server route (%s %s)', async (method, url) => {
     vi.resetModules()
     const fresh = (await import('./request')).default

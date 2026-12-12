@@ -21,7 +21,9 @@ BUTTON_PARTS = (
 
 def _install_toolbar(
     page: Page, *, width=1420, height=786, x=1029, scale=1, pet=False, open_voice=True,
+    side="right",
 ) -> None:
+    """Mount the real toolbar with its left edge at ``x``, on ``side`` of the model."""
     install_voice_popover_harness(page, deferred_permission=False)
     page.set_viewport_size({"width": width, "height": height})
     page.evaluate("""({zh, pet}) => {
@@ -51,7 +53,7 @@ def _install_toolbar(
         "static/avatar/avatar-ui-popup-config.js", "static/live2d/live2d-ui-buttons.js",
     ):
         page.add_script_tag(path=str(ROOT / filename))
-    page.evaluate("""({x, scale}) => {
+    page.evaluate("""({x, scale, side}) => {
         const manager = window.live2dManager = new Live2DManager();
         manager.isLocked = false;
         const configs = manager.getDefaultButtonConfigs();
@@ -62,13 +64,25 @@ def _install_toolbar(
         const ticks = [];
         manager.pixi_app = { ticker: { add(fn) { ticks.push(fn); }, remove() {} },
             view: document.getElementById('live2d-canvas') };
-        window.__setModelBounds = (x, scale) => {
+        // Production puts the toolbar on her outer side, 18% of her width in
+        // from the edge, and mirrors it once her centre passes the middle of
+        // the screen. Pick a silhouette that lands the toolbar's left edge on
+        // x: on her right side a toolbar near the right screen edge means a
+        // model wide enough for her centre to stay in the left half.
+        window.__setModelBounds = (x, scale, side = 'right') => {
             const height = 576 * scale;
             const centerY = 350 + 144 * scale;
-            window.__bounds = { left: x - 320, right: x + 80,
+            let left = x - 2;
+            let width = 400;
+            if (side === 'right') {
+                const center = Math.min(x - 128, innerWidth * 0.49);
+                width = (x - center) / 0.32;
+                left = center - width / 2;
+            }
+            window.__bounds = { left, right: left + width,
                 top: centerY - height / 2, bottom: centerY + height / 2 };
         };
-        window.__setModelBounds(x, scale);
+        window.__setModelBounds(x, scale, side);
         manager.setupFloatingButtons({ parent: {}, getBounds: () => window.__bounds });
         window.__toolbarTick = () => ticks.forEach(fn => fn());
         window.__toolbarTick();
@@ -78,12 +92,20 @@ def _install_toolbar(
             btnWrapper.appendChild(btn);toolbar.appendChild(btnWrapper);
         }
         toolbar.style.display = 'flex';
+        window.__toolbarTick();
+        // Every scenario below is described by where the toolbar stands. If the
+        // production rule changes, fail here instead of testing another layout.
+        const placed = { side: toolbar.dataset.nkSide, left: toolbar.getBoundingClientRect().left };
+        if (placed.side !== side || Math.abs(placed.left - x) > 1) {
+            throw new Error('toolbar is at ' + JSON.stringify(placed) + ', expected '
+                + JSON.stringify({ side, left: x }));
+        }
         window.__placements = 0;
         const position = AvatarPopupUI.positionSidePanel;
         AvatarPopupUI.positionSidePanel = (...args) => {
             window.__placements++;return position(...args);
         };
-    }""", {"x": x, "scale": scale})
+    }""", {"x": x, "scale": scale, "side": side})
     if not open_voice:
         return
     page.locator(".live2d-trigger-btn").click()
@@ -105,6 +127,12 @@ def _open_action(page: Page, key="screen") -> None:
 
 
 def _snapshot(page: Page) -> dict:
+    # The panel rises into place when it opens. Measure where it ends up, not
+    # a frame of the entry animation.
+    page.wait_for_function("""() => {
+        const panel = document.querySelector('.neko-mic-subwindow');
+        return panel && panel.getAnimations().every(animation => animation.playState === 'finished');
+    }""")
     return page.evaluate("""() => {
         const popup = document.getElementById('live2d-popup-mic');
         const panel = document.querySelector('.neko-mic-subwindow');
@@ -154,6 +182,22 @@ def test_voice_panel_uses_other_side_without_moving_usable_owner(page: Page, key
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("key", ["screen", "device", "speaker-device"])
+def test_voice_panel_opens_outward_from_a_mirrored_toolbar(page: Page, key):
+    # She stands in the right half, so the toolbar is on her left and both the
+    # menu and its panel open further left, away from her.
+    _install_toolbar(page, x=900, side="left")
+    _open_action(page, key)
+    result = _snapshot(page)
+    toolbar = page.locator("#live2d-floating-buttons").bounding_box()
+    assert result["opensLeft"] == "true"
+    assert result["placement"] == "side"
+    assert result["panel"]["right"] < result["popup"]["left"]
+    assert result["popup"]["right"] < toolbar["x"]
+    _assert_usable(result, 1420, 786)
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("height", [400, 420, 480, 540])
 @pytest.mark.parametrize("key", ["screen", "device", "speaker-device"])
 def test_voice_panel_remains_operable_in_short_windows(page: Page, height, key):
@@ -197,14 +241,13 @@ def test_open_voice_panels_follow_toolbar_moves_and_window_resize(page: Page):
 
 
 @pytest.mark.frontend
-def test_device_hover_bridge_allows_transfer_and_survives_parking_in_gap(page: Page):
+def test_device_hover_bridge_allows_transfer_but_not_parking_in_gap(page: Page):
     _install_toolbar(page)
     _open_action(page, "device")
     result = _snapshot(page)
     a, b = result["popup"], result["panel"]
-    # The transfer corridor joins the row and the panel. Parking inside it is
-    # a mid-transfer pause, not a dismissal: the panel must stay open no
-    # matter how long the pointer rests there.
+    # The transfer corridor joins the row and the panel. A pause inside it is
+    # still a transfer, so the panel outlives the plain leave delay (260 ms).
     gap_x = a["left"] - 6
     gap_y = b["top"] + 20
     page.mouse.move(gap_x, gap_y)
@@ -213,12 +256,17 @@ def test_device_hover_bridge_allows_transfer_and_survives_parking_in_gap(page: P
     page.mouse.move(b["right"] - 6, gap_y)
     page.wait_for_timeout(360)
     assert page.locator(".neko-mic-subwindow").count() == 1
+    # The grace is bounded (900 ms): parking in the gap is not hovering.
     page.mouse.move(gap_x, gap_y)
-    page.wait_for_timeout(1400)
+    page.wait_for_timeout(600)
     assert page.locator(".neko-mic-subwindow").count() == 1
-    # Leaving the corridor for a blank area still collapses the panel.
-    page.mouse.move(b["right"] - 6, b["bottom"] + 60)
     page.wait_for_function("!document.querySelector('.neko-mic-subwindow')", timeout=1800)
+    # Leaving the corridor for a blank area collapses the panel without it.
+    _open_action(page, "device")
+    page.mouse.move(gap_x, gap_y)
+    page.wait_for_timeout(100)
+    page.mouse.move(b["right"] - 6, b["bottom"] + 60)
+    page.wait_for_function("!document.querySelector('.neko-mic-subwindow')", timeout=600)
 
 
 @pytest.mark.frontend
@@ -466,7 +514,8 @@ def test_popup_uses_virtual_bounds_only_for_active_niri_crop(page: Page, active)
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("width,height", [(240, 160), (260, 160), (240, 180), (280, 180)])
+# 164px is the shortest window that holds the wrapped header and one 36px row.
+@pytest.mark.parametrize("width,height", [(240, 164), (260, 164), (240, 180), (280, 180)])
 def test_compact_panel_remeasures_wrapped_header_and_relaxes_footer(page: Page, width, height):
     install_voice_popover_harness(page, deferred_permission=False)
     page.set_viewport_size({"width": width, "height": height})
@@ -493,9 +542,17 @@ def test_compact_panel_remeasures_wrapped_header_and_relaxes_footer(page: Page, 
     assert page.locator('.neko-mic-subwindow').count() == 0
 
 
+def _use_native_scrollbars(page: Page) -> None:
+    # The floating scrollbar (neko-ui.js) measures whatever scrolls under the
+    # pointer, this menu included, on its own schedule. The scan tests below are
+    # about the voice panel's layout tracking, so keep that other reader out.
+    page.evaluate("document.documentElement.dataset.nkScrollbar = 'native'")
+
+
 @pytest.mark.frontend
 def test_meter_and_hover_paint_updates_do_not_scan_layout(page: Page):
     _install_toolbar(page)
+    _use_native_scrollbars(page)
     _open_action(page)
     page.wait_for_timeout(300)
     result = page.evaluate("""async()=>{
@@ -538,6 +595,7 @@ def test_popup_layout_subscription_cancels_queued_work_and_is_idempotent(page: P
 @pytest.mark.frontend
 def test_other_toolbar_content_does_not_rescan_buttons(page: Page):
     _install_toolbar(page)
+    _use_native_scrollbars(page)
     _open_action(page)
     page.wait_for_timeout(300)
     result = page.evaluate("""async()=>{

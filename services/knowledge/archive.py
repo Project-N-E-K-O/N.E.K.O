@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
@@ -122,16 +123,79 @@ def _descriptor(raw: bytes) -> dict:
     return {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
-def export_archive(output_dir: Path, pack_payload: dict, *, version: str = "1",
-                   specification: dict | None = None, vectors: list[dict] | None = None,
-                   created_at: str | None = None,
-                   check_cancelled: Callable[[], None] | None = None,
-                   commit_gate: Callable[[], bool] | None = None) -> dict:
+def _export_result(manifest: dict, digest: str, size: int, created_at: str | None) -> dict:
+    name = manifest["name"]
+    return {
+        "artifact_id": digest,
+        "sha256": digest,
+        "bytes": size,
+        "filename": export_filename(name, created_at=created_at),
+        "format_version": FORMAT_VERSION,
+        "name": name,
+        "pack_id": manifest["package_id"],
+        "version": manifest["version"],
+    }
+
+
+def recover_export_result(path: Path, *, artifact_id: str, pack_id: str,
+                          version: str, created_at: str) -> dict:
+    """Rebuild the download result from the exact export published for a task."""
+    package = validate_package(path, expected_sha256=artifact_id, expected_package_id=pack_id,
+                               expected_version=version)
+    return _export_result(package.manifest, package.artifact_sha256, package.size, created_at)
+
+
+@dataclass(frozen=True, slots=True)
+class StagedExport:
+    path: Path
+    result: dict
+
+    def discard(self) -> None:
+        with suppress(OSError):
+            self.path.unlink(missing_ok=True)
+
+    def publish(self, *, check_cancelled: Callable[[], None] | None = None,
+                commit_gate: Callable[[], bool] | None = None) -> dict:
+        """Publish already-validated bytes and retire the temporary file."""
+        try:
+            if commit_gate is not None:
+                if not commit_gate():
+                    raise InterruptedError("cancelled")
+            elif check_cancelled:
+                check_cancelled()
+            digest = self.result["artifact_id"]
+            target = self.path.with_name(digest + PACKAGE_SUFFIX)
+            if target.exists():
+                if target.is_symlink() or hash_file(target, DEFAULT_LIMITS.max_archive_bytes)[0] != digest:
+                    raise KnowledgePackError("package_artifact_hash_mismatch")
+                _sync(target)
+            else:
+                os.replace(self.path, target)
+            # After publication a directory sync failure is advisory.
+            if os.name != "nt":
+                try:
+                    fd = os.open(target.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    return {**self.result, "warnings": ["storage_sync_unconfirmed"]}
+            return self.result
+        except PackageError as error:
+            raise KnowledgePackError(error.reason) from error
+        finally:
+            self.discard()
+
+
+def prepare_export_archive(output_dir: Path, pack_payload: dict, *, version: str = "1",
+                           specification: dict | None = None, vectors: list[dict] | None = None,
+                           created_at: str | None = None,
+                           check_cancelled: Callable[[], None] | None = None) -> StagedExport:
     """Freeze one complete v2 package; never load or call an encoder."""
     if not isinstance(version, str) or not _VERSION.fullmatch(version):
         raise KnowledgePackError("invalid_request")
     pack = parse_pack(pack_payload)
-    filename = export_filename(pack.source.name, created_at=created_at)
     raw_pack = canonical_pack_bytes(pack)
     if len(raw_pack) > DEFAULT_LIMITS.max_pack_bytes:
         raise KnowledgePackError("pack_too_large")
@@ -140,7 +204,6 @@ def export_archive(output_dir: Path, pack_payload: dict, *, version: str = "1",
     descriptor, temporary = tempfile.mkstemp(prefix=".pack-export-", dir=output_dir)
     os.close(descriptor)
     stage = Path(temporary)
-    warnings = []
     try:
         if check_cancelled:
             check_cancelled()
@@ -193,42 +256,21 @@ def export_archive(output_dir: Path, pack_payload: dict, *, version: str = "1",
         if check_cancelled:
             check_cancelled()
         _sync(stage)
-        target = output_dir / (digest + PACKAGE_SUFFIX)
-        # The owner seals cancellation under its task lock only after durable
-        # staging, just before publication. A cancellation accepted during
-        # fsync must never publish a supposedly cancelled artifact.
-        if commit_gate is not None:
-            if not commit_gate():
-                raise InterruptedError("cancelled")
-        elif check_cancelled:
-            check_cancelled()
-        if target.exists():
-            if target.is_symlink() or hash_file(target, DEFAULT_LIMITS.max_archive_bytes)[0] != digest:
-                raise KnowledgePackError("package_artifact_hash_mismatch")
-            _sync(target)
-        else:
-            os.replace(stage, target)
-        # The artifact is already committed. Directory durability and leftover
-        # cleanup cannot turn that success into a failed export task.
-        if os.name != "nt":
-            try:
-                fd = os.open(output_dir, os.O_RDONLY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-            except OSError:
-                warnings.append("storage_sync_unconfirmed")
-        result = {"artifact_id": digest, "sha256": digest, "bytes": size,
-                  "filename": filename, "format_version": FORMAT_VERSION,
-                  # Display metadata is frozen beside the task, not added to
-                  # the archive or resolved from a later mutable pack name.
-                  "name": pack.source.name, "pack_id": pack.pack_id, "version": version}
-        if warnings:
-            result["warnings"] = warnings
-        return result
-    except PackageError as error:
-        raise KnowledgePackError(error.reason) from error
-    finally:
+        return StagedExport(stage, _export_result(manifest, digest, size, created_at))
+    except BaseException as error:
         with suppress(OSError):
             stage.unlink(missing_ok=True)
+        if isinstance(error, PackageError):
+            raise KnowledgePackError(error.reason) from error
+        raise
+
+
+def export_archive(output_dir: Path, pack_payload: dict, *, version: str = "1",
+                   specification: dict | None = None, vectors: list[dict] | None = None,
+                   created_at: str | None = None,
+                   check_cancelled: Callable[[], None] | None = None,
+                   commit_gate: Callable[[], bool] | None = None) -> dict:
+    """Build and publish one complete archive for synchronous callers."""
+    staged = prepare_export_archive(output_dir, pack_payload, version=version, specification=specification,
+                                    vectors=vectors, created_at=created_at, check_cancelled=check_cancelled)
+    return staged.publish(check_cancelled=check_cancelled, commit_gate=commit_gate)

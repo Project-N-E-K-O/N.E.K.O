@@ -9,6 +9,7 @@ const messages = {
   listSeparator: ', ',
   nav: { common: 'Common settings', advanced: 'Advanced settings' },
   cards: {
+    power: 'Main switch',
     builtin: 'Built-in abilities',
     permissions: 'Permissions',
     usage: 'Usage',
@@ -21,6 +22,11 @@ const messages = {
     tools: 'External tools',
     projects: 'Code projects',
     mirrors: 'Download mirrors',
+  },
+  power: {
+    title: 'NekoPower',
+    name: 'NekoPower main switch',
+    hint: 'Switched off, plugins and familiars stop and work under way is called off; chat works as usual. It is the same switch as the star at the top left.',
   },
   builtin: {
     keyboard: 'Let familiars use the mouse and keyboard',

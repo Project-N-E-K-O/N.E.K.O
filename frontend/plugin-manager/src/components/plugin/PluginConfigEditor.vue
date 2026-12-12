@@ -11,7 +11,7 @@
       <slot name="title" />
       <div class="toolbar-spacer" />
       <template v-if="showTools">
-        <el-dropdown trigger="click" @command="(value: ConfigFilter) => (filter = value)">
+        <el-dropdown trigger="click" :persistent="false" @command="(value: ConfigFilter) => (filter = value)">
           <el-button
             :class="{ 'filter-active': filter !== 'all' }"
             :aria-label="t('plugins.configUi.filterFields')"

@@ -114,6 +114,7 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '--nk-danger-hover-bg:',
   '.nk-starcorner',
   '.nk-capbox',
+  '.nk-selectable',
   ':where(.nk-btn,',
   '.nk-winbtn',
   '@property --nk-wash',

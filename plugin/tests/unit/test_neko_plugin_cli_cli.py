@@ -4246,3 +4246,50 @@ def test_validate_plugin_dir_supports_plugin_service_and_service_panel(tmp_path:
     errors_mode_rules = [msg for level, msg in issues_mode_rules if level == "error"]
     assert any("url" in msg.lower() for msg in errors_mode_rules)
     assert any("guide" in msg.lower() or "panel" in msg.lower() for msg in errors_mode_rules)
+
+
+def test_validate_plugin_dir_accepts_can_freeze_lifecycle_and_lazy_runtime_fields(
+    tmp_path: Path,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    init_py = plugin_dir / "__init__.py"
+    init_py.write_text(
+        init_py.read_text(encoding="utf-8")
+        + "\nfrom plugin.sdk import lifecycle\n\n"
+        + "@lifecycle(id=\"can_freeze\")\n"
+        + "async def _can_freeze():\n"
+        + "    return {\"allow\": True}\n",
+        encoding="utf-8",
+    )
+    manifest = plugin_dir / "plugin.toml"
+    base_toml = manifest.read_text(encoding="utf-8")
+    runtime_header = "[plugin_runtime]\n"
+    assert runtime_header in base_toml
+    manifest.write_text(
+        base_toml.replace(
+            runtime_header,
+            runtime_header + 'activation = "on_demand"\nidle_freeze_seconds = 300\n',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    issues = validate_plugin_dir(plugin_dir)
+    assert not [msg for level, msg in issues if level == "error"], issues
+    assert not [
+        msg for _level, msg in issues
+        if "activation" in msg or "idle_freeze_seconds" in msg or "can_freeze" in msg
+    ], issues
+
+    # Invalid runtime lazy fields still fail validation cleanly.
+    manifest.write_text(
+        base_toml.replace(
+            runtime_header,
+            runtime_header + 'activation = "bogus"\nidle_freeze_seconds = 5\n',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    bad_issues = validate_plugin_dir(plugin_dir)
+    bad_errors = [msg for level, msg in bad_issues if level == "error"]
+    assert any("[plugin_runtime].activation" in msg for msg in bad_errors), bad_errors
+    assert any("[plugin_runtime].idle_freeze_seconds" in msg for msg in bad_errors), bad_errors

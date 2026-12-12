@@ -487,6 +487,7 @@ describe('the folders tab', () => {
     expect(byTest('kpi-total')?.textContent).toContain('520 MB')
     expect(byTest('kpi-reclaimable')?.textContent).toContain('420 MB')
     expect(byTest('kpi-disk')?.textContent).toContain('300 GB')
+    expect(byTest('kpi-disk')?.classList.contains('figure--warn')).toBe(false)
 
     // Active worktree cannot be cleaned; stale kept worktree can be opened and cleaned.
     expect(byTest('worktree-clean-wt-live')).toBeNull()

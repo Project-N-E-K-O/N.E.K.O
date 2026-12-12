@@ -61,6 +61,7 @@ describe('the developer center', () => {
       runs: '/runs',
       logs: '/logs/_server',
       overview: '/plugins/_overview',
+      runtimeScheduler: '/plugins/_runtime?view=developer',
       models: '/model-api',
       mcp: '/plugins/mcp_adapter',
       runtime: '/familiars/runtime',
