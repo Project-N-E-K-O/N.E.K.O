@@ -587,6 +587,11 @@
         lastEditView = view === 'home' ? lastEditView : view;
         render();
     }
+    // 表单现在的样子。Key 取 api_key_settings.js 认的那个值：存着的 Key 只换了掩码的写法，不算变
+    const formValues = () => JSON.stringify(Array.from(main.querySelectorAll('input, select, textarea'), (field) => {
+        if (field.type === 'checkbox') return field.checked;
+        return field.dataset.maskedSecret && typeof getRealKey === 'function' ? getRealKey(field) : field.value;
+    }));
     function onEdit(event) {
         if (!ready || isBusy()) return;
         const target = event.target;
@@ -598,10 +603,14 @@
             setTimeout(() => { if (view === 'key') speak(); }, 0);
         }
         if (dirty) return;
-        // 在下拉里又选了一遍现在这一项：没有改动
-        if (event.type === 'change' && savedChoices.get(target) === target.value) return;
         // 脚本自己派发的 change（自绘下拉选中一项）也算，只要它紧跟着用户的一次操作
         if (!event.isTrusted && Date.now() - lastUserAct > 1500) return;
+        // 在下拉里又选了一遍现在这一项：它自己没变，但页面可能顺手改了别的格（比如清空 Key），派发完比一比再说
+        if (event.type === 'change' && savedChoices.get(target) === target.value) {
+            const before = formValues();
+            setTimeout(() => { if (formValues() !== before) markEdited(); }, 0);
+            return;
+        }
         markEdited();
     }
     main.addEventListener('input', onEdit, true);

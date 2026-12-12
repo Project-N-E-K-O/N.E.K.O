@@ -5758,7 +5758,12 @@ def test_api_key_model_cards_open_from_the_keyboard_and_keep_folded_fields_out_o
 
     page.focus('.model-header[aria-controls="memory-model-content"]')
     page.keyboard.press("Enter")
+    # At once, with the fold still playing, and the same once it has played.
+    assert page.evaluate("() => document.getElementById('memory-model-content').classList.contains('is-collapsing')") is True
+    page.keyboard.press("Tab")
+    assert spot()["inside"] is None and spot()["header"], spot()
     page.wait_for_selector("#memory-model-content:not(.expanded):not(.is-collapsing)", state="attached", timeout=5000)
+    page.focus('.model-header[aria-controls="memory-model-content"]')
     page.keyboard.press("Tab")
     assert spot()["inside"] is None and spot()["header"], spot()
 
@@ -5767,7 +5772,7 @@ def test_api_key_model_cards_open_from_the_keyboard_and_keep_folded_fields_out_o
         """() => Array.from(document.querySelectorAll('.model-content')).map((content) => ({
             id: content.id,
             header: content.previousElementSibling.tagName,
-            reachable: Array.from(content.querySelectorAll('input, select, button, a, textarea')).filter((el) => getComputedStyle(el).visibility !== 'hidden').length,
+            reachable: Array.from(content.querySelectorAll('input, select, button, a, textarea')).filter((el) => !el.closest('[inert]')).length,
         }))"""
     )
     assert len(folded) >= 15, folded
@@ -5937,7 +5942,7 @@ def test_api_key_edits_made_by_the_script_itself_are_unsaved_edits_too(page: Pag
 @pytest.mark.frontend
 @pytest.mark.parametrize(
     "case",
-    ["host", "core_key", "gptsovits_url", "asr_url"],
+    ["host", "core_key", "gptsovits_url", "gptsovits_url_switch_off", "asr_url"],
 )
 def test_api_key_a_blocked_save_takes_the_user_to_the_field_on_its_own_screen(page: Page, case: str) -> None:
     posts: list[str] = []
@@ -5946,6 +5951,7 @@ def test_api_key_a_blocked_save_takes_the_user_to_the_field_on_its_own_screen(pa
         "host": _api_key_page_api(own_key=True),
         "core_key": _api_key_page_api(key_missing=True),
         "gptsovits_url": _api_key_page_api(custom=True),
+        "gptsovits_url_switch_off": _api_key_page_api(own_key=True),
         "asr_url": _api_key_page_api(custom=True),
     }[case]
     _mount_page(page, "api_key", viewport=(1240, 700), api_key_api=api)
@@ -5959,6 +5965,7 @@ def test_api_key_a_blocked_save_takes_the_user_to_the_field_on_its_own_screen(pa
     else:
         field, select, value, text = {
             "gptsovits_url": ("gptsovitsApiUrl", "ttsModelProvider", "gptsovits", "ftp://demo"),
+            "gptsovits_url_switch_off": ("gptsovitsApiUrl", "ttsModelProvider", "gptsovits", "ftp://demo"),
             "asr_url": ("asrModelUrl", "asrModelProvider", "custom", "demo"),
         }[case]
         page.evaluate(
@@ -5976,6 +5983,7 @@ def test_api_key_a_blocked_save_takes_the_user_to_the_field_on_its_own_screen(pa
         "host": ("key", "bailianWorkspaceIdInput"),
         "core_key": ("key", "apiKeyInput"),
         "gptsovits_url": ("advanced", "gptsovitsApiUrl"),
+        "gptsovits_url_switch_off": ("advanced", "gptsovitsApiUrl"),
         "asr_url": ("advanced", "asrModelUrl"),
     }[case]
     page.wait_for_selector(f'#ai-main[data-view="{view}"]', timeout=5000)
@@ -5993,6 +6001,8 @@ def test_api_key_a_blocked_save_takes_the_user_to_the_field_on_its_own_screen(pa
         }"""
     )
     assert landed == {"id": focused, "onScreen": True, "told": True}, landed
+    # Showing the card is not the same as switching the per-feature models on for the user.
+    assert page.evaluate("() => document.getElementById('enableCustomApi').checked") is (case in ("gptsovits_url", "asr_url"))
     assert posts == []
 
 
@@ -6025,7 +6035,23 @@ def test_api_key_choosing_a_provider_again_is_no_edit_and_her_line_follows_the_n
     page.wait_for_timeout(120)
     assert page.evaluate("() => document.body.dataset.aiDirty") == "false"
 
+    # The same choice again can still change something else: "custom" empties the key next to it.
+    custom = _api_key_page_api(custom=True)
+    custom["/api/config/core_api"].update(conversationModelProvider="custom", conversationModelUrl="http://192.168.1.20:11434/v1")
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=custom)
+    _open_api_key_screen(page, "advanced")
+    page.click("#custom-api-toggle-btn")
+    page.evaluate("() => toggleModelConfig('conversation')")
+    page.wait_for_timeout(450)
+    assert page.evaluate("() => [document.getElementById('conversationModelProvider').value, document.getElementById('conversationModelApiKey').value !== '', document.body.dataset.aiDirty]") == ["custom", True, "false"]
+    _pick_provider(page, "conversationModelProvider", "custom")
+    page.wait_for_timeout(120)
+    assert page.evaluate("() => [document.getElementById('conversationModelApiKey').value, document.body.dataset.aiDirty]") == ["", "true"]
+
     # Moving to Alibaba brings the Host field in; she notices at once, not at the next edit.
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=api)
+    _open_api_key_screen(page, "key")
+    page.wait_for_timeout(300)
     _pick_provider(page, "assistApiSelect", "qwen")
     page.wait_for_timeout(120)
     assert page.evaluate("() => document.body.dataset.aiDirty") == "true"

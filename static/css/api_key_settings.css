@@ -520,8 +520,6 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 }
 /* 内容区：收着是 max-height 0，脚本加 expanded 展开，收起的过程中是 is-collapsing，同一行另一张也开着时是 is-reflowing */
 .model-content { box-sizing: border-box; max-height: 0; overflow: hidden; transition: max-height 300ms ease-in-out, margin-top 300ms ease-in-out; }
-/* 收着的卡里面的东西不能被 Tab 到；收起的动效播完（is-collapsing 拿掉）才藏 */
-.model-content:not(.expanded, .is-collapsing) { visibility: hidden; }
 .model-content.is-reflowing {
   transition: max-height 300ms ease-in-out, margin-top 300ms ease-in-out, width .24s ease-in-out, margin-left .24s ease-in-out;
 }

@@ -5245,6 +5245,7 @@ function toggleModelConfig(modelType) {
         icon.style.transform = 'rotate(0deg)';
         header.setAttribute('aria-expanded', 'false');
         content.setAttribute('aria-hidden', 'true');
+        content.inert = true;   // 收着的、正在收的都不能被 Tab 进去
 
         window.requestAnimationFrame(() => {
             if (content.dataset.collapseTransitionId === transitionId) {
@@ -5270,6 +5271,7 @@ function toggleModelConfig(modelType) {
         icon.style.transform = 'rotate(180deg)';
         header.setAttribute('aria-expanded', 'true');
         content.setAttribute('aria-hidden', 'false');
+        content.inert = false;
     }
 }
 
@@ -5287,6 +5289,11 @@ function navigateToCustomModelConfig(modelType) {
     const customApiContainer = document.getElementById('custom-api-container');
     if (customApiContainer && getComputedStyle(customApiContainer).display === 'none') {
         customApiContainer.style.display = 'grid';
+    }
+    // 总开关关着时每张卡自己也藏着：只把要去的那张放出来，开关不替用户动
+    const targetCard = document.getElementById(`${expansionPath[0]}-model-content`)?.closest('.model-config-container');
+    if (targetCard && getComputedStyle(targetCard).display === 'none') {
+        targetCard.style.display = 'block';
     }
 
     let expandedConfig = false;
@@ -5332,6 +5339,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 icon.style.transform = 'rotate(0deg)';
                 if (header) header.setAttribute('aria-expanded', 'false');
                 content.setAttribute('aria-hidden', 'true');
+                content.inert = true;
             }
         }
     });
