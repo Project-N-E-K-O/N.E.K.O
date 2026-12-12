@@ -97,6 +97,10 @@ INBOUND_CHAT_LIMIT = 32
 INBOUND_TRUST_RETRY_SECONDS = 180.0
 
 
+class _InboundRetryExpired(Exception):
+    """No new ingress attempt may start after its admission deadline."""
+
+
 class BuiltinQQ:
     def __init__(self, root: Callable[[], Path], bridge: Any, *, factory: Any = None, enabled: Callable[[], bool] | None = None):
         self.bridge = bridge
@@ -339,32 +343,44 @@ class BuiltinQQ:
         async def ingest(key, queue):
             nonlocal expired
             delay = 1.0
+
+            def discard_expired() -> None:
+                nonlocal expired
+                self.last_inbound = "trust_retry_expired"
+                self.invalid_fields = []
+                expired += 1
+                if expired == 1 or expired % 100 == 0:
+                    logger.warning("Built-in QQ trust retry expired; discarding stale event (count=%s)", expired)
+                queue.popleft()
+                self.inbound_pending -= 1
+
             try:
                 while queue and self.enabled():
                     payload, received_at = queue[0]
-                    remaining = INBOUND_TRUST_RETRY_SECONDS - (monotonic() - received_at)
+                    deadline = received_at + INBOUND_TRUST_RETRY_SECONDS
+                    remaining = deadline - monotonic()
                     if remaining <= 0:
-                        self.last_inbound = "trust_retry_expired"
-                        self.invalid_fields = []
-                        expired += 1
-                        if expired == 1 or expired % 100 == 0:
-                            logger.warning("Built-in QQ trust retry expired; discarding stale event (count=%s)", expired)
-                        queue.popleft()
-                        self.inbound_pending -= 1
+                        discard_expired()
                         delay = 1.0
                         continue
                     try:
-                        answer = await self._bridge_retry(self.bridge.handle_platform_inbound, QQ_SOURCE, payload)
+                        answer = await self._bridge_retry(
+                            self.bridge.handle_platform_inbound, QQ_SOURCE, payload, deadline=deadline,
+                        )
                         self.last_inbound = str(answer.get("reason") or ("accepted" if answer.get("accepted") else "rejected"))
                         self.invalid_fields = [field for field in answer.get("invalid_fields", [])
                                                if field in {"external_chat_id", "sender_id", "external_message_id"}]
                         if not answer.get("accepted") and answer.get("reason") == "trust_store_unavailable":
                             # No ledger admission yet: retain this head item and
                             # retry only this chat, without relying on QQ redelivery.
-                            remaining = INBOUND_TRUST_RETRY_SECONDS - (monotonic() - received_at)
+                            remaining = deadline - monotonic()
                             await asyncio.sleep(max(0.0, min(delay, remaining)))
                             delay = min(30.0, delay * 2)
                             continue
+                    except _InboundRetryExpired:
+                        discard_expired()
+                        delay = 1.0
+                        continue
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -499,13 +515,19 @@ class BuiltinQQ:
         if stopping:
             raise asyncio.CancelledError
 
-    async def _bridge_retry(self, operation, *args, stop_when_disabled=True):
+    async def _bridge_retry(self, operation, *args, stop_when_disabled=True, deadline: float | None = None):
         delay = 0.1
         disabled_deadline = None
         while True:
+            if deadline is not None and monotonic() >= deadline:
+                raise _InboundRetryExpired
             try:
+                # Bound retries, not an already submitted ledger transaction:
+                # cancelling its await does not prove that the write rolled back.
                 return await operation(*args)
             except sqlite3.OperationalError:
+                if deadline is not None and monotonic() >= deadline:
+                    raise _InboundRetryExpired
                 if not self.enabled():
                     if stop_when_disabled:
                         raise
@@ -518,6 +540,8 @@ class BuiltinQQ:
                 # Retry ledger work only; never repeat the QQ send.
                 pause = delay if disabled_deadline is None else min(
                     delay, max(0.0, disabled_deadline - asyncio.get_running_loop().time()))
+                if deadline is not None:
+                    pause = min(pause, max(0.0, deadline - monotonic()))
                 await asyncio.sleep(pause)
                 if stop_when_disabled and not self.enabled():
                     raise

@@ -1919,6 +1919,134 @@ async def test_trust_retry_caps_final_sleep_to_remaining_admission_budget(tmp_pa
         await service.close()
 
 
+@pytest.mark.parametrize("recover", [False, True])
+async def test_trust_retry_deadline_bounds_ledger_retries(tmp_path, monkeypatch, recover):
+    from nekopower.host import builtin_qq
+
+    now = [1000.0]
+    pauses = asyncio.Queue()
+
+    async def sleep(delay):
+        if delay > 0:
+            resume = asyncio.Event()
+            await pauses.put((delay, resume))
+            await resume.wait()
+        else:
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(builtin_qq, "monotonic", lambda: now[0])
+    monkeypatch.setattr(builtin_qq, "INBOUND_PENDING_LIMIT", 2)
+    monkeypatch.setattr(builtin_qq, "asyncio", SimpleNamespace(**(vars(asyncio) | {"sleep": sleep})))
+    service = await configured(tmp_path)
+    connection = Connection()
+    calls = []
+    healthy = False
+
+    async def inbound(source, payload):
+        calls.append((payload["external_message_id"], now[0]))
+        if len(calls) == 1:
+            return {"accepted": False, "reason": "trust_store_unavailable"}
+        if healthy:
+            return {"accepted": True}
+        raise sqlite3.OperationalError("database is locked")
+
+    service.bridge.handle_platform_inbound.side_effect = inbound
+    for mid in ("locked", "queued"):
+        await connection.messages.put({"message_type": "private", "user_id": "owner",
+                                       "message_id": mid, "content": "hello"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        delay, resume = await asyncio.wait_for(pauses.get(), 2)
+        assert delay == 1.0
+        await until(lambda: service.received == 2)
+        assert service.inbound_pending == 2
+        now[0] = 1179.65
+        resume.set()
+        for expected in (0.1, 0.2):
+            delay, resume = await asyncio.wait_for(pauses.get(), 2)
+            assert delay == pytest.approx(expected)
+            assert service.inbound_pending == 2
+            now[0] += delay
+            if expected == 0.2:
+                healthy = recover
+            resume.set()
+        if not recover:
+            delay, resume = await asyncio.wait_for(pauses.get(), 2)
+            assert delay == pytest.approx(0.05)  # Capped to the original deadline.
+            now[0] = 1180.0
+            resume.set()
+        await until(lambda: service.inbound_pending == 0)
+        assert service.last_inbound == ("accepted" if recover else "trust_retry_expired")
+        assert [mid for mid, _ in calls] == ["locked"] * 4 + (["queued"] if recover else [])
+        assert all(stamp < 1180.0 for _, stamp in calls)
+        assert pauses.empty()
+        healthy = True
+        await connection.messages.put({"message_type": "group", "group_id": "group", "user_id": "member",
+                                       "message_id": "after-retry", "content": "hello", "is_at_bot": True})
+        await until(lambda: service.received == 3 and service.inbound_pending == 0)
+        assert service.last_inbound == "accepted" and service.inbound_overloaded == 0
+        assert calls[-1][0] == "after-retry"
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        assert service.inbound_pending == 0
+        await service.close()
+
+
+@pytest.mark.parametrize("commits", [False, True])
+async def test_inbound_deadline_joins_submitted_ledger_transaction(tmp_path, monkeypatch, commits):
+    import threading
+    from nekopower.host import builtin_qq
+    from nekopower.host.ledger import Ledger
+
+    now = [1000.0]
+    monkeypatch.setattr(builtin_qq, "monotonic", lambda: now[0])
+    ledger = Ledger(tmp_path / "deadline.sqlite3")
+    await ledger.open()
+    entered = threading.Event()
+    release = threading.Event()
+    service = await configured(tmp_path)
+    connection = Connection()
+
+    def transaction(conn):
+        conn.execute("CREATE TABLE deadline_probe (value TEXT)")
+        conn.execute("INSERT INTO deadline_probe VALUES ('committed')")
+        entered.set()
+        assert release.wait(5)
+        if not commits:
+            raise sqlite3.OperationalError("database is locked")
+        return {"accepted": True}
+
+    async def inbound(*args):
+        return await ledger.run(transaction)
+
+    service.bridge.handle_platform_inbound.side_effect = inbound
+    await connection.messages.put({"message_type": "private", "user_id": "owner",
+                                   "message_id": "in-flight", "content": "hello"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        await until(entered.is_set)
+        now[0] = 1180.0
+        await asyncio.sleep(0)
+        assert service.inbound_pending == 1  # Still owns the in-flight transaction.
+        release.set()
+        await until(lambda: service.inbound_pending == 0)
+        assert service.last_inbound == ("accepted" if commits else "trust_retry_expired")
+        service.bridge.handle_platform_inbound.assert_awaited_once()
+        exists = await ledger.run(lambda c: c.execute(
+            "SELECT count(*) FROM sqlite_master WHERE name='deadline_probe'").fetchone()[0])
+        assert exists == int(commits)
+        if commits:
+            rows = await ledger.run(lambda c: c.execute("SELECT value FROM deadline_probe").fetchall())
+            assert [r[0] for r in rows] == ["committed"]
+    finally:
+        release.set()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+        await ledger.close()
+
+
 async def test_trust_retry_can_recover_just_before_deadline(tmp_path, monkeypatch, qq_trust_pauses):
     from nekopower.host import builtin_qq
 

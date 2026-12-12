@@ -109,6 +109,7 @@ class OwnerDialogueGateway:
     @staticmethod
     def _busy(manager):
         session = manager.session
+        is_voice_playing = getattr(manager, "_is_voice_playing", None)
         return (getattr(manager, "_takeover_active", False)
                 or getattr(manager, "is_starting", False)
                 or getattr(manager, "is_hot_swap_imminent", False)
@@ -118,6 +119,8 @@ class OwnerDialogueGateway:
                 or getattr(manager, "pending_input_data", None)
                 or getattr(manager, "_pending_input_flush_active", False)
                 or getattr(manager, "_request_staged_images", None)
+                # Model completion can precede frontend TTS playback completion.
+                or (callable(is_voice_playing) and is_voice_playing())
                 or (session is not None and (
                     not session.is_idle() or getattr(session, "_pending_images", None))))
 

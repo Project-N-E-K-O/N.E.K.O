@@ -246,13 +246,21 @@ async def test_history_copy_does_not_duplicate_owner_fact_extraction_or_dispatch
 
 
 @pytest.mark.parametrize("with_media", [False, True])
-async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch, with_media):
+@pytest.mark.parametrize("playback", ["idle", "active", "stale"])
+async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch, with_media, playback):
+    from time import monotonic
     from main_logic import core, public_knowledge, turn_context as tc
     from tests.unit.test_core_game_route_memory_contract import (
         _make_callback_media_manager, _make_offline_session_for_callback_media,
     )
     session = _make_offline_session_for_callback_media()
     manager = _make_callback_media_manager(session)
+    manager._voice_playback_active = playback != "idle"
+    manager._voice_playback_started_ts = monotonic()
+    if playback == "stale":
+        manager._voice_playback_started_ts -= manager._VOICE_PLAYBACK_STALE_S + 1
+    manager._clear_tts_pipeline = AsyncMock(wraps=manager._clear_tts_pipeline)
+    manager.send_user_activity = AsyncMock(wraps=manager.send_user_activity)
     manager._dialogue_ingress = DialogueIngress()
     manager.input_mode = "text"
     manager.memory_server_port = 1
@@ -296,7 +304,20 @@ async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=resolve)
     contents = [{"text": canonical, "attachments": [{"type": "image", "url": "https://cdn.example/i"}]}] if with_media else []
     manager._process_stream_input = AsyncMock(wraps=manager._process_stream_input)
+    if playback == "active":
+        assert session.is_idle()
+        blocked = await gateway.submit(request(text=canonical, contents=contents))
+        assert blocked == {"ok": False, "text": "", "reason": "session_busy", "started": False}
+        manager._process_stream_input.assert_not_awaited()
+        manager._clear_tts_pipeline.assert_not_awaited()
+        manager.send_user_activity.assert_not_awaited()
+        resolve.assert_not_awaited()
+        assert session.history == ["desktop earlier"]
+        manager._voice_playback_active = False
     result = await gateway.submit(request(text=canonical, contents=contents))
+    assert not manager._voice_playback_active
+    manager._clear_tts_pipeline.assert_awaited_once()
+    manager.send_user_activity.assert_awaited_once()
     assert result["ok"] and result["started"]
     assert session.stream_text.call_args.kwargs["history_replacement_text"].strip() == canonical.strip()
     assert manager.pending_agent_callbacks == [callback]
