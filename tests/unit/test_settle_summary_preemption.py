@@ -1429,6 +1429,103 @@ async def test_recent_boundary_replaces_prior_marker_and_preserves_non_dialogue(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [False, True], ids=["renew", "settle"])
+@pytest.mark.parametrize("later_cache", [False, True], ids=["retry-on-read", "already-flushed"])
+async def test_hot_dialog_repairs_the_accepted_boundary_once(tmp_path, runtime, monkeypatch, cached, later_cache):
+    from app import memory_server
+    from app.memory_server import routes, review
+    from utils import recent_file
+    from utils.language_utils import get_global_language_full
+
+    name = "测试角色"
+    manager = _make_manager(tmp_path, name)
+    manager.compress_threshold = 4
+    if cached:
+        await manager.update_history([HumanMessage("settled")], name, compress=False)
+    request = routes.HistoryRequest(
+        input_history="[]" if cached else json.dumps([{"role": "user", "content": "settled"}]),
+        summary_in_background=True, boundary_id="retry", language="ja",
+    )
+    send = routes.settle_conversation if cached else routes.process_conversation_for_renew
+    monkeypatch.setattr(review, "compress_backup_tasks", {})
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    read = AsyncMock(return_value="ready")
+    monkeypatch.setattr(routes, "_new_dialog", read)
+    calls = []
+
+    async def register(character, snapshot, ok, detailed, generation, *, deferred):
+        calls.append(([m.content for m in snapshot], get_global_language_full(), detailed, deferred))
+
+        async def finish():
+            async with runtime._get_settle_lock(character):
+                read.assert_not_awaited()
+
+        review.compress_backup_tasks[character] = asyncio.create_task(finish())
+
+    monkeypatch.setattr(review, "_on_compress_done", register)
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        runtime.recent_history_manager = manager
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
+            assert await send(request, name) == {"status": "pending", "pending_steps": ["recent"]}
+            assert not calls
+            blocked = await routes.new_dialog(name, wait_summary=True, until="retry")
+            read.assert_not_awaited()
+            assert blocked.status_code == 503
+
+        if later_cache:
+            await manager.update_history([HumanMessage("later")], name, compress=False)
+        readers = asyncio.gather(*(routes.new_dialog(name, wait_summary=True, until="retry") for _ in range(2)))
+        assert await asyncio.wait_for(readers, 2) == ["ready", "ready"]
+        assert review.compress_backup_tasks[name].result() is None
+        assert await routes.new_dialog(name, wait_summary=True, until="retry") == "ready"
+        assert calls == [(["old user 0", "old ai 1", "old user 2"], "ja", True, True)]
+        saved = _read_recent(manager, name)
+        assert [m.content for m in saved[5:]] == ["settled"] + (["later"] if later_cache else [])
+        key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+        assert [m.content for m in saved if m.metadata.get(key) == "retry"] == ["settled"]
+        assert runtime.time_manager.astore_conversation_strict.await_count == int(not cached)
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_hot_summary_retry_does_not_capture_a_replacement_tail(tmp_path, runtime, monkeypatch):
+    from app.memory_server import routes, review
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    manager.compress_threshold = 3
+    monkeypatch.setattr(runtime, "recent_history_manager", manager)
+    monkeypatch.setattr(routes, "_pending_hot_summaries", {})
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    monkeypatch.setattr(review, "_on_compress_done", AsyncMock())
+    read = AsyncMock(return_value="ready")
+    monkeypatch.setattr(routes, "_new_dialog", read)
+    request = routes.HistoryRequest(input_history="[]", summary_in_background=True, boundary_id="lost")
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("busy")))
+        reply = await routes._record_settlement(
+            request, "Neko", "uid", [], endpoint="settle", locale_admission_order=None,
+        )
+        assert reply["pending_steps"] == ["recent"]
+    path = manager.log_file_path["Neko"]
+    with recent_file.recent_file_access(path) as locked:
+        recent_file.write_recent_payload_unlocked(locked, messages_to_dict([HumanMessage("replaced")]))
+    blocked = await routes.new_dialog("Neko", wait_summary=True, until="lost")
+    assert blocked.status_code == 503
+    read.assert_not_awaited()
+    review._on_compress_done.assert_not_awaited()
+    [saved] = _read_recent(manager)
+    assert saved.content == "replaced" and recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY not in saved.metadata
+    assert await routes.new_dialog("Neko", preempt_summary=True, wait_summary=True, until="lost") == "ready"
+    assert "Neko" in routes._pending_hot_summaries
+    routes._replace_locale_identity("Neko")
+    assert "Neko" not in routes._pending_hot_summaries
+
+
+@pytest.mark.asyncio
 async def test_hot_new_dialog_waits_without_cancelling_shared_summary(runtime, monkeypatch):
     from app.memory_server import review, routes
 

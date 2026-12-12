@@ -526,6 +526,17 @@ _held_new_dialog_locales: dict[str, _HeldLocale] = {}
 _published_locale_identities: dict[str, object] = {}
 
 
+class _PendingHotSummary(NamedTuple):
+    boundary_id: str
+    language: str
+    detailed: bool
+    identity: tuple[object | None, int | None]
+
+
+# One active renewal per character. Recent history owns the accepted text.
+_pending_hot_summaries: dict[str, _PendingHotSummary] = {}
+
+
 def _locale_identity(name: str) -> tuple[object | None, int | None]:
     return _published_locale_identities.get(name), review._capture_character_admission_generation(name)
 
@@ -535,6 +546,7 @@ def _replace_locale_identity(name: str) -> None:
     # in this process never changed (the rename happened in Main).
     _published_locale_identities[name] = object()
     _held_new_dialog_locales.pop(name, None)
+    _pending_hot_summaries.pop(name, None)
     # A new identity cannot inherit the old character's unpersisted turns,
     # even if its name and recent-file generation are unchanged.
     repairs = outbox_infra._volatile_cache_repairs
@@ -1584,6 +1596,13 @@ async def _record_settlement(
             # The batch was admitted. The next recent write restores its text
             # but only indexes and enqueues the new turn, so do both here.
             pending_steps.append("recent")
+        if request.summary_in_background and request.boundary_id:
+            if pending_steps:
+                _pending_hot_summaries[lanlan_name] = _PendingHotSummary(
+                    request.boundary_id, get_global_language_full(), endpoint != "process", _locale_identity(lanlan_name),
+                )
+            else:
+                _pending_hot_summaries.pop(lanlan_name, None)
         if messages:
             if endpoint == "process":
                 await stack.enter_async_context(runtime._get_settle_lock(lanlan_name))
@@ -2528,6 +2547,35 @@ def _capture_dialog_locale_admission(name: str) -> _DialogLocaleAdmission:
     )
 
 
+async def _resume_hot_summary(name: str, boundary_id: str) -> bool:
+    """Finish an accepted settlement without replaying its messages, index or signals."""
+    pending = _pending_hot_summaries.get(name)
+    if pending is None or pending.boundary_id != boundary_id:
+        return True
+    async with runtime._get_settle_lock(name):
+        current = _pending_hot_summaries.get(name)
+        if pending.identity != _locale_identity(name):
+            if current is pending:
+                _pending_hot_summaries.pop(name, None)
+            return False
+        if current is not pending:
+            return current is None  # A concurrent reader already registered it.
+        try:
+            with language_context(pending.language):
+                await runtime.recent_history_manager.update_history(
+                    [], name, detailed=pending.detailed, defer_summary=True,
+                    resume_boundary_id=boundary_id,
+                    on_compress_done=partial(review._on_compress_done, deferred=True),
+                )
+        except (OSError, MaintenanceModeError) as exc:
+            logger.info("[MemoryServer] %s 热切换摘要仍待补写: %s", name, type(exc).__name__)
+            return False
+        if _pending_hot_summaries.get(name) is not pending:
+            return False
+        _pending_hot_summaries.pop(name, None)
+        return True
+
+
 @app.get("/new_dialog/{lanlan_name}")
 async def new_dialog(
     lanlan_name: str,
@@ -2558,6 +2606,10 @@ async def new_dialog(
                 if has_explicit_language:
                     # A later cold start can persist its preference while we wait.
                     read_options["locale_admission"] = _capture_dialog_locale_admission(lanlan_name)
+                # A drained connector can still have an accepted, unpersisted
+                # settlement here. Release the settle lock before joining its task.
+                if until and not await _resume_hot_summary(lanlan_name, until):
+                    return JSONResponse({"status": "pending", "pending_steps": ["recent"]}, status_code=503)
                 await review.wait_for_background_summary(lanlan_name)
             return await _new_dialog(
                 lanlan_name,

@@ -2656,7 +2656,7 @@ class CompressedRecentHistoryManager:
 
     async def update_history(
         self, new_messages, lanlan_name, detailed=False, compress=True, on_compress_done=None,
-        preempted=None, *, defer_summary=False, boundary_id=None,
+        preempted=None, *, defer_summary=False, boundary_id=None, resume_boundary_id=None,
     ):
         """``preempted``: optional future; once it resolves, a summary in progress is abandoned
         like a failed one (the messages are already persisted and ``on_compress_done`` hands
@@ -2664,7 +2664,10 @@ class CompressedRecentHistoryManager:
         cold-start /new_dialog does not wait for the summary LLM (#3601).
         ``defer_summary`` hands off a persisted snapshot before calling the model.
         ``boundary_id`` stamps the last dialogue in the same transaction as the append.
+        ``resume_boundary_id`` limits a server-side retry to an already admitted prefix.
         """
+        if resume_boundary_id and (boundary_id or new_messages or not defer_summary):
+            raise ValueError("A summary retry cannot append or move a boundary")
         # Ordinary writes carry no visit-diary idempotency key (only append_keyed stamps it server-side); strip caller-supplied keys.
         recent_file.strip_idempotency_metadata(new_messages)
         recent_file.strip_summary_boundary_metadata(new_messages)
@@ -2712,6 +2715,18 @@ class CompressedRecentHistoryManager:
                 # the whole section). Batch is in _pending; next update_history writes it together
                 # with disk contents.
                 return
+
+            if resume_boundary_id:
+                # A later cache write may already have flushed the pending turn.
+                # Never recapture the new tail as part of the old settlement.
+                matches = [
+                    i for i, message in enumerate(history)
+                    if message_metadata(message).get(recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY) == resume_boundary_id
+                    and is_summary_boundary_dialogue(message)
+                ]
+                if len(matches) != 1:
+                    raise RecentHistoryPendingError("Cannot confirm the pending summary boundary")
+                history = history[:matches[0] + 1]
 
             # Preserve theater capsules unchanged through compression; exclude from trigger count and retained-tail count,
             # or many capsules keep compressed history above threshold, re-compressing and summarizing memo every settle.
