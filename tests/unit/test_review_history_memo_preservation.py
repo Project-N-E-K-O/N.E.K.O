@@ -119,6 +119,42 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def test_review_keeps_verified_avatar_action_outside_the_live_cache(tmp_path):
+    from app.memory_server.routes import _recent_history_until
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    action = "[Master poked you]"
+    snapshot = [
+        HumanMessage("hello"), AIMessage("hi"),
+        HumanMessage("last"), AIMessage("ack", metadata={RECENT_SUMMARY_BOUNDARY_META_KEY: "hot"}),
+        HumanMessage(action, metadata={"source": "avatar_interaction"}),
+        AIMessage("already cached"),
+    ]
+    corrected = [
+        {"role": "Master" if isinstance(m, HumanMessage) else "Xiaoba", "content": m.content,
+         "source_index": i}
+        for i, m in enumerate(snapshot)
+    ]
+    manager, name, _master = _make_manager(tmp_path, snapshot, _FakeLLM(corrected))
+    status, _ = _run(manager.review_history(name, snapshot=list(snapshot)))
+    assert status == "patched"
+    saved = _read_disk(manager.log_file_path[name])
+    assert saved[-2].metadata.get("source") == "avatar_interaction"
+    assert [m.content for m in _recent_history_until(saved, "hot", name)] == [m.content for m in snapshot[:-1]]
+
+
+@pytest.mark.parametrize("source_index", [0, 20])
+def test_unverified_avatar_tag_does_not_survive_review(tmp_path, source_index):
+    snapshot = [HumanMessage("plain")]
+    manager, name, _ = _make_manager(tmp_path, snapshot, _FakeLLM([]))
+    replacement = HumanMessage("plain", metadata={"source": "avatar_interaction"})
+    status, _, _ = manager._commit_review_locked(
+        manager.log_file_path[name], name, snapshot, [replacement], source_indexes=[source_index],
+    )
+    assert status == "patched"
+    assert "source" not in _read_disk(manager.log_file_path[name])[0].metadata
+
+
 def test_memo_preserved_when_snapshot_has_head_system_and_llm_returns_it(tmp_path):
     """Scenario D: snapshot=[memo, dialogue...]; current identical (no
     parallel compress); LLM returns memo at head of corrected_dialogue.

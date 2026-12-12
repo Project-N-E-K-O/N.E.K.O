@@ -3587,6 +3587,12 @@ class CompressedRecentHistoryManager:
             retained = []
             retained_sources = []
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
+                # Only a verified original action may bypass the live cache
+                # filter. Never take the marker from the replacement itself.
+                if is_avatar_action_note(replacement):
+                    replacement = _copy_message_metadata(
+                        replacement, {k: v for k, v in message_metadata(replacement).items() if k != "source"},
+                    )
                 if source_index is not None:
                     # Concurrent compression can already have removed part of this snapshot.
                     if source_index < first_source:
@@ -3618,6 +3624,8 @@ class CompressedRecentHistoryManager:
                     rep_meta = dict(message_metadata(replacement))
                     had_boundary = boundary_key in rep_meta
                     rep_meta.pop(boundary_key, None)
+                    if is_avatar_action_note(current[source_slot]) and is_avatar_action_note(orig):
+                        sync_metadata["source"] = "avatar_interaction"
                     stripped_untrusted_game = False
                     validated_game = (
                         validate_playing_game(source.get(PLAYING_GAME_KEY))
