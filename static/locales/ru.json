@@ -1616,6 +1616,7 @@
             "martllm": "MartLLM (шлюз моделей)",
             "worldrouter": "WorldRouter (мультимодельный шлюз)",
             "vllm_omni": "vLLM-Omni (TTS)",
+            "indextts": "IndexTTS (локальный клон)",
             "gptsovits": "GPT-SoVITS (свой сервер)"
         },
         "coreApiAutoFillHint": "Ключ автоматически заполняется из справочника API, можно ввести вручную",
@@ -1762,6 +1763,7 @@
         "ttsProtocolHintOpenAI": "OpenAI-совместимый API: HTTP(S) POST /v1/audio/speech с полной текстовой фразой и потоковым аудиоответом.",
         "ttsProtocolHintVllmOmni": "vLLM-Omni: WS(S) /v1/audio/speech/stream с двунаправленной потоковой передачей текста и аудио.",
         "ttsProtocolHintQwenTokenPlan": "Alibaba Bailian Token Plan: HTTPS POST /api/v1/services/audio/tts/SpeechSynthesizer с потоковым аудиоответом. Нужен ключ Token Plan, начинающийся с sk-sp-.",
+        "ttsProtocolHintIndexTts": "IndexTTS (локальный клон): подключается к /v1/audio/speech плагина IndexTTS; короткие фразы объединяются для более стабильного голоса.",
         "ttsVoiceIdHint": "(Необязательно, запасной голос)",
         "ttsCustomVoiceFallbackHint": "Если Voice ID не указан, персонажи без собственного голоса используют встроенный голос самой голосовой модели.",
         "agentModelUrlPlaceholder": "Оставьте пустым, чтобы использовать URL провайдера универсальной модели",

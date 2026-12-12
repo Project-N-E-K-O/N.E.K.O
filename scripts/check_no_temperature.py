@@ -137,6 +137,13 @@ EXEMPTIONS: dict[str, str] = {
         " Whole-file exemption: any other temperature added to this file is not "
         "reported, so keep this file to voice requests."
     ),
+    "main_logic/tts_client/workers/indextts.py": (
+        "Voice: the local IndexTTS speech service samples its speech tokens with "
+        "a temperature, and the value is part of the synthesis request that "
+        "keeps the cloned voice stable; no language model is called here."
+        " Whole-file exemption: any other temperature added to this file is not "
+        "reported, so keep this file to voice requests."
+    ),
     **{
         f"plugin/tests/unit/server/{name}.py": (
             "Tests that a temperature a plugin sends, or one saved in a model slot or "

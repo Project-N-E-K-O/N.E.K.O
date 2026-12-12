@@ -22,6 +22,8 @@ import re
 import os
 import math
 import asyncio
+import queue as _queue_mod
+from collections import deque
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -386,21 +388,44 @@ class SentenceBuffer:
     """
 
     _SENTENCE_END_RE = re.compile(r'[。！？；…\.\!\?\;]+')
+    _FIRST_BREAK_RE = re.compile(r'[，,、：:。！？；…\.\!\?\;]+')
     _MIN_CHARS = 2  # Avoid synthesizing very short fragments (such as a standalone punctuation mark)
 
-    def __init__(self):
+    def __init__(self, min_chars: int | None = None, first_min_chars: int | None = None):
         self._buf = ""
+        # Zero-shot cloning models (IndexTTS etc.) re-derive prosody per request, so
+        # tiny fragments drift in timbre; such providers merge sentences up to min_chars.
+        # 零样本克隆模型每次请求重新起调，句子太碎音色会飘；这类 provider 把短句合并到 min_chars。
+        self._min_chars = int(min_chars) if min_chars else self._MIN_CHARS
+        # The first segment of a reply may use a lower threshold so speech starts sooner.
+        # 每轮回复的第一段可以用更低的门槛，让她更快开口。
+        self._first_min_chars = int(first_min_chars) if first_min_chars else self._min_chars
+        self._emitted = False
 
     def append(self, text: str) -> list[str]:
         """Append text; returns the list of completed sentences (possibly empty)."""
         self._buf += text
         sentences: list[str] = []
         last = 0
-        for m in self._SENTENCE_END_RE.finditer(self._buf):
+        if not self._emitted and self._first_min_chars < self._min_chars:
+            # Opening segment: also break at a comma once it is long enough.
+            # 开头一段：够长时逗号也可以断，不必等到句号。
+            m = self._FIRST_BREAK_RE.search(self._buf)
+            while m is not None:
+                seg = self._buf[:m.end()]
+                if len(seg.strip()) >= self._first_min_chars:
+                    sentences.append(seg)
+                    last = m.end()
+                    self._emitted = True
+                    break
+                m = self._FIRST_BREAK_RE.search(self._buf, m.end())
+        for m in self._SENTENCE_END_RE.finditer(self._buf, last):
             seg = self._buf[last:m.end()]
-            if len(seg.strip()) >= self._MIN_CHARS:
+            need = self._min_chars if self._emitted else self._first_min_chars
+            if len(seg.strip()) >= need:
                 sentences.append(seg)
                 last = m.end()
+                self._emitted = True
         if last:
             self._buf = self._buf[last:]
         return sentences
@@ -409,11 +434,13 @@ class SentenceBuffer:
         """Return the remaining text and clear the buffer. Returns None when there is no valid text."""
         text = self._buf
         self._buf = ""
+        self._emitted = False
         return text if text.strip() else None
 
     def clear(self):
         """Discard all buffered text."""
         self._buf = ""
+        self._emitted = False
 
 class _AudioQueueProxy:
     """Proxy for response_queue, routing synthesize_fn's put calls to the correct slot buffer.
@@ -465,6 +492,8 @@ async def _non_bistream_tts_main_loop(
     max_concurrent: int = 3,
     sentence_trace_fn=None,
     safe_error_provider: str | None = None,
+    min_sentence_chars: int | None = None,
+    first_sentence_min_chars: int | None = None,
 ):
     """Generic main loop for non-bistream-input TTS (sentence splitting + parallel synthesis + in-order delivery).
 
@@ -504,7 +533,7 @@ async def _non_bistream_tts_main_loop(
         label: log prefix
         max_concurrent: maximum parallel syntheses
     """
-    sentence_buf = SentenceBuffer()
+    sentence_buf = SentenceBuffer(min_sentence_chars, first_sentence_min_chars)
     current_speech_id = None
 
     # ── Proxy detection ──
@@ -528,6 +557,7 @@ async def _non_bistream_tts_main_loop(
     _sem = asyncio.Semaphore(max_concurrent)
     _drain_seq: int = 0                                 # Sequence number currently being drained
     _drain_task: asyncio.Task | None = None
+    _finish_task: asyncio.Task | None = None            # End-of-turn drain + audio_done, off the main loop
     _generation_id: int = 0                             # Increment on every cancel
     # Current audio-stream-closed signal. Must use the real queue: drain has already sent all chunks to real_queue,
     # and routing through the proxy would put them into a slot buffer that has already been released.
@@ -712,10 +742,84 @@ async def _non_bistream_tts_main_loop(
             await asyncio.sleep(0.01)
         return not _slot_buffers
 
+    async def _finish_turn(finished_speech_id, gen_id: int) -> None:
+        """Drain the finished turn and close its audio stream, off the main loop.
+
+        Running this as a task keeps the main loop reading ``request_queue`` while
+        the last sentences are still being synthesized, so an ``__interrupt__``
+        lands at once and ``_cancel_all`` cancels this task with the rest.
+        """
+        drained = await _drain_remaining()
+        if gen_id != _generation_id:
+            return
+        if drained:
+            audio_done.emit(finished_speech_id)
+        else:
+            # If draining hits the 2-second hard limit, audio may not be fully produced yet; sending audio_done now would be premature.
+            # Prefer a missed event (the frontend give-up timer is a fallback) over letting the frontend finalize early.
+            logger.warning(
+                "%s 抽干超时，跳过 audio_done speech_id=%s", label, finished_speech_id
+            )
+
+    # Requests read off the queue while waiting for the previous turn to finish;
+    # the main loop takes from here before reading the queue again.
+    _held: deque = deque()
+
+    def _poll_request():
+        try:
+            return request_queue.get(timeout=0.05)
+        except _queue_mod.Empty:
+            return None
+
+    async def _await_finish() -> bool:
+        """Let a finished turn play out (a new turn or shutdown, not an interrupt).
+
+        Keeps reading ``request_queue`` meanwhile, so control messages are not stuck
+        behind it. Returns ``True`` if an ``__interrupt__`` arrived: the old turn is
+        cancelled, everything queued before the interrupt is dropped, and the
+        interrupt is left at the head of ``_held`` for the main loop to handle.
+        """
+        task = _finish_task
+        while task is not None and not task.done():
+            try:
+                item = await loop.run_in_executor(None, _poll_request)
+            except Exception:
+                break
+            if item is None:
+                continue
+            if item[0] == "__interrupt__":
+                _held.clear()
+                _held.append(item)
+                # Invalidate the old generation before yielding to the cancellation:
+                # cancelling the drain wakes the slot drainer, which must not flush
+                # already-buffered PCM of the interrupted turn. _cancel_all bumps
+                # _generation_id first, then cancels _finish_task and the rest.
+                audio_done.begin_interrupt()
+                try:
+                    await _cancel_all()
+                finally:
+                    audio_done.end_interrupt()
+                return True
+            _held.append(item)
+        if task is not None:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        return False
+
     async def _cancel_all() -> None:
-        nonlocal _drain_task, _next_seq, _drain_seq, _generation_id
+        nonlocal _drain_task, _finish_task, _next_seq, _drain_seq, _generation_id
         _generation_id += 1  # Immediately invalidate all in-flight synth and drain tasks
         audio_done.reset()  # New turn / interruption: reset the audio_done deduplication marker
+
+        if _finish_task is not None and not _finish_task.done():
+            _finish_task.cancel()
+            try:
+                await _finish_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        _finish_task = None
 
         for task in list(_tasks.values()):
             if not task.done():
@@ -750,12 +854,17 @@ async def _non_bistream_tts_main_loop(
     loop = asyncio.get_running_loop()
 
     while True:
-        try:
-            sid, tts_text = await loop.run_in_executor(None, request_queue.get)
-        except Exception:
-            break
+        if _held:
+            sid, tts_text = _held.popleft()
+        else:
+            try:
+                sid, tts_text = await loop.run_in_executor(None, request_queue.get)
+            except Exception:
+                break
 
         if sid == TTS_SHUTDOWN_SENTINEL:
+            if await _await_finish():
+                await _cancel_all()
             break
 
         if sid == "__interrupt__":
@@ -769,6 +878,10 @@ async def _non_bistream_tts_main_loop(
             continue
 
         if current_speech_id != sid and sid is not None:
+            # A new turn without an interrupt still waits for the previous one to finish playing.
+            # An interrupt queued meanwhile supersedes this (earlier) request: drop it.
+            if await _await_finish():
+                continue
             await _cancel_all()
             current_speech_id = sid
             sentence_buf.clear()
@@ -777,17 +890,13 @@ async def _non_bistream_tts_main_loop(
             remaining = sentence_buf.flush()
             if remaining and current_speech_id is not None:
                 _enqueue_sentence(remaining, current_speech_id)
-            # Capture this turn's sid first: _drain_remaining yields control, so do not rely on the loop variable during it.
+            # Capture this turn's sid first: the drain runs in the background, so do not rely on the loop variable.
             finished_speech_id = current_speech_id
-            drained = await _drain_remaining()
-            if drained:
-                audio_done.emit(finished_speech_id)
-            else:
-                # If draining hits the 2-second hard limit, audio may not be fully produced yet; sending audio_done now would be premature.
-                # Prefer a missed event (the frontend give-up timer is a fallback) over letting the frontend finalize early.
-                logger.warning(
-                    "%s 抽干超时，跳过 audio_done speech_id=%s", label, finished_speech_id
-                )
+            if await _await_finish():
+                # Interrupted while the previous turn was still finishing: this turn's
+                # end marker predates the interrupt, so its audio is dropped too.
+                continue
+            _finish_task = asyncio.create_task(_finish_turn(finished_speech_id, _generation_id))
             current_speech_id = None
             continue
 
@@ -805,6 +914,9 @@ def _run_sentence_tts_worker(
     label: str,
     sentence_trace_fn=None,
     safe_error_provider: str | None = None,
+    max_concurrent: int = 3,
+    min_sentence_chars: int | None = None,
+    first_sentence_min_chars: int | None = None,
 ):
     """Generic skeleton for HTTP per-sentence synthesis TTS workers.
 
@@ -857,8 +969,11 @@ def _run_sentence_tts_worker(
             await _non_bistream_tts_main_loop(
                 request_queue, proxy, synthesize_fn,
                 label=label,
+                max_concurrent=max_concurrent,
                 sentence_trace_fn=sentence_trace_fn,
                 safe_error_provider=safe_error_provider,
+                min_sentence_chars=min_sentence_chars,
+                first_sentence_min_chars=first_sentence_min_chars,
             )
         except Exception as exc:
             if safe_error_provider:

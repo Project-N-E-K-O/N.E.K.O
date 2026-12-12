@@ -216,6 +216,21 @@ TTS_PROVIDER_REGISTRY: dict[str, TTSProviderMeta] = {
         audio_format="PCM 24kHz → resample 48kHz",
         notes="speech-2.8-turbo；hex 编码音频；聚合缓冲 4KB",
     ),
+    "indextts": TTSProviderMeta(
+        name="indextts",
+        category="http_sentence",
+        protocol="HTTP POST /v1/audio/speech (本地 IndexTTS 插件，流式 PCM)",
+        input_streaming=False,
+        output_streaming=True,
+        client_sentence_split=True,
+        audio_format="PCM（按 Content-Type 声明的 rate）→ resample 48kHz",
+        notes="零样本克隆：短句默认合并到 50 字再合成（默认门槛，不是每段的下限：回复结束时不足 50 字的尾段照常提交）、串行请求，减轻碎句音色漂移",
+        # 串行合成：上一段播完时下一段可能还在合成（冷加载模型约 20 秒），给浏览器足够的等待预算，
+        # 避免段间空档被当成说完；收到 audio_done 仍立即结束。
+        # 要盖住 worker 段间最长的等待：重连窗口 8 秒 + 两块音频之间最多 50 秒
+        # （workers/indextts.py 的 _RECONNECT_WAIT_S / _READ_TIMEOUT_S）。
+        end_timeout_seconds=60.0,
+    ),
     "gptsovits": TTSProviderMeta(
         name="gptsovits",
         category="local",

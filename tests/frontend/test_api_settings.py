@@ -1760,6 +1760,45 @@ def test_custom_tts_voice_survives_round_trip_through_another_provider(
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("target_provider", ["indextts", "vllm_omni"])
+def test_switching_away_from_custom_tts_starts_from_the_providers_own_url(
+    mock_page: Page, running_server: str, target_provider,
+):
+    """custom's typed URL is not reused by the next provider, and comes back on custom."""
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    mock_page.wait_for_selector(f"#ttsModelProvider option[value='{target_provider}']", state="attached", timeout=10000)
+
+    result = mock_page.evaluate("""
+        async (target) => {
+            document.getElementById('enableCustomApi').checked = true;
+            toggleCustomApi();
+            const provider = document.getElementById('ttsModelProvider');
+            const url = document.getElementById('ttsModelUrl');
+            provider.value = 'custom';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            url.value = 'https://tts.example.com/v1';
+            provider.value = target;
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            const onTarget = url.value;
+            const targetDefault = (getTtsProviderMeta(target) || {}).default_url || '';
+            url.value = 'http://127.0.0.1:9999/v1';           // typed for the target provider
+            onCustomModelProviderChange('tts');               // a re-render keeps it
+            const kept = url.value;
+            provider.value = 'custom';
+            provider.dispatchEvent(new Event('change', { bubbles: true }));
+            return { onTarget, targetDefault, kept, back: url.value };
+        }
+    """, target_provider)
+
+    assert result["onTarget"] != "https://tts.example.com/v1"
+    assert result["onTarget"] == result["targetDefault"]
+    assert result["kept"] == "http://127.0.0.1:9999/v1"
+    assert result["back"] == "https://tts.example.com/v1"
+
+
+@pytest.mark.frontend
 @pytest.mark.parametrize("intermediate_provider", [None, "gptsovits"])
 def test_deepseek_tts_preserves_saved_custom_slot_in_ui(
     mock_page: Page, running_server: str, intermediate_provider,

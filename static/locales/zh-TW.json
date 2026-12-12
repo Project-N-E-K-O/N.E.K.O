@@ -1616,6 +1616,7 @@
             "martllm": "MartLLM（模型閘道，國內無法使用）",
             "worldrouter": "WorldRouter（多模型閘道，國內版不支援）",
             "vllm_omni": "vLLM-Omni（TTS）",
+            "indextts": "IndexTTS（本地克隆）",
             "gptsovits": "GPT-SoVITS（自部署）"
         },
         "coreApiAutoFillHint": "Key從API管理簿自動填充，也可在此直接輸入",
@@ -1762,6 +1763,7 @@
         "ttsProtocolHintOpenAI": "OpenAI 相容：HTTP(S) POST /v1/audio/speech，完整文字請求、串流音訊回應。",
         "ttsProtocolHintVllmOmni": "vLLM-Omni：WS(S) /v1/audio/speech/stream，文字與音訊雙向串流傳輸。",
         "ttsProtocolHintQwenTokenPlan": "阿里百煉 Token Plan：HTTPS POST /api/v1/services/audio/tts/SpeechSynthesizer，串流音訊回應。需要 sk-sp- 開頭的 Token Plan 專屬 Key。",
+        "ttsProtocolHintIndexTts": "IndexTTS（本地克隆）：連接 IndexTTS 插件的 /v1/audio/speech，短句合併成整句再合成，音色更穩。",
         "ttsVoiceIdHint": "（可選，角色未設置時的回退音色）",
         "ttsCustomVoiceFallbackHint": "Voice ID 未填寫時，沒有設定音色的角色將使用語音模型內建的聲音。",
         "agentModelUrlPlaceholder": "留空則使用通用模型供應商的 URL",
