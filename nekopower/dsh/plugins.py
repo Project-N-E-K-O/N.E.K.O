@@ -831,6 +831,9 @@ class DshPlugins:
         home = self._installation.home()
         sources = profile.dependencies_of(self._manifest())
         changed = [name for name, source in sources.items() if saved.sources.get(name) != source]
+        # And what was installed anew where the list still says the same (an update within its range).
+        installed = self._installed(name for name in saved.installed if name in sources)
+        changed += [name for name, manifest in installed.items() if manifest != saved.installed[name]]
         if target is not None:
             if target not in sources:
                 raise DshPluginError("dsh_plugin_failed", f"{target} was not installed")

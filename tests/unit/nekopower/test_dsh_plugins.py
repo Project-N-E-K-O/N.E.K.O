@@ -380,6 +380,16 @@ async def test_one_stopped_before_the_list_says_what_was_put_in_its_place_is_put
     assert dsh.calls()[-1]["arguments"] == ["install", "--frozen-lockfile"] and dsh.bundles() == ["good"]
 
 
+async def test_an_update_within_its_range_is_looked_at_and_taken_back_too(dsh: Dsh) -> None:
+    """The list says the same before and after: only what is installed tells that it is another version."""
+    await dsh.change("install", "good", confirmed=True)
+    dsh.plugin_manager.approve("neko-dsh-plugin update good", str(dsh.root()))
+    code, said = await dsh.plugin_manager.serve_command(str(dsh.root()), ["update", "good"])
+    assert code == 1 and "does not start" in said
+    assert (dsh.listed("good")["installed_version"], dsh.listed("good")["enabled"]) == ("1.2.3", True)
+    assert dsh.manifest()["dependencies"] == {"good": "^1.2.3"}
+
+
 async def test_a_dsh_that_did_not_start_before_does_not_cost_the_next_plugin_its_place(dsh: Dsh) -> None:
     for package in ("good", "other"):
         await dsh.change("install", package, confirmed=True)

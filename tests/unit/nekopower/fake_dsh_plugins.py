@@ -131,6 +131,15 @@ def install():
     return 0
 
 
+def update(name):
+    """Put the version that keeps dsh from starting in place, within the range the list has."""
+    locked = json.loads(LOCKFILE.read_text("utf-8"))
+    locked[name] = {**locked[name], "version": "8.0.0"}
+    LOCKFILE.write_text(json.dumps(locked), "utf-8")
+    (PROFILE / "node_modules" / name / "package.json").write_text(json.dumps(locked[name]), "utf-8")
+    return 0
+
+
 def plugin(arguments):
     calls = Path(os.environ["DSH_HOME"]).parent / "calls.json"
     seen = json.loads(calls.read_text("utf-8")) if calls.exists() else []
@@ -157,6 +166,8 @@ def plugin(arguments):
             return max(remove(name) for name in words[1:])
         if words[0] == "install":
             return install()
+        if words[0] == "update":
+            return max(update(name) for name in words[1:])
         return 0
     finally:
         lock.unlink()
