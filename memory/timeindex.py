@@ -71,6 +71,10 @@ class CharacterEngineAdmissionError(RuntimeError):
     """The character identity is fenced for delete/rename publication."""
 
 
+class TimeIndexUnavailableError(RuntimeError):
+    """The time index could not be opened for this operation."""
+
+
 @dataclass(frozen=True)
 class LatestAssistantTexts:
     """Bounded text-only assistant history returned by a read-only query."""
@@ -993,7 +997,7 @@ class TimeIndexedMemory:
             # Ensure the database engine and path exist.
             if not self._ensure_engine_exists(lanlan_name):
                 if strict:
-                    raise RuntimeError(f"time index of {lanlan_name!r} unavailable")
+                    raise TimeIndexUnavailableError(f"time index of {lanlan_name!r} unavailable")
                 logger.error(f"严重错误：无法为角色 {lanlan_name} 创建任何数据库连接")
                 return False
 
@@ -1051,7 +1055,7 @@ class TimeIndexedMemory:
         such a row would otherwise count as stored while no reader sees it.
         """
         if not self._ensure_engine_exists(lanlan_name):
-            raise RuntimeError(f"time index of {lanlan_name!r} unavailable")
+            raise TimeIndexUnavailableError(f"time index of {lanlan_name!r} unavailable")
         original_table = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
         with self.engines[lanlan_name].connect() as conn:
             row = conn.execute(

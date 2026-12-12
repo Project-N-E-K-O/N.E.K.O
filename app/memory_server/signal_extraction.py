@@ -48,7 +48,7 @@ from memory.event_log import (
 from memory.facts import FactExtractionFailed
 from memory.long_term_sync import FactEvidenceUnavailable
 
-from . import gates, review, runtime
+from . import gates, outbox_infra, review, runtime
 from ._shared import logger
 from .gates import _INITIAL_DELAY_SIGNAL
 from .rows import (
@@ -777,6 +777,14 @@ async def _periodic_signal_extraction_loop():
                 # permanent skips of messages older than 10 minutes in long chats (section 3.4.3 cursor advancement).
                 # Fall back to IDLE_MINUTES*2 on cold start / missing cursor.
                 start_time = _signal_check_window_start(name, now)
+                if not await outbox_infra._cache_index_ready(name):
+                    # Do not drain the turn counter or slide a cold-start
+                    # window forward while an older batch is missing.
+                    if review.is_character_periodic_write_admitted(name):
+                        state = _signal_check_state.setdefault(name, {"turns_since": processed_turns})
+                        if not state.get("last_check_ts"):
+                            state["last_check_ts"] = start_time.isoformat()
+                    return
                 rows = await runtime.time_manager.aretrieve_original_by_timeframe(
                     name, start_time, now,
                 )

@@ -33,7 +33,7 @@ from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 
-from memory.outbox import OP_PERSIST_PROMPT_LOCALE
+from memory.outbox import OP_PERSIST_PROMPT_LOCALE, OP_REPAIR_CACHE_INDEX
 
 from . import runtime
 from ._shared import logger, validate_lanlan_name
@@ -67,6 +67,10 @@ _replay_semaphore: asyncio.Semaphore | None = None  # Construct lazily, bound to
 _outbox_schedule_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _pending_outbox_enqueues: dict[str, set[asyncio.Event]] = {}
 _running_outbox_ops: dict[str, set[str]] = {}
+_volatile_cache_repairs: dict[tuple[str, str, str], asyncio.Task] = {}
+# Only rescan a ledger on a periodic tick after a failed index write or
+# recovery scan. The normal path must not reread the whole conversation log.
+_index_backlogs: set[str] = set()
 _resumed_outbox_fences: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
 
 
@@ -126,6 +130,8 @@ async def _enqueue_outbox_op(name: str, op_type: str, payload: dict) -> asyncio.
     """An append failure needs a fallback. A dispatch failure already has a replay record."""
     async with _outbox_enqueue(name):
         op_id = await runtime.outbox.aappend_pending(name, op_type, payload)
+        if op_type == OP_REPAIR_CACHE_INDEX:
+            _index_backlogs.add(name)
         op = {"op_id": op_id, "type": op_type, "payload": payload}
         operation = _run_outbox_op(name, op)
         try:
@@ -293,8 +299,38 @@ async def _replay_pending_outbox() -> list[asyncio.Task]:
     return spawned
 
 
+def _outbox_release_fence(name: str) -> asyncio.Event:
+    fence = _resumed_outbox_fences.get(name)
+    if fence is None:
+        fence = asyncio.Event()
+        _resumed_outbox_fences[name] = fence
+    return fence
+
+
+async def _cache_index_ready(name: str) -> bool:
+    """Fence time-based consumers at a missing turn until its original rows exist."""
+    from . import review
+
+    # The consumer has already sampled its window end. A cache that started
+    # earlier must finish its insert or register its repair before we scan.
+    if runtime._get_settle_lock(name).locked():
+        return False
+    if any(n == name and kind == OP_REPAIR_CACHE_INDEX for n, _, kind in _volatile_cache_repairs):
+        return False
+    if name in _index_backlogs:
+        # Retry just these local writes. Other outbox handlers may run LLMs
+        # and must not be triggered by a cursor tick.
+        # Keep retries in the character task registry. A slow repair must
+        # not make the periodic loop wait on behalf of every other character.
+        fence = _outbox_release_fence(name)
+        await _replay_pending_outbox_for(name, release_fence=fence, index_only=True)
+        if fence.is_set():
+            return False
+    return name not in _index_backlogs and review.is_character_periodic_write_admitted(name)
+
+
 async def _replay_pending_outbox_for(
-    name: str, *, release_fence: asyncio.Event | None = None,
+    name: str, *, release_fence: asyncio.Event | None = None, index_only: bool = False,
 ) -> list[asyncio.Task]:
     """Replay one ledger while honoring active work and character retirement."""
     from . import review
@@ -314,10 +350,20 @@ async def _replay_pending_outbox_for(
         try:
             pending = await runtime.outbox.apending_ops(name)
         except Exception as e:
+            _index_backlogs.add(name)
             logger.warning(f"[Outbox] {name}: 读取 pending ops 失败: {e}")
             return []
         if not review.is_character_periodic_write_admitted(name):
             return []
+        repairs = [op for op in pending if op.get("type") == OP_REPAIR_CACHE_INDEX]
+        if repairs:
+            _index_backlogs.add(name)
+        else:
+            _index_backlogs.discard(name)
+        if index_only:
+            if not repairs:
+                return []
+            pending = repairs
         if not pending:
             # Opportunistic compaction handles accumulated done rows. Failure affects only space reclamation,
             # not the main flow; log at debug for observability.
@@ -344,12 +390,11 @@ async def _replay_pending_outbox_for(
         logger.info(f"[Outbox] {name}: 补跑 {len(pending)} 条未完成 op")
         spawned = []
         for op in pending:
-            # Locale intents are local sidecar writes and deliberately wait
-            # out a cloud-apply fence.  Do not let those long-lived retries
-            # occupy the bounded LLM replay slots.
+            # Local index repairs and locale sidecar writes do not use the
+            # LLM. Keep their progress independent of the LLM replay slots.
             semaphore = (
                 None
-                if op.get("type") == OP_PERSIST_PROMPT_LOCALE
+                if op.get("type") in (OP_PERSIST_PROMPT_LOCALE, OP_REPAIR_CACHE_INDEX)
                 else _replay_semaphore
             )
             # Register by character so release can drain long replays before rename/deletion;
@@ -383,10 +428,7 @@ def _schedule_resumed_outbox_replay(name: str) -> None:
         return
     # Capture the memory server's release boundary when scheduling, before
     # the scan can wait for another task or read the ledger.
-    release_fence = _resumed_outbox_fences.get(name)
-    if release_fence is None:
-        release_fence = asyncio.Event()
-        _resumed_outbox_fences[name] = release_fence
+    release_fence = _outbox_release_fence(name)
 
     post_turn._track_character_post_turn_task(
         name, runtime._spawn_background_task(_replay_pending_outbox_for(name, release_fence=release_fence)),

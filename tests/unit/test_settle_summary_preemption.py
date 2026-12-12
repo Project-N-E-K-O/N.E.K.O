@@ -487,7 +487,9 @@ async def test_overlapping_deferred_summaries_share_one_worker(tmp_path, runtime
 
 @pytest.fixture
 def cache_outbox(tmp_path, runtime, monkeypatch):
+    from app.memory_server import outbox_infra
     from memory.outbox import Outbox
+    monkeypatch.setattr(outbox_infra, "_index_backlogs", set())
     outbox = Outbox()
     monkeypatch.setattr(outbox, "_outbox_path", lambda _: str(tmp_path / "outbox.ndjson"))
     monkeypatch.setattr(runtime, "outbox", outbox)
@@ -591,7 +593,7 @@ async def test_cache_repair_replays_only_missing_rows_after_restart(
             await asyncio.gather(*tuple(memory_server.post_turn._character_post_turn_tasks.get(name, ())))
         [op] = await cache_outbox.apending_ops(name)
         assert op["type"] == OP_REPAIR_CACHE_INDEX
-        assert op["_attempt_count"] == 1
+        assert op["_attempt_count"] == 0  # A storage outage is not a poison payload.
         index.dispose_engine(name)
         await asyncio.gather(*await memory_server.outbox_infra._replay_pending_outbox_for(name))
         assert not await cache_outbox.apending_ops(name)
@@ -677,6 +679,8 @@ async def test_cache_repair_survives_failed_ledger_and_failed_immediate_retry(
             assert result["status"] == "pending"
             first = await asyncio.wait_for(sleeps.get(), 2)
             [task] = memory_server.post_turn._character_post_turn_tasks[name]
+            assert not await memory_server.outbox_infra._cache_index_ready(name)
+            assert await memory_server.outbox_infra._cache_index_ready("Other")
             admitted = False
             wake.put_nowait(None)
             assert await asyncio.wait_for(sleeps.get(), 2) > first > 0
@@ -689,7 +693,7 @@ async def test_cache_repair_survives_failed_ledger_and_failed_immediate_retry(
                 wake.put_nowait(None)
                 await asyncio.wait_for(task, 2)
                 assert len(attempts) == 3 and len(set(attempts)) == 1
-            assert not any(key[0] == name for key in routes._volatile_cache_repairs)
+            assert not any(key[0] == name for key in memory_server.outbox_infra._volatile_cache_repairs)
             assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
             memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
         finally:
@@ -716,6 +720,108 @@ async def test_cache_does_not_register_signals_twice_if_spawn_fails(tmp_path, ru
         assert op["type"] == OP_POST_TURN_SIGNALS
         runtime.time_manager.astore_conversation.assert_awaited_once()
         assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
+
+
+@pytest.mark.asyncio
+async def test_rebuttal_waits_for_index_repair_before_advancing_cursor(tmp_path, runtime, monkeypatch, cache_outbox):
+    from datetime import datetime, timedelta
+
+    from app.memory_server import evidence_loops, gates, outbox_infra, post_turn, review
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from memory.outbox import OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
+    from memory.timeindex import TimeIndexedMemory
+
+    name = "Neko"
+    index = TimeIndexedMemory(_make_manager(tmp_path))
+    monkeypatch.setattr(runtime, "time_manager", index)
+    monkeypatch.setattr(index, "_assert_timeindex_writable", MagicMock())
+    monkeypatch.setattr(index, "_resolve_expected_db_path", lambda *a, **kw: str(tmp_path / "index.db"))
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    config = SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}))
+    monkeypatch.setattr(runtime, "_config_manager", config)
+    reflections = SimpleNamespace(aget_confirmed_reflections=AsyncMock(return_value=[{"id": "r"}]))
+    monkeypatch.setattr(runtime, "reflection_engine", reflections)
+    check = AsyncMock(return_value=[])
+    monkeypatch.setattr(evidence_loops, "_check_feedback_for_confirmed", check)
+    t1 = datetime.now() - timedelta(minutes=3)
+    t2 = t1 + timedelta(minutes=1)
+    cursor = t1 - timedelta(minutes=1)
+
+    async def advance(_name, _key, value):
+        nonlocal cursor
+        cursor = value
+
+    cursors = SimpleNamespace(aget_cursor=AsyncMock(side_effect=lambda *_: cursor), aset_cursor=advance)
+    monkeypatch.setattr(runtime, "cursor_store", cursors)
+
+    async def tick():
+        clock = MagicMock(wraps=asyncio)
+        clock.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+        monkeypatch.setattr(evidence_loops, "asyncio", clock)
+        with pytest.raises(asyncio.CancelledError):
+            await evidence_loops._periodic_rebuttal_loop()
+        await asyncio.gather(*tuple(post_turn._character_post_turn_tasks.get(name, ())))
+
+    try:
+        await cache_outbox.aappend_pending(name, OP_REPAIR_CACHE_INDEX, {
+            "uid": "old", "turn_at": t1.timestamp(), "messages": messages_to_dict([HumanMessage("first")]),
+        })
+        await index.astore_conversation_strict("new", [HumanMessage("second")], name, timestamp=t2)
+        with monkeypatch.context() as busy:
+            busy.setattr(index, "ahas_conversation", AsyncMock(side_effect=OSError("busy")))
+            await asyncio.gather(*await outbox_infra._replay_pending_outbox_for(name))
+            other_id = await cache_outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {})
+            for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS + 1):
+                await tick()
+            assert cursor <= t1
+            check.assert_not_awaited()
+        await tick()  # A periodic probe can repair the index without a restart.
+        [unrelated] = await cache_outbox.apending_ops(name)
+        assert unrelated["op_id"] == other_id
+        await tick()
+        check.assert_awaited_once_with(name, [{"id": "r"}], ["first", "second"])
+        assert cursor > t2
+        await tick()
+        check.assert_awaited_once()
+    finally:
+        index.dispose_engine(name)
+
+
+@pytest.mark.asyncio
+async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime, monkeypatch):
+    from datetime import datetime
+
+    from app.memory_server import gates, outbox_infra, review, signal_extraction as signals
+
+    name = "Neko"
+    state = {"turns_since": 2, "last_check_ts": None}
+    monkeypatch.setattr(signals, "_signal_check_state", {name: state})
+    monkeypatch.setattr(signals, "_signal_check_should_run", lambda *_: True)
+    monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
+    monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(outbox_infra, "_cache_index_ready", AsyncMock(side_effect=[False, True]))
+    config = SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}))
+    monkeypatch.setattr(runtime, "_config_manager", config)
+    read = AsyncMock(return_value=[])
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=read))
+
+    async def tick():
+        clock = MagicMock(wraps=asyncio)
+        clock.sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+        monkeypatch.setattr(signals, "asyncio", clock)
+        with pytest.raises(asyncio.CancelledError):
+            await signals._periodic_signal_extraction_loop()
+
+    await tick()
+    read.assert_not_awaited()
+    assert state["turns_since"] == 2
+    anchor = datetime.fromisoformat(state["last_check_ts"])
+    await tick()
+    assert read.await_args.args[1] == anchor
+    assert state["turns_since"] == 0
 
 
 @pytest.mark.asyncio

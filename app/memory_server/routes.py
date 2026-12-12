@@ -982,19 +982,25 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
 
 async def _repair_cache_index(name: str, payload: dict) -> None:
     """Retry just the SQLite transaction, including an ambiguous commit."""
+    from sqlalchemy.exc import OperationalError
+
+    from memory.timeindex import CharacterEngineAdmissionError, TimeIndexUnavailableError
+
     uid = payload["uid"]
-    async with runtime._get_settle_lock(name):
-        if not await runtime.time_manager.ahas_conversation(uid, name):
-            await runtime.time_manager.astore_conversation_strict(
-                uid, messages_from_dict(payload["messages"]), name,
-                timestamp=datetime.fromtimestamp(payload["turn_at"]),
-            )
+    try:
+        async with runtime._get_settle_lock(name):
+            if not await runtime.time_manager.ahas_conversation(uid, name):
+                await runtime.time_manager.astore_conversation_strict(
+                    uid, messages_from_dict(payload["messages"]), name,
+                    timestamp=datetime.fromtimestamp(payload["turn_at"]),
+                )
+    except (OSError, OperationalError, TimeIndexUnavailableError, CharacterEngineAdmissionError, MaintenanceModeError) as exc:
+        # Periodic readers may probe this gap repeatedly during one outage.
+        # A blocked store must not exhaust the poison-payload retry budget.
+        raise outbox_infra.OutboxDeferred from exc
 
 
 outbox_infra.register_outbox_handler(OP_REPAIR_CACHE_INDEX, _repair_cache_index)
-
-
-_volatile_cache_repairs: dict[tuple[str, str, str], asyncio.Task] = {}
 
 
 async def _retry_cache_repair(name: str, op_type: str, payload: dict) -> None:
@@ -1015,7 +1021,8 @@ async def _retry_cache_repair(name: str, op_type: str, payload: dict) -> None:
 async def _queue_cache_repair(name: str, op_type: str, payload: dict) -> None:
     """Once recent accepted the batch, the server owns any unfinished steps."""
     key = (name, payload["uid"], op_type)
-    if key in _volatile_cache_repairs:
+    repairs = outbox_infra._volatile_cache_repairs
+    if key in repairs:
         return
     try:
         await outbox_infra._enqueue_outbox_op(name, op_type, payload)
@@ -1024,8 +1031,8 @@ async def _queue_cache_repair(name: str, op_type: str, payload: dict) -> None:
         task = post_turn._track_character_post_turn_task(
             name, runtime._spawn_background_task(_retry_cache_repair(name, op_type, payload)),
         )
-        _volatile_cache_repairs[key] = task
-        task.add_done_callback(lambda _: _volatile_cache_repairs.pop(key, None))
+        repairs[key] = task
+        task.add_done_callback(lambda _: repairs.pop(key, None))
 
 
 @app.post("/cache/{lanlan_name}")
@@ -1198,6 +1205,11 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                         indexed = False
                     if indexed is False:
                         pending_steps.append("time_index")
+                        # Register the gap before leaving the settle lock. A
+                        # periodic reader must not advance past this turn.
+                        await _queue_cache_repair(lanlan_name, OP_REPAIR_CACHE_INDEX, {
+                            "messages": messages_to_dict(input_history), "turn_at": turn_at, "uid": uid,
+                        })
             if retracted_request:
                 logger.info(f"[MemoryServer] cache: {lanlan_name} dropped a retracted theater archive write")
                 return {"status": "retracted", "count": 0}
@@ -1219,10 +1231,8 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
             if pending_steps:
                 # A whole-batch retry would append the same messages to recent
                 # again. Replay independent steps under their original identities.
-                payload = {"messages": messages_to_dict(input_history), "turn_at": turn_at, "uid": uid}
-                if "time_index" in pending_steps:
-                    await _queue_cache_repair(lanlan_name, OP_REPAIR_CACHE_INDEX, payload.copy())
                 if "post_turn" in pending_steps:
+                    payload = {"messages": messages_to_dict(input_history), "turn_at": turn_at, "uid": uid}
                     if locale_admission_order is not None:
                         payload.update(
                             language=request.language, locale_order_deferred=True,
