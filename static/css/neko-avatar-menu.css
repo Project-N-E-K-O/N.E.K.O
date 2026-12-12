@@ -552,7 +552,8 @@
 .nk.nk-quick .nk-quick__theme:hover { color: var(--nk-orb-hover-ink); background: var(--nk-orb-glass); border-color: var(--nk-orb-hover-edge); filter: var(--nk-hover, brightness(1.04)); }
 .nk.nk-quick .nk-quick__theme:active { transform: scale(var(--nk-press-sm, .92)); }
 /* 行与行之间只用细线：一行不再套一圈胶囊，右边的开关、滑块是这一行里唯一的胶囊 */
-.nk-quick__rows { display: grid; border-top: 1px solid var(--nk-line); }
+/* 列宽写死成一整格：不写的话某一行的内容比面板宽时，会把别的行一起撑宽，行尾的开关被裁掉 */
+.nk-quick__rows { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--nk-line); }
 .nk-quick .nk-divider { margin: 0 6px; }
 .nk-quick .nk-divider .nk-star { width: 11px; height: 11px; }
 .nk-quick__tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
@@ -562,6 +563,9 @@
   width: 100%; cursor: pointer; overflow-wrap: anywhere; text-align: center;
 }
 .nk.nk-quick .nk-tile .nk-icon { width: 24px; height: 24px; stroke-width: 1.4; color: var(--nk-menu-icon); }
+/* 面板两边都放不下、被收窄时（data-narrowed 由 positionPopup 写）：磁贴的留白让给字，免得最后一个字母单独折到下一行 */
+[data-narrowed="true"] > .nk-quick .nk-quick__tiles { column-gap: 0; }
+[data-narrowed="true"] > .nk.nk-quick .nk-tile { padding-inline: 0; }
 
 /* 一行一个设置（音量那一行） */
 .nk.nk-quick .nk-pillrow { min-height: 50px; padding: 0 6px; gap: 10px; box-sizing: border-box; }
@@ -571,7 +575,7 @@
 .nk.nk-quick .nk-pillrow > .nk-mutebtn > .nk-icon { width: 20px; height: 20px; }
 .nk.nk-quick .nk-pillrow > .nk-mutebtn[aria-pressed="true"] { color: var(--nk-ink-3); }
 .nk.nk-quick .nk-pillrow__label { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
-.nk.nk-quick .nk-pillrow input[type="range"].nk-slider { width: 132px; }
+.nk.nk-quick .nk-pillrow input[type="range"].nk-slider { width: 132px; min-width: 64px; }   /* 手机上面板会收窄：放不下时滑块先缩短 */
 
 /* 旧开关项套上「行」的样子：结构是 [隐藏的 checkbox][图标][文字][开关]，点哪里都能切换。行下面一条细线 */
 /* display 不能加 !important：有些旧开关会被原来的代码用内联样式隐藏（比如「保存截图到本地」在远程部署下不显示） */
