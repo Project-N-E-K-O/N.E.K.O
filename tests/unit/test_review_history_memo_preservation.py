@@ -119,6 +119,93 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+@pytest.mark.parametrize("live_in_review", [False, True])
+def test_review_deleting_the_settled_tail_preserves_the_logical_cutoff(tmp_path, live_in_review):
+    from app.memory_server.routes import _recent_history_until
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY as boundary
+
+    current = [
+        HumanMessage("keep"), AIMessage("redundant", metadata={boundary: "B"}),
+        HumanMessage("live"), AIMessage("new reply"),
+    ]
+    snapshot = current if live_in_review else current[:2]
+    corrected = [
+        {"role": m.type, "content": m.content, "source_index": i}
+        for i, m in enumerate(snapshot) if i != 1
+    ]
+    manager, name, _ = _make_manager(tmp_path, current, _FakeLLM(corrected))
+    status, _ = _run(manager.review_history(name, snapshot=snapshot))
+    assert status == "patched"
+    saved = _read_disk(manager.log_file_path[name])
+    assert [m.content for m in saved] == ["keep", "live", "new reply"]
+    assert [m.content for m in _recent_history_until(saved, "B", name)] == ["keep"]
+    assert [m.metadata.get(boundary) for m in saved] == ["B", None, None]
+
+
+def test_review_reanchors_ordered_boundaries_only_on_verified_dialogue(tmp_path):
+    from app.memory_server.routes import _recent_history_until
+    from memory.message_sources import THEATER_MEMORY_SOURCE
+    from utils.recent_file import RECENT_IDEMPOTENCY_META_KEY, RECENT_SUMMARY_BOUNDARY_META_KEY as boundary
+
+    snapshot = [
+        HumanMessage("first"), AIMessage("redundant", metadata={boundary: "A"}),
+        HumanMessage("second"), HumanMessage("tap", metadata={"source": "avatar_interaction"}),
+        AIMessage("diary", metadata={RECENT_IDEMPOTENCY_META_KEY: "visit-debrief:" + "a" * 22}),
+        AIMessage("also redundant", metadata={boundary: "B"}), HumanMessage("live"),
+    ]
+    current = snapshot[:5] + [AIMessage("scene", metadata={"source": THEATER_MEMORY_SOURCE})] + snapshot[5:]
+    manager, name, _ = _make_manager(tmp_path, current, _FakeLLM([]))
+    sources = [0, 2, 3, 4, 6]
+    edits = [type(snapshot[i])(snapshot[i].content, metadata={boundary: "forged"}) for i in sources]
+    status, _, _ = manager._commit_review_locked(
+        manager.log_file_path[name], name, snapshot, edits, source_indexes=sources,
+    )
+    assert status == "patched"
+    saved = _read_disk(manager.log_file_path[name])
+    assert [(m.content, m.metadata[boundary]) for m in saved if boundary in m.metadata] == [
+        ("first", "A"), ("second", "B"),
+    ]
+    assert saved[-1].content == "live"
+    assert _recent_history_until(saved, "B", name) == saved[:-1]
+
+
+def test_review_uses_current_cutoff_after_concurrent_compression_and_settlement(tmp_path):
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY as boundary
+
+    snapshot = [
+        HumanMessage("old"), AIMessage("archived"), HumanMessage("keep", metadata={boundary: "stale"}),
+        AIMessage("redundant"), HumanMessage("live"), AIMessage("new reply"),
+    ]
+    current = [
+        SystemMessage("memo"), HumanMessage("keep"), AIMessage("redundant", metadata={boundary: "B"}),
+        *snapshot[4:],
+    ]
+    manager, name, _ = _make_manager(tmp_path, current, _FakeLLM([]))
+    sources = [2, 4, 5]
+    status, _, _ = manager._commit_review_locked(
+        manager.log_file_path[name], name, snapshot, [snapshot[i] for i in sources], source_indexes=sources,
+    )
+    assert status == "patched"
+    assert [(m.content, m.metadata.get(boundary)) for m in _read_disk(manager.log_file_path[name])] == [
+        ("memo", None), ("keep", "B"), ("live", None), ("new reply", None),
+    ]
+
+
+@pytest.mark.parametrize("sources", [[2], [2, 0], [-1, 2]])
+def test_review_refuses_an_unprovable_settlement_cutoff(tmp_path, sources):
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY as boundary
+
+    snapshot = [HumanMessage("settled"), AIMessage("tail", metadata={boundary: "B"}), HumanMessage("live")]
+    manager, name, _ = _make_manager(tmp_path, snapshot, _FakeLLM([]))
+    path = manager.log_file_path[name]
+    before = Path(path).read_bytes()
+    status, _, _ = manager._commit_review_locked(
+        path, name, snapshot, [HumanMessage(f"edited {i}") for i in sources], source_indexes=sources,
+    )
+    assert status == "failed"
+    assert Path(path).read_bytes() == before
+
+
 def test_review_keeps_verified_avatar_action_outside_the_live_cache(tmp_path):
     from app.memory_server.routes import _recent_history_until
     from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY

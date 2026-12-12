@@ -1061,6 +1061,35 @@ def _history_with_pending(history, pending):
     return result
 
 
+def _restore_review_boundaries(current, review_slots, first_source, retained, sources) -> bool:
+    """Preserve each settled prefix even if review deleted its last dialogue."""
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    for cutoff, slot in enumerate(review_slots, start=first_source):
+        boundary_id = message_metadata(current[slot]).get(key)
+        if not boundary_id or not is_summary_boundary_dialogue(current[slot]):
+            continue
+        # The splice is right-aligned. Only original sources tell us which
+        # retained rows were settled, including when the snapshot spans live turns.
+        anchor = None
+        past_cutoff = False
+        for index, (message, source) in enumerate(zip(retained, sources, strict=True)):
+            if not is_summary_boundary_dialogue(message):
+                continue
+            if source is None or not is_summary_boundary_dialogue(current[review_slots[source - first_source]]):
+                return False
+            if source > cutoff:
+                past_cutoff = True
+            elif past_cutoff:
+                return False  # A live turn now precedes a settled one.
+            else:
+                anchor = index
+        if anchor is None or key in message_metadata(retained[anchor]):
+            return False  # No surviving dialogue, or two cutoffs collapsed onto one row.
+        message = retained[anchor]
+        retained[anchor] = _copy_message_metadata(message, {**message_metadata(message), key: boundary_id})
+    return True
+
+
 def _copy_message_metadata(message, metadata, *, additional_kwargs=None):
     """Copy internal messages with replaced metadata without mutating caller objects."""  # noqa: DOCSTRING_CJK
 
@@ -3681,8 +3710,6 @@ class CompressedRecentHistoryManager:
                     diary_key = diary_keys.pop(source_slot, None)
                     if diary_key is not None:
                         sync_metadata[recent_file.RECENT_IDEMPOTENCY_META_KEY] = diary_key
-                    if boundary_key in source:
-                        sync_metadata[boundary_key] = source[boundary_key]
                     rep_meta = dict(message_metadata(replacement))
                     had_boundary = boundary_key in rep_meta
                     rep_meta.pop(boundary_key, None)
@@ -3759,12 +3786,15 @@ class CompressedRecentHistoryManager:
                 logger.info(f"[RecentReview] {lanlan_name}: 审阅结果里有来源不明的消息，范围内又有串门日记，放弃本次审阅")
                 return ('failed', None, 'visit diary not traceable through review')
 
+            if not _restore_review_boundaries(current, review_slots, first_source, final_retained, final_sources):
+                return ('failed', None, 'ambiguous_review_boundary')
+
             # Keep the existing splice layout, but carry each retained message's own provenance.
             review_slot_set = set(review_slots)
             replacement_slots = review_slots[-take_count:]
             replacements = dict(zip(
                 replacement_slots,
-                retained[-take_count:],
+                final_retained,
                 strict=True,
             ))
             new_history = []
