@@ -30,14 +30,14 @@ DISPATCH_TOOL_NAME = "dispatch_task"
 QUERY_TOOL_NAME = "query_tasks"
 
 DISPATCH_TOOL_DESCRIPTION = {
-    'zh': '把对话之外要动手的事交给任务系统去办（查资料、看状态也算；你本来就知道的直接答）；补充、改主意、叫停、转达用户的回答也用它。',
-    'zh-TW': '把對話以外要動手的事交給任務系統去辦（查資料、看狀態也算；你本來就知道的直接答）；補充、改主意、叫停、轉達使用者的回答也用它。',
-    'en': "Hand what is to be done outside the conversation to the task system (looking something up or checking a state counts; what you already know, answer yourself); also use it to add to a task, change it, stop it, or pass on the user's answer.",
-    'ja': '会話の外で実際に手を動かす用件（調べ物・状態確認も含む。既知なら自分で答える）をタスクシステムに任せます。追加、変更、中止、ユーザーの回答の伝達にも使います。',
-    'ko': '대화 밖에서 실제로 해야 하는 일(자료 찾기, 상태 확인 포함, 이미 아는 것은 직접 답하기)을 작업 시스템에 맡깁니다. 추가, 변경, 중지, 사용자의 답 전달에도 씁니다.',
-    'ru': 'Передать системе задач то, что нужно сделать вне диалога (в том числе найти что-то или проверить состояние; что и так знаете, отвечайте сами); также для дополнения, изменения, остановки задачи и передачи ответа пользователя.',
-    'es': 'Encarga al sistema de tareas lo que haya que hacer fuera de la conversación (buscar algo o comprobar un estado también cuenta; lo que ya sabes, respóndelo tú); úsala también para añadir, cambiar, parar una tarea o transmitir la respuesta del usuario.',
-    'pt': 'Encarrega o sistema de tarefas do que precisar ser feito fora da conversa (procurar algo ou ver um estado também conta; o que já sabe, responda); use também para acrescentar, mudar, parar uma tarefa ou repassar a resposta do usuário.',
+    'zh': '把没有对应工具的外部操作、查资料或看状态交给任务系统去办（已知的直接答）；补充、改主意、叫停、转达用户的回答也用它。',
+    'zh-TW': '把沒有對應工具的外部操作、查資料或看狀態交給任務系統去辦（已知的直接答）；補充、改主意、叫停、轉達使用者的回答也用它。',
+    'en': "Hand outside actions, lookups, or status checks with no matching tool to the task system (answer what you already know yourself); also use it to add to, change, or stop a task, or pass on the user's answer.",
+    'ja': '合うツールがない外部操作や調べ物・状態確認をタスクシステムに任せます（既知なら自分で答える）。追加、変更、中止、ユーザーの回答の伝達にも使います。',
+    'ko': '맞는 도구가 없는 외부 작업, 자료 찾기, 상태 확인을 작업 시스템에 맡깁니다(이미 아는 것은 직접 답하기). 추가, 변경, 중지, 사용자의 답 전달에도 씁니다.',
+    'ru': 'Передавайте системе задач внешние действия, поиск сведений и проверку состояния без подходящего инструмента (то, что уже знаете, отвечайте сами); также используйте для дополнения, изменения, остановки задачи и передачи ответа пользователя.',
+    'es': 'Encarga al sistema de tareas acciones externas, búsquedas o comprobaciones de estado sin herramienta adecuada (lo que ya sabes, respóndelo tú); úsala también para añadir, cambiar, parar una tarea o transmitir la respuesta del usuario.',
+    'pt': 'Encarregue ao sistema de tarefas ações externas, buscas ou verificações de status sem ferramenta adequada (o que já sabe, responda); use também para acrescentar, mudar, parar uma tarefa ou repassar a resposta do usuário.',
 }
 
 DISPATCH_TOOL_TASK_DESCRIPTION = {
@@ -52,14 +52,14 @@ DISPATCH_TOOL_TASK_DESCRIPTION = {
 }
 
 QUERY_TOOL_DESCRIPTION = {
-    'zh': '问任务系统在办什么、办得怎样、某事能不能办。',
-    'zh-TW': '問任務系統在辦什麼、辦得怎樣、某事能不能辦。',
-    'en': 'Ask the task system what is under way, how a task is going, or whether something can be done.',
-    'ja': 'タスクシステムに、いま何を進めているか、進み具合、ある用件ができるかを尋ねます。',
-    'ko': '작업 시스템에 지금 무엇을 하는지, 어떻게 되어 가는지, 어떤 일을 할 수 있는지 묻습니다.',
-    'ru': 'Спросить систему задач, что выполняется, как идёт задача и можно ли что-то сделать.',
-    'es': 'Pregunta al sistema de tareas qué está en marcha, cómo va una tarea o si algo se puede hacer.',
-    'pt': 'Pergunta ao sistema de tarefas o que está em andamento, como vai uma tarefa ou se algo pode ser feito.',
+    'zh': '查任务系统的任务及进度，或问它能不能办某事。',
+    'zh-TW': '查任務系統的任務及進度，或問它能不能辦某件事。',
+    'en': "Check the task system's tasks and progress, or ask whether it can handle a request.",
+    'ja': 'タスクシステムの用件や進み具合を確認し、ある用件を引き受けられるかを尋ねます。',
+    'ko': '작업 시스템의 작업과 진행 상황을 조회하거나, 어떤 일을 처리할 수 있는지 묻습니다.',
+    'ru': 'Проверяйте задачи и их ход в системе задач или спрашивайте, может ли она выполнить поручение.',
+    'es': 'Consulta las tareas del sistema y su avance, o pregunta si puede encargarse de algo.',
+    'pt': 'Consulte as tarefas do sistema e o andamento, ou pergunte se ele pode cuidar de algo.',
 }
 
 QUERY_TOOL_QUESTION_DESCRIPTION = {

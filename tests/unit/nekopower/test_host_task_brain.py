@@ -2530,11 +2530,12 @@ async def test_query_with_nothing_on_record(server, hosts, tmp_path):
 @pytest.mark.parametrize(
     ("lang", "expected"),
     [
-        ("zh", "没有任务记录。查询只看已经交办的任务；要查资料、查状态或办事，请用派发。"),
+        ("zh", "没有任务记录。任务记录只包含已交办的任务；查资料、看状态或办事若有对应工具请直接调用，没有再派发。"),
         (
             "en",
-            "There is no task on record. A query only looks at tasks already handed over; "
-            "to look something up, check a status or get something done, dispatch it.",
+            "There is no task on record. Task records only cover assigned tasks; "
+            "for lookups, status checks, or actions, use a matching tool directly if available, "
+            "and dispatch otherwise.",
         ),
     ],
 )
@@ -2568,12 +2569,23 @@ def test_the_note_exists_in_every_language_and_stays_short():
     from config.prompts.prompts_nekopower_brain import QUERY_TEXTS
     from utils.tokenize import count_tokens
 
-    assert set(QUERY_TEXTS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    dispatch_verbs = {
+        "zh": "派发",
+        "zh-TW": "派發",
+        "en": "dispatch",
+        "ja": "任せ",
+        "ko": "맡기",
+        "ru": "поручите",
+        "es": "encárgalo",
+        "pt": "encarregue",
+    }
+    assert set(QUERY_TEXTS) == set(dispatch_verbs)
     for lang, words in QUERY_TEXTS.items():
         # The fact first, as before; then what to use instead.
         assert words["empty_asked"].startswith(words["empty"]), lang
         assert len(words["empty_asked"]) > len(words["empty"]) + 10, lang
         assert count_tokens(words["empty_asked"]) <= 60, lang
+        assert dispatch_verbs[lang] in words["empty_asked"], lang
 
 
 async def test_query_lists_only_her_own_commissions(server, hosts, tmp_path):
