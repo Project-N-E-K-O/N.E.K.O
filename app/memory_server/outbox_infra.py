@@ -77,6 +77,7 @@ class _VolatileCacheRepair:
     identity: tuple[object | None, int | None]
     payload: dict
     task: asyncio.Task | None = None
+    attempts: int = 0
 
 
 _volatile_cache_repairs: dict[tuple[str, str, str], _VolatileCacheRepair] = {}

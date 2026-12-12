@@ -1017,7 +1017,11 @@ async def _retry_cache_repair(
     key: tuple[str, str, str], work: outbox_infra._VolatileCacheRepair, release_fence: asyncio.Event | None,
 ) -> None:
     """Retry only for the original identity. Cancelling the worker leaves its work pending."""
-    name, _, op_type = key
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from memory.timeindex import is_structural_index_error
+
+    name, uid, op_type = key
+    signal_id = uid if op_type == OP_POST_TURN_SIGNALS else None
     repairs = outbox_infra._volatile_cache_repairs
     delay = 0.25
     handler = outbox_infra._OUTBOX_HANDLERS[op_type]
@@ -1037,16 +1041,31 @@ async def _retry_cache_repair(
             repairs.pop(key, None)
             return
         if admitted:
+            token = outbox_infra._CURRENT_OUTBOX_OP_ID.set(signal_id)
             try:
                 await handler(name, work.payload)
+            except outbox_infra.OutboxDeferred:
+                pass
             except Exception as exc:
+                # Bound repeated model calls and known-invalid index writes.
+                # Keep the budget on the work across publication holds.
+                if signal_id or is_structural_index_error(exc):
+                    work.attempts += 1
+                    if work.attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS:
+                        logger.warning(
+                            "[Outbox] %s/%s 内存补写失败 %d 次，停止重试: %s",
+                            name, op_type, work.attempts, type(exc).__name__,
+                        )
+                        break
                 logger.debug("[Outbox] %s/%s 内存补写待重试: %s", name, op_type, type(exc).__name__)
             else:
-                if repairs.get(key) is work:
-                    repairs.pop(key)
-                return
+                break
+            finally:
+                outbox_infra._CURRENT_OUTBOX_OP_ID.reset(token)
         await asyncio.sleep(delay)
         delay = min(30.0, delay * 2)
+    if repairs.get(key) is work:
+        repairs.pop(key)
 
 
 def _start_cache_repair(
@@ -1054,9 +1073,15 @@ def _start_cache_repair(
 ) -> None:
     if work.task is not None and not work.task.done():
         return
-    work.task = post_turn._track_character_post_turn_task(
-        key[0], runtime._spawn_background_task(_retry_cache_repair(key, work, release_fence)),
-    )
+    operation = _retry_cache_repair(key, work, release_fence)
+    try:
+        work.task = post_turn._track_character_post_turn_task(
+            key[0], runtime._spawn_background_task(operation),
+        )
+    except Exception as exc:
+        operation.close()
+        logger.warning("[Outbox] %s/%s 内存补写派发失败，保留待恢复任务: %s", key[0], key[2], type(exc).__name__)
+        return
 
     def detach(done: asyncio.Task) -> None:
         if work.task is done:

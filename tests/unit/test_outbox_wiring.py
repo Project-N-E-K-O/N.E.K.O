@@ -1424,6 +1424,68 @@ async def test_append_pending_failure_falls_back_to_in_memory(tmp_path):
     assert not os.path.exists(ob._outbox_path("小天"))
 
 
+def test_rejected_volatile_repair_closes_worker_and_keeps_work(monkeypatch):
+    from app.memory_server import outbox_infra, routes, runtime
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    key = ("小天", "original-turn", OP_POST_TURN_SIGNALS)
+    work = outbox_infra._VolatileCacheRepair(routes._locale_identity(key[0]), {"uid": key[1]})
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", {key: work})
+    reject = MagicMock(side_effect=RuntimeError("dispatcher unavailable"))
+    monkeypatch.setattr(runtime, "_spawn_background_task", reject)
+    routes._start_cache_repair(key, work)
+    assert reject.call_args.args[0].cr_frame is None
+    assert outbox_infra._volatile_cache_repairs[key] is work
+    assert work.task is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["signal", "index", "invalid_path"])
+async def test_volatile_repair_failure_limit_survives_worker_restart(monkeypatch, case):
+    import errno
+
+    import config
+    from app.memory_server import outbox_infra, review, routes
+    from memory.outbox import OP_POST_TURN_SIGNALS, OP_REPAIR_CACHE_INDEX
+
+    op_type = OP_POST_TURN_SIGNALS if case == "signal" else OP_REPAIR_CACHE_INDEX
+    key = ("小天", "original-turn", op_type)
+    work = outbox_infra._VolatileCacheRepair(routes._locale_identity(key[0]), {"uid": key[1]})
+    repairs = {key: work}
+    monkeypatch.setattr(config, "MEMORY_LIVENESS_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(outbox_infra, "_volatile_cache_repairs", repairs)
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    op_ids = []
+
+    async def handler(*_args):
+        op_ids.append(outbox_infra.get_current_outbox_op_id())
+        if len(op_ids) == 1:
+            raise outbox_infra.OutboxDeferred
+        if len(op_ids) < 5:
+            if case == "invalid_path":
+                raise NotADirectoryError(errno.ENOTDIR, "invalid index path")
+            raise ValueError("bad work")
+
+    async def sleep(_delay):
+        if len(op_ids) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, op_type, handler)
+    monkeypatch.setattr(routes, "asyncio", MagicMock(wraps=asyncio, sleep=sleep))
+    with pytest.raises(asyncio.CancelledError):
+        await routes._retry_cache_repair(key, work, None)
+    assert repairs[key] is work
+    await routes._retry_cache_repair(key, work, None)
+    assert not repairs
+    assert outbox_infra.get_current_outbox_op_id() is None
+    if case == "index":
+        assert len(op_ids) == 5
+    else:
+        assert len(op_ids) == 3  # deferred once, then two failures across both workers
+    if case == "signal":
+        assert op_ids[0] and len(set(op_ids)) == 1
+
+
 @pytest.mark.asyncio
 async def test_deferred_append_failure_preserves_locale_admission_order(tmp_path):
     ob, _ = _install_fresh_memory_state(str(tmp_path))
