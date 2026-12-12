@@ -242,3 +242,56 @@ async def test_knowledge_probe_batches_retry_alone_in_the_query_form():
     vectors = await _SharedEmbedder(service).embed_queries(["晚安", "在吗"])
     assert vectors == [[1.0], [1.0]]
     assert service.purposes == {"晚安": EmbeddingPurpose.QUERY, "在吗": EmbeddingPurpose.QUERY}
+
+
+@pytest.mark.parametrize("prior_spec", [False, True])
+async def test_replacing_loaded_tokenizer_defers_knowledge_until_reload(tmp_path, monkeypatch, prior_spec):
+    tokenizers = pytest.importorskip("tokenizers")
+    from services.knowledge.service import KnowledgeService
+    from tests.knowledge_fixtures import _import, _manual_index, _pack
+
+    engine = _service(monkeypatch, tmp_path, ready=True)
+    path = Path(engine._tokenizer_file_path())
+
+    def load():
+        tokenizer = tokenizers.Tokenizer.from_file(str(path))
+        tokenizer.enable_truncation(max_length=embeddings.DEFAULT_VECTORS_MAX_LENGTH)
+        tokenizer.no_padding()
+        return tokenizer
+
+    def save(word):
+        tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel({"[UNK]": 0, word: 1}, unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+        tokenizer.enable_padding()
+        tokenizer.save(str(path))
+
+    save("old")
+    engine._tokenizer = load()
+    shared = _SharedEmbedder(engine)
+    if prior_spec:
+        assert shared.spec() and shared.count_tokens(["old"]) == [3]
+    calls = []
+
+    def infer(texts):
+        calls.extend(texts)
+        return [[1.0] + [0.0] * (engine.dim() - 1) for _ in texts]
+
+    monkeypatch.setattr(engine, "_infer_blocking", infer)
+    service = KnowledgeService(tmp_path / "knowledge")
+    await service.start()
+    try:
+        await _manual_index(service)
+        assert (await _import(service, _pack()))["state"] == "active"
+        service.embedder = shared
+        save("replacement")
+        assert await service._indexer._index_round() == 0
+        assert not calls and shared.spec() is None and shared.count_tokens(["old"]) is None
+        assert engine.is_available() and engine._tokenizer.encode("old").ids == [1]
+        assert service._store.chunk_stats(shared.model_id())["demo-memes"]["ready"] == 0
+
+        engine._tokenizer = load()
+        assert shared.spec() and shared.count_tokens(["replacement"]) == [3]
+        assert await service._indexer._index_round() == 2
+        assert service._store.chunk_stats(shared.model_id(), specification=shared.spec())["demo-memes"]["ready"] == 2
+    finally:
+        await service.stop()
