@@ -10690,6 +10690,43 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(scroll().scrollTop).toBe(0);
     });
 
+    it('still expands when she finishes speaking while the pointer rests on her line and the hover delay is running', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('compact-chat-speech-scroll') ? 200 : 0;
+      });
+      const view = renderLongLine({ messages: [] });
+      const speech = () => view.container.querySelector('.compact-chat-speech') as HTMLElement;
+      const scroll = () => view.container.querySelector('.compact-chat-speech-scroll') as HTMLElement;
+      const turnId = 'speech-expand-at-turn-end';
+      const said = '她说了很长很长的一段话，一行放不下，停一会儿要能往上长成全文看完，后面还有好几句没有说完呢，慢慢来不着急。';
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId, source: 'test' } }));
+        window.dispatchEvent(new CustomEvent('neko-compact-caption-update', { detail: { turnId, segmentId: `${turnId}:1`, text: said } }));
+      });
+      // 等整句逐字露完（没露完的话回合结束了也还算「她还在说」）。分两段等：没有语音时要先过一段延时才开始逐字露，
+      // 中间得让 React 渲染一次。回合还没结束，所以露完以后仍是「她还在说」
+      await advance(1200);
+      await advance(12000);
+
+      // 鼠标停到她那一行上，之后一动不动；展开要等的 0.25 秒还没到，她说完了。
+      // 「她还在说」变了不能让悬停监听重挂：重挂会把这个计时器清掉，鼠标不动就再也不展开
+      moveTo(150, 140);
+      await advance(100);
+      expect(speech()).not.toHaveAttribute('data-speech-expanded');
+      act(() => {
+        window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId, source: 'test' } }));
+      });
+      await advance(250);
+      expect(speech()).toHaveAttribute('data-speech-expanded', 'true');
+      // 展开的那一刻她已经说完了：从开头看起
+      expect(scroll().scrollTop).toBe(0);
+    });
+
     // 她的全文展开着时点毛线球。以前外框多高只归 App 管：鼠标从她那一行移到球上已经出了感应区，约 0.3 秒后的
     // 「收回」落在收球动画中间，外框变矮、上沿下移，而收放控制器还照点球那一刻量的画，线和玻璃掉到球下面。
     // 现在点球那一下就把全文收回，外框由收放控制器钉在点球那一刻的样子，收到头（交给宿主之前）才换到条眼下的样子

@@ -4467,8 +4467,12 @@ function CompactChatApp({
   const compactSpeechExpandedRef = useRef(false);
   const compactSpeechExpandableRef = useRef(false);
   const compactSpeechKeyboardExpandRef = useRef(false);
+  // 「她还在说」也走 ref：展开回调只在真展开、收回的那一下才读它。放进回调的依赖里的话，她说完的那一刻回调换了身份，
+  // 下面悬停监听的 effect 跟着重挂，会把还没到点的展开、收回计时器清掉（鼠标停着不动就再也不触发）
+  const compactSpeechSpeakingRef = useRef(false);
   compactSpeechExpandedRef.current = compactSpeechExpanded;
   compactSpeechExpandableRef.current = compactSpeechExpandable;
+  compactSpeechSpeakingRef.current = compactSpeechSpeaking;
   const setCompactSpeechExpandedState = useCallback((expanded: boolean, options?: { quiet?: boolean }) => {
     if (expanded === compactSpeechExpandedRef.current) return;
     if (expanded && !compactSpeechExpandableRef.current) return;
@@ -4481,12 +4485,12 @@ function CompactChatApp({
     if (scroll) {
       window.requestAnimationFrame(() => {
         // 她还在说：跟着最新一行；说完了（包括刚说完那 3 秒）：从开头看起
-        scroll.scrollTop = expanded && compactSpeechSpeaking ? scroll.scrollHeight : 0;
+        scroll.scrollTop = expanded && compactSpeechSpeakingRef.current ? scroll.scrollHeight : 0;
       });
     }
     // 收回时玻璃变矮、上方的选项和历史往下落：鼠标底下可能换成别的东西（只拦换上来的新东西）
     if (!expanded && !options?.quiet) guardCompactPointerSoft();
-  }, [compactSpeechSpeaking, guardCompactPointerSoft]);
+  }, [guardCompactPointerSoft]);
   useEffect(() => {
     if (compactSpeechExpanded && !compactSpeechExpandable) setCompactSpeechExpandedState(false, { quiet: true });
   }, [compactSpeechExpandable, compactSpeechExpanded, setCompactSpeechExpandedState]);
