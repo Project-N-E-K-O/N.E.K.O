@@ -2028,6 +2028,86 @@ async def test_dead_letter_trim_rechecks_backoff_and_disk_prefix(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("arrival", ["release", "commit", "newer"])
+async def test_dead_letter_trim_allows_release_and_new_settlements(
+    deferred_history, tmp_path, monkeypatch, arrival,
+):
+    from app.memory_server import review, runtime
+    from utils import recent_file
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr(review, "_review_spawn_locks", {})
+    monkeypatch.setattr(review, "_retired_derived_task_names", set())
+    monkeypatch.setattr(review, "_publication_held_derived_task_names", set())
+    monkeypatch.setattr("config.MEMORY_LIVENESS_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    await manager.update_history(_history(8), name, compress=False)
+    path = tmp_path / "recent.json"
+    generation = recent_file.capture_recent_generation(path)
+    await review._record_compress_backup_failure(name, _history(6), generation)
+    loop = asyncio.get_running_loop()
+    entered, resume = asyncio.Event(), threading.Event()
+    write = recent_file.write_recent_payload_unlocked
+
+    def pause():
+        loop.call_soon_threadsafe(entered.set)
+        assert resume.wait(5)
+
+    def count_tokens(_):
+        if arrival != "commit" and not resume.is_set():
+            pause()
+        return 1
+
+    def write_trim(target, rows):
+        if arrival == "commit" and len(rows) == 3:
+            pause()
+        return write(target, rows)
+
+    monkeypatch.setattr("utils.tokenize.count_tokens", count_tokens)
+    monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", write_trim)
+    manager.compress_history = AsyncMock(return_value=(SystemMessage("memo"), "memo"))
+    retiring = None
+    async with runtime._get_settle_lock(name):
+        callback = asyncio.create_task(settle([]))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert not review._get_review_spawn_lock(name).locked()
+            if arrival == "newer":
+                # /process registers its longer prefix before taking this settle lock.
+                await asyncio.wait_for(settle(_history(10)[8:], detailed=True), 2)
+            else:
+                retiring = asyncio.create_task(review.cancel_character_derived_tasks(
+                    name, hold_until_publication=True,
+                ))
+                if arrival == "commit":
+                    await asyncio.sleep(0)
+                    assert name in review._retired_derived_task_names
+                    assert not retiring.done()  # A write already claimed its gate.
+                    resume.set()
+                await asyncio.wait_for(retiring, 2)
+            if arrival != "release":
+                resume.set()
+            # Neither the follow-up merge nor a blocked tokenizer can hold up this callback.
+            await asyncio.wait_for(callback, 2)
+        finally:
+            resume.set()
+            await _cleanup_task(retiring)
+            await _cleanup_task(callback)
+
+    await asyncio.wait_for(review.wait_for_background_summary(name), 2)
+    assert name not in review._pending_backup_trims
+    assert name not in review.compress_backup_tasks
+    history = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    if arrival == "newer":
+        manager.compress_history.assert_awaited_once_with(_history(8), name, True)
+        assert [m.content for m in history] == ["memo", "u8", "a9"]
+    else:
+        manager.compress_history.assert_not_awaited()
+        assert history == (_history(8) if arrival == "release" else _history(8)[-3:])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["recovered", "failed", "duplicate"])
 async def test_failed_backup_tries_queued_prefix_before_hard_cap(
     tmp_path, monkeypatch, deferred_history, outcome,

@@ -941,7 +941,7 @@ def _mutate_check_backup_dead_letter(cur_fp, max_attempts, admission_generation,
     )
 
 
-async def _trim_backup_under_lock(lanlan_name, snapshot, admission_generation, *, dead_letter):
+async def _trim_backup_if_current(lanlan_name, snapshot, admission_generation, *, dead_letter):
     """Revalidate a trim after waiting for either the spawn or settlement lock."""
     if dead_letter:
         from config import MEMORY_LIVENESS_MAX_ATTEMPTS
@@ -977,20 +977,29 @@ async def _trim_backup_under_lock(lanlan_name, snapshot, admission_generation, *
 
 async def _trim_failed_backup(lanlan_name, snapshot, admission_generation, *, dead_letter=False):
     async with runtime._get_settle_lock(lanlan_name):
-        await _trim_backup_under_lock(
+        await _trim_backup_if_current(
             lanlan_name, snapshot, admission_generation, dead_letter=dead_letter,
         )
 
 
 async def _run_backup_compress(
     lanlan_name: str, snapshot: list, detailed: bool, admission_generation=None,
+    *, initial_trim_done: asyncio.Future | None = None,
 ):
     """Keep waiters and release attached to one worker across deferred settlements."""
     task = asyncio.current_task()
-    snapshot, detailed, language = _queued_summaries.get(
-        task, (snapshot, detailed, get_global_language_full()),
-    )
     try:
+        if initial_trim_done is not None:
+            # The submitting /renew or /settle may already hold the settlement
+            # lock. Only its original dead-letter prefix can be trimmed here.
+            await _trim_backup_if_current(lanlan_name, snapshot, admission_generation, dead_letter=True)
+            initial_trim_done.set_result(None)
+            if (_next_queued_summary(task, snapshot) is None
+                    or not _backup_is_current(lanlan_name, admission_generation)):
+                return
+        snapshot, detailed, language = _queued_summaries.get(
+            task, (snapshot, detailed, get_global_language_full()),
+        )
         while True:
             with language_context(language):
                 merged_prefix = await _compress_backup_snapshot(
@@ -1192,21 +1201,9 @@ async def _on_compress_done(
             or _join_existing()
         ):
             return
-        if decision == 'dead_letter':
-            # Dead-letter: background recovery cannot help → only now trim as last resort. Do not acquire
-            # settle lock: this callback may already run under /renew·/settle's lock (reentry would deadlock);
-            # enforce_hard_cap writes best effort.
-            #
-            # recent.json mutual exclusion is elsewhere: utils.recent_file's per-path
-            # threading.Lock protects enforce_hard_cap persistence. This callback runs from
-            # update_history's async body between CS-1's return and CS-2 entry,
-            # when this call chain cannot hold the file lock, so acquisition here is the first.
-            # Warning: moving _notify_compress_done into either file critical section creates an unbounded permanent
-            # worker-thread deadlock here (threading.Lock is not reentrant).
-            await _trim_backup_under_lock(
-                lanlan_name, snapshot, admission_generation, dead_letter=True,
-            )
-            return
+        # Register even a trim-only worker so release can cancel tokenization
+        # and drain an already claimed file write without waiting for this lock.
+        trim_done = asyncio.get_running_loop().create_future() if decision == 'dead_letter' else None
         snapshot = list(snapshot)
         task = runtime._spawn_background_task(
             _run_backup_compress(
@@ -1214,11 +1211,17 @@ async def _on_compress_done(
                 snapshot,
                 detailed,
                 admission_generation,
+                initial_trim_done=trim_done,
             )
         )
         _queued_summaries[task] = (snapshot, detailed, get_global_language_full())
         compress_backup_tasks[lanlan_name] = task
         compress_backup_task_generations[lanlan_name] = admission_generation
+    if trim_done is not None:
+        # A release may stop the task before it starts. A newer /process may
+        # need a follow-up merge under the settlement lock held by this caller.
+        await asyncio.wait((task, trim_done), return_when=asyncio.FIRST_COMPLETED)
+        return
     if deferred:
         logger.info(f"[CompressBackup] {lanlan_name} 已登记后台压缩任务")
     else:
