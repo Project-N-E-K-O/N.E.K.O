@@ -165,7 +165,8 @@ def _theater_dir_has_user_content(theater_dir: Path) -> bool:
     return False
 
 
-def _runtime_root_has_user_content(root: Path, *, config_manager=None) -> bool:
+def _scan_runtime_root(root: Path, *, config_manager=None) -> bool:
+    """Let directory errors reach the importer so it can defer before copying."""
     if not root.exists():
         return False
     config_dir = None
@@ -198,16 +199,21 @@ def _runtime_root_has_user_content(root: Path, *, config_manager=None) -> bool:
                     return True
                 continue
             transactional_pattern = TRANSACTIONAL_RUNTIME_ENTRY_PATTERNS.get(name)
-            try:
-                for child in candidate.iterdir():
-                    if _is_ignorable_runtime_entry(
-                        child, transactional_pattern=transactional_pattern
-                    ):
-                        continue
-                    return True
-            except StopIteration:
-                continue
+            for child in candidate.iterdir():
+                if _is_ignorable_runtime_entry(
+                    child, transactional_pattern=transactional_pattern
+                ):
+                    continue
+                return True
     return False
+
+
+def _runtime_root_has_user_content(root: Path, *, config_manager=None) -> bool:
+    try:
+        return _scan_runtime_root(root, config_manager=config_manager)
+    except OSError:
+        # A failed scan (including config/) cannot authorize replacing this root.
+        return True
 
 
 def runtime_root_has_user_content(root: Path, *, config_manager=None) -> bool:
@@ -486,7 +492,7 @@ def _merge_characters_payloads(
     return merged_payload
 
 
-def _runtime_root_summary(config_manager, root: Path) -> dict[str, Any]:
+def _runtime_root_summary(config_manager, root: Path, *, has_user_content: bool | None = None) -> dict[str, Any]:
     config_root = root / "config"
     characters_path = config_root / "characters.json"
     user_preferences_path = config_root / "user_preferences.json"
@@ -525,8 +531,10 @@ def _runtime_root_summary(config_manager, root: Path) -> dict[str, Any]:
         + sum(2 for has_content in asset_dirs_with_content.values() if has_content)
     )
 
+    if has_user_content is None:
+        has_user_content = _runtime_root_has_user_content(root, config_manager=config_manager)
     return {
-        "has_user_content": _runtime_root_has_user_content(root, config_manager=config_manager),
+        "has_user_content": has_user_content,
         "characters_payload": characters_payload,
         "character_names": character_names,
         "memory_character_names": memory_character_names,
@@ -781,12 +789,27 @@ def _root_has_staged_cloudsave_snapshot(root: Path) -> bool:
     return False
 
 
+def _defer_legacy_import_after_scan_error(error: OSError, source_root: Path | None = None) -> dict[str, Any]:
+    logger.warning("Legacy runtime import deferred: directory scan failed (%s)", type(error).__name__)
+    return {
+        "migrated": False,
+        "source": str(source_root) if source_root is not None else "",
+        "copied_paths": [],
+        "backup_path": "",
+        "repair_reason": "",
+        "result": "legacy_root_scan_failed",
+    }
+
+
 def import_legacy_runtime_root_if_needed(config_manager) -> dict[str, Any]:
     """One-time bootstrap import from legacy roots into the deterministic app data root."""
     target_root = Path(config_manager.app_docs_dir)
-    target_has_user_content = _runtime_root_has_user_content(target_root, config_manager=config_manager)
-    target_has_staged_cloudsave_snapshot = _root_has_staged_cloudsave_snapshot(target_root)
-    target_summary = _runtime_root_summary(config_manager, target_root)
+    try:
+        target_has_user_content = _scan_runtime_root(target_root, config_manager=config_manager)
+        target_has_staged_cloudsave_snapshot = _root_has_staged_cloudsave_snapshot(target_root)
+        target_summary = _runtime_root_summary(config_manager, target_root, has_user_content=target_has_user_content)
+    except OSError as error:
+        return _defer_legacy_import_after_scan_error(error)
     existing_root_state = None
     try:
         if config_manager.root_state_path.is_file():
@@ -808,8 +831,11 @@ def import_legacy_runtime_root_if_needed(config_manager) -> dict[str, Any]:
 
     for source_root in config_manager.get_legacy_app_root_candidates():
         source_root = Path(source_root)
-        if not _runtime_root_has_user_content(source_root, config_manager=config_manager):
-            continue
+        try:
+            if not _scan_runtime_root(source_root, config_manager=config_manager):
+                continue
+        except OSError as error:
+            return _defer_legacy_import_after_scan_error(error, source_root)
         saw_legacy_source = True
         if _legacy_source_was_already_imported(
             existing_root_state,
@@ -828,7 +854,10 @@ def import_legacy_runtime_root_if_needed(config_manager) -> dict[str, Any]:
             return {"migrated": False, "source": str(source_root), "copied_paths": [],
                     "backup_path": "", "repair_reason": "", "result": "legacy_root_" + str(error)}
 
-        source_summary = _runtime_root_summary(config_manager, source_root)
+        try:
+            source_summary = _runtime_root_summary(config_manager, source_root, has_user_content=True)
+        except OSError as error:
+            return _defer_legacy_import_after_scan_error(error, source_root)
         should_repair, repair_reason = _legacy_root_provides_repair_benefit(
             config_manager,
             source_summary,

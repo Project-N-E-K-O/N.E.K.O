@@ -809,6 +809,49 @@ def test_runtime_root_summary_ignores_dotfiles_in_memory(tmp_path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("side, directory, error", [
+    ("current", "config", PermissionError),
+    ("current", "memory", FileNotFoundError),
+    ("legacy", "memory", OSError),
+])
+def test_bootstrap_defers_legacy_import_when_directory_scan_fails(tmp_path, monkeypatch, side, directory, error):
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment, runtime_root_has_user_content
+
+    legacy = tmp_path / "legacy"
+    cm = _make_config_manager(tmp_path / "current", legacy_candidates=[legacy])
+    record = legacy / "memory" / "Alice" / "recent.json"
+    record.parent.mkdir(parents=True)
+    record.write_bytes(b"[]")
+    root = cm.app_docs_dir if side == "current" else legacy
+    blocked = root / directory
+    blocked.mkdir(parents=True, exist_ok=True)
+    local_file = blocked / "keep.txt"
+    local_file.write_bytes(b"preserve me")
+    original_iterdir = Path.iterdir
+
+    def failing_iterdir(path):
+        if path == blocked:
+            raise error("directory scan failed")
+        yield from original_iterdir(path)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(Path, "iterdir", failing_iterdir)
+        result = bootstrap_local_cloudsave_environment(cm)["legacy_import"]
+        assert runtime_root_has_user_content(root, config_manager=cm) is True
+
+    assert not result["migrated"]
+    assert result["result"] == "legacy_root_scan_failed"
+    assert cm.load_root_state().get("last_migration_source") != str(legacy)
+    assert local_file.read_bytes() == b"preserve me"
+    assert record.read_bytes() == b"[]"
+    imported = cm.app_docs_dir / record.relative_to(legacy)
+    assert not imported.exists()
+    if side == "legacy":
+        assert bootstrap_local_cloudsave_environment(cm)["legacy_import"]["migrated"]
+        assert imported.read_bytes() == record.read_bytes()
+
+
+@pytest.mark.unit
 def test_runtime_root_detects_user_created_avatar_tools(tmp_path):
     cm = _make_config_manager(tmp_path)
 
