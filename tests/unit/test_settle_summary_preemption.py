@@ -625,16 +625,26 @@ async def test_cache_repair_replays_only_missing_rows_after_restart(
     monkeypatch.setattr(memory_server.review, "is_character_periodic_write_admitted", lambda _: True)
     request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "once"}]))
     store = index.astore_conversation
+    original_timestamp = datetime(2024, 1, 2, 3, 4, 5)
+    store_result = None
 
     async def ambiguous_store(*args):
-        await store(*args)
+        nonlocal store_result
+        store_result = await store(*args, timestamp=original_timestamp)
         raise OSError("commit acknowledgement lost")
+
+    def original_rows():
+        with index.engines[name].connect() as conn:
+            return conn.execute(text(
+                f"SELECT rowid, session_id, message, timestamp FROM {TIME_ORIGINAL_TABLE_NAME}"
+            )).all()
 
     async with AsyncExitStack() as stack:
         for guard in _route_patches(memory_server, manager.update_history):
             stack.enter_context(guard)
         runtime.time_manager = index
         stack.callback(index.dispose_engine, name)
+        assert index._ensure_engine_exists(name)
         with monkeypatch.context() as fault:
             if committed:
                 fault.setattr(index, "astore_conversation", ambiguous_store)
@@ -647,13 +657,24 @@ async def test_cache_repair_replays_only_missing_rows_after_restart(
         [op] = await cache_outbox.apending_ops(name)
         assert op["type"] == OP_REPAIR_CACHE_INDEX
         assert op["_attempt_count"] == 0  # A storage outage is not a poison payload.
+        before = original_rows()
+        if committed:
+            # The route catches write exceptions, so check the result outside the fault.
+            assert store_result is True
+            [original] = before
+            assert original.session_id == op["payload"]["uid"]
+            assert datetime.fromisoformat(original.timestamp) == original_timestamp
+        else:
+            assert not before
+
         index.dispose_engine(name)
         await asyncio.gather(*await memory_server.outbox_infra._replay_pending_outbox_for(name))
         assert not await cache_outbox.apending_ops(name)
-        with index.engines[name].connect() as conn:
-            [row] = conn.execute(text(f"SELECT session_id, timestamp FROM {TIME_ORIGINAL_TABLE_NAME}")).all()
+        [row] = original_rows()
         assert row.session_id == op["payload"]["uid"]
-        if not committed:
+        if committed:
+            assert row == original
+        else:
             assert datetime.fromisoformat(row.timestamp) == datetime.fromtimestamp(op["payload"]["turn_at"])
         assert [m.content for m in _read_recent(manager)[5:]] == ["once"]
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_awaited_once()
