@@ -729,7 +729,7 @@ class RecheckManualMixin:
             raise RuntimeError(
                 f"Facts file {path} must contain a JSON list, got {type(data).__name__}"
             )
-        data = self._without_cold_copies(name, data)
+        data = self._without_cold_copies(name, data, read_directory=os.path.dirname(path) if read_only else None)
         if read_only:
             self._migrate_v1_entity_values(data)
             return data

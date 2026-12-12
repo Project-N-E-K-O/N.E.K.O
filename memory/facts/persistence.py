@@ -53,8 +53,7 @@ class PersistenceMixin:
 
     def _cold_fact_stubs(self, name: str) -> list[dict]:
         """Stubs of this character's cold facts (no text); raises ``ColdStoreUnreadable``."""
-        # Reading the cold index must not create a directory during publication.
-        return cold_store.status(os.path.join(self._config_manager.memory_dir, name))
+        return cold_store.status(self._character_dir(name))
 
     def _shared_cold_fact_stubs(self, name: str) -> list[dict]:
         """Cold fact stubs as the shared sync list states them.
@@ -96,14 +95,17 @@ class PersistenceMixin:
         )
         facts.extend(fresh)
 
-    def _cold_identities(self, name: str) -> set:
+    def _cold_identities(self, name: str, *, read_directory: str | None = None) -> set:
+        # A publication read has already validated the directory. Looking up
+        # the archive path again could recreate it after a concurrent rename.
+        stubs = cold_store.status(read_directory) if read_directory is not None else self._cold_fact_stubs(name)
         return {
             identity for identity in (
-                _fact_scoped_identity(row) for row in self._cold_fact_stubs(name)
+                _fact_scoped_identity(row) for row in stubs
             ) if identity is not None
         }
 
-    def _without_cold_copies(self, name: str, rows: list) -> list:
+    def _without_cold_copies(self, name: str, rows: list, *, read_directory: str | None = None) -> list:
         """Drop rows also held in cold storage: a cold copy wins over any other.
 
         Such a pair is left by an interrupted demotion, or by a cloud save
@@ -112,7 +114,7 @@ class PersistenceMixin:
         nothing; its readers fail on their own.
         """
         try:
-            cold = self._cold_identities(name)
+            cold = self._cold_identities(name, read_directory=read_directory)
         except cold_store.ColdStoreUnreadable as exc:
             _facts_facade.logger.warning(f"[FactStore] {name}: 冷存读取失败，暂不按冷存过滤: {exc}")
             return rows
