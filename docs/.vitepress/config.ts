@@ -130,6 +130,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
       group: 'Getting Started',
+      philosophy: 'Design Philosophy',
       intro: 'Introduction', prereq: 'Prerequisites', dev: 'Development Setup',
       quick: 'Quick Start', struct: 'Project Structure', linux: 'Linux Desktop Runtime',
       buyerGroup: 'Evaluate N.E.K.O.',
@@ -138,6 +139,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
     },
     'zh-CN': {
       group: '快速上手',
+      philosophy: '设计理念 · 写给开发者',
       intro: '简介', prereq: '前置条件', dev: '开发环境搭建',
       quick: '快速开始', struct: '项目结构', linux: 'Linux 桌面运行时',
       buyerGroup: '使用前评估',
@@ -146,6 +148,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
     },
     ja: {
       group: 'はじめに',
+      philosophy: '設計思想',
       intro: 'はじめに', prereq: '前提条件', dev: '開発環境の構築',
       quick: 'クイックスタート', struct: 'プロジェクト構造', linux: 'Linux デスクトップランタイム',
       buyerGroup: '利用前ガイド',
@@ -160,6 +163,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       text: t.group,
       items: [
         { text: t.intro, link: `${p}/guide/` },
+        { text: t.philosophy, link: `${p}/guide/design-philosophy` },
         { text: t.prereq, link: `${p}/guide/prerequisites` },
         { text: t.dev, link: `${p}/guide/dev-setup` },
         { text: t.quick, link: `${p}/guide/quick-start` },
@@ -666,6 +670,16 @@ export default defineConfig({
 
   lastUpdated: true,
   cleanUrls: true,
+  markdown: {
+    anchor: {
+      slugifyWithState(title, state) {
+        // VitePress decomposes Hangul. Keep Korean heading IDs in the same
+        // form as the Markdown links so they work on GitHub and on the site.
+        const slug = this.slugify!(title)
+        return state.env.localeIndex === 'ko' ? slug.normalize('NFC') : slug
+      },
+    },
+  },
   sitemap: {
     hostname: SITE_ORIGIN,
     transformItems: filterSitemapItems,
@@ -747,6 +761,36 @@ export default defineConfig({
         footer: {
           message: 'Apache License 2.0 の下で公開。 · <a href="/ja/privacy">プライバシーポリシー</a> · <a href="/ja/cookies">Cookie ポリシー</a>',
           copyright: 'Copyright 2025-present Project N.E.K.O. Contributors',
+        },
+      },
+    },
+    // These editions have individual translations but no localized home yet.
+    // Keep the site logo and the stock switcher's fallback on the English home.
+    ko: {
+      label: '한국어',
+      lang: 'ko',
+      link: '/',
+      themeConfig: {
+        outline: { label: '이 페이지의 목차' },
+        langMenuLabel: '언어 변경',
+        lastUpdated: { text: '마지막 업데이트' },
+        editLink: {
+          pattern: 'https://github.com/Project-N-E-K-O/N.E.K.O/edit/main/docs/:path',
+          text: 'GitHub에서 이 페이지 편집하기',
+        },
+      },
+    },
+    ru: {
+      label: 'Русский',
+      lang: 'ru',
+      link: '/',
+      themeConfig: {
+        outline: { label: 'На этой странице' },
+        langMenuLabel: 'Изменить язык',
+        lastUpdated: { text: 'Последнее обновление' },
+        editLink: {
+          pattern: 'https://github.com/Project-N-E-K-O/N.E.K.O/edit/main/docs/:path',
+          text: 'Редактировать страницу на GitHub',
         },
       },
     },

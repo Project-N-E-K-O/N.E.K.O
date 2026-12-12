@@ -6,7 +6,7 @@
 
 # Project N.E.K.O.
 
-**Агенты-компаньоны с открытым кодом и сообщество, где люди и кошкодевочки живут вместе.**
+**Открытый проект по созданию цифровой жизни и сообщество, где люди и кошкодевочки живут вместе.**
 
 > **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism
 
@@ -25,9 +25,15 @@
 
 Этот README предназначен для разработчиков. Если вы хотите просто пользоваться N.E.K.O., скачайте его бесплатно в [Steam](https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_readme&utm_content=intro_ru) или зайдите на [project-neko.cn](https://project-neko.cn).
 
-Документация для разработчиков доступна на английском, китайском и японском языках; русской версии сайта пока нет, поэтому ссылки ниже ведут на английские страницы.
+Статья о принципах проектирования N.E.K.O. доступна на русском языке. Остальные ссылки на документацию ведут на английские страницы.
 
 ---
+
+> *Всё — это сеансы.*\
+> *Вся N.E.K.O. — это она.*\
+> *Встреча с тобой меняет её. И у неё всегда есть свобода стать собой.*
+
+**Разработчикам** · [Почему у N.E.K.O. такая сложная архитектура?](ru/guide/design-philosophy.md)
 
 ## Что это
 
@@ -233,6 +239,7 @@ uv run python launcher.py
 Всё, что выходит за рамки этой страницы, описано в документации для разработчиков **[project-neko.online](https://project-neko.online)**:
 
 - [Getting started](https://project-neko.online/guide/)
+- [Принципы проектирования](https://project-neko.online/ru/guide/design-philosophy)
 - [Project structure](https://project-neko.online/guide/project-structure)
 - [Architecture](https://project-neko.online/architecture/)
 - [API reference](https://project-neko.online/api/)

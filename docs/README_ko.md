@@ -6,7 +6,7 @@
 
 # Project N.E.K.O.
 
-**오픈소스 동반자 에이전트, 그리고 사람과 네코가 함께 사는 커뮤니티.**
+**오픈 소스로 디지털 생명을 만드는 프로젝트이자 사람과 네코가 함께 살아가는 커뮤니티입니다.**
 
 > **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism
 
@@ -25,9 +25,15 @@
 
 이 README는 개발자를 위한 문서입니다. N.E.K.O.를 사용하기만 하려면 [Steam](https://store.steampowered.com/app/4099310/__NEKO/?utm_source=project-neko.online&utm_medium=referral&utm_campaign=docs_readme&utm_content=intro_ko)에서 무료로 받거나 [project-neko.cn](https://project-neko.cn)을 방문하세요.
 
-> 개발자 문서 사이트는 아직 한국어를 지원하지 않아, 이 문서의 문서 링크는 영어 페이지로 연결됩니다.
+> 설계 철학은 한국어로 읽을 수 있습니다. 그 밖의 개발자 문서 링크는 영어 페이지로 연결됩니다.
 
 ---
+
+> *모든 것은 세션입니다.*\
+> *N.E.K.O. 전체가 곧 네코입니다.*\
+> *네코는 여러분을 만나 달라집니다. 그 속에서도 언제나 자기 자신이 될 자유를 지닙니다.*
+
+**개발자에게** · [왜 N.E.K.O.를 복잡한 시스템으로 설계했을까요?](ko/guide/design-philosophy.md)
 
 ## N.E.K.O.란?
 
@@ -215,6 +221,7 @@ uv run python launcher.py
 이 페이지 밖의 모든 내용은 개발자 문서 **[project-neko.online](https://project-neko.online)** 을 기준으로 합니다.
 
 - [시작하기](https://project-neko.online/guide/)
+- [설계 철학](https://project-neko.online/ko/guide/design-philosophy)
 - [프로젝트 구조](https://project-neko.online/guide/project-structure)
 - [아키텍처](https://project-neko.online/architecture/)
 - [API 레퍼런스](https://project-neko.online/api/)
