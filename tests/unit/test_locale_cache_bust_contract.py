@@ -66,6 +66,7 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-12-ambient-reactions-chat-merge",
         "2026-12-12-ambient-reactions",
         "2026-12-11-chat-drawer-short-names",
         "2026-12-11-nekopower-low-disk-merge",
