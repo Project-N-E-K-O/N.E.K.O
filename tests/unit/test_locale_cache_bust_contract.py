@@ -68,6 +68,8 @@ RETIRED_LOCALE_VERSIONS = frozenset(
     {
         "2026-12-11-console-settings-memory-merge",
         "2026-12-11-memory-browser-chat-history",
+        "2026-12-11-nekopower-low-disk-merge",
+        "2026-12-11-canvas-phase1-review",
         "2026-12-11-nekopower-low-disk",
         "2026-12-11-chara-card-stellar-overhaul",
         "2026-11-29-memory-browser",
@@ -862,7 +864,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "592933dd19289ac563fb85332fb0f3f80dedda0386fb19ccba3ea873ec645f67"
+LOCALE_KEY_SIGNATURE = "dec86d0e25e0e9793b6d589906956f2cfb283b7f0886a934b2726b0e82e87261"
 
 
 _BUMP_INSTRUCTIONS = (

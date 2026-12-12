@@ -1,0 +1,17 @@
+{
+  "name": "neko-canvas-word-adapter",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "ooxml-ui": "2.13.1",
+    "ooxml-core": "2.14.1",
+    "prosemirror-state": "1.4.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

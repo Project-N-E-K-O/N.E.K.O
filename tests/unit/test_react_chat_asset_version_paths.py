@@ -35,3 +35,10 @@ def test_reply_tail_script_is_registered():
 
     assert reply_tail.is_file()
     assert reply_tail in {path.resolve() for path in pages_router._REACT_CHAT_ASSET_VERSION_PATHS}
+
+
+def test_canvas_version_registers_only_published_vendor_bundles():
+    vendor = REPO_ROOT / "static/canvas/vendor"
+    actual = {path.relative_to(vendor).as_posix() for path in pages_router._REACT_CHAT_ASSET_VERSION_PATHS
+              if vendor in path.parents}
+    assert actual == {"codemirror/codemirror.js", "ooxml-word/editor.js"}

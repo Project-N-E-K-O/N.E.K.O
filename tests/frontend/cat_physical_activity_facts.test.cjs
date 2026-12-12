@@ -80,6 +80,7 @@ test('VRM return-ball drag dispatches one terminal event with aggregated physica
     querySelector: () => returnButton,
     addEventListener: (name, handler) => containerListeners.set(name, handler),
     setAttribute: (name, value) => attributes.set(name, String(value)),
+    removeAttribute: (name) => attributes.delete(name),
     getAttribute: (name) => attributes.get(name) || null
   };
   const context = {

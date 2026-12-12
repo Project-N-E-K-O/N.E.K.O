@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" style="background:transparent!important">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Project N.E.K.O.</title>
+    <style>
+        html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent!important;pointer-events:none}
+        #neko-canvas-status{position:fixed;left:20px;bottom:20px;z-index:20;color:var(--neko-popup-text,#242938);background:var(--neko-popup-bg,#fff);font:13px/1.5 system-ui,sans-serif;border-radius:8px;padding:8px 12px;pointer-events:none}
+        #neko-canvas-status:empty{display:none}
+    </style>
+</head>
+<body style="background:transparent!important">
+    <div id="neko-canvas-root" style="pointer-events:none"></div>
+    <div id="neko-canvas-status" role="alert"></div>
+    <script>
+        const viewportScript = document.createElement('script');
+        viewportScript.src = '/static/canvas/viewport.js?v=' + encodeURIComponent(new URLSearchParams(location.search).get('version') || '1');
+        document.head.append(viewportScript);
+    </script>
+</body>
+</html>

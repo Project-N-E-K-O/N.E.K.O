@@ -843,6 +843,7 @@ VRMManager.prototype._startUIUpdateLoop = function() {
 VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
     // 清理之前的 document 级别事件监听器，防止重复调用时泄漏
     if (this._returnButtonDragHandlers) {
+        this._returnButtonDragHandlers.cleanup?.();
         document.removeEventListener('mousemove', this._returnButtonDragHandlers.mouseMove);
         document.removeEventListener('mouseup', this._returnButtonDragHandlers.mouseUp);
         document.removeEventListener('touchmove', this._returnButtonDragHandlers.touchMove);
@@ -864,6 +865,9 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
     let dragActiveDispatched = false;
     let dragActivitySequence = 0;
     let dragActivity = null;
+    let canvasDisplaySettlementPending = false;
+    let dragSettlementToken = 0;
+    let disposed = false;
 
     const startDragActivity = (left, top) => {
         const startedAt = Date.now();
@@ -921,7 +925,7 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
     };
 
     const handleStart = (clientX, clientY) => {
-        if (isDragging) return;
+        if (disposed || isDragging || canvasDisplaySettlementPending) return;
         // Match the shared avatar drag gate: Playground owns this gesture,
         // including the wait for its entry to finish.
         const button = returnButtonContainer.querySelector('.neko-idle-return-btn');
@@ -937,6 +941,8 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
             }
         }));
         isDragging = true;
+        dragSettlementToken += 1;
+        returnButtonContainer.removeAttribute('data-neko-return-click-suppressed');
         dragActiveDispatched = false;
         dragStartX = clientX;
         dragStartY = clientY;
@@ -993,7 +999,9 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         }
         const newX = Math.max(0, Math.min(containerStartX + deltaX, window.innerWidth - cachedContainerWidth));
         const newY = Math.max(0, Math.min(containerStartY + deltaY, window.innerHeight - cachedContainerHeight));
-        recordDragActivityPoint(newX, newY);
+        recordDragActivityPoint(
+            window.__nekoCanvasActive === true ? containerStartX + deltaX : newX,
+            window.__nekoCanvasActive === true ? containerStartY + deltaY : newY);
 
         // 使用 transform 移动，仅走 GPU 合成，跳过 layout + paint
         const tx = newX - containerStartX;
@@ -1020,14 +1028,16 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         }
         const newX = Math.max(0, Math.min(containerStartX + deltaX, window.innerWidth - cachedContainerWidth));
         const newY = Math.max(0, Math.min(containerStartY + deltaY, window.innerHeight - cachedContainerHeight));
-        recordDragActivityPoint(newX, newY);
+        recordDragActivityPoint(
+            window.__nekoCanvasActive === true ? containerStartX + deltaX : newX,
+            window.__nekoCanvasActive === true ? containerStartY + deltaY : newY);
         returnButtonContainer.style.transform = '';
         returnButtonContainer.style.left = `${newX}px`;
         returnButtonContainer.style.top = `${newY}px`;
     };
 
     // 仅记录坐标，通过 RAF 合并更新
-    const handleMove = (clientX, clientY) => {
+    const handleMove = (clientX, clientY, sourceEvent = null) => {
         if (!isDragging) return;
         pendingClientX = clientX;
         pendingClientY = clientY;
@@ -1039,8 +1049,10 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
                     dragSessionId: dragActivitySequence,
                     clientX,
                     clientY,
-                    screenX: clientX + (Number(window.screenX) || 0),
-                    screenY: clientY + (Number(window.screenY) || 0),
+                    screenX: Math.max(0, Math.min(containerStartX + clientX - dragStartX, window.innerWidth - cachedContainerWidth))
+                        + cachedContainerWidth / 2 + (Number.isFinite(sourceEvent?.screenX) ? sourceEvent.screenX - clientX : Number(window.screenX) || 0),
+                    screenY: Math.max(0, Math.min(containerStartY + clientY - dragStartY, window.innerHeight - cachedContainerHeight))
+                        + cachedContainerHeight / 2 + (Number.isFinite(sourceEvent?.screenY) ? sourceEvent.screenY - clientY : Number(window.screenY) || 0),
                     deltaX: clientX - dragStartX,
                     deltaY: clientY - dragStartY,
                     timestamp: Date.now()
@@ -1052,7 +1064,7 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         }
     };
 
-    const handleEnd = (cancelled = false) => {
+    const handleEnd = async (cancelled = false, sourceEvent = null) => {
         if (isDragging) {
             // 取消待执行的 RAF，将 transform 落实到 left/top
             if (dragRAFId) {
@@ -1063,29 +1075,52 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
             const moved = returnButtonContainer.getAttribute('data-dragging') === 'true';
             const movedDistancePx = Math.hypot(pendingClientX - dragStartX, pendingClientY - dragStartY);
             const dragActivityFacts = finishDragActivity();
+            const settlementToken = dragSettlementToken;
+            const releasedAt = Date.now();
 
             // Release physics immediately, while keeping the subsequent DOM
             // click suppressed just like the shared avatar drag implementation.
             returnButtonContainer.setAttribute('data-dragging', 'false');
             if (moved) {
                 returnButtonContainer.setAttribute('data-neko-return-click-suppressed', 'true');
-                setTimeout(() => returnButtonContainer.removeAttribute('data-neko-return-click-suppressed'), 120);
             }
             isDragging = false;
             dragActiveDispatched = false;
             returnButtonContainer.style.cursor = 'grab';
+            let canvasSettlement = null;
+            if (!cancelled && moved && window.__nekoCanvasActive === true) {
+                const release = sourceEvent?.changedTouches?.[0] || sourceEvent;
+                const screenPoint = release && Number.isFinite(release.screenX) && Number.isFinite(release.screenY)
+                    ? { x: release.screenX, y: release.screenY }
+                    : release && Number.isFinite(release.clientX) && Number.isFinite(release.clientY)
+                        ? { x: release.clientX + (Number(window.screenX) || 0), y: release.clientY + (Number(window.screenY) || 0) }
+                        : null;
+                canvasDisplaySettlementPending = true;
+                try {
+                    canvasSettlement = await _settleNekoCanvasReturnBallDisplay(returnButtonContainer, screenPoint,
+                        { x: dragStartX - containerStartX, y: dragStartY - containerStartY },
+                        () => settlementToken === dragSettlementToken);
+                } finally { canvasDisplaySettlementPending = false; }
+                if (settlementToken !== dragSettlementToken) return;
+            }
             if (dragActivityFacts) {
                 const dragCancelled = cancelled || !moved;
                 dispatchDragTerminal(
                     dragCancelled ? 'return-ball-drag-cancel' : 'return-ball-drag-end',
                     Object.assign({
                         dragSessionId: dragActivitySequence,
-                        releasedAt: Date.now(),
+                        releasedAt,
                         movedDistancePx: moved ? movedDistancePx : 0,
                         dragCancelled: dragCancelled
-                    }, dragActivityFacts)
+                    }, dragActivityFacts, canvasSettlement)
                 );
             }
+            // The original post-release grace starts only after the native
+            // settlement finishes. An older drag cannot release a newer one.
+            if (moved) setTimeout(() => {
+                if (settlementToken === dragSettlementToken && !canvasDisplaySettlementPending)
+                    returnButtonContainer.removeAttribute('data-neko-return-click-suppressed');
+            }, 120);
 
             // 恢复拖拽期间禁用的视觉效果
             const returnBtn = returnButtonContainer.querySelector('#vrm-btn-return');
@@ -1113,12 +1148,21 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
 
     // 保存 document 级别的事件监听器引用，以便后续清理
     this._returnButtonDragHandlers = {
-        mouseMove: (e) => handleMove(e.clientX, e.clientY),
-        mouseUp: () => handleEnd(false),
-        touchMove: (e) => {
-            if (isDragging) { e.preventDefault(); const touch = e.touches[0]; handleMove(touch.clientX, touch.clientY); }
+        cleanup: () => {
+            disposed = true;
+            dragSettlementToken += 1;
+            isDragging = false;
+            canvasDisplaySettlementPending = false;
+            returnButtonContainer.removeAttribute('data-neko-return-click-suppressed');
+            if (dragRAFId) cancelAnimationFrame(dragRAFId);
+            dragRAFId = null;
         },
-        touchEnd: () => handleEnd(false),
+        mouseMove: (e) => handleMove(e.clientX, e.clientY, e),
+        mouseUp: (e) => handleEnd(false, e),
+        touchMove: (e) => {
+            if (isDragging) { e.preventDefault(); const touch = e.touches[0]; handleMove(touch.clientX, touch.clientY, touch); }
+        },
+        touchEnd: (e) => handleEnd(false, e),
         touchCancel: () => handleEnd(true)
     };
 

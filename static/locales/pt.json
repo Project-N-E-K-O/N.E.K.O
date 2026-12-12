@@ -1,4 +1,23 @@
 {
+    "canvas": {
+        "saveUnavailable": "Use Exportar cópia para salvar o conteúdo atual. Salvar no original ou Salvar como ainda não está disponível aqui.",
+        "export": "Exportar cópia…",
+        "working": "Processando…",
+        "cancelled": "Cancelado",
+        "saved": "Salvo: {{name}}",
+        "openFailed": "Não foi possível abrir o arquivo.",
+        "saveFailed": "Não foi possível salvar. As alterações foram mantidas.",
+        "editorFailed": "Não foi possível abrir o editor. O arquivo original foi mantido.",
+        "noPreview": "Prévia indisponível. O arquivo original ainda pode ser salvo.",
+        "waitForEditor": "Aguarde a abertura do editor.",
+        "hostFailed": "Não foi possível alterar o estado da tela.",
+        "add": "Adicionar material",
+        "addHint": "Adicione material ou solte arquivos aqui",
+        "retainFailed": "Não foi possível manter o rascunho. Tente novamente.",
+        "draftConflict": "Outra visualização assumiu este material. Exporte uma cópia para manter seu rascunho local não salvo; a outra visualização não será sobrescrita.",
+        "newDocumentName": "Documento.docx",
+        "retry": "Tentar novamente"
+    },
     "themePackages": {
         "intro": "Aplique um tema ao chat ou importe um novo pacote.",
         "active": "Em uso",

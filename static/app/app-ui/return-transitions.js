@@ -1653,7 +1653,8 @@
             I.scheduleIdleReturnBallDesktopBridge('return-ball-dragging', container);
             return;
         }
-        I.scheduleIdleReturnBallDesktopBridge(reason, container);
+        I.scheduleIdleReturnBallDesktopBridge(reason, container,
+            reason === 'return-ball-drag-end' ? detail.screenRect : undefined);
     }
 
     window.addEventListener('neko:return-ball-manual-move', (event) => {
@@ -1983,6 +1984,7 @@
         window.removeEventListener('blur', state.handleWindowBlur);
         window.removeEventListener('pagehide', state.handlePageHide);
         document.removeEventListener('visibilitychange', state.handleVisibilityChange);
+        window.removeEventListener('neko:canvas-state-changed', state.handleCanvasStateChange);
         if (state.suppressDomClickTimer) {
             clearTimeout(state.suppressDomClickTimer);
             state.suppressDomClickTimer = null;
