@@ -886,6 +886,83 @@ async def test_rename_theater_preflight_scans_off_the_event_loop(tmp_path):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["first_write", "legacy", "existing"])
+async def test_rename_rollback_restores_history_flushed_during_release(tmp_path, monkeypatch, layout):
+    from main_routers.characters_router import crud
+    from memory.recent import CompressedRecentHistoryManager, RecentHistoryPendingError
+    from utils import recent_file
+    from utils.llm_client import HumanMessage, messages_from_dict, messages_to_dict
+
+    cm = _make_config_manager(tmp_path)
+    bootstrap_local_cloudsave_environment(cm)
+    characters = cm.load_characters()
+    characters.setdefault("猫娘", {})["Old"] = {"昵称": "Old"}
+    cm.save_characters(characters, bypass_write_fence=True)
+    root = Path(cm.memory_dir)
+    recent = root / "Old" / "recent.json"
+    if layout == "legacy":
+        recent = cm.project_memory_dir / "recent_Old.json"
+        data = (*cm.get_character_data()[:-1], {"Old": str(recent)})
+        monkeypatch.setattr(cm, "get_character_data", lambda **kwargs: data)
+    if layout == "existing":
+        recent_file.write_recent_payload(recent, messages_to_dict([HumanMessage("prior")]))
+
+    monkeypatch.setattr("memory.recent.get_config_manager", lambda: cm)
+    manager = CompressedRecentHistoryManager()
+    with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("disk busy")):
+        with pytest.raises(RecentHistoryPendingError):
+            await manager.update_history(
+                [HumanMessage("Old说：tail")], "Old", defer_summary=True, boundary_id="settled",
+            )
+    assert len(recent_file.get_recent_pending(recent)) == 1
+    if layout == "first_write":
+        assert not recent.parent.exists()
+    if layout == "legacy":
+        assert not recent.exists()
+
+    flushed = None
+
+    async def release(name, *, flush_recent_pending, **kwargs):
+        nonlocal flushed
+        assert flush_recent_pending and name == "Old"
+        await manager.flush_pending_for_rename(name, lock_timeout=2)
+        assert not recent_file.get_recent_pending(recent)
+        flushed = recent.read_bytes()
+        return True
+
+    save = cm.save_characters
+
+    def fail_rename(data, **kwargs):
+        if "New" in data["猫娘"]:
+            assert not recent.exists()
+            assert (root / "New" / "recent.json").is_file()
+            raise OSError("config publish failed")
+        return save(data, **kwargs)
+
+    monkeypatch.setattr(crud, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(crud, "get_session_manager", lambda: {})
+    monkeypatch.setattr(crud, "get_initialize_character_data", lambda: AsyncMock())
+    monkeypatch.setattr(crud, "release_memory_server_character", release)
+    monkeypatch.setattr(crud, "notify_memory_server_reload", AsyncMock(return_value=True))
+    monkeypatch.setattr(cm, "save_characters", fail_rename)
+    with _isolated_sidecar_stores(root):
+        response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+
+    assert response.status_code == 500
+    assert "config publish failed" in json.loads(response.body)["error"]
+    saved = cm.load_characters()["猫娘"]
+    assert "Old" in saved and "New" not in saved
+    assert not (root / "New").exists()
+    assert not recent_file.get_recent_pending(recent)
+    assert recent.is_file() and recent.read_bytes() == flushed
+    restored = messages_from_dict(json.loads(flushed))
+    expected = ["prior"] if layout == "existing" else []
+    assert [message.content for message in restored] == [*expected, "Old说：tail"]
+    assert restored[-1].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "settled"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_rename_cancellation_waits_for_config_worker_before_rollback(tmp_path):
     """A late config publish must not overwrite the cancellation rollback."""
     cm = _make_config_manager(tmp_path)

@@ -1750,22 +1750,27 @@ async def _rename_catgirl_transaction(
         return _numeric_v2_preflight_failure_response(
             exc, numeric_theater_root, "重命名角色预检失败",
         )
-    memory_targets = list_character_memory_paths(_config_manager, old_name)
-    memory_targets.extend(list_character_memory_paths(_config_manager, new_name))
-    memory_targets.append(Path(_config_manager.memory_dir) / new_name)
-    memory_targets.extend(numeric_session_targets)
-    memory_targets.extend(numeric_public_archive_targets)
-    memory_targets.extend(numeric_receipt_targets)
-    memory_targets.append(numeric_session_index_path)
     # Include cover files in the snapshot so failed migration can roll back.
     old_face = _config_manager.card_faces_dir / f"{old_name}.png"
     new_face = _config_manager.card_faces_dir / f"{new_name}.png"
     old_meta = _config_manager.card_face_meta_path(old_name)
     new_meta = _config_manager.card_face_meta_path(new_name)
-    memory_targets.append(old_face)
-    memory_targets.append(new_face)
-    memory_targets.append(old_meta)
-    memory_targets.append(new_meta)
+
+    def _snapshot_rename_paths_sync(backup_root: Path):
+        # Release can flush the first accepted batch and create the source
+        # directory or a legacy recent file. Enumerate under the recent locks.
+        targets = [
+            *list_character_memory_paths(_config_manager, old_name),
+            *list_character_memory_paths(_config_manager, new_name),
+            Path(_config_manager.memory_dir) / new_name,
+            *numeric_session_targets,
+            *numeric_public_archive_targets,
+            *numeric_receipt_targets,
+            numeric_session_index_path,
+            old_face, new_face, old_meta, new_meta,
+        ]
+        return _snapshot_existing_paths(targets, backup_root)
+
     memory_server_reloaded = False
     memory_rename_result = None
     recent_transaction = None
@@ -1839,7 +1844,7 @@ async def _rename_catgirl_transaction(
                 raise asyncio.CancelledError
 
             memory_snapshot_records, snapshot_cancelled = await _await_thread_call_to_completion(
-                _snapshot_existing_paths, memory_targets, Path(temp_dir),
+                _snapshot_rename_paths_sync, Path(temp_dir),
             )
             if snapshot_cancelled:
                 raise asyncio.CancelledError
