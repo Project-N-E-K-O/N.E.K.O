@@ -7660,7 +7660,7 @@ IMPRINT_SWITCH = "#memory-panel-imprint > .imprint-switch"
 
 
 def _imprint_switch_word(page: Page, name: str):
-    """The word on the switch that stands for one of the two pages: "map" (星图) or "letter" (手账)."""
+    """The word on the switch that stands for one of the two pages: "map" (star map) or "letter" (journal)."""
     return page.locator(f"{IMPRINT_SWITCH} > [data-imprint-go='{name}']")
 
 
@@ -8663,7 +8663,7 @@ def test_memory_browser_star_map_renders_constellations_and_manual_theme_refresh
 
 
 def _refresh_star_cluster_names(page: Page) -> None:
-    """Press "刷新星团名称": the entry the imprint tab adds at the end of the 记忆管理 menu."""
+    """Press "refresh cluster names": the entry the imprint tab adds at the end of the manage menu."""
     slot = page.locator("#memory-manage-extra")
     if not slot.is_visible():
         page.locator("#memory-manage-trigger").click()
