@@ -582,6 +582,33 @@ async def test_rejected_settlement_skips_index_and_outbox(runtime, endpoint, err
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("readable", [True, False])
+async def test_empty_settle_cannot_claim_pending_without_a_batch(tmp_path, runtime, monkeypatch, readable):
+    from app import memory_server
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    manager.compress_threshold = 20
+    await manager.update_history([HumanMessage("cached")], "Neko", compress=False)
+    request = memory_server.HistoryRequest(input_history="[]", summary_in_background=True)
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        write = MagicMock(side_effect=OSError("disk busy"))
+        monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", write)
+        if not readable:
+            monkeypatch.setattr(recent_file, "read_recent_text_unlocked", MagicMock(side_effect=OSError("busy")))
+        result = await memory_server.settle_conversation(request, "Neko")
+        assert result["status"] == ("settled" if readable else "error")
+        write.assert_not_called()
+        assert _read_recent(manager)[-1].content == "cached"
+        pending = recent_file.get_recent_pending(tmp_path / "recent.json")
+        assert not pending and not pending.replaces_boundary
+        assert memory_server.review.maybe_spawn_review.await_count == int(readable)
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["read_recent_text_unlocked", "write_recent_payload_unlocked"])
 @pytest.mark.parametrize("endpoint", ["process_conversation", "cache_conversation"])
 async def test_pending_overflow_rejects_the_whole_batch_and_keeps_prior_turns(

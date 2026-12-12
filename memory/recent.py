@@ -1944,6 +1944,12 @@ class CompressedRecentHistoryManager:
                     status == RECENT_READ_UNREADABLE or any(map(is_summary_boundary_dialogue, history))
                 )
                 pending.disk_boundary_id = boundary_id if needs_disk_stamp else None
+            if not pending and not pending.disk_boundary_id:
+                # An empty settlement can summarize already cached turns. No
+                # rewrite is needed and there is no batch to promise to retry.
+                if status == RECENT_READ_UNREADABLE:
+                    raise OSError("Recent history could not be read for settlement")
+                return self._cache_history_view(file_path, lanlan_name, history), True
             if status == RECENT_READ_UNREADABLE:
                 # Unreadable disk content is not empty. Writing here would replace
                 # all unreadable history with this new batch (exactly how pre-refactor `except Exception: return []`

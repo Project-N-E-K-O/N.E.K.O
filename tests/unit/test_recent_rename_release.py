@@ -279,9 +279,12 @@ async def test_rename_release_preserves_unreadable_history_and_batch(recent, mon
 async def test_rename_does_not_wait_for_a_dialogue_that_never_existed(recent, monkeypatch, with_memo):
     history = [SystemMessage("memo")] if with_memo else []
     recent_file.write_recent_payload(recent, messages_to_dict(history))
-    await _queue_settlement(monkeypatch, [])
+    write = Mock(side_effect=OSError("disk busy"))
+    monkeypatch.setattr(recent_file, "write_recent_payload_unlocked", write)
+    await runtime.recent_history_manager.update_history([], "Old", defer_summary=True, boundary_id="settled")
 
     assert (await _release("no-dialogue")).status_code == 200
+    write.assert_not_called()
     assert not recent_file.get_recent_pending(recent).replaces_boundary
     assert json.loads(recent.read_text(encoding="utf-8")) == messages_to_dict(history)
 
