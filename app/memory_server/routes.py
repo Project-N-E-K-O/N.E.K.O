@@ -101,6 +101,7 @@ from .rows import _extract_ai_response, _has_human_messages
 from memory.recent import (
     RecentHistoryCapacityError,
     RecentHistoryPendingError,
+    RecentHistoryWriteFencedError,
     TheaterEpisodeRetracted,
     _positive_metadata_int,
     is_avatar_action_note,
@@ -1152,6 +1153,10 @@ async def _index_accepted_turn(name, uid, messages, turn_at, *, strict: bool) ->
     return False
 
 
+def _recent_write_fenced(exc: MaintenanceModeError) -> dict[str, str]:
+    return {"status": "error", "error_code": "recent_write_fenced", "message": str(exc)}
+
+
 @app.post("/cache/{lanlan_name}")
 async def cache_conversation(request: HistoryRequest, lanlan_name: str):
     """The "lightweight persistence" endpoint at every turn end: writes recent.json +
@@ -1289,7 +1294,7 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                     except MaintenanceModeError as exc:
                         # With compression disabled the fence runs before admission.
                         # The same error from indexing or signals is too late to replay.
-                        return {"status": "error", "error_code": "recent_write_fenced", "message": str(exc)}
+                        return _recent_write_fenced(exc)
                     except RecentHistoryPendingError:
                         # Already admitted. Keep indexing and registering signals
                         # for this UID while recent.json awaits its next write.
@@ -1557,8 +1562,11 @@ async def _record_settlement(
             await _write_settlement_history(
                 request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
             )
+        except RecentHistoryWriteFencedError as exc:
+            # Summary work may raise MaintenanceModeError after the append.
+            # Only the initial write fence proves the caller still owns the batch.
+            return _recent_write_fenced(exc)
         except RecentHistoryCapacityError as exc:
-            # Only this refusal proves the caller still owns the entire batch.
             return {"status": "error", "error_code": "recent_pending_full", "message": str(exc)}
         except RecentHistoryPendingError:
             # The batch was admitted. The next recent write restores its text

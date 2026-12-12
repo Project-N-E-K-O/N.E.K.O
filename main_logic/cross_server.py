@@ -55,6 +55,7 @@ AVATAR_INTERACTION_MEMORY_DEDUPE_WINDOW_MS = AVATAR_INTERACTION_DEDUPE_WINDOW_MS
 MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
 _MEMORY_PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError)
+_MEMORY_PRE_ADMISSION_CODES = ("recent_pending_full", "recent_write_fenced")
 emoji_pattern = re.compile(r'[^\w\u4e00-\u9fff\s>][^\w\u4e00-\u9fff\s]{2,}[^\w\u4e00-\u9fff\s<]', flags=re.UNICODE)
 emoji_pattern2 = re.compile("["
         u"\U0001F600-\U0001F64F"  # emoticons
@@ -1437,7 +1438,7 @@ async def run_sync_connector(
                 return  # No request reached the server.
             except Exception as exc:
                 ok, detail, result = False, type(exc).__name__, {}
-            if not ok and result.get("error_code") == "recent_pending_full":
+            if not ok and result.get("error_code") in _MEMORY_PRE_ADMISSION_CODES:
                 return
             # Pending, a late index error or an ambiguous timeout may all
             # follow admission. A second append would duplicate the turn.
@@ -1449,17 +1450,16 @@ async def run_sync_connector(
         if endpoint == "cache":  # The context-reset barrier forbids later replays.
             return await _post_memory_server(endpoint, lanlan_name, payload, **options)
         await _drain_memory_writes()
-        has_work = bool(payload or options.get("boundary_id"))
         if not deferred_writes:
             try:
                 ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
             except _MEMORY_PRE_SEND_ERRORS:
                 # No request reached the server. Retain the original options
                 # just as we do when an already queued attempt cannot connect.
-                if not has_work:
+                if not payload and not options.get("boundary_id"):
                     raise
             else:
-                if ok or not has_work or result.get("error_code") != "recent_pending_full":
+                if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
                     return ok, detail, result
         # A blocked /settle still carries the session's language and summary
         # check. Only queued messages imply unwritten conversation history.
@@ -1571,10 +1571,7 @@ async def run_sync_connector(
         )
         # Only pre-admission refusals of this unkeyed, local endpoint are
         # replayable. Malformed replies and late errors are ambiguous too.
-        return (
-            result.get("error_code") in ("recent_pending_full", "recent_write_fenced")
-            or result.get("http_status") in (409, 503)
-        )
+        return result.get("error_code") in _MEMORY_PRE_ADMISSION_CODES or result.get("http_status") in (409, 503)
 
     async def _settle_hot_reset(messages, language, render_language, boundary_id):
         # Hot-reset failures are logged without interrupting the live session.

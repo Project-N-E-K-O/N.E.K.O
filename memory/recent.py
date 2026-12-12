@@ -1310,6 +1310,10 @@ def _load_theater_runs_unlocked(recent_path):
     return payload
 
 
+class RecentHistoryWriteFencedError(MaintenanceModeError):
+    """The cloud-save fence rejected this batch before recent history accepted it."""
+
+
 class RecentHistoryPendingError(OSError):
     """The batch passed admission and is queued for the next recent-file write."""
 
@@ -2660,13 +2664,17 @@ class CompressedRecentHistoryManager:
         except Exception as e:
             logger.error(f"获取角色配置失败: {e}")
 
-        # Cloud-save fence remains outside try: MaintenanceModeError still propagates directly to caller.
-        await asyncio.to_thread(
-            assert_cloudsave_writable,
-            self._config_manager,
-            operation="save",
-            target=f"memory/{lanlan_name}/recent.json",
-        )
+        try:
+            await asyncio.to_thread(
+                assert_cloudsave_writable,
+                self._config_manager,
+                operation="save",
+                target=f"memory/{lanlan_name}/recent.json",
+            )
+        except MaintenanceModeError as exc:
+            # Only this check proves the batch was never admitted. A later fence
+            # (for example during compression) can follow a successful append.
+            raise RecentHistoryWriteFencedError(exc.mode, operation=exc.operation, target=exc.target) from exc
 
         try:
             # CS-1: read disk + merge pending batches + append + persist in one critical section.
