@@ -1853,6 +1853,23 @@ test('the hiss angry state resolves idle art through stateAppearances.angry and 
   assert.deepEqual(filled.syncs, ['cat1']);
   assert.equal(filled.art.src, normal, 'the tail ends by restoring the normal idle art');
 
+  // Exit paths clear the tail even though the hiss action is already inactive.
+  for (const exitTier of ['none', 'cat2']) {
+    const exited = appearanceStateHarness(angrySlot);
+    exited.context._beginNekoIdleCatAppearanceState('angry', 'cat1');
+    exited.context._endNekoIdleCatAppearanceState('angry', { hold: true });
+    exited.context._clearNekoIdleCatAppearanceStateUnlessTier('cat1');
+    assert.equal(exited.context._getNekoIdleReturnAssetUrl('cat1'), angryUrl, 'same tier keeps the tail');
+    exited.context._clearNekoIdleCatAppearanceStateUnlessTier(exitTier);
+    assert.equal(exited.context._getNekoIdleReturnAssetUrl('cat1'), normal, exitTier);
+    exited.timers.at(-1).callback();
+    assert.deepEqual(exited.syncs, [], 'the cleared tail timer does nothing later');
+  }
+  const presentation = PRESENTATION_SOURCE.slice(
+    PRESENTATION_SOURCE.indexOf('function _applyNekoIdleReturnPresentation'));
+  assert.match(presentation.slice(0, 600), /_clearNekoIdleCatAppearanceStateUnlessTier\(/);
+  assert.match(RETURN_SOURCE, /reason: 'return-click' \}\);\s*_clearNekoIdleCatAppearanceStateUnlessTier\(_NEKO_IDLE_TIER_NONE\)/);
+
   const cut = appearanceStateHarness(angrySlot);
   cut.context._beginNekoIdleCatAppearanceState('angry');
   cut.context._endNekoIdleCatAppearanceState('angry', { hold: false });
@@ -1937,4 +1954,34 @@ test('CAT1 right-click reports a body poke and yields to a due hiss', () => {
   const poolAt = listener.indexOf('_handleNekoIdleCat1VisualActionRandomContextMenu(returnBtn, event)');
   assert.ok(pokeAt > 0 && poolAt > pokeAt);
   assert.match(listener.slice(pokeAt, poolAt), /return;/);
+});
+
+test('outside Playground only the hiss reports playback start, and only after its art loads', async () => {
+  const h = hissHarness();
+  const starts = [];
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss', {
+    onPlaybackStarted: () => starts.push('hiss'),
+  }), true);
+  assert.deepEqual(starts, [], 'no start before the art has loaded');
+  h.art.dispatch('load');
+  await flush();
+  assert.deepEqual(starts, ['hiss']);
+
+  const failed = hissHarness();
+  const failedStarts = [];
+  assert.equal(failed.context._playNekoIdleCat1VisualAction(failed.button, 'hiss', {
+    onPlaybackStarted: () => failedStarts.push('hiss'),
+    onTerminal: (result) => failed.terminals.push(result),
+  }), true);
+  failed.art.dispatch('error');
+  assert.deepEqual(failedStarts, [], 'a failed load never reports playback start');
+  assert.equal(failed.terminals.length, 1);
+
+  const other = harness();
+  const otherStarts = [];
+  assert.equal(other.context._playNekoIdleCat1VisualAction(other.button, 'sad', {
+    onPlaybackStarted: () => otherStarts.push('sad'),
+  }), true);
+  await flush();
+  assert.deepEqual(otherStarts, [], 'other profiles keep their acceptance-time start');
 });

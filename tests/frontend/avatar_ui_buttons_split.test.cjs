@@ -529,6 +529,7 @@ test('harassment hiss request runs the registry hiss profile with one Cat Mind l
         const results = [];
         let selectedKey = '';
         let terminal = null;
+        let playbackStarted = null;
         const button = { querySelector: () => ({}) };
         Object.assign(context, {
             CustomEvent: class {
@@ -550,6 +551,7 @@ test('harassment hiss request runs the registry hiss profile with one Cat Mind l
             _playNekoIdleCat1VisualAction: (_button, actionKey, options) => {
                 selectedKey = actionKey;
                 terminal = options.onTerminal;
+                playbackStarted = options.onPlaybackStarted;
                 return true;
             },
         });
@@ -588,6 +590,10 @@ test('harassment hiss request runs the registry hiss profile with one Cat Mind l
             continue;
         }
         assert.equal(selectedKey, 'hiss');
+        assert.deepEqual(acknowledgements.map(({ status }) => status), ['accepted'],
+            'the hiss reports started only from real playback, not from acceptance');
+        assert.equal(typeof playbackStarted, 'function');
+        playbackStarted();
         assert.deepEqual(acknowledgements.map(({ actionId, status }) => ({ actionId, status })), [
             { actionId: 'cat1_harass_hiss', status: 'accepted' },
             { actionId: 'cat1_harass_hiss', status: 'started' },
@@ -597,4 +603,52 @@ test('harassment hiss request runs the registry hiss profile with one Cat Mind l
         assert.equal(results[0].actionId, 'cat1_harass_hiss');
         assert.equal(results[0].detail.actionKey, 'hiss');
     }
+});
+
+test('a hiss whose art fails before playback never reports started', () => {
+    const { window, context, listeners } = loadMixin();
+    const acknowledgements = [];
+    const results = [];
+    let terminal = null;
+    const button = { querySelector: () => ({}) };
+    Object.assign(context, {
+        CustomEvent: class {
+            constructor(type, init = {}) { this.type = type; this.detail = init.detail || {}; }
+        },
+        _findNekoCatMindVisibleButtonForTier: () => button,
+        _getActiveNekoIdleReturnTier: () => 'cat1',
+        _isNekoCatMindButtonContainerVisible: () => true,
+        _isNekoCatMindCat1PositionBusy: () => false,
+        _isAnyNekoCatMindReturnPending: () => false,
+        _isNekoCatMindTransitionActive: () => false,
+        _isNekoIdleCompactSurfaceDragging: () => false,
+        _isAnyNekoIdleCat1IndependentActionActive: () => false,
+        _isNekoIdleCat1IndependentActionActive: () => false,
+        _isNekoCatMindAudioActionActive: () => false,
+        _isNekoIdleCat1EdgePeekActive: () => false,
+        _isNekoIdleReturnDragActionBlocking: () => false,
+        _isAnyNekoIdleReturnDragActionBlocking: () => false,
+        _playNekoIdleCat1VisualAction: (_button, _actionKey, options) => {
+            terminal = options.onTerminal;
+            return true;
+        },
+    });
+    window.NekoCatResourceRegistry = {
+        getActionCapabilities: () => ({ available: true, reason: '' }),
+    };
+    window.nekoCatMind = {
+        acknowledgeActionRequest(payload) {
+            acknowledgements.push(payload);
+            return true;
+        },
+    };
+    window.addEventListener('neko:cat-mind:action-result', (event) => results.push(event.detail));
+    listeners.get('neko:cat-mind:action-request')({ detail: {
+        source: 'cat_mind', requestId: 'hiss-load-fail', actionId: 'cat1_harass_hiss', tier: 'cat1',
+    }});
+    // The GIF fails to load (or times out) and the kernel cancels the run.
+    terminal('cancelled', { reason: 'cat1-hiss-action-cancelled' });
+    assert.deepEqual(acknowledgements.map(({ status }) => status), ['accepted']);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].result, 'cancelled');
 });

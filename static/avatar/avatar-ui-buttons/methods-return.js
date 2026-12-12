@@ -425,6 +425,7 @@ Object.assign(AvatarButtonMixin.methods, {
                     _clearNekoIdleCat1QuestionMark(returnBtn);
                     _cancelNekoIdleCat1EatAction(returnBtn, { restoreArt: false });
                     _cancelNekoIdleCat1VisualAction(returnBtn, { restoreArt: false, reason: 'return-click' });
+                    _clearNekoIdleCatAppearanceStateUnlessTier(_NEKO_IDLE_TIER_NONE);
                     _cancelNekoIdleCat1StretchAction(returnBtn, { restoreArt: false });
                     _cancelNekoIdleCat1PlayAction(returnBtn, { restoreArt: false });
                     _finishNekoIdleReturnDragAction(returnBtn, { restoreArt: false });

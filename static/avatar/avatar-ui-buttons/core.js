@@ -262,6 +262,7 @@ function _removeFloatingButtonsElement(el) {
             _releaseNekoIdleCat1PlaygroundDropLifecycle(returnButton, 'container-removed');
             _cancelNekoIdleCat1EatAction(returnButton, { restoreArt: false });
             _cancelNekoIdleCat1VisualAction(returnButton, { restoreArt: false, reason: 'container-removed' });
+            _clearNekoIdleCatAppearanceStateUnlessTier(_NEKO_IDLE_TIER_NONE);
             _cancelNekoIdleCat1StretchAction(returnButton, { restoreArt: false });
             _cancelNekoIdleCat1PlayAction(returnButton, { restoreArt: false });
             _finishNekoIdleReturnDragAction(returnButton, { restoreArt: false });

@@ -87,7 +87,7 @@ function _isNekoIdleCat1NativeWaylandSelfBallRuntime() {
 // tail afterwards, so the idle/hover art restored in that window comes from
 // the state's slots. Empty slots fall back to the normal selection.
 const _NEKO_IDLE_CAT_APPEARANCE_STATE_HOLD_MS = 6000;
-const _nekoIdleCatAppearanceState = { state: '', holding: false, until: 0, timer: 0 };
+const _nekoIdleCatAppearanceState = { state: '', tier: '', holding: false, until: 0, timer: 0 };
 
 function _getNekoIdleCatAppearanceStateName() {
     const record = _nekoIdleCatAppearanceState;
@@ -117,12 +117,26 @@ function _clearNekoIdleCatAppearanceStateTimer() {
 // cancel path; normal owners end the state well before this.
 const _NEKO_IDLE_CAT_APPEARANCE_STATE_MAX_HOLD_MS = 60 * 1000;
 
-function _beginNekoIdleCatAppearanceState(state) {
+function _beginNekoIdleCatAppearanceState(state, tier = _NEKO_IDLE_TIER_CAT1) {
     if (!state) return;
     _clearNekoIdleCatAppearanceStateTimer();
     _nekoIdleCatAppearanceState.state = state;
+    _nekoIdleCatAppearanceState.tier = tier;
     _nekoIdleCatAppearanceState.holding = true;
     _nekoIdleCatAppearanceState.until = Date.now() + _NEKO_IDLE_CAT_APPEARANCE_STATE_MAX_HOLD_MS;
+}
+
+// Exit paths (return, cat-form exit, tier change, container removal) end the
+// state directly: by then the owning visual action may already be inactive
+// and only the hold tail is left, which its cancel path no longer reaches.
+function _clearNekoIdleCatAppearanceStateUnlessTier(tier = _NEKO_IDLE_TIER_NONE) {
+    const record = _nekoIdleCatAppearanceState;
+    if (!record.state || record.tier === tier) return;
+    _clearNekoIdleCatAppearanceStateTimer();
+    record.state = '';
+    record.tier = '';
+    record.holding = false;
+    record.until = 0;
 }
 
 // Ends the state now, or after the hold tail. When the tail expires, any
@@ -934,7 +948,10 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
     };
     let resultReported = false;
     const playgroundRun = _isNekoIdleCat1PlaygroundDropActive(button);
-    let acceptedReported = !playgroundRun;
+    // Playground runs, and profiles whose start has Cat Mind side effects
+    // (the harassment hiss), report started from real playback, not acceptance.
+    const startOnPlayback = playgroundRun || profile.startedOnPlayback === true;
+    let acceptedReported = !startOnPlayback;
     let playbackStarted = false;
     let startedReported = false;
     let pendingTerminal = null;
@@ -951,7 +968,7 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
             runId: run.runId,
             requestId: run.requestId,
             startedAt: run.startedAt,
-            durationMs: playgroundRun && !playbackStarted ? 0 : undefined,
+            durationMs: startOnPlayback && !playbackStarted ? 0 : undefined,
             reason: detail.reason || result,
             detail: { actionKey }
         });
@@ -970,7 +987,7 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
         }
     };
     const accepted = _playNekoIdleCat1VisualAction(button, actionKey, {
-        onPlaybackStarted: playgroundRun ? () => {
+        onPlaybackStarted: startOnPlayback ? () => {
             if (playbackStarted) return;
             playbackStarted = true;
             run.startedAt = Date.now();
@@ -980,7 +997,7 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
     });
     if (!accepted) return false;
     _notifyNekoCatMindRunnerAccepted(options, run);
-    if (playgroundRun) {
+    if (startOnPlayback) {
         acceptedReported = true;
         if (pendingTerminal) reportTerminal(pendingTerminal.result, pendingTerminal.detail);
         else reportPlaybackStarted();

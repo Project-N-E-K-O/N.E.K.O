@@ -510,6 +510,9 @@ const _NEKO_IDLE_CAT1_VISUAL_ACTION_PROFILES = Object.freeze({
     hiss: Object.freeze({
         key: 'hiss', slot: 'action.cat1.hiss', capability: 'cat1_hiss',
         requestName: 'requestCat1Hiss', layout: 'normal', appearanceState: 'angry',
+        // Its Cat Mind start consumes harassment and arms a cooldown, so it is
+        // reported only once the art has loaded and playback really began.
+        startedOnPlayback: true,
         // Same level as the local-chat hiss easter egg (core.js chat hiss volume).
         sound: Object.freeze({ slot: 'cat1.hiss', volume: 0.12, startDelayMs: 0 }),
         startedReason: 'cat1-hiss-action', cancelledReason: 'cat1-hiss-action-cancelled',
@@ -916,7 +919,7 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
         ? options.onTerminal
         : null;
     const token = state.token;
-    if (profile.appearanceState) _beginNekoIdleCatAppearanceState(profile.appearanceState);
+    if (profile.appearanceState) _beginNekoIdleCatAppearanceState(profile.appearanceState, sourceTier);
 
     _setNekoIdleCat1VisualActionClass(button, profile);
     const ownsPlayback = () => {
@@ -954,7 +957,8 @@ function _playNekoIdleCat1VisualAction(button, actionKey, options = {}) {
             currentState.entryTimer = 0;
         }
         const startedAt = Date.now();
-        if (playground && typeof options.onPlaybackStarted === 'function') {
+        if ((playground || profile.startedOnPlayback === true) &&
+            typeof options.onPlaybackStarted === 'function') {
             options.onPlaybackStarted();
             if (!canContinuePlayback()) return;
         }
