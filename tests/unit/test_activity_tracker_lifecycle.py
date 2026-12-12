@@ -94,3 +94,51 @@ async def test_shutdown_cancels_enrichment_and_rejects_late_work(monkeypatch):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_removed_character_cannot_keep_an_idle_loop_alive(monkeypatch):
+    from app.main_server import character_runtime, voice_identity_runtime
+
+    manager = _manager()
+    idle = manager._idle_session_reset_task = asyncio.create_task(asyncio.sleep(600))
+    role = SimpleNamespace(
+        websocket_lock=asyncio.Lock(), session_manager=manager,
+        sync_message_queue=asyncio.Queue(), sync_task=None,
+    )
+    monkeypatch.setitem(character_runtime.role_state, "Neko", role)
+    unregister = AsyncMock()
+    monkeypatch.setattr(voice_identity_runtime, "unregister_voice_identity_manager", unregister)
+    try:
+        await character_runtime._unregister_and_cleanup_character_slot("Neko")
+        manager._ensure_idle_session_reset_loop()
+        await asyncio.sleep(0)
+        unregister.assert_awaited_once_with(manager)
+        assert "Neko" not in character_runtime.role_state
+        assert idle.done()
+        assert manager._idle_session_reset_task is None
+    finally:
+        idle.cancel()
+        await asyncio.gather(idle, return_exceptions=True)
+        manager.shutdown()
+
+
+async def test_replacement_slot_survives_old_voice_unregistration(monkeypatch):
+    from app.main_server import character_runtime, voice_identity_runtime
+
+    manager = _manager()
+    role = SimpleNamespace(
+        websocket_lock=asyncio.Lock(), session_manager=manager,
+        sync_message_queue=asyncio.Queue(), sync_task=None,
+    )
+    replacement = SimpleNamespace(session_manager=_manager(), sync_message_queue=asyncio.Queue())
+    monkeypatch.setitem(character_runtime.role_state, "Neko", role)
+
+    async def replace(old):
+        assert old is manager
+        character_runtime.role_state["Neko"] = replacement
+
+    monkeypatch.setattr(voice_identity_runtime, "unregister_voice_identity_manager", replace)
+    await character_runtime._unregister_and_cleanup_character_slot("Neko")
+    assert character_runtime.role_state.get("Neko") is replacement
+    assert manager._activity_tracker._closed
+    assert not replacement.session_manager._activity_tracker._closed

@@ -908,6 +908,7 @@ class LifecycleMixin:
         ``is_active==False`` early-exit branch), extending the old manager's
         lifetime indefinitely; N copies accumulate after repeated reloads.
         """
+        self._manager_shutdown = True
         task = self._idle_session_reset_task
         if task is not None and not task.done():
             task.cancel()
@@ -923,6 +924,8 @@ class LifecycleMixin:
 
     def _ensure_idle_session_reset_loop(self) -> None:
         """Lazily start the idle reset background task. Idempotent, safe to call repeatedly."""
+        if getattr(self, "_manager_shutdown", False):
+            return
         if self._idle_session_reset_task is not None and not self._idle_session_reset_task.done():
             return
         try:
@@ -944,7 +947,7 @@ class LifecycleMixin:
         proactive reply's image setup) or finishing a cancelled reply's tool
         handler. Ending the session there would cut that reply.
         """
-        while True:
+        while not getattr(self, "_manager_shutdown", False):
             try:
                 await asyncio.sleep(IDLE_SESSION_RESET_CHECK_INTERVAL_SECONDS)
                 if not self.is_active or self.session is None:
