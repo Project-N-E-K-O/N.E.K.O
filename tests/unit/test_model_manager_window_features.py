@@ -523,6 +523,7 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
     load = load.split("// A Steam card can preview a different file from its catalog row.", 1)[0]
     assert "const loadGeneration = ++live2dModelLoadGeneration;" in load
     assert "loadGeneration === live2dModelLoadGeneration" in load
+    assert load.count("if (!isCurrentSelection()) return false;") >= 6
 
     play = source.split("playExpressionBtn.addEventListener('click', async () => {", 1)[1]
     play = play.split("let savingInProgress = false;", 1)[0]
@@ -537,7 +538,24 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
         assert "const loadGeneration = live2dModelLoadGeneration;" in block
         assert "const filesUrl = live2DLoadedModelFilesUrl();" in block
         assert "if (loadGeneration !== live2dModelLoadGeneration) return;" in block
+        assert "if (loadGeneration === live2dModelLoadGeneration)" in block
         assert "if (loadGeneration === live2dModelLoadGeneration) setControlsDisabled(false);" in block
+
+    mapping = source.split("async function loadEmotionMappingForModel(modelName) {", 1)[1]
+    mapping = mapping.split("// 智能检测并修正 VRM 模型朝向", 1)[0]
+    assert "const loadGeneration = live2dModelLoadGeneration;" in mapping
+    assert mapping.count("if (loadGeneration !== live2dModelLoadGeneration) return;") == 2
+
+    add = source.split("persistentSelect.addEventListener('change', async () => {", 1)[1]
+    add = add.split("// 删除常驻表情", 1)[0]
+    assert "const loadGeneration = live2dModelLoadGeneration;" in add
+    assert "if (loadGeneration !== live2dModelLoadGeneration) return;" in add
+    assert "if (loadGeneration === live2dModelLoadGeneration) persistentSelect.disabled = false;" in add
+
+    remove = source.split("window.removePersistentExpression = async function (file) {", 1)[1]
+    remove = remove.split("// 保存按钮已移除", 1)[0]
+    assert "const loadGeneration = live2dModelLoadGeneration;" in remove
+    assert "if (loadGeneration !== live2dModelLoadGeneration) return;" in remove
 
     persistent = source.split("async function loadPersistentExpressions() {", 1)[1]
     persistent = persistent.split("// 添加常驻表情", 1)[0]
