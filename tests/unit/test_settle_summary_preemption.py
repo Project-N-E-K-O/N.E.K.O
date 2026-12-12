@@ -1496,7 +1496,8 @@ async def test_hot_dialog_repairs_the_accepted_boundary_once(tmp_path, runtime, 
 
 
 @pytest.mark.asyncio
-async def test_hot_summary_retry_does_not_capture_a_replacement_tail(tmp_path, runtime, monkeypatch):
+@pytest.mark.parametrize("loss", ["replacement", "hard-cap"])
+async def test_hot_summary_retry_does_not_capture_a_replacement_tail(tmp_path, runtime, monkeypatch, loss):
     from app.memory_server import routes, review
     from utils import recent_file
 
@@ -1506,6 +1507,7 @@ async def test_hot_summary_retry_does_not_capture_a_replacement_tail(tmp_path, r
     monkeypatch.setattr(routes, "_pending_hot_summaries", {})
     monkeypatch.setattr(routes, "_published_locale_identities", {})
     monkeypatch.setattr(review, "_on_compress_done", AsyncMock())
+    monkeypatch.setattr(review, "maybe_spawn_review", AsyncMock())
     read = AsyncMock(return_value="ready")
     monkeypatch.setattr(routes, "_new_dialog", read)
     request = routes.HistoryRequest(input_history="[]", summary_in_background=True, boundary_id="lost")
@@ -1516,17 +1518,44 @@ async def test_hot_summary_retry_does_not_capture_a_replacement_tail(tmp_path, r
         )
         assert reply["pending_steps"] == ["recent"]
     path = manager.log_file_path["Neko"]
-    with recent_file.recent_file_access(path) as locked:
-        recent_file.write_recent_payload_unlocked(locked, messages_to_dict([HumanMessage("replaced")]))
-    blocked = await routes.new_dialog("Neko", wait_summary=True, until="lost")
-    assert blocked.status_code == 503
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    if loss == "hard-cap":
+        # A later cache persists the accepted marker before a failed summary
+        # trims the old prefix. A temporary read error must not retire it.
+        await manager.update_history([HumanMessage(f"later {i}") for i in range(5)], "Neko", compress=False)
+        assert _read_recent(manager)[4].metadata[key] == "lost"
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "read_recent_text_unlocked", MagicMock(side_effect=OSError("busy")))
+            blocked = await routes.new_dialog("Neko", wait_summary=True, until="lost")
+            assert blocked.status_code == 503
+        monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+        monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+        await manager.enforce_hard_cap("Neko")
+        assert [m.content for m in _read_recent(manager)] == [f"later {i}" for i in range(1, 5)]
+    else:
+        with recent_file.recent_file_access(path) as locked:
+            recent_file.write_recent_payload_unlocked(locked, messages_to_dict([HumanMessage("replaced")]))
+    saved = _read_recent(manager)
+    readers = await asyncio.gather(*(routes.new_dialog("Neko", wait_summary=True, until="lost") for _ in range(2)))
+    for response in [*readers, await routes.new_dialog("Neko", wait_summary=True, until="lost")]:
+        assert response.status_code == 410
+        assert json.loads(response.body) == {"error_code": "summary_boundary_lost", "boundary_id": "lost"}
     read.assert_not_awaited()
     review._on_compress_done.assert_not_awaited()
-    [saved] = _read_recent(manager)
-    assert saved.content == "replaced" and recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY not in saved.metadata
+    assert _read_recent(manager) == saved and all(key not in m.metadata for m in saved)
+    with recent_file.recent_file_access(path) as locked:
+        assert recent_file.get_recent_pending_unlocked(locked).disk_boundary_id is None
     assert await routes.new_dialog("Neko", preempt_summary=True, wait_summary=True, until="lost") == "ready"
     assert "Neko" in routes._pending_hot_summaries
-    routes._replace_locale_identity("Neko")
+    if loss == "hard-cap":
+        fresh = routes.HistoryRequest(input_history="[]", summary_in_background=True, boundary_id="fresh")
+        assert await routes._record_settlement(
+            fresh, "Neko", "uid", [], endpoint="settle", locale_admission_order=None,
+        ) == {"status": "settled"}
+        assert _read_recent(manager)[-1].metadata[key] == "fresh"
+        assert await routes.new_dialog("Neko", wait_summary=True, until="fresh") == "ready"
+    else:
+        routes._replace_locale_identity("Neko")
     assert "Neko" not in routes._pending_hot_summaries
 
 

@@ -102,6 +102,7 @@ from memory.recent import (
     RecentHistoryCapacityError,
     RecentHistoryPendingError,
     RecentHistoryWriteFencedError,
+    RecentSummaryBoundaryLostError,
     RecentSummaryPendingError,
     TheaterEpisodeRetracted,
     _positive_metadata_int,
@@ -532,6 +533,7 @@ class _PendingHotSummary(NamedTuple):
     language: str
     detailed: bool
     identity: tuple[object | None, int | None]
+    lost: bool = False
 
 
 # One active renewal per character. Recent history owns the accepted text.
@@ -2551,19 +2553,21 @@ def _capture_dialog_locale_admission(name: str) -> _DialogLocaleAdmission:
     )
 
 
-async def _resume_hot_summary(name: str, boundary_id: str) -> bool:
+async def _resume_hot_summary(name: str, boundary_id: str) -> Literal["ready", "pending", "lost"]:
     """Finish an accepted settlement without replaying its messages, index or signals."""
     pending = _pending_hot_summaries.get(name)
     if pending is None or pending.boundary_id != boundary_id:
-        return True
+        return "ready"
     async with runtime._get_settle_lock(name):
         current = _pending_hot_summaries.get(name)
         if pending.identity != _locale_identity(name):
             if current is pending:
                 _pending_hot_summaries.pop(name, None)
-            return False
+            return "pending"
+        if current and current.boundary_id == boundary_id and current.lost:
+            return "lost"
         if current is not pending:
-            return current is None  # A concurrent reader already registered it.
+            return "ready" if current is None else "pending"  # A concurrent reader may have registered it.
         try:
             with language_context(pending.language):
                 await runtime.recent_history_manager.update_history(
@@ -2571,13 +2575,20 @@ async def _resume_hot_summary(name: str, boundary_id: str) -> bool:
                     resume_boundary_id=boundary_id,
                     on_compress_done=partial(review._on_compress_done, deferred=True),
                 )
+        except RecentSummaryBoundaryLostError:
+            if _pending_hot_summaries.get(name) is not pending:
+                return "pending"
+            # A lost HTTP response or a concurrent reader must see the same
+            # outcome until the next settlement replaces this character's ID.
+            _pending_hot_summaries[name] = pending._replace(lost=True)
+            return "lost"
         except (OSError, MaintenanceModeError) as exc:
             logger.info("[MemoryServer] %s 热切换摘要仍待补写: %s", name, type(exc).__name__)
-            return False
+            return "pending"
         if _pending_hot_summaries.get(name) is not pending:
-            return False
+            return "pending"
         _pending_hot_summaries.pop(name, None)
-        return True
+        return "ready"
 
 
 @app.get("/new_dialog/{lanlan_name}")
@@ -2612,8 +2623,12 @@ async def new_dialog(
                     read_options["locale_admission"] = _capture_dialog_locale_admission(lanlan_name)
                 # A drained connector can still have an accepted, unpersisted
                 # settlement here. Release the settle lock before joining its task.
-                if until and not await _resume_hot_summary(lanlan_name, until):
-                    return JSONResponse({"status": "pending", "pending_steps": ["summary"]}, status_code=503)
+                if until:
+                    outcome = await _resume_hot_summary(lanlan_name, until)
+                    if outcome == "lost":
+                        return JSONResponse({"error_code": "summary_boundary_lost", "boundary_id": until}, status_code=410)
+                    if outcome == "pending":
+                        return JSONResponse({"status": "pending", "pending_steps": ["summary"]}, status_code=503)
                 await review.wait_for_background_summary(lanlan_name)
             return await _new_dialog(
                 lanlan_name,

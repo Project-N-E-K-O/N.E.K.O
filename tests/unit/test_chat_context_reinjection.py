@@ -9,6 +9,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from main_logic.core._shared import OpeningPromptParts
@@ -116,6 +117,57 @@ async def test_hot_swap_waits_for_renewal_before_requesting_the_boundary(monkeyp
         assert pending._conversation_history[0].content.count("later") == 1
     finally:
         await _drain_task(mgr.message_handler_task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["lost", "busy", "wrong-id", "other-error", "non-json", "new-preparation"])
+async def test_only_a_lost_current_boundary_restarts_the_next_renewal(monkeypatch, reply):
+    from main_logic.core.turn import SESSION_TURN_THRESHOLD
+
+    mgr, pending = _manager(monkeypatch)
+    del mgr._new_dialog_request_kwargs
+    mgr._session_turn_count = SESSION_TURN_THRESHOLD
+    mgr._memory_summary_boundary_id = "old"
+    mgr.message_cache_for_new_session.append({"role": mgr.lanlan_name, "text": "later"})
+    live = mgr.session
+    renewals = []
+
+    def put(item):
+        if item["data"] == "memory flush":
+            item["_memory_flush_done"].set_result(True)
+        else:
+            renewals.append(item)
+
+    mgr.sync_message_queue = SimpleNamespace(put=put)
+
+    async def respond(*args, **kwargs):
+        if reply == "new-preparation":
+            mgr._memory_summary_boundary_id = "new"
+        if reply == "non-json":
+            return httpx.Response(410, text="Gone")
+        return httpx.Response(503 if reply == "busy" else 410, json={
+            "error_code": "other" if reply == "other-error" else "summary_boundary_lost",
+            "boundary_id": "other" if reply == "wrong-id" else "old",
+        })
+
+    get = AsyncMock(side_effect=respond)
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(get=get))
+    mgr.background_preparation_task = asyncio.create_task(mgr._background_prepare_pending_session())
+    await asyncio.wait_for(mgr.background_preparation_task, 3)
+    get.assert_awaited_once()
+    assert get.await_args.kwargs["params"] == {"wait_summary": "true", "until": "old"}
+    assert mgr.session is live and not live.closed
+    assert pending.closed and mgr.pending_session is None
+    assert not renewals
+    if reply == "lost":
+        assert not mgr.is_preparing_new_session and mgr._memory_summary_boundary_id is None
+        await mgr._finalize_turn_after_emit()
+        fresh = mgr._memory_summary_boundary_id
+        assert fresh and fresh != "old"
+        assert renewals == [{"type": "system", "data": "renew session", "boundary_id": fresh}]
+    else:
+        assert mgr.is_preparing_new_session and mgr.message_cache_for_new_session[0]["text"] == "later"
+        assert mgr._memory_summary_boundary_id == ("new" if reply == "new-preparation" else "old")
 
 
 @pytest.mark.asyncio

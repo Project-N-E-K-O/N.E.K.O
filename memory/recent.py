@@ -1334,6 +1334,10 @@ class RecentHistoryPendingError(OSError):
     """The batch passed admission and is queued for the next recent-file write."""
 
 
+class RecentSummaryBoundaryLostError(OSError):
+    """A readable, persisted history no longer identifies the accepted prefix."""
+
+
 class RecentSummaryPendingError(OSError):
     """The append is durable but its deferred summary could not be registered."""
 
@@ -2041,7 +2045,7 @@ class CompressedRecentHistoryManager:
             await _await_recent_mutation_to_completion(_flush, start_gate=start_gate)
 
     def _append_and_persist_locked(
-        self, file_path, lanlan_name, new_messages, expected_generation=None, boundary_id=None,
+        self, file_path, lanlan_name, new_messages, expected_generation=None, boundary_id=None, resume_boundary_id=None,
     ) -> tuple[list, bool]:
         """Read → merge unpersisted batches → append → persist, as one critical section.
 
@@ -2109,6 +2113,10 @@ class CompressedRecentHistoryManager:
                 return (merged, False)
 
             remaining = pending.after_flush(merged)
+            if resume_boundary_id and remaining.disk_boundary_id == resume_boundary_id:
+                # The original row is gone. Retire its intent under the same
+                # lock so a later identical turn cannot inherit the lost ID.
+                remaining.disk_boundary_id = remaining.disk_boundary_anchor = None
             self._set_pending_batches(lanlan_name, remaining, file_path)
             self._cache_history_view(file_path, lanlan_name, merged)
             return (merged, not (boundary_id and remaining.disk_boundary_id))
@@ -2708,6 +2716,7 @@ class CompressedRecentHistoryManager:
                 list(new_messages),
                 admission_generation,
                 boundary_id,
+                resume_boundary_id,
             )
             logger.debug(
                 f"[RecentHistory] {lanlan_name} 添加了 {len(new_messages)} 条新消息，"
@@ -2730,7 +2739,7 @@ class CompressedRecentHistoryManager:
                     and is_summary_boundary_dialogue(message)
                 ]
                 if len(matches) != 1:
-                    raise RecentHistoryPendingError("Cannot confirm the pending summary boundary")
+                    raise RecentSummaryBoundaryLostError("Cannot identify the accepted summary prefix")
                 history = history[:matches[0] + 1]
 
             # Preserve theater capsules unchanged through compression; exclude from trigger count and retained-tail count,
@@ -2839,7 +2848,7 @@ class CompressedRecentHistoryManager:
                         await self.acommit_compression_experiences(
                             lanlan_name, snapshot, compressed_result, admission_generation,
                         )
-        except (recent_file.RecentFileDeletedError, RecentHistoryPendingError):
+        except (recent_file.RecentFileDeletedError, RecentHistoryPendingError, RecentSummaryBoundaryLostError):
             raise
         except Exception as e:
             # A late maintenance fence or failed handoff cannot undo the

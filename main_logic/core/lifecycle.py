@@ -1739,6 +1739,21 @@ class LifecycleMixin:
             request_kwargs["params"] = params
         return request_kwargs
 
+    @staticmethod
+    def _summary_boundary_lost(response: httpx.Response, boundary_id: str | None) -> bool:
+        """Only retire the exact preparation rejected by the memory server."""
+        if not boundary_id or response.status_code != 410:
+            return False
+        try:
+            payload = response.json()
+        except ValueError:
+            return False
+        return (
+            isinstance(payload, dict)
+            and payload.get("error_code") == "summary_boundary_lost"
+            and payload.get("boundary_id") == boundary_id
+        )
+
     async def _flush_memory_writes(self, client, lanlan_name, port) -> None:
         """Let this character's queued memory writes reach the memory server before /new_dialog.
 
@@ -2800,6 +2815,8 @@ class LifecycleMixin:
     async def _background_prepare_pending_session(self):
         """[Hot-swap related] Prewarm the pending session in the background"""
 
+        live_session = self.session
+        boundary_id = getattr(self, "_memory_summary_boundary_id", None)
         # Release previous pending sessions to prevent a third-instance leak.
         if self.pending_session:
             logger.info("🧹 BG Prep: 清理残留的 pending session 后再创建新的")
@@ -2807,7 +2824,7 @@ class LifecycleMixin:
 
         # 2. Create PENDING session components (as before, store in self.pending_connector, self.pending_session)
         try:
-            if getattr(self, "_memory_summary_boundary_id", None):
+            if boundary_id:
                 # A refused renewal has no summary to join yet. Keep the live
                 # session and its cache for the next turn's preparation attempt.
                 if not await self._wait_queued_memory_writes(self.lanlan_name):
@@ -2987,6 +3004,7 @@ class LifecycleMixin:
             # (``initial_cache_snapshot_len:`` below), so rendering the live
             # cache here primes those entries twice.
             initial_cache_snapshot = list(self.message_cache_for_new_session)
+            candidate = self.pending_session
             from utils.internal_http_client import get_internal_http_client
             _hs_client = get_internal_http_client()
             try:
@@ -2998,6 +3016,20 @@ class LifecycleMixin:
                 raise ConnectionError(f"❌ 记忆服务未启动！请先启动记忆服务 (端口 {self.memory_server_port})")
             except httpx.TimeoutException:
                 raise ConnectionError(f"❌ 记忆服务响应超时！请检查记忆服务是否正常运行 (端口 {self.memory_server_port})")
+            if not resp.is_success and self._summary_boundary_lost(resp, boundary_id):
+                if self.pending_session is not candidate:
+                    return
+                await self._cleanup_pending_session_resources()
+                if (
+                    self.session is live_session
+                    and self._memory_summary_boundary_id == boundary_id
+                    and self.pending_session is None
+                    and self.background_preparation_task in (None, asyncio.current_task())
+                ):
+                    # Keep serving the live session. The next turn can
+                    # settle a fresh prefix instead of retrying this ID.
+                    await self._reset_preparation_state(clear_main_cache=True)
+                return
             if not resp.is_success:
                 raise ConnectionError(f"❌ 记忆服务热切换时返回非2xx状态 {resp.status_code}: {resp.text[:200]}")
             # Freeze exactly what is primed: a reply still streaming appends
