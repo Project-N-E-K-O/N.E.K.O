@@ -552,6 +552,48 @@ async def test_connector_drain_does_not_repeat_a_cache_append_after_index_failur
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read_recent_text_unlocked", "write_recent_payload_unlocked"])
+@pytest.mark.parametrize("extra", [[], ["time_index"], ["post_turn"], ["time_index", "post_turn"]])
+async def test_cache_reports_buffered_text_and_continues_other_steps(
+    tmp_path, runtime, monkeypatch, failure, extra,
+):
+    from app import memory_server
+    from app.memory_server import routes
+    from utils import recent_file
+
+    name = "Neko"
+    manager = _make_manager(tmp_path)
+    path = tmp_path / "recent.json"
+    original = path.read_bytes()
+    request = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "first"}]))
+    repair = AsyncMock()
+    monkeypatch.setattr(routes, "_queue_cache_repair", repair)
+    monkeypatch.setattr("memory.directive_extraction.snapshot_directive_context", lambda *_: [])
+    async with AsyncExitStack() as stack:
+        for guard in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(guard)
+        store = runtime.time_manager.astore_conversation
+        signals = memory_server.post_turn._spawn_outbox_post_turn_signals
+        if "time_index" in extra:
+            store.side_effect = OSError("busy")
+        if "post_turn" in extra:
+            signals.side_effect = OSError("busy")
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, failure, MagicMock(side_effect=OSError("busy")))
+            reply = await memory_server.cache_conversation(request, name)
+
+        assert reply == {"status": "pending", "count": 1, "pending_steps": ["recent", *extra]}
+        assert path.read_bytes() == original
+        assert [m.content for m in recent_file.get_recent_pending(path)] == ["first"]
+        store.assert_awaited_once()
+        signals.assert_awaited_once()
+        assert repair.await_count == len(extra)
+        await manager.update_history([HumanMessage("later")], name, compress=False)
+        assert [m.content for m in _read_recent(manager)[5:]] == ["first", "later"]
+        assert not recent_file.get_recent_pending(path)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("committed", [False, True])
 async def test_cache_repair_replays_only_missing_rows_after_restart(
     tmp_path, runtime, monkeypatch, cache_outbox, committed,

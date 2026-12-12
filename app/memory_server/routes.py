@@ -1280,11 +1280,16 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
                             updated_theater_history,
                         )
                 else:
-                    await runtime.recent_history_manager.update_history(
-                        input_history,
-                        lanlan_name,
-                        compress=False,
-                    )
+                    try:
+                        # Request the same persistence notification as a background
+                        # settlement. The lightweight cache never starts a summary.
+                        await runtime.recent_history_manager.update_history(
+                            input_history, lanlan_name, compress=False, defer_summary=True,
+                        )
+                    except RecentHistoryPendingError:
+                        # Already admitted. Keep indexing and registering signals
+                        # for this UID while recent.json awaits its next write.
+                        pending_steps.append("recent")
                 if retracted_request:
                     pass
                 elif theater_episode_batch:
