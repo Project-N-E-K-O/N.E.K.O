@@ -1521,7 +1521,7 @@ async def test_free_plugin_token_exhaustion_falls_back_to_paid_manual_without_me
 
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_200_and_records_tokens(
-    http_client, setup_gateway, monkeypatch, tmp_path, streaming,
+    setup_gateway, monkeypatch, tmp_path, streaming,
 ):
     """Completed upstream responses must never become 504 when post-attempt quota accounting outlives the model deadline."""
     import utils.config_manager as config_manager
@@ -1537,16 +1537,19 @@ async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_20
     monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 1_000_000)
     monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
 
+    # Quota admission performs real file I/O. Only post-response accounting
+    # should cross the model deadline, even on a busy runner.
+    model_timeout = 1.0
     real_arecord = cm.arecord_free_daily_tokens
 
     async def slow_arecord(*args, **kwargs):
-        # Deliberately exceed the slot's 0.12s model timeout after upstream already succeeded.
-        await asyncio.sleep(0.18)
+        # Let the stream send its headers while metering is pending.
+        await asyncio.sleep(model_timeout + 0.05)
         return await real_arecord(*args, **kwargs)
 
     monkeypatch.setattr(cm, "arecord_free_daily_tokens", slow_arecord)
     bind_host_slot(setup_gateway)
-    setup_gateway.config.slots[HOST_SLOT_ID].timeout_seconds = 0.12
+    setup_gateway.config.slots[HOST_SLOT_ID].timeout_seconds = model_timeout
 
     sse_payload = (
         'data: {"id":"chatcmpl-dl","object":"chat.completion.chunk","created":1,"model":"free-agent-model",'
@@ -1559,8 +1562,7 @@ async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_20
         "data: [DONE]\n\n"
     ).encode("utf-8")
 
-    async def near_deadline_upstream(_request):
-        await asyncio.sleep(0.04)
+    async def successful_upstream(_request):
         if streaming:
             return httpx.Response(200, content=sse_payload, headers={"content-type": "text/event-stream"})
         return httpx.Response(
@@ -1576,10 +1578,21 @@ async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_20
             },
         )
 
-    setup_gateway.upstream.handler = near_deadline_upstream
-    resp = await http_client.post(
-        PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body(stream=streaming),
-    )
+    async def yielding_app(scope, receive, send):
+        # ASGITransport sends in memory without suspending. Give an expired
+        # asyncio.timeout_at a chance to cancel the actual response write.
+        async def yielding_send(message):
+            await asyncio.sleep(0)
+            await send(message)
+
+        await setup_gateway.app(scope, receive, yielding_send)
+
+    setup_gateway.upstream.handler = successful_upstream
+    transport = httpx.ASGITransport(app=yielding_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway.test") as client:
+        resp = await client.post(
+            PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body(stream=streaming),
+        )
     assert resp.status_code == 200, resp.text
     if streaming:
         assert "data: [DONE]" in resp.text
