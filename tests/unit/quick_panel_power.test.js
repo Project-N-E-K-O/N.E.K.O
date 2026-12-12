@@ -149,10 +149,10 @@ function load({ agent: init = {}, stored } = {}) {
         }
     };
     const flashes = [];
-    // 样式库只换成最小的替身：星画成什么样、按了什么时候算数，是 NekoUI.createSpark 自己的事
+    // 样式库只换成最小的替身：星画成什么样、按了什么时候算数，是 NekoUI.createStarSwitch 自己的事
     window.NekoUI = {
-        createSpark(options) {
-            const node = element('button', 'nk-spark');
+        createStarSwitch(options) {
+            const node = element('button', 'nk-starswitch');
             let state = '';
             let busy = false;
             node.addEventListener('click', () => { if (state !== 'unread' && !busy) options.onPress(state, node); });
@@ -189,7 +189,7 @@ function load({ agent: init = {}, stored } = {}) {
     popup.id = `${PREFIX}-popup-settings`;
     const opened = [];
     const row = popup.appendChild(window.NekoAvatarMenu.buildPowerRow({ prefix: PREFIX, popup, open: () => opened.push('console') }));
-    const spark = popup._nkPowerView.spark;
+    const spark = popup._nkPowerView.toggle;
     const panel = (type) => window.dispatchEvent(new CustomEvent(`neko-avatar-popup-${type}`, { detail: { buttonId: 'settings', popupId: popup.id } }));
     return {
         agent, window, document, popup, row, spark, master, opened, toasts, events, storage, flashes,

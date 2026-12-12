@@ -213,10 +213,10 @@
             body.appendChild(UI().createSwitch({ checked: false, ariaLabel: '关着的开关' }).element);
             body.appendChild(UI().createSwitch({ checked: true, disabled: true, ariaLabel: '不能点的开关' }).element);
         });
-        row('星形总开关（只给喵能力）', 'createSpark', (body) => {
+        row('星形总开关（只给喵能力）', 'createStarSwitch', (body) => {
             ['on', 'off', 'warn', 'unread'].forEach((state) => {
                 // 真页面里按下去以后开不开、关不关由用的地方定；这里直接拨过去
-                const spark = UI().createSpark({
+                const spark = UI().createStarSwitch({
                     state, ariaLabel: '演示用的星形总开关',
                     onPress: (now) => {
                         spark.setState(now === 'off' ? 'on' : 'off');

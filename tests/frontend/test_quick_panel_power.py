@@ -145,8 +145,8 @@ ROW = """() => {
     const status = document.querySelector('.nk-quick__power-status');
     return {
         text: status.textContent, title: status.title, row: box('.nk-quick__power'),
-        words: box('.nk-quick__power-status'), arrow: box('.nk-quick__power-chev'), rail: box('.nk-spark__rail'),
-        star: box('.nk-spark__star'), paw: box('.nk-switch-shim'), name: document.querySelector('.nk-quick__power-go').getAttribute('aria-label') || '',
+        words: box('.nk-quick__power-status'), arrow: box('.nk-quick__power-chev'), rail: box('.nk-starswitch__rail'),
+        star: box('.nk-starswitch__star'), paw: box('.nk-switch-shim'), name: document.querySelector('.nk-quick__power-go').getAttribute('aria-label') || '',
     };
 }"""
 
@@ -229,7 +229,7 @@ def test_every_word_fits_its_row(page: Page, language: str) -> None:
 CARD = """() => {
     const box = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }; };
     const card = document.querySelector('.nk-powerask');
-    return { card: box(card), panel: box(card.parentElement), star: box(document.querySelector('.nk-spark')),
+    return { card: box(card), panel: box(card.parentElement), star: box(document.querySelector('.nk-starswitch')),
         up: card.classList.contains('nk-powerask--up'), tip: card.getBoundingClientRect().left + parseFloat(getComputedStyle(card).getPropertyValue('--tip')) + 6,
         action: card.getAttribute('data-neko-avatar-popup-action'), overflow: card.scrollWidth - card.clientWidth };
 }"""
@@ -248,7 +248,7 @@ def test_the_card_stands_within_the_panel_and_points_at_the_star(page: Page, siz
     # The popup code keeps the whole panel inside the window, which leaves room under its first row: to have none,
     # the panel is pushed down after it was placed (as she is when she is dragged with the panel open).
     page.evaluate("(by) => { document.querySelector('.nk-orbs-host').style.top = `${120 + by}px`; }", lowered)
-    page.locator(".nk-spark").click()
+    page.locator(".nk-starswitch").click()
     page.wait_for_selector(".nk-powerask")
     page.wait_for_timeout(100)  # It rises into its place.
     at = page.evaluate(CARD)
@@ -264,7 +264,7 @@ def test_the_card_stands_within_the_panel_and_points_at_the_star(page: Page, siz
     assert agent.commands == []
 
     page.locator(".nk-powerask__go").click()
-    page.wait_for_function("document.querySelector('.nk-spark').getAttribute('aria-checked') === 'false'")
+    page.wait_for_function("document.querySelector('.nk-starswitch').getAttribute('aria-checked') === 'false'")
     assert agent.commands == [{"command": "set_agent_enabled", "enabled": False}]
     assert page.locator(".nk-powerask").count() == 0
 

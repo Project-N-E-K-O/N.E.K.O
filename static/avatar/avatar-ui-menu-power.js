@@ -9,7 +9,7 @@
  * 只在面板开着、这一行也露着的时候问，每 POLL_MS 一次（和控制台那颗星一样的间隔）；没问到就不写字，不拿旧的数充数。
  *
  * 开关：关着时一按就开。开着时，有事在办（在忙、等回话）先出确认卡，从卡里才关得掉；没有就直接关。
- * 样式在 static/css/neko-avatar-menu.css 的「喵能力那一行」，星本身是样式库的 NekoUI.createSpark。
+ * 样式在 static/css/neko-avatar-menu.css 的「喵能力那一行」，星本身是样式库的 NekoUI.createStarSwitch。
  */
 (function () {
     'use strict';
@@ -100,7 +100,7 @@
         if (counts.waiting > 0) return 'waiting';
         return counts.busy > 0 ? 'busy' : 'idle';
     }
-    const SPARK = { unread: 'unread', off: 'off', notReady: 'warn' };
+    const TOGGLE_STATE = { unread: 'unread', off: 'off', notReady: 'warn' };
     const TONE = { waiting: 'waiting', notReady: 'warn' };
 
     // 写在行里的那一句（地方小，用短的）；关着、不知道的时候不写，星自己已经说明了
@@ -156,15 +156,15 @@
         onActivate(go, open);
         row.appendChild(go);
 
-        const view = { row, popup, go, status, text, kind: '', spark: null, checking: false };
-        view.spark = window.NekoUI.createSpark({
+        const view = { row, popup, go, status, text, kind: '', toggle: null, checking: false };
+        view.toggle = window.NekoUI.createStarSwitch({
             id: `${prefix}-power-switch`,
             ariaLabelKey: `${K}switch`, ariaLabel: '喵能力总开关',
             onPress: () => { void press(view); }
         });
-        view.spark.element.setAttribute('data-neko-avatar-popup-action', 'settings-toggle');
-        view.spark.element.addEventListener('click', (event) => event.stopPropagation());
-        row.appendChild(view.spark.element);
+        view.toggle.element.setAttribute('data-neko-avatar-popup-action', 'settings-toggle');
+        view.toggle.element.addEventListener('click', (event) => event.stopPropagation());
+        row.appendChild(view.toggle.element);
         popup._nkPowerView = view;
         return row;
     }
@@ -206,12 +206,12 @@
         if (!view) return;
         const power = readPower();
         const kind = kindOf(power);
-        const spark = view.spark;
-        spark.setState(SPARK[kind] || 'on');
-        spark.setBusy(power.busy || view.checking);
-        spark.setHint(hintOf(kind));
-        if (power.enabled && (working(counts) || !counts)) spark.element.setAttribute('aria-haspopup', 'dialog');
-        else spark.element.removeAttribute('aria-haspopup');
+        const toggle = view.toggle;
+        toggle.setState(TOGGLE_STATE[kind] || 'on');
+        toggle.setBusy(power.busy || view.checking);
+        toggle.setHint(hintOf(kind));
+        if (power.enabled && (working(counts) || !counts)) toggle.element.setAttribute('aria-haspopup', 'dialog');
+        else toggle.element.removeAttribute('aria-haspopup');
 
         const next = words(kind);
         const key = `${kind}|${next}`;
@@ -333,7 +333,7 @@
 
     async function flip(view, enabled) {
         const going = window.nekoAgentPower.set(enabled);   // 星当场就走过去，答复回来再按后端说的画
-        if (enabled && active === view && view.spark.state === 'on') view.spark.flash();
+        if (enabled && active === view && view.toggle.state === 'on') view.toggle.flash();
         const outcome = await going;
         if (outcome.ok || outcome.stale) return;
         const said = tr(`${K}failed`, '没有换成：喵能力服务没有回应，等一会儿再试');
@@ -407,7 +407,7 @@
         });
         card.addEventListener('click', (event) => event.stopPropagation());
         asking = { card, view, now };
-        view.spark.element.setAttribute('aria-expanded', 'true');
+        view.toggle.element.setAttribute('aria-expanded', 'true');
         try { card.focus({ preventScroll: true }); } catch (_) {}
     }
 
@@ -418,7 +418,7 @@
         const { popup } = view;
         const shell = popup.getBoundingClientRect();
         const scale = popup.offsetWidth ? shell.width / popup.offsetWidth : 1;
-        const star = view.spark.element.getBoundingClientRect();
+        const star = view.toggle.element.getBoundingClientRect();
         // 换算成面板自己的坐标：从内边框的左上角量起
         const toX = (x) => (x - shell.left) / scale - popup.clientLeft;
         const toY = (y) => (y - shell.top) / scale - popup.clientTop;
@@ -440,7 +440,7 @@
         if (!asking) return;
         const { card, view } = asking;
         asking = null;
-        const star = view.spark.element;
+        const star = view.toggle.element;
         star.removeAttribute('aria-expanded');
         const at = document.activeElement;
         if (back && (card.contains(at) || !at || at === document.body) && star.isConnected) {
@@ -451,7 +451,7 @@
     }
     document.addEventListener('pointerdown', (event) => {
         if (!asking) return;
-        if (asking.card.contains(event.target) || asking.view.spark.element.contains(event.target)) return;
+        if (asking.card.contains(event.target) || asking.view.toggle.element.contains(event.target)) return;
         closeAsk(false);
     }, true);
 

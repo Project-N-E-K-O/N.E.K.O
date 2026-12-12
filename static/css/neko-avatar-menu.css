@@ -582,7 +582,7 @@
   transition: background-color var(--nk-t-fast) ease;
 }
 .nk.nk-quick .nk-quick__power[hidden] { display: none; }
-.nk-quick__power .nk-spark { --nk-spark-w: 56px; }
+.nk-quick__power .nk-starswitch { --nk-starswitch-w: 56px; }
 .nk-quick__power-go {
   flex: 1 1 auto; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 10px; text-align: left; cursor: pointer;
   /* 左右各多出 8px 给焦点框留地方，再用负边距收回去：行首图标还是和下面三行的图标站在同一列上 */
