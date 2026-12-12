@@ -2138,6 +2138,23 @@ def test_launcher_carries_journals_when_the_migration_completes(monkeypatch, tmp
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("resumed", [False, True])
+def test_launcher_keeps_source_journals_after_accepting_existing_target(monkeypatch, tmp_path, resumed):
+    old_root, new_root = tmp_path / "old", tmp_path / "new"
+    checkpoint = {
+        "status": "completed", "source_root": str(old_root), "target_root": str(new_root),
+        "accepted_existing_target": True,
+    }
+    calls = _launcher_for_carrying(
+        monkeypatch, tmp_path, current_root=new_root,
+        migration_result={"attempted": resumed, "completed": resumed, "payload": checkpoint,
+                          "source_root": str(old_root), "target_root": str(new_root)},
+        checkpoint=checkpoint,
+    )
+    assert calls == []
+
+
+@pytest.mark.unit
 def test_launcher_tries_the_carry_again_on_launches_after_the_migration(monkeypatch, tmp_path):
     """The launch that committed the migration may have died before the carry, or the carry failed."""
     old_root, new_root = tmp_path / "old", tmp_path / "new"

@@ -987,6 +987,47 @@ def test_accept_paused_migration_keeps_target_and_transaction(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("inherited", ["source", "target"])
+def test_accepted_target_lost_before_isolated_restart_recovers_at_anchor(
+    tmp_path, monkeypatch, storage_launch_environment, inherited,
+):
+    from launcher_core import runtime as launcher
+
+    standard = tmp_path.resolve() / "standard"
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    launcher._resolve_storage_layout_for_launch()
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    anchor = Path(manager.anchor_root)
+    source = standard.parent / "source" / "N.E.K.O"
+    target = standard.parent / "target" / "N.E.K.O"
+    target.mkdir(parents=True)
+    checkpoint = create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="custom",
+    )
+    checkpoint.update(status="rollback_required", error_code="migration_source_missing")
+    save_storage_migration(manager, checkpoint)
+    with _build_client(manager, request_app_shutdown=lambda: None) as client:
+        result = client.post(
+            "/api/storage/location/migration/accept-target",
+            headers={"X-Neko-Storage-Action": "accept-target"},
+            json={"txid": checkpoint["txid"], "confirmed": True},
+        )
+        assert result.json()["result"] == "restart_initiated"
+    target.rename(target.with_name("removed"))
+    monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(source if inherited == "source" else target))
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(anchor))
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert restarted["layout"]["selected_root"] == str(anchor)
+    recovered = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert recovered.recovery_committed_root_unavailable
+    assert recovered.committed_selected_root == target
+    assert not target.exists()
+
+
+@pytest.mark.unit
 def test_storage_location_target_content_probe_uses_public_runtime_helper(tmp_path):
     config_manager = _DummyConfigManager(tmp_path)
     target_root = tmp_path / "target" / "N.E.K.O"
