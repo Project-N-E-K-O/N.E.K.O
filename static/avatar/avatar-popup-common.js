@@ -496,6 +496,7 @@
         if (popup._placementMaxWidth !== undefined) {
             popup.style.maxWidth = popup._placementMaxWidth;
             delete popup._placementMaxWidth;
+            delete popup.dataset.narrowed;
             preserveDirection = false;
         }
         if (!preserveDirection) resetPopupPosition(popup);
@@ -572,6 +573,7 @@
         };
         // 两边都放不下（手机宽度）：挑空地大的一边，面板收窄到那块空地里，不盖住圆钮。返回是否朝左。
         const fitIntoWiderSide = () => {
+            // 离窗口边留 8px 就够：这里每一像素都要给面板。侧面板不预留，窄窗口里它叠在面板的上方或下方
             const edge = topMargin;
             applyOpensLeft();
             const leftRect = getPopupPlacementRect(popup, placementApi);
@@ -586,6 +588,7 @@
 
             const insets = getBoxInsets(popup);
             popup._placementMaxWidth = popup.style.maxWidth;
+            popup.dataset.narrowed = 'true';   // 样式按它给里面的字腾地方
             popup.style.maxWidth = `${Math.max(0, toLocalCssPx(room, sidePanelScale)
                 - (insets.borderBox ? 0 : insets.width))}px`;
             // 宽度写死、收不窄的面板（语音面板）只能整个往里挪：宁可压住圆钮，也不能开到屏幕外面

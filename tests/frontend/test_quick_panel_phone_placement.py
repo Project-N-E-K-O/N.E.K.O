@@ -57,6 +57,7 @@ SNAPSHOT = """() => {
     };
     const popup = document.getElementById('live2d-popup-settings');
     // The last thing in a row is its switch, or the box that holds the volume slider.
+    const words = Array.from(popup.querySelectorAll('.nk-tile > span'));
     const parts = popup.querySelectorAll('.nk-quick__theme, .nk-quick__rows > * > :last-child, .nk-slider, .nk-tile');
     return {
         panel: box(popup),
@@ -64,6 +65,9 @@ SNAPSHOT = """() => {
         content: box(popup.querySelector('.nk-quick')),  // Clips whatever is wider than itself.
         rows: popup.querySelectorAll('.nk-quick__rows > *').length,
         parts: Array.from(parts, box),
+        // Lines each one-word tile label takes: two means its last letters were pushed down alone.
+        wrapped: words.filter((word) => !/[\\s-]/.test(word.textContent.trim()) && word.getClientRects().length
+            && word.getBoundingClientRect().height > parseFloat(getComputedStyle(word).lineHeight) * 1.5).map((word) => word.textContent),
         opensLeft: popup.dataset.opensLeft,
     };
 }"""
@@ -127,7 +131,17 @@ def test_the_panel_stays_in_the_window_and_off_the_star(page: Page, width: int, 
     for part in result["parts"]:
         assert part["width"] > 0
         assert content["left"] <= part["left"] and part["right"] <= content["right"], (part, content)
+    assert result["wrapped"] == []
     assert errors == []
+
+
+@pytest.mark.frontend
+def test_the_tiles_make_room_wherever_the_panel_was_narrowed(page: Page) -> None:
+    """It goes by the panel, not by the window: with the toolbar mid-window, 500px is too narrow as well."""
+    _mount(page, width=500, left=160, language="ru")
+    result = _open(page)
+    assert result["panel"]["width"] < 318
+    assert result["wrapped"] == []
 
 
 @pytest.mark.frontend
@@ -195,3 +209,57 @@ def test_the_side_with_more_room_is_used_when_neither_has_enough(
         assert panel["left"] >= star["right"] or panel["right"] <= star["left"], (panel, star)
     # Placing it again starts from its own width, so nothing creeps.
     assert result["again"] == panel
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("cropped", [False, True])
+def test_the_voice_menu_is_slid_in_stays_put_and_is_let_go_again(page: Page, cropped: bool) -> None:
+    """The voice menu is placed again on every layout change, keeping its side, and cannot get narrower.
+
+    ``cropped`` is the same with the desktop shell showing only a part of the screen: what the page
+    measures is then offset from the screen the menu has to stay on.
+    """
+    page.set_viewport_size({"width": 400, "height": 800})
+    page.set_content("""
+        <body style="margin:0">
+        <style>#live2d-popup-mic { width: 340px !important; min-width: 340px !important; max-width: 340px !important; }</style>
+        <div id="live2d-floating-buttons" style="position:fixed;top:100px">
+          <div style="position:relative;width:48px;height:48px">
+            <button id="live2d-btn-mic" style="display:block;width:48px;height:48px"></button>
+            <div id="live2d-popup-mic" style="position:absolute;height:100px"></div>
+          </div>
+        </div>
+        </body>
+    """)
+    page.add_script_tag(path=str(ROOT / "static/avatar/avatar-popup-common.js"))
+    result = page.evaluate("""(cropped) => {
+        const offset = cropped ? 50 : 0;
+        const popup = document.getElementById('live2d-popup-mic');
+        const toolbar = document.getElementById('live2d-floating-buttons');
+        let screen = 400;
+        if (cropped) {
+            window.__nekoNiriPetPhysicalCrop = {
+                isActive: () => true,
+                getState: () => ({ source: 'power-save:test', virtualBounds: { width: screen, height: 800 } }),
+                toVirtualRect: (rect) => ({ ...rect, x: rect.x + offset }),
+            };
+        }
+        const place = (left) => {
+            toolbar.style.left = `${left - offset}px`;
+            AvatarPopupUI.positionPopup(popup, { buttonId: 'mic', preserveDirection: true });
+            const rect = popup.getBoundingClientRect();
+            return { left: rect.left + offset, right: rect.right + offset, opensLeft: popup.dataset.opensLeft };
+        };
+        const tight = [place(60), place(60), place(60)];
+        const other = [place(300), place(300)];
+        // The toolbar moves to where there is room: as if the menu had never been squeezed.
+        screen = 1000;
+        if (!cropped) Object.defineProperty(window, 'visualViewport', { value: { offsetLeft: 0, offsetTop: 0, width: 1000, height: 800 } });
+        return { tight, other, roomy: place(300), maxWidth: popup.style.maxWidth };
+    }""", cropped)
+    for place in result["tight"]:
+        assert place == {"left": 52, "right": 392, "opensLeft": "false"}
+    for place in result["other"]:
+        assert place == {"left": 8, "right": 348, "opensLeft": "true"}
+    assert result["roomy"] == {"left": 356, "right": 696, "opensLeft": "false"}
+    assert result["maxWidth"] == ""

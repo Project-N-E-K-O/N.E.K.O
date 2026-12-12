@@ -563,6 +563,9 @@
   width: 100%; cursor: pointer; overflow-wrap: anywhere; text-align: center;
 }
 .nk.nk-quick .nk-tile .nk-icon { width: 24px; height: 24px; stroke-width: 1.4; color: var(--nk-menu-icon); }
+/* 面板两边都放不下、被收窄时（data-narrowed 由 positionPopup 写）：磁贴的留白让给字，免得最后一个字母单独折到下一行 */
+[data-narrowed="true"] > .nk-quick .nk-quick__tiles { column-gap: 0; }
+[data-narrowed="true"] > .nk.nk-quick .nk-tile { padding-inline: 0; }
 
 /* 一行一个设置（音量那一行） */
 .nk.nk-quick .nk-pillrow { min-height: 50px; padding: 0 6px; gap: 10px; box-sizing: border-box; }
@@ -1055,12 +1058,6 @@
   .nk-set__pane { padding: 0 26px 24px 16px; }   /* 右边同样并进原来那 10px 槽 */
   .nk-set__cards { grid-template-columns: minmax(0, 1fr); }
   .nk-set .nk-setrow__ctl input[type="range"].nk-slider { width: 120px; }
-}
-
-/* 手机上快捷面板会收窄（四芒星右边放不下一整块 318px）：磁贴之间、磁贴左右的留白让给字，免得最后一个字母单独折到下一行 */
-@media (max-width: 400px) {
-  .nk-quick__tiles { column-gap: 0; }
-  .nk.nk-quick .nk-tile { padding-inline: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
