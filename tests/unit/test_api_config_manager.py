@@ -68,6 +68,7 @@ class TestKeybookSaveLoad:
         'assistApiKeyCheaperinference': 'ASSIST_API_KEY_CHEAPERINFERENCE',
         'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
+        'assistApiKeyNodecode': 'ASSIST_API_KEY_NODECODE',
     }
 
     @pytest.mark.unit
@@ -119,6 +120,7 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_CHEAPERINFERENCE',
                        'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_WORLDROUTER',
+                       'ASSIST_API_KEY_NODECODE',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
