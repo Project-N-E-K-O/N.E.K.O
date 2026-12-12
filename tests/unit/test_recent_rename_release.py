@@ -76,6 +76,93 @@ async def _release(token, *, rename=True, hold=True):
         return await client.post("http://localhost/release_character/Old", params=params)
 
 
+def _sync_from_main(recent, monkeypatch, *, replace=False):
+    from memory.recent_sync import RecentMemoryAdapter
+
+    adapter = RecentMemoryAdapter(runtime.recent_history_manager._config_manager)
+    monkeypatch.setattr(adapter, "path", lambda _: recent)
+    monkeypatch.setattr("memory.recent_sync.assert_cloudsave_writable", Mock())
+    # Main shares the disk lock but cannot see Memory Server's pending ledger.
+    with monkeypatch.context() as main:
+        main.setattr(recent_file, "_PENDING", {})
+        state = adapter.read("Old")
+        incoming = [] if replace else state["entries"]
+        incoming.append({"id": "b" * 32, "role": "user", "text": "Old说：disk", "originalTime": None})
+        assert adapter.apply("Old", incoming, state["fingerprint"])
+    return adapter
+
+
+@pytest.mark.parametrize("writer", ["cache", "rename", "sync"])
+@pytest.mark.parametrize("identity", [
+    {}, {"recent_memory_id": "a" * 32}, {"chat_original_source": {"recordId": "a" * 32}},
+    {"memory_message_id": "memory-1"},
+], ids=["legacy", "sync-id", "record-id", "message-id"])
+async def test_failed_disk_settlement_stays_on_original_turn_after_phone_sync(
+    recent, monkeypatch, writer, identity,
+):
+    from app.memory_server.routes import _recent_history_until
+
+    manager = runtime.recent_history_manager
+    recent_file.write_recent_payload(recent, messages_to_dict([
+        HumanMessage("Old说：disk", metadata={**identity, _BOUNDARY: "prior"}),
+    ]))
+    await _queue_settlement(monkeypatch, [])
+    adapter = _sync_from_main(recent, monkeypatch)
+    visible = await manager.aget_recent_history("Old")
+    if writer == "rename":
+        assert (await _release("sync")).status_code == 200
+    elif writer == "sync":
+        # A cache append waiting for persistence makes the adapter assign another ID.
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "write_recent_payload_unlocked", Mock(side_effect=OSError("busy")))
+            await manager.update_history([HumanMessage("later")], "Old", compress=False)
+        adapter.read("Old")
+    else:
+        await manager.update_history([HumanMessage("later")], "Old", compress=False)
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    for history in (visible, saved):
+        assert [m.metadata.get(_BOUNDARY) for m in history[:2]] == ["settled", None]
+        assert history[1].metadata["recent_memory_id"] == "b" * 32
+        # A downloaded turn stays visible. The new local cache turn is outside the boundary.
+        assert _recent_history_until(history, "settled", "Old") == history[:2]
+    assert len(saved) == (2 if writer == "rename" else 3)
+    assert not recent_file.get_recent_pending(recent).replaces_boundary
+
+
+async def test_repeated_settlement_id_does_not_recapture_the_synced_tail(recent, monkeypatch):
+    await _queue_settlement(monkeypatch, [])
+    _sync_from_main(recent, monkeypatch)
+    await runtime.recent_history_manager.update_history([], "Old", defer_summary=True, boundary_id="settled")
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    assert [m.metadata.get(_BOUNDARY) for m in saved] == ["settled", None]
+    assert not recent_file.get_recent_pending(recent).replaces_boundary
+
+
+@pytest.mark.parametrize("unreadable", [True, False])
+async def test_unconfirmed_boundary_never_moves_to_an_identical_replacement(recent, monkeypatch, unreadable):
+    manager = runtime.recent_history_manager
+    if unreadable:
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, "read_recent_text_unlocked", Mock(side_effect=OSError("busy")))
+            with pytest.raises(RecentHistoryPendingError):
+                await manager.update_history([], "Old", defer_summary=True, boundary_id="settled")
+    else:
+        await _queue_settlement(monkeypatch, [])
+    _sync_from_main(recent, monkeypatch, replace=not unreadable)
+    before = recent.read_bytes()
+    assert (await _release("unknown")).status_code == 503
+    assert recent.read_bytes() == before
+    await manager.update_history([HumanMessage("later")], "Old", compress=False)
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    assert all(m.metadata.get(_BOUNDARY) != "settled" for m in saved)
+    assert [m.content for m in saved].count("later") == 1
+    pending = recent_file.get_recent_pending(recent)
+    assert not pending and pending.disk_boundary_id == "settled"
+    await manager.update_history([], "Old", compress=False, boundary_id="next")
+    assert not recent_file.get_recent_pending(recent).replaces_boundary
+    assert (await _release("superseded")).status_code == 200
+
+
 @pytest.mark.parametrize("with_message", [False, True])
 async def test_release_hands_pending_settlement_to_separate_renaming_process(recent, monkeypatch, with_message):
     await _queue_settlement(monkeypatch, [HumanMessage("Old说：tail")] if with_message else [])

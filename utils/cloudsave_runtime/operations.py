@@ -1560,6 +1560,7 @@ def _write_operation_backup_metadata(
                     "messages": _recent_pending_payload(messages),
                     # A settlement can mark dialogue already on disk, even with an empty tail.
                     "disk_boundary_id": getattr(messages, "disk_boundary_id", None),
+                    "disk_boundary_anchor": getattr(messages, "disk_boundary_anchor", None),
                 }
                 for path, messages in recent_pending.items()
             ],
@@ -1683,6 +1684,9 @@ def restore_cloudsave_operation_backup(
         boundary_id = entry.get("disk_boundary_id")
         if isinstance(boundary_id, str) and 0 < len(boundary_id) <= 128:
             pending.disk_boundary_id = boundary_id
+            anchor = entry.get("disk_boundary_anchor")
+            if isinstance(anchor, str) and len(anchor) <= 128:
+                pending.disk_boundary_anchor = anchor
         pending_snapshot[_resolve_managed_target_path(config_manager, relative_path)] = pending
 
     redirect_snapshot: dict[str, str] = {}

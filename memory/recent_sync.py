@@ -33,17 +33,19 @@ def _payload(path):
     if pending.replaces_boundary:
         # Assigning sync IDs can flush the pending tail before the next
         # ordinary cache write. Preserve the disk rows' original format.
-        from memory.recent import is_summary_boundary_dialogue
+        from memory.recent import _pending_boundary_target
 
-        boundary = pending.disk_boundary_id
-        for row in reversed(rows):
-            if not isinstance(row, dict) or not isinstance(_data(row), dict):
-                continue
-            message_metadata(row).pop(RECENT_SUMMARY_BOUNDARY_META_KEY, None)
-            if boundary and is_summary_boundary_dialogue(messages_from_dict([row])[0]):
-                _writable_metadata(row)[RECENT_SUMMARY_BOUNDARY_META_KEY] = boundary
-                boundary = None
-    return rows + messages_to_dict(pending)
+        history = [
+            messages_from_dict([row])[0] if isinstance(row, dict) and isinstance(_data(row), dict) else None
+            for row in rows
+        ]
+        target = _pending_boundary_target(history, pending, path)
+        if target is not None or not pending.disk_boundary_id:
+            for row in rows:
+                message_metadata(row).pop(RECENT_SUMMARY_BOUNDARY_META_KEY, None)
+            if target is not None:
+                _writable_metadata(rows[target])[RECENT_SUMMARY_BOUNDARY_META_KEY] = pending.disk_boundary_id
+    return rows + messages_to_dict(pending), pending
 
 
 def _fingerprint(rows):
@@ -126,13 +128,13 @@ class RecentMemoryAdapter:
     def read(self, name):
         path = self.path(name)
         with recent_file_access(path) as resolved:
-            rows = _payload(resolved)
+            rows, pending = _payload(resolved)
             before = deepcopy(rows)
             projected, _ = _project(rows, assign=True)
             if rows != before:
                 assert_cloudsave_writable(self.config, operation="sync", target=f"memory/{name}/recent.json")
                 write_recent_payload_unlocked(resolved, rows)
-                set_recent_pending_unlocked(resolved, [])
+                set_recent_pending_unlocked(resolved, pending.after_flush(rows))
             return {"entries": projected, "fingerprint": _fingerprint(rows)}
 
     def unreadable(self, name):
@@ -159,7 +161,7 @@ class RecentMemoryAdapter:
         incoming = entries(incoming)
         path = self.path(name)
         with recent_file_access(path) as resolved:
-            rows = _payload(resolved)
+            rows, pending = _payload(resolved)
             if _fingerprint(rows) != expected_fingerprint:
                 return False
             previous, indexes = _project(rows)
@@ -193,5 +195,5 @@ class RecentMemoryAdapter:
             # a base holding rows the file lacks would upload them as user deletions.
             if receipt is not None and not read_recent_write_receipt_unlocked(resolved, *receipt):
                 return False
-            set_recent_pending_unlocked(resolved, [])
+            set_recent_pending_unlocked(resolved, pending.after_flush(projected))
             return True

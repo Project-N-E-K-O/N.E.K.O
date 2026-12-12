@@ -3722,7 +3722,8 @@ def test_single_character_import_commits_and_restores_recent_runtime_state(tmp_p
 
 @pytest.mark.unit
 @pytest.mark.parametrize("tail", [[], ["later"]])
-def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail):
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail, confirmed):
     from memory.recent import _history_with_pending
     from utils import recent_file
     from utils.cloudsave_runtime import (
@@ -3742,6 +3743,8 @@ def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail):
     atomic_write_json(path, [{"role": "user", "content": "settled"}])
     pending = recent_file.RecentPending(HumanMessage(content=text) for text in tail)
     pending.disk_boundary_id = "B"
+    if confirmed:
+        pending.disk_boundary_anchor = recent_file.legacy_boundary_anchor(0, "human", "settled", {})
     with recent_file.recent_file_locks([path]):
         recent_file.set_recent_pending_unlocked(path, pending)
 
@@ -3756,11 +3759,14 @@ def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail):
         finalize_cloudsave_character_import(result)
 
     assert restored.disk_boundary_id == "B"
+    assert restored.disk_boundary_anchor == pending.disk_boundary_anchor
     disk = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
     history = _history_with_pending(disk, restored)
     assert [message.content for message in history] == ["settled", *tail]
     key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
-    assert [message_metadata(message).get(key) for message in history] == ["B"] + [None] * len(tail)
+    expected = ["B" if confirmed else None] + [None] * len(tail)
+    assert [message_metadata(message).get(key) for message in history] == expected
+    assert restored.after_flush(history).disk_boundary_id == (None if confirmed else "B")
 
 
 @pytest.mark.unit

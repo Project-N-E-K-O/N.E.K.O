@@ -76,6 +76,7 @@ __all__ = [
     "read_retired_keys_unlocked",
     "retire_removed_keyed_entries",
     "RecentPending",
+    "legacy_boundary_anchor",
     "get_recent_pending",
     "get_recent_pending_unlocked",
     "get_recent_content_version_unlocked",
@@ -454,6 +455,12 @@ _LOCKS: dict[str, _RecentFileLock] = {}
 _LOCKS_GUARD = threading.Lock()
 
 
+def legacy_boundary_anchor(index: int, kind: str, content: Any, metadata: dict) -> str:
+    """Identify an unkeyed disk row across sync ID assignment, excluding phone replacements."""
+    row = (index, kind, content, metadata.get(RECENT_SYNC_ARRIVAL_META_KEY) is True)
+    return "row:" + hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+
+
 class RecentPending(list[Any]):
     """Messages waiting for persistence, including a possible disk-only settlement.
 
@@ -464,6 +471,18 @@ class RecentPending(list[Any]):
     def __init__(self, messages=()):
         super().__init__(messages)
         self.disk_boundary_id: str | None = getattr(messages, "disk_boundary_id", None)
+        self.disk_boundary_anchor: str | None = getattr(messages, "disk_boundary_anchor", None)
+
+    def after_flush(self, history) -> RecentPending:
+        """Consume persisted text even if the original disk turn could not be confirmed."""
+        remaining = RecentPending()
+        if self.disk_boundary_id and not any(
+            meta.get(RECENT_SUMMARY_BOUNDARY_META_KEY) == self.disk_boundary_id
+            for message in history for meta in _message_metadata_maps(message)
+        ):
+            remaining.disk_boundary_id = self.disk_boundary_id
+            remaining.disk_boundary_anchor = self.disk_boundary_anchor
+        return remaining
 
     @property
     def replaces_boundary(self) -> bool:
@@ -741,6 +760,7 @@ def merge_recent_pending_snapshot(snapshot: dict[Any, list[Any]]) -> None:
             restored.extend(current)
             if current.replaces_boundary:
                 restored.disk_boundary_id = current.disk_boundary_id
+                restored.disk_boundary_anchor = current.disk_boundary_anchor
             set_recent_pending_unlocked(path, restored)
 
 

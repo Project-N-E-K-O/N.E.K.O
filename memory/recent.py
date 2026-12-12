@@ -1038,32 +1038,85 @@ def is_summary_boundary_dialogue(message) -> bool:
     )
 
 
-def _stamp_summary_boundary(history: list, boundary_id: str | None) -> bool:
+def _last_dialogue_index(history):
+    return next((i for i in reversed(range(len(history))) if is_summary_boundary_dialogue(history[i])), None)
+
+
+def _disk_revision(file_path):
+    """An unreadable file can only establish a target once that same revision is readable."""
+    try:
+        info = os.stat(file_path)
+    except OSError:
+        return None
+    return f"file:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
+def _dialogue_anchor(message, index, *, field=None):
+    metadata = message_metadata(message)
+    source = metadata.get("chat_original_source")
+    source = source if isinstance(source, dict) else {}
+    # Sync may have assigned a new projection ID since the failed write.
+    # Keep comparing the field captured at settlement, even if a new one takes precedence.
+    for key, value in (
+        ("recent", metadata.get("recent_memory_id")),
+        ("record", source.get("recordId")),
+        ("message", source.get("messageId")),
+        ("memory", metadata.get("memory_message_id")),
+    ):
+        if field in (None, key) and isinstance(value, str) and value:
+            return key + ":" + hashlib.sha256(value.encode()).hexdigest()
+    if field not in (None, "row"):
+        return None
+    return recent_file.legacy_boundary_anchor(index, message.type, message.content, metadata)
+
+
+def _pending_boundary_target(history, pending, file_path):
+    """Resolve against the locked disk snapshot, never against a later cache or sync tail."""
+    anchor = pending.disk_boundary_anchor
+    if not pending.disk_boundary_id or not anchor:
+        return None
+    if anchor.startswith("file:"):
+        if file_path is None or anchor != _disk_revision(file_path):
+            return None
+        target = _last_dialogue_index(history)
+        if target is None:
+            # The original revision was empty or contained only memos.
+            pending.disk_boundary_id = pending.disk_boundary_anchor = None
+        else:
+            pending.disk_boundary_anchor = _dialogue_anchor(history[target], target)
+        return target
+    field = anchor.partition(":")[0]
+    matches = [
+        index for index, message in enumerate(history)
+        if is_summary_boundary_dialogue(message)
+        and _dialogue_anchor(message, index, field=field) == anchor
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _stamp_summary_boundary(history: list, boundary_id: str | None, target: int | None):
     boundary_key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
-    last_dialogue = None
     for index, message in enumerate(history):
         metadata = message_metadata(message)
         if boundary_key in metadata:
             history[index] = _copy_message_metadata(
                 message, {key: value for key, value in metadata.items() if key != boundary_key},
             )
-        if is_summary_boundary_dialogue(message):
-            last_dialogue = index
-    if last_dialogue is not None and boundary_id:
-        message = history[last_dialogue]
-        history[last_dialogue] = _copy_message_metadata(
+    if target is not None and boundary_id:
+        message = history[target]
+        history[target] = _copy_message_metadata(
             message, {**message_metadata(message), boundary_key: boundary_id},
         )
-        return True
-    return False
 
 
-def _history_with_pending(history, pending):
+def _history_with_pending(history, pending, file_path=None):
     """Apply a queued settlement to its original prefix, never to a later cache append."""
     result = list(history)
     if isinstance(pending, recent_file.RecentPending) and pending.replaces_boundary:
         # A marker in the pending tail supersedes an older one on disk.
-        _stamp_summary_boundary(result, pending.disk_boundary_id)
+        target = _pending_boundary_target(result, pending, file_path)
+        if target is not None or not pending.disk_boundary_id:
+            _stamp_summary_boundary(result, pending.disk_boundary_id, target)
     result.extend(pending)
     return result
 
@@ -1700,10 +1753,10 @@ class CompressedRecentHistoryManager:
             return (RECENT_READ_UNREADABLE, [])
 
     def _cache_history_view(
-        self, file_path, lanlan_name, disk_history, pending=(),
+        self, file_path, lanlan_name, disk_history, pending=(), *, from_cache=False,
     ) -> list:
         """Cache and return a visible disk-plus-pending history view."""
-        visible = _history_with_pending(disk_history, pending)
+        visible = _history_with_pending(disk_history, pending, None if from_cache else file_path)
         self.user_histories[lanlan_name] = visible
         pending_counts = getattr(self, "_cached_pending_counts", None)
         if pending_counts is None:
@@ -1757,6 +1810,7 @@ class CompressedRecentHistoryManager:
                     lanlan_name,
                     self._current_cached_disk_history(file_path, lanlan_name),
                     pending,
+                    from_cache=True,
                 )
             # Process-wide pending from failed writes is also part of current visible history. Ordinary reads
             # must not erase it from memory whether recent.json is absent or still an old version.
@@ -1776,7 +1830,7 @@ class CompressedRecentHistoryManager:
             if status == RECENT_READ_UNREADABLE:
                 return 'failed'
             pending = recent_file.get_recent_pending_unlocked(file_path)
-            current_visible = _history_with_pending(current, pending)
+            current_visible = _history_with_pending(current, pending, file_path)
             if messages_to_dict(current_visible) != messages_to_dict(expected_history):
                 return 'stale'
             # A queued settlement can need this prefix even if the disk
@@ -1794,7 +1848,7 @@ class CompressedRecentHistoryManager:
                     exc_info=True,
                 )
                 return 'failed'
-            recent_file.set_recent_pending_unlocked(file_path, [])
+            recent_file.set_recent_pending_unlocked(file_path, pending.after_flush(new_history))
             self._cache_history_view(file_path, lanlan_name, new_history)
             return 'committed'
 
@@ -1921,11 +1975,9 @@ class CompressedRecentHistoryManager:
                 if not isinstance(rows, list):
                     raise RecentHistoryPendingError("Invalid recent history during rename")
                 disk_history = messages_from_dict(rows)
-                if pending.disk_boundary_id and not any(map(is_summary_boundary_dialogue, disk_history)):
-                    # An empty settlement during a read outage may have queued
-                    # a marker for a memo-only file. Never move it to a later turn.
-                    pending.disk_boundary_id = None
-                history = _history_with_pending(disk_history, pending)
+                history = _history_with_pending(disk_history, pending, file_path)
+                if pending.after_flush(history).disk_boundary_id:
+                    raise RecentHistoryPendingError("Unconfirmed original dialogue for pending settlement")
                 payload = messages_to_dict(history)
                 if time.monotonic() >= worker_deadline:
                     raise TimeoutError
@@ -1953,14 +2005,18 @@ class CompressedRecentHistoryManager:
             status, history = self._load_history_unlocked(file_path, lanlan_name)
             pending = recent_file.get_recent_pending_unlocked(file_path)
             pending.extend(new_messages)
-            if boundary_id:
-                stamped = _stamp_summary_boundary(pending, boundary_id)
-                # Don't queue a marker for a dialogue that never existed. A
-                # failed read is different: the disk may still hold the turn.
-                needs_disk_stamp = not stamped and (
-                    status == RECENT_READ_UNREADABLE or any(map(is_summary_boundary_dialogue, history))
-                )
-                pending.disk_boundary_id = boundary_id if needs_disk_stamp else None
+            if boundary_id and boundary_id != pending.disk_boundary_id:
+                target = _last_dialogue_index(pending)
+                _stamp_summary_boundary(pending, boundary_id, target)
+                pending.disk_boundary_id = pending.disk_boundary_anchor = None
+                if target is None:
+                    disk_target = _last_dialogue_index(history)
+                    if status == RECENT_READ_UNREADABLE:
+                        pending.disk_boundary_id = boundary_id
+                        pending.disk_boundary_anchor = _disk_revision(file_path)
+                    elif disk_target is not None:
+                        pending.disk_boundary_id = boundary_id
+                        pending.disk_boundary_anchor = _dialogue_anchor(history[disk_target], disk_target)
             if not pending and not pending.disk_boundary_id:
                 # An empty settlement can summarize already cached turns. No
                 # rewrite is needed and there is no batch to promise to retry.
@@ -1982,11 +2038,12 @@ class CompressedRecentHistoryManager:
                         lanlan_name,
                         self._current_cached_disk_history(file_path, lanlan_name),
                         pending,
+                        from_cache=True,
                     ),
                     False,
                 )
 
-            merged = _history_with_pending(history, pending)
+            merged = _history_with_pending(history, pending, file_path)
             try:
                 recent_file.write_recent_payload_unlocked(
                     file_path, messages_to_dict(merged),
@@ -2000,9 +2057,10 @@ class CompressedRecentHistoryManager:
                 logger.error(f"[RecentHistory] 保存历史记录失败: {e}", exc_info=True)
                 return (merged, False)
 
-            self._set_pending_batches(lanlan_name, [], file_path)
+            remaining = pending.after_flush(merged)
+            self._set_pending_batches(lanlan_name, remaining, file_path)
             self._cache_history_view(file_path, lanlan_name, merged)
-            return (merged, True)
+            return (merged, not (boundary_id and remaining.disk_boundary_id))
 
     def _upsert_theater_episode_locked(
         self, file_path, lanlan_name, incoming, expected_generation=None,
@@ -2042,7 +2100,7 @@ class CompressedRecentHistoryManager:
                 raise RuntimeError("theater_episode_persist_failed")
 
             runs = _load_theater_runs_unlocked(file_path)
-            current = _history_with_pending(history, pending)
+            current = _history_with_pending(history, pending, file_path)
             for message in current:
                 metadata = message_metadata(message)
                 story, session = theater_memory_episode_key(message)
@@ -2094,7 +2152,7 @@ class CompressedRecentHistoryManager:
                 # must remain solely in the theater's durable retry protocol.
                 raise RuntimeError("theater_episode_persist_failed") from exc
 
-            self._set_pending_batches(lanlan_name, [], file_path)
+            self._set_pending_batches(lanlan_name, pending.after_flush(merged), file_path)
             self._cache_history_view(file_path, lanlan_name, merged)
             return stored_incoming
 
@@ -2151,11 +2209,10 @@ class CompressedRecentHistoryManager:
             if status == RECENT_READ_UNREADABLE:
                 raise RuntimeError("theater_recent_history_unreadable")
             pending = recent_file.get_recent_pending_unlocked(file_path)
-            if messages_to_dict(_history_with_pending(history, pending)) != messages_to_dict(expected):
+            if messages_to_dict(_history_with_pending(history, pending, file_path)) != messages_to_dict(expected):
                 raise RuntimeError("theater_recent_history_changed")
             recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(previous))
-            recent_file.set_recent_pending_unlocked(file_path, [])
-            self._set_pending_batches(lanlan_name, [], file_path)
+            self._set_pending_batches(lanlan_name, pending.after_flush(previous), file_path)
             self._cache_history_view(file_path, lanlan_name, previous)
 
     async def restore_theater_cache_snapshot(self, lanlan_name, previous, expected):
@@ -2221,7 +2278,7 @@ class CompressedRecentHistoryManager:
             if status == RECENT_READ_UNREADABLE:
                 raise RuntimeError("theater_recent_history_unreadable")
             pending = recent_file.get_recent_pending_unlocked(file_path)
-            current = _history_with_pending(history, pending)
+            current = _history_with_pending(history, pending, file_path)
             retained = (
                 restored_theater_history(current, *restore_episode)
                 if restore_episode else [message for message in current if not should_drop(message)]
@@ -2233,8 +2290,7 @@ class CompressedRecentHistoryManager:
             recent_file.write_recent_payload_unlocked(
                 file_path, messages_to_dict(retained),
             )
-            recent_file.set_recent_pending_unlocked(file_path, [])
-            self._set_pending_batches(lanlan_name, [], file_path)
+            self._set_pending_batches(lanlan_name, pending.after_flush(retained), file_path)
             self._cache_history_view(file_path, lanlan_name, retained)
             return removed
 
@@ -2486,10 +2542,10 @@ class CompressedRecentHistoryManager:
             presence, history, pending = self._keyed_presence_unlocked(file_path, lanlan_name, key)
             if presence != 'absent':
                 return presence
-            merged = _history_with_pending(history, pending) + list(new_messages)
+            merged = _history_with_pending(history, pending, file_path) + list(new_messages)
             recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(merged))
             # Previously pending batches persisted together with this write.
-            self._set_pending_batches(lanlan_name, [], file_path)
+            self._set_pending_batches(lanlan_name, pending.after_flush(merged), file_path)
             self._cache_history_view(file_path, lanlan_name, merged)
             return 'written'
 
