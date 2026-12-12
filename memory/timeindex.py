@@ -1008,11 +1008,17 @@ class TimeIndexedMemory:
                     conn.commit()
             except Exception as exc:
                 logger.exception(f"[TimeIndexedMemory] 迁移 {lanlan_name} 表 {table} 失败")
-                migration_errors.append(f"{table}: {exc}")
+                migration_errors.append((table, exc))
         if migration_errors:
-            raise RuntimeError(
-                f"[TimeIndexedMemory] 角色 {lanlan_name} schema 迁移失败: {'; '.join(migration_errors)}"
-            )
+            details = "; ".join(f"{table}: {error}" for table, error in migration_errors)
+            summary = f"[TimeIndexedMemory] 角色 {lanlan_name} schema 迁移失败: {details}"
+            # Attempt both tables, but keep the original SQLite code for the
+            # repair budget even if the other table had a transient failure.
+            for _, error in migration_errors:
+                if is_structural_index_error(error):
+                    error.add_note(summary)
+                    raise error
+            raise RuntimeError(summary)
 
     def store_conversation(self, event_id, messages, lanlan_name, timestamp=None, *, strict=False) -> bool:
         with self._get_engine_lock(lanlan_name):
