@@ -287,12 +287,12 @@
         if (saved.custom && (missing || bothFree)) {
             // 开着「按功能单独指定模型」时，主 Key 空着也可能是配齐的（每个功能各用各的），两边都是免费线路也不等于
             // 什么都不用填就能聊（聊天可能指到了别处）：这里判断不了，只说知道的
-            return Object.assign(base, { kind: 'idle', statusKind: '', status: 'stCustom', say: 'sayCustom', action: ['actLook', 'secondary', () => show('advanced')] });
+            return Object.assign(base, { kind: 'idle', icon: 'key', statusKind: '', status: 'stCustom', say: 'sayCustom', action: ['actLook', 'secondary', () => show('advanced')] });
         }
         // 订阅接管了一部分功能时也一样：通用这边没填 Key、或者两边都是免费线路，能不能聊要看订阅，这一屏不知道它好不好。
         // 语音不走订阅，语音的 Key 空着仍然是缺 Key
         if (subscriptionOn() && (bothFree || (missing && missing.type === 'assist'))) {
-            return Object.assign(base, { kind: 'idle', statusKind: '', status: 'stSub', say: 'saySub', action: ['actLook', 'secondary', () => show('plans')] });
+            return Object.assign(base, { kind: 'idle', icon: 'ticket', statusKind: '', status: 'stSub', say: 'saySub', action: ['actLook', 'secondary', () => show('plans')] });
         }
         if (missing) {
             return Object.assign(base, {

@@ -5142,6 +5142,8 @@ def test_api_key_home_reports_only_what_is_known(page: Page) -> None:
     free_custom["/api/config/core_api"].update(coreApi="free", effectiveCoreApi="free", assistApi="free", api_key="free-access")
     _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=free_custom)
     assert pill_now() == {"kind": "idle", "statusKey": "api.ai.status.custom", "action": "api.ai.action.look"}
+    sign = "() => window.nekoAiServiceHome.getState().icon"
+    assert page.evaluate(sign) == "key", "a tick would say it works"
 
     # A subscription that has taken over a feature is the same kind of "somewhere else".
     def with_subscription(**config) -> dict:
@@ -5156,6 +5158,7 @@ def test_api_key_home_reports_only_what_is_known(page: Page) -> None:
     subscribed = {"kind": "idle", "statusKey": "api.ai.status.subscription", "action": "api.ai.action.look"}
     _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=with_subscription())
     assert pill_now() == subscribed
+    assert page.evaluate(sign) == "ticket"
     page.click("#ai-state-action")
     page.wait_for_selector('#ai-main[data-view="plans"]', timeout=5000)
     # The general key may be empty on purpose then; voice never runs on a subscription, so its key still counts.
