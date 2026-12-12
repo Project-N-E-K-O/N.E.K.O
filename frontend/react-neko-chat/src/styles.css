@@ -1295,6 +1295,8 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   gap: 8px;
   word-break: normal;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .message-bubble-assistant {

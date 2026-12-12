@@ -86,6 +86,13 @@
       margin: 0;
       background: linear-gradient(135deg, #e8f7ff 0%, #f8fbff 46%, #edf5ff 100%);
       color: var(--dg-ink);
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    :where(input, textarea, [contenteditable]:not([contenteditable="false"]), pre, code, .nk-selectable) {
+      -webkit-user-select: text;
+      user-select: text;
     }
 
     body {

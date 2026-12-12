@@ -3017,6 +3017,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     margin: 0;
     color: var(--memory-text);
     overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .memory-visit-details-subtitle {
@@ -3045,6 +3047,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     white-space: pre-wrap;
     color: var(--memory-text);
     line-height: 1.55;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .memory-visit-line-version,

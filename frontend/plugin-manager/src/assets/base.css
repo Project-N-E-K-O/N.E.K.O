@@ -13,6 +13,32 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* 桌面应用默认禁止拖选界面壳层文字；输入、代码、提示正文与显式标记区域放行（:where 优先级为 0，组件规则可直接覆盖） */
+:where(html, body) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:where(
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable="false"]),
+  pre,
+  code,
+  kbd,
+  samp,
+  .nk-mono,
+  .kn-mono,
+  .nk-selectable,
+  .el-message__content,
+  .el-message-box__message,
+  .el-alert__title,
+  .el-alert__description
+) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 strong, b, th { font-weight: 500; }
 :where(button, input, select, textarea) { font-family: inherit; letter-spacing: inherit; }
 code, pre, kbd, samp, .nk-mono { font-family: var(--nk-font-mono); letter-spacing: 0; }
