@@ -66,19 +66,26 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-12-nodecode-quick-panel-memory-merge",
+        "2026-12-12-ai-service-subscription-status",
         "2026-12-12-memory-write-pending",
-        "2026-12-12-nodecode-quick-panel-merge",
         "2026-12-12-chat-inspiration-memory-merge",
-        "2026-12-12-chat-drawer-inspiration-name",
         "2026-12-12-ambient-memory-merge",
-        "2026-12-12-nodecode-assist-provider-merge",
-        "2026-12-12-quick-panel-power-inspiration-merge",
-        "2026-12-10-nodecode-assist-provider",
-        "2026-12-12-ambient-reactions-chat-merge",
         "2026-12-12-chat-drawer-memory-merge",
-        "2026-12-12-ambient-reactions",
         "2026-12-12-storage-accept-paused-target",
         "2026-12-12-background-memory-write-error",
+        "2026-12-12-ai-service-nodecode-merge",
+        "2026-12-12-ai-service-quick-panel-merge",
+        "2026-12-12-nodecode-quick-panel-merge",
+        "2026-12-12-chat-drawer-inspiration-name",
+        "2026-12-12-ai-service-inspiration-merge",
+        "2026-12-12-quick-panel-power-inspiration-merge",
+        "2026-12-12-ai-service-ambient-chat-merge",
+        "2026-12-12-nodecode-assist-provider-merge",
+        "2026-12-10-nodecode-assist-provider",
+        "2026-12-12-ambient-reactions-chat-merge",
+        "2026-12-12-ai-service-home",
+        "2026-12-12-ambient-reactions",
         "2026-12-11-chat-drawer-short-names",
         "2026-12-11-nekopower-low-disk-merge",
         "2026-12-11-console-settings-memory-merge",
@@ -866,7 +873,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-14-chat-audio-manual-unavailable",
         "2026-11-13-chat-audio-close-preview",
         "2026-12-12-quick-panel-power-row",
-        "2026-12-12-chat-drawer-inspiration-name",
     }
 )
 
@@ -879,7 +885,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "d5c1d78f4b2c3f305147852a07429782815ce7cd8d416de0f9d9267dda4dbb57"
+LOCALE_KEY_SIGNATURE = "3d11a7e7c74a1e0f6fd38516203c2708763538b41cabe6887d6f4f8acb363b1e"
 
 
 _BUMP_INSTRUCTIONS = (

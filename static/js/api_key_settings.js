@@ -139,6 +139,7 @@ const MODEL_CONFIG_EXPANSION_PATHS = {
     agentAdvanced: ['agent-advanced'],
     omni: ['omni'],
     tts: ['tts'],
+    asr: ['asr'],
 };
 const MODEL_PROVIDER_FIELD_BY_TYPE = {
     conversation: 'conversation_model',
@@ -1000,11 +1001,52 @@ function closeAllProviderSelectDropdowns(exceptWrapper = null) {
     });
 }
 
+const PROVIDER_MENU_MAX_HEIGHT = 320;
+const PROVIDER_MENU_MIN_HEIGHT = 160;
+const PROVIDER_MENU_FLOOR_HEIGHT = 96;
+
+// The page's scroll area cuts off a menu that passes its lower edge. Keep the list within
+// the room below the field; open it upwards when that is too little and there is more above.
+// In a window so short that neither side will do, bring the field to the top edge first.
+// A list that still has to scroll ends in the middle of a row, so it never looks complete.
+// Call it with the menu already open: the rows are measured.
+function fitProviderSelectDropdownMenu(wrapper) {
+    const list = wrapper.querySelector('.api-provider-dropdown-menu-scroll');
+    const area = wrapper.closest('.container-content');
+    if (!list || !area) return;
+    const bounds = area.getBoundingClientRect();
+    const measure = (clip) => {
+        const field = wrapper.getBoundingClientRect();
+        // The gap to the field plus some air; more where the area fades out at its edge.
+        const reserve = (side) => (clip.includes(side) ? 40 : 20);
+        return {
+            below: bounds.bottom - field.bottom - reserve('down'),
+            above: field.top - bounds.top - reserve('up'),
+        };
+    };
+    let { below, above } = measure(area.dataset.aiClip || '');
+    if (Math.max(below, above) < PROVIDER_MENU_MIN_HEIGHT) {
+        area.scrollTop += measure('up down').above;
+        ({ below, above } = measure('up down'));
+    }
+    const up = below < PROVIDER_MENU_MIN_HEIGHT && above > below;
+    let height = Math.min(PROVIDER_MENU_MAX_HEIGHT, Math.max(PROVIDER_MENU_FLOOR_HEIGHT, up ? above : below));
+    const [first, second] = list.children;
+    if (second && list.scrollHeight > height) {
+        const pitch = second.offsetTop - first.offsetTop;
+        const halfRow = first.offsetTop + first.offsetHeight / 2;
+        if (pitch > 0) height = halfRow + pitch * Math.floor((height - halfRow) / pitch);
+    }
+    wrapper.classList.toggle('opens-up', up);
+    list.style.maxHeight = `${Math.floor(height)}px`;
+}
+
 function openProviderSelectDropdown(wrapper) {
     if (!wrapper || wrapper.classList.contains('disabled')) return;
 
     closeAllProviderSelectDropdowns(wrapper);
     wrapper.classList.add('open');
+    fitProviderSelectDropdownMenu(wrapper);
 
     const trigger = wrapper.querySelector('.api-provider-dropdown-trigger');
     if (trigger) {
@@ -1301,7 +1343,7 @@ const DOUBAO_VOICE_MANAGEMENT_FIELDS = [
 function createDoubaoVoiceManagementSettings() {
     const fieldset = document.createElement('fieldset');
     fieldset.className = 'doubao-voice-management-settings';
-    fieldset.style.cssText = 'margin: 8px 0 18px; padding: 12px; border: 1px solid #cbe6f2; border-radius: 10px;';
+    fieldset.style.cssText = 'margin: 8px 0 18px; padding: 12px; border: 1px solid var(--nk-line); border-radius: 10px;';
     const legend = document.createElement('legend');
     legend.textContent = window.t ? window.t('voice.remote.managementTitle') : 'Doubao voice management';
     fieldset.appendChild(legend);
@@ -1599,7 +1641,7 @@ function keepPanelOnlyProvider(sel, modelType, providerKey) {
         hint.id = hintId;
         hint.className = 'field-row panel-only-provider-hint';
         const text = document.createElement('em');
-        text.style.cssText = 'font-weight: normal; color: #c0392b; font-size: 0.85em;';
+        text.style.cssText = 'font-weight: normal; color: var(--nk-danger); font-size: 0.85em;';
         hint.appendChild(text);
         const row = sel.closest('.field-row');
         if (row && row.parentNode) row.parentNode.insertBefore(hint, row.nextSibling);
@@ -1792,7 +1834,7 @@ function ensureApiProtocolRow(modelType) {
     const hint = document.createElement('em');
     hint.setAttribute('data-i18n', 'api.apiProtocolHint');
     hint.style.fontWeight = 'normal';
-    hint.style.color = '#888';
+    hint.style.color = 'var(--nk-ink-3)';
     hint.style.fontSize = '0.85em';
     hint.textContent = translateOr('api.apiProtocolHint', 'If you use a provider\'s official URL, pick that provider in the provider list instead; "Custom API" is only for relays, self-hosted services and local inference engines');
     row.appendChild(hint);
@@ -1854,7 +1896,7 @@ function renderApiProtocolMigrationNotices() {
             box.id = `${mt}ApiProtocolMigrationNotice`;
             box.className = 'api-protocol-migration-notice';
             box.style.flexBasis = '100%';
-            box.style.color = '#b26a00';
+            box.style.color = 'var(--nk-warn)';
             box.style.fontSize = '0.85em';
             const text = document.createElement('span');
             text.className = 'api-protocol-migration-notice-text';
@@ -2389,7 +2431,7 @@ function ensureKeyBookLink(input, providerKey = '') {
         link.className = 'key-book-shortcut';
         link.setAttribute('data-i18n', 'api.goToKeyBook');
         link.textContent = window.t ? window.t('api.goToKeyBook') : '前往管理簿';
-        link.style.cssText = 'font-size: 0.85em; color: #40C5F1; cursor: pointer; margin-left: 8px; white-space: nowrap;';
+        link.style.cssText = 'font-size: 0.85em; color: var(--nk-primary-ink); cursor: pointer; margin-left: 8px; white-space: nowrap;';
         link.addEventListener('click', (e) => {
             e.preventDefault();
             expandAndScrollToKeyBook({ providerKey: link.dataset.providerKey || '' });
@@ -2950,6 +2992,7 @@ async function openModelIdPicker(picker) {
 
     closeAllProviderSelectDropdowns(picker.wrapper);
     picker.wrapper.classList.add('open');
+    fitProviderSelectDropdownMenu(picker.wrapper);
     picker.wrapper.querySelectorAll('[aria-expanded]').forEach(element => {
         element.setAttribute('aria-expanded', 'true');
     });
@@ -3940,11 +3983,11 @@ function toggleCustomApi(skipAutoFill) {
     if (freeVersionHint) {
         if (isCustomEnabled) {
             freeVersionHint.textContent = window.t ? window.t('api.customApiEnabledHint') : '（已开启按功能单独指定模型）';
-            freeVersionHint.style.color = '#ff6b35';
+            freeVersionHint.style.color = 'var(--nk-warn)';
             freeVersionHint.style.display = 'inline';
         } else if (isFreeVersion) {
             freeVersionHint.textContent = window.t ? window.t('api.freeVersionHint') : '（免费版无需填写）';
-            freeVersionHint.style.color = '#28a745';
+            freeVersionHint.style.color = 'var(--nk-ok)';
             freeVersionHint.style.display = 'inline';
         } else {
             freeVersionHint.style.display = 'none';
@@ -4251,6 +4294,16 @@ function buildKeyBookSecretPayload(allBookKeys, registry) {
     return payload;
 }
 
+// 保存被某一格拦下时带用户过去：那一格可能在别的屏，也可能在收起的模型卡里
+function goToSaveBlocker(fieldId, modelType = '') {
+    const field = document.getElementById(fieldId);
+    if (!field) return;
+    window.nekoAiServiceHome?.reveal(field);
+    if (modelType) navigateToCustomModelConfig(modelType);
+    else field.scrollIntoView({ block: 'center' });
+    field.focus({ preventScroll: true });
+}
+
 async function save_button_down(e) {
 
     if (e && e.preventDefault) e.preventDefault();
@@ -4259,11 +4312,7 @@ async function save_button_down(e) {
     const workspacePayload = bailianWorkspacePayload();
     if (!workspacePayload) {
         updateBailianWorkspaceControls();
-        const workspaceInput = document.getElementById('bailianWorkspaceIdInput');
-        if (workspaceInput) {
-            workspaceInput.scrollIntoView({ block: 'center' });
-            workspaceInput.focus();
-        }
+        goToSaveBlocker('bailianWorkspaceIdInput');
         showStatus(window.t ? window.t('api.bailianWorkspaceIdInvalid') : '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID', 'error');
         return;
     }
@@ -4423,6 +4472,7 @@ async function save_button_down(e) {
     if (gptsovitsEnabled && gptsovitsConfigForSave) {
         const url = gptsovitsConfigForSave.url || '';
         if (!/^https?:\/\//.test(url)) {
+            goToSaveBlocker('gptsovitsApiUrl', 'tts');
             showStatus(window.t ? window.t('api.gptsovitsApiUrlRequired') : '请填写正确的 http/https API URL', 'error');
             return;
         }
@@ -4444,6 +4494,7 @@ async function save_button_down(e) {
 
     // 免费版和启用自定义API时不需要API Key检查
     if (!enableCustomApi && coreApi !== 'free' && !apiKeyForSave) {
+        goToSaveBlocker('apiKeyInput');
         showStatus(window.t ? window.t('api.pleaseEnterApiKeyError') : '请输入API Key', 'error');
         return;
     }
@@ -4451,6 +4502,7 @@ async function save_button_down(e) {
     // 后端同样会拒绝这些语音识别配置，这里先拦下，提示才能是本地化的。
     const asrSlotError = typeof validateAsrSlotSettings === 'function' ? validateAsrSlotSettings() : null;
     if (asrSlotError) {
+        goToSaveBlocker('asrModelUrl', 'asr');
         showStatus(asrSlotError, 'error');
         return;
     }
@@ -5193,6 +5245,7 @@ function toggleModelConfig(modelType) {
         icon.style.transform = 'rotate(0deg)';
         header.setAttribute('aria-expanded', 'false');
         content.setAttribute('aria-hidden', 'true');
+        content.inert = true;   // 收着的、正在收的都不能被 Tab 进去
 
         window.requestAnimationFrame(() => {
             if (content.dataset.collapseTransitionId === transitionId) {
@@ -5218,6 +5271,7 @@ function toggleModelConfig(modelType) {
         icon.style.transform = 'rotate(180deg)';
         header.setAttribute('aria-expanded', 'true');
         content.setAttribute('aria-hidden', 'false');
+        content.inert = false;
     }
 }
 
@@ -5235,6 +5289,11 @@ function navigateToCustomModelConfig(modelType) {
     const customApiContainer = document.getElementById('custom-api-container');
     if (customApiContainer && getComputedStyle(customApiContainer).display === 'none') {
         customApiContainer.style.display = 'grid';
+    }
+    // 总开关关着时每张卡自己也藏着：只把要去的那张放出来，开关不替用户动
+    const targetCard = document.getElementById(`${expansionPath[0]}-model-content`)?.closest('.model-config-container');
+    if (targetCard && getComputedStyle(targetCard).display === 'none') {
+        targetCard.style.display = 'block';
     }
 
     let expandedConfig = false;
@@ -5280,6 +5339,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 icon.style.transform = 'rotate(0deg)';
                 if (header) header.setAttribute('aria-expanded', 'false');
                 content.setAttribute('aria-hidden', 'true');
+                content.inert = true;
             }
         }
     });
@@ -5311,29 +5371,54 @@ function initTooltips() {
             }
         }
 
+        // 气泡是 popover，打开时进浏览器的顶层：滚动区上下沿的淡出、屏头、换屏的位移都影响不到它，收着时不参与排版
+        function setRaised(raised) {
+            if (typeof tooltip.showPopover !== 'function' || tooltip.matches(':popover-open') === raised) return;
+            if (raised) tooltip.showPopover();
+            else tooltip.hidePopover();
+        }
+
         function scheduleHide() {
             cancelHide();
             hideTimeout = setTimeout(() => {
                 hideTimeout = null;
+                // 键盘焦点还在问号或气泡上：鼠标只是路过，不收
+                const active = document.activeElement;
+                if (active && container.contains(active) && active.matches(':focus-visible')) return;
                 tooltip.style.opacity = '0';
                 tooltip.style.visibility = 'hidden';
+                setRaised(false);
             }, 180);
         }
 
-        icon.addEventListener('mouseenter', function () {
+        function showTooltip() {
             cancelHide();
+            setRaised(true);
             tooltip.style.visibility = 'visible';
             tooltip.style.opacity = '0';
 
             requestAnimationFrame(() => {
+                if (tooltip.style.visibility !== 'visible') return;
                 positionTooltip(icon, tooltip);
                 tooltip.style.opacity = '1';
             });
-        });
+        }
 
+        icon.addEventListener('mouseenter', showTooltip);
         icon.addEventListener('mouseleave', scheduleHide);
+        // 键盘：焦点到了问号上就打开，离开才收。内容放不下时气泡自己能滚、也能接住焦点，所以听的是整个容器；
+        // 鼠标还停在上面时（比如正在气泡里选字）焦点走了不收
+        icon.addEventListener('focus', () => {
+            if (tooltip.style.visibility !== 'visible') showTooltip();
+        });
+        container.addEventListener('focusin', cancelHide);
+        container.addEventListener('focusout', () => {
+            // 气泡在顶层里，鼠标停在它上面时外面的容器不算 :hover，两个都要看
+            if (!icon.matches(':hover') && !tooltip.matches(':hover')) scheduleHide();
+        });
         tooltip.addEventListener('mouseenter', function () {
             cancelHide();
+            setRaised(true);
             tooltip.style.visibility = 'visible';
             tooltip.style.opacity = '1';
         });

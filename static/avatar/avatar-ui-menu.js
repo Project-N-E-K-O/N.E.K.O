@@ -587,7 +587,7 @@
     const MENU_TARGETS = {
         // page：这个页面在壳那边的名字（srun('openPage', 名字)），独立的设置窗口里靠它打开
         memory: { id: 'memory', labelKey: 'settings.menu.memoryBrowser', label: '记忆浏览', action: 'navigate', url: '/memory_browser', page: 'memory' },
-        apiKeys: { id: 'api-keys', labelKey: 'settings.menu.apiKeys', label: 'API密钥', action: 'navigate', url: '/api_key', page: 'apiKeys' },
+        apiKeys: { id: 'api-keys', labelKey: 'settings.menu.apiKeys', label: 'AI 服务', action: 'navigate', url: '/api_key', page: 'apiKeys' },
         voiceIdentity: { id: 'voice-identity', labelKey: 'settings.menu.voiceIdentity', label: '声纹身份', action: 'navigate', url: '/voice_identity', page: 'voiceIdentity' },
         themePackages: { id: 'theme-packages', labelKey: 'themePackages.title', label: '主题包', action: 'navigate', url: '/settings/theme-packages' }
     };
