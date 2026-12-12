@@ -18,13 +18,15 @@ REQUESTY = 'https://router.requesty.ai/v1'
 ATLASCLOUD = 'https://api.atlascloud.ai/v1'
 MARTLLM = 'https://api.martllm.com/v1'
 WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
+NODECODE = 'https://api.nodecode.ai/v1'
 STANDARDCOMPUTE = 'https://api.stdcmpt.com/v1'
 GEMINI = 'https://generativelanguage.googleapis.com/v1beta/openai'
 # Provider behaviour follows the provider the slot chose (its request dialect),
 # not the address; any other endpoint here stands for a custom slot.
 _DIALECTS = {
     OPPER: 'opper', ORCAROUTER: 'orcarouter', OPENROUTER: 'openrouter', REQUESTY: 'requesty',
-    ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
+    ATLASCLOUD: 'atlascloud', MARTLLM: 'martllm', WORLDROUTER: 'worldrouter', NODECODE: 'nodecode',
+    STANDARDCOMPUTE: 'standardcompute', GEMINI: 'gemini',
 }
 
 
@@ -547,3 +549,45 @@ def test_worldrouter_rules_stay_on_the_worldrouter_host(endpoint):
     assert not instance_extra
     for body in bodies:
         assert 'thinking' not in body and 'reasoning_effort' not in body and 'reasoning' not in body
+
+
+@pytest.mark.unit
+def test_nodecode_cyber_v1_turns_thinking_off_and_focus_on():
+    """Nodecode Cyber v1 uses top-level reasoning_effort=none regularly and low on Focus."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['nodecode']
+    assert profile['OPENROUTER_URL'] == NODECODE
+    models = {v for k, v in profile.items() if k.endswith('_MODEL')}
+    assert models == {'nodecode-cyber-v1'}
+    # Identity matters: _THINKING_ENABLE_FORM pairs by id(), and chat_tools_extra_body matches
+    # EXTRA_BODY_OPENAI_NATIVE by identity (Nodecode must not share it, see the next test).
+    assert P.MODELS_EXTRA_BODY_MAP['nodecode-cyber-v1'] is P.EXTRA_BODY_REASONING_EFFORT_NONE
+    assert P.get_extra_body('nodecode-cyber-v1', _dialect(NODECODE)) == {'reasoning_effort': 'none'}
+    focus = focus_extra_body('nodecode-cyber-v1', _dialect(NODECODE))
+    assert focus == {'reasoning_effort': 'low'}
+    bodies, instance_extra = _wire_bodies('nodecode-cyber-v1', NODECODE, ({}, {'extra_body': focus}))
+    assert instance_extra == {'reasoning_effort': 'none'}
+    assert bodies[0]['reasoning_effort'] == 'none'
+    assert bodies[1]['reasoning_effort'] == 'low'
+    for body in bodies:
+        assert 'thinking' not in body and 'reasoning' not in body
+
+
+@pytest.mark.unit
+def test_nodecode_focus_turn_keeps_low_effort_when_tools_are_sent():
+    """Nodecode takes tools with reasoning_effort=low (measured 2026-12-12), so Focus keeps thinking.
+
+    OpenAI's Chat Completions refuse that pair and chat_tools_extra_body pulls those models back to
+    none; the Nodecode model must stay out of that rule."""
+    tools = [{'type': 'function', 'function': {
+        'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
+    }}]
+    focus = focus_extra_body('nodecode-cyber-v1', _dialect(NODECODE))
+    bodies, _ = _wire_bodies('nodecode-cyber-v1', NODECODE, (
+        {'tools': tools}, {'extra_body': focus, 'tools': tools},
+    ))
+    assert bodies[0]['reasoning_effort'] == 'none'
+    assert bodies[1]['reasoning_effort'] == 'low'
+    assert bodies[1]['tools'] == tools
+    assert focus == {'reasoning_effort': 'low'}
