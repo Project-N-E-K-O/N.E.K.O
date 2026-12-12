@@ -21,6 +21,7 @@ from utils.llm_client import (
     messages_to_dict,
 )
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from config import TIME_ORIGINAL_TABLE_NAME, TIME_COMPRESSED_TABLE_NAME
 from memory.stop_names import collect_stop_names, strip_stop_names
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
@@ -987,16 +988,28 @@ class TimeIndexedMemory:
 
     def _check_and_migrate_schema(self, engine, lanlan_name: str) -> None:
         """Backfill timestamp columns and their read indexes table by table."""
+        def has_timestamp(conn, table):
+            rows = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            return any(row[1].lower() == "timestamp" for row in rows)
+
         migration_errors = []
         for table_name in [TIME_ORIGINAL_TABLE_NAME, TIME_COMPRESSED_TABLE_NAME]:
             table = self._validate_table_name(table_name)
             try:
                 with engine.connect() as conn:
-                    result = conn.execute(text(f"PRAGMA table_info({table})"))
-                    columns = [row[1] for row in result.fetchall()]
-                    if 'timestamp' not in columns:
-                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN timestamp DATETIME"))
-                        logger.info(f"[TimeIndexedMemory] 已为 {lanlan_name} 的表 {table} 补齐 timestamp 列")
+                    if not has_timestamp(conn, table):
+                        try:
+                            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN timestamp DATETIME"))
+                        except OperationalError as exc:
+                            # Another process may have added the column since our probe.
+                            # Keep unrelated SQL errors on the bounded repair path.
+                            if (
+                                getattr(exc.orig, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR
+                                or not has_timestamp(conn, table)
+                            ):
+                                raise
+                        else:
+                            logger.info(f"[TimeIndexedMemory] 已为 {lanlan_name} 的表 {table} 补齐 timestamp 列")
                     # SQLite secondary indexes carry rowid as their implicit
                     # tie-breaker, matching ORDER BY timestamp, rowid in the
                     # paginated reader without requiring a redundant column.

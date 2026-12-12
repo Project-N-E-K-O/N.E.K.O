@@ -9,6 +9,7 @@ import sys
 import threading
 import tracemalloc
 import types
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -978,6 +979,38 @@ def restored_index(timeindex_module, tmp_path, monkeypatch):
         yield manager, engine
     finally:
         engine.dispose()
+
+
+def test_index_repair_accepts_concurrent_timestamp_migration(timeindex_module, restored_index):
+    manager, engine = restored_index
+    migrated = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def migrate_after_probe(_conn, _cursor, statement, *_args):
+        if statement.startswith("ALTER TABLE"):
+            # A second process committed the same migration after table_info.
+            with closing(sqlite3.connect(engine.url.database)) as other:
+                other.execute(statement)
+                other.commit()
+            migrated.append(statement)
+
+    assert manager.has_conversation("turn", "cat") is False
+    assert len(migrated) == 2
+    with engine.connect() as conn:
+        for table in (_TABLE, timeindex_module.TIME_COMPRESSED_TABLE_NAME):
+            indexes = {row[1] for row in conn.execute(text(f"PRAGMA index_list({table})"))}
+            assert f"idx_{table}_timestamp" in indexes
+
+
+def test_index_repair_rejects_duplicate_unwritable_timestamp(timeindex_module, restored_index):
+    manager, engine = restored_index
+    with engine.begin() as conn:
+        # Generated columns are absent from table_info and cannot accept the turn time.
+        conn.execute(text(f"ALTER TABLE {_TABLE} ADD COLUMN timestamp AS (session_id)"))
+
+    with pytest.raises(OperationalError, match="duplicate column name") as failure:
+        manager.has_conversation("turn", "cat")
+    assert timeindex_module.is_structural_index_error(failure.value)
 
 
 def test_index_repair_preserves_schema_collision(timeindex_module, restored_index):
