@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "プロバイダーとキー"
             },
+            "how": {
+                "keyLead": "キーがまだない？手順どおりにやれば取得できるよ",
+                "key": "キーの取得方法",
+                "hostLead": "Host に何を入れるかわからない？手順どおりにやれば見つかるよ",
+                "host": "Host の探し方"
+            },
             "say": {
                 "free": "何も入力しなくていいよ、すぐお話しできるよ",
                 "saved": "キーは保存したよ、確かめたいならテストを押してね",
@@ -1614,6 +1620,7 @@
                 "dirty": "まだ保存していない変更があるよ",
                 "error": "設定を読み込めなかったよ、閉じて開き直してみて",
                 "key": "プロバイダーを選んで、キーを貼り付けて、保存してね",
+                "keyMissing": "「キーの取得方法」を押してね、教えるよ",
                 "keyFree": "両方とも無料版を選んで保存すれば、キーはいらないよ",
                 "keyFreeNow": "いまは無料回線だから、変えなくて大丈夫",
                 "plans": "もう加入しているなら、ここでログインか入力してね",
@@ -1682,8 +1689,8 @@
         },
         "coreProviderNames": {
             "free": "無料版（猫娘特典）",
-            "qwen": "Qwen-Omni（Alibaba百炼、最速、推奨）",
-            "qwen_intl": "Qwen-Omni（Alibaba国際版）",
+            "qwen": "Alibaba百炼",
+            "qwen_intl": "Alibaba国際版",
             "openai": "GPT-Realtime（OpenAI）",
             "glm": "GLM-Realtime（GLM、音声にはデフォルトで透かしが入るため、コンソールでオフにしてください）",
             "step": "Step-Audio（StepFun）",
@@ -1691,8 +1698,8 @@
         },
         "assistProviderNames": {
             "free": "無料版（猫娘特典）",
-            "qwen": "Alibaba百炼（Qwen、全機能対応、推奨）",
-            "qwen_intl": "Alibaba国際版（Qwen）",
+            "qwen": "Alibaba百炼",
+            "qwen_intl": "Alibaba国際版",
             "openai": "OpenAI（ChatGPT）",
             "glm": "GLM",
             "step": "StepFun",
@@ -1931,10 +1938,9 @@
         "mimoTokenPlanKeyLabel": "MiMo Token Plan キー",
         "mimoTokenPlanKeyPlaceholder": "Token Plan キーを入力（tp-xxxxx）",
         "mimoTokenPlanKeyHint": "有効にすると、MiMo はこの Token Plan キーとエンドポイントのみを使用し、通常の MiMo API キーはロックされます。",
-        "bailianWorkspaceIdLabel": "Bailian API Host（意思決定モデル）",
+        "bailianWorkspaceIdLabel": "Bailian API Host",
         "bailianWorkspaceIdPlaceholder": "例: ws-xxxxxxxxxxxxxxxx.ap-southeast-1.maas.aliyuncs.com",
         "bailianWorkspaceIdHint": "Bailian（Model Studio）の専用意思決定モデル用のホストを設定します。Bailian の既定の意思決定エンドポイントを使う場合、空欄にすると通常のチャットモデルが判断を行います。",
-        "bailianWorkspaceGuideTitle": "入力方法",
         "bailianWorkspaceGuideFind": "意思決定モデル用の API キーを作成したときに選んだワークスペースを探します。通常はデフォルトのワークスペースです。",
         "bailianWorkspaceGuideSave": "そのワークスペースの「API Host」列からドメイン全体をコピーして上の欄に貼り付け、「設定を保存」をクリックします。",
         "bailianWorkspaceGuideAlternatives": "API キーの作成完了ダイアログからも API Host をコピーできます。ワークスペース ID だけの入力にも対応しています。",

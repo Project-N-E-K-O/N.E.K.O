@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "Proveedor y clave"
             },
+            "how": {
+                "keyLead": "¿Aún no tienes clave? Sigue los pasos y la tendrás",
+                "key": "Cómo conseguir una clave",
+                "hostLead": "¿No sabes qué poner en Host? Sigue los pasos y lo encontrarás",
+                "host": "Cómo encontrar el Host"
+            },
             "say": {
                 "free": "No hace falta rellenar nada, ya podemos charlar",
                 "saved": "La clave está guardada, pulsa Probar si quieres asegurarte",
@@ -1614,6 +1620,7 @@
                 "dirty": "Hay cambios que aún no has guardado",
                 "error": "No se cargó la configuración, cierra y vuelve a abrir la página",
                 "key": "Elige un proveedor, pega tu clave y guarda",
+                "keyMissing": "Pulsa «Cómo conseguir una clave» y te guío",
                 "keyFree": "Elige la versión gratuita en las dos listas y guarda, así no hace falta clave",
                 "keyFreeNow": "Ya estás en la línea gratuita, no hay nada que cambiar",
                 "plans": "Si ya eres miembro, inicia sesión o escríbela aquí",
@@ -1682,8 +1689,8 @@
         },
         "coreProviderNames": {
             "free": "Versión gratuita (beneficio exclusivo de N.E.K.O.)",
-            "qwen": "Qwen-Omni (Alibaba Bailian, velocidad más rápida, recomendado)",
-            "qwen_intl": "Qwen-Omni (Alibaba Internacional)",
+            "qwen": "Alibaba Bailian",
+            "qwen_intl": "Alibaba Internacional",
             "openai": "GPT en tiempo real (OpenAI)",
             "glm": "GLM-Realtime (Zhipu; el audio lleva marca de agua por defecto, desactívala en la consola)",
             "step": "Step-Audio (StepFun)",
@@ -1691,8 +1698,8 @@
         },
         "assistProviderNames": {
             "free": "Versión gratuita (beneficio exclusivo de N.E.K.O.)",
-            "qwen": "Alibaba Bailian (Qwen, funciones más completas, recomendado)",
-            "qwen_intl": "Alibaba Internacional (Qwen)",
+            "qwen": "Alibaba Bailian",
+            "qwen_intl": "Alibaba Internacional",
             "openai": "OpenAI (ChatGPT)",
             "glm": "GLM",
             "step": "paso divertido",
@@ -1931,10 +1938,9 @@
         "mimoTokenPlanKeyLabel": "Clave de MiMo Token Plan",
         "mimoTokenPlanKeyPlaceholder": "Introduce la clave Token Plan (tp-xxxxx)",
         "mimoTokenPlanKeyHint": "Al activarlo, MiMo solo usa la clave y el endpoint de Token Plan; la clave normal de MiMo queda bloqueada.",
-        "bailianWorkspaceIdLabel": "API Host de Bailian (modelo de decisión)",
+        "bailianWorkspaceIdLabel": "API Host de Bailian",
         "bailianWorkspaceIdPlaceholder": "p. ej. ws-xxxxxxxxxxxxxxxx.ap-southeast-1.maas.aliyuncs.com",
         "bailianWorkspaceIdHint": "Configura el host del modelo de decisión especializado de Bailian (Model Studio). Si usas el endpoint de decisión predeterminado de Bailian, puedes dejar el campo vacío para que un modelo de chat normal se encargue de las decisiones.",
-        "bailianWorkspaceGuideTitle": "Cómo rellenar este campo",
         "bailianWorkspaceGuideFind": "Busca el espacio de trabajo que seleccionaste al crear la clave de API para el modelo de decisión. Suele ser el espacio de trabajo predeterminado.",
         "bailianWorkspaceGuideSave": "Copia el dominio completo de la columna API Host de ese espacio de trabajo, pégalo en el campo de arriba y haz clic en «Guardar configuración».",
         "bailianWorkspaceGuideAlternatives": "También puedes copiar el API Host desde la ventana de confirmación al crear una clave de API. Este campo también admite solo el ID del espacio de trabajo.",

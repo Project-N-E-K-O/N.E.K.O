@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "服務商和 Key"
             },
+            "how": {
+                "keyLead": "還沒有 Key？跟著做就能拿到",
+                "key": "怎麼拿到 Key",
+                "hostLead": "不知道 Host 填什麼？跟著做就能找到",
+                "host": "怎麼找到 Host"
+            },
             "say": {
                 "free": "什麼都不用填，現在就能聊天喔",
                 "saved": "Key 存好了，想確認就點測一下",
@@ -1614,6 +1620,7 @@
                 "dirty": "有改動還沒保存喔",
                 "error": "設定沒讀出來，關掉再打開試試",
                 "key": "選一家服務商，把 Key 貼進來，再點保存",
+                "keyMissing": "點「怎麼拿到 Key」，我教你",
                 "keyFree": "兩處都選免費版再點保存，就不用 Key 了",
                 "keyFreeNow": "現在走的就是免費線路，不用改",
                 "plans": "已經有會員的話，在這裡登入或填上",
@@ -1682,8 +1689,8 @@
         },
         "coreProviderNames": {
             "free": "免費版（貓娘專屬福利）",
-            "qwen": "Qwen-Omni（阿里百煉，速度最快，推薦⭐）",
-            "qwen_intl": "Qwen-Omni（阿里國際版）",
+            "qwen": "阿里百煉",
+            "qwen_intl": "阿里國際版",
             "openai": "GPT-Realtime（OpenAI）",
             "glm": "GLM-Realtime（智譜，語音預設帶浮水印，需到控制台關閉）",
             "step": "Step-Audio（階躍星辰）",
@@ -1691,8 +1698,8 @@
         },
         "assistProviderNames": {
             "free": "免費版（貓娘專屬福利）",
-            "qwen": "阿里百煉（Qwen，功能最全，推薦⭐）",
-            "qwen_intl": "阿里國際版（Qwen）",
+            "qwen": "阿里百煉",
+            "qwen_intl": "阿里國際版",
             "openai": "OpenAI (ChatGPT)",
             "glm": "智譜 (GLM)",
             "step": "階躍星辰 (StepFun)",
@@ -1931,10 +1938,9 @@
         "mimoTokenPlanKeyLabel": "MiMo Token Plan Key",
         "mimoTokenPlanKeyPlaceholder": "輸入 Token Plan Key（tp-xxxxx）",
         "mimoTokenPlanKeyHint": "啟用後，MiMo 只使用此 Token Plan Key 和端點；普通 MiMo API Key 會被鎖定。",
-        "bailianWorkspaceIdLabel": "百煉 API Host（決策模型）",
+        "bailianWorkspaceIdLabel": "百煉 API Host",
         "bailianWorkspaceIdPlaceholder": "例如 ws-xxxxxxxxxxxxxxxx.cn-beijing.maas.aliyuncs.com",
         "bailianWorkspaceIdHint": "用於設定阿里百煉或阿里國際版的專用決策介面。沿用阿里的預設決策網址時，留空會改用一般聊天模型。",
-        "bailianWorkspaceGuideTitle": "如何填寫",
         "bailianWorkspaceGuideFind": "找到建立決策模型 API Key 時選擇的業務空間，通常是「預設業務空間」。",
         "bailianWorkspaceGuideSave": "複製該空間「API Host」欄的完整網域名稱，貼到上方輸入框，再點選「保存設置」。",
         "bailianWorkspaceGuideAlternatives": "建立 API Key 成功時的彈出視窗也能複製 API Host。這裡也可以只填業務空間 ID。",

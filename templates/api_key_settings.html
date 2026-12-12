@@ -71,9 +71,6 @@
                                 <span class="ai-block__icon" data-ai-icon="wave" aria-hidden="true"></span>
                                 <span data-i18n="api.coreApiKey">语音模型 API Key</span>
                             </h3>
-                            <button type="button" id="api-quick-start-button" class="api-guide-trigger nk-btn nk-btn--secondary nk-btn--sm"
-                                aria-haspopup="dialog" aria-controls="api-quick-start-dialog"
-                                data-i18n="api.quickStart">快速开始</button>
                         </div>
 
                         <form id="api-key-form">
@@ -105,6 +102,14 @@
                                         data-i18n="api.freeVersionHint">（免费版无需填写）</span></label>
                                 <input type="text" id="apiKeyInput" data-i18n-placeholder="api.coreApiKeyPlaceholder"
                                     placeholder="Enter your API Key" required>
+                                <!-- 新手引导的入口：Key 框空着时是一条显眼的提示，填了以后收成一个小按钮（样式表按 :placeholder-shown 切） -->
+                                <div class="ai-howto nk-note">
+                                    <span class="ai-howto__icon" data-ai-icon="info" aria-hidden="true"></span>
+                                    <span class="ai-howto__lead" data-i18n="api.ai.how.keyLead">还没有 Key？跟着做就能拿到</span>
+                                    <button type="button" id="api-quick-start-button" class="api-guide-trigger nk-btn nk-btn--secondary nk-btn--sm"
+                                        aria-haspopup="dialog" aria-controls="api-quick-start-dialog"
+                                        data-i18n="api.ai.how.key">怎么拿到 Key</button>
+                                </div>
                                 <em data-i18n="api.coreApiAutoFillHint" class="ai-hint">Key从API管理簿自动填充，也可在此直接输入</em>
                             </div>
                         </form>
@@ -173,7 +178,7 @@
                         <!-- 百炼 API Host（业务空间专属域名）：决策模型用 qwen / qwen_intl 时显示（见 updateBailianWorkspaceControls） -->
                         <div id="bailianWorkspaceRow" class="field-row" style="display: none;">
                             <label for="bailianWorkspaceIdInput">
-                                <span data-i18n="api.bailianWorkspaceIdLabel">百炼 API Host（决策模型）</span>
+                                <span data-i18n="api.bailianWorkspaceIdLabel">百炼 API Host</span>
                             </label>
                             <input type="text" id="bailianWorkspaceIdInput"
                                 data-i18n-placeholder="api.bailianWorkspaceIdPlaceholder"
@@ -185,9 +190,13 @@
                             <em id="bailianWorkspaceRegionNote" role="status"
                                 class="ai-hint ai-hint--warn" style="display: none;"></em>
                             <div class="bailian-host-help">
-                                <p id="bailianWorkspaceIdHint" data-i18n="api.bailianWorkspaceIdHint">用于配置阿里百炼或阿里国际版的专用决策接口。沿用阿里的默认决策地址时，留空会改用普通聊天模型。</p>
-                                <details>
-                                    <summary data-i18n="api.bailianWorkspaceGuideTitle">如何填写</summary>
+                                <!-- 同上：Host 框空着时这一行是显眼的提示，填了以后收成一个小按钮 -->
+                                <details class="ai-howto-fold">
+                                    <summary class="ai-howto nk-note">
+                                        <span class="ai-howto__icon" data-ai-icon="info" aria-hidden="true"></span>
+                                        <span class="ai-howto__lead" data-i18n="api.ai.how.hostLead">不知道 Host 填什么？跟着做就能找到</span>
+                                        <span class="ai-howto__open nk-btn nk-btn--secondary nk-btn--sm" data-i18n="api.ai.how.host">怎么找到 Host</span>
+                                    </summary>
                                     <div class="bailian-host-guide">
                                         <ol>
                                             <li>
@@ -204,6 +213,7 @@
                                             data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
                                     </div>
                                 </details>
+                                <p id="bailianWorkspaceIdHint" data-i18n="api.bailianWorkspaceIdHint">用于配置阿里百炼或阿里国际版的专用决策接口。沿用阿里的默认决策地址时，留空会改用普通聊天模型。</p>
                             </div>
                         </div>
                     </div>

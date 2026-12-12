@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "Сервис и ключ"
             },
+            "how": {
+                "keyLead": "Ещё нет ключа? Следуй шагам, и он у тебя будет",
+                "key": "Как получить ключ",
+                "hostLead": "Не знаешь, что вписать в Host? Следуй шагам, и найдёшь",
+                "host": "Как найти Host"
+            },
             "say": {
                 "free": "Ничего заполнять не нужно, можно сразу болтать",
                 "saved": "Ключ сохранён, для уверенности нажми Проверить",
@@ -1614,6 +1620,7 @@
                 "dirty": "Есть изменения, которые ещё не сохранены",
                 "error": "Настройки не загрузились, закрой и открой страницу снова",
                 "key": "Выбери сервис, вставь ключ и нажми сохранить",
+                "keyMissing": "Нажми «Как получить ключ», я подскажу",
                 "keyFree": "Выбери бесплатную версию в обоих списках и сохрани, тогда ключ не нужен",
                 "keyFreeNow": "Сейчас и так бесплатная линия, менять ничего не надо",
                 "plans": "Если подписка уже есть, войди или введи её здесь",
@@ -1682,8 +1689,8 @@
         },
         "coreProviderNames": {
             "free": "Бесплатная версия (Эксклюзив N.E.K.O.)",
-            "qwen": "Qwen-Omni (Alibaba Bailian, Рекомендуется)",
-            "qwen_intl": "Qwen-Omni (Alibaba Intl)",
+            "qwen": "Alibaba Bailian",
+            "qwen_intl": "Alibaba Intl",
             "openai": "GPT-Realtime (OpenAI)",
             "glm": "GLM-Realtime (Zhipu; голос по умолчанию с водяным знаком, отключите его в консоли)",
             "step": "Step-Audio (StepFun)",
@@ -1691,8 +1698,8 @@
         },
         "assistProviderNames": {
             "free": "Бесплатная версия (Эксклюзив N.E.K.O.)",
-            "qwen": "Alibaba Bailian (Qwen, Рекомендуется)",
-            "qwen_intl": "Alibaba Intl (Qwen)",
+            "qwen": "Alibaba Bailian",
+            "qwen_intl": "Alibaba Intl",
             "openai": "OpenAI (ChatGPT)",
             "glm": "GLM",
             "step": "StepFun",
@@ -1931,10 +1938,9 @@
         "mimoTokenPlanKeyLabel": "Ключ MiMo Token Plan",
         "mimoTokenPlanKeyPlaceholder": "Введите ключ Token Plan (tp-xxxxx)",
         "mimoTokenPlanKeyHint": "Если включено, MiMo использует только этот ключ и endpoint Token Plan; обычный ключ MiMo API блокируется.",
-        "bailianWorkspaceIdLabel": "API Host Bailian (модель решений)",
+        "bailianWorkspaceIdLabel": "API Host Bailian",
         "bailianWorkspaceIdPlaceholder": "например, ws-xxxxxxxxxxxxxxxx.ap-southeast-1.maas.aliyuncs.com",
         "bailianWorkspaceIdHint": "Укажите хост для специализированной модели решений Bailian (Model Studio). При использовании стандартного адреса Bailian для решений пустое поле переключает обработку решений на обычную чат-модель.",
-        "bailianWorkspaceGuideTitle": "Как заполнить поле",
         "bailianWorkspaceGuideFind": "Найдите рабочее пространство, выбранное при создании API-ключа для модели решений. Обычно это рабочее пространство по умолчанию.",
         "bailianWorkspaceGuideSave": "Скопируйте полный домен из столбца API Host этого пространства, вставьте его в поле выше и нажмите «Сохранить настройки».",
         "bailianWorkspaceGuideAlternatives": "API Host также можно скопировать из окна подтверждения после создания API-ключа. В качестве альтернативы можно указать ID рабочего пространства.",

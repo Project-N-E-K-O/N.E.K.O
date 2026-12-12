@@ -5260,3 +5260,90 @@ def test_api_key_screen_swap_never_changes_the_scroll_range(page: Page) -> None:
         fits += result["settled"] == 0
     # At least one of the screens fits the window: that is the case a stray range would turn scrollable.
     assert fits >= 1
+
+
+_API_KEY_GUIDE_ENTRIES = """() => {
+    const shown = (el) => !!el && getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
+    const keyInput = document.getElementById('apiKeyInput');
+    const keyRow = keyInput.closest('.field-row');
+    const keyStrip = keyRow.querySelector('.ai-howto');
+    const hostRow = document.getElementById('bailianWorkspaceRow');
+    const hostStrip = hostRow.querySelector('.ai-howto');
+    const stage = document.querySelector('.container-content');
+    const wide = (strip, row) => strip.getBoundingClientRect().width >= row.getBoundingClientRect().width - 1;
+    return {
+        keyEmpty: keyInput.matches(':placeholder-shown') && !keyInput.disabled,
+        keyLead: shown(keyStrip.querySelector('.ai-howto__lead')),
+        keyButton: shown(document.getElementById('api-quick-start-button')),
+        keyWide: wide(keyStrip, keyRow),
+        hostRow: shown(hostRow),
+        hostEmpty: document.getElementById('bailianWorkspaceIdInput').matches(':placeholder-shown'),
+        hostLead: shown(hostStrip.querySelector('.ai-howto__lead')),
+        hostButton: shown(hostStrip.querySelector('.nk-btn')),
+        hostOpen: hostRow.querySelector('details').open,
+        more: stage.dataset.nkScrollMore,
+        hidden: stage.scrollHeight - stage.clientHeight - stage.scrollTop,
+        say: document.querySelector('.nk-guide__say').dataset.i18n,
+    };
+}"""
+
+
+@pytest.mark.frontend
+def test_api_key_guide_entries_are_loud_only_while_their_field_is_empty(page: Page) -> None:
+    """A newcomer with no key is shown how to get one right under the empty field.
+
+    The entry to the quick-start dialog (and the one to the Host steps) is a full-width note
+    while its field is empty and shrinks to its button once the field holds something. She
+    points at it, and the scroll area says there is more below when the Host row is cut off.
+    """
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(key_missing=True))
+    page.click("#ai-home-state .nk-statepill__action .nk-btn")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    page.wait_for_timeout(700)
+    empty = page.evaluate(_API_KEY_GUIDE_ENTRIES)
+    assert empty["keyEmpty"] and empty["keyLead"] and empty["keyButton"] and empty["keyWide"], empty
+    assert empty["say"] == "api.ai.say.keyMissing", empty
+    assert empty["hidden"] >= 12 and empty["more"] == "true", empty
+
+    # The entry opens the same quick-start dialog as before.
+    page.click("#api-quick-start-button")
+    page.wait_for_selector("#api-quick-start-dialog[open]", timeout=5000)
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#api-quick-start-dialog:not([open])", state="attached", timeout=5000)
+
+    # Typing a key turns the note back into a plain button; clearing it brings the note back.
+    page.click("#apiKeyInput")
+    page.keyboard.type("sk-demo-0000-not-a-real-key")
+    typed = page.evaluate(_API_KEY_GUIDE_ENTRIES)
+    assert not typed["keyEmpty"] and not typed["keyLead"] and typed["keyButton"] and not typed["keyWide"], typed
+    page.keyboard.press("Control+A")
+    page.keyboard.press("Delete")
+    assert page.evaluate(_API_KEY_GUIDE_ENTRIES)["keyLead"] is True
+
+    # The Host row: same rule, and its entry unfolds the steps in place.
+    host = page.evaluate(_API_KEY_GUIDE_ENTRIES)
+    assert host["hostRow"], host
+    assert host["hostEmpty"] and host["hostLead"] and host["hostButton"] and not host["hostOpen"], host
+    page.evaluate("() => document.querySelector('#bailianWorkspaceRow summary').scrollIntoView({ block: 'center' })")
+    page.click("#bailianWorkspaceRow summary")
+    assert page.evaluate(_API_KEY_GUIDE_ENTRIES)["hostOpen"] is True
+    page.click("#bailianWorkspaceIdInput")
+    page.keyboard.type("ws-demo0000.cn-beijing.maas.aliyuncs.com")
+    filled = page.evaluate(_API_KEY_GUIDE_ENTRIES)
+    assert not filled["hostLead"] and filled["hostButton"], filled
+
+    # Scrolled to the end, nothing is left below and the hint goes away.
+    page.evaluate("() => { const stage = document.querySelector('.container-content'); stage.scrollTop = stage.scrollHeight; }")
+    page.wait_for_function("() => document.querySelector('.container-content').dataset.nkScrollMore === 'false'", timeout=5000)
+
+
+@pytest.mark.frontend
+def test_api_key_saved_key_keeps_the_guide_entry_quiet_and_home_needs_no_scroll_hint(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
+    # The home screen fits the window: nothing below, no hint.
+    assert page.evaluate("() => document.querySelector('.container-content').dataset.nkScrollMore") == "false"
+    _open_api_key_screen(page, "key")
+    page.wait_for_timeout(300)
+    saved = page.evaluate(_API_KEY_GUIDE_ENTRIES)
+    assert not saved["keyEmpty"] and not saved["keyLead"] and saved["keyButton"], saved
+    assert saved["say"] == "api.ai.say.key", saved

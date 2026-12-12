@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "Provider and key"
             },
+            "how": {
+                "keyLead": "No key yet? Follow the steps to get one",
+                "key": "How to get a key",
+                "hostLead": "Not sure what the Host is? Follow the steps to find it",
+                "host": "How to find the Host"
+            },
             "say": {
                 "free": "Nothing to fill in, we can chat right now",
                 "saved": "Your key is saved, tap Test if you want to be sure",
@@ -1614,6 +1620,7 @@
                 "dirty": "You have changes that are not saved yet",
                 "error": "The settings did not load, close and reopen this page",
                 "key": "Pick a provider, paste your key, then save",
+                "keyMissing": "Tap \"How to get a key\", I'll walk you through",
                 "keyFree": "Choose the free version in both lists and save, then no key is needed",
                 "keyFreeNow": "You are already on the free line, nothing to change",
                 "plans": "Already a member? Sign in or enter it here",
@@ -1682,8 +1689,8 @@
         },
         "coreProviderNames": {
             "free": "Free Version (N.E.K.O. Exclusive Benefit)",
-            "qwen": "Qwen-Omni (Alibaba Bailian, Fastest Speed, Recommended)",
-            "qwen_intl": "Qwen-Omni (Alibaba Intl)",
+            "qwen": "Alibaba Bailian",
+            "qwen_intl": "Alibaba Intl",
             "openai": "GPT-Realtime (OpenAI)",
             "glm": "GLM-Realtime (Zhipu; audio is watermarked by default, turn it off in the Zhipu console)",
             "step": "Step-Audio (StepFun)",
@@ -1691,8 +1698,8 @@
         },
         "assistProviderNames": {
             "free": "Free Version (N.E.K.O. Exclusive Benefit)",
-            "qwen": "Alibaba Bailian (Qwen, Most Complete Features, Recommended)",
-            "qwen_intl": "Alibaba Intl (Qwen)",
+            "qwen": "Alibaba Bailian",
+            "qwen_intl": "Alibaba Intl",
             "openai": "OpenAI (ChatGPT)",
             "glm": "GLM",
             "step": "StepFun",
@@ -1931,10 +1938,9 @@
         "mimoTokenPlanKeyLabel": "MiMo Token Plan Key",
         "mimoTokenPlanKeyPlaceholder": "Enter Token Plan key (tp-xxxxx)",
         "mimoTokenPlanKeyHint": "When enabled, MiMo uses only this Token Plan key and endpoint; the normal MiMo API key is locked.",
-        "bailianWorkspaceIdLabel": "Bailian API Host (decision model)",
+        "bailianWorkspaceIdLabel": "Bailian API Host",
         "bailianWorkspaceIdPlaceholder": "e.g. ws-xxxxxxxxxxxxxxxx.ap-southeast-1.maas.aliyuncs.com",
         "bailianWorkspaceIdHint": "Set the host for the dedicated Bailian (Model Studio) decision model. If you use Bailian’s default decision endpoint, leaving this blank lets a regular chat model handle decisions.",
-        "bailianWorkspaceGuideTitle": "How to fill this in",
         "bailianWorkspaceGuideFind": "Find the workspace you selected when you created the API key for the decision model. This is usually the default workspace.",
         "bailianWorkspaceGuideSave": "Copy the full domain from that workspace’s API Host column, paste it into the field above, and click Save Settings.",
         "bailianWorkspaceGuideAlternatives": "You can also copy the API Host from the confirmation dialog after creating an API key. This field also accepts a workspace ID.",

@@ -86,6 +86,7 @@
         sayDirty: ['api.ai.say.dirty', '有改动还没保存哦'],
         sayError: ['api.ai.say.error', '配置没读出来，关掉再打开试试'],
         sayKey: ['api.ai.say.key', '选一家服务商，把 Key 粘进来，再点保存'],
+        sayKeyMissing: ['api.ai.say.keyMissing', '点「怎么拿到 Key」，我教你'],
         sayKeyFree: ['api.ai.say.keyFree', '两处都选免费版再点保存，就不用 Key 了'],
         sayKeyFreeNow: ['api.ai.say.keyFreeNow', '现在走的就是免费线路，不用改'],
         sayPlans: ['api.ai.say.plans', '已经有会员的话，在这里登录或填上'],
@@ -196,6 +197,9 @@
         onPoke: () => { poked = !poked; speak(); },
     });
     $('ai-guide').appendChild(guide.element);
+
+    // 下面还有内容时，滚动区底边渐隐加一个往下指的小三角（样式库现成的）：默认窗口里 Host 那一格在第一屏下面，要让人知道还有
+    if (stage && typeof UI.attachScrollHint === 'function') UI.attachScrollHint(stage);
 
     // 模板里标了 data-ai-icon 的小格子放上图标
     document.querySelectorAll('[data-ai-icon]').forEach((slot) => {
@@ -309,7 +313,10 @@
         if (isBusy()) line = 'saySaving';
         else if (view === 'key') {
             const free = Boolean(saved && saved.core.free && saved.assist.free);
-            line = keyEntry === 'free' ? (free && !dirty ? 'sayKeyFreeNow' : 'sayKeyFree') : 'sayKey';
+            // 存下来的那一份还缺 Key：把「怎么拿到 Key」那个入口指给她看
+            const missing = Boolean(saved && !saved.custom && [saved.core, saved.assist].some((side) => !side.free && !side.hasKey));
+            if (keyEntry === 'free') line = free && !dirty ? 'sayKeyFreeNow' : 'sayKeyFree';
+            else line = missing ? 'sayKeyMissing' : 'sayKey';
         } else if (view === 'plans') line = 'sayPlans';
         else if (view === 'advanced') line = 'sayAdvanced';
         else {

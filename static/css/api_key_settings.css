@@ -72,6 +72,17 @@ body.api-key-settings-page .nk-page-header .neko-window-controls { align-self: f
    --ai-stage-end 不能小于那段位移（--nk-rise-shift 的 0.45 倍）。 */
 .ai-main { display: flex; flex-direction: column; gap: 18px; max-width: var(--ai-main-max); min-height: 100%; padding: 8px 0 0; }
 .ai-main > * { min-width: 0; }   /* 里面的东西再长也不许把主区撑到她那一栏底下 */
+/* 下面还有内容：滚动区底边一层渐隐，中间一个往下指的小三角（样式库的 NekoUI.attachScrollHint，api_key_home.js 挂的）。
+   渐隐要盖成「页面的底」的样子。这一页的底是一幅渐变，没有哪个纯色对得上：把页面的底钉在窗口上原样再画一遍，
+   用遮罩让它从上往下显出来，换哪一种底都对得上。 */
+.ai-stage > .nk-scrollhint > .nk-scrollhint__fade {
+  background: var(--nk-glass-ice) fixed;
+  /* 遮罩只看不透明度，拿哪个不透明的颜色都一样；这里用正文字色的变量，不写死色值 */
+  -webkit-mask: linear-gradient(to bottom, transparent, var(--nk-ink) 76%); mask: linear-gradient(to bottom, transparent, var(--nk-ink) 76%);
+}
+body.api-key-settings-page[data-ai-bg="window"] .ai-stage > .nk-scrollhint > .nk-scrollhint__fade {
+  background: var(--nk-page-sky-layers) fixed; background-blend-mode: normal, multiply, normal;
+}
 
 /* 一步一屏：每一块用 data-ai-view 写自己属于哪几屏，不属于现在这一屏的不显示 */
 .ai-main[data-view="home"] > :not([data-ai-view~="home"]),
@@ -310,10 +321,28 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 .mimo-token-plan-toggle { flex: none; white-space: nowrap; }
 
 /* 百炼 API Host 的填写说明 */
-.bailian-host-help { width: 100%; color: var(--nk-ink-2); font: var(--nk-type-hint); overflow-wrap: anywhere; }
+.bailian-host-help { display: flex; flex-direction: column; gap: 8px; width: 100%; color: var(--nk-ink-2); font: var(--nk-type-hint); overflow-wrap: anywhere; }
 .bailian-host-help p { margin: 0; }
-.bailian-host-help summary { width: fit-content; padding-block: 4px; color: var(--nk-primary-ink); cursor: pointer; }
+/* 新手引导的入口（怎么拿到 Key、怎么找到 Host）。那一格空着的时候是一整行显眼的提示：浅底、图标、一句话、右边一个按钮；
+   填了以后收成只剩那个小按钮，不占地方。空不空看输入框的 :placeholder-shown，不用脚本（免费版把 Key 框禁用，不算空）。
+   Host 那一条是折叠块的把手：空着时整块一个浅底，展开的步骤接在同一块里。 */
+.ai-howto { align-items: center; width: fit-content; max-width: 100%; padding: 0; background: none; border-radius: var(--nk-r-ctl); font: var(--nk-type-row); }
+.ai-howto__icon, .ai-howto__lead { display: none; }
+.ai-howto__icon { flex: none; place-items: center; width: 24px; height: 24px; color: var(--nk-primary-ink); }
+.ai-howto__icon > .nk-icon { width: 22px; height: 22px; }
+.ai-howto__lead { flex: 1 1 auto; min-width: 0; color: var(--nk-ink); letter-spacing: calc(var(--nk-ls, 1) * .04em); }
+.ai-howto > .nk-btn { flex: none; }
+.ai-howto-fold { border-radius: var(--nk-r-ctl); }
+.ai-howto-fold > summary { list-style: none; cursor: pointer; }
+.ai-howto-fold > summary::-webkit-details-marker { display: none; }
+.ai-howto-fold > summary:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
+.ai-howto-fold > summary > .nk-btn { pointer-events: none; }   /* 整行都是开合的把手，里面那颗只是样子 */
 .bailian-host-guide { margin-top: 6px; padding: 10px 16px; border-radius: var(--nk-r-ctl); background: var(--nk-primary-soft); color: var(--nk-ink); }
+:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .ai-howto { width: 100%; padding: 10px 12px 10px 16px; }
+:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) :is(div.ai-howto, .ai-howto-fold) { background: var(--nk-primary-soft); }
+:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .ai-howto__icon { display: grid; }
+:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .ai-howto__lead { display: block; }
+:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .bailian-host-guide { margin-top: 0; padding: 2px 16px 14px 50px; background: none; }
 .bailian-host-guide ol { margin: 0 0 8px; padding-inline-start: 1.4em; }
 .bailian-host-guide li + li { margin-top: 6px; }
 :is(.bailian-host-guide, .api-guide-steps, .subscription-card) a:not(.gsv-tutorial-link) { color: var(--nk-primary-ink); text-underline-offset: 3px; }

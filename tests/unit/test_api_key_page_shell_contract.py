@@ -205,6 +205,51 @@ def test_stylesheet_uses_design_tokens_only():
     assert not re.search(r"#chatgpt-settings\s*\{[^}]*margin-bottom:", css)
 
 
+def test_guide_entries_sit_right_under_the_field_they_explain():
+    """How to get a key / how to find the Host: one entry each, in the row of the field it is about.
+
+    While the field is empty the entry is a full-width note; once filled it shrinks to its
+    button. The stylesheet tells the two apart by :placeholder-shown, with no script involved.
+    """
+    tree = _tree()
+
+    def classes(node: dict) -> list[str]:
+        return (node["attrs"].get("class") or "").split()
+
+    # The quick-start dialog opens from the key row, not from a corner of the card heading.
+    button = _by_id(tree, "api-quick-start-button")
+    assert button["attrs"]["aria-controls"] == "api-quick-start-dialog"
+    assert button["attrs"]["data-i18n"] == "api.ai.how.key"
+    strip = button["parent"]
+    assert {"ai-howto", "nk-note"} <= set(classes(strip))
+    assert strip["parent"] is _by_id(tree, "apiKeyInput")["parent"]
+    row_children = [node for node in tree.nodes if node["parent"] is strip["parent"]]
+    assert row_children.index(strip) == row_children.index(_by_id(tree, "apiKeyInput")) + 1
+
+    # The Host entry is the handle of the fold that holds the steps.
+    summaries = [node for node in tree.nodes if node["tag"] == "summary" and "bailianWorkspaceRow" in node["parents"]]
+    assert len(summaries) == 1
+    summary = summaries[0]
+    assert {"ai-howto", "nk-note"} <= set(classes(summary))
+    assert "ai-howto-fold" in classes(summary["parent"]) and summary["parent"]["tag"] == "details"
+    inside = [node["attrs"].get("data-i18n") for node in tree.nodes if node["parent"] is summary]
+    assert inside == [None, "api.ai.how.hostLead", "api.ai.how.host"]
+    assert _by_id(tree, "bailianWorkspaceConsoleLink")["parent"]["parent"]["parent"]["parent"] is summary["parent"]
+
+    css = STYLESHEET.read_text(encoding="utf-8")
+    loud = (
+        ":is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), "
+        "#bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown))"
+    )
+    assert f"{loud} .ai-howto__lead {{ display: block; }}" in css
+    assert ".ai-howto__icon, .ai-howto__lead { display: none; }" in css
+
+    # The Host row starts below the fold of the default window: the scroll area says so.
+    script = HOME_SCRIPT.read_text(encoding="utf-8")
+    assert "UI.attachScrollHint(stage)" in script
+    assert ".ai-stage > .nk-scrollhint > .nk-scrollhint__fade" in css
+
+
 def test_home_script_only_reads_the_form():
     script = HOME_SCRIPT.read_text(encoding="utf-8")
     code = re.sub(r"/\*.*?\*/", "", script, flags=re.S)
@@ -224,9 +269,15 @@ def test_home_script_only_reads_the_form():
 
 
 def _home_copy() -> dict[str, str]:
+    """Every api.ai.* key and its Chinese fallback: the script's table plus the template's own."""
     script = HOME_SCRIPT.read_text(encoding="utf-8")
     pairs = dict(re.findall(r"\['(api\.ai\.[A-Za-z.]+)', '([^']*)'\]", script))
     assert len(pairs) >= 35
+    in_template = dict(re.findall(r'data-i18n="(api\.ai\.[A-Za-z.]+)">([^<]*)<', _template()))
+    # The two guide entries (how to get a key, how to find the Host) are plain markup in the form.
+    assert {"api.ai.how.keyLead", "api.ai.how.key", "api.ai.how.hostLead", "api.ai.how.host"} <= set(in_template)
+    assert not set(pairs) & set(in_template)
+    pairs.update(in_template)
     return pairs
 
 

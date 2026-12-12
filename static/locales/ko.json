@@ -1602,6 +1602,12 @@
             "view": {
                 "key": "서비스 제공자와 키"
             },
+            "how": {
+                "keyLead": "아직 키가 없나요? 따라 하면 받을 수 있어요",
+                "key": "키 받는 방법",
+                "hostLead": "Host에 무엇을 넣을지 모르겠나요? 따라 하면 찾을 수 있어요",
+                "host": "Host 찾는 방법"
+            },
             "say": {
                 "free": "아무것도 안 넣어도 바로 이야기할 수 있어요",
                 "saved": "키는 저장했어요, 확인하려면 테스트를 눌러요",
@@ -1614,6 +1620,7 @@
                 "dirty": "아직 저장 안 한 변경이 있어요",
                 "error": "설정을 못 읽었어요, 닫았다가 다시 열어 봐요",
                 "key": "제공자를 고르고 키를 붙여 넣은 다음 저장해요",
+                "keyMissing": "「키 받는 방법」을 눌러요, 알려 줄게요",
                 "keyFree": "두 곳 모두 무료 버전을 고르고 저장하면 키가 필요 없어요",
                 "keyFreeNow": "지금 이미 무료 회선이라 바꿀 게 없어요",
                 "plans": "이미 구독 중이라면 여기서 로그인하거나 입력해요",
@@ -1682,8 +1689,8 @@
         },
         "coreProviderNames": {
             "free": "무료 버전(N.E.K.O. 독점 혜택)",
-            "qwen": "Qwen-Omni(Alibaba Bailian, 가장 빠른 속도, 권장)",
-            "qwen_intl": "Qwen-Omni(Alibaba 국제판)",
+            "qwen": "Alibaba Bailian",
+            "qwen_intl": "Alibaba 국제판",
             "openai": "GPT-실시간(OpenAI)",
             "glm": "GLM-Realtime(Zhipu, 음성에 기본적으로 워터마크 포함, 콘솔에서 해제 필요)",
             "step": "Step-Audio(StepFun)",
@@ -1691,8 +1698,8 @@
         },
         "assistProviderNames": {
             "free": "무료 버전(N.E.K.O. 독점 혜택)",
-            "qwen": "Alibaba Bailian(Qwen, 가장 완벽한 기능, 권장)",
-            "qwen_intl": "Alibaba 국제판(Qwen)",
+            "qwen": "Alibaba Bailian",
+            "qwen_intl": "Alibaba 국제판",
             "openai": "OpenAI(ChatGPT)",
             "glm": "GLM",
             "step": "스텝펀",
@@ -1931,10 +1938,9 @@
         "mimoTokenPlanKeyLabel": "MiMo Token Plan 키",
         "mimoTokenPlanKeyPlaceholder": "Token Plan 키 입력 (tp-xxxxx)",
         "mimoTokenPlanKeyHint": "활성화하면 MiMo는 이 Token Plan 키와 엔드포인트만 사용하며 일반 MiMo API 키는 잠깁니다.",
-        "bailianWorkspaceIdLabel": "Bailian API Host(의사결정 모델)",
+        "bailianWorkspaceIdLabel": "Bailian API Host",
         "bailianWorkspaceIdPlaceholder": "예: ws-xxxxxxxxxxxxxxxx.ap-southeast-1.maas.aliyuncs.com",
         "bailianWorkspaceIdHint": "Bailian(Model Studio) 전용 의사결정 모델의 호스트를 설정합니다. Bailian의 기본 의사결정 엔드포인트를 사용하는 경우, 비워 두면 일반 채팅 모델이 의사결정을 처리합니다.",
-        "bailianWorkspaceGuideTitle": "입력 방법",
         "bailianWorkspaceGuideFind": "의사결정 모델의 API 키를 만들 때 선택한 워크스페이스를 찾으세요. 일반적으로 기본 워크스페이스입니다.",
         "bailianWorkspaceGuideSave": "해당 워크스페이스의 ‘API Host’ 열에서 전체 도메인을 복사해 위 입력란에 붙여 넣고 ‘설정 저장’을 클릭하세요.",
         "bailianWorkspaceGuideAlternatives": "API 키 생성 완료 창에서도 API Host를 복사할 수 있습니다. 워크스페이스 ID만 입력해도 됩니다.",
