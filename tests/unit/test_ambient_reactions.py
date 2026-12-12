@@ -45,7 +45,7 @@ def test_sustained_rise_but_not_one_loud_hit_triggers_a_climax_once():
     signals = [s["reaction"] for s in simulate("spotify.exe", envelope, 24) if s.get("reaction")]
     rises = {s["id"] for s in signals if s["kind"] == "climax" and s["level"] == 3}
     assert len(rises) == 1
-    assert 9.65 < rises.pop() < 12
+    assert 9.65 < next(iter(rises)) < 12
 
 
 def test_game_ignores_regular_beat_then_reacts_to_an_outlier_and_cools_down():

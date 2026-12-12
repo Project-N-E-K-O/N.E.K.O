@@ -75,10 +75,11 @@ def _read(path):
     try:
         with path.open("rb") as stream:
             data = stream.read(_MAX_BYTES + 1)
-        if len(data) <= _MAX_BYTES and data.startswith((b"OggS", b"RIFF")):
-            return data
     except OSError:
-        pass
+        # Cache entries can be missing or evicted between lookup and playback.
+        return None
+    if len(data) <= _MAX_BYTES and data.startswith((b"OggS", b"RIFF")):
+        return data
     return None
 
 
