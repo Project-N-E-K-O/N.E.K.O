@@ -762,6 +762,16 @@ test('a switch under the master one lets go when it is done', async () => {
     assert.deepEqual([page.spark.busy, page.master.disabled], [false, false]);
 });
 
+test('a switch under the master one that did not take lets go at once, though nothing changed since', async () => {
+    const page = load({ agent: { refuse: true } });
+    await page.open();
+    page.browser.checked = true;
+    page.browser.fire('change');
+    await settle();
+    assert.deepEqual([page.spark.busy, page.master.disabled, page.browser.checked], [false, false, false]);
+    assert.equal(page.toasts.length, 1);
+});
+
 test('what went wrong with the last character is not told once another one is there', async () => {
     const page = load({ agent: { enabled: false, refuse: true } });
     await page.open();

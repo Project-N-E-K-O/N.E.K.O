@@ -709,6 +709,7 @@
                             window.releaseComputerUseCapture();
                         }
                         releaseFlag(key, ticket);
+                        render('command');   // 没换成，问回来的状态多半和手里的一样，一样的不重画：在这里画
                         fetchSnapshot().catch(() => { });
                         if (typeof window.showStatusToast === 'function') {
                             window.showStatusToast(window.t ? window.t('settings.toggles.toggleFailed', { name: getName(key), error: err.message }) : `${getName(key)}切换失败: ${err.message}`, 2500);
