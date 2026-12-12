@@ -37,7 +37,7 @@ DISPATCH_TOOL_DESCRIPTION = {
     'ko': '맞는 도구가 없는 외부 작업, 자료 찾기, 상태 확인을 작업 시스템에 맡깁니다(이미 아는 것은 직접 답하기). 추가, 변경, 중지, 사용자의 답 전달에도 씁니다.',
     'ru': 'Передавайте системе задач внешние действия, поиск сведений и проверку состояния без подходящего инструмента (то, что уже знаете, отвечайте сами); также используйте для дополнения, изменения, остановки задачи и передачи ответа пользователя.',
     'es': 'Encarga al sistema de tareas acciones externas, búsquedas o comprobaciones de estado sin herramienta adecuada (lo que ya sabes, respóndelo tú); úsala también para añadir, cambiar, parar una tarea o transmitir la respuesta del usuario.',
-    'pt': 'Encarregue ao sistema de tarefas ações externas, buscas ou verificações de status sem ferramenta adequada (o que já sabe, responda); use também para acrescentar, mudar, parar uma tarefa ou repassar a resposta do usuário.',
+    'pt': 'Encarregue o sistema de tarefas de ações externas, buscas ou verificações de status sem ferramenta adequada (o que já sabe, responda); use também para acrescentar, mudar, parar uma tarefa ou repassar a resposta do usuário.',
 }
 
 DISPATCH_TOOL_TASK_DESCRIPTION = {
