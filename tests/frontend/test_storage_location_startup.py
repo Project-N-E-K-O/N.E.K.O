@@ -1346,6 +1346,14 @@ def test_storage_location_overlay_keeps_react_chat_window_closed_before_startup_
     assert _page_config_state(page) == "pending"
 
 
+def _use_returning_user_for_completion_notice(page: Page) -> None:
+    # The first-run persona chooser otherwise opens above the card after the tutorial gate.
+    page.route(
+        "**/api/characters/persona-onboarding-state",
+        lambda route: route.fulfill(json={"success": True, "state": {"status": "completed"}}),
+    )
+
+
 @pytest.mark.frontend
 def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_cleanup(
     mock_page: Page,
@@ -1353,6 +1361,7 @@ def test_storage_location_ready_state_shows_completion_notice_and_allows_manual_
     tmp_path,
 ):
     page = mock_page
+    _use_returning_user_for_completion_notice(page)
     cleanup_requests = {"count": 0, "payload": ""}
 
     source_root = str((tmp_path / "source-root" / "N.E.K.O").resolve())
@@ -1637,6 +1646,7 @@ def test_storage_location_completion_notice_close_is_remembered_and_defer_is_ses
     tmp_path,
 ):
     page = mock_page
+    _use_returning_user_for_completion_notice(page)
 
     source_root = str((tmp_path / "source-root" / "N.E.K.O").resolve())
     target_root = str((tmp_path / "target-root" / "N.E.K.O").resolve())

@@ -35,6 +35,9 @@
         maintenanceProgressLabel: null,
         maintenanceProgressValue: null,
         maintenanceProgressSteps: [],
+        maintenanceAcceptTargetButton: null,
+        maintenanceAcceptTargetMessage: null,
+        acceptTargetInFlight: false,
         lastMaintenanceProgressPayload: null,
         // 记录最近一次 setSelectionStatus / showError 时使用的 i18n key（如有）。
         // rebuildModalForLocale 在切语言后会优先按 key 重新翻译，避免快照里塞回旧 locale 的字面文案。
@@ -53,6 +56,7 @@
         completionTitle: null,
         completionTarget: null,
         completionRetained: null,
+        completionRetainedLabel: null,
         completionOpenTargetButton: null,
         completionOpenRetainedButton: null,
         completionCleanupButton: null,
@@ -1040,6 +1044,16 @@
         return translate('storage.maintenanceWaitingStatus', '服务尚未恢复前，页面会继续停留在这里并自动重试连接。');
     }
 
+    function migrationTransactionPath(migration) {
+        var targetRoot = String(migration.target_root || '').trim();
+        var backslash = String.fromCharCode(92);
+        var separator = targetRoot.indexOf(backslash) >= 0 ? backslash : '/';
+        var transactionDir = ['.smtx', String(migration.txid || '').slice(0, 12)]
+            .filter(function (part) { return !!part; })
+            .join(separator);
+        return targetRoot ? targetRoot + separator + transactionDir : transactionDir;
+    }
+
     function buildMaintenanceProgressModel(statusPayload) {
         var lifecycleState = String(
             statusPayload && (statusPayload.lifecycle_state || statusPayload.status) || ''
@@ -1130,21 +1144,10 @@
                         // The original target data lives in the transaction
                         // backup, the staged copies in its stage; deleting
                         // that directory would lose them.
-                        var targetRoot = String(migrationPayload.target_root || '').trim();
-                        // Join with the separator the path already uses, so a
-                        // Windows path does not end up mixing both kinds.
-                        var backslash = String.fromCharCode(92);
-                        var separator = targetRoot.indexOf(backslash) >= 0 ? backslash : '/';
                         label = migrationPayload.error_code === 'migration_stage_unreadable'
                             ? translate('storage.progressStageUnreadable', '迁移暂存的数据无法读取，迁移已暂停，新旧两边的数据都原样保留。暂存数据在下面这个事务目录的 stage 里，请勿删除，检查它的读取权限后重启应用：')
                             : translate('storage.progressPublishConflict', '迁移时目标位置被其他程序重新创建，迁移已暂停，新旧数据都已保留。原来的数据在下面这个事务目录的 backup 里，请勿删除，确认后再手动处理：');
-                        // The backup sits in this transaction's own directory,
-                        // named after the first 12 characters of its id.
-                        var transactionDir = ['.smtx', String(migrationPayload.txid || '').slice(0, 12)]
-                            .filter(function (part) { return !!part; })
-                            .join(separator);
-                        label = label
-                            + ' ' + (targetRoot ? targetRoot + separator + transactionDir : transactionDir);
+                        label += ' ' + migrationTransactionPath(migrationPayload);
                     } else {
                         label = translate('storage.progressFailed', '迁移未能完成，正在等待恢复处理');
                     }
@@ -1178,6 +1181,18 @@
         // 语言切换重建后立刻按当前 locale 重渲一次进度条，避免等下一次轮询。
         state.lastMaintenanceProgressPayload = statusPayload || null;
 
+        if (state.maintenanceAcceptTargetButton) {
+            var migration = statusPayload && statusPayload.migration;
+            state.maintenanceAcceptTargetButton.hidden = !(migration && migration.can_accept_target === true);
+            state.maintenanceAcceptTargetButton.disabled = state.acceptTargetInFlight;
+            if (!state.maintenanceAcceptTargetButton.hidden) {
+                setMaintenanceCopy(
+                    translate('storage.migrationPausedTitle', '存储迁移已暂停'),
+                    translate('storage.migrationPausedChoice', '如果无法恢复原始数据，可以改用目标目录的现有数据。目标数据可能不完整。')
+                );
+            }
+        }
+
         if (!state.maintenanceProgressBar || !state.maintenanceProgressFill) {
             return;
         }
@@ -1199,6 +1214,46 @@
             step.classList.toggle('is-active', index === progress.activeIndex);
             step.classList.toggle('is-completed', index < progress.activeIndex || progress.percent >= 100);
         });
+    }
+
+    async function acceptPausedMigrationTarget() {
+        var migration = state.lastMaintenanceProgressPayload && state.lastMaintenanceProgressPayload.migration;
+        if (state.acceptTargetInFlight || !migration || migration.can_accept_target !== true) return;
+
+        var confirmation = [
+            translate('storage.acceptTargetConfirm', '应用将使用目标目录的现有数据并重启。目标数据可能不完整，暂存和备份会保留。'),
+            translate('storage.acceptTargetPath', '目标目录') + '\n' + migration.target_root,
+            translate('storage.acceptTargetRetained', '暂存和备份目录') + '\n' + migrationTransactionPath(migration)
+        ].join('\n\n');
+        if (!window.confirm(confirmation)) return;
+
+        state.acceptTargetInFlight = true;
+        state.maintenanceAcceptTargetButton.disabled = true;
+        state.maintenanceAcceptTargetMessage.hidden = true;
+        var failed = translate('storage.acceptTargetFailed', '无法使用目标目录结束迁移，请检查存储状态后重试。');
+        try {
+            var response = await fetch('/api/storage/location/migration/accept-target', {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-Neko-Storage-Action': 'accept-target'
+                },
+                body: JSON.stringify({ txid: migration.txid, confirmed: true })
+            });
+            var payload = await response.json().catch(function () { return null; });
+            if (!response.ok || !payload || payload.result !== 'restart_initiated') {
+                throw new Error(extractResponseError(payload, failed));
+            }
+            state.maintenanceAcceptTargetButton.hidden = true;
+            state.maintenanceAcceptTargetMessage.textContent = translate('storage.acceptTargetRestarting', '已选定目标目录，正在重启。暂存和备份保留在')
+                + ' ' + payload.retained_transaction_root;
+        } catch (error) {
+            state.acceptTargetInFlight = false;
+            state.maintenanceAcceptTargetButton.disabled = false;
+            state.maintenanceAcceptTargetMessage.textContent = String(error && error.message || failed);
+        }
+        state.maintenanceAcceptTargetMessage.hidden = false;
     }
 
     function buildCompletionNoticeCard() {
@@ -1245,6 +1300,7 @@
 
         state.completionCard = card;
         state.completionTitle = title;
+        state.completionRetainedLabel = retainedItem.children[0];
         state.completionOpenTargetButton = openTargetButton;
         state.completionOpenRetainedButton = openRetainedButton;
         state.completionCleanupButton = cleanupButton;
@@ -1325,7 +1381,8 @@
 
     function applyCompletionNotice(notice) {
         state.completionNotice = notice && typeof notice === 'object' ? notice : null;
-        if (!state.completionNotice || state.completionNotice.completed !== true || !state.completionNotice.retained_root_exists) {
+        var targetAccepted = state.completionNotice && state.completionNotice.accepted_existing_target === true;
+        if (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists)) {
             if (state.completionCard) {
                 state.completionCard.hidden = true;
             }
@@ -1351,11 +1408,21 @@
         }
 
         var card = buildCompletionNoticeCard();
+        state.completionTitle.textContent = targetAccepted
+            ? translate('storage.acceptTargetCompleted', '已使用目标目录的现有数据')
+            : translate('storage.completionTitle', '存储迁移已完成');
+        state.completionRetainedLabel.textContent = targetAccepted
+            ? translate('storage.acceptTargetRetained', '暂存和备份目录')
+            : translate('storage.retainedRoot', '旧数据目录');
+        state.completionOpenRetainedButton.textContent = targetAccepted
+            ? translate('storage.openRetainedTransaction', '打开暂存和备份目录')
+            : translate('storage.openRetainedRoot', '打开旧数据目录');
         state.completionTarget.textContent = String(state.completionNotice.target_root || '').trim();
         state.completionRetained.textContent = String(state.completionNotice.retained_root || '').trim();
         state.completionOpenTargetButton.hidden = !String(state.completionNotice.target_root || '').trim();
-        state.completionOpenRetainedButton.hidden = !String(state.completionNotice.retained_root || '').trim();
-        state.completionCleanupButton.hidden = !state.completionNotice.cleanup_available;
+        state.completionOpenRetainedButton.hidden = !state.completionNotice.retained_root_exists
+            || !String(state.completionNotice.retained_root || '').trim();
+        state.completionCleanupButton.hidden = targetAccepted || !state.completionNotice.cleanup_available;
         var skippedText = describeV1CatchUpSkipped(state.completionNotice);
         state.completionSkipped.textContent = skippedText;
         state.completionSkipped.hidden = !skippedText;
@@ -1402,7 +1469,7 @@
                 return !!(
                     statusPayload.completion_notice
                     && statusPayload.completion_notice.completed === true
-                    && statusPayload.completion_notice.retained_root_exists
+                    && (statusPayload.completion_notice.retained_root_exists || statusPayload.completion_notice.accepted_existing_target)
                 );
             }
         } catch (error) {
@@ -2177,6 +2244,19 @@
         hero.appendChild(maintenanceSubtitle);
         shell.appendChild(hero);
         shell.appendChild(maintenanceProgress);
+
+        var acceptTargetButton = createElement('button', 'storage-location-btn storage-location-btn--secondary nk-btn nk-btn--secondary',
+            translate('storage.acceptTargetAction', '使用目标现有数据'));
+        acceptTargetButton.type = 'button';
+        acceptTargetButton.hidden = true;
+        acceptTargetButton.addEventListener('click', acceptPausedMigrationTarget);
+        var acceptTargetMessage = createElement('p', 'storage-location-note');
+        acceptTargetMessage.setAttribute('role', 'status');
+        acceptTargetMessage.hidden = true;
+        shell.appendChild(acceptTargetButton);
+        shell.appendChild(acceptTargetMessage);
+        state.maintenanceAcceptTargetButton = acceptTargetButton;
+        state.maintenanceAcceptTargetMessage = acceptTargetMessage;
         view.appendChild(shell);
 
         state.maintenanceView = view;
@@ -2308,6 +2388,8 @@
         state.maintenanceProgressLabel = null;
         state.maintenanceProgressValue = null;
         state.maintenanceProgressSteps = [];
+        state.maintenanceAcceptTargetButton = null;
+        state.maintenanceAcceptTargetMessage = null;
         state.actionButtons = [];
 
         if (state.completionCard && state.completionCard.parentNode) {
@@ -2317,6 +2399,7 @@
         state.completionTitle = null;
         state.completionTarget = null;
         state.completionRetained = null;
+        state.completionRetainedLabel = null;
         state.completionOpenTargetButton = null;
         state.completionOpenRetainedButton = null;
         state.completionCleanupButton = null;

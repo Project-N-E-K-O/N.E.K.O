@@ -865,6 +865,105 @@ def test_migration_keeps_policy_and_instance_anchors_distinct(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("error_code", ["migration_source_missing", "migration_publish_conflict"])
+@pytest.mark.parametrize("shutdown_failed", [False, True])
+def test_accept_paused_migration_keeps_target_and_transaction(
+    tmp_path, monkeypatch, storage_launch_environment, error_code, shutdown_failed,
+):
+    from launcher_core import runtime as launcher
+
+    tmp_path = tmp_path.resolve()
+    standard = tmp_path / "standard"
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    launcher._resolve_storage_layout_for_launch()
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    source = tmp_path / "source" / "N.E.K.O"
+    if error_code == "migration_publish_conflict":
+        source.mkdir(parents=True)
+    target = tmp_path / "target" / "N.E.K.O"
+    target.mkdir(parents=True)
+    checkpoint = create_pending_storage_migration(
+        manager,
+        source_root=source,
+        target_root=target,
+        selection_source="custom",
+    )
+    checkpoint.update(status="rollback_required", error_code=error_code)
+    save_storage_migration(manager, checkpoint)
+    transaction = target / ".smtx" / checkpoint["txid"][:12]
+    files = {
+        target / "config" / "characters.json": "published",
+        transaction / "stage" / "config" / "characters.json": "staged",
+        transaction / "backup" / "config" / "characters.json": "backup",
+    }
+    for path, contents in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding="utf-8")
+    previous_policy = load_storage_policy(manager)
+    shutdown_requests = []
+
+    def request_shutdown():
+        shutdown_requests.append(True)
+        if shutdown_failed:
+            raise RuntimeError("shutdown unavailable")
+
+    client = _build_client(manager, request_app_shutdown=request_shutdown)
+    bootstrap = client.get("/api/storage/location/bootstrap").json()
+    assert bootstrap["migration_pending"] is True
+    assert bootstrap["migration"]["can_accept_target"] is True
+
+    endpoint = "/api/storage/location/migration/accept-target"
+    headers = {"X-Neko-Storage-Action": "accept-target"}
+    assert client.post(endpoint, json={"txid": checkpoint["txid"], "confirmed": True}).status_code == 403
+    unconfirmed = client.post(endpoint, headers=headers, json={"txid": checkpoint["txid"]})
+    assert unconfirmed.status_code == 403
+    stale = client.post(endpoint, headers=headers, json={"txid": "0" * 32, "confirmed": True})
+    assert stale.status_code == 409
+    assert load_storage_policy(manager) == previous_policy
+    assert load_storage_migration(manager) == checkpoint
+
+    response = client.post(
+        endpoint,
+        headers=headers,
+        json={"txid": checkpoint["txid"], "confirmed": True},
+    )
+
+    assert shutdown_requests == [True]
+    if shutdown_failed:
+        assert response.status_code == 500
+        assert response.json()["error_code"] == "restart_schedule_failed"
+        assert load_storage_policy(manager) == previous_policy
+        assert load_storage_migration(manager) == checkpoint
+    else:
+        assert response.status_code == 200, response.json()
+        assert response.json()["result"] == "restart_initiated"
+        assert response.json()["retained_transaction_root"] == str(transaction)
+        assert load_storage_policy(manager)["selected_root"] == str(target.resolve())
+        completed = load_storage_migration(manager)
+        assert completed["status"] == "completed"
+        assert completed["copied_entries"] == {}
+        assert client.get("/api/storage/location/bootstrap").json()["migration_pending"] is False
+        restarted = launcher._resolve_storage_layout_for_launch()
+        assert restarted["layout"]["selected_root"] == str(target)
+        client = _build_client(launcher.get_config_manager("N.E.K.O", migrate=False))
+        status = client.get("/api/storage/location/status").json()
+        assert status["ready"] is True
+        notice = status["completion_notice"]
+        assert notice["accepted_existing_target"] is True
+        assert notice["retained_root"] == str(transaction)
+        assert notice["retained_root_exists"] is True
+        assert notice["cleanup_available"] is False
+        cleanup = client.post("/api/storage/location/retained-source/cleanup", json={"retained_root": str(transaction)})
+        assert cleanup.status_code == 404
+        assert cleanup.json()["error_code"] == "retained_source_not_found"
+        assert client.get("/api/storage/location/status").json()["completion_notice"] == notice
+    for path, contents in files.items():
+        assert path.read_text(encoding="utf-8") == contents
+
+
+@pytest.mark.unit
 def test_storage_location_target_content_probe_uses_public_runtime_helper(tmp_path):
     config_manager = _DummyConfigManager(tmp_path)
     target_root = tmp_path / "target" / "N.E.K.O"

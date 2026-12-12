@@ -1504,6 +1504,48 @@ def test_staged_copy_is_kept_when_its_source_entry_is_gone(tmp_path, monkeypatch
 
 
 @pytest.mark.unit
+def test_accepted_target_recovers_after_interrupted_completion_and_keeps_backup(tmp_path, monkeypatch):
+    from utils import storage_migration as migration
+
+    manager, source, target = _overwrite_migration(tmp_path)
+    checkpoint = load_storage_migration(manager)
+    checkpoint.update(status="rollback_required", error_code="migration_publish_conflict")
+    migration.save_storage_migration(manager, checkpoint)
+    backup = target / ".smtx" / checkpoint["txid"][:12] / "backup" / "config" / "characters.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text("previous target", encoding="utf-8")
+    persist = migration._persist_migration_payload
+
+    def interrupt_completion(*args, **kwargs):
+        if kwargs.get("status") == "completed":
+            raise KeyboardInterrupt("interrupted after accepting the target policy")
+        return persist(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "_persist_migration_payload", interrupt_completion)
+        with pytest.raises(KeyboardInterrupt, match="accepting the target policy"):
+            migration.accept_paused_migration_target(
+                manager, anchor_root=manager.anchor_root, txid=checkpoint["txid"],
+            )
+
+    assert load_storage_migration(manager)["accepted_existing_target"] is True
+    assert load_storage_policy(manager)["selected_root"] == str(target.resolve())
+    assert run_pending_storage_migration(manager)["completed"] is True
+    assert (target / "config" / "characters.json").read_text(encoding="utf-8") == "healthy"
+    assert (source / "config" / "characters.json").read_text(encoding="utf-8") == "new"
+
+    create_pending_storage_migration(
+        manager,
+        anchor_root=manager.anchor_root,
+        source_root=target,
+        target_root=tmp_path / "later-target" / "N.E.K.O",
+        selection_source="custom",
+    )
+    migration.remove_remembered_transaction_leftovers(manager, anchor_root=manager.anchor_root)
+    assert backup.read_text(encoding="utf-8") == "previous target"
+
+
+@pytest.mark.unit
 def test_target_recreated_after_backup_keeps_both_copies(tmp_path, monkeypatch):
     """The original went to the backup, then something recreated the target:
     rolling back would delete the newcomer, so keep both and wait."""

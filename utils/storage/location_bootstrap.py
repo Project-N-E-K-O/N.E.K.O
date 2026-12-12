@@ -24,6 +24,7 @@ from utils.cloudsave_runtime import (
 )
 from .policy import resolve_anchor_root, should_require_storage_selection
 from .migration import (
+    can_accept_paused_migration_target,
     is_retained_root_cleanup_available,
     is_storage_migration_pending,
     load_storage_migration,
@@ -138,6 +139,7 @@ def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_m
         # The maintenance view names the transaction directory (.smtx/<txid
         # prefix>) that holds the original data after a publish conflict.
         "txid": str(checkpoint.get("txid") or "").strip(),
+        "can_accept_target": can_accept_paused_migration_target(checkpoint),
         "error_message": error_message,
         "last_error": error_message or _extract_last_error(last_migration_result),
     }

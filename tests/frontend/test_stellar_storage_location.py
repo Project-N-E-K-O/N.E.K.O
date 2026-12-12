@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -364,6 +364,64 @@ def test_storage_location_stellar_three_palettes_and_views(page: Page, theme: st
     assert comp_info["linkUnderlineOp"] == "0.28"
     assert page.evaluate(AUDIT_TYPOGRAPHY_JS, ".storage-location-completion-card") == []
     assert page.evaluate(AUDIT_OFF_THEME_JS, [".storage-location-completion-card", theme == "dark"]) == []
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("legacy", [False, True])
+def test_paused_migration_requires_confirmation_and_keeps_backups(page: Page, legacy: bool) -> None:
+    txid = "0123456789abcdef0123456789abcdef"
+    target = r"D:\Games\N.E.K.O"
+    retained = target + "\\.smtx\\" + txid[:12]
+    paused = {
+        "ok": True, "ready": False, "status": "maintenance", "migration_pending": True,
+        "blocking_reason": "migration_pending", "storage": {"migration_pending": True},
+        "migration": {
+            "txid": txid, "status": "rollback_required", "error_code": "migration_publish_conflict",
+            "target_root": target, "can_accept_target": True,
+        },
+    }
+    requests = []
+
+    def accept(request):
+        requests.append((request.headers.get("x-neko-storage-action"), request.post_data_json))
+        return {"ok": True, "result": "restart_initiated", "retained_transaction_root": retained}
+
+    mocks = {
+        "/api/system/status": paused,
+        "/api/storage/location/bootstrap": paused,
+        "/api/storage/location/status": paused,
+        "/api/storage/location/migration/accept-target": accept,
+    }
+    _mount_host(page, legacy=legacy, api_mocks=mocks)
+    script = "http://neko.test/static/app/app-storage-location.js"
+    page.add_script_tag(url=script)
+    action = page.get_by_role("button", name="使用目标现有数据")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    action.click(timeout=5000)
+    assert not requests
+    page.once("dialog", lambda dialog: dialog.accept())
+    action.click()
+    expect(page.get_by_role("status").filter(has_text=retained)).to_be_visible()
+    assert requests == [("accept-target", {"txid": txid, "confirmed": True})]
+
+    # On the next launch, keep the transaction visible without offering deletion.
+    ready = {
+        "ok": True, "ready": True, "status": "ready", "storage": {"migration_pending": False},
+        "completion_notice": {
+            "completed": True, "accepted_existing_target": True, "target_root": target,
+            "retained_root": retained, "retained_root_exists": True, "cleanup_available": False,
+        },
+    }
+    _mount_host(page, legacy=legacy, api_mocks={
+        "/api/system/status": ready,
+        "/api/storage/location/status": ready,
+        "/api/storage/location/bootstrap": ready,
+    })
+    page.add_script_tag(url=script)
+    page.evaluate("window.dispatchEvent(new CustomEvent('neko:startup-greeting-release', {detail:{released:true}}))")
+    card = page.locator(".storage-location-completion-card")
+    expect(card.get_by_text(retained, exact=True)).to_be_visible()
+    expect(card.locator(".storage-location-btn--primary")).to_be_hidden()
 
 
 @pytest.mark.frontend

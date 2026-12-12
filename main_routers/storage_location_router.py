@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from services.model_workshop import runtime as model_workshop
 
@@ -74,6 +74,8 @@ from utils.storage_migration import (
     STORAGE_MIGRATION_STATUS_FAILED,
     V1_MIGRATED_RUNTIME_ENTRY_NAMES,
     StorageMigrationError,
+    accept_paused_migration_target,
+    can_accept_paused_migration_target,
     classify_entry_no_follow,
     copy_evidence_entries,
     create_pending_storage_migration,
@@ -167,6 +169,11 @@ class StorageLocationSelectionRequest(BaseModel):
 
 class StorageLocationCleanupRequest(BaseModel):
     retained_root: str = Field(default="", min_length=0, max_length=4096)
+
+
+class StorageMigrationAcceptTargetRequest(BaseModel):
+    txid: str = Field(min_length=12, max_length=64, pattern=r"^[0-9a-f]+$")
+    confirmed: StrictBool = False
 
 
 class StorageLocationDirectoryPickerRequest(BaseModel):
@@ -1390,24 +1397,31 @@ def _build_completed_migration_notice(
 
     target_root = str(migration_payload.get("target_root") or "").strip()
     source_root = str(migration_payload.get("source_root") or "").strip()
-    retained_root = str(
-        migration_payload.get("retained_source_root")
-        or migration_payload.get("backup_root")
-        or source_root
-        or ""
-    ).strip()
+    accepted_existing_target = migration_payload.get("accepted_existing_target") is True
+    if accepted_existing_target:
+        if not target_root or not paths_equal(current_root, target_root):
+            return {"completed": False}
+        retained_root = str(migration_payload.get("retained_transaction_root") or "").strip()
+    else:
+        retained_root = str(
+            migration_payload.get("retained_source_root")
+            or migration_payload.get("backup_root")
+            or source_root
+            or ""
+        ).strip()
     retained_exists = bool(retained_root and Path(retained_root).exists())
     has_cleanup_proof = bool(copy_evidence_entries(migration_payload.get("copied_entries")))
     cleanup_available = (
-        (has_cleanup_proof or is_legacy_unproven_checkpoint(migration_payload))
+        not accepted_existing_target
+        and (has_cleanup_proof or is_legacy_unproven_checkpoint(migration_payload))
         and not is_storage_migration_pending(migration_payload)
         and is_retained_root_cleanup_available(
-        retained_root,
-        current_root=current_root,
-        anchor_root=anchor_root,
-        target_root=target_root,
-        require_exists=True,
-        allow_anchor_root=True,
+            retained_root,
+            current_root=current_root,
+            anchor_root=anchor_root,
+            target_root=target_root,
+            require_exists=True,
+            allow_anchor_root=True,
         )
     )
     if require_existing_retained_root and not cleanup_available:
@@ -1417,6 +1431,7 @@ def _build_completed_migration_notice(
 
     return {
         "completed": True,
+        "accepted_existing_target": accepted_existing_target,
         # Still in the old root because the new root had its own: the user
         # decides what to keep.
         "v1_catch_up_skipped": [
@@ -2473,6 +2488,74 @@ async def post_storage_location_preflight(
         "selection_source": payload.selection_source,
         **restart_preflight,
     }
+
+
+@router.post("/migration/accept-target")
+async def post_storage_migration_accept_target(
+    payload: StorageMigrationAcceptTargetRequest, request: Request, response: Response,
+):
+    _set_no_cache_headers(response)
+    if request.headers.get("X-Neko-Storage-Action") != "accept-target" or not payload.confirmed:
+        response.status_code = 403
+        return {"ok": False, "error_code": "migration_accept_target_confirmation_required"}
+
+    async with _storage_mutation_lock:
+        disabled_response = _reject_storage_mutation_when_cloudsave_disabled(response)
+        if disabled_response is not None:
+            return disabled_response
+
+        config_manager = _get_storage_config_manager()
+        current_root = normalize_runtime_root(config_manager.app_docs_dir)
+        anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
+        checkpoint = await _run_locked_storage_job(
+            partial(load_storage_migration, config_manager, anchor_root=anchor_root),
+        )
+        if not can_accept_paused_migration_target(checkpoint) or checkpoint.get("txid") != payload.txid:
+            response.status_code = 409
+            return {"ok": False, "error_code": "migration_accept_target_unavailable"}
+
+        request_app_shutdown = get_request_app_shutdown()
+        if not callable(request_app_shutdown):
+            response.status_code = 503
+            return {"ok": False, "error_code": "restart_unavailable"}
+
+        def _persist_target_selection() -> dict[str, Any]:
+            accepted = accept_paused_migration_target(
+                config_manager, anchor_root=anchor_root, txid=payload.txid,
+            )
+            set_root_mode(
+                config_manager,
+                ROOT_MODE_MAINTENANCE_READONLY,
+                last_migration_source=accepted["target_root"],
+                last_migration_result=f"restart_rebind:{accepted['target_root']}",
+                legacy_cleanup_pending=False,
+            )
+            return accepted
+
+        snapshot = {}
+        accepted, write_error = await _apply_storage_mutation_writes_or_rollback(
+            config_manager,
+            anchor_root=anchor_root,
+            snapshot_out=snapshot,
+            write=_persist_target_selection,
+        )
+        if write_error is not None:
+            response.status_code = 500
+            return _restart_write_error(write_error, restart_mode="rebind_only", preflight={})
+        shutdown_error = await _request_shutdown_or_rollback(
+            config_manager, request_app_shutdown, snapshot=snapshot, anchor_root=anchor_root,
+            restart_mode="rebind_only", preflight={},
+        )
+        if shutdown_error is not None:
+            response.status_code = 500
+            return shutdown_error
+        return {
+            "ok": True,
+            "result": "restart_initiated",
+            "restart_mode": "rebind_only",
+            "target_root": accepted["target_root"],
+            "retained_transaction_root": accepted["payload"]["retained_transaction_root"],
+        }
 
 
 @router.post("/restart")
