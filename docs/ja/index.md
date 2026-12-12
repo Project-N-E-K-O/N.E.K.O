@@ -28,7 +28,7 @@ hero:
 features:
   - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
     title: なぜ複雑なシステムを作るのか
-    details: 階段を上りながら、友だちの話に耳を傾ける。そんな当たり前のことから、どの世界でも彼女が彼女でいられる仕組みを考えます。
+    details: ひと言で足は止まる。けれど、足がふたりの会話を最初から最後まで聞いている必要はありません。階段でのひとこまから、デジタル生命の設計を考えます。
     link: /ja/guide/design-philosophy
     linkText: 設計思想を読む
   - icon: 🎮

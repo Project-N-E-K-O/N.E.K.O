@@ -28,7 +28,7 @@ hero:
 features:
   - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
     title: Why build a complex system?
-    details: Why can you listen to a friend while climbing stairs? Start there and see how N.E.K.O. can stay herself across different worlds.
+    details: A word can stop you in your tracks. Your feet don’t need to hear the whole conversation. What can that teach us about designing digital life?
     link: /guide/design-philosophy
     linkText: Read our design philosophy
   - icon: 🎮

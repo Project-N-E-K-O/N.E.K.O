@@ -673,6 +673,11 @@ export default defineConfig({
   markdown: {
     anchor: {
       slugifyWithState(title, state) {
+        // GitHub drops full-width commas in this article's section links.
+        // Match its table of contents without changing existing URLs elsewhere.
+        if (state.env.relativePath === 'zh-CN/guide/design-philosophy.md') {
+          return this.slugify!(title.replaceAll('，', ''))
+        }
         // VitePress decomposes Hangul. Keep Korean heading IDs in the same
         // form as the Markdown links so they work on GitHub and on the site.
         const slug = this.slugify!(title)

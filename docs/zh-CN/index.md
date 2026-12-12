@@ -28,7 +28,7 @@ hero:
 features:
   - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
     title: 为什么要把 N.E.K.O. 做成一个复杂系统？
-    details: 一边上楼，一边听朋友说话。这样一件小事，和我们希望她能穿行于不同世界、依然做同一个自己，有什么关系？
+    details: 一句话能让脚步停下来，脚下却用不着听完你们整场谈话。从一段楼梯说起，聊聊我们想创造的数字生命。
     link: /zh-CN/guide/design-philosophy
     linkText: 读读我们的设计理念
   - icon: 🎮
