@@ -583,6 +583,42 @@ async def test_rejected_settlement_skips_index_and_outbox(runtime, endpoint, err
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["read_recent_text_unlocked", "write_recent_payload_unlocked"])
+@pytest.mark.parametrize("endpoint", ["process_conversation", "cache_conversation"])
+async def test_pending_overflow_rejects_the_whole_batch_and_keeps_prior_turns(
+    tmp_path, runtime, monkeypatch, endpoint, failure,
+):
+    from app import memory_server
+    from memory.recent import RECENT_PENDING_MAX_ITEMS
+    from utils import recent_file
+
+    manager = _make_manager(tmp_path)
+    path = tmp_path / "recent.json"
+    original = path.read_bytes()
+    turns = [{"role": "user", "content": f"turn {i}"} for i in range(RECENT_PENDING_MAX_ITEMS + 2)]
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps(turns), summary_in_background=True, boundary_id="rejected",
+    )
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, manager.update_history):
+            stack.enter_context(p)
+        with monkeypatch.context() as fault:
+            fault.setattr(recent_file, failure, MagicMock(side_effect=OSError("busy")))
+            await manager.update_history([HumanMessage("retained")], "Neko", compress=False, boundary_id="prior")
+            reply = await getattr(memory_server, endpoint)(request, "Neko")
+        assert reply["status"] == "error"
+        assert path.read_bytes() == original
+        pending = recent_file.get_recent_pending(path)
+        assert [m.content for m in pending] == ["retained"]
+        assert pending[0].metadata[recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY] == "prior"
+        runtime.time_manager.astore_conversation.assert_not_awaited()
+        memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        # Only the in-memory fallback is capped. A normal retry can write the entire batch.
+        await manager.update_history([HumanMessage(t["content"]) for t in turns], "Neko", compress=False)
+        assert [m.content for m in _read_recent(manager)[5:]] == ["retained", *(t["content"] for t in turns)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read_recent_text_unlocked", "write_recent_payload_unlocked"])
 @pytest.mark.parametrize("delta", [True, False])
 async def test_failed_settlement_replays_boundary_before_later_cache_writes(tmp_path, monkeypatch, delta, failure):
     from app.memory_server.routes import _recent_history_until

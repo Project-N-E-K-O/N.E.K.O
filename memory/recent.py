@@ -1005,8 +1005,7 @@ RECENT_READ_OK = 'ok'
 RECENT_READ_MISSING = 'missing'
 RECENT_READ_UNREADABLE = 'unreadable'
 
-# Maximum pending-message count while disk stays unwritable; drop oldest above cap, degrading to retain
-# latest N in memory, strictly better than previously dropping the batch immediately.
+# Refuse an overflowing batch before replacing any previously accepted messages.
 RECENT_PENDING_MAX_ITEMS = 64
 # Only latest three playthroughs per script enter everyday working memory; older complete narrative remains in public cold archives.
 THEATER_RECENT_EPISODES_PER_STORY = 3
@@ -1228,6 +1227,10 @@ def _load_theater_runs_unlocked(recent_path):
 
 class RecentHistoryPendingError(OSError):
     """The batch passed admission and is queued for the next recent-file write."""
+
+
+class RecentHistoryCapacityError(OSError):
+    """The pending ledger could not accept this batch. The caller still owns it."""
 
 
 class TheaterEpisodeRetracted(RuntimeError):
@@ -1609,11 +1612,7 @@ class CompressedRecentHistoryManager:
         """Record (or clear) unpersisted messages while the file lock is held."""
         cap = max(2 * self.compress_threshold, RECENT_PENDING_MAX_ITEMS)
         if len(messages) > cap:
-            logger.warning(
-                f"[RecentHistory] {lanlan_name} 未落盘消息已达上界 {cap} 条，"
-                f"丢弃最旧 {len(messages) - cap} 条"
-            )
-            del messages[:-cap]
+            raise RecentHistoryCapacityError(f"Recent history pending limit exceeded ({cap})")
         recent_file.set_recent_pending_unlocked(
             file_path or self._ensure_path_for_character(lanlan_name), messages,
         )
@@ -2694,7 +2693,7 @@ class CompressedRecentHistoryManager:
                         await self.acommit_compression_experiences(
                             lanlan_name, snapshot, compressed_result, admission_generation,
                         )
-        except (MaintenanceModeError, recent_file.RecentFileDeletedError):
+        except (MaintenanceModeError, recent_file.RecentFileDeletedError, RecentHistoryCapacityError):
             raise
         except Exception as e:
             logger.error(f"[RecentHistory] 更新历史记录时出错: {e}", exc_info=True)
