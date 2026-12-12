@@ -1451,13 +1451,11 @@ async def run_sync_connector(
             ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
             if ok or not payload or result.get("error_code") != "recent_pending_full":
                 return ok, detail, result
-        # A refused turn and any turns waiting behind it are still queued
-        # locally. A boundary alone is not an unsaved conversation.
+        # Keep turns and explicit boundaries in order. An empty session end
+        # adds nothing, but the earlier write blocking it is still pending.
         if payload or options.get("boundary_id"):
             deferred_writes.append((endpoint, payload, options))
-        if payload:
-            return True, "", {"status": "pending"}
-        return False, "waiting for earlier settlement", {}
+        return True, "", {"status": "pending"}
 
     async def _cache_avatar_turn(messages, language, render_language, dedupe_key, written_entry, prior_entry):
         cache_persist_failed = False

@@ -434,20 +434,28 @@ async def test_refused_settlement_does_not_cross_a_language_reset(connector):
 
 
 @pytest.mark.asyncio
-async def test_session_end_reports_only_retained_batches_as_waiting(connector):
+@pytest.mark.parametrize("turns", [("refused",), ("refused", "behind it")])
+async def test_empty_session_end_reports_pending_while_earlier_writes_are_queued(connector, turns):
     refused = (False, "full", {"status": "error", "error_code": "recent_pending_full"})
     memory = _Memory(results={"process": refused})
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
-    for text in ("refused", "behind it", None):
-        if text:
-            queue.put_nowait(_user(text))
+    for text in turns:
+        queue.put_nowait(_user(text))
         queue.put_nowait({"type": "system", "data": "session end"})
-    await _until(lambda: len(statuses) == 3)
-    assert [json.loads(message)["code"] for message in statuses] == [
-        "MEMORY_WRITE_PENDING", "MEMORY_WRITE_PENDING", "MEMORY_WRITE_FAILED",
-    ]
-    assert [_texts(payload) for _, payload in memory.posts] == [["refused"]] * 3
+    queue.put_nowait({"type": "system", "data": "session end"})
+    attempts = len(turns) + 1
+    await _until(lambda: len(statuses) == attempts)
+    assert [json.loads(message)["code"] for message in statuses] == ["MEMORY_WRITE_PENDING"] * attempts
+    assert [_texts(payload) for _, payload in memory.posts] == [["refused"]] * attempts
+
+    # Recovery replays every retained turn in order, without an extra empty /settle.
+    memory.results["process"] = (True, "", {"status": "processed"})
+    done = asyncio.get_running_loop().create_future()
+    queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+    await asyncio.wait_for(done, 1)
+    assert memory.endpoints() == ["process"] * (attempts + len(turns))
+    assert [_texts(payload) for _, payload in memory.posts[attempts:]] == [[text] for text in turns]
 
 
 @pytest.mark.asyncio
@@ -467,12 +475,14 @@ async def test_session_end_reports_queued_write_without_resending_it(connector):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["process", "settle"])
 @pytest.mark.parametrize("failure", [(False, "write refused", {}), httpx.ReadTimeout("write timed out")])
-async def test_session_end_status_reports_write_failure(connector, failure):
-    memory = _Memory(results={"process": failure})
+async def test_session_end_status_reports_write_failure(connector, failure, endpoint):
+    memory = _Memory(results={endpoint: failure})
     statuses = []
     queue, _ = connector(memory, status_callback=statuses.append)
-    queue.put_nowait(_user("u1"))
+    if endpoint == "process":
+        queue.put_nowait(_user("u1"))
     queue.put_nowait({"type": "system", "data": "session end"})
 
     await _until(lambda: len(statuses) == 1)
