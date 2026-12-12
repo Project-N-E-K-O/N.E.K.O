@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
+from services.knowledge.models import parse_pack
 from services.knowledge.retrieval import named_in_text
 from services.knowledge.store import StoredEntry
 from tests.knowledge_fixtures import _import, _pack, _started, fast_indexer  # noqa: F401
@@ -162,6 +164,61 @@ async def test_carried_cards_revoke_disabled_titles_even_before_checking_rows(tm
         assert unchecked["revoked_card_ids"] == ["lore/猫"]
         checked = await service.turn_context(text="猫", exclude_card_ids=carried)
         assert checked["revoked_card_ids"] == sorted(carried)
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize("stage", ["semantic", "fetch"])
+@pytest.mark.parametrize(("failure", "outcome"), [(TimeoutError, "timeout"), (RuntimeError, "error")])
+async def test_late_failure_preserves_carried_card_recheck(
+    tmp_path, fast_indexer, monkeypatch, stage, failure, outcome,  # noqa: F811
+):
+    service = await _ready(tmp_path, TopicEmbedder(), packs=[_knowledge_pack()])
+    try:
+        fail = Mock(side_effect=failure)
+        if stage == "semantic":
+            monkeypatch.setattr(service._queries, "_passive_semantic_search", fail)
+        else:
+            monkeypatch.setattr(service._store, "fetch_entries", fail)
+
+        result = await service.turn_context(text="芙宁娜", exclude_card_ids=["lore/removed", "lore/猫"])
+        fail.assert_called_once()
+        assert result["result"] == outcome
+        assert result["revoked_card_ids"] == ["lore/removed"]
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize("timing", ["before_query", "before_title_check"])
+async def test_carried_cards_survive_an_unpublished_pack_replacement(tmp_path, monkeypatch, timing):
+    service = await _ready(tmp_path, packs=[_knowledge_pack(), _pack("pending")])
+    try:
+        # The index no longer has the old title, but the registry still
+        # describes the old revision and the replacement can roll back.
+        replacement = parse_pack(_pack("pending", entries=[_entry("New", "New content")]))
+        store = service._store
+
+        def replace():
+            store.replace_pack(replacement, pack_sha256="f" * 64)
+
+        if timing == "before_query":
+            await asyncio.to_thread(replace)
+        else:
+            lookup = store.entries_by_title
+
+            def replace_then_lookup(titles, **kwargs):
+                if "pending" in titles:
+                    replace()
+                return lookup(titles, **kwargs)
+
+            monkeypatch.setattr(store, "entries_by_title", replace_then_lookup)
+
+        result = await service.turn_context(
+            text="芙宁娜", exclude_card_ids=["lore/removed", "pending/绝绝子"],
+        )
+        assert (await asyncio.to_thread(store.pack_versions))["pending"] == "f" * 64
+        assert result["result"] == "matched"
+        assert result["revoked_card_ids"] == ["lore/removed"]
     finally:
         await service.stop()
 
