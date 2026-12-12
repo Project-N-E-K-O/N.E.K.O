@@ -650,12 +650,15 @@ class TurnMixin:
         if not ui_enabled and not tts_enabled:
             return
 
-        # Proactive race guard: prompt_ephemeral sets _proactive_expected_sid
-        # contextvar; a mismatch with current_speech_id means user interruption
-        # rotated sid during generation. Discard the whole invalid proactive chunk,
-        # including display and TTS, protecting current user turns. User stream_text
-        # tasks have contextvar None and remain unaffected.
+        # A mirror utterance can take the speech ID without cancelling an
+        # offline text stream. Its later chunks still belong to the open
+        # reply, whose ID follows deliberate hot-swap / recovery handovers.
         expected_sid = _proactive_expected_sid.get()
+        reply_owner = _reply_observation_owner.get()
+        input_sid = self.current_speech_id
+        if expected_sid is None and reply_owner is not None and reply_owner.speech_id is not None:
+            if reply_owner.speech_id != input_sid:
+                return
         published_text_chunks = _proactive_published_text_chunks.get()
         if expected_sid is not None and expected_sid != self.current_speech_id:
             logger.debug(
@@ -664,16 +667,13 @@ class TurnMixin:
             )
             return
 
-        input_sid = self.current_speech_id
         # On new-message first chunks, clear TTS queues/cache to interrupt old speech.
         # Summary-epilogue TTS-only injections have is_first_chunk=False, preserving
         # this round's already playing/queued prefix audio.
         if is_first_chunk and self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
-                # The proactive sid may be preempted while this task waits for
-                # the cache lock.  Recheck before clearing anything owned by
-                # the replacement user turn.
-                if expected_sid is not None and self.current_speech_id != expected_sid:
+                # A replacement turn may already own both queues.
+                if self.current_speech_id != input_sid:
                     return
                 self.tts_pending_chunks.clear()
                 self._discard_pending_ai_voice_echo()
@@ -698,18 +698,21 @@ class TurnMixin:
                 on_published = _record_published_text
 
             extra_send_kwargs: dict[str, Any] = {}
-            if _reply_observation_owner.get() is not None:
-                extra_send_kwargs["reply_owner"] = _reply_observation_owner.get()
+            if reply_owner is not None:
+                extra_send_kwargs["reply_owner"] = reply_owner
+            if expected_sid is None:
+                # expected_speech_id also marks proactive cache entries. Use
+                # the publication guard alone for ordinary chat replies.
+                extra_send_kwargs["publish_if"] = lambda: self.current_speech_id == input_sid
             if not tts_enabled:
                 extra_send_kwargs["tts_enabled"] = False
             if tts_cutover:
                 extra_send_kwargs["tts_cutover"] = True
 
-            emitted_turn_id = expected_sid if expected_sid is not None else self.current_speech_id
             publish_result = await self.send_lanlan_response(
                 text,
                 is_first_chunk,
-                turn_id=expected_sid,
+                turn_id=input_sid,
                 remember_voice_echo=not self.use_tts,
                 expected_speech_id=expected_sid,
                 on_published=on_published,
@@ -717,11 +720,11 @@ class TurnMixin:
             )
             # ``None`` means the guarded send lost ownership at its internal
             # queue-write boundary.  Do not leak the same stale chunk into TTS.
-            if expected_sid is not None and publish_result is None:
+            if publish_result is None:
                 return
             note_reply = getattr(self, "_note_voice_reply_turn_emitted", None)
             if callable(note_reply):
-                note_reply(emitted_turn_id)
+                note_reply(input_sid)
 
         # With configured TTS, send text to its queue/cache.
         spoken_turn_id: str | None = None
@@ -730,10 +733,10 @@ class TurnMixin:
             async with self.tts_cache_lock:
                 # ``send_lanlan_response`` may await the WebSocket after its
                 # synchronous UI publish.  Recheck before the TTS write so an
-                # intervening user turn cannot inherit proactive audio.
-                if expected_sid is not None and self.current_speech_id != expected_sid:
+                # intervening turn cannot inherit another reply's audio.
+                if self.current_speech_id != input_sid:
                     return
-                spoken_turn_id = self.current_speech_id
+                spoken_turn_id = input_sid
                 TurnMixin._begin_retry_audio_locked(self, input_sid, text)
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
