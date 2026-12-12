@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -2010,6 +2011,76 @@ async def test_failed_backup_tries_queued_prefix_before_hard_cap(
         assert [m.content for m in history] == tail
         manager.enforce_hard_cap.assert_awaited_once()
         assert state["compress_backup_fail_fp"] == build_review_fingerprint(calls[-1])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arrival", ["settle", "empty-on-retry", "cache", "duplicate", "failed-again"])
+async def test_settlement_during_hard_cap_commit_preserves_its_prefix(
+    tmp_path, monkeypatch, deferred_history, arrival,
+):
+    from app.memory_server import review, runtime
+
+    name, manager, settle = deferred_history
+    monkeypatch.setattr("memory.recent.RECENT_HARD_CAP_TOKENS", 1)
+    monkeypatch.setattr("utils.tokenize.count_tokens", lambda _: 1)
+    manager.compress_history = AsyncMock(side_effect=[
+        None, None if arrival == "failed-again" else (SystemMessage("memo"), "memo"),
+    ])
+    loop = asyncio.get_running_loop()
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [threading.Event(), threading.Event()]
+    commit = manager._commit_hard_cap_locked
+    attempts = []
+
+    def pause_commit(*args):
+        index = len(attempts)
+        if index == 0 or (arrival == "empty-on-retry" and index == 1):
+            loop.call_soon_threadsafe(entered[index].set)
+            assert release[index].wait(5)
+        status = commit(*args)
+        attempts.append(status)
+        return status
+
+    manager._commit_hard_cap_locked = pause_commit
+    await settle(_history(6))
+    worker = review.compress_backup_tasks[name]
+    try:
+        await asyncio.wait_for(entered[0].wait(), 2)
+        # /process can append and register its summary before taking the settle lock.
+        assert runtime._get_settle_lock(name).locked()
+        if arrival in {"cache", "empty-on-retry"}:
+            await manager.update_history(_history(8)[6:], name, compress=False)
+        else:
+            await settle([] if arrival == "duplicate" else _history(8)[6:], detailed=True)
+        release[0].set()
+        if arrival == "empty-on-retry":
+            # The first CAS missed. An empty settlement now adopts the cached
+            # tail without changing the disk snapshot used by the second CAS.
+            await asyncio.wait_for(entered[1].wait(), 2)
+            await settle([], detailed=True)
+            release[1].set()
+        await asyncio.wait_for(worker, 2)
+    finally:
+        for gate in release:
+            gate.set()
+        await _cleanup_task(worker)
+
+    assert name not in review._pending_backup_trims
+    history = messages_from_dict(json.loads((tmp_path / "recent.json").read_text(encoding="utf-8")))
+    if arrival in {"cache", "duplicate"}:
+        manager.compress_history.assert_awaited_once()
+    else:
+        assert manager.compress_history.await_count == 2
+        assert manager.compress_history.await_args.args == (_history(6), name, True)
+    if arrival in {"settle", "empty-on-retry"}:
+        assert "committed" not in attempts
+        assert [m.content for m in history] == ["memo", "u6", "a7"]
+    else:
+        assert history == _history(6 if arrival == "duplicate" else 8)[-3:]
+        assert attempts.count("committed") == 1
+        if arrival == "failed-again":
+            assert "superseded" in attempts
 
 
 @pytest.mark.unit

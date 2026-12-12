@@ -33,6 +33,7 @@ import asyncio
 import functools
 import os
 from collections import OrderedDict
+from concurrent.futures import Future
 from datetime import datetime
 from weakref import WeakKeyDictionary
 
@@ -741,6 +742,9 @@ compress_backup_task_generations: dict[str, tuple[str, int] | None] = {}
 # splice may cover only part of it. Key by task so a cancellation before
 # startup or a name reused after release cannot leak work.
 _queued_summaries: WeakKeyDictionary[asyncio.Task, tuple[list, bool, str]] = WeakKeyDictionary()
+# Only the event loop touches this registry. The file worker atomically
+# claims the same gate after its disk comparison, including on a CAS retry.
+_pending_backup_trims: dict[str, tuple[list, Future]] = {}
 
 
 async def wait_for_background_summary(lanlan_name: str) -> None:
@@ -958,9 +962,17 @@ async def _trim_backup_under_lock(lanlan_name, snapshot, admission_generation, *
     if (not _backup_is_current(lanlan_name, admission_generation)
             or _next_queued_summary(asyncio.current_task(), snapshot) is not None):
         return
-    await runtime.recent_history_manager.enforce_hard_cap(
-        lanlan_name, expected_generation=admission_generation, expected_prefix=snapshot,
-    )
+    trim_gate = Future()
+    pending = (snapshot, trim_gate)
+    _pending_backup_trims[lanlan_name] = pending
+    try:
+        await runtime.recent_history_manager.enforce_hard_cap(
+            lanlan_name, expected_generation=admission_generation, expected_prefix=snapshot,
+            trim_gate=trim_gate,
+        )
+    finally:
+        if _pending_backup_trims.get(lanlan_name) is pending:
+            del _pending_backup_trims[lanlan_name]
 
 
 async def _trim_failed_backup(lanlan_name, snapshot, admission_generation, *, dead_letter=False):
@@ -1132,6 +1144,16 @@ async def _on_compress_done(
         return
     if not snapshot:
         return
+
+    # /process can register during a trim even while the worker holds the
+    # settle lock. An empty settlement can adopt cached turns without a write.
+    pending = _pending_backup_trims.get(lanlan_name)
+    if deferred and pending is not None:
+        from memory.recent import history_has_prefix
+
+        failed_prefix, trim_gate = pending
+        if not history_has_prefix(failed_prefix, snapshot):
+            trim_gate.cancel()
 
     def _join_existing() -> bool:
         existing = compress_backup_tasks.get(lanlan_name)

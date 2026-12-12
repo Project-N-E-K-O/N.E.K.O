@@ -1766,7 +1766,7 @@ class CompressedRecentHistoryManager:
 
     def _commit_hard_cap_locked(
         self, file_path, lanlan_name, expected_history, new_history,
-        expected_generation=None,
+        expected_generation=None, trim_gate: Future | None = None,
     ) -> str:
         """Persist a precomputed trim only if the locked disk snapshot is unchanged."""
         with recent_file.recent_file_access(
@@ -1779,6 +1779,11 @@ class CompressedRecentHistoryManager:
             current_visible = _history_with_pending(current, pending)
             if messages_to_dict(current_visible) != messages_to_dict(expected_history):
                 return 'stale'
+            # A queued settlement can need this prefix even if the disk
+            # snapshot is unchanged. Claim only after CAS so a stale attempt
+            # leaves the retry open to cancellation by a newer settlement.
+            if trim_gate is not None and not trim_gate.set_running_or_notify_cancel():
+                return 'superseded'
             try:
                 recent_file.write_recent_payload_unlocked(
                     file_path, messages_to_dict(new_history),
@@ -3283,7 +3288,9 @@ class CompressedRecentHistoryManager:
         except Exception as e:
             logger.debug(f"[RecentHistory] {lanlan_name} on_compress_done({ok}) 回调异常: {e}")
 
-    async def enforce_hard_cap(self, lanlan_name, expected_generation=None, *, expected_prefix=None):
+    async def enforce_hard_cap(
+        self, lanlan_name, expected_generation=None, *, expected_prefix=None, trim_gate: Future | None = None,
+    ):
         """Keep recent-history prompt size bounded as a final fallback.
 
         When history still exceeds RECENT_HARD_CAP_TOKENS after best-effort
@@ -3401,6 +3408,7 @@ class CompressedRecentHistoryManager:
                     history,
                     new_history,
                     admission_generation,
+                    trim_gate,
                 )
             except recent_file.RecentFileDeletedError:
                 return
@@ -3411,7 +3419,7 @@ class CompressedRecentHistoryManager:
                     f"丢弃最旧 {dropped} 条未压缩原文以保证有界"
                 )
                 return
-            if commit_status == 'failed':
+            if commit_status != 'stale':
                 return
         logger.info(f"[RecentHistory] {lanlan_name} 硬上限裁剪期间历史持续变化，跳过本轮")
 
