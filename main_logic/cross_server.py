@@ -1864,7 +1864,8 @@ async def run_sync_connector(
                                     )
                                     if should_persist_avatar_turn:
                                         avatar_memory_messages = [
-                                            {'role': 'user', 'content': [{'type': 'text', 'text': memory_note}]},
+                                            {'role': 'user', 'metadata': {'source': 'avatar_interaction'},
+                                             'content': [{'type': 'text', 'text': memory_note}]},
                                             {'role': 'assistant', 'content': [{'type': 'text', 'text': avatar_turn_assistant_text}]},
                                         ]
                                         _enqueue_memory_write(functools.partial(

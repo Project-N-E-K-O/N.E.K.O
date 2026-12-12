@@ -372,6 +372,19 @@ async def test_background_settlement_releases_next_cache_write(tmp_path, runtime
             assert history[0].content == "the summary"
             assert history[-2].metadata[RECENT_SUMMARY_BOUNDARY_META_KEY] == "renew-1"
             assert history[-1].content == "the next turn"
+
+            ok, error, _ = await cross_server._post_memory_server(
+                "cache", name, [
+                    {"role": "user", "metadata": {"source": "avatar_interaction"},
+                     "content": [{"type": "text", "text": "[Master patted your head]"}]},
+                    {"role": "assistant", "content": "already in live cache"},
+                ], timeout_s=10.0,
+            )
+            assert ok, error
+            response = await client.get(f"/new_dialog/{name}", params={"until": "renew-1"})
+            assert response.status_code == 200
+            assert "Master patted your head" in response.text
+            assert "already in live cache" not in response.text
         finally:
             backup = memory_server.review.compress_backup_tasks.get(name)
             if backup is not None:

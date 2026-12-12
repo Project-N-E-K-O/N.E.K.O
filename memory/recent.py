@@ -1010,10 +1010,16 @@ THEATER_RECENT_EPISODES_TOTAL = 30
 _REVIEW_EDIT_INVALIDATED_KWARGS = frozenset({"anti_repeat_visible_text_length"})
 
 
+def is_avatar_action_note(message) -> bool:
+    """Only the assistant's reply to an avatar action travels in the live session cache."""
+    return isinstance(message, HumanMessage) and message_metadata(message).get("source") == "avatar_interaction"
+
+
 def is_summary_boundary_dialogue(message) -> bool:
     """Identify dialogue that the next session can also receive through its live cache."""
     return (
         isinstance(message, (HumanMessage, AIMessage))
+        and not is_avatar_action_note(message)
         and not is_game_archive_tail_message(message)
         and not is_theater_memory_message(message)
         and not has_keyed_visit_diary((message,))

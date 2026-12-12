@@ -100,6 +100,7 @@ from .rows import _extract_ai_response, _has_human_messages
 from memory.recent import (
     TheaterEpisodeRetracted,
     _positive_metadata_int,
+    is_avatar_action_note,
     is_retracted_theater_episode,
     is_summary_boundary_dialogue,
     restored_theater_history,
@@ -2749,6 +2750,10 @@ async def _new_dialog(
             texts = _recent_text_parts(i.content)
             if not texts or i.type not in name_mapping:
                 continue
+            if is_avatar_action_note(i):
+                # The connector wraps the entire action in brackets. Keep the
+                # action while applying the usual filtering to its contents.
+                texts = [t[1:-1] if t.startswith("[") and t.endswith("]") else t for t in texts]
             cleaned_content = "\n".join(brackets_pattern.sub('', text).strip() for text in texts)
             result += f"{name_mapping[i.type]} | {cleaned_content}\n"
 

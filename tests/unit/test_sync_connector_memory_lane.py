@@ -200,6 +200,22 @@ def _avatar_turn(rank):
 
 
 @pytest.mark.asyncio
+async def test_avatar_action_survives_the_live_cache_boundary(connector):
+    from app.memory_server.routes import _recent_history_until
+    from utils.llm_client import HumanMessage, convert_to_messages
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
+
+    memory = _Memory()
+    queue, _ = connector(memory)
+    for item in _avatar_turn(1):
+        queue.put_nowait(item)
+    await _until(lambda: memory.endpoints() == ["cache"])
+    action, answer = convert_to_messages(memory.posts[0][1])
+    before = HumanMessage("earlier", metadata={RECENT_SUMMARY_BOUNDARY_META_KEY: "hot"})
+    assert _recent_history_until([before, action, answer], "hot", "Neko") == [before, action]
+
+
+@pytest.mark.asyncio
 async def test_two_failed_avatar_writes_do_not_suppress_the_next_interaction(connector):
     """A (rank 1) and B (rank 2, same key) are both queued before either write finishes.
     When both fail, neither may keep suppressing a later rank-1 interaction."""
