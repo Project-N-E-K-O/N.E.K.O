@@ -1045,14 +1045,8 @@
         return translate('storage.maintenanceWaitingStatus', '服务尚未恢复前，页面会继续停留在这里并自动重试连接。');
     }
 
-    function migrationTransactionPath(migration) {
-        var targetRoot = String(migration.target_root || '').trim();
-        var backslash = String.fromCharCode(92);
-        var separator = targetRoot.indexOf(backslash) >= 0 ? backslash : '/';
-        var transactionDir = ['.smtx', String(migration.txid || '').slice(0, 12)]
-            .filter(function (part) { return !!part; })
-            .join(separator);
-        return targetRoot ? targetRoot + separator + transactionDir : transactionDir;
+    function canAcceptTarget(migration) {
+        return !!(migration && migration.can_accept_target === true && migration.transaction_root);
     }
 
     function buildMaintenanceProgressModel(statusPayload) {
@@ -1148,7 +1142,7 @@
                         label = migrationPayload.error_code === 'migration_stage_unreadable'
                             ? translate('storage.progressStageUnreadable', '迁移暂存的数据无法读取，迁移已暂停，新旧两边的数据都原样保留。暂存数据在下面这个事务目录的 stage 里，请勿删除，检查它的读取权限后重启应用：')
                             : translate('storage.progressPublishConflict', '迁移时目标位置被其他程序重新创建，迁移已暂停，新旧数据都已保留。原来的数据在下面这个事务目录的 backup 里，请勿删除，确认后再手动处理：');
-                        label += ' ' + migrationTransactionPath(migrationPayload);
+                        label += ' ' + (migrationPayload.transaction_root || migrationPayload.target_root || '');
                     } else {
                         label = translate('storage.progressFailed', '迁移未能完成，正在等待恢复处理');
                     }
@@ -1215,7 +1209,7 @@
         var migration = state.lastMaintenanceProgressPayload && state.lastMaintenanceProgressPayload.migration;
         var result = state.acceptTargetResult;
         if (!migration || !result || migration.txid !== result.txid) result = null;
-        button.hidden = !migration || migration.can_accept_target !== true || !!(result && result.accepted);
+        button.hidden = !canAcceptTarget(migration) || !!(result && result.accepted);
         button.disabled = state.acceptTargetInFlight;
         if (!button.hidden) {
             setMaintenanceCopy(
@@ -1233,12 +1227,12 @@
 
     async function acceptPausedMigrationTarget() {
         var migration = state.lastMaintenanceProgressPayload && state.lastMaintenanceProgressPayload.migration;
-        if (state.acceptTargetInFlight || !migration || migration.can_accept_target !== true) return;
+        if (state.acceptTargetInFlight || !canAcceptTarget(migration)) return;
 
         var confirmation = [
             translate('storage.acceptTargetConfirm', '应用将使用目标目录的现有数据并重启。目标数据可能不完整，暂存和备份会保留。'),
             translate('storage.acceptTargetPath', '目标目录') + '\n' + migration.target_root,
-            translate('storage.acceptTargetRetained', '暂存和备份目录') + '\n' + migrationTransactionPath(migration)
+            translate('storage.acceptTargetRetained', '暂存和备份目录') + '\n' + migration.transaction_root
         ].join('\n\n');
         if (!window.confirm(confirmation)) return;
 

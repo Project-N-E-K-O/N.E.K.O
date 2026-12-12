@@ -28,6 +28,7 @@ from .migration import (
     is_retained_root_cleanup_available,
     is_storage_migration_pending,
     load_storage_migration,
+    migration_transaction_root,
     root_has_user_content,
 )
 from utils.logger_config import get_module_logger
@@ -139,6 +140,7 @@ def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_m
         # The maintenance view names the transaction directory (.smtx/<txid
         # prefix>) that holds the original data after a publish conflict.
         "txid": str(checkpoint.get("txid") or "").strip(),
+        "transaction_root": migration_transaction_root(checkpoint),
         "can_accept_target": can_accept_paused_migration_target(checkpoint),
         "error_message": error_message,
         "last_error": error_message or _extract_last_error(last_migration_result),

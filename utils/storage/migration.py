@@ -2900,6 +2900,15 @@ def can_accept_paused_migration_target(payload: dict[str, Any] | None) -> bool:
     )
 
 
+def migration_transaction_root(payload: dict[str, Any]) -> str:
+    """Return the same native path used by recovery for a valid checkpoint."""
+    target = str(payload.get("target_root") or "").strip()
+    txid = str(payload.get("txid") or "")
+    if not target or not re.fullmatch(r"[0-9a-f]{12,64}", txid):
+        return ""
+    return str(_transaction_path(Path(target), txid))
+
+
 def accept_paused_migration_target(
     config_manager, *, anchor_root: Path, txid: str,
 ) -> dict[str, Any]:
@@ -2916,8 +2925,11 @@ def accept_paused_migration_target(
             config_manager,
             payload["target_root"],
             anchor_root=anchor_root,
-            selection_source=str(payload.get("selection_source") or ""),
+            # The custom folder picker already normalized and resolved this root.
+            selection_source=POLICY_SELECTION_SOURCE_RECOVERED,
         )
+        if not paths_equal(target_root, payload["target_root"]):
+            raise StorageMigrationError("selected_root_unavailable", "The migration target changed.")
         retained_transaction_root = _transaction_path(target_root, txid)
 
         # Persist the user's decision before touching the policy. If the process

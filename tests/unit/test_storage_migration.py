@@ -1504,6 +1504,27 @@ def test_staged_copy_is_kept_when_its_source_entry_is_gone(tmp_path, monkeypatch
 
 
 @pytest.mark.unit
+def test_accept_uses_the_resolved_custom_target_without_appending_app_name(tmp_path):
+    from utils import storage_migration as migration
+
+    manager, _, target = _overwrite_migration(tmp_path)
+    # The chosen .../N.E.K.O symlink was resolved before the checkpoint was saved.
+    actual = target.rename(tmp_path / "actual-data").resolve()
+    checkpoint = load_storage_migration(manager)
+    checkpoint.update(
+        status="rollback_required", error_code="migration_publish_conflict",
+        target_root=str(actual), selection_source="custom",
+    )
+    migration.save_storage_migration(manager, checkpoint)
+    result = migration.accept_paused_migration_target(
+        manager, anchor_root=manager.anchor_root, txid=checkpoint["txid"],
+    )
+    assert result["target_root"] == load_storage_policy(manager)["selected_root"] == str(actual)
+    assert result["payload"]["retained_transaction_root"] == str(actual / ".smtx" / checkpoint["txid"][:12])
+    assert not (actual / "N.E.K.O").exists()
+
+
+@pytest.mark.unit
 def test_accepted_target_recovers_after_interrupted_completion_and_keeps_backup(tmp_path, monkeypatch):
     from utils import storage_migration as migration
 

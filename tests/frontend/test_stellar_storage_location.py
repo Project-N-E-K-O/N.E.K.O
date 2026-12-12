@@ -370,14 +370,14 @@ def test_storage_location_stellar_three_palettes_and_views(page: Page, theme: st
 @pytest.mark.parametrize("legacy", [False, True])
 def test_paused_migration_requires_confirmation_and_keeps_backups(page: Page, legacy: bool) -> None:
     txid = "0123456789abcdef0123456789abcdef"
-    target = r"D:\Games\N.E.K.O"
-    retained = target + "\\.smtx\\" + txid[:12]
+    target = r"D:\Games\N.E.K.O" if legacy else r"/data/a\b/N.E.K.O"
+    retained = (target + "\\.smtx\\" if legacy else target + "/.smtx/") + txid[:12]
     paused = {
         "ok": True, "ready": False, "status": "maintenance", "migration_pending": True,
         "blocking_reason": "migration_pending", "storage": {"migration_pending": True},
         "migration": {
             "txid": txid, "status": "rollback_required", "error_code": "migration_publish_conflict",
-            "target_root": target, "can_accept_target": True,
+            "target_root": target, "can_accept_target": True, "transaction_root": retained,
         },
     }
     requests = []
@@ -396,8 +396,10 @@ def test_paused_migration_requires_confirmation_and_keeps_backups(page: Page, le
     script = "http://neko.test/static/app/app-storage-location.js"
     page.add_script_tag(url=script)
     action = page.get_by_role("button", name="使用目标现有数据")
-    page.once("dialog", lambda dialog: dialog.dismiss())
+    prompts = []
+    page.once("dialog", lambda dialog: (prompts.append(dialog.message), dialog.dismiss()))
     action.click(timeout=5000)
+    assert retained in prompts[0]
     assert not requests
     # The locale listener replaces the entire modal. A response must update
     # the new controls and survive a second rebuild after the request ends.

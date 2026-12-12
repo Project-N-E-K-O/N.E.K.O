@@ -867,8 +867,9 @@ def test_migration_keeps_policy_and_instance_anchors_distinct(
 @pytest.mark.unit
 @pytest.mark.parametrize("error_code", ["migration_source_missing", "migration_publish_conflict"])
 @pytest.mark.parametrize("shutdown_failed", [False, True])
+@pytest.mark.parametrize("isolated", [False, True])
 def test_accept_paused_migration_keeps_target_and_transaction(
-    tmp_path, monkeypatch, storage_launch_environment, error_code, shutdown_failed,
+    tmp_path, monkeypatch, storage_launch_environment, error_code, shutdown_failed, isolated,
 ):
     from launcher_core import runtime as launcher
 
@@ -945,8 +946,16 @@ def test_accept_paused_migration_keeps_target_and_transaction(
         assert completed["status"] == "completed"
         assert completed["copied_entries"] == {}
         assert client.get("/api/storage/location/bootstrap").json()["migration_pending"] is False
+        if isolated:
+            monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime"))
+            monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(source))
+            monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", bootstrap["anchor_root"])
         restarted = launcher._resolve_storage_layout_for_launch()
         assert restarted["layout"]["selected_root"] == str(target)
+        assert restarted["layout"]["anchor_root"] == bootstrap["anchor_root"]
+        if isolated:
+            assert os.environ["NEKO_RUNTIME_STATE_DIR"] == str(tmp_path / "runtime")
+        assert Path(launcher.get_config_manager("N.E.K.O", migrate=False).app_docs_dir) == target
         client = _build_client(launcher.get_config_manager("N.E.K.O", migrate=False))
         status = client.get("/api/storage/location/status").json()
         assert status["ready"] is True
@@ -961,8 +970,20 @@ def test_accept_paused_migration_keeps_target_and_transaction(
         assert cleanup.status_code == 404
         assert cleanup.json()["error_code"] == "retained_source_not_found"
         assert client.get("/api/storage/location/status").json()["completion_notice"] == notice
+        if isolated:
+            # An old accepted checkpoint cannot take over a different explicit
+            # selection, nor resurrect its target after a later policy change.
+            other = tmp_path / "other" / "N.E.K.O"
+            other.mkdir(parents=True)
+            monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(other))
+            assert launcher._resolve_storage_layout_for_launch()["layout"]["selected_root"] == str(other)
+            save_storage_policy(manager, selected_root=other, selection_source="custom",
+                                anchor_root=Path(bootstrap["anchor_root"]))
+            monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(source))
+            assert launcher._resolve_storage_layout_for_launch()["layout"]["selected_root"] == str(source)
     for path, contents in files.items():
         assert path.read_text(encoding="utf-8") == contents
+    assert bootstrap["migration"]["transaction_root"] == str(transaction)
 
 
 @pytest.mark.unit

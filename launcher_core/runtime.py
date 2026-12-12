@@ -88,7 +88,7 @@ from utils.storage_layout import (
     resolve_storage_layout,
 )
 from utils.storage_migration import load_storage_migration, run_pending_storage_migration
-from utils.storage_policy import paths_equal
+from utils.storage_policy import load_storage_policy, paths_equal
 from services.character_operation_journal import (
     carry_pending_character_operations,
     recover_pending_character_operations,
@@ -492,6 +492,20 @@ def _resolve_storage_layout_for_launch() -> dict:
             if migration_result.get("completed") is True
             else ""
         )
+        # Accepting an existing target completes the checkpoint *before* restart.
+        # Only supersede an inherited source pin for that exact policy transition.
+        checkpoint = migration_result.get("payload") or {}
+        if (
+            not committed_target
+            and checkpoint.get("status") == "completed"
+            and checkpoint.get("accepted_existing_target") is True
+            and checkpoint.get("target_root")
+            and checkpoint.get("source_root")
+            and paths_equal(isolated_selected_root, checkpoint["source_root"])
+        ):
+            policy = load_storage_policy(resolved_config_manager, **anchor_kwargs) or {}
+            if policy.get("selected_root") and paths_equal(policy["selected_root"], checkpoint["target_root"]):
+                committed_target = checkpoint["target_root"]
         selected_root = Path(committed_target or resolved_config_manager.app_docs_dir).resolve(strict=False)
         layout = {**isolated_layout, "selected_root": str(selected_root)}
     else:
