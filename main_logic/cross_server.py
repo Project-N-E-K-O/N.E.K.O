@@ -55,8 +55,8 @@ AVATAR_INTERACTION_MEMORY_DEDUPE_WINDOW_MS = AVATAR_INTERACTION_DEDUPE_WINDOW_MS
 MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
 _MEMORY_PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError)
-_CHARACTER_PUBLICATION_FENCED = "character_publication_fenced"
-_MEMORY_PRE_ADMISSION_CODES = ("recent_pending_full", "recent_write_fenced", _CHARACTER_PUBLICATION_FENCED)
+_MEMORY_GUARD_CODES = ("character_publication_fenced", "storage_startup_blocked")
+_MEMORY_PRE_ADMISSION_CODES = ("recent_pending_full", "recent_write_fenced", *_MEMORY_GUARD_CODES)
 emoji_pattern = re.compile(r'[^\w\u4e00-\u9fff\s>][^\w\u4e00-\u9fff\s]{2,}[^\w\u4e00-\u9fff\s<]', flags=re.UNICODE)
 emoji_pattern2 = re.compile("["
         u"\U0001F600-\U0001F64F"  # emoticons
@@ -998,14 +998,14 @@ async def _post_memory_server(
     if status_code < 200 or status_code >= 300:
         failure: dict = {"http_status": status_code}
         if status_code == 409:
-            # The publication guard runs before the endpoint. Other conflicts
+            # Storage and publication guards run before the endpoint. Other conflicts
             # may follow an append, so never forward arbitrary rejection codes.
             try:
                 refusal = json.loads(raw_body)
             except json.JSONDecodeError:
                 refusal = None
-            if isinstance(refusal, dict) and refusal.get("error_code") == _CHARACTER_PUBLICATION_FENCED:
-                failure["error_code"] = _CHARACTER_PUBLICATION_FENCED
+            if isinstance(refusal, dict) and refusal.get("error_code") in _MEMORY_GUARD_CODES:
+                failure["error_code"] = refusal["error_code"]
         return False, f"HTTP {status_code} (body_len={len(raw_body)})", failure
 
     try:

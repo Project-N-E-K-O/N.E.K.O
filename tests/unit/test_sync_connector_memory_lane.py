@@ -253,7 +253,9 @@ async def test_cache_maintenance_retries_only_before_admission(tmp_path, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["process", "renew", "settle"])
 @pytest.mark.parametrize("queued", [False, True], ids=["first", "queued"])
-@pytest.mark.parametrize("outcome", ["fence", "publication", "after_append", "late_409", "read_timeout"])
+@pytest.mark.parametrize("outcome", [
+    "fence", "publication", "migration_pending", "runtime_initializing", "after_append", "late_409", "read_timeout",
+])
 async def test_settlement_maintenance_retries_only_before_admission(
     tmp_path, monkeypatch, connector, endpoint, queued, outcome,
 ):
@@ -268,7 +270,8 @@ async def test_settlement_maintenance_retries_only_before_admission(
     monkeypatch.setattr(fence, "get_root_mode", lambda _: mode)
     held = {"Lan"} if outcome == "publication" else set()
     monkeypatch.setattr(memory_server.review, "_publication_held_derived_task_names", held)
-    refused = outcome in {"fence", "publication"}
+    startup_blocked = outcome in {"migration_pending", "runtime_initializing"}
+    refused = startup_blocked or outcome in {"fence", "publication"}
     requests, replies = [], []
 
     async def before(request):
@@ -287,6 +290,10 @@ async def test_settlement_maintenance_retries_only_before_admission(
     async with _memory_routes(tmp_path, monkeypatch, request=[before], response=[after]) as manager:
         original = len(_read_recent(manager, "Lan"))
         manager.compress_threshold = original - 1
+        if startup_blocked:
+            monkeypatch.setattr(runtime, "_memory_runtime_init_completed", False)
+            reason = "migration_pending" if outcome == "migration_pending" else None
+            monkeypatch.setattr(runtime, "get_storage_startup_blocking_reason", lambda _: reason)
         if outcome == "after_append":
             monkeypatch.setattr(manager, "_notify_compress_done", AsyncMock(
                 side_effect=fence.MaintenanceModeError(fence.ROOT_MODE_MAINTENANCE_READONLY, operation="save"),
@@ -308,6 +315,8 @@ async def test_settlement_maintenance_retries_only_before_admission(
             memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
         language, mode = "en", fence.ROOT_MODE_NORMAL
         held.clear()
+        if startup_blocked:
+            monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
         await _flush_memory(queue)
         await _flush_memory(queue)
 
@@ -317,7 +326,10 @@ async def test_settlement_maintenance_retries_only_before_admission(
         assert path == f"/{endpoint}/Lan"
         assert payload["language"] == "ja" and payload["summary_in_background"] is True
         assert payload.get("boundary_id") == (None if endpoint == "process" else "old")
-        assert replies[0][0] == (409 if outcome in {"publication", "late_409"} else 200)
+        assert replies[0][0] == (409 if startup_blocked or outcome in {"publication", "late_409"} else 200)
+        if startup_blocked:
+            assert replies[0][1]["error_code"] == "storage_startup_blocked"
+            assert replies[0][1]["blocking_reason"] == outcome
         if outcome == "publication":
             assert replies[0][1]["status"] == "cancelled"
             assert replies[0][1]["error_code"] == "character_publication_fenced"
@@ -338,8 +350,10 @@ async def test_settlement_maintenance_retries_only_before_admission(
 @pytest.mark.parametrize(("status", "body"), [
     (409, b"{"),
     (409, b"[]"),
+    (409, b'{"error_code":[]}'),
     (409, b'{"status":"cancelled","error_code":"recent_write_fenced"}'),
     (503, b'{"status":"cancelled","error_code":"character_publication_fenced"}'),
+    (503, b'{"error_code":"storage_startup_blocked"}'),
 ])
 async def test_other_http_errors_do_not_authorize_a_settlement_replay(monkeypatch, status, body):
     from main_logic import cross_server
