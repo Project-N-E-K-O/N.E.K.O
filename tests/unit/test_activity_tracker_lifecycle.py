@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from main_logic.activity.system_signals import SystemSignalCollector
 from main_logic.activity.tracker import UserActivityTracker
 from main_logic.core import LLMSessionManager
 
@@ -142,3 +143,41 @@ async def test_replacement_slot_survives_old_voice_unregistration(monkeypatch):
     assert character_runtime.role_state.get("Neko") is replacement
     assert manager._activity_tracker._closed
     assert not replacement.session_manager._activity_tracker._closed
+
+
+@pytest.mark.parametrize("operation", ["start", "stop"])
+async def test_collector_serializes_operations_during_initial_tick(monkeypatch, operation):
+    collector = SystemSignalCollector()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    polls = []
+
+    async def tick():
+        entered.set()
+        await release.wait()
+
+    async def poll():
+        polls.append(asyncio.current_task())
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(collector, "_tick", AsyncMock(side_effect=tick))
+    monkeypatch.setattr(collector, "_run", poll)
+    first = asyncio.create_task(collector.start())
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    second = asyncio.create_task(getattr(collector, operation)())
+    await asyncio.sleep(0)
+    release.set()
+    try:
+        await asyncio.wait_for(asyncio.gather(first, second), timeout=2)
+        await asyncio.sleep(0)
+        assert collector._tick.await_count == 1
+        if operation == "start":
+            assert polls == [collector._task]
+        else:
+            assert collector._task is None
+            assert all(task.done() for task in polls)
+    finally:
+        await collector.stop()
+        for task in polls:
+            task.cancel()
+        await asyncio.gather(*polls, return_exceptions=True)

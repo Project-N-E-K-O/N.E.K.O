@@ -175,6 +175,7 @@ class SystemSignalCollector:
         )
         self._task: asyncio.Task | None = None
         self._stop_event: asyncio.Event | None = None
+        self._lifecycle_lock = asyncio.Lock()
 
         # GPU polling state — sticky last-good value, refreshed on every
         # _GPU_POLL_EVERY_N_TICKS-th tick. ``_gpu_available`` becomes
@@ -256,6 +257,12 @@ class SystemSignalCollector:
         query); GPU polling deliberately skips the first tick anyway,
         so no nvidia-smi subprocess is added to start latency.
         """
+        # The initial tick yields before the poll task exists. Other characters
+        # and stop() must wait for that transition before inspecting _task.
+        async with self._lifecycle_lock:
+            await self._start_locked()
+
+    async def _start_locked(self) -> None:
         if self._task is not None and not self._task.done():
             return
         self._stop_event = asyncio.Event()
@@ -288,6 +295,10 @@ class SystemSignalCollector:
 
     async def stop(self) -> None:
         """Cancel the background task and wait for it to wind down."""
+        async with self._lifecycle_lock:
+            await self._stop_locked()
+
+    async def _stop_locked(self) -> None:
         if self._task is None:
             return
         if self._stop_event is not None:
