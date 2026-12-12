@@ -894,6 +894,20 @@ def test_manager_touch_lists_shared_expression_once(full_manager_app, tmp_path, 
                 const index = sdk.definitions.findIndex(item => (item.File || item.file) === '../Shared/happy%20face.exp3.json');
                 return index >= 0 && sdk.currentExpression === sdk.expressions[index];
             }""", timeout=10000)
+            page.locator('#expression-select').select_option('expressions/smile%20wide.exp3.json', force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === 'expressions/smile%2520wide.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
+            page.locator('#expression-select').select_option('expressions/smile wide.exp3.json', force=True)
+            page.locator('#play-expression-btn').click()
+            page.wait_for_function("""() => {
+                const sdk = window.live2dManager.currentModel.internalModel.motionManager.expressionManager;
+                const index = sdk.definitions.findIndex(item => (item.File || item.file) === 'expressions/smile%20wide.exp3.json');
+                return index >= 0 && sdk.currentExpression === sdk.expressions[index];
+            }""", timeout=10000)
             page.evaluate('touchPage_open()')
             select = page.locator('.touch-config-overlay [data-hit-area-id="default"][data-type="expression"]')
             assert select.locator('input[value="happy%20face"]').count() == 0

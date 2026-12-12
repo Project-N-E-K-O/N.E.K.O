@@ -535,7 +535,8 @@ def test_live2d_preview_ignores_stale_load_upload_and_persistent_list():
     assert "selectedFile.startsWith('../')" in play
     assert "Live2DManager.workshopExpressionFile(selectedFile)" in play
     assert "expressionManager.setExpression(expressionIndex)" in play
-    assert "file === previewFile || file === selectedFile" in play
+    assert "file === previewFile" in play
+    assert "file === selectedFile" not in play
 
     for marker, end in (
         ("正在上传动作文件...", "motionFileUpload.value = '';"),

@@ -8389,7 +8389,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const definitions = expressionManager?.definitions || [];
         const expressionIndex = definitions.findIndex(definition => {
             const file = definition && (definition.File || definition.file);
-            return file === previewFile || file === selectedFile;
+            return file === previewFile;
         });
 
         try {
