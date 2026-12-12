@@ -992,7 +992,11 @@ async def _run_backup_compress(
         if initial_trim_done is not None:
             # The submitting /renew or /settle may already hold the settlement
             # lock. Only its original dead-letter prefix can be trimmed here.
-            await _trim_backup_if_current(lanlan_name, snapshot, admission_generation, dead_letter=True)
+            try:
+                await _trim_backup_if_current(lanlan_name, snapshot, admission_generation, dead_letter=True)
+            except Exception as exc:
+                # A failed trim must not discard a newer settlement queued during tokenization.
+                logger.warning(f"[CompressBackup] {lanlan_name} 兜底裁剪失败: {exc}")
             initial_trim_done.set_result(None)
             if (_next_queued_summary(task, snapshot) is None
                     or not _backup_is_current(lanlan_name, admission_generation)):
@@ -1154,16 +1158,6 @@ async def _on_compress_done(
     if not snapshot:
         return
 
-    # /process can register during a trim even while the worker holds the
-    # settle lock. An empty settlement can adopt cached turns without a write.
-    pending = _pending_backup_trims.get(lanlan_name)
-    if deferred and pending is not None:
-        from memory.recent import history_has_prefix
-
-        failed_prefix, trim_gate = pending
-        if not history_has_prefix(failed_prefix, snapshot):
-            trim_gate.cancel()
-
     def _join_existing() -> bool:
         existing = compress_backup_tasks.get(lanlan_name)
         if existing is None or existing.done():
@@ -1171,15 +1165,27 @@ async def _on_compress_done(
         if compress_backup_task_generations.get(lanlan_name) != admission_generation:
             existing.cancel()
             return False
-        if not deferred:
+        from memory.recent import history_has_prefix
+
+        # /process can register while another settlement is trimming. A failed
+        # foreground summary also gets a retry if its prefix strictly extends
+        # the latest queued work. Never supersede a newer, unrelated request.
+        pending = _pending_backup_trims.get(lanlan_name)
+        queued = _queued_summaries.get(existing)
+        if not deferred and (
+            pending is None or queued is None or len(snapshot) <= len(queued[0])
+            or not history_has_prefix(snapshot, queued[0])
+        ):
             return True
+        if pending is not None:
+            failed_prefix, trim_gate = pending
+            if not history_has_prefix(failed_prefix, snapshot):
+                trim_gate.cancel()
         if existing.cancelling():
             return False
-        from memory.recent import history_has_prefix
 
         # A delayed /process must not shorten the queued prefix.
         # An equal prefix can carry newer /settle options and locale.
-        queued = _queued_summaries.get(existing)
         if (queued is not None and len(snapshot) < len(queued[0])
                 and history_has_prefix(queued[0], snapshot)):
             return True
