@@ -561,7 +561,7 @@ async def _ambient_request(request: Request):
         return Response(status_code=422)
     language = ambient_voice.locale(data["language"][:32])
     config = get_config_manager()
-    name = config.load_characters().get("当前猫娘")
+    name = (await asyncio.to_thread(config.load_characters)).get("当前猫娘")
     manager = get_session_manager().get(name)
     if not manager or not name or name != data.get("character"):
         return Response(status_code=204)
@@ -584,7 +584,7 @@ async def ambient_audio_context(request: Request):
     if event == "listening":
         evidence = await ambient_context.listening_evidence(manager, data.get("includeSelf") is True)
         from main_routers.shared_state import get_session_manager
-        if (config.load_characters().get("当前猫娘") != data["character"]
+        if ((await asyncio.to_thread(config.load_characters)).get("当前猫娘") != data["character"]
                 or get_session_manager().get(data["character"]) is not manager):
             return Response(status_code=204)
     return {"accepted": ambient_context.report(manager, language, event, data.get("receipt"), evidence=evidence)}
@@ -620,7 +620,7 @@ async def ambient_voice_clip(request: Request):
     except Exception:
         # Optional reactions must stay silent when the provider/cache is unavailable.
         return Response(status_code=503)
-    if (not clip or config.load_characters().get("当前猫娘") != name
+    if (not clip or (await asyncio.to_thread(config.load_characters)).get("当前猫娘") != name
             or manager is not get_session_manager().get(name) or config.get_core_config().get("DISABLE_TTS")):
         return Response(status_code=204)
     audio, line = clip
