@@ -74,41 +74,71 @@ That’s what we have in mind when we say, “She is the whole of N.E.K.O.”
 
 ## Part 2 Where worlds meet
 
-We call an environment she can perceive and act in a *world*. The game you play together, your desktop, and a group chat on QQ each have rules of their own.
+### 2.1 Which pause would we keep?
 
-### 2.1 Could one core connect to every world?
+> Every time she goes upstairs, her voice starts cutting out.
 
-There’s a lot to like about a small, self-contained core that makes sense of her surroundings, keeps her personality consistent, and makes decisions. Each world tells her what’s there, what she can do, and when something changes. You can swap games without touching the music player. A new contributor only has to learn one interface. Faced with something unfamiliar, the model can bring clues from several worlds together and come up with a solution none of us anticipated.
+If that ever came in as a bug report, I’d have one question. **Who’s out of breath, her or your computer?**
 
-This works well when you’re adding a feature that can run on its own.
+If the audio stutters as soon as the climbing animation starts and a faster machine makes the problem go away, we have a bug to fix.
 
-Things get tricky when several worlds need a response at once. They share a few things. One face. One chance to speak at a time. And the time you have together today.
+But say she’s just climbed six flights of stairs without a break. She has to get a long sentence out a few words at a time. When she gets to the part that matters most, she stops walking to finish the thought, then carries on up the stairs.
+
+We might spend several evenings getting rid of the first kind of pause. Then we might spend considerably longer making the second one happen.
+
+In software we care a lot about decoupling. An animator should be free to redo her walk without breaking audio playback. Whoever works on voice should be able to switch speech engines without having to know how she walks.
+
+And yet, when she climbs those stairs, we want walking and talking to draw on the same breath.
+
+**When we set out to create a living being, we have to ask ourselves a question we thought we’d settled. Which of the interactions we once took such pains to eliminate might be the very ones that make a living being whole?**
 
 ### 2.2 You should only have to say “Hang on” once
 
-Imagine you’re playing a game with her over voice chat. Someone in your QQ group asks her to let you know that tonight’s get-together has moved to eight. At the same moment, a background agent finishes organizing a spreadsheet for you. You lean into the mic and say, “Hang on, I…”
+In N.E.K.O., we call an environment she can perceive and act in a *world*. A game, your desktop, and a QQ group chat each have rules of their own.
 
-As far as the group chat is concerned, you should hear about the change right away. The agent has good reason to tell you the spreadsheet is ready, too. If each picks this moment to speak, they’ll talk right over the rest of your sentence.
+She can be busy in several worlds at once. She still has only one voice.
 
-As soon as you start speaking, she needs to give you the floor. To know what you want her to stop, she needs to hear you out.
+Imagine you’ve just finished a game of soccer together. You’re still on voice chat, and she’s passing along a message from a friend in your QQ group.
 
-You might finish with “I need one more column in that sheet,” or “I’m not ready to start the next round.” One has to get back to the agent. The other has to take effect before the game starts. Either way, the change of plans still matters, and the spreadsheet she’s finished should still be there.
+“They’ve moved tonight’s get-together to…”
 
-Think back to the stairs. **An interruption can change who’s speaking immediately. What else should change depends on what happens next.**
+“Hang on, I…”
 
-### 2.3 Who makes sure she actually stops?
+She stops immediately.
 
-The person working on voice needs a way to cut playback short. The game developer needs to be able to cancel a move that hasn’t happened yet. The person working on background tasks needs to let the agent pick up that spreadsheet again. Their code has to cooperate even if the three of them have never met.
+“Oh, and that spreadsheet you asked me to organize is ready! I also…”
 
-If each module has to learn the rules of every other module, adding a new world means going back to change a lot of old ones. Leave every call to the conversation model and you run into a different problem. She’s decided to listen, but who stops the audio already on its way to your speakers? Who can tell that a late reply has missed its moment?
+“Hang on,” you say again.
 
-That’s the coupling we’re willing to take on at the system level. Every part that can speak follows the same rules for taking turns and handling interruptions. Each task keeps its progress and results with the part that owns the work. **We can develop the pieces independently and still make sure they can rein one another in when it matters.**
+If all we measured was how many milliseconds it took her to stop after you started speaking, we might get excellent marks both times.
+
+Look at what happened just after the first interruption. The voice reading the message fell silent. A background agent had just finished the spreadsheet in another session. If the only check was whether the previous line was still playing, this was the perfect time to report back.
+
+**But she’d just left those few seconds for you to speak.**
+
+### 2.3 Who keeps those seconds free for you?
+
+Letting the model coordinate these worlds feels natural. We could give her a small core and a common interface through which each world tells her what’s happened and what she can do. The model might put clues from several places together in ways none of us thought of.
+
+Suppose the model has already decided to hear you out. Who stops the audio on its way to your speakers? Who catches a report prepared before you spoke that arrives a moment too late?
+
+The developers of the QQ plugin and the background agent could work something out between them. Tomorrow someone adds a plugin that plays chess with you, and everyone has to get together again.
+
+We want every session to follow the same rules for taking turns and handling interruptions. As soon as you start speaking, the audio system has to be able to cut the current line short. When a report reaches the front of the queue, the system has to check whether you’ve finished.
+
+**The sessions don’t all need to hear what you’re saying. They do need to know it’s your turn.**
+
+That’s a connection worth keeping at the system level. It actually gives the person writing the chess plugin more freedom to concentrate on chess. When it’s time for her to talk through a move, the same rules are there to use.
+
+She’s learned to play chess. You don’t have to teach her all over again how to let you finish a sentence.
 
 ## Part 3 Why we separate experience from response
 
-Back to that game. If we want her to chat with you after the final whistle, the obvious thing to do is send the match summary to the conversation model and ask for a reply.
+When you say “Hang on,” you usually take one thing for granted. In a moment, you can pick up where you left off.
 
-Sometimes, though, you want her to remember the match and stay quiet for now.
+Think back to that soccer match. Suppose we’d written the post-game routine as a single step. Send the model the match summary and ask for a comment. The easiest way to keep from interrupting you would be to skip that step altogether.
+
+Your headphones go quiet. But when you feel like talking about the match, you find yourself having to tell her the score.
 
 So we split that step in two. **Letting her know what happened is one decision. Giving her the floor right now is another.**
 
