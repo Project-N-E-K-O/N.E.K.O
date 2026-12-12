@@ -612,9 +612,12 @@ async def ambient_voice_clip(request: Request):
         return Response(status_code=422)
 
     async def muted_or_detached():
-        # The session can change while the config read is on a worker thread.
-        core = await config.aget_core_config()
-        return core.get("DISABLE_TTS") or manager is not get_session_manager().get(name)
+        if (await config.aget_core_config()).get("DISABLE_TTS"):
+            return True
+        # A fast switch keeps the old manager alive. Check the active character
+        # after reading preferences and the session identity after the last await.
+        current = await asyncio.to_thread(config.load_characters)
+        return current.get("当前猫娘") != name or manager is not get_session_manager().get(name)
 
     if await muted_or_detached():
         return Response(status_code=204)
@@ -626,8 +629,7 @@ async def ambient_voice_clip(request: Request):
     except Exception:
         # Optional reactions must stay silent when the provider/cache is unavailable.
         return Response(status_code=503)
-    if (not clip or (await asyncio.to_thread(config.load_characters)).get("当前猫娘") != name
-            or await muted_or_detached()):
+    if not clip or await muted_or_detached():
         return Response(status_code=204)
     audio, line = clip
     receipt = ambient_context.issue_receipt(manager, language, scene, group, line)

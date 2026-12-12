@@ -302,6 +302,49 @@ async def test_voice_clip_reads_config_off_loop_and_rechecks_mute_after_pick(mon
     assert all(thread != loop_thread for thread, _ in reads)
 
 
+@pytest.mark.parametrize("switch_during", ["prepare_config", "delivery_config", "session_reload"])
+@pytest.mark.asyncio
+async def test_voice_route_rechecks_character_after_config_read(monkeypatch, tmp_path, switch_during):
+    from main_routers import music_router, shared_state
+    from main_routers.system_router import _shared
+
+    manager = _context_manager()
+    sessions = {"Yui": manager, "Other": object()}
+    current = {"当前猫娘": "Yui"}
+    preparing = switch_during == "prepare_config"
+    picked = False
+
+    async def read_core():
+        if preparing or (picked and switch_during == "delivery_config"):
+            # Fast switches keep the original character's session alive.
+            current["当前猫娘"] = "Other"
+        return {}
+
+    def load_characters():
+        if picked and switch_during == "session_reload":
+            sessions["Yui"] = object()
+        return current.copy()
+
+    async def pick(*args):
+        nonlocal picked
+        picked = True
+        return b"RIFFaudio", "哇塞！"
+
+    config = SimpleNamespace(app_docs_dir=tmp_path, load_characters=load_characters, aget_core_config=read_core)
+    monkeypatch.setattr(_shared, "_validate_local_mutation_request", lambda *a, **k: None)
+    monkeypatch.setattr(shared_state, "get_config_manager", lambda: config)
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: sessions)
+    prepare = AsyncMock(return_value=True)
+    monkeypatch.setattr(ambient_voice, "prepare", prepare)
+    monkeypatch.setattr(ambient_voice, "pick", pick)
+    data = dict(character="Yui", language="zh-CN", scene="game", group="prepare" if preparing else "impact")
+    response = await music_router.ambient_voice_clip(SimpleNamespace(json=AsyncMock(return_value=data)))
+    prepare.assert_not_awaited()
+    assert picked == (not preparing)
+    assert response.status_code == 204 and "X-Ambient-Receipt" not in response.headers
+    assert not getattr(manager, "_ambient_clip_receipts", None)
+
+
 @pytest.mark.asyncio
 async def test_context_endpoint_only_accepts_confirmed_lines_for_current_character(monkeypatch, tmp_path):
     from main_routers import music_router, shared_state
