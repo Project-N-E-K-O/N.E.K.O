@@ -32,7 +32,7 @@ the same reason.
 """
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 
@@ -205,6 +205,10 @@ def _end_character_request(
     context_token: Token[frozenset[str]],
 ) -> None:
     _admitted_character_context.reset(context_token)
+    _finish_character_request(lanlan_name)
+
+
+def _finish_character_request(lanlan_name: str) -> None:
     remaining = _active_character_requests.get(lanlan_name, 0) - 1
     if remaining > 0:
         _active_character_requests[lanlan_name] = remaining
@@ -213,6 +217,21 @@ def _end_character_request(
     event = _active_character_request_events.pop(lanlan_name, None)
     if event is not None:
         event.set()
+
+
+@contextmanager
+def _optional_character_write(name: str):
+    """Count a read's optional JSON work without admitting new engine access."""
+    from . import review
+
+    if not review.is_character_periodic_write_admitted(name):
+        yield False
+        return
+    _active_character_requests[name] = _active_character_requests.get(name, 0) + 1
+    try:
+        yield True
+    finally:
+        _finish_character_request(name)
 
 
 async def _acquire_within_deadline(lock: asyncio.Lock, deadline: float) -> bool:
@@ -1088,6 +1107,11 @@ def _spawn_background_task(coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
     finally:
         _admitted_character_context.reset(context_token)
+    return _track_background_task(task)
+
+
+def _track_background_task(task: asyncio.Task) -> asyncio.Task:
+    """Keep detached work alive and report any failure on completion."""
     _BACKGROUND_TASKS.add(task)
 
     def _on_done(t: asyncio.Task):

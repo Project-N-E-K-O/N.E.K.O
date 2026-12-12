@@ -979,6 +979,8 @@ async def memory_turn_context(lanlan_name: str, req: MemoryTurnContextRequest):
 
 @app.post("/internal/memory/{lanlan_name}/scoped_context")
 async def get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
+    from memory.render_writes import guard_render_writes
+
     # Validate before the locale lookup: it keys per-character state files by
     # this name, so it must not run on an unvalidated path component. The
     # inner handler validates again — the helper is idempotent.
@@ -988,7 +990,7 @@ async def get_scoped_context(lanlan_name: str, req: ScopedContextRequest):
         req.subjects,
         req.language,
     )
-    with language_context(resolved_language):
+    with language_context(resolved_language), guard_render_writes(_routes.runtime._optional_character_write):
         return await _routes._get_scoped_context(lanlan_name, req)
 
 

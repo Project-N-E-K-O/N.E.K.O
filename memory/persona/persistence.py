@@ -231,9 +231,14 @@ class PersistenceMixin:
         must use `_aensure_persona_locked` instead, to avoid the deadlock from
         the non-reentrant asyncio.Lock."""
         from memory.long_term_sync import require_consistent_views
+        from memory.render_writes import render_write
+
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         async with self._get_alock(name):
-            return await self._aensure_persona_locked(name)
+            with render_write(name) as admitted:
+                if not admitted:
+                    return await self._apeek_persona_locked(name)
+                return await self._aensure_persona_locked(name)
 
     async def apeek_persona(self, name: str) -> dict:
         """Read-only persona lookup; never creates memory/{name}/ or persona.json."""

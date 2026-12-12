@@ -53,7 +53,8 @@ class PersistenceMixin:
 
     def _cold_fact_stubs(self, name: str) -> list[dict]:
         """Stubs of this character's cold facts (no text); raises ``ColdStoreUnreadable``."""
-        return cold_store.status(self._character_dir(name))
+        # Reading the cold index must not create a directory during publication.
+        return cold_store.status(os.path.join(self._config_manager.memory_dir, name))
 
     def _shared_cold_fact_stubs(self, name: str) -> list[dict]:
         """Cold fact stubs as the shared sync list states them.
@@ -126,10 +127,22 @@ class PersistenceMixin:
 
     async def aload_facts(self, name: str) -> list[dict]:
         from memory.long_term_sync import require_consistent_views
+        from memory.render_writes import guarding_render_writes, render_write
+        from utils.asyncio_retirement import await_retirement
+
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         if name in self._facts:
             return self._facts[name]
-        return await _facts_facade.asyncio.to_thread(self.load_facts, name)
+        if not guarding_render_writes():
+            return await _facts_facade.asyncio.to_thread(self.load_facts, name)
+        with render_write(name) as admitted:
+            if not admitted:
+                return await _facts_facade.asyncio.to_thread(self._peek_active_facts, name)
+            return await await_retirement(_facts_facade.asyncio.to_thread(self.load_facts, name))
+
+    def _peek_active_facts(self, name: str) -> list[dict]:
+        with self._get_lock(name):
+            return self._load_facts_locked(name, read_only=True)
 
     def load_facts_full(self, name: str, *, include_cold_stubs: bool = False) -> list[dict]:
         """Full fact pool: active + archived (Phase C-2), cold storage excluded.

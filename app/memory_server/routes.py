@@ -79,9 +79,11 @@ from utils.llm_client import (
     messages_to_dict,
 )
 from utils.time_format import format_elapsed as _format_elapsed
+from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from memory.external_markdown_import import MAX_ENTRIES, MAX_ENTRY_CHARS
 from memory.outbox import OP_PERSIST_PROMPT_LOCALE
+from memory.render_writes import guard_render_writes
 from memory.persona.fusion import ExternalMemoryImportTooLargeError
 from memory.pinned_facts import due_date as pinned_due_date
 from utils.natural_expression_candidates import (
@@ -1999,10 +2001,11 @@ async def get_settings(lanlan_name: str):
         )
         return _format_legacy_settings_as_text(legacy_settings, lanlan_name)
 
-    return await locale_state.run_with_character_prompt_locale(
-        lanlan_name,
-        render_settings,
-    )
+    with guard_render_writes(runtime._optional_character_write):
+        return await locale_state.run_with_character_prompt_locale(
+            lanlan_name,
+            render_settings,
+        )
 
 
 @app.get("/internal/memory/{lanlan_name}/persona")
@@ -2248,30 +2251,59 @@ async def new_dialog(
             )
 
 
+async def _run_locale_write(name: str, write, *args, order: int):
+    """Let release drain the actual worker even if its caller goes away."""
+    if not review.is_character_periodic_write_admitted(name):
+        return False, None
+
+    def checked_write():
+        if not review.is_character_periodic_write_admitted(name):
+            return False, None
+        return True, write(name, *args, order=order)
+
+    async def run():
+        with runtime._optional_character_write(name) as admitted:
+            if not admitted:
+                return False, None
+            return await await_retirement(asyncio.to_thread(checked_write))
+
+    # Post-turn cancellation must return promptly. The bounded request drain
+    # owns the remaining wait, not the cancelled outbox task.
+    task = asyncio.create_task(run())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        runtime._track_background_task(task)
+        raise
+
+
 async def _write_new_dialog_locale(
     lanlan_name: str,
     language: str,
     generation: int | None,
     *,
     locale_admission_order: int,
-) -> None:
-    """Persist one still-current new-dialog locale selection."""
-    locale_order = await asyncio.to_thread(
-        locale_state.reserve_character_prompt_locale_order,
+) -> bool:
+    """Return False if publication prevents persisting the selection."""
+    admitted, locale_order = await _run_locale_write(
         lanlan_name,
+        locale_state.reserve_character_prompt_locale_order,
         order=locale_admission_order,
     )
+    if not admitted:
+        return False
     if (
         generation is not None
         and _new_dialog_locale_generations.get(lanlan_name) != generation
     ):
-        return
-    await asyncio.to_thread(
-        locale_state.record_character_prompt_locale,
+        return True
+    admitted, _ = await _run_locale_write(
         lanlan_name,
+        locale_state.record_character_prompt_locale,
         language,
         order=locale_order,
     )
+    return admitted
 
 
 async def _retry_new_dialog_locale(
@@ -2288,12 +2320,16 @@ async def _retry_new_dialog_locale(
         or _new_dialog_locale_generations.get(lanlan_name) == generation
     ):
         try:
-            await _write_new_dialog_locale(
+            persisted = await _write_new_dialog_locale(
                 lanlan_name,
                 language,
                 generation,
                 locale_admission_order=locale_admission_order,
             )
+            if persisted is False:
+                # A released name must not gain a done/attempt row. Keep the
+                # durable intent pending for replay if publication rolls back.
+                raise asyncio.CancelledError
             return
         except locale_state.PromptLocaleInvalidatedError:
             await asyncio.sleep(0.25)
@@ -2326,6 +2362,47 @@ async def _outbox_new_dialog_locale_handler(
         None,
         locale_admission_order=locale_admission_order,
     )
+
+
+async def _defer_new_dialog_locale(lanlan_name: str, language: str, generation: int) -> None:
+    """Enqueue a retry only while the original character may still accept writes."""
+    payload = {
+        'language': language,
+        'locale_admission_order': generation,
+        'generation': generation,
+    }
+    async with outbox_infra._outbox_enqueue(lanlan_name):
+        with runtime._optional_character_write(lanlan_name) as admitted:
+            if not admitted:
+                return
+            try:
+                op_id = await await_retirement(
+                    runtime.outbox.aappend_pending(lanlan_name, OP_PERSIST_PROMPT_LOCALE, payload)
+                )
+            except Exception as outbox_exc:
+                logger.error(
+                    "[PromptLocale] %s: durable locale retry registration failed; "
+                    "rejecting new-dialog admission: %s",
+                    lanlan_name,
+                    outbox_exc,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail="Prompt locale persistence is unavailable",
+                ) from outbox_exc
+            _promote_new_dialog_locale_generation(lanlan_name, generation)
+            # This retry outlives /new_dialog and must be tracked through release.
+            outbox_infra._spawn_outbox_op(
+                lanlan_name,
+                op_id,
+                _run_durable_new_dialog_locale_retry(
+                    lanlan_name,
+                    language,
+                    generation,
+                    locale_admission_order=generation,
+                    op_id=op_id,
+                ),
+            )
 
 
 async def _run_durable_new_dialog_locale_retry(
@@ -2438,7 +2515,7 @@ async def _new_dialog(
         # merely because it reached persistence later.
         generation = locale_admission_order
         try:
-            await _write_new_dialog_locale(
+            persisted = await _write_new_dialog_locale(
                 lanlan_name,
                 language,
                 None,
@@ -2456,47 +2533,10 @@ async def _new_dialog(
                 lanlan_name,
                 exc,
             )
-            payload = {
-                'language': language,
-                'locale_admission_order': locale_admission_order,
-                'generation': generation,
-            }
-            async with outbox_infra._outbox_enqueue(lanlan_name):
-                try:
-                    op_id = await runtime.outbox.aappend_pending(
-                        lanlan_name,
-                        OP_PERSIST_PROMPT_LOCALE,
-                        payload,
-                    )
-                except Exception as outbox_exc:
-                    logger.error(
-                        "[PromptLocale] %s: durable locale retry registration failed; "
-                        "rejecting new-dialog admission: %s",
-                        lanlan_name,
-                        outbox_exc,
-                    )
-                    raise HTTPException(
-                        status_code=503,
-                        detail="Prompt locale persistence is unavailable",
-                    ) from outbox_exc
-                _promote_new_dialog_locale_generation(lanlan_name, generation)
-                # This retry outlives /new_dialog and must be tracked through release.
-                outbox_infra._spawn_outbox_op(
-                    lanlan_name,
-                    op_id,
-                    _run_durable_new_dialog_locale_retry(
-                        lanlan_name,
-                        language,
-                        generation,
-                        locale_admission_order=locale_admission_order,
-                        op_id=op_id,
-                    ),
-                )
+            await _defer_new_dialog_locale(lanlan_name, language, generation)
         else:
-            _promote_new_dialog_locale_generation(
-                lanlan_name,
-                generation,
-            )
+            if persisted is not False:
+                _promote_new_dialog_locale_generation(lanlan_name, generation)
 
     # Count valid characters only: QPS observation evaluates C+ cache decisions; invalid requests offer
     # no cacheable opportunities and pollute per_char distribution.
@@ -2527,10 +2567,11 @@ async def _new_dialog(
             # prompt rebuild picks up entries admitted since the previous one.
             from memory.introspection import arender_injected_memory
             result = _loc(PERSONA_HEADER, _lang).format(name=lanlan_name)
-            injected = await arender_injected_memory(
-                runtime.persona_manager, runtime.reflection_engine, lanlan_name,
-                pinned_fact_store=runtime.pinned_fact_store, lang=_lang,
-            )
+            with guard_render_writes(runtime._optional_character_write):
+                injected = await arender_injected_memory(
+                    runtime.persona_manager, runtime.reflection_engine, lanlan_name,
+                    pinned_fact_store=runtime.pinned_fact_store, lang=_lang,
+                )
         result += injected.pinned_prefix
         user_profile_store = getattr(runtime, "user_profile_store", None)
         if include_user_profile and user_profile_store is not None:
