@@ -3721,6 +3721,72 @@ def test_single_character_import_commits_and_restores_recent_runtime_state(tmp_p
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("tail", [[], ["later"]])
+def test_download_rollback_restores_pending_disk_boundary(tmp_path, tail):
+    from memory.recent import _history_with_pending
+    from utils import recent_file
+    from utils.cloudsave_runtime import (
+        export_cloudsave_character_unit,
+        finalize_cloudsave_character_import,
+        import_cloudsave_character_unit,
+        restore_cloudsave_operation_backup,
+        rollback_cloudsave_character_import_registry,
+    )
+    from utils.llm_client import HumanMessage, message_metadata, messages_from_dict
+
+    cm = _make_config_manager(tmp_path)
+    name = "Alice"
+    _write_runtime_state(cm, character_name=name)
+    export_cloudsave_character_unit(cm, name)
+    path = cm.memory_dir / name / "recent.json"
+    atomic_write_json(path, [{"role": "user", "content": "settled"}])
+    pending = recent_file.RecentPending(HumanMessage(content=text) for text in tail)
+    pending.disk_boundary_id = "B"
+    with recent_file.recent_file_locks([path]):
+        recent_file.set_recent_pending_unlocked(path, pending)
+
+    result = import_cloudsave_character_unit(cm, name, overwrite=True, retain_recent_locks=True)
+    try:
+        assert recent_file.get_recent_pending_unlocked(path).disk_boundary_id is None
+        restore_cloudsave_operation_backup(cm, result["backup_path"], recent_locks_held=True)
+        rollback_cloudsave_character_import_registry(result)
+        restored = recent_file.get_recent_pending_unlocked(path)
+    finally:
+        recent_file.set_recent_pending_unlocked(path, [])
+        finalize_cloudsave_character_import(result)
+
+    assert restored.disk_boundary_id == "B"
+    disk = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+    history = _history_with_pending(disk, restored)
+    assert [message.content for message in history] == ["settled", *tail]
+    key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+    assert [message_metadata(message).get(key) for message in history] == ["B"] + [None] * len(tail)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("extra", [{}, {"disk_boundary_id": 3}, {"disk_boundary_id": "x" * 129}])
+def test_backup_restore_keeps_messages_without_valid_disk_boundary(tmp_path, extra):
+    from utils import recent_file
+    from utils.cloudsave_runtime import restore_cloudsave_operation_backup
+
+    cm = _make_config_manager(tmp_path)
+    path = cm.memory_dir / "Alice" / "recent.json"
+    backup = tmp_path / "backup"
+    entry = {
+        "relative_path": "runtime/memory/Alice/recent.json",
+        "messages": [{"role": "user", "content": "pending"}],
+        **extra,
+    }
+    atomic_write_json(backup / "_operation.json", {"schema_version": 2, "recent_state": {"pending": [entry]}})
+    restore_cloudsave_operation_backup(cm, backup)
+    with recent_file.recent_file_locks([path]):
+        restored = recent_file.get_recent_pending_unlocked(path)
+        recent_file.set_recent_pending_unlocked(path, [])
+    assert [message.content for message in restored] == ["pending"]
+    assert restored.disk_boundary_id is None
+
+
+@pytest.mark.unit
 def test_cloud_exports_include_pending_recent_without_mutating_local_state(tmp_path):
     from utils import recent_file
     from utils.cloudsave_runtime import (

@@ -40,6 +40,7 @@ from utils.character_memory import (
     list_character_recent_paths,
 )
 from utils.recent_file import (
+    RecentPending,
     acquire_recent_file_locks,
     activate_recent_paths,
     clear_recent_deletions,
@@ -1557,6 +1558,8 @@ def _write_operation_backup_metadata(
                         _managed_target_relative_path(config_manager, Path(path))
                     ).replace("\\", "/"),
                     "messages": _recent_pending_payload(messages),
+                    # A settlement can mark dialogue already on disk, even with an empty tail.
+                    "disk_boundary_id": getattr(messages, "disk_boundary_id", None),
                 }
                 for path, messages in recent_pending.items()
             ],
@@ -1675,9 +1678,12 @@ def restore_cloudsave_operation_backup(
         messages = entry.get("messages")
         if not relative_path or not isinstance(messages, list):
             continue
-        pending_snapshot[_resolve_managed_target_path(config_manager, relative_path)] = (
-            messages_from_dict(messages)
-        )
+        pending = RecentPending(messages_from_dict(messages))
+        # Match HistoryRequest.boundary_id. Older backups contain only the messages.
+        boundary_id = entry.get("disk_boundary_id")
+        if isinstance(boundary_id, str) and 0 < len(boundary_id) <= 128:
+            pending.disk_boundary_id = boundary_id
+        pending_snapshot[_resolve_managed_target_path(config_manager, relative_path)] = pending
 
     redirect_snapshot: dict[str, str] = {}
     for entry in recent_state.get("redirects") or []:
