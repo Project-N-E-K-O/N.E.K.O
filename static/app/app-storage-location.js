@@ -38,6 +38,7 @@
         maintenanceAcceptTargetButton: null,
         maintenanceAcceptTargetMessage: null,
         acceptTargetInFlight: false,
+        acceptTargetResult: null,
         lastMaintenanceProgressPayload: null,
         // 记录最近一次 setSelectionStatus / showError 时使用的 i18n key（如有）。
         // rebuildModalForLocale 在切语言后会优先按 key 重新翻译，避免快照里塞回旧 locale 的字面文案。
@@ -1181,17 +1182,7 @@
         // 语言切换重建后立刻按当前 locale 重渲一次进度条，避免等下一次轮询。
         state.lastMaintenanceProgressPayload = statusPayload || null;
 
-        if (state.maintenanceAcceptTargetButton) {
-            var migration = statusPayload && statusPayload.migration;
-            state.maintenanceAcceptTargetButton.hidden = !(migration && migration.can_accept_target === true);
-            state.maintenanceAcceptTargetButton.disabled = state.acceptTargetInFlight;
-            if (!state.maintenanceAcceptTargetButton.hidden) {
-                setMaintenanceCopy(
-                    translate('storage.migrationPausedTitle', '存储迁移已暂停'),
-                    translate('storage.migrationPausedChoice', '如果无法恢复原始数据，可以改用目标目录的现有数据。目标数据可能不完整。')
-                );
-            }
-        }
+        renderAcceptTarget();
 
         if (!state.maintenanceProgressBar || !state.maintenanceProgressFill) {
             return;
@@ -1216,6 +1207,30 @@
         });
     }
 
+    function renderAcceptTarget() {
+        // A locale change replaces both elements, even while the request is pending.
+        var button = state.maintenanceAcceptTargetButton;
+        var message = state.maintenanceAcceptTargetMessage;
+        if (!button || !message) return;
+        var migration = state.lastMaintenanceProgressPayload && state.lastMaintenanceProgressPayload.migration;
+        var result = state.acceptTargetResult;
+        if (!migration || !result || migration.txid !== result.txid) result = null;
+        button.hidden = !migration || migration.can_accept_target !== true || !!(result && result.accepted);
+        button.disabled = state.acceptTargetInFlight;
+        if (!button.hidden) {
+            setMaintenanceCopy(
+                translate('storage.migrationPausedTitle', '存储迁移已暂停'),
+                translate('storage.migrationPausedChoice', '如果无法恢复原始数据，可以改用目标目录的现有数据。目标数据可能不完整。')
+            );
+        }
+        message.hidden = !result;
+        if (result) {
+            message.textContent = result.accepted
+                ? translate('storage.acceptTargetRestarting', '已选定目标目录，正在重启。暂存和备份保留在') + ' ' + result.retainedRoot
+                : result.error;
+        }
+    }
+
     async function acceptPausedMigrationTarget() {
         var migration = state.lastMaintenanceProgressPayload && state.lastMaintenanceProgressPayload.migration;
         if (state.acceptTargetInFlight || !migration || migration.can_accept_target !== true) return;
@@ -1228,8 +1243,8 @@
         if (!window.confirm(confirmation)) return;
 
         state.acceptTargetInFlight = true;
-        state.maintenanceAcceptTargetButton.disabled = true;
-        state.maintenanceAcceptTargetMessage.hidden = true;
+        state.acceptTargetResult = null;
+        renderAcceptTarget();
         var failed = translate('storage.acceptTargetFailed', '无法使用目标目录结束迁移，请检查存储状态后重试。');
         try {
             var response = await fetch('/api/storage/location/migration/accept-target', {
@@ -1245,15 +1260,15 @@
             if (!response.ok || !payload || payload.result !== 'restart_initiated') {
                 throw new Error(extractResponseError(payload, failed));
             }
-            state.maintenanceAcceptTargetButton.hidden = true;
-            state.maintenanceAcceptTargetMessage.textContent = translate('storage.acceptTargetRestarting', '已选定目标目录，正在重启。暂存和备份保留在')
-                + ' ' + payload.retained_transaction_root;
+            state.acceptTargetResult = {
+                txid: migration.txid, accepted: true, retainedRoot: payload.retained_transaction_root
+            };
         } catch (error) {
+            state.acceptTargetResult = { txid: migration.txid, error: String(error && error.message || failed) };
+        } finally {
             state.acceptTargetInFlight = false;
-            state.maintenanceAcceptTargetButton.disabled = false;
-            state.maintenanceAcceptTargetMessage.textContent = String(error && error.message || failed);
+            renderAcceptTarget();
         }
-        state.maintenanceAcceptTargetMessage.hidden = false;
     }
 
     function buildCompletionNoticeCard() {

@@ -399,9 +399,24 @@ def test_paused_migration_requires_confirmation_and_keeps_backups(page: Page, le
     page.once("dialog", lambda dialog: dialog.dismiss())
     action.click(timeout=5000)
     assert not requests
+    # The locale listener replaces the entire modal. A response must update
+    # the new controls and survive a second rebuild after the request ends.
+    page.evaluate("""() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+            const response = await fetch(...args);
+            if (args[0] === '/api/storage/location/migration/accept-target') {
+                window.dispatchEvent(new Event('localechange'));
+            }
+            return response;
+        };
+    }""")
     page.once("dialog", lambda dialog: dialog.accept())
     action.click()
     expect(page.get_by_role("status").filter(has_text=retained)).to_be_visible()
+    page.evaluate("window.dispatchEvent(new Event('localechange'))")
+    expect(page.get_by_role("status").filter(has_text=retained)).to_be_visible(timeout=1500)
+    expect(action).to_be_hidden()
     assert requests == [("accept-target", {"txid": txid, "confirmed": True})]
 
     # On the next launch, keep the transaction visible without offering deletion.

@@ -952,6 +952,8 @@ def test_accept_paused_migration_keeps_target_and_transaction(
         assert status["ready"] is True
         notice = status["completion_notice"]
         assert notice["accepted_existing_target"] is True
+        assert "暂存和备份" in notice["message"]
+        assert "清理" not in notice["message"]
         assert notice["retained_root"] == str(transaction)
         assert notice["retained_root_exists"] is True
         assert notice["cleanup_available"] is False

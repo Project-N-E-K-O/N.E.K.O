@@ -1446,7 +1446,10 @@ def _build_completed_migration_notice(
         "retained_root_exists": retained_exists,
         "cleanup_available": cleanup_available,
         "completed_at": str(migration_payload.get("completed_at") or "").strip(),
-        "message": "存储位置迁移已完成，旧数据目录当前仍保留，需手动清理。",
+        "message": (
+            "已使用目标目录的现有数据，暂存和备份已保留。"
+            if accepted_existing_target else "存储位置迁移已完成，旧数据目录当前仍保留，需手动清理。"
+        ),
     }
 
 
