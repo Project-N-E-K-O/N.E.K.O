@@ -302,7 +302,7 @@ async def test_voice_clip_reads_config_off_loop_and_rechecks_mute_after_pick(mon
     assert all(thread != loop_thread for thread, _ in reads)
 
 
-@pytest.mark.parametrize("switch_during", ["prepare_config", "delivery_config", "session_reload"])
+@pytest.mark.parametrize("switch_during", ["prepare_config", "delivery_config", "session_reload", "switch_back"])
 @pytest.mark.asyncio
 async def test_voice_route_rechecks_character_after_config_read(monkeypatch, tmp_path, switch_during):
     from main_routers import music_router, shared_state
@@ -328,6 +328,12 @@ async def test_voice_route_rechecks_character_after_config_read(monkeypatch, tmp
     async def pick(*args):
         nonlocal picked
         picked = True
+        if switch_during == "switch_back":
+            from utils.character_memory import character_config_mutation_lock
+
+            for name in ("Other", "Yui"):
+                async with character_config_mutation_lock:
+                    current["当前猫娘"] = name
         return b"RIFFaudio", "哇塞！"
 
     config = SimpleNamespace(app_docs_dir=tmp_path, load_characters=load_characters, aget_core_config=read_core)

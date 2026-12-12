@@ -597,7 +597,10 @@ async def ambient_voice_clip(request: Request):
 
     from main_logic import ambient_context, ambient_voice
     from main_routers.shared_state import get_session_manager
+    from utils.character_memory import character_config_mutation_lock
+    from utils.config_manager.read_cache import core_config_generation
 
+    character_generation = character_config_mutation_lock.generation
     result = await _ambient_request(request)
     if isinstance(result, Response):
         return result
@@ -612,12 +615,19 @@ async def ambient_voice_clip(request: Request):
         return Response(status_code=422)
 
     async def muted_or_detached():
+        config_generation = core_config_generation()
         if (await config.aget_core_config()).get("DISABLE_TTS"):
             return True
-        # A fast switch keeps the old manager alive. Check the active character
-        # after reading preferences and the session identity after the last await.
+        # Either read can race a save. A fast switch also keeps the old manager
+        # alive. Discard a stale clip without holding a lock across either await.
         current = await asyncio.to_thread(config.load_characters)
-        return current.get("当前猫娘") != name or manager is not get_session_manager().get(name)
+        return (
+            current.get("当前猫娘") != name
+            or manager is not get_session_manager().get(name)
+            or character_config_mutation_lock.locked()
+            or character_generation != character_config_mutation_lock.generation
+            or config_generation != core_config_generation()
+        )
 
     if await muted_or_detached():
         return Response(status_code=204)
