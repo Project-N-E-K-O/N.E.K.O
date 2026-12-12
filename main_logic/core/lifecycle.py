@@ -3123,6 +3123,7 @@ class LifecycleMixin:
             return False
         # A single flush can time out before the renewal does. Retry without
         # preempting the running summary, even when the lane refuses immediately.
+        queue = getattr(self, "sync_message_queue", None)
         retry_delay = 0.2
         try:
             async with asyncio.timeout_at(deadline):
@@ -3132,6 +3133,7 @@ class LifecycleMixin:
                     if not self._can_release_proactive():
                         await asyncio.sleep(0.2)
                         continue
+                    turn_end_version = getattr(queue, "turn_end_version", 0)
                     drained = await self._wait_queued_memory_writes(self.lanlan_name)
                     if loop.time() >= deadline or not still_up():
                         return False
@@ -3139,8 +3141,9 @@ class LifecycleMixin:
                         await asyncio.sleep(retry_delay)
                         retry_delay = min(1.0, retry_delay * 2)
                         continue
-                    # A turn begun during the flush must end and reach memory too.
-                    if self._can_release_proactive():
+                    # A whole turn can fit between the marker and its ack, leaving
+                    # us idle again while its write is still behind the marker.
+                    if self._can_release_proactive() and getattr(queue, "turn_end_version", 0) == turn_end_version:
                         break
         except asyncio.TimeoutError:
             return False

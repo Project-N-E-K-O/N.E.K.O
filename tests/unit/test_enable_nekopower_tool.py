@@ -1269,6 +1269,34 @@ def test_a_turn_begun_during_the_memory_wait_ends_and_is_written_before_preparin
     assert fake.calls[-5:] == ["memory", "turn ends", "memory", "prepare", "swap"]
 
 
+@pytest.mark.parametrize("turn_end", ["turn end", "turn end agent_callback"])
+def test_renewal_flushes_a_whole_turn_between_marker_and_ack(turn_end):
+    from app.main_server.character_runtime import _SyncMessageQueue
+
+    fake = _Renewing()
+    queue = fake.sync_message_queue = _SyncMessageQueue()
+
+    def acknowledge():
+        marker = queue.get_nowait()
+        fake.calls.append(marker["data"])
+        if turn_end not in fake.calls:
+            # The connector has already dequeued the later turn, but its write
+            # is behind this marker in the memory lane. Both idle checks pass.
+            fake.idle = False
+            queue.put({"type": "system", "data": turn_end})
+            fake.idle = True
+            fake.calls.append(queue.get_nowait()["data"])
+        marker["_memory_flush_done"].set_result(True)
+
+    async def memory_wait(name):
+        asyncio.get_running_loop().call_soon(acknowledge)
+        return await LifecycleMixin._wait_queued_memory_writes(fake, name)
+
+    fake._wait_queued_memory_writes = memory_wait
+    assert _renew(fake, wait_seconds=5) is True
+    assert fake.calls[-5:] == ["memory flush", turn_end, "memory flush", "prepare", "swap"]
+
+
 def test_a_close_that_finishes_late_resets_nothing_after_it():
     # Greptile on #4155: past the deadline only the close is left to finish; a reset after it
     # could take a newer preparation or a swap under way.

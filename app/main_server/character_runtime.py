@@ -1137,6 +1137,19 @@ class _SyncMessageQueue(asyncio.Queue):
     semantically equivalent.
     """
 
+    # A renewal must flush again if a turn ended behind its memory marker,
+    # even if the connector already took that turn off this queue.
+    turn_end_version = 0
+
+    def put_nowait(self, item) -> None:
+        super().put_nowait(item)
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "system"
+            and item.get("data") in ("turn end", "turn end agent_callback")
+        ):
+            self.turn_end_version += 1
+
     def put(self, item):  # type: ignore[override]
         # Intentionally override synchronously: the original asyncio.Queue.put is a coroutine.
         self.put_nowait(item)
