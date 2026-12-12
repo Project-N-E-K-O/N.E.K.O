@@ -26,6 +26,11 @@ hero:
       link: https://github.com/Project-N-E-K-O/N.E.K.O
 
 features:
+  - icon: '<span class="vpi-heart" aria-hidden="true"></span>'
+    title: Why build a complex system?
+    details: A word can stop you in your tracks. Your feet don’t need to hear the whole conversation. What can that teach us about designing digital life?
+    link: /guide/design-philosophy
+    linkText: Read our design philosophy
   - icon: 🎮
     title: Steam Workshop & Community
     details: Available on Steam with Workshop support for sharing character cards, supported avatar assets, previews, and optional reference voice samples.
