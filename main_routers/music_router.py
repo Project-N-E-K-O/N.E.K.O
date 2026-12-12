@@ -618,7 +618,7 @@ async def ambient_voice_clip(request: Request):
 
     if await muted_or_detached():
         return Response(status_code=204)
-    folder = Path(config.app_docs_dir) / "cache" / "ambient_voice"
+    folder = Path(config.app_docs_dir) / "ambient_voice_cache"
     try:
         if group == "prepare":
             return {"ready": await ambient_voice.prepare(manager, folder, language)}

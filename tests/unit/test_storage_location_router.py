@@ -3710,6 +3710,12 @@ def test_storage_location_cleanup_reports_when_other_files_keep_the_retained_roo
     target_root = tmp_path / "target-selected" / "N.E.K.O"
     (source_root / "config").mkdir(parents=True)
     (source_root / "config" / "characters.json").write_text("original", encoding="utf-8")
+    clips = source_root / "ambient_voice_cache"
+    clips.mkdir()
+    (clips / "sample.clip").write_bytes(b"audio")
+    other = source_root / "cache" / "other.bin"
+    other.parent.mkdir()
+    other.write_bytes(b"unrelated")
     create_pending_storage_migration(
         config_manager,
         source_root=source_root,
@@ -3717,6 +3723,7 @@ def test_storage_location_cleanup_reports_when_other_files_keep_the_retained_roo
         selection_source="recommended",
     )
     assert run_pending_storage_migration(config_manager)["completed"] is True
+    assert not (target_root / clips.name).exists()
     (source_root / "my-notes.txt").write_text("not runtime data", encoding="utf-8")
 
     reloaded_manager = _make_real_config_manager(tmp_path)
@@ -3730,6 +3737,8 @@ def test_storage_location_cleanup_reports_when_other_files_keep_the_retained_roo
     assert cleanup_response.json()["retained_root_kept"] is True
     assert not (source_root / "config").exists()
     assert (source_root / "my-notes.txt").read_text(encoding="utf-8") == "not runtime data"
+    assert not clips.exists()
+    assert other.read_bytes() == b"unrelated"
 
 
 @pytest.mark.unit

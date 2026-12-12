@@ -181,11 +181,18 @@ async def test_voice_route_checks_local_access_active_character_and_mute(monkeyp
     config = SimpleNamespace(app_docs_dir=tmp_path, load_characters=lambda: {"当前猫娘": "Yui"},
                              aget_core_config=AsyncMock(return_value={"DISABLE_TTS": True}))
     monkeypatch.setattr(shared_state, "get_config_manager", lambda: config)
-    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Yui": object()})
+    manager = object()
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Yui": manager})
+    prepare = AsyncMock(return_value=True)
+    monkeypatch.setattr(ambient_voice, "prepare", prepare)
     assert (await music_router.ambient_voice_clip(request)).status_code == 204
+    prepare.assert_not_awaited()
     data["group"] = "any text"
     assert (await music_router.ambient_voice_clip(request)).status_code == 422
     config.aget_core_config.return_value = {}
+    data["group"] = "prepare"
+    assert await music_router.ambient_voice_clip(request) == {"ready": True}
+    prepare.assert_awaited_once_with(manager, tmp_path / "ambient_voice_cache", "zh-CN")
     for scene, group in (("game", "rise"), ("game", "climax"), ("music", "surprise"), ("music", "impact")):
         data.update(scene=scene, group=group)
         assert (await music_router.ambient_voice_clip(request)).status_code == 422
@@ -307,9 +314,7 @@ async def test_context_endpoint_only_accepts_confirmed_lines_for_current_charact
     monkeypatch.setattr(shared_state, "get_config_manager", lambda: config)
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Yui": manager})
 
-    async def pick(*args):
-        return b"RIFFaudio", "哇塞！"
-
+    pick = AsyncMock(return_value=(b"RIFFaudio", "哇塞！"))
     monkeypatch.setattr(ambient_voice, "pick", pick)
 
     class Request:
@@ -319,6 +324,7 @@ async def test_context_endpoint_only_accepts_confirmed_lines_for_current_charact
     request = Request()
     data = dict(character="Yui", language="zh-CN", scene="game", group="impact")
     response = await music_router.ambient_voice_clip(request)
+    pick.assert_awaited_once_with(manager, tmp_path / "ambient_voice_cache", "zh-CN", "game", "impact")
     token = response.headers["X-Ambient-Receipt"]
     assert not manager.pending_agent_callbacks
     data.update(event="played", receipt=token, character="other", line="forged")

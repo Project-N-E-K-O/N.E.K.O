@@ -262,6 +262,8 @@ def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
     "logs",
     "plugin-runtime",
+    # Fixed reaction clips are rebuilt on demand. Never remove the shared cache directory.
+    "ambient_voice_cache",
     # One-time archive of legacy plugin control-plane JSON files moved aside
     # after importing into plugin_host_state.json.
     ".migrated-v1-archive",
