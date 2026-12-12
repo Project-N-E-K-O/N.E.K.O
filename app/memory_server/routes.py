@@ -1389,8 +1389,10 @@ async def process_conversation(request: HistoryRequest, lanlan_name: str):
             logger.info(f"[MemoryServer] 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
             # Not under the settle lock, but a starting session waits for this request to come
             # back (its memory writes are flushed first), so its summary is preemptible too.
-            await _write_settlement_history(request, lanlan_name, input_history)
+            # A failed recent write stays pending for the next cache request.
+            # That request only indexes its own messages, so index ours now.
             await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
+            await _write_settlement_history(request, lanlan_name, input_history)
 
             # Asynchronous fact extraction (nonblocking response, silently skip failures).
             await post_turn._spawn_outbox_post_turn_signals(
@@ -1446,8 +1448,8 @@ async def process_conversation_for_renew(request: HistoryRequest, lanlan_name: s
             logger.info(f"[MemoryServer] renew: 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
             # Keep the persisted history and time index in the same write order.
             async with runtime._get_settle_lock(lanlan_name):
-                await _write_settlement_history(request, lanlan_name, input_history, detailed=True)
                 await runtime.time_manager.astore_conversation(uid, input_history, lanlan_name)
+                await _write_settlement_history(request, lanlan_name, input_history, detailed=True)
 
             # Run the following outside lock, without blocking /new_dialog.
             # Asynchronous fact extraction.
