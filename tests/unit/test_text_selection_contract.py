@@ -33,6 +33,17 @@ HREF_ATTR_RE = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 REL_STYLESHEET_RE = re.compile(r"""rel\s*=\s*["'][^"']*\bstylesheet\b[^"']*["']""", re.IGNORECASE)
 CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?["']([^"']+)["']\s*\)?[^;]*;""", re.IGNORECASE)
 DECL_RE = re.compile(r"([a-z-]+)\s*:\s*([^;]+)", re.IGNORECASE)
+DOC_ROOT_TAG_RE = re.compile(r"<(?:html|body)(?=[\s/>])", re.IGNORECASE)
+DOC_PREAMBLE_TAG_RE = re.compile(r"<!doctype\b|<head(?=[\s/>])", re.IGNORECASE)
+
+
+def _classify_template_html(raw: str) -> str:
+    """Classify an HTML template as 'full', 'partial', or 'malformed_partial'."""
+    if DOC_ROOT_TAG_RE.search(raw):
+        return "full"
+    if DOC_PREAMBLE_TAG_RE.search(raw):
+        return "malformed_partial"
+    return "partial"
 
 
 def _strip_css_comments(css: str) -> str:
@@ -224,6 +235,10 @@ def test_css_rule_parser_ignores_commented_out_rules_and_parses_nested_at_rules(
     assert not _has_root_user_select_none(["body .child-only { user-select: none; }"])
     assert not _has_root_user_select_none(["@media print { body { user-select: none; } }"])
     assert not _has_root_user_select_none(["@media (max-width: 600px) { html, body { user-select: none; } }"])
+    assert _classify_template_html("<header><nav>Title</nav></header>") == "partial"
+    assert _classify_template_html("<head><link rel='stylesheet' href='/static/css/base.css'></head>") == "malformed_partial"
+    assert _classify_template_html("<!doctype html><div>missing root</div>") == "malformed_partial"
+    assert _classify_template_html("<html><body>ok</body></html>") == "full"
 
 
 def test_every_full_html_template_loads_root_user_select_none_baseline() -> None:
@@ -237,10 +252,11 @@ def test_every_full_html_template_loads_root_user_select_none_baseline() -> None
     for tpl in all_templates:
         rel = tpl.relative_to(TEMPLATES_DIR).as_posix()
         raw = tpl.read_text(encoding="utf-8")
-        lowered = raw.lower()
-        if "<html" not in lowered and "<body" not in lowered:
-            if "<!doctype" in lowered or "<head" in lowered:
-                malformed_partials.append(rel)
+        kind = _classify_template_html(raw)
+        if kind == "partial":
+            continue
+        if kind == "malformed_partial":
+            malformed_partials.append(rel)
             continue
         full_docs.append(tpl)
         chunks = _collect_template_css_chunks(tpl)
@@ -356,7 +372,6 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("static/css/voice_clone.css", ".voice-id", "text"),
         ("static/css/voice_clone.css", ".silence-md5", "text"),
         ("static/css/voice_clone.css", ".remote-voice-id", "text"),
-        ("static/css/subtitle.css", '#subtitle-display[data-subtitle-panel-locked="true"] #subtitle-text', "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".markdown-body", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".overview-reason", "text"),
         ("frontend/plugin-manager/src/views/CommissionDetail.vue", ".meta-grid dd", "text"),

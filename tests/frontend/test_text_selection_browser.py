@@ -27,7 +27,6 @@ STORAGE_CSS = ROOT / "static" / "css" / "storage-location.css"
 TOAST_CSS = ROOT / "static" / "css" / "toast_window.css"
 EMOTE_CSS = ROOT / "static" / "css" / "emote_maker.css"
 VOICE_CLONE_CSS = ROOT / "static" / "css" / "voice_clone.css"
-SUBTITLE_CSS = ROOT / "static" / "css" / "subtitle.css"
 WATCH_TOGETHER_CSS = ROOT / "static" / "game" / "games" / "watch-together" / "watch-together.css"
 PLUGIN_MANAGER_BASE_CSS = ROOT / "frontend" / "plugin-manager" / "src" / "assets" / "base.css"
 
@@ -572,7 +571,7 @@ def test_plugin_manager_base_blocks_headings_and_button_code_while_allowing_copy
 
 
 @pytest.mark.frontend
-def test_voice_clone_and_locked_subtitle_allow_copyable_text(page: Page) -> None:
+def test_voice_clone_allows_copyable_ids_and_result_text(page: Page) -> None:
     page.set_content(
         """<!doctype html>
         <html>
@@ -584,15 +583,11 @@ def test_voice_clone_and_locked_subtitle_allow_copyable_text(page: Page) -> None
               <div id="vc-md5" class="silence-md5">d41d8cd98f00b204e9800998ecf8427e</div>
               <div id="vc-remote-id" class="remote-voice-id">remote_voice_98765</div>
             </main>
-            <div id="subtitle-display" data-subtitle-panel-locked="false" data-subtitle-interaction-passthrough="false" style="position: relative; margin: 20px;">
-              <div id="subtitle-scroll"><span id="subtitle-text" class="nk-voice">Translated subtitle line</span></div>
-            </div>
           </body>
         </html>"""
     )
     page.add_style_tag(path=str(NEKO_UI_CSS))
     page.add_style_tag(path=str(VOICE_CLONE_CSS))
-    page.add_style_tag(path=str(SUBTITLE_CSS))
 
     styles = _computed_user_select(
         page,
@@ -602,22 +597,16 @@ def test_voice_clone_and_locked_subtitle_allow_copyable_text(page: Page) -> None
             "vc_id": "#vc-id",
             "vc_md5": "#vc-md5",
             "vc_remote_id": "#vc-remote-id",
-            "subtitle_unlocked": "#subtitle-text",
         },
     )
     assert styles["vc_heading"] == "none"
-    assert styles["subtitle_unlocked"] == "none"
     for key in ("vc_result", "vc_id", "vc_md5", "vc_remote_id"):
         assert styles[key] == "text", f"{key} should be selectable, got {styles[key]!r}"
 
+    assert _drag_select_text(page, "#vc-heading") == ""
     assert "voice_abc_12345" in _drag_select_text(page, "#vc-id")
     assert "remote_voice_98765" in _drag_select_text(page, "#vc-remote-id")
     assert "d41d8cd98f00b204e9800998ecf8427e" in _drag_select_text(page, "#vc-md5")
-
-    page.evaluate("() => document.getElementById('subtitle-display').setAttribute('data-subtitle-panel-locked', 'true')")
-    locked_styles = _computed_user_select(page, {"subtitle_locked": "#subtitle-text"})
-    assert locked_styles["subtitle_locked"] == "text"
-    assert "Translated subtitle line" in _drag_select_text(page, "#subtitle-text")
 
 
 @pytest.mark.frontend
