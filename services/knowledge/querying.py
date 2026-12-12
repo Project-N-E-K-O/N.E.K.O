@@ -237,7 +237,9 @@ class QueryEngine:
         budget = min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), 50), MAX_QUERY_BUDGET_MS) / 1000
         excluded = {str(card_id) for card_id in exclude_card_ids or ()}
         registry = self._runtime._registry
-        carried: set[str] = set()
+        # None means the lookup never checked the index. An empty set
+        # after a completed lookup means no carried rows survived.
+        carried: set[str] | None = None
         disabled: dict[str, set[str]] = {}
 
         def revoked(card_id: str) -> bool:
@@ -254,7 +256,7 @@ class QueryEngine:
             snapshot = registry.packs.get(pack_id)
             if snapshot is None or snapshot.pack_sha256 != record.pack_sha256:
                 return True
-            if card_id in excluded and card_id not in carried:
+            if carried is not None and card_id in excluded and card_id not in carried:
                 return True
             if pack_id not in disabled:
                 disabled[pack_id] = set(record.disabled_titles)

@@ -131,6 +131,41 @@ async def test_packs_take_part_only_with_their_own_switch(tmp_path):
         await service.stop()
 
 
+@pytest.mark.parametrize("outcome", ["busy", "timeout", "error", "miss", "unavailable"])
+async def test_unchecked_carried_cards_still_follow_policy(tmp_path, monkeypatch, outcome):
+    service = await _ready(tmp_path, packs=[_knowledge_pack()])
+    try:
+        if outcome == "busy":
+            monkeypatch.setattr(service, "_query_slots", asyncio.Semaphore(0))
+        elif outcome == "unavailable":
+            monkeypatch.setattr(service, "_state", "starting")
+        elif outcome in {"timeout", "error"}:
+            async def fail_pick(*args):
+                raise TimeoutError if outcome == "timeout" else RuntimeError
+
+            monkeypatch.setattr(service._queries, "_passive_pick", fail_pick)
+
+        text = "" if outcome == "miss" else "芙宁娜"
+        result = await service.turn_context(text=text, exclude_card_ids=["lore/芙宁娜"])
+        assert result["result"] == outcome
+        assert result["revoked_card_ids"] == []
+    finally:
+        await service.stop()
+
+
+async def test_carried_cards_revoke_disabled_titles_even_before_checking_rows(tmp_path):
+    service = await _ready(tmp_path, packs=[_knowledge_pack()])
+    try:
+        await service.set_entry_disabled("lore", "猫", True)
+        carried = ["lore/猫", "lore/removed"]
+        unchecked = await service.turn_context(text="", exclude_card_ids=carried)
+        assert unchecked["revoked_card_ids"] == ["lore/猫"]
+        checked = await service.turn_context(text="猫", exclude_card_ids=carried)
+        assert checked["revoked_card_ids"] == sorted(carried)
+    finally:
+        await service.stop()
+
+
 # ── naming ──────────────────────────────────────────────────────────
 
 async def test_a_named_card_comes_in_and_an_excluded_one_does_not(tmp_path):
