@@ -1269,8 +1269,9 @@ class ExternalChannelAdapter:
         def work(conn: sqlite3.Connection) -> bool:
             cur = conn.execute("DELETE FROM plugin_platform_bindings WHERE plugin_id = ?", (clean_plugin,))
             conn.execute(
-                "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_unbound' "
-                "WHERE plugin_id = ? AND status = 'pending'",
+                "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                "last_error = 'plugin_unbound', lease_token = '' "
+                "WHERE plugin_id = ? AND status IN ('pending', 'unknown_delivery')",
                 (clean_plugin,),
             )
             return cur.rowcount > 0
@@ -1367,8 +1368,9 @@ class ExternalChannelAdapter:
             )
             if not authorized:
                 conn.execute(
-                    "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_revoked' "
-                    "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
+                    "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                    "last_error = 'channel_revoked', lease_token = '' "
+                    "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery')",
                     (clean_platform, clean_chat),
                 )
             else:
@@ -1384,8 +1386,9 @@ class ExternalChannelAdapter:
                 # channel_slug does not belong to the newly bound character.
                 if clean_lanlan and prev_lanlan and prev_lanlan != clean_lanlan:
                     conn.execute(
-                        "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_character_changed' "
-                        "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
+                        "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                        "last_error = 'channel_character_changed', lease_token = '' "
+                        "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery')",
                         (clean_platform, clean_chat),
                     )
                 elif clean_lanlan and not prev_lanlan:
@@ -1393,8 +1396,9 @@ class ExternalChannelAdapter:
                         clean_lanlan, f"ext_{clean_platform}_{clean_type}", clean_chat
                     )
                     conn.execute(
-                        "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_character_changed' "
-                        "WHERE platform = ? AND external_chat_id = ? AND status = 'pending' "
+                        "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                        "last_error = 'channel_character_changed', lease_token = '' "
+                        "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery') "
                         "AND channel_slug != ?",
                         (clean_platform, clean_chat, expected_slug),
                     )
@@ -5499,7 +5503,8 @@ class ExternalChannelAdapter:
                 "    AND p.authorized = 1"
                 ") AS has_dm_policy "
                 "FROM channel_outbox o "
-                "WHERE o.status = 'pending' AND o.platform = ? AND o.chat_type = 'dm' AND o.peer_sender_id = ?",
+                "WHERE (o.status = 'pending' OR (o.status = 'unknown_delivery' AND o.last_error = 'delivery_started')) "
+                "AND o.platform = ? AND o.chat_type = 'dm' AND o.peer_sender_id = ?",
                 (platform, peer_id),
             ).fetchall()
             expire_ids: list[int] = []
@@ -5517,8 +5522,8 @@ class ExternalChannelAdapter:
                 return 0
             placeholders = ",".join("?" for _ in expire_ids)
             cur = conn.execute(
-                f"UPDATE channel_outbox SET status = 'expired', last_error = 'owner_unbound' "
-                f"WHERE status = 'pending' AND id IN ({placeholders})",
+                f"UPDATE channel_outbox SET status = CASE WHEN status = 'pending' THEN 'expired' ELSE status END, "
+                f"last_error = 'owner_unbound', lease_token = '' WHERE id IN ({placeholders})",
                 tuple(expire_ids),
             )
             return int(cur.rowcount or 0)
@@ -5717,6 +5722,7 @@ class ExternalChannelAdapter:
                     "attempt_token": attempt_token,
                     "platform": str(r["platform"]),
                     "external_chat_id": str(r["external_chat_id"]),
+                    "chat_type": row_type,
                     "reply_to_message_id": str(r["reply_to_message_id"]),
                     "semantic_key": str(r["semantic_key"]),
                     "text": str(body.get("text") or ""),
@@ -5727,6 +5733,63 @@ class ExternalChannelAdapter:
 
         items = await self._ledger.run(lease_and_retire)
         return {"items": items}
+
+    async def begin_outbound_delivery(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Durably fence a leased send before doing network I/O.
+
+        A lost ACK (including shutdown/database failure) must not make an already
+        attempted send reclaimable. Only a matching, definitive not-sent ACK may
+        reopen this fence; ambiguous sends remain terminal.
+        """
+        try:
+            outbox_id = int(payload.get("outbox_id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_outbox_id"}
+        token = str(payload.get("attempt_token") or "").strip()
+        if not token:
+            return {"ok": False, "reason": "missing_attempt_token"}
+        def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            now = self._clock()  # Evaluate after BEGIN IMMEDIATE has acquired the write lock.
+            cur = conn.execute(
+                "UPDATE channel_outbox SET status = 'unknown_delivery', last_error = 'delivery_started' "
+                "WHERE id = ? AND plugin_id = ? AND status = 'pending' "
+                "AND lease_token = ? AND next_attempt_at > ?",
+                (outbox_id, str(from_plugin or "").strip(), token, now),
+            )
+            return {"ok": cur.rowcount == 1}
+
+        return await self._ledger.run(work)
+
+    async def release_outbound_delivery(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Release only a matching fence whose worker never entered the sender."""
+        try:
+            outbox_id = int(payload.get("outbox_id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_outbox_id"}
+        token = str(payload.get("attempt_token") or "").strip()
+        if not token:
+            return {"ok": False, "reason": "missing_attempt_token"}
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            cur = conn.execute(
+                "UPDATE channel_outbox SET status = 'pending', last_error = '', lease_token = '', next_attempt_at = 0 "
+                "WHERE id = ? AND plugin_id = ? AND status = 'unknown_delivery' "
+                "AND last_error = 'delivery_started' AND lease_token = ?",
+                (outbox_id, str(from_plugin or "").strip(), token),
+            )
+            return {"ok": True, "changed": cur.rowcount == 1}
+
+        # A queued executor job can otherwise be cancelled before it runs. Join
+        # this bounded SQLite transaction even if the shutdown grace expires;
+        # the earlier fence transaction must finish before this release commits.
+        task = asyncio.create_task(self._ledger.run(work))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Observe cleanup failure without replacing shutdown cancellation.
+            # Otherwise the bridge retry loop can restart indefinitely.
+            await asyncio.gather(task, return_exceptions=True)
+            raise
 
     async def ack_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Acknowledge delivery outcome for one outbox item owned by ``from_plugin``."""
@@ -5739,14 +5802,14 @@ class ExternalChannelAdapter:
         if status not in _OUTBOX_ACK_STATUSES:
             return {"ok": False, "reason": "invalid_status"}
         attempt_token = str(payload.get("attempt_token") or "").strip()
-        external_msg_id = str(payload.get("external_msg_id") or "").strip()[:128]
+        external_msg_id = str(payload.get("external_msg_id") or "").strip()[:1024]
         error_text = " ".join(str(payload.get("error") or "").split())[:200]
         now = self._clock()
         max_attempts = int(settings.MESSENGER_OUTBOX_MAX_ATTEMPTS)
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
             row = conn.execute(
-                "SELECT id, plugin_id, status, attempts, lease_token FROM channel_outbox WHERE id = ?",
+                "SELECT id, plugin_id, status, attempts, lease_token, last_error FROM channel_outbox WHERE id = ?",
                 (outbox_id,),
             ).fetchone()
             if row is None or str(row["plugin_id"]) != clean_plugin:
@@ -5754,7 +5817,10 @@ class ExternalChannelAdapter:
             current_status = str(row["status"])
             if current_status in ("delivered", "expired"):
                 return {"ok": True, "status": current_status, "changed": False}
-            if current_status == "unknown_delivery" and status != "delivered":
+            fenced_attempt = (current_status == "unknown_delivery"
+                              and row["last_error"] == "delivery_started"
+                              and bool(attempt_token) and row["lease_token"] == attempt_token)
+            if current_status == "unknown_delivery" and status != "delivered" and not fenced_attempt:
                 return {"ok": True, "status": "unknown_delivery", "changed": False}
             if status == "delivered":
                 conn.execute(
@@ -5788,7 +5854,7 @@ class ExternalChannelAdapter:
             if attempts >= max_attempts:
                 cur = conn.execute(
                     "UPDATE channel_outbox SET status = 'failed', attempts = ?, last_error = ?, "
-                    "lease_token = '' WHERE id = ? AND status = 'pending' AND lease_token = ?",
+                    "lease_token = '' WHERE id = ? AND status IN ('pending', 'unknown_delivery') AND lease_token = ?",
                     (attempts, error_text, outbox_id, active_token),
                 )
                 if cur.rowcount == 0:
@@ -5803,7 +5869,7 @@ class ExternalChannelAdapter:
             backoff = min(3600.0, 15.0 * (2 ** (attempts - 1)))
             cur = conn.execute(
                 "UPDATE channel_outbox SET status = 'pending', attempts = ?, next_attempt_at = ?, "
-                "last_error = ?, lease_token = '' WHERE id = ? AND status = 'pending' AND lease_token = ?",
+                "last_error = ?, lease_token = '' WHERE id = ? AND status IN ('pending', 'unknown_delivery') AND lease_token = ?",
                 (attempts, now + backoff, error_text, outbox_id, active_token),
             )
             if cur.rowcount == 0:

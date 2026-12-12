@@ -61,6 +61,7 @@ from ._shared import (
     _proactive_published_text_chunks,
     _get_chat_locale_text,
 )
+from main_logic.dialogue_output import DialogueOutput, WebSocketDialogueOutput
 from .callback_render import ws_supports_capability
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 
@@ -1527,25 +1528,31 @@ class TurnMixin:
             self.sync_message_queue.put(turn_end_msg)
         return turn_end_msg
 
+    def _get_dialogue_output(self) -> DialogueOutput:
+        """Resolve the host-owned session output, never from frontend message fields.
+
+        The fallback also supports older manager-shaped test harnesses. No state
+        is assigned here: optional output ownership lives in manager.__init__.
+        """
+        output = getattr(self, "_dialogue_output", None)
+        if output is not None:
+            return output
+        return WebSocketDialogueOutput(
+            lambda: getattr(self, "websocket", None),
+            lambda: getattr(self, "websocket_lock", None),
+            ws_supports_capability,
+        )
+
     async def _send_turn_end_to_frontend(self, turn_end_msg: dict) -> None:
-        """The WebSocket copy of a turn end already on the sync queue: a
-        ``turn end`` always names its request id (None included) and carries
-        the same meta; ``turn end agent_callback`` is sent as is."""
-        if turn_end_msg['data'] == 'turn end':
-            ws_msg: dict = {
-                'type': 'system',
-                'data': 'turn end',
-                'request_id': turn_end_msg.get('request_id'),
-            }
-            if 'meta' in turn_end_msg:
-                ws_msg['meta'] = turn_end_msg['meta']
-        else:
-            ws_msg = dict(turn_end_msg)
+        """Deliver the terminal event already committed to the sync queue.
+
+        Historical method name retained for callers; desktop wire serialization
+        now belongs to its output adapter. Failure never selects another output.
+        """
         try:
-            if self._has_connected_websocket():
-                await self.websocket.send_json(ws_msg)
-        except Exception as e:
-            logger.error(f"💥 WS Send Turn End Error: {e}")
+            await self._get_dialogue_output().send_turn_end(turn_end_msg)
+        except Exception as exc:
+            logger.error("Dialogue turn-end delivery failed (exc_type=%s)", type(exc).__name__)
 
     async def _emit_turn_end(
         self,
@@ -3480,41 +3487,18 @@ class TurnMixin:
                 getattr(self.websocket, 'client_state', None),
             )
         try:
-            async def _do_send():
-                cur_ws = getattr(self, "websocket", None)
-                if (
-                    cur_ws
-                    and hasattr(cur_ws, 'client_state')
-                    and cur_ws.client_state == cur_ws.client_state.CONNECTED
-                ):
-                    ws_payload = message
-                    if (
-                        (not ui_enabled or not tts_enabled or tts_cutover)
-                        and ws_supports_capability(cur_ws, "spoken_delta")
-                    ):
-                        ws_payload = dict(message)
-                        if not ui_enabled:
-                            ws_payload["ui_enabled"] = False
-                        if not tts_enabled:
-                            ws_payload["tts_enabled"] = False
-                        if tts_cutover:
-                            ws_payload["tts_cutover"] = True
-                    await cur_ws.send_json(ws_payload)
-                    return True
-                return False
-
-            if self.websocket_lock:
-                async with self.websocket_lock:
-                    ws_ok = await _do_send()
-            else:
-                ws_ok = await _do_send()
-            return ws_ok
-
+            return await self._get_dialogue_output().send_text(
+                message,
+                ui_enabled=ui_enabled,
+                tts_enabled=tts_enabled,
+                tts_cutover=tts_cutover,
+            )
         except WebSocketDisconnect:
             logger.info("Frontend disconnected.")
             return False
-        except Exception as e:
-            logger.error(f"💥 WS Send Lanlan Response Error: {e}")
+        except Exception as exc:
+            # Transport errors may contain message text or credentials.
+            logger.error("Dialogue text delivery failed (exc_type=%s)", type(exc).__name__)
             return False
 
     # ------------------------------------------------------------------
