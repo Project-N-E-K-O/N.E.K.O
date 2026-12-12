@@ -1518,7 +1518,61 @@
             }
         },
     "imageDisabled": "Não configurado",
-        "settings": "Configurações de chave de API",
+        "settings": "Serviço de IA",
+        "ai": {
+            "freeLine": "Linha gratuita",
+            "status": {
+                "free": "Sem chave, pronta para conversar",
+                "saved": "Chave salva, ainda não testada",
+                "missing": "Falta uma chave",
+                "testing": "Testando",
+                "ok": "Acabou de testar, conectou",
+                "failed": "Acabou de testar, não conectou",
+                "dirty": "Há alterações não salvas",
+                "error": "Feche esta página e abra de novo",
+                "errorTitle": "As configurações não carregaram"
+            },
+            "action": {
+                "test": "Testar",
+                "fillKey": "Inserir chave",
+                "look": "Dar uma olhada"
+            },
+            "plan": {
+                "free": "Grátis",
+                "freeHint": "Não precisa de chave",
+                "own": "Sua própria chave",
+                "ownHint": "Mais rápido e estável",
+                "sub": "Assinatura",
+                "subHint": "Já sou membro",
+                "inUse": "Em uso",
+                "subOn": "Ativada"
+            },
+            "more": "Avançado",
+            "rarely": "Quase nunca precisa mudar",
+            "back": "Voltar",
+            "poke": "Cutucar",
+            "view": {
+                "key": "Provedor e chave"
+            },
+            "say": {
+                "free": "Não precisa preencher nada, já dá para conversar",
+                "saved": "A chave está salva, toque em Testar se quiser confirmar",
+                "missing": "Falta uma chave, ou toque em Grátis se não quiser inserir",
+                "testing": "Estou testando a linha, só um instante",
+                "ok": "Acabei de testar e a linha funciona",
+                "failed": "Não conectou, veja se a chave está certa",
+                "masked": "Não consigo ler uma chave salva, digite de novo para testar",
+                "dirty": "Há alterações que ainda não foram salvas",
+                "error": "As configurações não carregaram, feche e abra a página de novo",
+                "key": "Escolha um provedor, cole sua chave e salve",
+                "keyFree": "Escolha a versão gratuita nas duas listas e salve, assim não precisa de chave",
+                "keyFreeNow": "Você já está na linha gratuita, não precisa mudar nada",
+                "plans": "Se já é membro, entre ou insira aqui",
+                "advanced": "Aqui pode deixar tudo como está",
+                "saving": "Salvando, quase pronto",
+                "poke": "Para trocar de linha, toque em um cartão abaixo"
+            }
+        },
         "pluginApiSettings": "Configurações de Plugin API ↗",
         "settingsTitle": "Configurações de chave de API - Projeto Lanlan",
         "quickStart": "Início rápido",
@@ -4548,7 +4602,7 @@
         "menu": {
             "live2dSettings": "Configurações Live2D",
             "modelSettings": "Aparência de Chara",
-            "apiKeys": "Chaves de API",
+            "apiKeys": "Serviço de IA",
             "voiceIdentity": "Identidade de voz",
             "characterManage": "Gerenciamento de personagens",
             "voiceClone": "Clone de voz",

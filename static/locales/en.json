@@ -1518,7 +1518,61 @@
             }
         },
     "imageDisabled": "Not configured",
-        "settings": "API Key Settings",
+        "settings": "AI Service",
+        "ai": {
+            "freeLine": "Free line",
+            "status": {
+                "free": "No key needed, ready to chat",
+                "saved": "Key saved, not tested yet",
+                "missing": "One key still missing",
+                "testing": "Testing",
+                "ok": "Just tested, connected",
+                "failed": "Just tested, no connection",
+                "dirty": "Unsaved changes",
+                "error": "Close this page and open it again",
+                "errorTitle": "Settings did not load"
+            },
+            "action": {
+                "test": "Test",
+                "fillKey": "Add key",
+                "look": "Take a look"
+            },
+            "plan": {
+                "free": "Free",
+                "freeHint": "No key, ready to chat",
+                "own": "Your own key",
+                "ownHint": "Faster, steadier",
+                "sub": "Subscription",
+                "subHint": "Already a member",
+                "inUse": "In use",
+                "subOn": "Turned on"
+            },
+            "more": "Advanced",
+            "rarely": "Rarely needs changes",
+            "back": "Back",
+            "poke": "Poke her",
+            "view": {
+                "key": "Provider and key"
+            },
+            "say": {
+                "free": "Nothing to fill in, we can chat right now",
+                "saved": "Your key is saved, tap Test if you want to be sure",
+                "missing": "One key is still missing, or tap Free to skip it",
+                "testing": "Trying the line for you, one moment",
+                "ok": "Just tried it, the line works",
+                "failed": "It did not connect, check whether the key is right",
+                "masked": "I cannot read a saved key, enter it again to test",
+                "dirty": "You have changes that are not saved yet",
+                "error": "The settings did not load, close and reopen this page",
+                "key": "Pick a provider, paste your key, then save",
+                "keyFree": "Choose the free version in both lists and save, then no key is needed",
+                "keyFreeNow": "You are already on the free line, nothing to change",
+                "plans": "Already a member? Sign in or enter it here",
+                "advanced": "Leaving this as it is works just fine",
+                "saving": "Saving, almost done",
+                "poke": "To switch lines, tap a card below"
+            }
+        },
         "pluginApiSettings": "Plugin API settings ↗",
         "settingsTitle": "API Key Settings - Project Lanlan",
         "quickStart": "Quick Start",
@@ -4548,7 +4602,7 @@
         "menu": {
             "live2dSettings": "Live2D Settings",
             "modelSettings": "Chara Appearance",
-            "apiKeys": "API Keys",
+            "apiKeys": "AI Service",
             "voiceIdentity": "Voice Identity",
             "characterManage": "Character Management",
             "voiceClone": "Voice Clone",

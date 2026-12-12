@@ -1518,7 +1518,61 @@
             }
         },
     "imageDisabled": "Sin configurar",
-        "settings": "Configuración de clave API",
+        "settings": "Servicio IA",
+        "ai": {
+            "freeLine": "Línea gratuita",
+            "status": {
+                "free": "Sin clave, lista para charlar",
+                "saved": "Clave guardada, aún sin probar",
+                "missing": "Falta una clave",
+                "testing": "Probando",
+                "ok": "Recién probada, conecta",
+                "failed": "Recién probada, no conecta",
+                "dirty": "Hay cambios sin guardar",
+                "error": "Cierra esta página y vuelve a abrirla",
+                "errorTitle": "No se cargó la configuración"
+            },
+            "action": {
+                "test": "Probar",
+                "fillKey": "Poner la clave",
+                "look": "Echar un vistazo"
+            },
+            "plan": {
+                "free": "Gratis",
+                "freeHint": "No hace falta clave",
+                "own": "Tu propia clave",
+                "ownHint": "Más rápido y estable",
+                "sub": "Suscripción",
+                "subHint": "Ya soy miembro",
+                "inUse": "En uso",
+                "subOn": "Activada"
+            },
+            "more": "Avanzado",
+            "rarely": "Casi nunca hace falta cambiarlo",
+            "back": "Volver",
+            "poke": "Tocarla",
+            "view": {
+                "key": "Proveedor y clave"
+            },
+            "say": {
+                "free": "No hace falta rellenar nada, ya podemos charlar",
+                "saved": "La clave está guardada, pulsa Probar si quieres asegurarte",
+                "missing": "Falta una clave, o pulsa Gratis si no quieres ponerla",
+                "testing": "Estoy probando la línea, espera un momento",
+                "ok": "Acabo de probarla y la línea funciona",
+                "failed": "No se pudo conectar, mira si la clave es correcta",
+                "masked": "No puedo leer una clave guardada, escríbela otra vez para probarla",
+                "dirty": "Hay cambios que aún no has guardado",
+                "error": "No se cargó la configuración, cierra y vuelve a abrir la página",
+                "key": "Elige un proveedor, pega tu clave y guarda",
+                "keyFree": "Elige la versión gratuita en las dos listas y guarda, así no hace falta clave",
+                "keyFreeNow": "Ya estás en la línea gratuita, no hay nada que cambiar",
+                "plans": "Si ya eres miembro, inicia sesión o escríbela aquí",
+                "advanced": "Aquí puedes dejarlo todo como está",
+                "saving": "Guardando, ya casi está",
+                "poke": "Para cambiar de línea, pulsa una tarjeta de abajo"
+            }
+        },
         "pluginApiSettings": "Configuración de Plugin API ↗",
         "settingsTitle": "Configuración de clave API - Proyecto Lanlan",
         "quickStart": "Inicio rápido",
@@ -4548,7 +4602,7 @@
         "menu": {
             "live2dSettings": "Configuración de Live2D",
             "modelSettings": "Aspecto de Chara",
-            "apiKeys": "Claves API",
+            "apiKeys": "Servicio IA",
             "voiceIdentity": "Identidad de voz",
             "characterManage": "Gestión de personajes",
             "voiceClone": "Clon de voz",

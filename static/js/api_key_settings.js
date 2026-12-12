@@ -1301,7 +1301,7 @@ const DOUBAO_VOICE_MANAGEMENT_FIELDS = [
 function createDoubaoVoiceManagementSettings() {
     const fieldset = document.createElement('fieldset');
     fieldset.className = 'doubao-voice-management-settings';
-    fieldset.style.cssText = 'margin: 8px 0 18px; padding: 12px; border: 1px solid #cbe6f2; border-radius: 10px;';
+    fieldset.style.cssText = 'margin: 8px 0 18px; padding: 12px; border: 1px solid var(--nk-line); border-radius: 10px;';
     const legend = document.createElement('legend');
     legend.textContent = window.t ? window.t('voice.remote.managementTitle') : 'Doubao voice management';
     fieldset.appendChild(legend);
@@ -1599,7 +1599,7 @@ function keepPanelOnlyProvider(sel, modelType, providerKey) {
         hint.id = hintId;
         hint.className = 'field-row panel-only-provider-hint';
         const text = document.createElement('em');
-        text.style.cssText = 'font-weight: normal; color: #c0392b; font-size: 0.85em;';
+        text.style.cssText = 'font-weight: normal; color: var(--nk-danger); font-size: 0.85em;';
         hint.appendChild(text);
         const row = sel.closest('.field-row');
         if (row && row.parentNode) row.parentNode.insertBefore(hint, row.nextSibling);
@@ -1792,7 +1792,7 @@ function ensureApiProtocolRow(modelType) {
     const hint = document.createElement('em');
     hint.setAttribute('data-i18n', 'api.apiProtocolHint');
     hint.style.fontWeight = 'normal';
-    hint.style.color = '#888';
+    hint.style.color = 'var(--nk-ink-3)';
     hint.style.fontSize = '0.85em';
     hint.textContent = translateOr('api.apiProtocolHint', 'If you use a provider\'s official URL, pick that provider in the provider list instead; "Custom API" is only for relays, self-hosted services and local inference engines');
     row.appendChild(hint);
@@ -1854,7 +1854,7 @@ function renderApiProtocolMigrationNotices() {
             box.id = `${mt}ApiProtocolMigrationNotice`;
             box.className = 'api-protocol-migration-notice';
             box.style.flexBasis = '100%';
-            box.style.color = '#b26a00';
+            box.style.color = 'var(--nk-warn)';
             box.style.fontSize = '0.85em';
             const text = document.createElement('span');
             text.className = 'api-protocol-migration-notice-text';
@@ -2389,7 +2389,7 @@ function ensureKeyBookLink(input, providerKey = '') {
         link.className = 'key-book-shortcut';
         link.setAttribute('data-i18n', 'api.goToKeyBook');
         link.textContent = window.t ? window.t('api.goToKeyBook') : '前往管理簿';
-        link.style.cssText = 'font-size: 0.85em; color: #40C5F1; cursor: pointer; margin-left: 8px; white-space: nowrap;';
+        link.style.cssText = 'font-size: 0.85em; color: var(--nk-primary-ink); cursor: pointer; margin-left: 8px; white-space: nowrap;';
         link.addEventListener('click', (e) => {
             e.preventDefault();
             expandAndScrollToKeyBook({ providerKey: link.dataset.providerKey || '' });
@@ -3940,11 +3940,11 @@ function toggleCustomApi(skipAutoFill) {
     if (freeVersionHint) {
         if (isCustomEnabled) {
             freeVersionHint.textContent = window.t ? window.t('api.customApiEnabledHint') : '（已开启按功能单独指定模型）';
-            freeVersionHint.style.color = '#ff6b35';
+            freeVersionHint.style.color = 'var(--nk-warn)';
             freeVersionHint.style.display = 'inline';
         } else if (isFreeVersion) {
             freeVersionHint.textContent = window.t ? window.t('api.freeVersionHint') : '（免费版无需填写）';
-            freeVersionHint.style.color = '#28a745';
+            freeVersionHint.style.color = 'var(--nk-ok)';
             freeVersionHint.style.display = 'inline';
         } else {
             freeVersionHint.style.display = 'none';

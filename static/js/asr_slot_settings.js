@@ -438,7 +438,7 @@ function setAsrSlotTestResult(text, state) {
     if (!result) return;
     result.textContent = text;
     result.dataset.state = state || '';
-    result.style.color = state === 'ok' ? '#2e9d5b' : (state === 'failed' ? '#d35400' : '');
+    result.style.color = state === 'ok' ? 'var(--nk-ok)' : (state === 'failed' ? 'var(--nk-warn)' : '');
 }
 
 function clearAsrSlotTestResult() {

@@ -1518,7 +1518,61 @@
             }
         },
     "imageDisabled": "未設定",
-        "settings": "API Key 設置",
+        "settings": "AI 服務",
+        "ai": {
+            "freeLine": "免費線路",
+            "status": {
+                "free": "不用填 Key，直接能聊",
+                "saved": "Key 已保存，還沒測過",
+                "missing": "還差一把 Key",
+                "testing": "正在測試",
+                "ok": "剛測過，連得上",
+                "failed": "剛測過，沒連上",
+                "dirty": "有改動還沒保存",
+                "error": "關掉這一頁再打開試試",
+                "errorTitle": "設定沒讀出來"
+            },
+            "action": {
+                "test": "測一下",
+                "fillKey": "去填 Key",
+                "look": "去看看"
+            },
+            "plan": {
+                "free": "免費體驗",
+                "freeHint": "不用 Key，直接能聊",
+                "own": "用自己的 Key",
+                "ownHint": "更快更穩",
+                "sub": "訂閱方案",
+                "subHint": "已有會員",
+                "inUse": "正在使用",
+                "subOn": "已經開啟"
+            },
+            "more": "進階",
+            "rarely": "一般不用改",
+            "back": "返回",
+            "poke": "戳戳她",
+            "view": {
+                "key": "服務商和 Key"
+            },
+            "say": {
+                "free": "什麼都不用填，現在就能聊天喔",
+                "saved": "Key 存好了，想確認就點測一下",
+                "missing": "還差一把 Key，不想填就點免費體驗",
+                "testing": "正在幫你試線路，稍等一下",
+                "ok": "剛試過，線路是通的",
+                "failed": "剛才沒連上，去看看 Key 對不對",
+                "masked": "存好的 Key 我讀不出來，重填一次才能測",
+                "dirty": "有改動還沒保存喔",
+                "error": "設定沒讀出來，關掉再打開試試",
+                "key": "選一家服務商，把 Key 貼進來，再點保存",
+                "keyFree": "兩處都選免費版再點保存，就不用 Key 了",
+                "keyFreeNow": "現在走的就是免費線路，不用改",
+                "plans": "已經有會員的話，在這裡登入或填上",
+                "advanced": "這裡不改也完全沒問題",
+                "saving": "正在保存，馬上就好",
+                "poke": "想換線路，點下面的卡片就行"
+            }
+        },
         "pluginApiSettings": "Plugin API 設定 ↗",
         "settingsTitle": "API Key 設置 - Project Lanlan",
         "quickStart": "快速開始",
@@ -4548,7 +4602,7 @@
         "menu": {
             "live2dSettings": "Live2D設置",
             "modelSettings": "角色外形",
-            "apiKeys": "API密鑰",
+            "apiKeys": "AI 服務",
             "voiceIdentity": "聲紋身份",
             "characterManage": "角色管理",
             "voiceClone": "聲音克隆",
