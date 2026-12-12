@@ -1048,7 +1048,8 @@ def _disk_revision(file_path):
         info = os.stat(file_path)
     except OSError:
         return None
-    return f"file:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+    # Permission repair changes ctime without changing the file contents.
+    return f"file:{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
 
 
 def _dialogue_anchor(message, index, *, field=None):
@@ -1977,7 +1978,13 @@ class CompressedRecentHistoryManager:
                 disk_history = messages_from_dict(rows)
                 history = _history_with_pending(disk_history, pending, file_path)
                 if pending.after_flush(history).disk_boundary_id:
-                    raise RecentHistoryPendingError("Unconfirmed original dialogue for pending settlement")
+                    anchor = pending.disk_boundary_anchor
+                    if anchor and not anchor.startswith("file:"):
+                        raise RecentHistoryPendingError("Unconfirmed original dialogue for pending settlement")
+                    # The original file was unreadable and this readable revision cannot
+                    # prove a target. A rename ends that session. Retire only the marker,
+                    # never attach it to a later turn. The ledger is cleared after I/O.
+                    pending.disk_boundary_id = pending.disk_boundary_anchor = None
                 payload = messages_to_dict(history)
                 if time.monotonic() >= worker_deadline:
                     raise TimeoutError

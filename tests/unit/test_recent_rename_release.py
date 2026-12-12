@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -150,7 +151,9 @@ async def test_unconfirmed_boundary_never_moves_to_an_identical_replacement(rece
         await _queue_settlement(monkeypatch, [])
     _sync_from_main(recent, monkeypatch, replace=not unreadable)
     before = recent.read_bytes()
-    assert (await _release("unknown")).status_code == 503
+    if not unreadable:
+        # A confirmed dialogue disappeared. Keep the pending ID for a later recovery.
+        assert (await _release("unknown")).status_code == 503
     assert recent.read_bytes() == before
     await manager.update_history([HumanMessage("later")], "Old", compress=False)
     saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
@@ -158,9 +161,14 @@ async def test_unconfirmed_boundary_never_moves_to_an_identical_replacement(rece
     assert [m.content for m in saved].count("later") == 1
     pending = recent_file.get_recent_pending(recent)
     assert not pending and pending.disk_boundary_id == "settled"
-    await manager.update_history([], "Old", compress=False, boundary_id="next")
+    if unreadable:
+        persisted = recent.read_bytes()
+        assert (await _release("unverified")).status_code == 200
+        assert recent.read_bytes() == persisted
+    else:
+        await manager.update_history([], "Old", compress=False, boundary_id="next")
+        assert (await _release("superseded")).status_code == 200
     assert not recent_file.get_recent_pending(recent).replaces_boundary
-    assert (await _release("superseded")).status_code == 200
 
 
 @pytest.mark.parametrize("with_message", [False, True])
@@ -406,6 +414,52 @@ async def test_rename_recovers_boundary_queued_during_read_outage(recent, monkey
     if tail:
         expected.append(("later", None))
     assert [(m.content, m.metadata.get(_BOUNDARY)) for m in saved] == expected
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+@pytest.mark.parametrize("dialogue", [False, True])
+async def test_rename_after_restoring_read_permission(recent, dialogue):
+    manager = runtime.recent_history_manager
+    if not dialogue:
+        recent_file.write_recent_payload(recent, [])
+    try:
+        recent.chmod(0)
+        if os.access(recent, os.R_OK):
+            pytest.skip("test process can read mode 000")
+        with pytest.raises(RecentHistoryPendingError):
+            await manager.update_history([], "Old", defer_summary=True, boundary_id="settled")
+        await manager.update_history([HumanMessage("queued")], "Old", compress=False)
+        assert (await _release("denied")).status_code == 503
+    finally:
+        recent.chmod(0o600)
+    assert (await _release("restored")).status_code == 200
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    expected = [("Old说：disk", "settled")] if dialogue else []
+    assert [(m.content, m.metadata.get(_BOUNDARY)) for m in saved] == [*expected, ("queued", None)]
+    assert not recent_file.get_recent_pending(recent).replaces_boundary
+
+
+async def test_rename_flushes_text_without_guessing_a_changed_unreadable_file(recent, monkeypatch):
+    manager = runtime.recent_history_manager
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "read_recent_text_unlocked", Mock(side_effect=OSError("busy")))
+        with pytest.raises(RecentHistoryPendingError):
+            await manager.update_history([], "Old", defer_summary=True, boundary_id="settled")
+        await manager.update_history([HumanMessage("queued")], "Old", compress=False)
+    _sync_from_main(recent, monkeypatch)
+    before = recent.read_bytes()
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", Mock(side_effect=OSError("busy")))
+        assert (await _release("still-busy")).status_code == 503
+    assert recent.read_bytes() == before
+    pending = recent_file.get_recent_pending(recent)
+    assert pending.disk_boundary_id == "settled" and [m.content for m in pending] == ["queued"]
+    assert (await _release("changed")).status_code == 200
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    assert [m.metadata.get(_BOUNDARY) for m in saved] == ["prior", None, None]
+    assert saved[-1].content == "queued"
+    remaining = recent_file.get_recent_pending(recent)
+    assert not remaining and not remaining.replaces_boundary
 
 
 async def test_rename_release_cannot_acknowledge_a_boundary_without_its_disk_dialogue(recent, monkeypatch):
