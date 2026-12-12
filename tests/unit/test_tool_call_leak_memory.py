@@ -60,6 +60,42 @@ async def test_recent_history_renders_character_lines_without_call_markup():
     assert history[3].content == [{"type": "text", "text": _LEAKED}]
 
 
+@pytest.mark.parametrize("render", ["dialog", "history"])
+async def test_mixed_recent_parts_leave_valid_text_readable(monkeypatch, render):
+    from app.memory_server import locale_state, long_term_sync, routes, runtime
+    from memory import introspection
+
+    history = [
+        SimpleNamespace(type="human", content=["first", {}, {"type": "text", "text": "[tag] hi"}]),
+        SimpleNamespace(type="ai", content=[
+            {"type": "text"}, {"type": "text", "text": 42}, {"type": "image", "text": "skip-image"},
+            "ok " + _ASYNC_ONLY, {"type": "text", "text": "tail"},
+        ]),
+        SimpleNamespace(type="human", content=None),
+    ]
+    _, config, recent = _render_recent(history)
+    monkeypatch.setattr(runtime, "_config_manager", config)
+    monkeypatch.setattr(runtime, "recent_history_manager", recent)
+    monkeypatch.setattr(long_term_sync, "consume_for_name", AsyncMock())
+    monkeypatch.setattr(locale_state, "get_character_prompt_locale", lambda name: None)
+    monkeypatch.setattr(routes, "_arender_behavior_notes", AsyncMock(return_value=""))
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aget_last_conversation_time=AsyncMock(return_value=None)))
+    monkeypatch.setattr(introspection, "arender_injected_memory", AsyncMock(
+        return_value=SimpleNamespace(pinned_prefix="", persona="test persona"),
+    ))
+    if render == "dialog":
+        response = await routes._new_dialog("test_char", render_language="en", include_user_profile=False)
+        result = response.body.decode()
+        assert "[tag]" not in result
+    else:
+        result = await routes.get_recent_history("test_char")
+        assert "[tag]" in result
+    assert "first" in result and "hi" in result and "tail" in result
+    assert "test_char | ok" in result
+    assert "skip-image" not in result and "asynccall" not in result
+    assert history[1].content[3] == "ok " + _ASYNC_ONLY
+
+
 def test_the_shared_render_helper_cuts_markup_before_the_screen_projection():
     from app.memory_server.routes import _screen_guarded_recent_history
     from utils.llm_client import AIMessage, HumanMessage

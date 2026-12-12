@@ -1562,6 +1562,14 @@ def _without_tool_call_leaks(history) -> list:
     cleaned = []
     for message in history:
         content = getattr(message, "content", None)
+        # Older multipart histories also contain plain strings. Let both the
+        # call-markup filter and the screen guard see exactly what we render.
+        if isinstance(content, list) and any(isinstance(part, str) for part in content):
+            message = copy.copy(message)
+            content = message.content = [
+                {"type": "text", "text": part} if isinstance(part, str) else part
+                for part in content
+            ]
         if getattr(message, "type", None) != "ai" or is_theater_memory_message(message):
             cleaned.append(message)
             continue
@@ -1634,6 +1642,19 @@ async def get_recent_history(lanlan_name: str, language: str | None = None):
         )
 
 
+def _recent_text_parts(content) -> list[str]:
+    """Read text blocks after the screen and tool-call filters, ignoring malformed media."""
+    if isinstance(content, str):
+        return [content]
+    if not isinstance(content, list):
+        return []
+    return [
+        part["text"] for part in content
+        if isinstance(part, dict) and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+    ]
+
+
 async def _render_recent_history(lanlan_name: str, _lang: str, deadline: float):
     # Check whether character exists in configuration.
     try:
@@ -1660,11 +1681,10 @@ async def _render_recent_history(lanlan_name: str, _lang: str, deadline: float):
         if capsule_text is not None:
             result += capsule_text + "\n"
             continue
-        if isinstance(i.content, str):
-            content = i.content
-        else:
-            texts = [j['text'] for j in i.content if isinstance(j, dict) and j.get('type') == 'text']
-            content = "\n".join(texts)
+        texts = _recent_text_parts(i.content)
+        if not texts:
+            continue
+        content = "\n".join(texts)
         if i.type == 'system':
             result += content + "\n"
         else:
@@ -2724,12 +2744,11 @@ async def _new_dialog(
             if capsule_text is not None:
                 result += capsule_text + "\n"
                 continue
-            if isinstance(i.content, str):
-                cleaned_content = brackets_pattern.sub('', i.content).strip()
-                result += f"{name_mapping[i.type]} | {cleaned_content}\n"
-            else:
-                texts = [brackets_pattern.sub('', j['text']).strip() for j in i.content if j['type'] == 'text']
-                result += f"{name_mapping[i.type]} | " + "\n".join(texts) + "\n"
+            texts = _recent_text_parts(i.content)
+            if not texts or i.type not in name_mapping:
+                continue
+            cleaned_content = "\n".join(brackets_pattern.sub('', text).strip() for text in texts)
+            result += f"{name_mapping[i.type]} | {cleaned_content}\n"
 
         # ── Time since last chat hint (last, immediately before CONTEXT_SUMMARY_READY) ──
         try:
