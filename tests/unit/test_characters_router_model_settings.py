@@ -249,6 +249,51 @@ async def test_live2d_idle_only_update_rejects_uri_and_encoded_traversal(
     assert saved is None
 
 
+def test_shared_idle_motion_accepts_uppercase_suffix(tmp_path, monkeypatch):
+    item = tmp_path / '200'
+    model_dir = item / 'Nested'
+    model_dir.mkdir(parents=True)
+    (model_dir / 'mao.model3.json').write_text('{}')
+    shared = item / 'Shared' / 'Idle.MOTION3.JSON'
+    shared.parent.mkdir()
+    shared.write_text('{}')
+    monkeypatch.setattr(
+        characters_router_module,
+        'find_workshop_directory_for_entry',
+        lambda item_id, entry: str(item),
+    )
+
+    value, error = characters_router_module._normalize_live2d_idle_animation(
+        '../Shared/Idle.MOTION3.JSON',
+        workshop_id='200',
+        model_entry='Nested/mao.model3.json',
+    )
+
+    assert error is None
+    assert value == '../Shared/Idle.MOTION3.JSON'
+
+
+def test_shared_idle_motion_still_rejects_missing_uppercase_file(tmp_path, monkeypatch):
+    item = tmp_path / '200'
+    model_dir = item / 'Nested'
+    model_dir.mkdir(parents=True)
+    (model_dir / 'mao.model3.json').write_text('{}')
+    monkeypatch.setattr(
+        characters_router_module,
+        'find_workshop_directory_for_entry',
+        lambda item_id, entry: str(item),
+    )
+
+    value, error = characters_router_module._normalize_live2d_idle_animation(
+        '../Shared/Missing.MOTION3.JSON',
+        workshop_id='200',
+        model_entry='Nested/mao.model3.json',
+    )
+
+    assert value is None
+    assert error == 'Live2D待机动作路径不能包含路径遍历（..）'
+
+
 @pytest.mark.asyncio
 async def test_live2d_idle_only_update_canonicalizes_safe_url_encoding(monkeypatch):
     characters = _build_characters_fixture()

@@ -191,7 +191,7 @@ def _normalize_live2d_idle_animation(value, *, workshop_id=None, model_entry=Non
         # Nested Workshop models may share motions within their installed item.
         # Keep the URL spelling used by the picker when saving an existing shared file.
         ref = value.strip()
-        if workshop_id and isinstance(model_entry, str) and ref.endswith('.motion3.json'):
+        if workshop_id and isinstance(model_entry, str) and ref.lower().endswith('.motion3.json'):
             relative = workshop_relative_ref(ref)
             if relative.startswith('../'):
                 prefix = f'/workshop/{workshop_id}/'
