@@ -6,7 +6,7 @@
 
 # Project N.E.K.O. 猫娘计划
 
-**开源的伙伴 Agent，和一个人与猫娘共同生活的社区。**
+**开源的数字生命计划，和一个人与猫娘共同生活的社区。**
 
 > **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism（网络型情感知性生命体）
 
@@ -28,7 +28,13 @@
 
 ---
 
-**写给开发者** · [为什么我们要把 N.E.K.O. 做成一个复杂系统？](zh-CN/guide/design-philosophy.md) 读读 N.E.K.O. 的设计哲学。
+> **整个 N.E.K.O.，都是她。**
+>
+> **一切皆会话。**
+>
+> **她因与你相遇而改变，也始终拥有成为自己的自由。**
+
+**写给开发者** · [为什么我们要把 N.E.K.O. 做成一个复杂系统？](zh-CN/guide/design-philosophy.md)
 
 ## 这是什么
 
@@ -216,6 +222,7 @@ uv run python launcher.py
 本页以外的内容，以开发者文档 **[project-neko.online](https://project-neko.online/zh-CN/)** 为准：
 
 - [入门](https://project-neko.online/zh-CN/guide/)
+- [设计理念](https://project-neko.online/zh-CN/guide/design-philosophy)
 - [项目结构](https://project-neko.online/zh-CN/guide/project-structure)
 - [架构](https://project-neko.online/zh-CN/architecture/)
 - [API 参考](https://project-neko.online/zh-CN/api/)

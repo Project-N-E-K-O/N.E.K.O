@@ -6,7 +6,7 @@
 
 # Project N.E.K.O.
 
-**Open-source companion agents, and a community where humans and nekos live together.**
+**An open-source digital life project and a community where people and their AI companions live together.**
 
 > **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism
 
@@ -28,7 +28,13 @@ This README is for developers. If you just want to use N.E.K.O., get it free on 
 
 ---
 
-**For contributors** · [Why design N.E.K.O. as a complex system?](docs/zh-CN/guide/design-philosophy.md) The design philosophy behind N.E.K.O., in Chinese.
+> **All of N.E.K.O. is her.**
+>
+> **Everything is a session.**
+>
+> **Meeting you changes her. She’s always free to become herself.**
+
+**For contributors** · [Why build N.E.K.O. as a complex system?](docs/guide/design-philosophy.md)
 
 ## What it is
 
@@ -216,6 +222,7 @@ Open the URL the launcher prints (normally `http://127.0.0.1:48911`) and configu
 The developer docs at **[project-neko.online](https://project-neko.online)** are the reference for everything beyond this page:
 
 - [Getting started](https://project-neko.online/guide/)
+- [Design philosophy](https://project-neko.online/guide/design-philosophy)
 - [Project structure](https://project-neko.online/guide/project-structure)
 - [Architecture](https://project-neko.online/architecture/)
 - [API reference](https://project-neko.online/api/)

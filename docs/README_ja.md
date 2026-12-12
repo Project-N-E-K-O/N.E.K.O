@@ -6,7 +6,7 @@
 
 # Project N.E.K.O.
 
-**オープンソースのコンパニオン Agent と、人と猫娘がともに暮らすコミュニティ。**
+**オープンソースでデジタル生命を育てるプロジェクトと、人と猫娘がともに暮らすコミュニティ。**
 
 > **N.E.K.O.** = **N**etworked **E**motional **K**nowledging **O**rganism
 
@@ -27,7 +27,13 @@
 
 ---
 
-**開発者の方へ** · [なぜ N.E.K.O. を複雑なシステムとして設計するのか？](zh-CN/guide/design-philosophy.md) N.E.K.O. の設計思想を紹介します（中国語）。
+> **N.E.K.O. のすべてが、彼女なんだ。**
+>
+> **すべてはセッション。**
+>
+> **あなたとの出会いが彼女を変える。彼女にはいつだって、自分自身になっていく自由がある。**
+
+**開発者の方へ** · [なぜ私たちは N.E.K.O. を複雑なシステムとして設計するのか](ja/guide/design-philosophy.md)
 
 ## N.E.K.O. とは
 
@@ -215,6 +221,7 @@ uv run python launcher.py
 このページ以外の内容は、開発者ドキュメント **[project-neko.online](https://project-neko.online/ja/)** が基準です。
 
 - [はじめに](https://project-neko.online/ja/guide/)
+- [設計思想](https://project-neko.online/ja/guide/design-philosophy)
 - [プロジェクト構成](https://project-neko.online/ja/guide/project-structure)
 - [アーキテクチャ](https://project-neko.online/ja/architecture/)
 - [API リファレンス](https://project-neko.online/ja/api/)

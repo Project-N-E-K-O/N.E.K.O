@@ -42,7 +42,7 @@
 
 /* Hero image – make banner larger */
 .VPHero .VPImage {
-  max-width: 420px !important;
+  max-width: min(420px, 100vw) !important;
   max-height: unset !important;
 }
 @media (min-width: 960px) {

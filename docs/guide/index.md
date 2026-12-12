@@ -2,7 +2,7 @@
 
 Project N.E.K.O. is an open-source AI companion platform with avatar rendering, realtime/text interaction, persistent memory, agent execution, and plugins. This site documents the current repository for contributors and integrators; it is not a product-pricing or provider-capability catalog.
 
-New to the codebase? [Our design philosophy](/zh-CN/guide/design-philosophy) explores why life is complex, how that shapes N.E.K.O. today, and what we want to build next. Available in Chinese.
+**New to the project?** Start with [Why build N.E.K.O. as a complex system?](/guide/design-philosophy) We look at how voice, games and background tasks share her attention, and what we want to build next.
 
 ## Repository surfaces
 

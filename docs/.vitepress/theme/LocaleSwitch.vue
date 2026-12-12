@@ -13,11 +13,6 @@ defineProps<{
 
 const { localeIndex, page, site, theme } = useData<LocaleSwitchTheme>()
 
-function localeHome(key: string, locale: { link?: string }): string {
-  const configured = locale.link || (key === 'root' ? '/' : `/${key}/`)
-  return configured.endsWith('/') ? configured : `${configured}/`
-}
-
 function routeForPage(home: string, sourcePath: string): string {
   const routePath = sourcePath
     .replace(/(^|\/)index\.md$/, '$1')
@@ -45,8 +40,11 @@ const localeLinks = computed(() => {
   return Object.entries(site.value.locales).flatMap(([key, locale]) => {
     if (key === currentLocale.value) return []
 
-    const home = localeHome(key, locale)
+    // A locale without its own homepage is offered only on translated pages.
+    // Its stock VitePress fallback link (/) is not its content prefix.
+    const home = key === 'root' ? '/' : `/${key}/`
     const candidate = routeForPage(home, pageWithinLocale.value)
+    if (!available.has(candidate) && !available.has(home)) return []
     return [{
       text: locale.label || key,
       link: available.has(candidate) ? candidate : home,
