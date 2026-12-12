@@ -4914,7 +4914,7 @@ function CompactChatApp({
     {
       id: 'galgame',
       icon: 'choices',
-      label: i18n('chat.toolDrawerChoices', 'Choices'),
+      label: i18n('chat.toolDrawerChoices', 'Gal'),
       fullName: galgameToggleButtonLabel,
       ariaLabel: resolvedGalgameAriaLabel,
       pressed: galgameModeEnabled,
