@@ -951,12 +951,17 @@
         });
 
         // 手势被浏览器收走了（窗口窄、星图和清单上下排的时候，手指在画布上竖着滑是滚那一页）：
-        // 这一下不算拖动，收走以前跟着手指挪过的那一点放回去。
+        // 这一下不算拖动。镜头原来跟着选中的那颗星的，直接放到它该在的地方（拖动可能打断了正在走的镜头，不停在半路）；
+        // 原来是人自己摆的视角，把跟着手指挪过的那一点放回去。
         canvas.addEventListener('pointercancel', function () {
             if (dragMoved) {
-                offsetX = dragOrigOffsetX;
-                offsetY = dragOrigOffsetY;
                 tracking = dragOrigTracking;
+                if (tracking) {
+                    reframe();
+                } else {
+                    offsetX = dragOrigOffsetX;
+                    offsetY = dragOrigOffsetY;
+                }
             }
             isDragging = false;
             dragMoved = false;

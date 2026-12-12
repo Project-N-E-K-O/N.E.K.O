@@ -1,27 +1,6 @@
 /* Memory Browser Phase 1: Imprint, Profile Correction & 6-Axis Health Diagnostics */
 /* Strictly inherits --memory-* design tokens from memory_browser.css (light + dark). */
 
-#advanced-diagnostics-toggle-checkbox {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-}
-
-#memory-settings-panel #advanced-diagnostics-toggle-checkbox:checked + .review-toggle-control .auto-review-toggle-btn {
-    border-color: var(--memory-accent-brand);
-    background: var(--memory-accent-brand);
-}
-
-#memory-settings-panel #advanced-diagnostics-toggle-checkbox:checked + .review-toggle-control .auto-review-toggle-icon {
-    background: #fff;
-    transform: translateX(16px);
-}
-
-#memory-settings-panel #advanced-diagnostics-toggle-checkbox:focus-visible + .review-toggle-control .auto-review-toggle-btn {
-    outline: none;
-    box-shadow: var(--memory-focus-ring);
-}
-
 .memory-editor-header {
     flex-wrap: wrap;
 }
@@ -76,30 +55,6 @@
 .memory-view-tab:focus-visible {
     outline: 2px solid var(--memory-focus);
     outline-offset: 1px;
-}
-
-.memory-tab-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-    background: var(--memory-warning);
-    color: #ffffff;
-}
-
-.memory-tab-badge[hidden] {
-    display: none;
-}
-
-.memory-view-tab[aria-selected="true"] .memory-tab-badge {
-    background: rgba(255, 255, 255, 0.28);
-    color: var(--memory-on-brand);
 }
 
 .memory-tab-panel {
@@ -371,7 +326,7 @@
     flex-direction: column;
 }
 
-/* 一行提醒：一句话加主按钮，全页唯一点亮的一颗。 */
+/* 一行提醒：一句话加主按钮，全页唯一点亮的一颗。星图那一页在右页最上面，手账在信的上面，是同一个样子。 */
 .imprint-attention-banner {
     flex: none;
     display: flex;
@@ -792,12 +747,19 @@
 
 /* 信那一块（正文、落款、小字、两颗小按钮，或者还没有寄语时的那几行）比卡面矮的时候，和左边的卡面上下居中对齐；
    比卡面高就从卡面的上沿排起。这一块的上沿和卡面的上沿在同一条线上，所以它最少和卡面一样高，里面的东西在它中间。
-   卡面现在多高由脚本量了给（--imprint-her-card-height，窗口矮的时候卡面会缩）。 */
+   卡面现在多高由脚本量了给（--imprint-her-card-height，窗口矮的时候卡面会缩）。
+   有待确认的事时最上面还有提醒那一行：它贴着卡面的上沿，信在剩下的那一块里居中。 */
 .imprint-letter-main {
     display: flex;
     flex-direction: column;
-    justify-content: center;
     min-height: var(--imprint-her-card-height, 384px);
+}
+
+.imprint-letter-body {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    justify-content: center;
 }
 
 /* 落款靠右；下面一行小字和两颗只有字的小按钮也靠右，收在落款下面。 */
@@ -1282,100 +1244,9 @@
 }
 
 /* ── Side window: vault and character card, next to every tab ────── */
-
-.main > .editor {
-    --memory-side-rail: 46px;
-    --memory-side-panel: 314px;
-    padding-inline-end: calc(var(--memory-side-rail) + 12px);
-}
-
-.memory-side {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-end: 0;
-    z-index: 14;
-    display: flex;
-    flex-direction: row-reverse;
-}
-
-.memory-side-rail {
-    display: flex;
-    flex: none;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    width: var(--memory-side-rail);
-    padding-block: 16px;
-    border-inline-start: 1px solid var(--memory-divider);
-    background: var(--memory-surface-subtle);
-}
-
-.memory-side-button {
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 34px;
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: var(--memory-radius-control);
-    background: transparent;
-    color: var(--memory-accent-foreground);
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease;
-}
-
-[data-theme="dark"] body.memory-browser-page .memory-side-button {
-    color: var(--memory-accent-foreground);
-}
-
-.memory-side-button:hover:not(:disabled) {
-    background: var(--memory-accent-soft);
-}
-
-.memory-side-button[aria-expanded="true"]:not(.memory-side-toggle) {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-accent-soft);
-}
-
-.memory-side-button:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 1px;
-}
-
-.memory-side-button.is-pointer-focus-restored {
-    outline: none;
-}
-
-.memory-side-button:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-}
-
-.memory-side-toggle {
-    margin-block-end: 6px;
-}
-
-.memory-side-toggle[aria-expanded="true"] .memory-side-icon {
-    transform: scaleX(-1);
-}
-
-.memory-side-icon {
-    width: 18px;
-    height: 18px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-}
+/* 它浮在哪、多宽、卡长什么样由外壳定（memory_browser.css 的「边窗」那一段），这里只有里面怎么滚和怎么进场。 */
 
 .memory-side-panel {
-    display: flex;
-    flex-direction: column;
-    width: var(--memory-side-panel);
-    min-height: 0;
-    border-inline-start: 1px solid var(--memory-border);
-    background: var(--memory-surface);
     animation: memory-aux-panel-in var(--memory-motion-fast) var(--memory-ease-out);
 }
 
@@ -1383,19 +1254,9 @@
     outline: none;
 }
 
-.memory-side-title {
-    margin: 0;
-    padding: 20px 16px 12px;
-    color: var(--memory-text);
-    font-size: 16px;
-    font-weight: 650;
-    line-height: 1.4;
-}
-
 .memory-side-body {
     flex: 1 1 auto;
     min-height: 0;
-    padding: 0 16px 16px;
     overflow-y: auto;
 }
 
@@ -1405,19 +1266,6 @@
 
 #memory-side-toast-slot:not(:empty) {
     margin-block-end: 10px;
-}
-
-/* 够宽就把主区域推窄，不够宽就盖在上面。 */
-@media (min-width: 1320px) {
-    .main > .editor:has(.memory-side-panel:not([hidden])) {
-        padding-inline-end: calc(var(--memory-side-rail) + var(--memory-side-panel) + 12px);
-    }
-}
-
-@media (max-width: 1319px) {
-    .memory-side-panel {
-        box-shadow: var(--memory-shadow-float);
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2419,11 +2267,9 @@
 
 /* ── Phase 2: 3-Step Lineage Story Drawer ───────────────────────── */
 
+/* 抽屉背后的遮罩：样子是样式库的 .nk-scrim，这里只定它在哪一层 */
 .memory-lineage-backdrop {
-    position: fixed;
-    inset: 0;
     z-index: 320;
-    background: rgba(15, 30, 60, 0.32);
 }
 
 .memory-lineage-backdrop[hidden],
@@ -2455,9 +2301,9 @@
 
 .memory-lineage-drawer-header h3 {
     margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-    color: var(--memory-text);
+    color: var(--nk-ink);
+    font: var(--nk-type-card);
+    letter-spacing: var(--nk-type-card-track);
 }
 
 .memory-lineage-drawer-body {

@@ -346,118 +346,28 @@ svg.memory-role-source-icon {
         transition: none;
     }}
 
-/* 自动记忆整理开关 */
-.review-toggle {
-    margin-top: 24px;
-    padding: 0;
-}
-
-.review-toggle-title {
-    font-weight: var(--memory-font-weight-strong);
-    margin-bottom: 16px;
-    color: var(--memory-text);
-    font-size: var(--memory-font-body);
-}
-
-.auto-review-toggle-wrapper {
-    position: relative;
-    margin-bottom: 12px;
-    width: 100%;
-    box-sizing: border-box;
-}
-
+/* 设置面板里的三个开关：样式库的 .nk-switch，外面的 label 只管把能点的范围放大一圈 */
 .auto-review-toggle-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 10px 16px;
-    background-color: var(--memory-accent);
-    background-image: var(--memory-primary-gradient);
-    border: 1px solid transparent;
-    border-radius: var(--memory-action-radius);
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, background-image var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, box-shadow var(--memory-motion-fast) ease, transform var(--memory-motion-fast) ease;
-    user-select: none;
-    width: 100%;
-    height: auto;
-    min-height: 44px;
-    box-sizing: border-box;
-    box-shadow: var(--memory-primary-shadow);
-}
-
-.auto-review-toggle-btn:hover {
-    background-image: var(--memory-primary-gradient-hover);
-    filter: brightness(1.08);
-    transform: translateY(-1px);
-    box-shadow: var(--memory-primary-shadow-hover);
-}
-
-.auto-review-toggle-btn:active {
-    filter: none;
-    transform: translateY(1px) scale(0.98);
-    box-shadow: 0 2px 6px rgba(64, 197, 241, 0.2);
-    opacity: 0.95;
-}
-
-.auto-review-toggle-icon {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    border: 2px solid white;
-    background: white;
-    position: absolute;
-    left: 12px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease;
-}
-
-.auto-review-toggle-icon::after {
-    content: '';
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--memory-accent-brand);
-    opacity: 0;
-    transform: scale(0);
-    transition: opacity var(--memory-motion-fast) ease, transform var(--memory-motion-fast) ease;
-}
-
-#review-toggle-checkbox:checked+.auto-review-toggle-btn .auto-review-toggle-icon::after,
-#strong-memory-toggle-checkbox:checked+.auto-review-toggle-btn .auto-review-toggle-icon::after {
-    opacity: 1;
-    transform: scale(1);
-}
-
-.auto-review-toggle-text {
     position: relative;
-    z-index: 20;
-    flex: 1;
-    font-size: var(--memory-font-title);
-    font-family: 'Comic Neue', 'Source Han Sans CN', 'Noto Sans SC', sans-serif;
-    color: #fff;
-    font-weight: var(--memory-font-weight-strong);
-    white-space: nowrap;
-    text-align: center;
-    margin-left: 20px;
+    display: flex;
+    cursor: pointer;
 }
 
-#review-toggle-checkbox,
-#strong-memory-toggle-checkbox {
+.auto-review-toggle-btn::before {
+    content: '';
     position: absolute;
-    opacity: 0;
-    pointer-events: none;
+    inset: -9px -8px;
 }
 
-.auto-review-toggle-note {
-    color: var(--memory-accent-foreground) !important;
-    font-size: var(--memory-font-body);
-    margin-top: 10px;
-    padding-left: 4px;
-    line-height: 1.5;
-    font-weight: 500;
+/* 「已开启」「加载中」这几个字只留给脚本记状态，界面上看开关本身 */
+.auto-review-toggle-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
 }
 
 /* 新手引导重置区域 */
@@ -482,36 +392,11 @@ svg.memory-role-source-icon {
     width: 100%;
 }
 
+/* 两个下拉框的触发按钮是样式库的 .nk-select，这里撑满一行、和下面的按钮一样高 */
 .tutorial-cascader-trigger {
-    width: 100%;
-    padding: 10px 15px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    color: var(--memory-accent-foreground);
-    font-size: var(--memory-font-body);
-    font-weight: 500;
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, box-shadow var(--memory-motion-fast) ease;
-    display: flex;
-    align-items: center;
+    --nk-select-width: 100%;
     justify-content: space-between;
-    gap: 10px;
-    text-align: left;
-}
-
-.tutorial-cascader-trigger:hover {
-    border-color: var(--memory-focus);
-    background-color: var(--memory-surface-hover);
-}
-
-.tutorial-cascader-trigger:focus-visible,
-.tutorial-cascader-trigger.is-open {
-    border-color: var(--memory-focus);
-    background-color: var(--memory-surface-hover);
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    box-shadow: none;
+    height: 40px;
 }
 
 .tutorial-reset-value {
@@ -519,20 +404,6 @@ svg.memory-role-source-icon {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.tutorial-cascader-arrow {
-    width: 0;
-    height: 0;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-top: 6px solid var(--memory-accent-brand);
-    flex: 0 0 auto;
-    transition: transform 0.16s ease;
-}
-
-.tutorial-cascader-trigger.is-open .tutorial-cascader-arrow {
-    transform: rotate(180deg);
 }
 
 .tutorial-cascader-popup {
@@ -543,10 +414,10 @@ svg.memory-role-source-icon {
     min-width: 100%;
     display: flex;
     overflow: hidden;
-    border: 1px solid var(--memory-border);
-    border-radius: 10px;
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-float);
+    border: 1px solid var(--nk-line-strong);
+    border-radius: var(--nk-r-ctl);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-2);
 }
 
 .tutorial-cascader-popup[hidden] {
@@ -567,72 +438,28 @@ svg.memory-role-source-icon {
 
 .tutorial-cascader-option {
     width: 100%;
-    min-height: 32px;
+    min-height: 34px;
     padding: 0 10px;
     border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--memory-accent-foreground);
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
+    border-radius: var(--nk-r-row);
+    background: none;
+    color: var(--nk-ink-2);
+    font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
     text-align: left;
     cursor: pointer;
-    transition: background-color 0.14s ease, color 0.14s ease;
+    transition: background-color var(--nk-t-fast) ease, color var(--nk-t-fast) ease;
 }
 
 .tutorial-cascader-option:hover,
 .tutorial-cascader-option:focus-visible,
 .tutorial-cascader-option.is-selected {
-    background: var(--memory-accent-soft);
-    color: var(--memory-accent-foreground);
+    background: var(--nk-primary-soft);
+    color: var(--nk-ink);
     outline: none;
 }
 
-/* 重置按钮 - 胶囊形状，与猫娘按钮一致 */
-.tutorial-reset-wrapper .tutorial-reset-btn {
-    width: 100%;
-    padding: 10px 15px;
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    color: var(--memory-accent-foreground);
-    font-size: var(--memory-font-body);
-    font-weight: 500;
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, box-shadow var(--memory-motion-fast) ease, transform var(--memory-motion-fast) ease;
-    text-align: center;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-}
-
-.tutorial-reset-wrapper .tutorial-reset-btn:hover {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-surface-hover);
-    color: var(--memory-accent-foreground);
-    transform: translateY(-1px);
-}
-
-.tutorial-reset-wrapper .tutorial-reset-btn:active {
-    transform: translateY(0);
-}
-
-/* 禁用状态的重置按钮 */
-.tutorial-reset-wrapper .tutorial-reset-btn:disabled {
-    background: #f5f5f5;
-    border-color: #e0e0e0;
-    color: #b0b0b0;
-    cursor: not-allowed;
-    opacity: 0.6;
-    transform: none;
-    pointer-events: auto;
-}
-
-.tutorial-reset-wrapper .tutorial-reset-btn:disabled:hover {
-    background: #f5f5f5;
-    border-color: #e0e0e0;
-    transform: none;
-    box-shadow: none;
+.tutorial-cascader-option.is-selected {
+    color: var(--nk-primary-ink);
 }
 
 @media (max-width: 760px) {
@@ -663,118 +490,38 @@ svg.memory-role-source-icon {
 }
 
 .storage-location-mini-label {
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
 }
 
-.storage-location-mini-value {
-    width: 100%;
+/* 一条路径：凹下去的一格，可以选中复制（设置面板和「更改存储位置」弹窗里是同一个样子）。
+   用界面的字，不用等宽字：文件夹名字常有中文，等宽字那一组里没有中文，会退回系统的点阵宋体 */
+.storage-location-mini-value,
+.storage-location-modal-value {
     box-sizing: border-box;
-    padding: 10px 14px;
-    background: var(--memory-surface-subtle);
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    color: var(--memory-text);
-    font-size: var(--memory-font-control);
-    line-height: 1.45;
+    width: 100%;
+    padding: var(--nk-s-2) var(--nk-s-3);
+    border-radius: var(--nk-r-row);
+    background: var(--nk-surface-sunken);
+    color: var(--nk-ink);
+    font: var(--nk-fw-text) var(--nk-fs-sm)/1.45 var(--nk-font);
+    letter-spacing: 0;
     overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 .storage-location-mini-status {
     min-height: 16px;
-    color: var(--memory-accent-foreground);
-    font-size: var(--memory-font-control);
-    line-height: 1.4;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
     overflow-wrap: anywhere;
 }
 
 .storage-location-mini-status:empty {
     display: none;
-}
-
-.storage-location-manage-btn,
-.storage-location-open-btn,
-.storage-location-restart-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    min-height: 44px;
-    padding: 10px 15px;
-    border-radius: var(--memory-action-radius);
-    box-sizing: border-box;
-    cursor: pointer;
-    transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease, box-shadow var(--memory-motion-fast) ease, transform var(--memory-motion-fast) ease;
-    text-align: center;
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 1.25;
-}
-
-.storage-location-manage-btn {
-    background-color: var(--memory-accent);
-    background-image: var(--memory-primary-gradient);
-    border: 1px solid transparent;
-    color: var(--memory-on-brand);
-    box-shadow: var(--memory-primary-shadow);
-}
-
-.storage-location-restart-btn {
-    background-color: var(--memory-accent);
-    background-image: var(--memory-primary-gradient);
-    border: 1px solid transparent;
-    color: var(--memory-on-brand);
-    box-shadow: var(--memory-primary-shadow);
-}
-
-.storage-location-open-btn {
-    background: var(--memory-surface);
-    border: 1px solid var(--memory-border);
-    color: var(--memory-accent-foreground);
-}
-
-.storage-location-manage-btn:not(:disabled):hover {
-    background-color: var(--memory-accent-hover);
-    background-image: var(--memory-primary-gradient-hover);
-    filter: brightness(1.08);
-    transform: translateY(-1px);
-    box-shadow: var(--memory-primary-shadow-hover);
-}
-
-.storage-location-open-btn:not(:disabled):hover {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-surface-hover);
-    transform: translateY(-1px);
-    box-shadow: 0 4px 12px rgba(64, 197, 241, 0.25);
-}
-
-.storage-location-restart-btn:not(:disabled):hover {
-    background-color: var(--memory-accent-hover);
-    background-image: var(--memory-primary-gradient-hover);
-    filter: brightness(1.08);
-    transform: translateY(-1px);
-    box-shadow: var(--memory-primary-shadow-hover);
-}
-
-.storage-location-manage-btn:not(:disabled):active,
-.storage-location-open-btn:not(:disabled):active,
-.storage-location-restart-btn:not(:disabled):active {
-    filter: none;
-    transform: translateY(0);
-}
-
-.storage-location-manage-btn:disabled,
-.storage-location-open-btn:disabled,
-.storage-location-restart-btn:disabled,
-.auto-review-toggle-btn.is-disabled {
-    background: #f5f5f5;
-    border-color: #e0e0e0;
-    color: #b0b0b0;
-    cursor: not-allowed;
-    opacity: 0.72;
-    transform: none;
-    box-shadow: none;
 }
 
 .memory-limited-state {
@@ -788,290 +535,88 @@ svg.memory-role-source-icon {
     overflow-wrap: anywhere;
 }
 
-.storage-location-modal-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 2000;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    background: linear-gradient(145deg, rgba(232, 243, 255, 0.72), rgba(238, 246, 251, 0.84));
-    isolation: isolate;
-    overflow-x: hidden;
-    overflow-y: auto;
-}
-
 body.storage-location-memory-modal-open {
     overflow: hidden;
 }
 
-.storage-location-modal-backdrop::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    opacity: 0.34;
-    pointer-events: none;
-    background-image:
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png");
-    background-repeat: no-repeat;
-    background-size:
-        128px 96px,
-        82px 62px,
-        104px 78px,
-        64px 48px,
-        92px 69px,
-        56px 42px,
-        74px 55px,
-        68px 51px,
-        112px 84px,
-        50px 38px,
-        118px 88px;
-    background-position:
-        8% 14%,
-        24% 78%,
-        83% 13%,
-        93% 72%,
-        62% 86%,
-        39% 12%,
-        14% 48%,
-        51% 54%,
-        91% 42%,
-        35% 92%,
-        74% 42%;
-    filter: saturate(1.2) contrast(1.05);
-}
-
-.storage-location-modal-backdrop[hidden] {
-    display: none;
-}
-
-.storage-location-modal-card {
-    position: relative;
-    z-index: 1;
-    isolation: isolate;
-    width: min(560px, 100%);
-    max-height: calc(100vh - 48px);
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    box-sizing: border-box;
-    padding: 24px;
-    background:
-        radial-gradient(circle at 12% 8%, rgba(114, 195, 255, 0.22), transparent 168px),
-        radial-gradient(circle at 96% 18%, rgba(255, 221, 145, 0.2), transparent 148px),
-        linear-gradient(180deg, rgba(253, 254, 255, 0.98), rgba(236, 247, 254, 0.98));
-    border: 1px solid rgba(97, 147, 190, 0.22);
-    border-radius: 24px;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.72),
-        0 30px 84px rgba(28, 72, 113, 0.22);
-}
-
-.storage-location-modal-card::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    opacity: 0.36;
-    pointer-events: none;
-    background-image:
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png");
-    background-repeat: no-repeat;
-    background-size:
-        86px 65px,
-        58px 44px,
-        70px 52px,
-        48px 36px,
-        62px 47px,
-        52px 39px,
-        78px 58px,
-        42px 32px;
-    background-position:
-        92% 18%,
-        16% 96%,
-        76% 86%,
-        36% 12%,
-        96% 58%,
-        10% 38%,
-        52% 98%,
-        68% 28%;
-    mix-blend-mode: multiply;
-    filter: saturate(1.18) contrast(1.04);
-}
-
-.storage-location-modal-card::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    opacity: 0.24;
-    pointer-events: none;
-    background-image:
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png"),
-        url("/static/icons/paw_ui.png");
-    background-repeat: no-repeat;
-    background-size:
-        112px 84px,
-        88px 66px,
-        66px 50px,
-        54px 40px;
-    background-position:
-        6% 8%,
-        88% 92%,
-        44% 78%,
-        82% 42%;
-    mix-blend-mode: multiply;
-    filter: saturate(1.18) contrast(1.04);
-}
-
-.storage-location-modal-head {
-    position: relative;
-    z-index: 1;
+/* 「更改存储位置」弹窗：遮罩、壳、标题、正文、按钮那一栏、输入框都是样式库共用弹窗的类（.nk-scrim、.modal-*），
+   这里只写它多出来的几样：放得下一条路径的宽度、右上角的关闭、路径那两栏、结果那一句。
+   选择器带 body.memory-browser-page，才压得过样式库里 body.nk-standalone-page .modal-* 那几条 */
+body.memory-browser-page .storage-location-modal-card {
     display: flex;
+    flex-direction: column;
+    width: min(560px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+}
+
+body.memory-browser-page .storage-location-modal-head {
+    display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 20px;
-    padding-right: 4px;
+    gap: var(--nk-s-3);
+    padding-inline-end: var(--nk-s-4);
 }
 
-.storage-location-modal-head h3 {
-    margin: 0;
-    color: #113b63;
-    font-size: var(--memory-font-dialog);
-    font-weight: var(--memory-font-weight-strong);
-    letter-spacing: -0.02em;
-}
-
-.storage-location-modal-close {
-    width: 34px;
-    height: 34px;
-    border: 1px solid rgba(91, 137, 180, 0.2);
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.82);
-    color: rgba(20, 56, 93, 0.72);
-    cursor: pointer;
-    font-size: var(--memory-font-dialog);
-    line-height: 1;
-    box-shadow: 0 10px 26px rgba(43, 91, 135, 0.1);
-    transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
-}
-
-.storage-location-modal-close:hover {
-    transform: translateY(-1px);
-    border-color: rgba(59, 140, 221, 0.32);
-    background: rgba(255, 255, 255, 0.96);
-    color: #104c81;
-}
-
-.storage-location-restart-btn[hidden] {
-    display: none;
-}
-
-.storage-location-modal-body,
 .storage-location-modal-field {
     display: flex;
     flex-direction: column;
+    gap: var(--nk-s-2);
 }
 
-.storage-location-modal-body {
-    position: relative;
-    z-index: 1;
-    gap: 16px;
-}
-
-.storage-location-modal-field {
-    gap: 8px;
+/* 窗口矮的时候只有中间这一块滚，标题和按钮不动 */
+body.memory-browser-page .storage-location-modal-body {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    gap: var(--nk-s-5);
+    min-height: 0;
+    max-height: none;
+    white-space: normal;
 }
 
 .storage-location-modal-label {
-    color: rgba(20, 56, 93, 0.78);
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
 }
 
-.storage-location-modal-value,
-.storage-location-target-input,
-.storage-location-preflight-result {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 13px 15px;
-    border: 1px solid rgba(96, 159, 216, 0.2);
-    border-radius: 16px;
-    background: rgba(255, 255, 255, 0.86);
-    color: #14385d;
-    font-size: var(--memory-font-body);
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
-}
-
-.storage-location-target-input:focus {
-    outline: none;
-    border-color: rgba(54, 138, 221, 0.56);
-    box-shadow: 0 0 0 4px rgba(88, 164, 238, 0.14);
-}
-
-.storage-location-modal-actions {
+/* 输入框和「选择位置」同一行；别的语言里按钮上的字长，放不下就换到下一行靠右 */
+.storage-location-modal-pick {
     display: flex;
     flex-wrap: wrap;
-    gap: 12px;
     align-items: center;
     justify-content: flex-end;
+    gap: var(--nk-s-3);
 }
 
-.storage-location-modal-actions .storage-location-open-btn,
-.storage-location-modal-actions .storage-location-restart-btn {
+body.memory-browser-page .storage-location-target-input {
+    flex: 1 1 240px;
     width: auto;
-    min-width: 138px;
-    min-height: 46px;
-    border-radius: 999px;
-    font-weight: var(--memory-font-weight-strong);
+    min-width: 0;
+    height: 40px;
+    margin: 0;
+    padding: 0 var(--nk-s-3);
+    font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+    letter-spacing: 0;
 }
 
-.storage-location-modal-actions .storage-location-open-btn {
-    border: 1px solid rgba(96, 159, 216, 0.24);
-    background: rgba(244, 250, 255, 0.92);
-    color: var(--memory-accent-brand);
+.storage-location-target-input::placeholder {
+    color: var(--nk-ink-3);
+    opacity: 1;
 }
 
-.storage-location-modal-actions .storage-location-open-btn:not(:disabled):hover {
-    border-color: rgba(59, 140, 221, 0.42);
-    background: rgba(255, 255, 255, 0.96);
-    box-shadow: 0 10px 24px rgba(49, 114, 175, 0.12);
+.storage-location-target-input:disabled {
+    opacity: .5;
 }
 
-.storage-location-modal-actions .storage-location-restart-btn {
-    border: 1px solid rgba(255, 255, 255, 0.62);
-    background: linear-gradient(135deg, rgba(76, 169, 255, 0.94), rgba(47, 150, 242, 0.92));
-    color: #f8fbff;
-    box-shadow: 0 14px 28px rgba(47, 143, 233, 0.22);
-}
-
-.storage-location-modal-actions .storage-location-restart-btn:not(:disabled):hover {
-    background: linear-gradient(135deg, rgba(92, 181, 255, 0.98), rgba(47, 150, 242, 0.96));
-    box-shadow: 0 16px 32px rgba(47, 143, 233, 0.28);
+/* 预检的结果：一句话，不铺色块；出错时是警示色的字 */
+.storage-location-preflight-result {
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+    white-space: pre-line;
+    overflow-wrap: anywhere;
 }
 
 .storage-location-preflight-result:empty {
@@ -1079,125 +624,12 @@ body.storage-location-memory-modal-open {
 }
 
 .storage-location-preflight-result.is-error {
-    border-color: rgba(215, 90, 90, 0.24);
-    background: rgba(255, 238, 238, 0.95);
-    color: #b54040;
+    color: var(--nk-danger);
 }
 
-.storage-location-preflight-result.is-success {
-    border-color: rgba(79, 156, 230, 0.22);
-    background: linear-gradient(180deg, rgba(239, 247, 255, 0.98), rgba(228, 242, 255, 0.98));
-    color: #145287;
-}
-
-@media (max-width: 640px) {
-    .storage-location-modal-backdrop {
-        padding: 12px;
-    }
-
-    .storage-location-modal-card {
-        padding: 20px;
-        max-height: calc(100vh - 24px);
-    }
-
-    .storage-location-modal-actions,
-    .storage-location-modal-actions .storage-location-open-btn,
-    .storage-location-modal-actions .storage-location-restart-btn {
-        width: 100%;
-    }}
-
-[data-theme="dark"] .storage-location-modal-backdrop {
-    background: linear-gradient(145deg, rgba(8, 12, 20, 0.78), rgba(12, 18, 28, 0.86));
-}
-
-[data-theme="dark"] .storage-location-modal-backdrop::before,
-[data-theme="dark"] .storage-location-modal-card::before,
-[data-theme="dark"] .storage-location-modal-card::after {
-    opacity: 0.18;
-    mix-blend-mode: screen;
-}
-
-[data-theme="dark"] .storage-location-modal-card {
-    border-color: rgba(120, 170, 220, 0.18);
-    background: linear-gradient(180deg, rgba(28, 36, 50, 0.98), rgba(22, 30, 44, 0.98));
-    color: #e6eef7;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.05),
-        0 30px 84px rgba(0, 0, 0, 0.6);
-}
-
-[data-theme="dark"] .storage-location-modal-head h3 {
-    color: #f5f9ff;
-}
-
-[data-theme="dark"] .storage-location-modal-close {
-    background: rgba(40, 52, 72, 0.86);
-    border-color: rgba(140, 180, 220, 0.32);
-    color: #e6eef7;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
-}
-
-[data-theme="dark"] .storage-location-modal-close:hover {
-    background: rgba(56, 72, 100, 0.96);
-    border-color: rgba(127, 196, 255, 0.6);
-    color: #ffffff;
-}
-
-[data-theme="dark"] .storage-location-modal-label {
-    color: #b3c2d8;
-}
-
-[data-theme="dark"] .storage-location-modal-value,
-[data-theme="dark"] .storage-location-target-input,
-[data-theme="dark"] .storage-location-preflight-result {
-    border-color: rgba(120, 170, 220, 0.32);
-    background: rgba(36, 48, 68, 0.92);
-    color: #e6eef7;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-
-[data-theme="dark"] .storage-location-target-input::placeholder {
-    color: #97a6bc;
-}
-
-[data-theme="dark"] .storage-location-target-input:focus {
-    border-color: rgba(127, 196, 255, 0.78);
-    box-shadow: 0 0 0 4px rgba(95, 177, 255, 0.2);
-}
-
-[data-theme="dark"] .storage-location-modal-actions .storage-location-open-btn {
-    border-color: rgba(120, 170, 220, 0.32);
-    background: rgba(40, 52, 72, 0.8);
-    color: var(--memory-accent-brand);
-}
-
-[data-theme="dark"] .storage-location-modal-actions .storage-location-open-btn:not(:disabled):hover {
-    border-color: rgba(127, 196, 255, 0.6);
-    background: rgba(58, 76, 106, 0.92);
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
-}
-
-[data-theme="dark"] .storage-location-modal-actions .storage-location-restart-btn {
-    border-color: rgba(95, 177, 255, 0.55);
-    background: linear-gradient(135deg, rgba(76, 160, 246, 0.74), rgba(45, 128, 223, 0.72));
-    color: #ffffff;
-}
-
-[data-theme="dark"] .storage-location-modal-actions .storage-location-restart-btn:not(:disabled):hover {
-    border-color: rgba(127, 196, 255, 0.78);
-    background: linear-gradient(135deg, rgba(95, 177, 255, 0.82), rgba(58, 140, 234, 0.78));
-}
-
-[data-theme="dark"] .storage-location-preflight-result.is-error {
-    border-color: rgba(255, 110, 110, 0.5);
-    background: rgba(72, 24, 28, 0.6);
-    color: #ffb1b1;
-}
-
-[data-theme="dark"] .storage-location-preflight-result.is-success {
-    border-color: rgba(108, 174, 240, 0.36);
-    background: linear-gradient(180deg, rgba(36, 60, 92, 0.7), rgba(28, 50, 78, 0.7));
-    color: #cfe1f8;
+/* 已经请求重启以后没有可点的了，按钮那一栏整条收起 */
+body.memory-browser-page .storage-location-modal-actions:not(:has(> button:not([hidden]))) {
+    display: none;
 }
 
 /* 聊天记录样式 */
@@ -1419,13 +851,12 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     font-weight: 500;
 }
 
+/* 和样式库的危险按钮一样：悬停时浅底深一档，不位移 */
 .delete-btn:hover,
 .delete-btn:focus-visible {
-    background: var(--memory-danger-hover);
-    color: var(--memory-on-accent);
-    border-color: var(--memory-danger-hover);
-    transform: translateY(-1px);
-    box-shadow: 0 2px 6px rgba(255, 82, 82, 0.3);
+    background: var(--nk-danger-hover-bg);
+    color: var(--nk-danger-hover-ink, var(--nk-danger));
+    filter: var(--nk-danger-hover-filter, var(--nk-hover));
 }
 
 .delete-btn:focus-visible {
@@ -1434,7 +865,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 }
 
 .delete-btn:active {
-    transform: translateY(0) scale(0.98);
+    background: var(--nk-danger-active-bg);
+    transform: scale(var(--nk-press-sm));
 }
 
 .delete-btn img {
@@ -1471,79 +903,10 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     align-items: center;
 }
 
+/* 「清空」「保存」是样式库的按钮，这里只定最窄多宽 */
 .save-btn,
 .clear-btn {
-    box-sizing: border-box;
     min-width: 88px;
-    height: 40px;
-    min-height: 40px;
-    padding: 0 19px;
-    border: none;
-    border-radius: var(--memory-radius-control);
-    font: inherit;
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-    letter-spacing: 0;
-    line-height: 1;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    white-space: nowrap;
-    transition:
-        background-color var(--memory-motion-instant) var(--memory-ease-standard),
-        border-color var(--memory-motion-instant) var(--memory-ease-standard),
-        box-shadow var(--memory-motion-instant) var(--memory-ease-standard),
-        color var(--memory-motion-instant) var(--memory-ease-standard);
-}
-
-.save-btn {
-    background: var(--memory-accent-brand);
-    color: var(--memory-on-accent);
-    box-shadow: none;
-}
-
-.save-btn:hover:not(:disabled) {
-    background: var(--memory-accent-brand);
-    box-shadow: var(--memory-primary-shadow);
-}
-
-.save-btn:active:not(:disabled) {
-    background: var(--memory-accent-brand);
-    box-shadow: inset 0 1px 3px rgba(14, 116, 144, 0.18);
-}
-
-.clear-btn {
-    border: 1px solid var(--memory-clear-border);
-    background: var(--memory-clear-surface);
-    color: var(--memory-danger);
-    box-shadow: var(--memory-clear-shadow);
-}
-
-.clear-btn:hover:not(:disabled) {
-    border-color: var(--memory-clear-border-hover);
-    background: var(--memory-clear-surface-hover);
-    color: var(--memory-danger-hover);
-    box-shadow: 0 1px 2px rgba(255, 82, 82, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.32);
-}
-
-.clear-btn:active:not(:disabled) {
-    background: var(--memory-clear-surface-pressed);
-    box-shadow: inset 0 1px 3px rgba(168, 42, 42, 0.16);
-}
-
-.save-btn:focus-visible,
-.clear-btn:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    box-shadow: none;
-}
-
-.save-btn:disabled,
-.clear-btn:disabled {
-    cursor: not-allowed;
-    opacity: 0.56;
 }
 
 #save-status {
@@ -1678,9 +1041,9 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .external-memory-selection,
 .external-memory-import-status {
     margin: 0;
-    color: #6f9fb7;
-    font-size: var(--memory-font-control);
-    line-height: 1.45;
+    color: var(--nk-ink-2);
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
     overflow-wrap: anywhere;
 }
 
@@ -1694,23 +1057,10 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     width: 100%;
 }
 
-.external-memory-import-card .external-memory-format-trigger {
-    box-sizing: border-box;
-    height: 44px;
-    min-height: 44px;
-    justify-content: space-between;
-    line-height: 20px;
-}
-
 .external-memory-format-options {
     width: 100%;
     box-sizing: border-box;
     border-right: 0;
-}
-
-.external-memory-import-card button {
-    width: 100%;
-    justify-content: center;
 }
 
 .external-memory-import-status {
@@ -1726,7 +1076,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .external-memory-import-status.is-warning { color: var(--memory-warning); }
 .external-memory-import-status.is-error { color: var(--memory-danger); }
 
-.memory-aux-panel-close,
 .memory-setting-help {
     border: 1px solid var(--memory-border);
     background: var(--memory-surface);
@@ -1736,7 +1085,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     transition: background-color var(--memory-motion-fast) ease, border-color var(--memory-motion-fast) ease;
 }
 
-.memory-aux-panel-close:hover,
 .memory-setting-help:hover {
     border-color: var(--memory-accent-border);
     background: var(--memory-surface-hover);
@@ -1824,18 +1172,15 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     to { transform: rotate(360deg); }
 }
 
-.memory-aux-panel-close:focus-visible,
 .memory-setting-help:focus-visible {
     outline: 2px solid var(--memory-focus);
     outline-offset: 2px;
     box-shadow: none;
 }
 
+/* 五个浮动面板共用的遮罩：样子是样式库的 .nk-scrim，这里只定它在哪一层 */
 .memory-aux-panel-backdrop {
-    position: fixed;
-    inset: 0;
     z-index: 280;
-    background: rgba(15, 30, 60, 0.28);
 }
 
 .memory-aux-panel-backdrop[hidden],
@@ -1853,11 +1198,11 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     grid-template-rows: auto minmax(0, 1fr);
     width: min(420px, calc(100vw - 24px));
     min-height: 0;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-panel);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    box-shadow: var(--memory-shadow-float);
+    border: var(--nk-stroke) solid var(--nk-line-strong);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-solid);
+    color: var(--nk-ink);
+    box-shadow: var(--nk-shadow-2);
     animation: memory-aux-panel-in var(--memory-motion-panel) var(--memory-ease-out);
 }
 
@@ -2319,7 +1664,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
+    gap: var(--nk-s-3);
 }
 
 #memory-guide-panel .tutorial-cascader {
@@ -2339,13 +1684,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     flex: 1 1 0;
 }
 
-#memory-guide-panel .tutorial-reset-btn {
-    width: 100%;
-    min-width: 0;
-    min-height: 44px;
-    padding: 8px 12px;
-}
-
 .memory-aux-panel-header {
     display: flex;
     align-items: center;
@@ -2355,11 +1693,21 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     border-bottom: 1px solid var(--memory-divider);
 }
 
+/* 面板的标题和共用弹窗的标题是同一种字 */
 .memory-aux-panel-header h3 {
     margin: 0;
-    color: var(--memory-text);
-    font-size: var(--memory-font-title);
-    line-height: 24px;
+    color: var(--nk-ink);
+    font: var(--nk-type-card);
+    letter-spacing: var(--nk-type-card-track);
+}
+
+/* 面板里撑满一行的按钮：八种语言的字长短不定，放不下就在按钮里折行、按钮跟着长高 */
+.memory-aux-panel .nk-btn--block {
+    height: auto;
+    min-height: 40px;
+    padding-block: 6px;
+    line-height: 1.25;
+    white-space: normal;
 }
 
 .memory-aux-panel-title-group {
@@ -2370,7 +1718,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     gap: 8px;
 }
 
-.memory-aux-panel-close,
 .memory-setting-help {
     display: inline-flex;
     align-items: center;
@@ -2379,41 +1726,15 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     border-radius: var(--memory-radius-control);
 }
 
+/* 面板、边窗、溯源抽屉右上角的关闭：样式库的窗口按钮（.nk-winbtn） */
 .memory-aux-panel-close {
-    width: 32px;
-    height: 32px;
-    position: relative;
-    border-color: transparent;
-    background: transparent;
-    color: var(--memory-text-tertiary);
+    flex: none;
 }
 
-.memory-aux-panel-close img {
-    display: block;
-    width: 16px;
-    height: 16px;
-    opacity: 0;
-    filter: none;
-}
-
-.memory-aux-panel-close::before {
-    content: "";
-    position: absolute;
-    width: 16px;
-    height: 16px;
-    background-color: currentColor;
-    -webkit-mask: url('/static/icons/close_button.png') center / contain no-repeat;
-    mask: url('/static/icons/close_button.png') center / contain no-repeat;
-}
-
-.memory-aux-panel-close:hover,
-.memory-aux-panel-close:focus-visible {
-    color: var(--memory-accent-foreground);
-}
-
-[data-theme="dark"] .memory-aux-panel-close img {
-    opacity: 0;
-    filter: none;
+.memory-aux-panel-close > .nk-icon,
+#storage-location-modal-close > .nk-icon {
+    width: 18px;
+    height: 18px;
 }
 
 .memory-aux-panel-body {
@@ -3021,10 +2342,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 }
 
 #memory-settings-panel .memory-settings-toggle-group {
-    border: 1px solid var(--memory-divider);
-    border-radius: 12px;
-    background: var(--memory-surface);
-    box-shadow: 0 1px 2px rgba(31, 86, 113, 0.04);
+    border: 1px solid var(--nk-line);
+    border-radius: var(--nk-r-ctl);
 }
 
 #memory-settings-panel .review-toggle + .review-toggle {
@@ -3046,7 +2365,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 #memory-settings-panel .review-toggle-control {
     box-sizing: border-box;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 36px;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     column-gap: 16px;
     min-height: 52px;
@@ -3120,95 +2439,11 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     height: 16px;
 }
 
-#memory-settings-panel .auto-review-toggle-btn {
-    position: relative;
-    display: block;
-    width: 36px;
-    min-width: 36px;
-    height: 20px;
-    min-height: 20px;
-    padding: 0;
-    border: 1px solid var(--memory-border);
-    border-radius: 999px;
-    background: var(--memory-surface-hover);
-    background-image: none;
-    box-shadow: none;
-    overflow: visible;
-}
-
-#memory-settings-panel .auto-review-toggle-btn::before {
-    content: '';
-    position: absolute;
-    z-index: 1;
-    inset: -12px -8px;
-    border-radius: 999px;
-}
-
-#memory-settings-panel .auto-review-toggle-btn:hover {
-    background-image: none;
-    filter: brightness(0.97);
-    transform: none;
-    box-shadow: none;
-}
-
-#memory-settings-panel .auto-review-toggle-btn:active {
-    transform: scale(0.97);
-    box-shadow: none;
-}
-
-#memory-settings-panel .auto-review-toggle-icon {
-    position: absolute;
-    top: 1px;
-    left: 1px;
-    width: 16px;
-    height: 16px;
-    border: 0;
-    background: #fff;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
-    transform: translateX(0);
-    transition: transform var(--memory-motion-fast) var(--memory-ease-standard), box-shadow var(--memory-motion-fast) ease;
-}
-
-#memory-settings-panel .auto-review-toggle-icon::after {
-    display: none;
-}
-
-#memory-settings-panel #review-toggle-checkbox:checked + .review-toggle-control .auto-review-toggle-btn,
-#memory-settings-panel #strong-memory-toggle-checkbox:checked + .review-toggle-control .auto-review-toggle-btn {
-    border-color: var(--memory-accent-brand);
-    background: var(--memory-accent-brand);
-}
-
-#memory-settings-panel #review-toggle-checkbox:checked + .review-toggle-control .auto-review-toggle-icon,
-#memory-settings-panel #strong-memory-toggle-checkbox:checked + .review-toggle-control .auto-review-toggle-icon {
-    background: #fff;
-    transform: translateX(16px);
-}
-
-#memory-settings-panel #review-toggle-checkbox:focus-visible + .review-toggle-control .auto-review-toggle-btn,
-#memory-settings-panel #strong-memory-toggle-checkbox:focus-visible + .review-toggle-control .auto-review-toggle-btn {
-    outline: none;
-    box-shadow: var(--memory-focus-ring);
-}
-
-#memory-settings-panel .auto-review-toggle-text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
-}
-
 #memory-settings-panel .review-toggle-control.is-disabled {
     cursor: not-allowed;
 }
 
-#memory-settings-panel .review-toggle-control.is-disabled .review-toggle-heading,
-#memory-settings-panel .review-toggle-control.is-disabled .auto-review-toggle-btn {
+#memory-settings-panel .review-toggle-control.is-disabled .review-toggle-heading {
     opacity: 0.72;
 }
 
@@ -3226,9 +2461,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     width: 100%;
 }
 
-#memory-settings-panel .memory-toggle-repair .storage-location-open-btn {
+#memory-settings-panel .memory-toggle-repair > .nk-btn {
     flex: 1;
-    width: auto;
 }
 
 #memory-settings-panel .memory-setting-feedback[hidden],
@@ -3236,36 +2470,18 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     display: none;
 }
 
-#memory-settings-panel .review-toggle-control.is-disabled .auto-review-toggle-btn {
-    border-color: var(--memory-divider);
-    background: var(--memory-surface-subtle);
+/* 说明弹出来时盖住整行，不从下一行的开关中间切过去 */
+#memory-settings-panel .memory-setting-tooltip {
+    right: 12px;
+    width: auto;
 }
 
-#memory-settings-panel .storage-location-card-mini {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-}
-
-#memory-settings-panel .storage-location-mini-row,
-#memory-settings-panel .storage-location-mini-status {
-    grid-column: 1 / -1;
-}
-
-#memory-settings-panel .storage-location-manage-btn,
-#memory-settings-panel .storage-location-open-btn {
-    min-width: 0;
-    min-height: 40px;
-    padding: 8px 10px;
-    font-size: var(--memory-font-control);
-}
-
-#memory-settings-panel .storage-location-manage-btn span,
-#memory-settings-panel .storage-location-open-btn span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+/* 存储位置取不到的时候「更改存储位置」点不了，原因写在它的 title 上：样式库的禁用按钮不接鼠标，这一颗要接，悬停才看得到 */
+#storage-location-manage-btn:disabled {
+    cursor: not-allowed;
+    filter: none;
+    pointer-events: auto;
+    box-shadow: none;
 }
 
 .memory-setting-tooltip {
@@ -3325,24 +2541,6 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     line-height: 20px;
 }
 
-#memory-settings-panel .storage-location-manage-btn,
-#memory-settings-panel .storage-location-open-btn {
-    min-height: 42px;
-}
-
-#memory-settings-panel .storage-location-manage-btn {
-    background: var(--memory-accent-brand);
-    color: var(--memory-on-accent);
-    box-shadow: none;
-}
-
-#memory-settings-panel .storage-location-manage-btn:not(:disabled):hover {
-    background: var(--memory-accent-brand);
-    color: var(--memory-on-accent);
-    filter: none;
-    box-shadow: var(--memory-primary-shadow);
-}
-
 @keyframes memory-aux-panel-in {
     from {
         opacity: 0;
@@ -3366,134 +2564,21 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     display: none;
 }
 
-.memory-unsaved-switch-dialog {
+/* 没保存就要换角色、关窗口时的询问：壳、标题、正文、按钮那一栏是样式库共用弹窗的类（.modal-*），按钮是 .nk-btn。
+   它不在窗口正中，贴着要换过去的那一行（位置由主脚本量了给） */
+body.memory-browser-page .memory-unsaved-switch-dialog {
     position: fixed;
     z-index: 310;
-    box-sizing: border-box;
     width: min(420px, calc(100vw - 24px));
-    padding: 24px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-panel);
-    background: var(--memory-surface);
-    color: var(--memory-text);
-    box-shadow: var(--memory-shadow-float);
-    animation: memory-unsaved-switch-in var(--memory-motion-panel) var(--memory-ease-out);
 }
 
-.memory-unsaved-switch-dialog h3 {
+body.memory-browser-page .memory-unsaved-switch-dialog > .modal-body {
     margin: 0;
-    color: var(--memory-text);
-    font-size: var(--memory-font-title);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 26px;
-}
-
-.memory-unsaved-switch-dialog p {
-    margin: 14px 0 18px;
-    color: var(--memory-text-secondary);
-    font-size: var(--memory-font-body);
-    font-weight: 500;
-    line-height: 21px;
     overflow-wrap: anywhere;
 }
 
-.memory-unsaved-switch-dialog.is-error p {
-    color: var(--memory-danger);
-}
-
-.memory-unsaved-switch-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-    padding-top: 16px;
-    border-top: 1px solid var(--memory-divider);
-}
-
-.memory-unsaved-switch-actions button {
-    box-sizing: border-box;
-    min-width: 88px;
-    height: 40px;
-    min-height: 40px;
-    padding: 0 17px;
-    border: 1px solid var(--memory-border);
-    border-radius: var(--memory-radius-control);
-    background: var(--memory-surface);
-    color: var(--memory-accent-foreground);
-    font: inherit;
-    font-size: var(--memory-font-body);
-    font-weight: var(--memory-font-weight-strong);
-    line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-    box-shadow: none;
-    transition:
-        background-color var(--memory-motion-instant) var(--memory-ease-standard),
-        border-color var(--memory-motion-instant) var(--memory-ease-standard),
-        box-shadow var(--memory-motion-instant) var(--memory-ease-standard),
-        color var(--memory-motion-instant) var(--memory-ease-standard);
-}
-
-.memory-unsaved-switch-actions button:hover:not(:disabled) {
-    border-color: var(--memory-accent-border);
-    background: var(--memory-accent-soft);
-}
-
-.memory-unsaved-switch-actions button:active:not(:disabled) {
-    background: var(--memory-accent-soft-hover);
-    box-shadow: inset 0 1px 3px rgba(14, 116, 144, 0.14);
-}
-
-.memory-unsaved-switch-actions button:focus-visible {
-    outline: 2px solid var(--memory-focus);
-    outline-offset: 2px;
-    box-shadow: none;
-}
-
-.memory-unsaved-switch-actions button:disabled {
-    cursor: wait;
-    opacity: 0.62;
-}
-
-.memory-unsaved-switch-actions .memory-unsaved-switch-discard {
-    min-width: 104px;
-    border-color: var(--memory-clear-border);
-    background: var(--memory-clear-surface);
-    color: var(--memory-danger);
-    box-shadow: var(--memory-clear-shadow);
-}
-
-.memory-unsaved-switch-actions .memory-unsaved-switch-discard:hover:not(:disabled) {
-    border-color: var(--memory-clear-border-hover);
-    background: var(--memory-clear-surface-hover);
-    color: var(--memory-danger-hover);
-    box-shadow: 0 1px 2px rgba(255, 82, 82, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.32);
-}
-
-.memory-unsaved-switch-actions .memory-unsaved-switch-discard:active:not(:disabled) {
-    background: var(--memory-clear-surface-pressed);
-    box-shadow: inset 0 1px 3px rgba(168, 42, 42, 0.16);
-}
-
-.memory-unsaved-switch-actions .memory-unsaved-switch-save {
-    min-width: 116px;
-    border-color: transparent;
-    background: var(--memory-accent-brand);
-    color: var(--memory-on-accent);
-    box-shadow: none;
-}
-
-.memory-unsaved-switch-actions .memory-unsaved-switch-save:hover:not(:disabled) {
-    border-color: transparent;
-    background: var(--memory-accent-brand);
-    color: var(--memory-on-accent);
-    box-shadow: var(--memory-primary-shadow);
-}
-
-.memory-unsaved-switch-actions .memory-unsaved-switch-save:active:not(:disabled) {
-    background: var(--memory-accent-brand);
-    box-shadow: inset 0 1px 3px rgba(14, 116, 144, 0.18);
+body.memory-browser-page .memory-unsaved-switch-dialog.is-error > .modal-body {
+    color: var(--nk-danger);
 }
 
 body.is-memory-switch-confirming .editor::after {
@@ -3561,7 +2646,7 @@ body.is-memory-switch-confirming .editor::after {
 .editor-actions {
     min-height: 48px;
     margin-top: 12px;
-    padding-top: 10px;
+    padding-top: var(--nk-s-4);   /* 「保存」角上的星探出按钮，离上面那条线留够，不骑在线上 */
     border-top: 1px solid var(--memory-divider);
 }
 
@@ -3606,14 +2691,8 @@ body.is-memory-switch-confirming .editor::after {
     .editor-actions {
         min-height: 48px;
         margin-top: 8px;
-        padding-top: 8px;
     }
-
-    .save-btn,
-    .clear-btn {
-        padding: 0 16px;
-        font-size: var(--memory-font-body);
-    }}
+}
 
 @media (max-height: 620px) {
 
@@ -3654,17 +2733,6 @@ body.is-memory-switch-confirming .editor::after {
     }
 }
 
-@keyframes memory-unsaved-switch-in {
-    from {
-        opacity: 0;
-        transform: translateX(-8px) scale(0.99);
-    }
-    to {
-        opacity: 1;
-        transform: translateX(0) scale(1);
-    }
-}
-
 @keyframes memory-unsaved-editor-scrim-in {
     from { opacity: 0; }
     to { opacity: 1; }
@@ -3674,7 +2742,6 @@ body.is-memory-switch-confirming .editor::after {
 
     #memory-role-panel:not([hidden]),
     .memory-aux-panel,
-    .memory-unsaved-switch-dialog,
     #save-status,
     .memory-unsaved-status,
     body.is-memory-switch-confirming .editor::after {
@@ -3686,9 +2753,7 @@ body.is-memory-switch-confirming .editor::after {
     .cat-btn.is-switch-target,
     .chat-item.is-exit-ready,
     .chat-item.is-leaving,
-    .delete-btn,
-    .save-btn,
-    .clear-btn {
+    .delete-btn {
         transform: none;
         transition-duration: 0ms;
     }
@@ -3974,6 +3039,7 @@ body.memory-browser-page .memory-view-tab .memory-tab-badge {
     background: var(--nk-primary-soft);
     color: var(--nk-primary-ink);
     font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0;
 }
 
@@ -4193,11 +3259,6 @@ body.memory-browser-page .memory-panel-history-shell {
     box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
-/* 五个浮动面板共用的遮罩 */
-body.memory-browser-page .memory-aux-panel-backdrop {
-    background: var(--nk-scrim);
-}
-
 /* 边窗（记忆保险箱、角色初始设定）：从「记忆管理」里的行打开，浮在面板区的右侧，不挤动页面。
    它从那一条的下面起，不盖住「记忆管理」：边窗开着的时候还能再点开菜单，换另一样或把它收起来 */
 body.memory-browser-page .memory-side {
@@ -4216,10 +3277,10 @@ body.memory-browser-page .memory-side-panel {
     min-height: 0;
     max-height: 100%;
     overflow: hidden;
-    border: 1px solid var(--memory-divider);
-    border-radius: var(--memory-radius-panel);
-    background: var(--memory-surface);
-    box-shadow: var(--memory-shadow-float);
+    border: var(--nk-stroke) solid var(--nk-line-strong);   /* 和五个浮动面板同一种壳 */
+    border-radius: var(--nk-r-card);
+    background: var(--nk-surface-solid);
+    box-shadow: var(--nk-shadow-2);
     pointer-events: auto;
 }
 
@@ -4238,12 +3299,8 @@ body.memory-browser-page .memory-side-title {
     margin: 0;
     padding: 0;
     color: var(--nk-ink);
-    font: var(--nk-type-row);
-    letter-spacing: var(--nk-type-row-track);
-}
-
-body.memory-browser-page .memory-side-toggle {
-    margin: 0;
+    font: var(--nk-type-card);
+    letter-spacing: var(--nk-type-card-track);
 }
 
 body.memory-browser-page .memory-side-body {

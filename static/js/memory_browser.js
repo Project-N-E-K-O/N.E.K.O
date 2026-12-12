@@ -1407,8 +1407,10 @@
         const previous = openTutorialResetNotice;
         const focusOrigin = previous ? previous.focusOrigin : document.activeElement;
         if (previous) {
-            // 点遮罩就是「不按按钮地关掉」
+            // 点遮罩就是「不按按钮地关掉」。它自己还要淡出一会儿：先把它从页面上拿掉，两层遮罩不叠着
+            // （共用弹窗收尾时会先看它还在不在页面里，前一张的 Promise 照样给结果）
             previous.overlay.click();
+            previous.overlay.remove();
             // 共用弹窗关掉时把焦点还给它打开那一刻焦点所在的地方：先放回最早那颗按钮，不然会还给前一张里已经没了的「确定」
             if (focusOrigin && focusOrigin.isConnected) focusOrigin.focus({ preventScroll: true });
         }
@@ -5335,7 +5337,9 @@
     }
 
     function finishMemoryUnsavedSwitch(selection, closeRequested, suppressUnsavedPrompt) {
-        closeMemoryUnsavedSwitchDialog(false);
+        // 换角色：焦点先还给列表里要换过去的那一行，和没弹过这一问、直接选它时一样；
+        // 下面收起列表时，键盘走过来的焦点会由 setMemoryRolePanelOpen 交回名字那颗按钮
+        closeMemoryUnsavedSwitchDialog(!closeRequested);
         if (closeRequested) {
             performCloseMemoryBrowser(suppressUnsavedPrompt);
             return;
@@ -6152,7 +6156,7 @@
         checkbox.checked = !limited && (setting.phase === 'saving'
             ? setting.pendingEnabled : setting.enabled === true);
         checkbox.setAttribute('aria-busy', String(busy));
-        const control = checkbox.nextElementSibling;
+        const control = checkbox.closest('.review-toggle-control');
         if (control) control.classList.toggle('is-disabled', disabled);
 
         let statusKey = '';

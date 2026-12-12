@@ -355,6 +355,7 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("static/css/memory_browser.css", ".memory-visit-facts", "text"),
         ("static/css/memory_browser.css", ".memory-visit-details-summary dd", "text"),
         ("static/css/memory_browser.css", ".memory-visit-line-text", "text"),
+        ("static/css/memory_browser.css", ".storage-location-mini-value", "text"),
         ("static/css/memory_browser_history.css", ".chat-archive-row-id", "text"),
         ("static/css/memory_browser_history.css", ".chat-archive-text", "text"),
         ("static/css/memory_browser_history.css", ".chat-archive-status-error", "text"),
