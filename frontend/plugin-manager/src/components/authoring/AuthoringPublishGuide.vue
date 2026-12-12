@@ -157,6 +157,8 @@ function unsafeNote(id: GuideNoteId | undefined) {
   font-size: var(--nk-fs-sm);
   line-height: 1.65;
   color: var(--nk-ink-2);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .authoring-guide__section ol {

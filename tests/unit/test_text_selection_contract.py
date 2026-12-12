@@ -267,6 +267,7 @@ def test_every_full_html_template_loads_root_user_select_none_baseline() -> None
             [
                 ".kn-mono",
                 ".markdown-body",
+                '[role="alert"]',
                 ".el-message__content",
                 ".el-message-box__message",
                 ".el-alert__title",
@@ -358,6 +359,16 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("frontend/plugin-manager/src/components/plugin/MarketConversationThread.vue", ".market-message__content p", "text"),
         ("frontend/plugin-manager/src/views/MarketFeedback.vue", ".feedback-item-body p", "text"),
         ("frontend/plugin-manager/src/views/PluginDiagnose.vue", ".diagnose__facts dd", "text"),
+        ("frontend/plugin-manager/src/components/logs/LogViewer.vue", ".log-item", "text"),
+        ("frontend/plugin-manager/src/components/logs/LogViewer.vue", ".log-message", "text"),
+        ("frontend/plugin-manager/src/components/power/space/TranscriptPane.vue", ".text", "text"),
+        ("frontend/plugin-manager/src/components/power/space/PreferencesPane.vue", ".pref-row__text", "text"),
+        ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-summary__plugin", "text"),
+        ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-facts dd", "text"),
+        ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-metadata__kv dd", "text"),
+        ("frontend/plugin-manager/src/components/runs/RunDetail.vue", ".run-error p", "text"),
+        ("frontend/plugin-manager/src/components/authoring/AuthoringPublishGuide.vue", ".authoring-guide__section p", "text"),
+        ("frontend/plugin-manager/src/components/plugin/PackageResultPanel.vue", ".summary-warning", "text"),
     ],
 )
 def test_business_copyable_regions_retain_explicit_user_select_text(

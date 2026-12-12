@@ -31,6 +31,7 @@ body {
   .kn-mono,
   .nk-selectable,
   .markdown-body,
+  [role="alert"],
   .el-message__content,
   .el-message-box__message,
   .el-alert__title,

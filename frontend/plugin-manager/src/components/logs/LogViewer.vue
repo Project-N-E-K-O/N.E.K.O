@@ -724,6 +724,8 @@ onMounted(async () => {
   line-height: 1.55;
   letter-spacing: 0;
   color: var(--nk-ink);
+  -webkit-user-select: text;
+  user-select: text;
   transition: background-color var(--nk-t-fast) var(--nk-ease);
 }
 
@@ -810,6 +812,8 @@ onMounted(async () => {
   overflow-wrap: anywhere;
   word-break: break-word;
   min-width: 0;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* ── Frameless empty state ── */
