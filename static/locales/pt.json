@@ -1603,9 +1603,7 @@
                 "key": "Provedor e chave"
             },
             "how": {
-                "keyLead": "Ainda sem chave? Siga os passos e você terá uma",
                 "key": "Como conseguir uma chave",
-                "hostLead": "Não sabe o que pôr no Host? Siga os passos e você encontra",
                 "host": "Como encontrar o Host"
             },
             "say": {
@@ -1620,7 +1618,8 @@
                 "dirty": "Há alterações que ainda não foram salvas",
                 "error": "As configurações não carregaram, feche e abra a página de novo",
                 "key": "Escolha um provedor, cole sua chave e salve",
-                "keyMissing": "Toque em «Como conseguir uma chave» e eu te guio",
+                "keyMissing": "Ainda sem chave? Eu te mostro como conseguir",
+                "hostEmpty": "O Host ainda está vazio, eu te mostro como achar",
                 "keyFree": "Escolha a versão gratuita nas duas listas e salve, assim não precisa de chave",
                 "keyFreeNow": "Você já está na linha gratuita, não precisa mudar nada",
                 "plans": "Se já é membro, entre ou insira aqui",

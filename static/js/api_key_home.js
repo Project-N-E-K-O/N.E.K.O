@@ -86,7 +86,10 @@
         sayDirty: ['api.ai.say.dirty', '有改动还没保存哦'],
         sayError: ['api.ai.say.error', '配置没读出来，关掉再打开试试'],
         sayKey: ['api.ai.say.key', '选一家服务商，把 Key 粘进来，再点保存'],
-        sayKeyMissing: ['api.ai.say.keyMissing', '点「怎么拿到 Key」，我教你'],
+        sayKeyMissing: ['api.ai.say.keyMissing', '还没有 Key？我教你怎么拿'],
+        sayHostEmpty: ['api.ai.say.hostEmpty', 'Host 还没填，我带你找'],
+        howKey: ['api.ai.how.key', '怎么拿到 Key'],
+        howHost: ['api.ai.how.host', '怎么找到 Host'],
         sayKeyFree: ['api.ai.say.keyFree', '两处都选免费版再点保存，就不用 Key 了'],
         sayKeyFreeNow: ['api.ai.say.keyFreeNow', '现在走的就是免费线路，不用改'],
         sayPlans: ['api.ai.say.plans', '已经有会员的话，在这里登录或填上'],
@@ -198,8 +201,26 @@
     });
     $('ai-guide').appendChild(guide.element);
 
-    // 下面还有内容时，滚动区底边渐隐加一个往下指的小三角（样式库现成的）：默认窗口里 Host 那一格在第一屏下面，要让人知道还有
-    if (stage && typeof UI.attachScrollHint === 'function') UI.attachScrollHint(stage);
+    // 「怎么找到 Host」：点一下在输入框下面展开两步，再点收起。脚本没起来时那两步一直开着（模板里不藏）
+    const hostHow = $('ai-host-how');
+    const hostSteps = $('ai-host-steps');
+    const hostRow = $('bailianWorkspaceRow');
+    const hostInput = $('bailianWorkspaceIdInput');
+    function setHostSteps(open) {
+        if (!hostHow || !hostSteps) return;
+        hostSteps.hidden = !open;
+        hostHow.setAttribute('aria-expanded', open ? 'true' : 'false');
+        // 展开的两步可能落在窗口下沿外面：带到看得见的地方
+        if (open && hostRow && typeof hostRow.scrollIntoView === 'function') hostRow.scrollIntoView({ block: 'nearest' });
+    }
+    // Host 那一格出现了（决策模型走阿里时才有）而且还空着
+    function hostIsEmpty() {
+        return Boolean(hostRow && hostInput && hostRow.style.display !== 'none' && !hostInput.value.trim());
+    }
+    if (hostHow && hostSteps) {
+        setHostSteps(false);
+        hostHow.addEventListener('click', () => setHostSteps(hostSteps.hidden));
+    }
 
     // 模板里标了 data-ai-icon 的小格子放上图标
     document.querySelectorAll('[data-ai-icon]').forEach((slot) => {
@@ -316,7 +337,8 @@
             // 存下来的那一份还缺 Key：把「怎么拿到 Key」那个入口指给她看
             const missing = Boolean(saved && !saved.custom && [saved.core, saved.assist].some((side) => !side.free && !side.hasKey));
             if (keyEntry === 'free') line = free && !dirty ? 'sayKeyFreeNow' : 'sayKeyFree';
-            else line = missing ? 'sayKeyMissing' : 'sayKey';
+            else if (missing) line = 'sayKeyMissing';
+            else line = hostIsEmpty() ? 'sayHostEmpty' : 'sayKey';
         } else if (view === 'plans') line = 'sayPlans';
         else if (view === 'advanced') line = 'sayAdvanced';
         else {
@@ -324,7 +346,12 @@
             if (!state) return;
             line = poked && state.say !== 'sayMasked' ? 'sayPoke' : state.say;
         }
-        guide.say(text(line), key(line));
+        // 缺 Key 时她带路：气泡里一颗按钮，点了打开「快速开始」（和 Key 那一格标签旁边的入口是同一个）
+        const quickStart = $('api-quick-start-button');
+        let lead = null;
+        if (line === 'sayKeyMissing' && quickStart) lead = { label: text('howKey'), labelKey: key('howKey'), onClick: () => quickStart.click() };
+        else if (line === 'sayHostEmpty') lead = { label: text('howHost'), labelKey: key('howHost'), onClick: () => setHostSteps(true) };
+        guide.say(text(line), key(line), lead);
     }
 
     // ── 「测一下」──────────────────────────────────────────────
@@ -470,9 +497,11 @@
     document.addEventListener('pointerdown', (event) => { if (event.isTrusted) lastUserAct = Date.now(); }, true);
     document.addEventListener('keydown', (event) => { if (event.isTrusted) lastUserAct = Date.now(); }, true);
     function onEdit(event) {
-        if (!ready || isBusy() || dirty) return;
+        if (!ready || isBusy()) return;
         const target = event.target;
         if (!target || !target.closest || target.closest('#subscriptions-settings')) return;
+        // 已经记过有改动：只把她的话跟上（Host 填上或清空，她说的不一样）
+        if (dirty) { if (view === 'key') speak(); return; }
         // 脚本自己派发的 change（自绘下拉选中一项）也算，只要它紧跟着用户的一次操作
         if (!event.isTrusted && Date.now() - lastUserAct > 1500) return;
         dirty = true;

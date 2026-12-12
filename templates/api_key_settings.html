@@ -65,51 +65,49 @@
                     <div id="ai-screenhead" class="ai-screenhead" data-ai-view="key plans advanced"></div>
 
                     <!-- ============ Area 1: Core API Section ============ -->
-                    <div class="api-key-info nk-card ai-block" data-ai-view="key">
+                    <div class="api-key-info nk-card ai-block" data-ai-view="key" role="group" aria-labelledby="ai-core-title">
                         <div class="api-key-info-heading">
                             <h3>
                                 <span class="ai-block__icon" data-ai-icon="wave" aria-hidden="true"></span>
-                                <span data-i18n="api.coreApiKey">语音模型 API Key</span>
-                            </h3>
-                        </div>
-
-                        <form id="api-key-form">
-                            <div class="field-row">
-                                <label for="coreApiSelect">
-                                    <span data-i18n="api.coreApiProvider">语音模型供应商（负责语音对话，只能选实时语音模型；DeepSeek 只有文字模型，不能选）</span>
-                                    <div class="tooltip-container">
-                                        <span class="tooltip-icon">?</span>
-                                        <div class="tooltip-content">
-                                            <div class="tooltip-scroll-content">
-                                                <strong data-i18n="api.coreApiTitle">语音模型供应商负责语音对话：</strong><br>
-                                                • <span data-i18n="api.freeVersionCore">免费版：免费，无需 API Key，有使用限额</span><br>
-                                                • <span data-i18n="api.aliCore">阿里：功能全面，速度快</span><br>
-                                                • <span data-i18n="api.glmCore">智谱：按分钟计费，语音默认带水印滴滴声（可在智谱控制台关闭）</span><br>
-                                                • <span data-i18n="api.stepCore">阶跃星辰：按量付费，速率限制严格，不建议使用</span><br>
-                                                • <span data-i18n="api.openaiCore">OpenAI：智能水平最高，但国内无法使用且价格昂贵</span><br>
-                                                • <span data-i18n="api.geminiCore">Gemini：智能和性价比极高，但国内版不支持</span>
-                                            </div>
+                                <span id="ai-core-title" data-i18n="api.coreApiKey">语音模型 API Key</span>
+                                <div class="tooltip-container">
+                                    <span class="tooltip-icon">?</span>
+                                    <div class="tooltip-content">
+                                        <div class="tooltip-scroll-content">
+                                            <strong data-i18n="api.coreApiTitle">语音模型供应商负责语音对话：</strong><br>
+                                            • <span data-i18n="api.freeVersionCore">免费版：免费，无需 API Key，有使用限额</span><br>
+                                            • <span data-i18n="api.aliCore">阿里：功能全面，速度快</span><br>
+                                            • <span data-i18n="api.glmCore">智谱：按分钟计费，语音默认带水印滴滴声（可在智谱控制台关闭）</span><br>
+                                            • <span data-i18n="api.stepCore">阶跃星辰：按量付费，速率限制严格，不建议使用</span><br>
+                                            • <span data-i18n="api.openaiCore">OpenAI：智能水平最高，但国内无法使用且价格昂贵</span><br>
+                                            • <span data-i18n="api.geminiCore">Gemini：智能和性价比极高，但国内版不支持</span>
                                         </div>
                                     </div>
-                                </label>
+                                </div>
+                            </h3>
+                        </div>
+                        <p class="ai-block__desc" data-i18n="api.coreApiProvider">语音模型供应商（负责语音对话，只能选实时语音模型；DeepSeek 只有文字模型，不能选）</p>
+
+                        <!-- 服务商和它的 Key 并排成一行（窄窗口上下排）。两格各自还是一个 .field-row，脚本按这个类名找 -->
+                        <form id="api-key-form" class="ai-pair">
+                            <div class="field-row">
+                                <label for="coreApiSelect"><span data-i18n="api.providerLabel">服务商</span></label>
                                 <select id="coreApiSelect" class="api-provider-select">
                                     <!-- 选项将通过 JavaScript 动态加载 -->
                                 </select>
                             </div>
                             <div class="field-row">
-                                <label style="display: none;"><span data-i18n="api.coreApiKey">语音模型 API Key</span><span
-                                        id="freeVersionHint" style="display: none;"
-                                        data-i18n="api.freeVersionHint">（免费版无需填写）</span></label>
-                                <input type="text" id="apiKeyInput" data-i18n-placeholder="api.coreApiKeyPlaceholder"
-                                    placeholder="Enter your API Key" required>
-                                <!-- 新手引导的入口：Key 框空着时是一条显眼的提示，填了以后收成一个小按钮（样式表按 :placeholder-shown 切） -->
-                                <div class="ai-howto nk-note">
-                                    <span class="ai-howto__icon" data-ai-icon="info" aria-hidden="true"></span>
-                                    <span class="ai-howto__lead" data-i18n="api.ai.how.keyLead">还没有 Key？跟着做就能拿到</span>
-                                    <button type="button" id="api-quick-start-button" class="api-guide-trigger nk-btn nk-btn--secondary nk-btn--sm"
+                                <div class="ai-fieldhead">
+                                    <label for="apiKeyInput"><span data-i18n="api.apiKey">API Key</span><span
+                                            id="freeVersionHint" style="display: none;"
+                                            data-i18n="api.freeVersionHint">（免费版无需填写）</span></label>
+                                    <!-- 新手引导的入口：就在它讲的那一格的标签旁边。点开是「快速开始」那个弹窗 -->
+                                    <button type="button" id="api-quick-start-button" class="api-guide-trigger ai-how"
                                         aria-haspopup="dialog" aria-controls="api-quick-start-dialog"
                                         data-i18n="api.ai.how.key">怎么拿到 Key</button>
                                 </div>
+                                <input type="text" id="apiKeyInput" data-i18n-placeholder="api.coreApiKeyPlaceholder"
+                                    placeholder="Enter your API Key" required>
                                 <em data-i18n="api.coreApiAutoFillHint" class="ai-hint">Key从API管理簿自动填充，也可在此直接输入</em>
                             </div>
                         </form>
@@ -119,10 +117,10 @@
                     <div id="current-api-key" style="display: none !important;"></div>
 
                     <!-- ============ Area 2: Assist API Section (top-level) ============ -->
-                    <div class="api-key-info nk-card ai-block" data-ai-view="key">
+                    <div class="api-key-info nk-card ai-block" data-ai-view="key" role="group" aria-labelledby="ai-assist-title">
                         <h3>
                             <span class="ai-block__icon" data-ai-icon="chat" aria-hidden="true"></span>
-                            <span data-i18n="api.assistApiProvider">通用模型供应商（聊天、记忆、使魔等）</span>
+                            <span id="ai-assist-title" data-i18n="api.assistApiProvider">通用模型供应商（聊天、记忆、使魔等）</span>
                             <div class="tooltip-container">
                                 <span class="tooltip-icon">?</span>
                                 <div class="tooltip-content">
@@ -142,30 +140,28 @@
                                 </div>
                             </div>
                         </h3>
-                        <div class="field-row">
-                            <label for="assistApiSelect">
-                                <span data-i18n="api.assistApiSelectLabel">通用模型供应商</span>
-                            </label>
-                            <div class="mimo-assist-select-row">
-                                <select id="assistApiSelect" class="api-provider-select">
-                                    <!-- 选项将通过 JavaScript 动态加载 -->
-                                </select>
-                                <label id="mimoTokenPlanToggleRow" class="disable-tts-toggle mimo-token-plan-toggle" style="display: none;">
-                                    <input type="checkbox" id="useMimoTokenPlan" class="nk-switch">
-                                    <span data-i18n="api.useMimoTokenPlan">MiMo Token Plan</span>
-                                </label>
+                        <div class="ai-pair">
+                            <div class="field-row">
+                                <label for="assistApiSelect"><span data-i18n="api.providerLabel">服务商</span></label>
+                                <div class="mimo-assist-select-row">
+                                    <select id="assistApiSelect" class="api-provider-select">
+                                        <!-- 选项将通过 JavaScript 动态加载 -->
+                                    </select>
+                                    <label id="mimoTokenPlanToggleRow" class="disable-tts-toggle mimo-token-plan-toggle" style="display: none;">
+                                        <input type="checkbox" id="useMimoTokenPlan" class="nk-switch">
+                                        <span data-i18n="api.useMimoTokenPlan">MiMo Token Plan</span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="field-row">
+                                <label for="assistApiKeyInput"><span data-i18n="api.apiKey">API Key</span></label>
+                                <input type="text" id="assistApiKeyInput"
+                                    data-i18n-placeholder="api.assistApiKeyPlaceholder"
+                                    placeholder="留空使用管理簿对应 Key" value="">
+                                <em data-i18n="api.assistApiAutoFillHint" class="ai-hint">留空时自动使用管理簿中的Key，手动输入则独立保存</em>
                             </div>
                         </div>
                         <p id="subscription-summary" class="subscription-summary" role="status" hidden></p>
-                        <div class="field-row">
-                            <label for="assistApiKeyInput">
-                                <span data-i18n="api.assistApiKeyLabel">通用模型 API Key</span>
-                            </label>
-                            <input type="text" id="assistApiKeyInput"
-                                data-i18n-placeholder="api.assistApiKeyPlaceholder"
-                                placeholder="留空使用管理簿对应 Key" value="">
-                            <em data-i18n="api.assistApiAutoFillHint" class="ai-hint">留空时自动使用管理簿中的Key，手动输入则独立保存</em>
-                        </div>
                         <div id="mimoTokenPlanKeyRow" class="field-row" style="display: none;">
                             <label for="mimoTokenPlanKeyInput">
                                 <span data-i18n="api.mimoTokenPlanKeyLabel">MiMo Token Plan Key</span>
@@ -177,9 +173,12 @@
                         </div>
                         <!-- 百炼 API Host（业务空间专属域名）：决策模型用 qwen / qwen_intl 时显示（见 updateBailianWorkspaceControls） -->
                         <div id="bailianWorkspaceRow" class="field-row" style="display: none;">
-                            <label for="bailianWorkspaceIdInput">
-                                <span data-i18n="api.bailianWorkspaceIdLabel">百炼 API Host</span>
-                            </label>
+                            <div class="ai-fieldhead">
+                                <label for="bailianWorkspaceIdInput"><span data-i18n="api.bailianWorkspaceIdLabel">百炼 API Host</span></label>
+                                <!-- 点一下，下面展开两步怎么找（api_key_home.js 管开合；脚本没起来时步骤一直开着） -->
+                                <button type="button" id="ai-host-how" class="ai-how" aria-controls="ai-host-steps"
+                                    data-i18n="api.ai.how.host">怎么找到 Host</button>
+                            </div>
                             <input type="text" id="bailianWorkspaceIdInput"
                                 data-i18n-placeholder="api.bailianWorkspaceIdPlaceholder"
                                 placeholder="例如 ws-xxxxxxxxxxxxxxxx.cn-beijing.maas.aliyuncs.com" value="" maxlength="512"
@@ -190,29 +189,21 @@
                             <em id="bailianWorkspaceRegionNote" role="status"
                                 class="ai-hint ai-hint--warn" style="display: none;"></em>
                             <div class="bailian-host-help">
-                                <!-- 同上：Host 框空着时这一行是显眼的提示，填了以后收成一个小按钮 -->
-                                <details class="ai-howto-fold">
-                                    <summary class="ai-howto nk-note">
-                                        <span class="ai-howto__icon" data-ai-icon="info" aria-hidden="true"></span>
-                                        <span class="ai-howto__lead" data-i18n="api.ai.how.hostLead">不知道 Host 填什么？跟着做就能找到</span>
-                                        <span class="ai-howto__open nk-btn nk-btn--secondary nk-btn--sm" data-i18n="api.ai.how.host">怎么找到 Host</span>
-                                    </summary>
-                                    <div class="bailian-host-guide">
-                                        <ol>
-                                            <li>
-                                                <a id="bailianWorkspaceConsoleLink" href="https://bailian.console.aliyun.com/cn-beijing/settings/workspace"
-                                                    target="_blank" rel="noopener noreferrer"
-                                                    data-i18n="api.bailianWorkspaceConsoleLink">打开业务空间管理页</a>
-                                                <div data-i18n="api.bailianWorkspaceGuideFind">找到创建决策模型 API Key 时选的业务空间，通常是「默认业务空间」。</div>
-                                            </li>
-                                            <li data-i18n="api.bailianWorkspaceGuideSave">复制该空间「API Host」列的完整域名，粘贴到上方输入框，再点击「保存设置」。</li>
-                                        </ol>
-                                        <p data-i18n="api.bailianWorkspaceGuideAlternatives">创建 API Key 成功的弹窗里也能复制 API Host。这里也支持只填业务空间 ID。</p>
-                                        <a id="bailianWorkspaceIdDocLink" href="https://help.aliyun.com/zh/model-studio/regions#h2_migrate_domain"
-                                            target="_blank" rel="noopener noreferrer"
-                                            data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
-                                    </div>
-                                </details>
+                                <div id="ai-host-steps" class="bailian-host-guide">
+                                    <ol>
+                                        <li>
+                                            <a id="bailianWorkspaceConsoleLink" href="https://bailian.console.aliyun.com/cn-beijing/settings/workspace"
+                                                target="_blank" rel="noopener noreferrer"
+                                                data-i18n="api.bailianWorkspaceConsoleLink">打开业务空间管理页</a>
+                                            <div data-i18n="api.bailianWorkspaceGuideFind">找到创建决策模型 API Key 时选的业务空间，通常是「默认业务空间」。</div>
+                                        </li>
+                                        <li data-i18n="api.bailianWorkspaceGuideSave">复制该空间「API Host」列的完整域名，粘贴到上方输入框，再点击「保存设置」。</li>
+                                    </ol>
+                                    <p data-i18n="api.bailianWorkspaceGuideAlternatives">创建 API Key 成功的弹窗里也能复制 API Host。这里也支持只填业务空间 ID。</p>
+                                    <a id="bailianWorkspaceIdDocLink" href="https://help.aliyun.com/zh/model-studio/regions#h2_migrate_domain"
+                                        target="_blank" rel="noopener noreferrer"
+                                        data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
+                                </div>
                                 <p id="bailianWorkspaceIdHint" data-i18n="api.bailianWorkspaceIdHint">用于配置阿里百炼或阿里国际版的专用决策接口。沿用阿里的默认决策地址时，留空会改用普通聊天模型。</p>
                             </div>
                         </div>

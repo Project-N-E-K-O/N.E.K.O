@@ -5262,88 +5262,129 @@ def test_api_key_screen_swap_never_changes_the_scroll_range(page: Page) -> None:
     assert fits >= 1
 
 
-_API_KEY_GUIDE_ENTRIES = """() => {
-    const shown = (el) => !!el && getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
-    const keyInput = document.getElementById('apiKeyInput');
-    const keyRow = keyInput.closest('.field-row');
-    const keyStrip = keyRow.querySelector('.ai-howto');
-    const hostRow = document.getElementById('bailianWorkspaceRow');
-    const hostStrip = hostRow.querySelector('.ai-howto');
+_API_KEY_FORM_LAYOUT = """() => {
+    const box = (el) => {
+        if (!el || !el.getClientRects().length) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    };
     const stage = document.querySelector('.container-content');
-    const wide = (strip, row) => strip.getBoundingClientRect().width >= row.getBoundingClientRect().width - 1;
+    const keyInput = document.getElementById('apiKeyInput');
+    const action = document.querySelector('.nk-guide__action');
+    const steps = document.getElementById('ai-host-steps');
     return {
-        keyEmpty: keyInput.matches(':placeholder-shown') && !keyInput.disabled,
-        keyLead: shown(keyStrip.querySelector('.ai-howto__lead')),
-        keyButton: shown(document.getElementById('api-quick-start-button')),
-        keyWide: wide(keyStrip, keyRow),
-        hostRow: shown(hostRow),
-        hostEmpty: document.getElementById('bailianWorkspaceIdInput').matches(':placeholder-shown'),
-        hostLead: shown(hostStrip.querySelector('.ai-howto__lead')),
-        hostButton: shown(hostStrip.querySelector('.nk-btn')),
-        hostOpen: hostRow.querySelector('details').open,
-        more: stage.dataset.nkScrollMore,
-        hidden: stage.scrollHeight - stage.clientHeight - stage.scrollTop,
+        scrollRange: stage.scrollHeight - stage.clientHeight,
+        stage: box(stage),
+        coreSelect: box(document.getElementById('coreApiSelect-dropdown-trigger')),
+        coreKey: box(keyInput),
+        coreLight: box(keyInput.closest('.connectivity-input-row').querySelector('.connectivity-light')),
+        coreTest: box(keyInput.closest('.connectivity-input-row').querySelector('.connectivity-mini-test-btn')),
+        assistSelect: box(document.getElementById('assistApiSelect-dropdown-trigger')),
+        assistKey: box(document.getElementById('assistApiKeyInput')),
+        keyLabel: box(document.querySelector('label[for="apiKeyInput"]')),
+        keyHow: box(document.getElementById('api-quick-start-button')),
+        hostRow: box(document.getElementById('bailianWorkspaceRow')),
+        hostInput: box(document.getElementById('bailianWorkspaceIdInput')),
+        hostHow: box(document.getElementById('ai-host-how')),
+        hostHowExpanded: document.getElementById('ai-host-how').getAttribute('aria-expanded'),
+        steps: steps.hidden ? null : box(steps),
         say: document.querySelector('.nk-guide__say').dataset.i18n,
+        action: action && !action.hidden && action.getClientRects().length ? action.dataset.i18n : null,
     };
 }"""
 
 
 @pytest.mark.frontend
-def test_api_key_guide_entries_are_loud_only_while_their_field_is_empty(page: Page) -> None:
-    """A newcomer with no key is shown how to get one right under the empty field.
+def test_api_key_form_fits_the_default_window_and_she_leads_to_the_key_guide(page: Page) -> None:
+    """A newcomer with no key: the whole form, Host included, is on screen, and the way to a key is offered twice.
 
-    The entry to the quick-start dialog (and the one to the Host steps) is a full-width note
-    while its field is empty and shrinks to its button once the field holds something. She
-    points at it, and the scroll area says there is more below when the Host row is cut off.
+    Provider and key share a row so that the default window needs no scrolling. The entry to
+    the quick-start dialog is a link in the label row of the key field, and while no key is
+    saved she offers the same thing as a button in her bubble.
     """
     _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(key_missing=True))
     page.click("#ai-home-state .nk-statepill__action .nk-btn")
     page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
     page.wait_for_timeout(700)
-    empty = page.evaluate(_API_KEY_GUIDE_ENTRIES)
-    assert empty["keyEmpty"] and empty["keyLead"] and empty["keyButton"] and empty["keyWide"], empty
-    assert empty["say"] == "api.ai.say.keyMissing", empty
-    assert empty["hidden"] >= 12 and empty["more"] == "true", empty
+    form = page.evaluate(_API_KEY_FORM_LAYOUT)
 
-    # The entry opens the same quick-start dialog as before.
+    # Nothing to scroll, and the Host field sits fully inside the visible area.
+    assert form["scrollRange"] <= 1, form
+    assert form["hostRow"] and form["hostRow"]["bottom"] <= form["stage"]["bottom"], form
+    assert form["hostInput"]["top"] >= form["stage"]["top"], form
+    # Provider on the left, its key on the right, both controls on one line.
+    for select, key in ((form["coreSelect"], form["coreKey"]), (form["assistSelect"], form["assistKey"])):
+        assert abs(select["top"] - key["top"]) <= 1 and abs(select["bottom"] - key["bottom"]) <= 1, form
+        assert select["right"] < key["left"], form
+    # The two cards line up with each other.
+    assert abs(form["coreSelect"]["left"] - form["assistSelect"]["left"]) <= 1, form
+    assert abs(form["coreKey"]["left"] - form["assistKey"]["left"]) <= 1, form
+    # The status light sits inside the key input, so the input starts where its label starts.
+    light, key = form["coreLight"], form["coreKey"]
+    assert key["left"] < light["left"] and light["right"] < key["right"] and key["top"] < light["top"] and light["bottom"] < key["bottom"], form
+    assert abs(form["keyLabel"]["left"] - key["left"]) <= 1, form
+    # The guide entry: in the label row, at its right end, above the test button.
+    how = form["keyHow"]
+    assert how["bottom"] <= key["top"] and how["left"] > form["keyLabel"]["right"], form
+    assert abs(how["right"] - form["coreTest"]["right"]) <= 8, form
+    assert form["hostHow"]["bottom"] <= form["hostInput"]["top"], form
+    assert abs(form["hostHow"]["right"] - form["hostInput"]["right"]) <= 8, form
+
+    # She leads: one sentence and one button, which opens the same quick-start dialog.
+    assert form["say"] == "api.ai.say.keyMissing" and form["action"] == "api.ai.how.key", form
+    page.click(".nk-guide__action")
+    page.wait_for_selector("#api-quick-start-dialog[open]", timeout=5000)
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#api-quick-start-dialog:not([open])", state="attached", timeout=5000)
     page.click("#api-quick-start-button")
     page.wait_for_selector("#api-quick-start-dialog[open]", timeout=5000)
     page.keyboard.press("Escape")
     page.wait_for_selector("#api-quick-start-dialog:not([open])", state="attached", timeout=5000)
 
-    # Typing a key turns the note back into a plain button; clearing it brings the note back.
-    page.click("#apiKeyInput")
-    page.keyboard.type("sk-demo-0000-not-a-real-key")
-    typed = page.evaluate(_API_KEY_GUIDE_ENTRIES)
-    assert not typed["keyEmpty"] and not typed["keyLead"] and typed["keyButton"] and not typed["keyWide"], typed
-    page.keyboard.press("Control+A")
-    page.keyboard.press("Delete")
-    assert page.evaluate(_API_KEY_GUIDE_ENTRIES)["keyLead"] is True
-
-    # The Host row: same rule, and its entry unfolds the steps in place.
-    host = page.evaluate(_API_KEY_GUIDE_ENTRIES)
-    assert host["hostRow"], host
-    assert host["hostEmpty"] and host["hostLead"] and host["hostButton"] and not host["hostOpen"], host
-    page.evaluate("() => document.querySelector('#bailianWorkspaceRow summary').scrollIntoView({ block: 'center' })")
-    page.click("#bailianWorkspaceRow summary")
-    assert page.evaluate(_API_KEY_GUIDE_ENTRIES)["hostOpen"] is True
-    page.click("#bailianWorkspaceIdInput")
-    page.keyboard.type("ws-demo0000.cn-beijing.maas.aliyuncs.com")
-    filled = page.evaluate(_API_KEY_GUIDE_ENTRIES)
-    assert not filled["hostLead"] and filled["hostButton"], filled
-
-    # Scrolled to the end, nothing is left below and the hint goes away.
-    page.evaluate("() => { const stage = document.querySelector('.container-content'); stage.scrollTop = stage.scrollHeight; }")
-    page.wait_for_function("() => document.querySelector('.container-content').dataset.nkScrollMore === 'false'", timeout=5000)
+    # The Host entry folds its steps in and out under the Host input.
+    assert form["steps"] is None and form["hostHowExpanded"] == "false", form
+    page.click("#ai-host-how")
+    opened = page.evaluate(_API_KEY_FORM_LAYOUT)
+    assert opened["hostHowExpanded"] == "true" and opened["steps"]["top"] >= opened["hostInput"]["bottom"], opened
+    assert opened["steps"]["bottom"] <= opened["stage"]["bottom"] + 1, opened
+    page.click("#ai-host-how")
+    assert page.evaluate(_API_KEY_FORM_LAYOUT)["steps"] is None
 
 
 @pytest.mark.frontend
-def test_api_key_saved_key_keeps_the_guide_entry_quiet_and_home_needs_no_scroll_hint(page: Page) -> None:
+def test_api_key_saved_key_makes_her_lead_to_the_host_instead(page: Page) -> None:
     _mount_page(page, "api_key", viewport=(1240, 940), api_key_api=_api_key_page_api(own_key=True))
-    # The home screen fits the window: nothing below, no hint.
-    assert page.evaluate("() => document.querySelector('.container-content').dataset.nkScrollMore") == "false"
     _open_api_key_screen(page, "key")
     page.wait_for_timeout(300)
-    saved = page.evaluate(_API_KEY_GUIDE_ENTRIES)
-    assert not saved["keyEmpty"] and not saved["keyLead"] and saved["keyButton"], saved
-    assert saved["say"] == "api.ai.say.key", saved
+    saved = page.evaluate(_API_KEY_FORM_LAYOUT)
+    # The key is there; what is still empty is the Host, so that is what she offers.
+    assert saved["say"] == "api.ai.say.hostEmpty" and saved["action"] == "api.ai.how.host", saved
+    assert saved["keyHow"] is not None, "the key guide stays reachable from its label row"
+    page.click(".nk-guide__action")
+    led = page.evaluate(_API_KEY_FORM_LAYOUT)
+    assert led["hostHowExpanded"] == "true" and led["steps"] is not None, led
+    assert led["hostRow"]["bottom"] <= led["stage"]["bottom"] + 1, led
+
+    # Once the Host holds something she goes back to her plain line; cleared, she offers it again.
+    page.click("#bailianWorkspaceIdInput")
+    page.keyboard.type("ws-demo0000.cn-beijing.maas.aliyuncs.com")
+    filled = page.evaluate(_API_KEY_FORM_LAYOUT)
+    assert filled["say"] == "api.ai.say.key" and filled["action"] is None, filled
+    page.keyboard.press("Control+A")
+    page.keyboard.press("Delete")
+    assert page.evaluate(_API_KEY_FORM_LAYOUT)["say"] == "api.ai.say.hostEmpty"
+
+
+@pytest.mark.frontend
+def test_api_key_form_stacks_in_a_narrow_window_and_the_bubble_drops_its_button(page: Page) -> None:
+    _mount_page(page, "api_key", viewport=(720, 560), api_key_api=_api_key_page_api(key_missing=True))
+    page.click("#ai-home-state .nk-statepill__action .nk-btn")
+    page.wait_for_selector('#ai-main[data-view="key"]', timeout=5000)
+    page.wait_for_timeout(700)
+    form = page.evaluate(_API_KEY_FORM_LAYOUT)
+    # One column: the key goes under its provider.
+    assert form["coreKey"]["top"] >= form["coreSelect"]["bottom"], form
+    assert abs(form["coreKey"]["left"] - form["coreSelect"]["left"]) <= 1, form
+    # Only her line is left down here; the entry in the label row is the way in.
+    assert form["say"] == "api.ai.say.keyMissing" and form["action"] is None, form
+    assert form["keyHow"] is not None

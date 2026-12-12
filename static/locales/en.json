@@ -1603,9 +1603,7 @@
                 "key": "Provider and key"
             },
             "how": {
-                "keyLead": "No key yet? Follow the steps to get one",
                 "key": "How to get a key",
-                "hostLead": "Not sure what the Host is? Follow the steps to find it",
                 "host": "How to find the Host"
             },
             "say": {
@@ -1620,7 +1618,8 @@
                 "dirty": "You have changes that are not saved yet",
                 "error": "The settings did not load, close and reopen this page",
                 "key": "Pick a provider, paste your key, then save",
-                "keyMissing": "Tap \"How to get a key\", I'll walk you through",
+                "keyMissing": "No key yet? I'll show you how to get one",
+                "hostEmpty": "The Host is still empty, I'll help you find it",
                 "keyFree": "Choose the free version in both lists and save, then no key is needed",
                 "keyFreeNow": "You are already on the free line, nothing to change",
                 "plans": "Already a member? Sign in or enter it here",

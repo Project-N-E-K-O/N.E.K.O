@@ -3039,8 +3039,9 @@
     // say / sayKey：一开始说的那句。她是 Q 版小人，气泡里的字用圆体。
     // compactQuery：一条媒体查询，比如 '(max-height: 620px)'；窗口小到满足它时只留气泡（一条横的，没有尾巴，贴在哪由页面摆）。
     // onPoke：给了，她就是一颗能点的按钮（pokeLabel / pokeLabelKey 是读屏名字）。
-    // 返回 { element, bubble, image, pet, say(字, 文案键) }。
+    // 返回 { element, bubble, image, pet, say(字, 文案键, 动作) }。
     // say() 换一句话，气泡重播一次进场；内容一样就什么都不做。「减少动效」下样式库不播。
+    // 动作（可以不给）：{ label, labelKey, onClick }，那句话下面的一颗小按钮，她要带人去做一件事时用；不给就没有按钮。
     function createGuide(options) {
         const opts = options || {};
         const root = document.createElement('aside');
@@ -3053,6 +3054,13 @@
         const sayNode = document.createElement('span');
         sayNode.className = 'nk-guide__say';
         bubble.appendChild(sayNode);
+        const actionNode = document.createElement('button');
+        actionNode.type = 'button';
+        actionNode.className = 'nk-btn nk-btn--tonal nk-btn--sm nk-guide__action';
+        actionNode.hidden = true;
+        let onAction = null;
+        actionNode.addEventListener('click', () => { if (onAction) onAction(); });
+        bubble.appendChild(actionNode);
         const pet = document.createElement(typeof opts.onPoke === 'function' ? 'button' : 'span');
         pet.className = 'nk-guide__pet';
         if (pet.tagName === 'BUTTON') {
@@ -3081,16 +3089,24 @@
             }
         });
         const setCompact = (value) => root.toggleAttribute('data-nk-compact', !!value);
-        const fill = (text, key) => {
+        const fill = (text, key, action) => {
             setText(sayNode, key, text);
+            onAction = action && typeof action.onClick === 'function' ? action.onClick : null;
+            actionNode.hidden = !onAction;
+            if (onAction) setText(actionNode, action.labelKey, action.label);
+            bubble.toggleAttribute('data-nk-action', !!onAction);
             bubble.toggleAttribute('data-nk-empty', !sayNode.textContent);
         };
         let said = '';
-        const say = (text, key) => {
-            const next = JSON.stringify([translate(key, text), key || '']);
-            if (next === said) return;
+        const say = (text, key, action) => {
+            const next = JSON.stringify([translate(key, text), key || '', action ? (action.labelKey || action.label || '') : '']);
+            if (next === said) {
+                // 同一句话：只换点了以后做什么，不重播进场
+                if (action && typeof action.onClick === 'function') onAction = action.onClick;
+                return;
+            }
             said = next;
-            fill(text, key);
+            fill(text, key, action);
             bubble.classList.remove('nk-surface-enter');
             void bubble.offsetWidth;
             if (!bubble.hasAttribute('data-nk-empty')) bubble.classList.add('nk-surface-enter');
@@ -3106,7 +3122,7 @@
             media.addEventListener('change', (event) => setCompact(event.matches));
         }
         fill(opts.say, opts.sayKey);
-        said = JSON.stringify([translate(opts.sayKey, opts.say), opts.sayKey || '']);
+        said = JSON.stringify([translate(opts.sayKey, opts.say), opts.sayKey || '', '']);
         return { element: root, bubble, image, pet, say };
     }
 

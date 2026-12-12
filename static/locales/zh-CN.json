@@ -1603,9 +1603,7 @@
                 "key": "服务商和 Key"
             },
             "how": {
-                "keyLead": "还没有 Key？跟着做就能拿到",
                 "key": "怎么拿到 Key",
-                "hostLead": "不知道 Host 填什么？跟着做就能找到",
                 "host": "怎么找到 Host"
             },
             "say": {
@@ -1620,7 +1618,8 @@
                 "dirty": "有改动还没保存哦",
                 "error": "配置没读出来，关掉再打开试试",
                 "key": "选一家服务商，把 Key 粘进来，再点保存",
-                "keyMissing": "点「怎么拿到 Key」，我教你",
+                "keyMissing": "还没有 Key？我教你怎么拿",
+                "hostEmpty": "Host 还没填，我带你找",
                 "keyFree": "两处都选免费版再点保存，就不用 Key 了",
                 "keyFreeNow": "现在走的就是免费线路，不用改",
                 "plans": "已经有会员的话，在这里登录或填上",

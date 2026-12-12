@@ -72,17 +72,6 @@ body.api-key-settings-page .nk-page-header .neko-window-controls { align-self: f
    --ai-stage-end 不能小于那段位移（--nk-rise-shift 的 0.45 倍）。 */
 .ai-main { display: flex; flex-direction: column; gap: 18px; max-width: var(--ai-main-max); min-height: 100%; padding: 8px 0 0; }
 .ai-main > * { min-width: 0; }   /* 里面的东西再长也不许把主区撑到她那一栏底下 */
-/* 下面还有内容：滚动区底边一层渐隐，中间一个往下指的小三角（样式库的 NekoUI.attachScrollHint，api_key_home.js 挂的）。
-   渐隐要盖成「页面的底」的样子。这一页的底是一幅渐变，没有哪个纯色对得上：把页面的底钉在窗口上原样再画一遍，
-   用遮罩让它从上往下显出来，换哪一种底都对得上。 */
-.ai-stage > .nk-scrollhint > .nk-scrollhint__fade {
-  background: var(--nk-glass-ice) fixed;
-  /* 遮罩只看不透明度，拿哪个不透明的颜色都一样；这里用正文字色的变量，不写死色值 */
-  -webkit-mask: linear-gradient(to bottom, transparent, var(--nk-ink) 76%); mask: linear-gradient(to bottom, transparent, var(--nk-ink) 76%);
-}
-body.api-key-settings-page[data-ai-bg="window"] .ai-stage > .nk-scrollhint > .nk-scrollhint__fade {
-  background: var(--nk-page-sky-layers) fixed; background-blend-mode: normal, multiply, normal;
-}
 
 /* 一步一屏：每一块用 data-ai-view 写自己属于哪几屏，不属于现在这一屏的不显示 */
 .ai-main[data-view="home"] > :not([data-ai-view~="home"]),
@@ -162,9 +151,12 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 /* ---------- 5. 一块内容：卡片的材质，大一档的圆角 ---------- */
 .ai-block { padding: 24px 28px 22px; border-radius: var(--nk-r-panel); }
 .ai-block > h3, .api-key-info-heading > h3 {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 0 0 18px; color: var(--nk-ink);
+  display: flex; align-items: center; gap: 12px; margin: 0 0 18px; color: var(--nk-ink);
   font: var(--nk-type-title); letter-spacing: calc(var(--nk-ls, 1) * .12em);
 }
+/* 标题长到一行放不下时（外文），字自己折行，图标和问号留在原地，不各占一行 */
+:is(.ai-block > h3, .api-key-info-heading > h3) > [data-i18n] { flex: 0 1 auto; min-width: 0; }
+:is(.ai-block > h3, .api-key-info-heading > h3) > .tooltip-container { flex: none; }
 .api-key-info-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .api-key-info-heading > .nk-btn { flex: none; }
 .ai-block__icon { flex: none; display: grid; place-items: center; width: 30px; height: 30px; color: var(--nk-primary-ink); }
@@ -213,7 +205,7 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 /* ---------- 6. 表单：一行一项 ---------- */
 .field-row { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0 0 18px; min-width: 0; }
 .field-row:last-child { margin-bottom: 0; }
-.field-row > label, .gsv-voices-head > label {
+.field-row > label, .ai-fieldhead > label, .gsv-voices-head > label {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; color: var(--nk-ink);
   font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font); letter-spacing: var(--nk-type-row-track);   /* 这一页的行名有的是一整句，不用 500 的字重 */
 }
@@ -241,6 +233,34 @@ body:is([data-ai-view="home"], [data-ai-view="plans"]):not([data-ai-dirty="true"
 .field-row input:disabled { cursor: not-allowed; }
 /* 两把 Key 是这一屏最要紧的两个框：等宽字，大一档 */
 #apiKeyInput, #assistApiKeyInput, #mimoTokenPlanKeyInput { min-height: 48px; font-family: var(--nk-font-mono); letter-spacing: 0; }
+
+/* 「服务商和 Key」这一屏的排法：一张卡片管一种模型。标题下面一行小字说它管什么；
+   服务商和它的 Key 并排成一行（左边选哪家，右边填它的 Key），窄窗口上下排。默认窗口里两张卡片连同 Host 一屏放完，不用滚。 */
+.ai-block__desc { margin: -8px 0 18px; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.ai-pair { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: 18px 20px; }
+.ai-pair > .field-row { margin: 0; }
+.ai-pair:not(:last-child) { margin-bottom: 18px; }
+/* 一格的标签行：左边是名字，右边可以带一个引导入口 */
+.ai-fieldhead { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; width: 100%; min-width: 0; }
+/* 新手引导的入口（怎么拿到 Key、怎么找到 Host）：就在它讲的那一格的标签旁边，一条带箭头的链接，不另占一行 */
+:root .ai-how {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; margin: 0 0 0 auto; padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track);
+  text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--nk-line-strong);
+}
+:root .ai-how::after {
+  content: ""; flex: none; width: 6px; height: 6px; margin-inline-start: -1px; border: solid currentColor; border-width: var(--nk-stroke) var(--nk-stroke) 0 0; rotate: 45deg;
+  transition: rotate var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease);
+}
+:root .ai-how:hover { text-decoration-color: var(--nk-primary); }
+:root .ai-how:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 4px; border-radius: var(--nk-r-mark); }
+:root .ai-how[aria-expanded="true"]::after { rotate: 135deg; translate: 0 -2px; }
+/* 两把 Key 的灯放进输入框里靠左：输入框和旁边的下拉上下、左右都对得齐 */
+.ai-pair .connectivity-input-row { position: relative; }
+.ai-pair .connectivity-input-row > .connectivity-light { position: absolute; z-index: 1; left: 17px; top: 24px; translate: 0 -50%; }
+.ai-pair .connectivity-input-row > .connectivity-light ~ input { padding-inline-start: 40px; }
+/* 并排以后下拉只有四成宽：选中的名字太长就省略，展开的菜单可以比它宽，名字都能看全 */
+.ai-pair .api-provider-dropdown-menu { right: auto; min-width: 100%; width: max-content; max-width: min(560px, calc(100vw - 2 * var(--ai-pad-x))); }
 
 /* 下拉：脚本把每个 .api-provider-select 包进 .api-provider-dropdown，自己画触发框和菜单，原来的 <select> 藏起来 */
 .api-provider-dropdown { position: relative; width: 100%; min-width: 0; }
@@ -321,28 +341,10 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 .mimo-token-plan-toggle { flex: none; white-space: nowrap; }
 
 /* 百炼 API Host 的填写说明 */
-.bailian-host-help { display: flex; flex-direction: column; gap: 8px; width: 100%; color: var(--nk-ink-2); font: var(--nk-type-hint); overflow-wrap: anywhere; }
+.bailian-host-help { display: flex; flex-direction: column; gap: 8px; width: 100%; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .bailian-host-help p { margin: 0; }
-/* 新手引导的入口（怎么拿到 Key、怎么找到 Host）。那一格空着的时候是一整行显眼的提示：浅底、图标、一句话、右边一个按钮；
-   填了以后收成只剩那个小按钮，不占地方。空不空看输入框的 :placeholder-shown，不用脚本（免费版把 Key 框禁用，不算空）。
-   Host 那一条是折叠块的把手：空着时整块一个浅底，展开的步骤接在同一块里。 */
-.ai-howto { align-items: center; width: fit-content; max-width: 100%; padding: 0; background: none; border-radius: var(--nk-r-ctl); font: var(--nk-type-row); }
-.ai-howto__icon, .ai-howto__lead { display: none; }
-.ai-howto__icon { flex: none; place-items: center; width: 24px; height: 24px; color: var(--nk-primary-ink); }
-.ai-howto__icon > .nk-icon { width: 22px; height: 22px; }
-.ai-howto__lead { flex: 1 1 auto; min-width: 0; color: var(--nk-ink); letter-spacing: calc(var(--nk-ls, 1) * .04em); }
-.ai-howto > .nk-btn { flex: none; }
-.ai-howto-fold { border-radius: var(--nk-r-ctl); }
-.ai-howto-fold > summary { list-style: none; cursor: pointer; }
-.ai-howto-fold > summary::-webkit-details-marker { display: none; }
-.ai-howto-fold > summary:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
-.ai-howto-fold > summary > .nk-btn { pointer-events: none; }   /* 整行都是开合的把手，里面那颗只是样子 */
-.bailian-host-guide { margin-top: 6px; padding: 10px 16px; border-radius: var(--nk-r-ctl); background: var(--nk-primary-soft); color: var(--nk-ink); }
-:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .ai-howto { width: 100%; padding: 10px 12px 10px 16px; }
-:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) :is(div.ai-howto, .ai-howto-fold) { background: var(--nk-primary-soft); }
-:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .ai-howto__icon { display: grid; }
-:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .ai-howto__lead { display: block; }
-:is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), #bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown)) .bailian-host-guide { margin-top: 0; padding: 2px 16px 14px 50px; background: none; }
+/* 「怎么找到 Host」点开的两步：接在输入框下面的一块浅底 */
+.bailian-host-guide { padding: 12px 18px; border-radius: var(--nk-r-ctl); background: var(--nk-primary-soft); color: var(--nk-ink); }
 .bailian-host-guide ol { margin: 0 0 8px; padding-inline-start: 1.4em; }
 .bailian-host-guide li + li { margin-top: 6px; }
 /* 步骤里的链接要一眼看得出能点：新手引导的第一步就是点它 */
@@ -624,6 +626,7 @@ select.api-provider-select:not(.is-enhanced), #chatgpt-account, .subscription-mo
 }
 /* 窄到两列放不下：模型卡一列，管理簿的名字折到输入框上面（上面「展开占满整行」那一段只在宽于 940 时生效，两处是一对） */
 @media (max-width: 940px) {
+  .ai-pair { grid-template-columns: minmax(0, 1fr); }
   .custom-api-container { grid-template-columns: minmax(0, 1fr); }
   .connectivity-test-btn-wrapper { padding-inline-end: 0; }
   .clear-custom-api-wrapper { grid-row: auto; justify-self: start; }

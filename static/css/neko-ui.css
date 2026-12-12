@@ -2583,6 +2583,9 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
   font-size: var(--nk-guide-font, var(--nk-fs-lg)); letter-spacing: calc(var(--nk-ls, 1) * .12em); line-height: 1.6;
 }
 .nk-guide__bubble[data-nk-empty] { visibility: hidden; }
+/* 她带人去做一件事：那句话下面一颗小按钮（say() 的第三个参数给了才有） */
+.nk-guide__bubble[data-nk-action] { display: grid; justify-items: center; gap: 10px; padding-bottom: 16px; }
+.nk-guide__action[hidden] { display: none; }
 /* 气泡的小尾巴：和气泡同一个底、同一条边，朝着她 */
 .nk-guide__bubble::after {
   content: ""; position: absolute; left: calc(34% - 7px); bottom: -8.5px; width: 14px; height: 14px; rotate: 45deg;
@@ -2605,6 +2608,9 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 .nk-guide[data-nk-compact] > .nk-guide__pet { display: none; }
 .nk-guide[data-nk-compact] > .nk-guide__bubble.nk-bubble { box-sizing: border-box; width: 100%; padding: 10px 18px; border-radius: var(--nk-r-card); text-align: start; text-wrap: wrap; font-size: var(--nk-fs-md); }
 .nk-guide[data-nk-compact] > .nk-guide__bubble::after { display: none; }
+/* 只留气泡的那一档放不下按钮：这时按钮不出，页面上要另有同样的入口 */
+.nk-guide[data-nk-compact] > .nk-guide__bubble[data-nk-action] { display: block; padding-bottom: 10px; }
+.nk-guide[data-nk-compact] > .nk-guide__bubble > .nk-guide__action { display: none; }
 
 /* ---------- 10. 各语言的字体 ---------- */
 /* 标题、正文用思源系列各语言的姊妹版（都是 OFL），和简体中文是同一套设计。

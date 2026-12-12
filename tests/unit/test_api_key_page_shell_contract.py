@@ -205,49 +205,66 @@ def test_stylesheet_uses_design_tokens_only():
     assert not re.search(r"#chatgpt-settings\s*\{[^}]*margin-bottom:", css)
 
 
-def test_guide_entries_sit_right_under_the_field_they_explain():
-    """How to get a key / how to find the Host: one entry each, in the row of the field it is about.
+def test_provider_and_key_sit_side_by_side_with_their_guide_entries():
+    """The provider-and-key screen: one card per kind of model, provider and key in one row.
 
-    While the field is empty the entry is a full-width note; once filled it shrinks to its
-    button. The stylesheet tells the two apart by :placeholder-shown, with no script involved.
+    The default window shows both cards and the Host field without scrolling, which is why
+    the two controls share a row. How to get a key and how to find the Host are links in the
+    label row of the field they are about; the Host one unfolds its steps under the input.
     """
     tree = _tree()
 
     def classes(node: dict) -> list[str]:
         return (node["attrs"].get("class") or "").split()
 
-    # The quick-start dialog opens from the key row, not from a corner of the card heading.
+    def row_of(element_id: str) -> dict:
+        node = _by_id(tree, element_id)
+        while "field-row" not in classes(node):
+            node = node["parent"]
+        return node
+
+    pairs = [node for node in tree.nodes if "ai-pair" in classes(node)]
+    assert len(pairs) == 2
+    assert pairs[0]["attrs"].get("id") == "api-key-form", "the form the settings script submits is the first pair"
+    for pair, select_id, key_id in zip(pairs, ("coreApiSelect", "assistApiSelect"), ("apiKeyInput", "assistApiKeyInput")):
+        rows = [node for node in tree.nodes if node["parent"] is pair]
+        assert [classes(row) for row in rows] == [["field-row"], ["field-row"]]
+        assert row_of(select_id) is rows[0] and row_of(key_id) is rows[1]
+    # Each card is a labelled group, so two "provider" and two "API key" labels stay distinct.
+    for pair, title_id in zip(pairs, ("ai-core-title", "ai-assist-title")):
+        card = pair["parent"]
+        assert card["attrs"].get("role") == "group" and card["attrs"].get("aria-labelledby") == title_id
+        _by_id(tree, title_id)
+
+    # The quick-start dialog opens from the label row of the key field.
     button = _by_id(tree, "api-quick-start-button")
     assert button["attrs"]["aria-controls"] == "api-quick-start-dialog"
     assert button["attrs"]["data-i18n"] == "api.ai.how.key"
-    strip = button["parent"]
-    assert {"ai-howto", "nk-note"} <= set(classes(strip))
-    assert strip["parent"] is _by_id(tree, "apiKeyInput")["parent"]
-    row_children = [node for node in tree.nodes if node["parent"] is strip["parent"]]
-    assert row_children.index(strip) == row_children.index(_by_id(tree, "apiKeyInput")) + 1
+    assert {"ai-how", "api-guide-trigger"} <= set(classes(button))
+    head = button["parent"]
+    assert classes(head) == ["ai-fieldhead"] and head["parent"] is row_of("apiKeyInput")
+    assert [node["attrs"].get("for") for node in tree.nodes if node["parent"] is head and node["tag"] == "label"] == ["apiKeyInput"]
 
-    # The Host entry is the handle of the fold that holds the steps.
-    summaries = [node for node in tree.nodes if node["tag"] == "summary" and "bailianWorkspaceRow" in node["parents"]]
-    assert len(summaries) == 1
-    summary = summaries[0]
-    assert {"ai-howto", "nk-note"} <= set(classes(summary))
-    assert "ai-howto-fold" in classes(summary["parent"]) and summary["parent"]["tag"] == "details"
-    inside = [node["attrs"].get("data-i18n") for node in tree.nodes if node["parent"] is summary]
-    assert inside == [None, "api.ai.how.hostLead", "api.ai.how.host"]
-    assert _by_id(tree, "bailianWorkspaceConsoleLink")["parent"]["parent"]["parent"]["parent"] is summary["parent"]
+    # The Host entry toggles the steps that sit under the Host input.
+    host_row = _by_id(tree, "bailianWorkspaceRow")
+    assert host_row["parent"] is pairs[1]["parent"], "the Host field is in the general-model card, below the pair"
+    how = _by_id(tree, "ai-host-how")
+    assert how["attrs"]["aria-controls"] == "ai-host-steps" and how["attrs"]["data-i18n"] == "api.ai.how.host"
+    assert "ai-how" in classes(how) and classes(how["parent"]) == ["ai-fieldhead"] and how["parent"]["parent"] is host_row
+    steps = _by_id(tree, "ai-host-steps")
+    assert "bailianWorkspaceRow" in steps["parents"]
+    assert "ai-host-steps" in _by_id(tree, "bailianWorkspaceConsoleLink")["parents"]
+    # The template leaves the steps open; the home script folds them. Without the script they stay readable.
+    assert "hidden" not in steps["attrs"]
 
     css = STYLESHEET.read_text(encoding="utf-8")
-    loud = (
-        ":is(.field-row:has(#apiKeyInput:placeholder-shown:not(:disabled)), "
-        "#bailianWorkspaceRow:has(#bailianWorkspaceIdInput:placeholder-shown))"
-    )
-    assert f"{loud} .ai-howto__lead {{ display: block; }}" in css
-    assert ".ai-howto__icon, .ai-howto__lead { display: none; }" in css
-
-    # The Host row starts below the fold of the default window: the scroll area says so.
+    assert ".ai-pair { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);" in css
+    assert re.search(r"@media \(max-width: 940px\) \{\s*\.ai-pair \{ grid-template-columns: minmax\(0, 1fr\); \}", css)
+    # The earlier full-width note under the field and the fade over the last row are gone.
+    assert "ai-howto" not in css and "nk-scrollhint" not in css
     script = HOME_SCRIPT.read_text(encoding="utf-8")
-    assert "UI.attachScrollHint(stage)" in script
-    assert ".ai-stage > .nk-scrollhint > .nk-scrollhint__fade" in css
+    assert "attachScrollHint" not in script
+    assert "setHostSteps(false);" in script and "guide.say(text(line), key(line), lead);" in script
 
 
 def test_home_script_only_reads_the_form():
@@ -275,8 +292,10 @@ def _home_copy() -> dict[str, str]:
     assert len(pairs) >= 35
     in_template = dict(re.findall(r'data-i18n="(api\.ai\.[A-Za-z.]+)">([^<]*)<', _template()))
     # The two guide entries (how to get a key, how to find the Host) are plain markup in the form.
-    assert {"api.ai.how.keyLead", "api.ai.how.key", "api.ai.how.hostLead", "api.ai.how.host"} <= set(in_template)
-    assert not set(pairs) & set(in_template)
+    assert set(in_template) == {"api.ai.how.key", "api.ai.how.host"}
+    # She offers the same two entries from her bubble, so the script names them too: one wording.
+    for key, fallback in in_template.items():
+        assert pairs.get(key, fallback) == fallback, key
     pairs.update(in_template)
     return pairs
 
