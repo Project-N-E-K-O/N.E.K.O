@@ -9115,17 +9115,26 @@ def test_memory_browser_imprint_page_on_its_way_out_is_closed_to_the_keyboard(
     # asked in the page, in the same breath as the turn: the fade has only begun
     closed = """() => Object.fromEntries(Array.from(document.querySelectorAll('#memory-panel-imprint > .imprint-page'))
         .map(page => [page.dataset.imprintPageName, page.inert]))"""
-    turning = panel.evaluate(
+    # ... and turned back in that same breath too, so that the first turn cannot have finished in between
+    turning, wait, back = panel.evaluate(
         f"""panel => {{
-            panel.querySelector('[data-imprint-go="map"]').click();
-            return [panel.classList.contains('is-turning'), ({closed})()];
+            const closed = {closed};
+            const go = name => panel.querySelector(`[data-imprint-go="${{name}}"]`).click();
+            go('map');
+            const turning = [panel.classList.contains('is-turning'), closed()];
+            const leaving = panel.querySelector('.imprint-page-letter');
+            const wait = parseFloat(getComputedStyle(leaving).transitionDuration) * 1000;
+            go('letter');
+            return [turning, wait, closed()];
         }}"""
     )
     assert turning == [True, {"map": False, "letter": True}]
-    # turned back before the first turn was over: the letter takes the keyboard again
-    panel.locator('[data-imprint-go="letter"]').evaluate("word => word.click()")
-    assert mock_page.evaluate(closed) == {"map": True, "letter": False}
+    assert back == {"map": True, "letter": False}
+    # the first turn's time comes and goes: it was called off, nothing turns to the map any more
+    assert wait > 0
+    mock_page.wait_for_timeout(wait * 2 + 100)
     expect(panel).to_have_attribute("data-imprint-page", "letter")
+    assert mock_page.evaluate(closed) == {"map": True, "letter": False}
     expect(panel.locator("#memory-keepsake-export-btn, .imprint-letter-scroll button").first).to_be_visible()
 
 
