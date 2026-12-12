@@ -122,15 +122,15 @@ async def test_cancelled_record_write_keeps_discard_behind_the_disk_write(tmp_pa
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     write_json = module.atomic_write_json
 
-    def pause_write(path, data):
+    def pause_write(path, data, **options):
         if path == record and data["state"] == "cancelled":
             started.set()
             try:
                 assert release.wait(10)
-                return write_json(path, data)
+                return write_json(path, data, **options)
             finally:
                 finished.set()
-        return write_json(path, data)
+        return write_json(path, data, **options)
 
     monkeypatch.setattr(module, "atomic_write_json", pause_write)
     cancel_request = discard_request = None

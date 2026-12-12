@@ -8,7 +8,7 @@ import uuid
 import pytest
 
 from services.knowledge.models import MAX_ENTRIES_PER_PACK
-from services.knowledge.service import MAX_JOB_RECORD_BYTES, KnowledgeService
+from services.knowledge.service import MAX_JOB_RECORD_BYTES, ImportJob, KnowledgeService
 
 
 pytestmark = pytest.mark.unit
@@ -65,3 +65,35 @@ async def test_oversized_job_record_is_skipped_with_identity_only_warning(tmp_pa
         assert secret not in caplog.text
     finally:
         await service.stop()
+
+
+async def test_oversized_write_leaves_previous_record_readable(tmp_path):
+    service = KnowledgeService(tmp_path)
+    job = ImportJob(uuid.uuid4().hex, "imp.example", "queued", "now", "now")
+    await service._persist_job(job)
+    path = tmp_path / "jobs" / (job.job_id + ".json")
+    previous = path.read_bytes()
+    job.frozen_input = {"name": "猫" * (MAX_JOB_RECORD_BYTES // 3)}
+    assert len(json.dumps(service._job_record(job), ensure_ascii=False)) < MAX_JOB_RECORD_BYTES
+    with pytest.raises(OSError):
+        await service._persist_job(job)
+    assert path.read_bytes() == previous
+
+
+def test_reconcile_never_expands_a_readable_record_past_the_limit(tmp_path):
+    service = KnowledgeService(tmp_path)
+    job = ImportJob(uuid.uuid4().hex, "imp.example", "queued", "now", "now")
+    job.frozen_input = {"name": ""}
+
+    def encode():
+        return json.dumps(service._job_record(job), separators=(",", ":")).encode()
+
+    job.frozen_input["name"] = "x" * (MAX_JOB_RECORD_BYTES - len(encode()))
+    path = tmp_path / "jobs" / (job.job_id + ".json")
+    path.parent.mkdir()
+    previous = encode()
+    assert len(previous) == MAX_JOB_RECORD_BYTES
+    path.write_bytes(previous)
+    service._load_jobs_blocking()
+    assert service.list_jobs()[0]["reason"] == "process_interrupted"
+    assert path.read_bytes() == previous

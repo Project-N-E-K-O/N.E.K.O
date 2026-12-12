@@ -496,7 +496,7 @@ class KnowledgeService(
                     else:
                         job.state, job.reason = "failed", "process_interrupted"
                     try:
-                        atomic_write_json(path, self._job_record(job))
+                        atomic_write_json(path, self._job_record(job), max_bytes=MAX_JOB_RECORD_BYTES)
                     except OSError:
                         # A valid task stays visible and retryable even when
                         # its reconciled status cannot be written back yet.
@@ -528,8 +528,8 @@ class KnowledgeService(
                 if job.export_deleted:
                     return
                 record = self._job_record(job)
-                options = {"strict_dir_sync": True} if "pending_export_id" in record else {}
-                await self._thread(atomic_write_json, self.root / "jobs" / (job.job_id + ".json"), record, **options)
+                await self._thread(atomic_write_json, self.root / "jobs" / (job.job_id + ".json"), record,
+                                   max_bytes=MAX_JOB_RECORD_BYTES, strict_dir_sync="pending_export_id" in record)
 
         # An in-flight disk write still runs after caller cancellation. Keep
         # the lock with the write so discard cannot remove the record early.
