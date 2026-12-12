@@ -1064,6 +1064,8 @@ async def proxy_user_plugin_market_bridge(request: Request, path: str = ""):
 
 
 # Mount all routes.
+from main_routers.platform_dialogue_router import router as platform_dialogue_router
+app.include_router(platform_dialogue_router)
 app.include_router(config_router)
 app.include_router(emote_template_router)
 app.include_router(proactive_router)

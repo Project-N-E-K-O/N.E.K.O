@@ -205,7 +205,33 @@ async def _forward_binary(request: Request, path: str) -> Response:
     )
 
 
+async def _forward_platform_events() -> Response:
+    """Relay the authenticated, payload-free platform stream without buffering."""
+    client = _http()
+    req = client.build_request("GET", _console_url("platform-adapters/events"),
+        headers={TOKEN_HEADER: csrf_token()}, timeout=httpx.Timeout(None, connect=3.0))
+    try:
+        answer = await client.send(req, stream=True)
+    except httpx.HTTPError:
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+    if answer.status_code != 200 or _normalize_content_type(answer.headers.get("content-type")) != "text/event-stream":
+        await answer.aclose()
+        raise HTTPException(502, {"code": "agent_unreachable"})
+
+    async def chunks():
+        try:
+            async for chunk in answer.aiter_bytes():
+                yield chunk
+        finally:
+            await answer.aclose()
+
+    return StreamingResponse(chunks(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 async def _forward(request: Request, path: str) -> Response:
+    if request.method == "GET" and path == "platform-adapters/events":
+        return await _forward_platform_events()
     if request.method == "GET" and _is_binary_artifact_path(path):
         return await _forward_binary(request, path)
     url = _console_url(path)

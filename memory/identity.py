@@ -307,6 +307,9 @@ def normalize_account_record(
         ),
         "channels_seen": normalize_channels_seen(raw.get("channels_seen")),
     }
+    # Only the authenticated host QR flow can write this persisted attestation.
+    if account_platform(account_id) == "qq_official" and raw.get("qq_qr_owner_verified") is True:
+        record["qq_qr_owner_verified"] = True
     if isinstance(legacy_import, dict):
         record["legacy_import"] = {
             "source": str(legacy_import.get("source") or ""),

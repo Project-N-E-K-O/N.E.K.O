@@ -347,10 +347,6 @@ def parse_combined_overflow(said: str) -> tuple[int, int] | None:
     return None
 
 
-class _StreamIdleTimeoutError(TimeoutError):
-    """Raised when an open model stream yields no chunk for the idle timeout."""
-
-
 _TRANSIENT_STREAM_ERROR_NAMES = frozenset(
     {
         "RemoteProtocolError",
@@ -381,6 +377,8 @@ _RETRY_AFTER_PATTERNS = re.compile(
 
 def _is_transient_stream_drop(exc: BaseException) -> bool:
     """Whether ``exc`` indicates a transport drop or stall mid-stream."""
+    from utils.llm_client.generation import GenerationIdleTimeout as _StreamIdleTimeoutError
+
     if isinstance(exc, (_StreamIdleTimeoutError, ConnectionError, TimeoutError, asyncio.TimeoutError, EOFError)):
         return True
     for cls in type(exc).__mro__:
@@ -445,6 +443,8 @@ def _retry_delay(attempt: int, exc: BaseException) -> float:
 
 
 async def _sleep_cancellable(seconds: float, signal: CancellationToken | None) -> None:
+    from utils.llm_client.generation import GenerationCancelled as _Aborted
+
     if seconds <= 0:
         return
     loop = asyncio.get_running_loop()
@@ -1070,6 +1070,8 @@ _SERVER_ERROR_RE = re.compile(
 
 def classify_model_error(exc: BaseException | str, status_code: int | None = None) -> ErrorKind:
     """Classify a model/transport failure into a structured ``ErrorKind``."""
+    from utils.llm_client.generation import GenerationIdleTimeout as _StreamIdleTimeoutError
+
     if isinstance(exc, ContextOverflowError):
         return "context_overflow"
     code = status_code
@@ -1312,10 +1314,6 @@ class _ThinkTagSplitter:
         if self._state == "thinking":
             return rest, ""
         return "", rest
-
-
-class _Aborted(Exception):
-    pass
 
 
 class _ResponseBuilder:
@@ -2143,6 +2141,12 @@ class LLMClientProvider:
         track_fallback_state: bool = False,
         used_fallback_out: list[bool] | None = None,
     ) -> AsyncIterator[AssistantMessageEvent]:
+        from utils.llm_client.generation import (
+            GenerationCancelled as _Aborted,
+            GenerationIdleTimeout as _StreamIdleTimeoutError,
+            GenerationStream,
+        )
+
         from config.nekopower_settings import (
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
             TASK_AGENT_STREAM_MAX_RETRIES,
@@ -2202,7 +2206,6 @@ class LLMClientProvider:
             max_stream_retries = max(0, int(TASK_AGENT_STREAM_MAX_RETRIES))
             idle_timeout = float(TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS)
             wire_text_part_cap = WIRE_TEXT_PART_MAX_TOKENS
-            loop = asyncio.get_running_loop()
 
             async def _build_wire_payload(
                 target_client: Any,
@@ -2387,36 +2390,22 @@ class LLMClientProvider:
                         info.adjusted_max_tokens,
                     )
                     self._notify_model_fallback(info)
-                with suppress_token_tracking():
-                    iterator = client.astream(wire, **overrides).__aiter__()
+                # PROMPT-INTEGRATION: core.generation -- the same single-request
+                # executor as desktop text dialogue; scoped wire context and tools
+                # remain caller-owned. No desktop history or permissions are read.
+                iterator = GenerationStream(
+                    client,
+                    wire,
+                    overrides=overrides,
+                    first_chunk_timeout=first_chunk_timeout,
+                    chunk_idle_timeout=chunk_idle_timeout,
+                    is_cancelled=signal.is_cancelled if signal is not None else None,
+                    suppress_usage_tracking=True,
+                )
+                received_chunk = False
                 try:
-                    last_activity = loop.time()
-                    received_chunk = False
-                    while True:
-                        with suppress_token_tracking():
-                            pending = asyncio.ensure_future(iterator.__anext__())
-                        active_timeout = chunk_idle_timeout if received_chunk else first_chunk_timeout
-                        while True:
-                            done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
-                            if done:
-                                break
-                            if signal is not None and signal.is_cancelled():
-                                raise _Aborted
-                            if active_timeout > 0 and (loop.time() - last_activity) >= active_timeout:
-                                pending.cancel()
-                                await asyncio.gather(pending, return_exceptions=True)
-                                pending = None
-                                raise _StreamIdleTimeoutError(
-                                    f"model stream stalled for {active_timeout:.0f}s with no chunks"
-                                )
-                        try:
-                            chunk = pending.result()
-                        except StopAsyncIteration:
-                            break
-                        finally:
-                            pending = None
+                    async for chunk in iterator:
                         received_chunk = True
-                        last_activity = loop.time()
                         for event in builder.feed(chunk):
                             yield event
                         if builder.emitted_output:

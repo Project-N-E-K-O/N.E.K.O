@@ -7,6 +7,7 @@ conversation still gets its facts extracted.
 """
 
 import asyncio
+from collections.abc import Callable
 import time
 
 from memory import received_messages
@@ -108,6 +109,8 @@ async def extract_owner_dm_messages(
     name: str,
     raw_messages: list[str],
     message_provenance: list[dict] | None = None,
+    *,
+    authorization_check: Callable[[], None] | None = None,
 ) -> int:
     """Run Stage-1 private fact extraction on verified-owner DM human messages (Decision 1C).
 
@@ -115,7 +118,9 @@ async def extract_owner_dm_messages(
     ``MAX_ENTRIES_PER_RUN`` per call, matching ``extract_received``). Stage-2
     dedup/judging belongs to the normal memory organizer. Raises
     ``FactExtractionFailed`` / ``FactEvidenceUnavailable`` fail-closed so the
-    caller keeps its consolidation cursor intact for retry.
+    caller keeps its consolidation cursor intact for retry. The owner-DM route
+    supplies ``authorization_check`` so Stage-1 rechecks live identity before and
+    after generation, including empty results that would otherwise write progress.
     """
     from memory.long_term_sync import iso as _sync_iso
 
@@ -142,7 +147,9 @@ async def extract_owner_dm_messages(
         unread.append(HumanMessage(content=cleaned, additional_kwargs=extra))
     if not unread:
         return 0
-    await runtime.fact_store.extract_facts(unread, name, fail_closed=True)
+    # Optional for existing local callers; the owner-DM route always supplies it.
+    guarded = {"authorization_check": authorization_check} if authorization_check is not None else {}
+    await runtime.fact_store.extract_facts(unread, name, fail_closed=True, **guarded)
     from .long_term_sync import queue_capture_after_extraction
     queue_capture_after_extraction(name)
     return len(unread)

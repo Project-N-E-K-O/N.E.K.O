@@ -1640,7 +1640,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             return True
         return False
 
-    async def receive_message(self, timeout: float = 1.0) -> Optional[dict[str, Any]]:
+    async def receive_message(self, timeout: float | None = 1.0) -> Optional[dict[str, Any]]:
         # Dequeue and stamp the dedup record in one uninterrupted step. Two failure
         # modes motivate this, and each is covered by a different half:
         #

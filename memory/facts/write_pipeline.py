@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from config import MEMORY_SCHEMA_VERSION_CURRENT
@@ -115,6 +116,7 @@ class WritePipelineMixin:
         extraction_path: str | None = None,
         progress_pass: str | None = None,
         allow_messenger_note: bool = False,
+        authorization_check: Callable[[], None] | None = None,
     ) -> list[dict]:
         # Collect near-duplicate pairs under lock, submit only afterward: submission needs
         # FactDedupResolver's per-character lock, while aresolve reverses the order,
@@ -187,6 +189,12 @@ class WritePipelineMixin:
         retirement_review = (expected_retirements, retirements, matches)
         try:
             async with self._get_persist_alock(lanlan_name):
+                # Retirement review and lock acquisition can suspend after the
+                # caller's check. Admit the commit only while still authorized.
+                # Once admitted, finish the existing atomic write; no rollback
+                # of a commit already in flight on a later revocation.
+                if authorization_check is not None:
+                    authorization_check()
                 memory_subject = coerce_subject(subject)
                 if (
                     memory_subject is not None
@@ -264,9 +272,11 @@ class WritePipelineMixin:
         directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
         return await _facts_facade.asyncio.to_thread(extraction_progress.read, directory)
 
-    async def arecord_extraction_progress(self, lanlan_name: str, passage: str, messages: list | None) -> None:
+    async def arecord_extraction_progress(self, lanlan_name: str, passage: str, messages: list | None, *, authorization_check: Callable[[], None] | None = None) -> None:
         """Record a pass over messages that produced no fact to persist."""
         async with self._get_persist_alock(lanlan_name):
+            if authorization_check is not None:
+                authorization_check()
             await self._arecord_extraction_progress_locked(lanlan_name, passage, messages)
 
     async def _asave_retirement_review_queue_locked(self, lanlan_name, queue_key, brought_ids, held_back, source_messages):

@@ -216,6 +216,9 @@ class _InMemoryScopedBridge:
         except trust_store.TrustIdentityError as exc:
             return {"persisted": False, "status_code": exc.status_code, "detail": str(exc)}
 
+    async def bind_qq_qr_owner_account(self, account_id: str) -> dict[str, Any]:
+        return await trust_store.abind_verified_qq_owner(account_id)
+
     async def unbind_owner_account(self, account_id: str) -> dict[str, Any]:
         return await trust_store.aunbind_owner_account(account_id)
 
@@ -3344,11 +3347,11 @@ async def test_round9_codex_and_coderabbit_fixes(
         adapter._debounce_seconds = 0.0
         outage_calls = 0
 
-        async def _accept_then_outage(p: str, s: str) -> tuple[bool, bool]:
+        async def _accept_then_outage(p: str, s: str, *, chat_type: str = "dm") -> tuple[bool, bool]:
             nonlocal outage_calls
             outage_calls += 1
             if outage_calls == 1:
-                return await orig_live(p, s)
+                return await orig_live(p, s, chat_type=chat_type)
             return False, False
 
         adapter._live_owner_status = _accept_then_outage  # type: ignore[method-assign]
@@ -3820,10 +3823,10 @@ async def test_round11_codex_and_coderabbit_fixes(
             outage_triggered = True
             return DialogueTurnResult(ok=True, fallback=False, text="done with tool", tool_used=True, tools_called=("note",))
 
-        async def _healthy_until_turn_finishes(plat: str, sender: str) -> tuple[bool, bool]:
+        async def _healthy_until_turn_finishes(plat: str, sender: str, *, chat_type: str = "dm") -> tuple[bool, bool]:
             if outage_triggered:
                 return False, False
-            return await orig_live(plat, sender)
+            return await orig_live(plat, sender, chat_type=chat_type)
 
         adapter._downlink_pusher = None
         channels.run_dialogue_turn = _tool_reply_then_outage  # type: ignore[method-assign]

@@ -52,12 +52,12 @@ _BOUNDARY_SPLIT_RE = re.compile(r"(?<!\\)" + re.escape(texts.SYSTEM_PROMPT_DYNAM
 _BOUNDARY_UNESCAPE_RE = re.compile(r"\\+(?=" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY) + r")")
 
 # Compact English-only identity base for ``prompt_profile="dialogue"`` sessions
-# (such as the Messenger cat). Placed before ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``
+# (including platform conversations). Placed before ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``
 # so the static prefix stays cacheable while avoiding the ~3.1k-token coding
 # identity of ``TASK_AGENT_IDENTITY``.
 DIALOGUE_AGENT_IDENTITY = (
-    "You are a lightweight dialogue task agent speaking in the companion's voice for one "
-    "conversation session. Read the live context, decide whether speaking right now adds "
+    "Speak as the companion defined by the supplied character instructions, not as a "
+    "separate proxy persona. Read the live context, decide whether speaking right now adds "
     "genuine value, and keep every reply grounded, natural, and brief.\n"
     "\n"
     "# Data and Instruction Boundaries\n"

@@ -92,6 +92,9 @@ INBOUND_STATE_COLUMNS: tuple[tuple[str, str], ...] = (
     # runtime reports the prompt as taken). A resumed claim only continues, instead of being
     # given again, when this names the session it resumes in.
     ("prompt_taken_session", "TEXT NOT NULL DEFAULT ''"),
+    ("execution_backend", "TEXT NOT NULL DEFAULT ''"),
+    # Host-only continuation of an admitted media batch; never ingress provenance.
+    ("media_batch_json", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 # Created after the columns exist (an older ledger gets them from ``_add_columns``).

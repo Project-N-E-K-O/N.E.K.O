@@ -712,6 +712,12 @@ async def agent_command(payload: Dict[str, Any]):
             was_on = bool(Modules.analyzer_enabled)
             Modules.analyzer_enabled = True
             Modules.analyzer_profile = (payload or {}).get("profile", {}) or {}
+            if not was_on:
+                # Also runs for saved-intent replay at cold start. Off by default;
+                # no panel visit, plugin enable or model warmup is needed for adapters.
+                from .nekopower_mount import restore_platform_connections
+
+                _create_tracked_task(restore_platform_connections())
             if gate.get("ready") is True:
                 if not was_on:
                     # Until the check below answers, "not ready" with no

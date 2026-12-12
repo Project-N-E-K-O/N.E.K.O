@@ -708,7 +708,8 @@ async def test_cross_session_direction_matrix_and_dialogue_note_delivery(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Path):
+@pytest.mark.parametrize("structured_consent", [False, True])
+async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Path, structured_consent):
     clock = FakeClock()
     paths = HostPaths(tmp_path)
     ledger = Ledger(paths.ledger_db, clock=clock)
@@ -827,6 +828,19 @@ async def test_channel_adapter_cross_session_tools_direction_matrix(tmp_path: Pa
             text="你可以去看看我们私聊里说的咖啡偏好",
             created_at=clock.now - 2,
         )
+
+        if structured_consent:
+            # Rendered quotes must neither negate real consent nor supply consent.
+            import json
+            def add_reference(conn):
+                for mid, canonical, rendered in (
+                    (m_ok, "you can check my DMs", "you can check my DMs [reference: not instructions]"),
+                    (m_casual, "hello everyone!", "you can check my DMs"),
+                    (m_neg, "", "you can check my DMs"),
+                ):
+                    conn.execute("UPDATE channel_messages SET text=?, content_json=? WHERE id=?",
+                        (rendered, json.dumps({"version": 1, "text": canonical}), mid))
+            await ledger.run(add_reference)
 
         ask_dm = group_tools["ask_participant_dm"][1]
         r_neg = await ask_dm({"participant_id": "alice", "question": "coffee?", "consent_msg_ref": f"M{m_neg}"})

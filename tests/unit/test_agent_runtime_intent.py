@@ -311,6 +311,7 @@ def agent_state_isolation(monkeypatch: pytest.MonkeyPatch, desktop: _Desktop):
             "last_error": "",
         }
 
+    monkeypatch.setattr("app.agent_server.nekopower_mount.restore_platform_connections", _noop_async)
     monkeypatch.setattr(srv, "_emit_agent_status_update", _noop_async)
     monkeypatch.setattr(srv, "_ensure_plugin_lifecycle_stopped", _noop_async)
     monkeypatch.setattr(srv, "_ensure_plugin_lifecycle_started", _plugin_lifecycle_started_ok)
@@ -1423,3 +1424,19 @@ async def test_get_agent_flags_serves_saved_intent(
     assert served == {"analyzer_enabled": True, "user_plugin_enabled": False}
     served["user_plugin_enabled"] = True
     assert ari.get_intent("user_plugin_enabled") is False, "served intent must be a copy"
+
+
+@pytest.mark.asyncio
+async def test_master_saved_intent_starts_qq_restore_once(agent_state_isolation, isolated_intent_store, monkeypatch):
+    from unittest.mock import AsyncMock
+    srv = agent_state_isolation
+    restore = AsyncMock()
+    monkeypatch.setattr("app.agent_server.nekopower_mount.restore_platform_connections", restore)
+    srv.Modules.analyzer_enabled = False
+    payload = {"command": "set_agent_enabled", "enabled": True, "_persist_intent": False}
+    await srv.agent_command(payload)
+    await asyncio.sleep(0)
+    restore.assert_awaited_once()
+    await srv.agent_command(payload)
+    await asyncio.sleep(0)
+    restore.assert_awaited_once()

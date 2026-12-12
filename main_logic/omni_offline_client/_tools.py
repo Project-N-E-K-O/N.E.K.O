@@ -13,8 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from copy import copy
 import json
 
+from utils.image_history import without_image_pixels
+from utils.llm_client.generation import GenerationStream
 from utils.llm_client.messages import message_metadata
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
@@ -139,7 +142,9 @@ def _is_screen_result_message(message):
 class _ToolingMixin(_TurnContextMixin):
     # The request view below splices the session's resident turn context
     # (``_turn_context``), so every client that builds one carries it.
-    def _dialog_messages_for_provider(self, messages, *, instruction=None, own_rounds=None):
+    def _dialog_messages_for_provider(
+        self, messages, *, instruction=None, own_rounds=None, image_history_boundary=None,
+    ):
         """Build the request view of ``messages``; the saved history is untouched.
 
         ``instruction`` is a ``prompt_ephemeral`` turn's message, which the
@@ -176,6 +181,26 @@ class _ToolingMixin(_TurnContextMixin):
         """
         context_ids = self._turn_context_message_ids(instruction)
         messages = self._with_resident_context(messages)
+        # Insert knowledge while anchors still have their canonical identities;
+        # pixel-free copies belong only to this request, never to the session.
+        if image_history_boundary is not None:
+            # Platform turns share words, not earlier turns' pixels. The
+            # mutable ref follows current-user replacements on retry. If it
+            # is lost, fail closed rather than forwarding historical images.
+            boundary = _find_by_identity(messages, -1, image_history_boundary[0])
+            boundary = len(messages) if boundary < 0 else boundary
+            projected = []
+            for index, message in enumerate(messages):
+                content = message.get("content") if isinstance(message, dict) else message.content
+                clean = without_image_pixels(content) if index < boundary else content
+                if clean is not content:
+                    message = copy(message)
+                    if isinstance(message, dict):
+                        message["content"] = clean
+                    else:
+                        message.content = clean
+                projected.append(message)
+            messages = projected
         if instruction is not None:
             messages = self._with_instruction(messages, instruction, own_rounds)
         # The synthetic context blocks are not the user's turn: the screen
@@ -196,10 +221,12 @@ class _ToolingMixin(_TurnContextMixin):
         if tool_rounds is None:
             tool_rounds = []
         instruction = overrides.pop("_instruction", None)
+        image_history_boundary = overrides.pop("_image_history_boundary", None)
 
         def request_view(messages):
             return self._dialog_messages_for_provider(
                 messages, instruction=instruction, own_rounds=tool_rounds,
+                image_history_boundary=image_history_boundary,
             )
         return tool_rounds, instruction, request_view
 
@@ -594,12 +621,14 @@ class _ToolingMixin(_TurnContextMixin):
                 return False
 
             cache_retry = {"before_cache_retry": guarded_cache_retry}
+        # PROMPT-INTEGRATION: core.generation -- share request execution,
+        # preserving screen-consent retry guards and deterministic stream cleanup.
         try:
-            async for chunk in self.llm.astream(messages, **cache_retry, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
-                received_any = True
-                # No cancellation check here: the caller publishes what this
-                # request delivered on its first chunk, then checks.
-                yield chunk
+            async with GenerationStream(self.llm, messages, overrides={**overrides, **cache_retry}) as generation:
+                async for chunk in generation:
+                    received_any = True
+                    # The caller publishes first-chunk receipts before checking cancellation.
+                    yield chunk
             return
         except Exception as exc:
             if cache_retry_vetoed and not received_any:
@@ -1841,9 +1870,8 @@ class _ToolingMixin(_TurnContextMixin):
         if (
             tools_payload
             and getattr(self, "_openai_tools_unsupported_with_images", False)
-            # Judge the request actually sent: it carries a proactive turn's
-            # instruction images, and earlier turns' screen evidence is
-            # already projected to receipts there.
+            # Judge the actual request: platform history omits earlier pixels,
+            # old screen captures are receipts, and proactive images ride the instruction.
             and self._messages_carry_images(request_view(messages))
         ):
             tools_payload = None

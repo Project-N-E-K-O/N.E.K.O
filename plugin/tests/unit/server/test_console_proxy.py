@@ -604,3 +604,35 @@ async def test_read_console_questions_fetches_concurrently_with_short_agent_time
             assert [row["task_id"] for row in r_to.json()["questions"]] == ["self-settings:Lan:q1"]
     finally:
         await upstream.aclose()
+
+
+async def test_platform_events_are_streamed_with_internal_auth(app, agent):
+    agent.answer = httpx.Response(200, content=b"event: changed\ndata: {}\n\n",
+                                 headers={"Content-Type": "text/event-stream"})
+    async with _client(app, _page_reads()) as client:
+        answer = await client.get("/console/platform-adapters/events")
+    assert answer.status_code == 200
+    assert answer.text == "event: changed\ndata: {}\n\n"
+    assert answer.headers["cache-control"] == "no-store"
+    assert agent.answer.is_closed
+    request, = agent.requests
+    assert request.headers["X-CSRF-Token"] == mutation_auth.AUTOSTART_CSRF_TOKEN
+    assert request.extensions["timeout"]["read"] is None
+    assert request.extensions["timeout"]["connect"] == 3
+
+
+async def test_platform_events_reject_cross_origin_before_contacting_agent(app, agent):
+    async with _client(app, {"Origin": "https://outside.invalid", "Sec-Fetch-Site": "cross-site"}) as client:
+        answer = await client.get("/console/platform-adapters/events")
+    assert answer.status_code == 403
+    assert not agent.requests
+
+
+@pytest.mark.parametrize("status,mime", [(403, "text/event-stream"), (200, "text/html")])
+async def test_platform_events_reject_non_stream_upstream(app, agent, status, mime):
+    agent.answer = httpx.Response(status, content=b"private", headers={"Content-Type": mime})
+    async with _client(app, _page_reads()) as client:
+        answer = await client.get("/console/platform-adapters/events")
+    assert answer.status_code == 502
+    assert "private" not in answer.text
+    assert agent.answer.is_closed

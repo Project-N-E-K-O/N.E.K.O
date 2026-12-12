@@ -1161,6 +1161,7 @@ async def _probe_dialogue_model_caps(
 ) -> Dict[str, Any]:
     """Probe Messenger model readiness/image/billing status without lazily building NekoPowerHost."""
     from nekopower.host.channel import probe_cold_dialogue_capabilities
+    from app.agent_server.platforms.catalog import builtin_platform_definitions
 
     host = peek_host()
     if host is not None:
@@ -1170,6 +1171,7 @@ async def _probe_dialogue_model_caps(
             session_key=session_key,
         )
     return await probe_cold_dialogue_capabilities(
+        platform_definitions=builtin_platform_definitions(),
         lanlan_name=lanlan_name,
         channel_kind=channel_kind,
         session_key=session_key,
@@ -1294,6 +1296,10 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     channel_kind = body.get("channel_kind")
     clean_key = session_key.strip() if isinstance(session_key, str) and session_key.strip() else "main"
     clean_channel = channel_kind.strip() if isinstance(channel_kind, str) and channel_kind.strip() else "main"
+    # Platform identity and scoped memory must come from the authenticated adapter
+    # pipeline, never a caller-supplied channel kind on the desktop proactive API.
+    if clean_channel.startswith("ext_"):
+        return _dialogue_fallback("external_channel_requires_adapter")
 
     gate = _agent_server_facade._check_agent_api_gate()
     gate_ready = isinstance(gate, dict) and bool(gate.get("ready"))
@@ -1849,6 +1855,10 @@ def hud_status(status: str) -> str:
 
     return _HUD_STATUS.get(status, status)
 
+
+from .api_platform_adapters import build_platform_internal_router
+
+app.include_router(build_platform_internal_router(ready_host))
 
 app.include_router(build_console_router(
     ready_host, _console_token, character=_console_character,

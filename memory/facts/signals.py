@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from config import (
     EVIDENCE_DETECT_SIGNALS_MAX_OBSERVATIONS,
@@ -687,6 +688,7 @@ class SignalsMixin:
         reconciled_facts: list[dict] | None = None,
         conversation_at: datetime | None = None,
         label_own_words: bool = False,
+        authorization_check: Callable[[], None] | None = None,
     ) -> list[dict]:
         """Stage-1-only backward-compat entry.
 
@@ -724,6 +726,12 @@ class SignalsMixin:
         ``conversation_at``: when the turn took place, for the pinned-fact
         section (a turn replayed after a restart is older than now).
         """  # noqa: DOCSTRING_CJK
+        # This synchronous guard may raise on revoked/unavailable authority. It is
+        # deliberately outside the best-effort LLM error handling. It also guards
+        # the empty-result path, which can drain pending facts and persist progress.
+        # It is not a transaction lock or rollback of a commit already in flight.
+        if authorization_check is not None:
+            authorization_check()
         conversation_at = _prompt_clock(messages, conversation_at)
         memory_subject = coerce_subject(subject)
         expected_subject_generation = (
@@ -736,6 +744,8 @@ class SignalsMixin:
             speaker_label=speaker_label,
             label_own_words=label_own_words,
         )
+        if authorization_check is not None:
+            authorization_check()
         if extracted is None and fail_closed:
             raise FactExtractionFailed(
                 f"Stage-1 LLM call failed for {lanlan_name!r} (fail_closed caller)"
@@ -765,11 +775,18 @@ class SignalsMixin:
                     # back, and records progress the way a non-empty one does.
                     drained: list[dict] = []
                     await self._apersist_new_facts(lanlan_name, [], source_messages=messages, progress_pass='a',
-                                                   source_accepted=drained)
+                                                   source_accepted=drained,
+                                                   **({'authorization_check': authorization_check} if authorization_check is not None else {}))
                     # Brought-back candidates join the pinned section as they would have.
+                    if authorization_check is not None:
+                        try:
+                            authorization_check()
+                        except Exception:
+                            return []
                     await self._aadmit_pinned_candidates(lanlan_name, drained, conversation_at=conversation_at)
                 else:
-                    await self.arecord_extraction_progress(lanlan_name, 'a', messages)
+                    await self.arecord_extraction_progress(lanlan_name, 'a', messages,
+                        **({'authorization_check': authorization_check} if authorization_check is not None else {}))
             return []
         source_accepted: list[dict] = []
         created = await self._apersist_new_facts(
@@ -780,8 +797,14 @@ class SignalsMixin:
             source_messages=messages,
             source_accepted=source_accepted,
             progress_pass='a',
+            **({'authorization_check': authorization_check} if authorization_check is not None else {}),
         )
         if memory_subject is None:
+            if authorization_check is not None:
+                try:
+                    authorization_check()
+                except Exception:
+                    return created
             # Private chat only: the pinned section renders into the private
             # prompt, so scoped (group / member) content must never enter it.
             await self._aadmit_pinned_candidates(
