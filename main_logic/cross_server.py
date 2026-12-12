@@ -54,6 +54,7 @@ logger = get_module_logger(__name__, "Main")
 AVATAR_INTERACTION_MEMORY_DEDUPE_WINDOW_MS = AVATAR_INTERACTION_DEDUPE_WINDOW_MS
 MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
+_MEMORY_PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError)
 emoji_pattern = re.compile(r'[^\w\u4e00-\u9fff\s>][^\w\u4e00-\u9fff\s]{2,}[^\w\u4e00-\u9fff\s<]', flags=re.UNICODE)
 emoji_pattern2 = re.compile("["
         u"\U0001F600-\U0001F64F"  # emoticons
@@ -993,7 +994,7 @@ async def _post_memory_server(
     status_code = response.status_code
 
     if status_code < 200 or status_code >= 300:
-        return False, f"HTTP {status_code} (body_len={len(raw_body)})", {}
+        return False, f"HTTP {status_code} (body_len={len(raw_body)})", {"http_status": status_code}
 
     try:
         result = json.loads(raw_body) if raw_body else {}
@@ -1363,7 +1364,7 @@ async def run_sync_connector(
     # and the loop never waits for them (#3601): a hot-reset /renew summary or a slow /cache must
     # not hold up analyzer requests, bullet forwarding, or the next turn of a live conversation.
     memory_lane: asyncio.Queue = asyncio.Queue()
-    # Failed caches, refused settlements and the turns held behind them
+    # Undelivered caches, refused settlements and the turns held behind them
     # drain in delivery order with their original language and boundary.
     deferred_writes: deque[tuple[str, list, dict]] = deque()
     # Avatar dedupe entries whose /cache failed while a later interaction already held the slot,
@@ -1425,13 +1426,14 @@ async def run_sync_connector(
         while deferred_writes:
             endpoint, payload, options = deferred_writes[0]
             if endpoint == "cache":
-                if not await _send_turn_cache(payload, **options):
+                retry = await _send_turn_cache(payload, **options)
+                if retry:
                     return
                 deferred_writes.popleft()
                 continue
             try:
                 ok, detail, result = await _post_memory_server(endpoint, lanlan_name, payload, **options)
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            except _MEMORY_PRE_SEND_ERRORS:
                 return  # No request reached the server.
             except Exception as exc:
                 ok, detail, result = False, type(exc).__name__, {}
@@ -1516,7 +1518,7 @@ async def run_sync_connector(
             avatar_interaction_memory_cache.pop(dedupe_key, None)
 
     async def _cache_turn_end(messages, language, render_language):
-        # As before, combine a failed cache write with the next compatible
+        # Combine an undelivered cache write with the next compatible
         # turn. Keep held turns separate while an older settlement is blocked.
         if len(deferred_writes) == 1:
             messages = _take_memory_carry(messages, language, render_language)
@@ -1526,8 +1528,9 @@ async def run_sync_connector(
         await _drain_memory_writes()
 
     async def _send_turn_cache(payload, language, render_language) -> bool:
+        """Return whether the whole batch is safe to retry."""
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_memory_server(
                 "cache",
                 lanlan_name,
                 payload,
@@ -1542,21 +1545,25 @@ async def run_sync_connector(
                 e,
                 memory_cache_health_state,
             )
-            return False
+            # Reading the reply can fail after /cache has already appended the
+            # turn. A replay, even on flush or shutdown, would assign a new UID.
+            return isinstance(e, _MEMORY_PRE_SEND_ERRORS)
         if ok:
             _mark_memory_cache_success(
                 lanlan_name,
                 MEMORY_CACHE_SCOPE_TURN_END,
                 memory_cache_health_state,
             )
-        else:
-            _mark_memory_cache_business_failure(
-                lanlan_name,
-                MEMORY_CACHE_SCOPE_TURN_END,
-                err_detail,
-                memory_cache_health_state,
-            )
-        return ok
+            return False
+        _mark_memory_cache_business_failure(
+            lanlan_name,
+            MEMORY_CACHE_SCOPE_TURN_END,
+            err_detail,
+            memory_cache_health_state,
+        )
+        # Only pre-admission refusals of this unkeyed, local endpoint are
+        # replayable. Malformed replies and late errors are ambiguous too.
+        return result.get("error_code") == "recent_pending_full" or result.get("http_status") in (409, 503)
 
     async def _settle_hot_reset(messages, language, render_language, boundary_id):
         # Hot-reset failures are logged without interrupting the live session.

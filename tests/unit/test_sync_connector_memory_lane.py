@@ -137,7 +137,8 @@ async def test_hot_reset_memory_failure_is_not_shown_to_the_user(connector, fail
 
 @pytest.mark.asyncio
 async def test_rejected_turn_end_cache_is_resent_with_the_next_write(connector):
-    memory = _Memory(results={"cache": [(False, "HTTP 503", {}), (True, "", {})]})
+    refused = (False, "full", {"error_code": "recent_pending_full"})
+    memory = _Memory(results={"cache": [refused, (True, "", {})]})
     queue, _ = connector(memory)
 
     for item in _turn("u1", "a1") + _turn("u2", "a2"):
@@ -153,8 +154,8 @@ async def test_rejected_turn_end_cache_is_resent_with_the_next_write(connector):
 
 
 @pytest.mark.asyncio
-async def test_failed_cache_is_carried_into_the_hot_reset(connector):
-    memory = _Memory(results={"cache": httpx.ReadTimeout("busy")})
+async def test_undelivered_cache_is_carried_into_the_hot_reset(connector):
+    memory = _Memory(results={"cache": httpx.ConnectTimeout("offline")})
     queue, _ = connector(memory)
 
     for item in _turn("u1", "a1"):
@@ -162,6 +163,62 @@ async def test_failed_cache_is_carried_into_the_hot_reset(connector):
     queue.put_nowait({"type": "system", "data": "renew session"})
     await _until(lambda: memory.endpoints() == ["cache", "renew"])
     assert _texts(memory.posts[1][1]) == ["u1", "a1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["flush", "stop", "turn", "renew"])
+@pytest.mark.parametrize("outcome", ["read_timeout", "bad_json", "late_error", "connect", "busy", "unavailable"])
+async def test_cache_replay_requires_known_non_delivery(monkeypatch, finish, outcome):
+    from main_logic import cross_server
+
+    sent = []
+    refused = outcome in {"connect", "busy", "unavailable"}
+
+    async def post(url, **kwargs):
+        sent.append((url.split("/")[-2], _texts(json.loads(kwargs["json"]["input_history"]))))
+        if len(sent) == 1:
+            if outcome == "read_timeout":
+                raise httpx.ReadTimeout("response lost after append")
+            if outcome == "bad_json":
+                return httpx.Response(200, content=b"{")
+            if outcome == "late_error":
+                return httpx.Response(200, json={"status": "error", "message": "unknown admission"})
+            if outcome == "connect":
+                raise httpx.ConnectError("offline")
+            return httpx.Response(409 if outcome == "busy" else 503)
+        return httpx.Response(200, json={"status": "cached"})
+
+    client = AsyncMock()
+    client.post.side_effect = post
+    monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", AsyncMock(return_value=True))
+    queue = asyncio.Queue()
+    task = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"bullet": False}))
+    try:
+        for item in _turn("A", "a"):
+            queue.put_nowait(item)
+        await _until(lambda: bool(sent))
+        if finish == "turn":
+            for item in _turn("B", "b"):
+                queue.put_nowait(item)
+        elif finish == "renew":
+            queue.put_nowait({"type": "system", "data": "renew session"})
+        if finish != "stop":
+            done = asyncio.get_running_loop().create_future()
+            queue.put_nowait({"type": "system", "data": "memory flush", "_memory_flush_done": done})
+            await asyncio.wait_for(done, 1)
+    finally:
+        task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 3)
+
+    first = ("cache", ["A", "a"])
+    carry = first[1] if refused else []
+    if finish == "turn":
+        assert sent == [first, ("cache", carry + ["B", "b"])]
+    elif finish == "renew":
+        assert sent == [first, ("renew" if refused else "settle", carry)]
+    else:
+        assert sent == [first] * (2 if refused else 1)
 
 
 @pytest.mark.asyncio
