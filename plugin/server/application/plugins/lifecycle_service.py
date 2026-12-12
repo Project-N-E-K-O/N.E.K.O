@@ -107,6 +107,7 @@ from plugin.server.infrastructure.runtime_overrides import (
     get_runtime_override_entry,
     migrate_runtime_override,
     restore_runtime_override,
+    runtime_override_key,
     set_runtime_auto_start_override,
     set_runtime_override,
 )
@@ -619,6 +620,15 @@ def _preference_key(plugin_id: str, meta: Mapping[str, object] | None) -> str:
     return key if isinstance(key, str) and key else plugin_id
 
 
+def _preference_origin(key: str, meta: Mapping[str, object] | None) -> dict[str, str]:
+    # Remember only a hash for explicit, as-yet unscoped preferences. This
+    # lets discovery identify the original copy even after a process restart.
+    path = (meta or {}).get("config_path")
+    if ":" in key or not isinstance(path, (Path, str)) or not path or not (meta or {}).get("runtime_override_key"):
+        return {}
+    return {"preference_source": runtime_override_key(key, Path(path), conflicting=True)}
+
+
 def _persist_user_runtime_intent(
     plugin_id: str,
     enabled: bool,
@@ -634,7 +644,8 @@ def _persist_user_runtime_intent(
         return False
     try:
         auto_start = enabled if PLUGIN_SYNC_AUTO_START_ON_TOGGLE else None
-        key = _preference_key(plugin_id, _get_plugin_meta_sync(plugin_id))
+        meta = _get_plugin_meta_sync(plugin_id)
+        key = _preference_key(plugin_id, meta)
         # An alias can now belong to another manifest. Only the legacy
         # ID-based path should migrate (and clear) old keys.
         if previous_plugin_ids and key == plugin_id:
@@ -649,6 +660,7 @@ def _persist_user_runtime_intent(
                 key,
                 enabled,
                 auto_start=auto_start,
+                **_preference_origin(key, meta),
             )
     except RuntimeOverridePersistenceError as exc:
         raise ServerDomainError(
@@ -2556,11 +2568,13 @@ class PluginLifecycleService:
         try:
             if restore_enabled:
                 await asyncio.to_thread(
-                    set_runtime_override, preference_key, True, auto_start=True
+                    set_runtime_override, preference_key, True, auto_start=True,
+                    **_preference_origin(preference_key, meta),
                 )
             else:
                 await asyncio.to_thread(
-                    set_runtime_auto_start_override, preference_key, auto_start
+                    set_runtime_auto_start_override, preference_key, auto_start,
+                    **_preference_origin(preference_key, meta),
                 )
         except RuntimeOverridePersistenceError as exc:
             raise ServerDomainError(

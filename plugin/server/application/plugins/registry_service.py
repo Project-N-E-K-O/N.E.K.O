@@ -34,6 +34,10 @@ from plugin.server.application.plugin_lock_dependencies import (
     resolve_effective_vendor_dir,
 )
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.infrastructure.runtime_overrides import (
+    runtime_override_key,
+    separate_conflicting_preferences,
+)
 from plugin.server.infrastructure.autostart_approvals import (
     clear_autostart_pending,
     is_autostart_approved,
@@ -476,6 +480,19 @@ def _conflicting_manifests(
     for paths in canonical_users.values():
         if len(paths) > 1:
             conflicts.update(paths)
+    if conflicts:
+        previous = _get_registered_plugin_snapshot_sync()
+        by_id: dict[str, set[str]] = {}
+        for path in conflicts:
+            pid = manifests[path]
+            by_id.setdefault(pid, set()).add(runtime_override_key(pid, path, conflicting=True))
+        for pid, sources in by_id.items():
+            meta = previous.get(pid, {})
+            prior = _resolve_meta_config_path(meta, read_cache=read_cache)
+            owner = None
+            if prior is not None and meta.get("runtime_override_key") == pid:
+                owner = runtime_override_key(pid, prior, conflicting=True)
+            separate_conflicting_preferences(pid, sources, registered_source=owner)
     return conflicts
 
 

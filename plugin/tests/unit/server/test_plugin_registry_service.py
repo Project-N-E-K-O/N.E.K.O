@@ -761,6 +761,42 @@ async def test_unique_manifest_keeps_declared_id_preferences(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["legacy", "toggle", "restart"])
+async def test_first_conflict_keeps_existing_noncanonical_install_preference(monkeypatch, tmp_path, first):
+    from plugin.server.application.plugins import lifecycle_service
+
+    root = tmp_path / "plugins"
+    primary = _write_ordered_plugin_fixture(root, "demo_x")
+    original = primary.parent.rename(root / "demo-x")
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (root,))
+    monkeypatch.setattr(module.state, "plugins", {})
+    monkeypatch.setattr(module.state, "_snapshot_cache", {})
+    registry = module.PluginRegistryService()
+    if first == "legacy":
+        runtime_overrides.set_runtime_override("demo_x", False)
+    assert (await registry.refresh_registry())["failed"] == []
+    if first == "toggle":
+        monkeypatch.setattr(lifecycle_service, "PLUGIN_SYNC_AUTO_START_ON_TOGGLE", True)
+        lifecycle_service._persist_user_runtime_intent("demo_x", False)
+    if first == "restart":
+        await lifecycle_service.PluginLifecycleService().set_plugin_auto_start("demo_x", False)
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        runtime_overrides.reset_cache_for_testing()
+    shutil.copytree(original, primary.parent)
+    field = "runtime_auto_start" if first == "restart" else "runtime_enabled"
+    for _ in range(2):
+        assert (await registry.refresh_registry())["failed"] == []
+        with module.state.acquire_plugins_write_lock():
+            assert {
+                Path(meta["config_path"]).parent.name: meta[field]
+                for meta in module.state.plugins.values()
+            } == {"demo-x": False, "demo_x": True}
+            module.state.plugins.clear()
+        runtime_overrides.reset_cache_for_testing()
+
+
+@pytest.mark.asyncio
 async def test_kebab_copy_does_not_inherit_another_installs_preferences(monkeypatch, tmp_path):
     root = tmp_path / "plugins"
     primary = _write_ordered_plugin_fixture(root, "demo_x")
@@ -881,6 +917,22 @@ def test_runtime_preference_keys_preserve_canonical_install_identity(tmp_path):
     assert alias not in {"demo", "demo_1"}
     assert str(tmp_path) not in alias
     assert alias != key("different", tmp_path / "demo_1" / "plugin.toml", conflicting=True)
+
+
+def test_conflicting_generation_keeps_settings_only_within_its_install_root(tmp_path):
+    key = runtime_overrides.runtime_override_key
+
+    def generation(root, version):
+        return root / ".g" / version / "demo" / "plugin.toml"
+
+    first = generation(tmp_path / "user", "11111111")
+    second = generation(tmp_path / "user", "22222222")
+    another = generation(tmp_path / "other", "22222222")
+    runtime_overrides.set_runtime_auto_start_override(key("demo", first, conflicting=True), False)
+    runtime_overrides.reset_cache_for_testing()
+    assert runtime_overrides.get_runtime_auto_start_override(key("demo", second, conflicting=True)) is False
+    assert runtime_overrides.get_runtime_auto_start_override(key("demo", another, conflicting=True)) is None
+    assert key("demo", first, conflicting=True) == key("demo", second, conflicting=False)
 
 
 @pytest.mark.asyncio
