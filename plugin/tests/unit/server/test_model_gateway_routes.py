@@ -694,9 +694,12 @@ async def test_usage_hidden_from_stream_is_still_recorded(http_client, setup_gat
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
 async def test_stalled_http_send_uses_the_same_deadline(setup_gateway, monkeypatch, streaming, spec_version):
-    setup_gateway.config.slots[SLOT_ID].timeout_seconds = 0.1
+    # Leave time for the mock upstream and off-thread decoding on busy runners.
+    # An early 504 takes the error response path and never tests a stalled 200.
+    setup_gateway.config.slots[SLOT_ID].timeout_seconds = 0.5
     monkeypatch.setattr(routes, "_ERROR_FLUSH_SECONDS", 5.0)
     sending = asyncio.Event()
+    statuses = []
 
     async def upstream(request):
         if not streaming:
@@ -717,13 +720,16 @@ async def test_stalled_http_send_uses_the_same_deadline(setup_gateway, monkeypat
     }
 
     async def send(message):
-        if message["type"] == "http.response.body":
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+        elif message["type"] == "http.response.body":
             sending.set()
             await asyncio.Event().wait()  # Connected peer that never reads.
 
     task = asyncio.create_task(setup_gateway.app(scope, incoming.get, send))
     try:
         await asyncio.wait_for(sending.wait(), 2)
+        assert statuses == [200]
         done, pending = await asyncio.wait({task}, timeout=1)
         assert task in done and not pending, "Response send outlived the model deadline"
         with pytest.raises((TimeoutError, ClientDisconnect, ExceptionGroup)):
