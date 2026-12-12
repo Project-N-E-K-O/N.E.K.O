@@ -367,6 +367,42 @@ def test_sources_prefs_rides_out_a_busy_read(tmp_path, monkeypatch):
     assert sleeps == [file_utils._REPLACE_RETRY_BACKOFF_S[0]]
 
 
+def test_sources_put_aborts_on_a_persistent_read_error_without_overwriting_the_file(tmp_path, monkeypatch):
+    """A read that stays busy must abort the save, not merge into defaults and write back.
+
+    Only a missing or malformed file means "no choices yet"; the read-only answers keep
+    falling back to the defaults, but a save that cannot see the stored choices must not
+    replace the fields the request did not mention.
+    """
+    svc = _service(tmp_path)
+    _allow_all_sources(svc)
+    os.makedirs(svc.data_dir)
+    Path(svc.prefs_file).write_text('{"image": "api", "music": "off"}', encoding='utf-8')
+    sleeps = []
+
+    def always_busy(path, **kwargs):
+        raise _busy_error()
+
+    monkeypatch.setattr(file_utils, 'read_json', always_busy)
+    patch_module_clock(monkeypatch, file_utils, sleep=sleeps.append)
+    with pytest.raises(PermissionError):
+        svc.sources_put({'music': 'plugin'})
+    assert len(sleeps) == len(file_utils._REPLACE_RETRY_BACKOFF_S)
+    # The read-only answers do not fail: they fall back to the defaults.
+    status, body = svc.sources_get()
+    assert status == 200 and body['image'] == 'off' and body['music'] == 'off'
+    assert svc.source_allows('image') is False
+    monkeypatch.undo()
+    # The stored choices were not replaced by the defaults.
+    assert svc._sources_prefs() == {'image': 'api', 'music': 'off'}
+
+    # A malformed file is still "no choices yet": the save goes ahead from the defaults.
+    Path(svc.prefs_file).write_text('{not json', encoding='utf-8')
+    status, body = svc.sources_put({'music': 'plugin'})
+    assert status == 200 and body['image'] == 'off' and body['music'] == 'plugin'
+    assert svc._sources_prefs() == {'image': 'off', 'music': 'plugin'}
+
+
 # ---------------------------------------------------------------- sources: one snapshot
 
 def test_sources_get_computes_effective_from_one_snapshot(tmp_path, monkeypatch):

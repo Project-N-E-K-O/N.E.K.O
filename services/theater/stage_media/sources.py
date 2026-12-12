@@ -44,10 +44,15 @@ class SourcesMixin(object):
     """Mixin for StageMediaService; uses config_manager(), prefs_file and ace_settings()."""
 
     def _sources_prefs(self):
+        """Read and normalize sources.json; a missing or malformed file yields the defaults.
+
+        Any other OS read error propagates: ``sources_put`` must abort instead of merging
+        into the defaults and overwriting the fields the request did not mention.
+        """
         try:
             # Rides out a replace in progress on Windows instead of reading it as "no file".
             d = read_json_tolerating_replace(self.prefs_file)
-        except Exception:
+        except (FileNotFoundError, ValueError, RecursionError):
             d = {}
         if not isinstance(d, dict):   # e.g. [1]: treat as an invalid file and use the defaults
             d = {}
@@ -56,6 +61,13 @@ class SourcesMixin(object):
             if d.get(k) in opts:
                 out[k] = d[k]
         return out
+
+    def _sources_prefs_or_defaults(self):
+        """For read-only answers: a file that cannot be read now counts as the defaults."""
+        try:
+            return self._sources_prefs()
+        except OSError:
+            return dict(DEFAULTS)
 
     def _image_status(self):
         """Availability of the image API, from the same resolution generate_image uses."""
@@ -81,7 +93,7 @@ class SourcesMixin(object):
 
     def source_allows(self, what):
         """image / music: the user chose the API / plugin and it is actually usable."""
-        p = self._sources_prefs()
+        p = self._sources_prefs_or_defaults()
         if what == 'image':
             return p['image'] == 'api' and self._image_status()['available']
         if what == 'music':
@@ -100,7 +112,7 @@ class SourcesMixin(object):
         # Each choice and each availability is read exactly once and the response is
         # built from that one snapshot: asking source_allows() again could see a later
         # write and answer e.g. image=api with effective.image=false in the same body.
-        return self._sources_response(self._sources_prefs())
+        return self._sources_response(self._sources_prefs_or_defaults())
 
     def sources_put(self, payload):
         payload = payload if isinstance(payload, dict) else {}
