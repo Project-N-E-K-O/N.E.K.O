@@ -1664,6 +1664,7 @@
             "cheaperinference": "Cheaper Inference（模型网关，国内无法使用）",
             "martllm": "MartLLM（模型网关，国内无法使用）",
             "worldrouter": "WorldRouter（多模型网关，国内版不支持）",
+            "nodecode": "Nodecode（Cyber v1，国内版不支持）",
             "vllm_omni": "vLLM-Omni（TTS）",
             "gptsovits": "GPT-SoVITS（自部署）"
         },
@@ -1754,6 +1755,7 @@
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
+            "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni（TTS）"
         },
         "freeVersionNoApiKey": "免费版无需API Key",
@@ -4728,6 +4730,7 @@
             "forgeDropEffects": "掉券动画与音效",
             "modelClickShake": "点击颤动反馈",
             "hideCommunityEntry": "隐藏喵宇宙入口",
+            "hidePowerEntry": "隐藏喵能力入口",
             "textGuardMaxLength": "回复长度上限",
             "unlimited": "无限制",
             "characters": "字",
@@ -8718,6 +8721,32 @@
             "theme": "切换日间 / 夜间",
             "screenWatch": "看屏幕",
             "screenWatchHint": "开着时，她知道你正在用哪个窗口；「主动搭话」和其中的「屏幕分享」话题也开着的话，她搭话和语音通话时会看你的屏幕。关掉以后她看不到屏幕，也不知道你在做什么，你仍然可以自己发截图或分享屏幕。",
+            "power": {
+                "switch": "喵能力总开关",
+                "open": "打开喵能力控制台",
+                "status": {
+                    "idle": "空闲",
+                    "busy": "{{count}} 只在忙",
+                    "busyTight": "在忙",
+                    "waiting": "{{count}} 件等你回话",
+                    "waitingFull": "{{count}} 件等你回话",
+                    "notReady": "没准备好"
+                },
+                "hint": {
+                    "on": "开着：她可以用插件、派使魔替你办事。",
+                    "off": "喵能力关着，点星星叫醒大家：插件和使魔都停着，聊天照常",
+                    "notReady": "还没准备好：使魔用的模型没配好，去「AI 服务」里配一下",
+                    "unread": "喵能力服务没连上，现在看不到开没开"
+                },
+                "ask": {
+                    "title": "要让大家睡觉吗？",
+                    "sleep": "让大家睡觉",
+                    "then": "睡下以后，在办的事会停下，插件也会停；聊天照常。",
+                    "waitingOne": "{{name}}在等你一句话",
+                    "waitingMany": "{{name}}和另外 {{count}} 只在等你回话"
+                },
+                "failed": "没有换成，等一会儿再试"
+            },
             "tiles": {
                 "character": "角色",
                 "memory": "记忆",
@@ -8870,6 +8899,8 @@
                 "visionIntervalHint": "「看屏幕」开着时，她隔多久看一眼",
                 "hoverFadeHint": "锁定后鼠标移上去，她变成半透明",
                 "clickShakeHint": "点她一下，她会抖一抖",
+                "hidePowerEntryHint": "只收起面板里那一行，开着的照常跑",
+                "hidePowerEntryTip": "只把她身边那块面板里的「喵能力」那一行收起来，总开关不变：开着的话，使魔和插件照常干活。想再显示出来，回到这里取消勾选。",
                 "focusCognitionHint": "聊到沉重或复杂的话题时，她会想得更深",
                 "autoMemoryRecallHint": "回复前先想起和这句话有关的往事",
                 "slopFilterHint": "少一些重复和套路化的说法",

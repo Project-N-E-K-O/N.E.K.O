@@ -1664,6 +1664,7 @@
             "cheaperinference": "Cheaper Inference (gateway de modelos)",
             "martllm": "MartLLM (gateway de modelos)",
             "worldrouter": "WorldRouter (gateway multimodelo)",
+            "nodecode": "Nodecode (Cyber v1)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (auto-hospedado)"
         },
@@ -1754,6 +1755,7 @@
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
+            "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "A versão gratuita não requer chave API",
@@ -4728,6 +4730,7 @@
             "forgeDropEffects": "Efeitos ao receber bilhete",
             "modelClickShake": "Tremor ao clicar",
             "hideCommunityEntry": "Ocultar acesso ao Universo Miau",
+            "hidePowerEntry": "Ocultar acesso ao NekoPower",
             "textGuardMaxLength": "Limite de comprimento de resposta",
             "unlimited": "Ilimitado",
             "characters": "caracteres",
@@ -8718,10 +8721,36 @@
             "theme": "Alternar dia / noite",
             "screenWatch": "Ver tela",
             "screenWatchHint": "Quando ativado, ela sabe qual janela você está usando. Se o “Bate-papo proativo” e o tema “Compartilhamento de tela” também estiverem ativados, ela olha sua tela ao puxar conversa e durante chamadas de voz. Quando desativado, ela não vê sua tela nem sabe o que você está fazendo; você ainda pode enviar uma captura ou compartilhar a tela por conta própria.",
+            "power": {
+                "switch": "Interruptor geral do NekoPower",
+                "open": "Abrir o console do NekoPower",
+                "status": {
+                    "idle": "Livres",
+                    "busy": "Ativos: {{count}}",
+                    "busyTight": "Ativos",
+                    "waiting": "Te esperam: {{count}}",
+                    "waitingFull": "Esperam sua resposta: {{count}}",
+                    "notReady": "Falta algo"
+                },
+                "hint": {
+                    "on": "Ativado: ela pode usar plugins e mandar familiares resolverem coisas para você.",
+                    "off": "NekoPower está desativado; toque na estrela para acordar todos: plugins e familiares parados",
+                    "notReady": "Ainda não está pronto: falta configurar o modelo dos familiares. Configure em “Serviço IA”",
+                    "unread": "Sem conexão com o NekoPower: não dá para saber se está ativado"
+                },
+                "ask": {
+                    "title": "Hora de dormir?",
+                    "sleep": "Colocar todos para dormir",
+                    "then": "As tarefas em andamento e os plugins vão parar. A conversa continua normalmente.",
+                    "waitingOne": "{{name}} espera uma palavra sua",
+                    "waitingMany": "{{name}} e mais {{count}} esperam sua resposta"
+                },
+                "failed": "Não foi possível mudar. Tente de novo daqui a pouco"
+            },
             "tiles": {
                 "character": "Personagem",
                 "memory": "Memória",
-                "aiService": "Serviço de IA",
+                "aiService": "Serviço IA",
                 "appearance": "Aparência",
                 "settings": "Ajustes"
             }
@@ -8733,8 +8762,8 @@
                 "soundGroup": "Som",
                 "micRow": "Microfone",
                 "speakerRow": "Alto-falante",
-                "asrSlotUnavailable": "O reconhecimento do Serviço de IA ainda não funciona e o chat de voz falhará",
-                "asrSlotActive": "O reconhecimento é definido no Serviço de IA, estes interruptores não o alteram",
+                "asrSlotUnavailable": "O reconhecimento do Serviço IA ainda não funciona e o chat de voz falhará",
+                "asrSlotActive": "O reconhecimento é definido no Serviço IA, estes interruptores não o alteram",
                 "asrPending": "Vale a partir do próximo chat de voz",
                 "asrBlocked": "Nesta chamada o reconhecimento independente parou e não mudará para outro",
                 "callGroup": "Chat de voz",
@@ -8870,6 +8899,8 @@
                 "visionIntervalHint": "De quanto em quanto ela olha a tela",
                 "hoverFadeHint": "Travada, fica translúcida sob o cursor",
                 "clickShakeHint": "Clique nela e ela dá uma tremidinha",
+                "hidePowerEntryHint": "Só oculta a linha dele no painel",
+                "hidePowerEntryTip": "Só oculta a linha do NekoPower no painel ao lado dela. O interruptor geral não muda: se estiver ativado, os familiares e plugins continuam trabalhando. Para mostrar de novo, desmarque esta opção.",
                 "focusCognitionHint": "Pensa mais a fundo em temas difíceis",
                 "autoMemoryRecallHint": "Recorda memórias antes de responder",
                 "slopFilterHint": "Menos frases repetidas e feitas",
