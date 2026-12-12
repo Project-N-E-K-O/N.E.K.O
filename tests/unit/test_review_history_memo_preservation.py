@@ -191,7 +191,51 @@ def test_review_uses_current_cutoff_after_concurrent_compression_and_settlement(
     ]
 
 
-@pytest.mark.parametrize("sources", [[2], [2, 0], [-1, 2]])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_review_preserves_last_boundary_row_when_only_live_edits_survive(tmp_path, compressed):
+    from app.memory_server.routes import _recent_history_until
+    from memory.message_sources import THEATER_MEMORY_SOURCE
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY as boundary
+
+    snapshot = [HumanMessage("settled"), AIMessage("tail", metadata={boundary: "B"}), HumanMessage("live")]
+    scene = AIMessage("scene", metadata={"source": THEATER_MEMORY_SOURCE})
+    current = [snapshot[0], snapshot[1], scene, snapshot[2]]
+    if compressed:
+        snapshot.insert(0, HumanMessage("archived"))
+        current.insert(0, SystemMessage("memo"))
+    manager, name, _ = _make_manager(tmp_path, current, _FakeLLM([]))
+    path = manager.log_file_path[name]
+    status, _, detail = manager._commit_review_locked(
+        path, name, snapshot, [HumanMessage("edited")], source_indexes=[len(snapshot) - 1],
+    )
+    assert status == "patched", detail
+    saved = _read_disk(path)
+    prefix = ["memo"] if compressed else []
+    assert [m.content for m in saved] == prefix + ["tail", "scene", "edited"]
+    assert [m.content for m in _recent_history_until(saved, "B", name)] == prefix + ["tail", "scene"]
+    assert [m.content for m in saved if boundary in m.metadata] == ["tail"]
+
+
+def test_review_does_not_reverse_two_cutoffs_around_a_reordered_action(tmp_path):
+    from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY as boundary
+
+    snapshot = [
+        HumanMessage("first", metadata={boundary: "A"}), AIMessage("tail", metadata={boundary: "B"}),
+        HumanMessage("tap", metadata={"source": "avatar_interaction"}), HumanMessage("live"),
+    ]
+    manager, name, _ = _make_manager(tmp_path, snapshot, _FakeLLM([]))
+    path = manager.log_file_path[name]
+    sources = [2, 0, 3]
+    status, _, _ = manager._commit_review_locked(
+        path, name, snapshot, [snapshot[i] for i in sources], source_indexes=sources,
+    )
+    assert status == "patched"
+    assert [(m.content, m.metadata.get(boundary)) for m in _read_disk(path)] == [
+        ("tap", None), ("first", "A"), ("tail", "B"), ("live", None),
+    ]
+
+
+@pytest.mark.parametrize("sources", [[2, 0], [-1, 2]])
 def test_review_refuses_an_unprovable_settlement_cutoff(tmp_path, sources):
     from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY as boundary
 

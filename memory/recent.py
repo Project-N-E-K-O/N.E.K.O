@@ -1177,7 +1177,16 @@ def _restore_review_boundaries(current, review_slots, first_source, retained, so
             else:
                 anchor = index
         if anchor is None or key in message_metadata(retained[anchor]):
-            return False  # No surviving dialogue, or two cutoffs collapsed onto one row.
+            # No surviving dialogue can carry this cutoff. Restore the original
+            # row after any earlier cutoff and before the first live dialogue.
+            if None in sources or cutoff in sources or len(retained) >= len(review_slots):
+                return False
+            position = 0 if anchor is None else anchor + 1
+            while position < len(sources) and sources[position] < cutoff:
+                position += 1
+            retained.insert(position, current[slot])
+            sources.insert(position, cutoff)
+            continue
         message = retained[anchor]
         retained[anchor] = _copy_message_metadata(message, {**message_metadata(message), key: boundary_id})
     return True
@@ -3927,6 +3936,7 @@ class CompressedRecentHistoryManager:
                 return ('failed', None, 'ambiguous_review_boundary')
 
             # Keep the existing splice layout, but carry each retained message's own provenance.
+            take_count = len(final_retained)
             review_slot_set = set(review_slots)
             replacement_slots = review_slots[-take_count:]
             replacements = dict(zip(

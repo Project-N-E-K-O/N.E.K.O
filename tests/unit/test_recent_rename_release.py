@@ -198,6 +198,40 @@ async def test_review_preserves_pending_settlement_across_rename(recent, monkeyp
     assert not recent_file.get_recent_pending(recent)
 
 
+async def test_review_keeps_the_only_settled_turn_when_rewriting_the_live_tail(recent, monkeypatch):
+    from app.memory_server.routes import _recent_history_until
+
+    manager = runtime.recent_history_manager
+    settled = HumanMessage("repeat", metadata={"recent_memory_id": "a" * 32})
+    recent_file.write_recent_payload(recent, messages_to_dict([settled]))
+    await _queue_settlement(monkeypatch, [])
+    live = HumanMessage("repeat", metadata={"recent_memory_id": "b" * 32})
+    with recent_file.recent_file_access(recent) as path:
+        recent_file.write_recent_payload_unlocked(path, messages_to_dict([settled, live, HumanMessage("later")]))
+
+    def commit():
+        return manager._commit_review_locked(
+            recent, "Old", [settled, live], [HumanMessage("revised", metadata={_BOUNDARY: "forged"})],
+            source_indexes=[1],
+        )
+
+    before = recent.read_bytes()
+    with monkeypatch.context() as fault:
+        fault.setattr(recent_file, "write_recent_payload_unlocked", Mock(side_effect=OSError("review busy")))
+        with pytest.raises(OSError, match="review busy"):
+            commit()
+    assert recent.read_bytes() == before
+    assert recent_file.get_recent_pending(recent).disk_boundary_id == "settled"
+    assert commit()[0] == "patched"
+    assert not recent_file.get_recent_pending(recent).replaces_boundary
+    assert (await _release("review")).status_code == 200
+    saved = messages_from_dict(json.loads(recent.read_text(encoding="utf-8")))
+    assert [(m.content, m.metadata.get(_BOUNDARY), m.metadata.get("recent_memory_id")) for m in saved] == [
+        ("repeat", "settled", "a" * 32), ("revised", None, "b" * 32), ("later", None, None),
+    ]
+    assert _recent_history_until(saved, "settled", "Old") == saved[:1]
+
+
 async def test_review_never_moves_unconfirmed_boundary_to_identical_later_row(recent, monkeypatch):
     manager = runtime.recent_history_manager
     recent_file.write_recent_payload(recent, messages_to_dict([HumanMessage("first"), HumanMessage("repeat")]))
