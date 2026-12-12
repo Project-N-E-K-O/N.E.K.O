@@ -2,7 +2,7 @@
   "core_api_providers": {
     "free": {
       "key": "free",
-      "name": "免费版（猫娘专属福利）",
+      "name": "免费版",
       "description": "阶跃星辰赞助，免费使用，无需API Key，有使用限额",
       "core_url": "wss://www.lanlan.tech/core",
       "core_model": "free-model",
@@ -11,48 +11,48 @@
     },
     "qwen": {
       "key": "qwen",
-      "name": "Qwen-Omni（阿里百炼）",
+      "name": "阿里百炼",
       "description": "功能最全面，速度快，国内版",
       "core_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
       "core_model": "qwen3.8-omni-flash-realtime"
     },
     "qwen_intl": {
       "key": "qwen_intl",
-      "name": "Qwen-Omni（阿里国际版）",
+      "name": "阿里国际版",
       "description": "阿里云国际版，适合海外用户",
       "core_url": "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
       "core_model": "qwen3.8-omni-flash-realtime"
     },
     "openai": {
       "key": "openai",
-      "name": "GPT-Realtime（OpenAI）",
+      "name": "OpenAI",
       "description": "智能水平最高，但国内无法使用且价格昂贵",
       "core_url": "wss://api.openai.com/v1/realtime",
       "core_model": "gpt-realtime-2.1"
     },
     "step": {
       "key": "step",
-      "name": "Step-3预览版（阶跃星辰）",
+      "name": "阶跃星辰",
       "description": "按量付费，速率限制严格",
       "core_url": "wss://api.stepfun.com/v1/realtime",
       "core_model": "stepaudio-3-realtime"
     },
     "gemini": {
       "key": "gemini",
-      "name": "Gemini Live（Google）",
+      "name": "Gemini",
       "description": "Google AI 实时语音模型，国内版不支持",
       "core_model": "gemini-3.8-live"
     },
     "glm": {
       "key": "glm",
-      "name": "GLM-Realtime（智谱，需手动去水印）",
+      "name": "智谱",
       "description": "按分钟计费，语音默认含水印滴滴声（可在智谱控制台手动关闭）",
       "core_url": "wss://open.bigmodel.cn/api/paas/v4/realtime",
       "core_model": "glm-realtime-plus"
     },
     "grok": {
       "key": "grok",
-      "name": "Grok Voice（xAI）",
+      "name": "Grok",
       "description": "xAI 实时语音，国内无法直连，价格较高",
       "core_url": "wss://api.x.ai/v1/realtime",
       "core_model": "grok-voice-latest"
@@ -61,7 +61,7 @@
   "assist_api_providers": {
     "free": {
       "key": "free",
-      "name": "免费版（猫娘专属福利）",
+      "name": "免费版",
       "description": "阶跃星辰赞助，免费使用，无需API Key，有使用限额",
       "openrouter_url": "https://www.lanlan.tech/text/v1",
       "conversation_model": "free-model",
@@ -77,7 +77,7 @@
     },
     "qwen": {
       "key": "qwen",
-      "name": "阿里百炼（推荐）",
+      "name": "阿里百炼",
       "description": "推荐选择，支持使魔，价格适中，国内版",
       "openrouter_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
       "conversation_model": "qwen3.8-omni-flash",
@@ -109,7 +109,7 @@
     },
     "chatgpt": {
       "key": "chatgpt",
-      "name": "ChatGPT (subscription)",
+      "name": "ChatGPT",
       "description": "Continue with ChatGPT in API settings; uses your ChatGPT plan",
       "provider_type": "chatgpt",
       "auth_type": "oauth",
@@ -173,7 +173,7 @@
     },
     "gemini": {
       "key": "gemini",
-      "name": "Gemini（Google）",
+      "name": "Gemini",
       "description": "智能和性价比极高的辅助模型，国内版不支持",
       "openrouter_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
       "conversation_model": "gemini-3.5-flash-lite",
@@ -187,7 +187,7 @@
     },
     "kimi": {
       "key": "kimi",
-      "name": "Kimi（月之暗面）",
+      "name": "Kimi",
       "description": "国内可用，支持长上下文和视觉",
       "openrouter_url": "https://api.moonshot.cn/v1",
       "conversation_model": "kimi-k3",
@@ -200,7 +200,7 @@
     },
     "kimi_code": {
       "key": "kimi_code",
-      "name": "Kimi Code（月之暗面）",
+      "name": "Kimi Code",
       "description": "Kimi Code 编程助手 API，使用 Anthropic Messages 兼容格式",
       "openrouter_url": "https://api.kimi.com/coding",
       "provider_type": "anthropic",
@@ -228,7 +228,7 @@
     },
     "doubao": {
       "key": "doubao",
-      "name": "豆包大模型(火山方舟)",
+      "name": "豆包",
       "description": "需提供火山方舟 API，用于豆包大模型",
       "openrouter_url": "https://ark.cn-beijing.volces.com/api/v3",
       "conversation_model": "doubao-seed-character-260628",
@@ -242,7 +242,7 @@
     },
     "minimax": {
       "key": "minimax",
-      "name": "MiniMax（国服）",
+      "name": "MiniMax",
       "description": "支持语音克隆（TTS），国服版本",
       "openrouter_url": "https://api.minimaxi.com/v1",
       "conversation_model": "MiniMax-M3.1-Flash",
@@ -255,7 +255,7 @@
     },
     "minimax_intl": {
       "key": "minimax_intl",
-      "name": "MiniMax（国际服）",
+      "name": "MiniMax 国际版",
       "description": "支持语音克隆（TTS），国际服版本",
       "openrouter_url": "https://api.minimax.io/v1",
       "conversation_model": "MiniMax-M3.1-Flash",
@@ -268,7 +268,7 @@
     },
     "mimo": {
       "key": "mimo",
-      "name": "MiMo（小米）",
+      "name": "MiMo",
       "description": "小米 MiMo 辅助 API，支持 V2.6 文本/多模态与 MiMo-V2.5-TTS",
       "openrouter_url": "https://api.xiaomimimo.com/v1",
       "token_plan_openrouter_url": "https://token-plan-cn.xiaomimimo.com/v1",
@@ -287,7 +287,7 @@
     },
     "claude": {
       "key": "claude",
-      "name": "Claude（Anthropic）",
+      "name": "Claude",
       "description": "Anthropic的强力模型，国内无法使用",
       "openrouter_url": "https://api.anthropic.com/v1",
       "provider_type": "anthropic",
@@ -301,7 +301,7 @@
     },
     "grok": {
       "key": "grok",
-      "name": "Grok（xAI）",
+      "name": "Grok",
       "description": "xAI的强力模型，国内版不支持",
       "openrouter_url": "https://api.x.ai/v1",
       "conversation_model": "grok-4.20-0309-non-reasoning",
@@ -435,7 +435,7 @@
     },
     "vllm_omni": {
       "key": "vllm_omni",
-      "name": "vLLM-Omni (TTS)",
+      "name": "vLLM-Omni",
       "description": "本地 / 远程 vLLM 部署的 TTS 服务，推荐Qwen3-TTS",
       "openrouter_url": "ws://localhost:8091/v1",
       "conversation_model": "",
@@ -452,7 +452,7 @@
   "keybook_api_providers": {
     "doubao_tts": {
       "key": "doubao_tts",
-      "name": "豆包语音(火山引擎)",
+      "name": "豆包语音",
       "description": "需提供豆包语音 API，用于豆包语音合成 / 声音复刻",
       "openrouter_url": "https://openspeech.bytedance.com",
       "provider_type": "tts",
