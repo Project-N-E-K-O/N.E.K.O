@@ -2821,6 +2821,12 @@ function _syncNekoIdleReturnCurrentArt(button, tier) {
 function _applyNekoIdleReturnPresentation(button, tier) {
     if (!button) return;
     const normalizedTier = _normalizeNekoIdleReturnTier(tier);
+    // An emotional look (the hiss's angry tail) belongs to the tier it began in.
+    if (typeof _clearNekoIdleCatAppearanceStateUnlessTier === 'function') {
+        _clearNekoIdleCatAppearanceStateUnlessTier(
+            _isNekoGoodbyeIdleBallButton(button) ? _NEKO_IDLE_TIER_NONE : normalizedTier
+        );
+    }
     if (_isNekoGoodbyeIdleBallButton(button)) {
         _setNekoGoodbyeIdleAppearanceForButton(button, _NEKO_GOODBYE_IDLE_APPEARANCE_BALL);
         button.setAttribute('data-neko-idle-tier', _NEKO_IDLE_TIER_NONE);
