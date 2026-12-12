@@ -425,31 +425,70 @@ async def test_index_failure_does_not_discard_settlement(tmp_path, runtime, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew"])
-async def test_deferred_history_write_failure_leaves_the_time_entry(tmp_path, runtime, monkeypatch, endpoint):
+@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "settle_conversation"])
+async def test_pending_settlement_indexes_and_enqueues_each_turn_once(tmp_path, runtime, monkeypatch, endpoint):
     from app import memory_server
     from utils import recent_file
 
     name = "测试角色"
     manager = _make_manager(tmp_path, name)
+    if endpoint == "settle_conversation":
+        await manager.update_history([HumanMessage("saved on retry")], name, compress=False)
     request = memory_server.HistoryRequest(
         input_history=json.dumps([{"role": "user", "content": "saved on retry"}]),
-        summary_in_background=True,
+        summary_in_background=True, boundary_id="pending", language="zh-TW", render_language="ja",
     )
+    monkeypatch.setattr(memory_server.locale_state, "allocate_character_prompt_locale_order", lambda _: 314)
     async with AsyncExitStack() as stack:
         for p in _route_patches(memory_server, manager.update_history):
             stack.enter_context(p)
+        stored = runtime.time_manager.astore_conversation
+        spawn = memory_server.post_turn._spawn_outbox_post_turn_signals
+        at_enqueue = []
+
+        def observe_enqueue(*_args, **_kwargs):
+            at_enqueue.append((stored.await_count, runtime._get_settle_lock(name).locked()))
+
+        spawn.side_effect = observe_enqueue
         with monkeypatch.context() as fault:
             fault.setattr(recent_file, "write_recent_payload_unlocked", MagicMock(side_effect=OSError("disk")))
             reply = await getattr(memory_server, endpoint)(request, name)
         assert reply["status"] == "error"
         assert "Recent history could not be persisted" in reply["message"]
-        await manager.update_history([HumanMessage("later")], name, compress=False)
-        assert [m.content for m in _read_recent(manager, name)][-2:] == ["saved on retry", "later"]
-        stored = runtime.time_manager.astore_conversation
         stored.assert_awaited_once()
         assert stored.await_args.args[1][0].content == "saved on retry"
+        spawn.assert_awaited_once_with(
+            name, stored.await_args.args[1], language="zh-TW", render_language="ja", locale_admission_order=314,
+        )
+        memory_server.review.maybe_spawn_review.assert_not_awaited()
+
+        later = memory_server.HistoryRequest(input_history=json.dumps([{"role": "user", "content": "later"}]))
+        assert await memory_server.cache_conversation(later, name) == {"status": "cached", "count": 1}
+        assert [m.content for m in _read_recent(manager, name)][5:] == ["saved on retry", "later"]
+        assert at_enqueue == [(1, False), (2, False)]
+        assert [m.content for m in spawn.await_args.args[1]] == ["later"]
+        assert [m.content for m in stored.await_args.args[1]] == ["later"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["process_conversation", "process_conversation_for_renew", "settle_conversation"])
+@pytest.mark.parametrize("error", ["RecentFileDeletedError", "RecentFileLockTimeout"])
+async def test_rejected_settlement_skips_index_and_outbox(runtime, endpoint, error):
+    from app import memory_server
+    from utils import recent_file
+
+    request = memory_server.HistoryRequest(
+        input_history=json.dumps([{"role": "user", "content": "rejected"}]), summary_in_background=True,
+    )
+    rejected = AsyncMock(side_effect=getattr(recent_file, error)("not admitted"))
+    async with AsyncExitStack() as stack:
+        for p in _route_patches(memory_server, rejected):
+            stack.enter_context(p)
+        reply = await getattr(memory_server, endpoint)(request, "测试角色")
+        assert reply == {"status": "error", "message": "not admitted"}
+        runtime.time_manager.astore_conversation.assert_not_awaited()
         memory_server.post_turn._spawn_outbox_post_turn_signals.assert_not_awaited()
+        memory_server.review.maybe_spawn_review.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -109,7 +109,7 @@ from memory.recent import (
 from .runtime import app
 from utils.recent_file import KEYED_CACHE_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
 from utils.recent_file import RECENT_SUMMARY_BOUNDARY_META_KEY
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 
 class HistoryRequest(BaseModel):
@@ -1353,16 +1353,34 @@ async def _write_settlement_history(request, lanlan_name, messages, *, detailed=
         )
 
 
-async def _record_settlement(request, lanlan_name, uid, messages, *, detailed=False, cached=False):
-    # Only an admitted batch can reach the index. A retry of the recent
-    # file will include pending batches but only index its own new messages.
+async def _record_settlement(
+    request, lanlan_name, uid, messages, *,
+    endpoint: Literal["process", "renew", "settle"], locale_admission_order: int | None,
+):
+    cached = endpoint == "settle"
+    index_turn = bool(messages) or not cached
+    # /renew and /settle serialize the recent write and time index with /cache.
+    lock = nullcontext() if endpoint == "process" else runtime._get_settle_lock(lanlan_name)
     pending_error = None
-    try:
-        await _write_settlement_history(request, lanlan_name, [] if cached else messages, detailed=detailed)
-    except RecentHistoryPendingError as exc:
-        pending_error = exc
-    if messages or not cached:
-        await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
+    async with lock:
+        try:
+            await _write_settlement_history(
+                request, lanlan_name, [] if cached else messages, detailed=endpoint != "process",
+            )
+        except RecentHistoryPendingError as exc:
+            # The batch was admitted. The next recent write restores its text
+            # but only indexes and enqueues the new turn, so do both here.
+            pending_error = exc
+        if index_turn:
+            await runtime.time_manager.astore_conversation(uid, messages, lanlan_name)
+
+    # Keep post-turn work outside the settle lock so /new_dialog can proceed.
+    if index_turn or is_supported_language_code(request.language):
+        await post_turn._spawn_outbox_post_turn_signals(
+            lanlan_name, messages, language=request.language,
+            render_language=request.render_language,
+            locale_admission_order=locale_admission_order,
+        )
     if pending_error is not None:
         raise pending_error
 
@@ -1405,12 +1423,8 @@ async def process_conversation(request: HistoryRequest, lanlan_name: str):
             logger.info(f"[MemoryServer] 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
             # Not under the settle lock, but a starting session waits for this request to come
             # back (its memory writes are flushed first), so its summary is preemptible too.
-            await _record_settlement(request, lanlan_name, uid, input_history)
-
-            # Asynchronous fact extraction (nonblocking response, silently skip failures).
-            await post_turn._spawn_outbox_post_turn_signals(
-                lanlan_name, input_history, language=request.language,
-                render_language=request.render_language,
+            await _record_settlement(
+                request, lanlan_name, uid, input_history, endpoint="process",
                 locale_admission_order=locale_admission_order,
             )
 
@@ -1459,15 +1473,8 @@ async def process_conversation_for_renew(request: HistoryRequest, lanlan_name: s
             if _has_human_messages(input_history):
                 await gates._aclear_review_clean(lanlan_name)
             logger.info(f"[MemoryServer] renew: 收到 {lanlan_name} 的对话历史处理请求，消息数: {len(input_history)}")
-            # Keep the persisted history and time index in the same write order.
-            async with runtime._get_settle_lock(lanlan_name):
-                await _record_settlement(request, lanlan_name, uid, input_history, detailed=True)
-
-            # Run the following outside lock, without blocking /new_dialog.
-            # Asynchronous fact extraction.
-            await post_turn._spawn_outbox_post_turn_signals(
-                lanlan_name, input_history, language=request.language,
-                render_language=request.render_language,
+            await _record_settlement(
+                request, lanlan_name, uid, input_history, endpoint="renew",
                 locale_admission_order=locale_admission_order,
             )
 
@@ -1481,12 +1488,11 @@ async def process_conversation_for_renew(request: HistoryRequest, lanlan_name: s
 
 @app.post("/settle/{lanlan_name}")
 async def settle_conversation(request: HistoryRequest, lanlan_name: str):
-    """Settle the conversation already cached via /cache: trigger summary compression + timestamp writes + fact extraction.
+    """Settle a conversation whose messages are already in recent history.
 
-    Called by cross_server's renew session when it finds the increment is 0 (all
-    messages already /cache'd). /cache only does update_history(compress=False)
-    without triggering LLM summarization or time_manager writes; this endpoint
-    completes those operations.
+    An empty request triggers summary work without repeating the time index
+    and post-turn signals already recorded by /cache. An explicit language
+    still gets its own locale update.
     """
     lanlan_name = validate_lanlan_name(lanlan_name)
     locale_admission_order = (
@@ -1508,15 +1514,10 @@ async def settle_conversation(request: HistoryRequest, lanlan_name: str):
                 await gates._aclear_review_clean(lanlan_name)
             logger.info(f"[MemoryServer] settle: 收到 {lanlan_name} 的结算请求，消息数: {len(input_history)}")
 
-            async with runtime._get_settle_lock(lanlan_name):
-                await _record_settlement(request, lanlan_name, uid, input_history, detailed=True, cached=True)
-
-            if input_history or is_supported_language_code(request.language):
-                await post_turn._spawn_outbox_post_turn_signals(
-                    lanlan_name, input_history, language=request.language,
-                    render_language=request.render_language,
-                    locale_admission_order=locale_admission_order,
-                )
+            await _record_settlement(
+                request, lanlan_name, uid, input_history, endpoint="settle",
+                locale_admission_order=locale_admission_order,
+            )
 
             # Phase C: see /process comment; no more cancel-and-restart.
             await review.maybe_spawn_review(lanlan_name)
